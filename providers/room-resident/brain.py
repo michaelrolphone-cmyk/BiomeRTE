@@ -2891,6 +2891,7 @@ def loop(service):
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
     from thought_budget import SharedContext,STARTING
+    from mflux_jobs import local_image_work_pending
     caption_priority=getattr(getattr(service,'training',None),'priority',None)
     prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
     if getattr(service,'thought_budget',None) is None:
@@ -3045,6 +3046,13 @@ def loop(service):
             now=time.time()
             with world.lock,world.db:
                 if world.s['paused']:continue
+                # Image work owns the model resource; allow already launched
+                # thoughts to drain, but do not queue new ones between a
+                # checkpoint test and training resumption.
+                if local_image_work_pending(service.data):
+                    service.brain.update(status='image model priority',imagePriority=True,captionPriority=False,activeInferences=len(running))
+                    continue
+                service.brain['imagePriority']=False
                 if prioritize():
                     service.brain.update(status='caption priority',captionPriority=True,activeInferences=len(running))
                     continue

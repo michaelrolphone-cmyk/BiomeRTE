@@ -372,7 +372,9 @@ class RenderStop:
 
 
 def owner_render_paused(data):
-    """Explicit owner pause, optionally scoped to an existing local training job."""
+    """Yield to the owner's active image jobs and honor an explicit manual pause."""
+    from mflux_jobs import local_image_work_pending
+    if local_image_work_pending(data):return True
     marker=roll.gallery(data)/".owner-render-pause.json"
     if not marker.is_file():return False
     try:

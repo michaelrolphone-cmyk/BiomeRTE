@@ -21,6 +21,18 @@ MODEL_REPO="models--filipstrand--Z-Image-Turbo-mflux-4bit"
 SNAPSHOT="b3a8f31115a11f2f9e2fa0bfbc8d78dcc3e6568b"
 ACTIVE=("queued","waiting","running")
 
+def local_image_work_pending(data):
+    """Durable owner-requested local ML workload, across trainer and test workers."""
+    data=Path(data)
+    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs"):
+        for manifest in root.glob("*/manifest.json"):
+            if not ID.fullmatch(manifest.parent.name) or manifest.parent.is_symlink():continue
+            try:job=json.loads(manifest.read_text())
+            except (OSError,ValueError):continue
+            if job.get("status") in ACTIVE or job.get("checkpointTest"):return True
+    return False
+
+
 class Stopped(Exception):
     pass
 
