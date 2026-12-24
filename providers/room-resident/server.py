@@ -573,6 +573,12 @@ class Handler(BaseHTTPRequestHandler):
         with w.lock:
             item=roll.items(w.db,uid)
             if not item:return self.reply(404)
+            if verb=='POST' and part=='cancel':
+                if self.data()!={}:raise ValueError('Invalid cancellation')
+                with w.db:cancelled=roll.cancel(w.db,uid)
+                current=roll.items(w.db,uid)
+                if not cancelled:return self.reply(409,dict(error='Capture is no longer queued',status=current['status']))
+                return self.reply(200,dict(id=uid,status='cancelled'))
             if verb=='POST' and part=='retry':
                 if self.data()!={}:raise ValueError('Invalid retry')
                 with w.db:roll.retry(w.db,uid)
@@ -1017,7 +1023,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/roll':
                 with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|retry))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|retry|cancel))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

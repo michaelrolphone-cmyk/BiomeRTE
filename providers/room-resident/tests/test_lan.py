@@ -347,6 +347,28 @@ class ProxyTests(unittest.TestCase):
         archive=dict(op='archive',id=fresh['id'],version=fresh['version'],format='editor-v2')
         self.assertIn('result',json.loads(self.call(path,body=json.dumps(archive))[1]))
 
+    def test_cancel_queued_capture_via_owner_proxy(self):
+        import camera_roll as roll
+        w=self.resident.world
+        a='a9'*16;b='b9'*16
+        with w.lock,w.db:
+            for uid,state in ((a,'queued'),(b,'ready')):
+                w.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,b'neutral preview','renderer'))
+                roll.enqueue(w.db,uid,10,roll.exposure(dict(clock=30),dict(action='photo',target='front',seconds=1),None,[]))
+                w.db.execute('UPDATE renders SET status=? WHERE id=?',(state,uid))
+        try:
+            self.assertEqual(self.call('/api/roll/'+a+'/cancel',role='phone',body='{}')[0],401)
+            self.assertEqual(self.call('/api/roll/'+a+'/cancel',body='{}')[0],200)
+            self.assertEqual(json.loads(self.call('/api/roll/'+a)[1])['status'],'cancelled')
+            self.assertEqual(self.call('/api/roll/'+a+'/cancel',body='{}')[0],200)
+            self.assertEqual(self.call('/api/roll/'+b+'/cancel',body='{}')[0],409)
+            self.assertEqual(self.call('/api/roll/'+a+'/preview')[1],b'neutral preview')
+        finally:
+            with w.lock,w.db:
+                for uid in (a,b):
+                    w.db.execute('DELETE FROM renders WHERE id=?',(uid,))
+                    w.db.execute('DELETE FROM photos WHERE id=?',(uid,))
+
     def test_only_browser_routes(self):
         for path in ['/api/phone', '/api/eye', '/api/lens', '/api/camera.jpg', '/api/ack',
                      '/api/capture/1', '/model/portrait.sha256', '/api/state?query', '/three/../app.js']:

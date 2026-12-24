@@ -124,7 +124,7 @@ def schema(available,observation):
             phone_group(offered('open','install','store'),{'input':obj({'package':{'type':'string','description':'Actual Android package identifier: installed apps for open, catalog for install/store.'}},['package'])},['input'])
             phone_group(offered('store'),{'text':STR},['text'])
             phone_group(offered('browse'),{'input':obj({'url':STR},['url'])},['input'])
-            phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed mediaCatalog.syncedFiles[].file. Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
+            phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed file in mediaCatalog.syncedFiles (table rows follow columns if compacted). Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
         elif action=='room_message':

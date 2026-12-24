@@ -40,7 +40,20 @@ class Progress(unittest.TestCase):
         self.assertEqual(self.status()['queuePosition'],31)
         page=roll.items(self.db)
         self.assertIs(roll.progress(self.db,self.data,page),page)
-        self.assertEqual([i['queuePosition'] for i in page],list(range(30,6,-1)))
+        self.assertEqual([i['queuePosition'] for i in page if i['status']=='queued'],list(range(30,0,-1))+[31])
+
+    def test_only_queued_capture_cancelled_and_queue_rank_updates(self):
+        a='a'*32;b='b'*32;c='c'*32;d='d'*32
+        self.add(a,1,'video');self.add(b,2,'video')
+        self.add(c,3,'video','rendering');self.add(d,4,'photo','ready')
+        self.assertTrue(roll.cancel(self.db,a))
+        self.assertTrue(roll.cancel(self.db,a))  # idempotent
+        self.assertEqual(roll.items(self.db,a)['status'],'cancelled')
+        self.assertFalse(roll.cancel(self.db,c));self.assertFalse(roll.cancel(self.db,d))
+        self.assertNotIn(a,[x['id'] for x in roll.resident_pending(self.db)])
+        self.assertEqual(roll.progress(self.db,self.data,[roll.items(self.db,b)])[0]['queuePosition'],1)
+        self.assertEqual(roll.items(self.db,c)['status'],'rendering')
+        self.assertEqual(roll.items(self.db,d)['status'],'ready')
 
     def test_photo_log_only_exposes_latest_counters_and_activity_age(self):
         self.add(self.uid,1,status='rendering')

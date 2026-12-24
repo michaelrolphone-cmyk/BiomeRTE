@@ -222,7 +222,7 @@ def owner_route(verb, path):
         if path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
-    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/retry',path)):
+    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel)',path)):
         return 'owner'
     return None
 

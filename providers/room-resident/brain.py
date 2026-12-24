@@ -2024,7 +2024,7 @@ def resident_context(observation):
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
-          'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
+          'room','objects','placement','ringLight','lamp','closetOpen','recording','lastRecording','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
@@ -2143,7 +2143,8 @@ def resident_wire(body,guide,context,content):
     context.setdefault('hairFit',dict(status='unavailable'))
     from resident_context_data import wire_correspondence
     turns,projection=wire_correspondence(context)
-    text=json.dumps(projection,ensure_ascii=False,separators=(',',':'))
+    from resident_wire_compact import compact
+    text=json.dumps(compact(projection),ensure_ascii=False,separators=(',',':'))
     body['messages']=[dict(role='system',content=guide),*turns,
                       dict(role='user',content=[dict(type='text',text=text),*content] if content else text)]
     return body,context

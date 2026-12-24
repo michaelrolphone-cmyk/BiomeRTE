@@ -152,7 +152,11 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #roll-empty small{display:block;margin-top:6px}
 #roll-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 9px}
 #roll-grid h3{grid-column:1/-1;font-size:14px;font-weight:500;line-height:1.35;margin:8px 0 0}
-.roll-tile{padding:0;text-align:left;align-self:start;background:none;position:relative}
+.roll-entry{position:relative;min-width:0;align-self:start}
+.roll-tile{padding:0;text-align:left;align-self:start;background:none;position:relative;width:100%}
+.roll-cancel{position:absolute;top:4px;right:4px;z-index:2;display:grid;place-items:center;width:42px;height:42px;border-radius:50%;border:1px solid #fff9;background:#17131bdc;color:#fff;font-size:27px;padding:0;line-height:1;touch-action:manipulation}
+.roll-cancel[hidden]{display:none}
+.roll-cancel:disabled{opacity:.5}
 .roll-frame{aspect-ratio:3/4;display:grid;place-items:center;isolation:isolate;position:relative;overflow:hidden;background:#1f1b1e;border-radius:12px}
 .roll-frame:before{content:'';position:absolute;inset:0;background:radial-gradient(ellipse at 34% 23%,#f9c29415,transparent 68%)}
 .roll-tile img{width:100%;height:100%;position:absolute;inset:0;object-fit:cover;object-position:center 37%}

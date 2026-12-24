@@ -26,3 +26,9 @@ test('only display ready after publication, including for multi-frame renders',(
   assert.equal(renderDetail({...photo,status:'ready'}),'');
   assert.equal(renderDetail({...photo,status:'failed',error:'Retry later'}),'Retry later');
 });
+
+test('cancelled capture is not a queued or rendering job',()=>{
+  const cancelled={...photo,status:'cancelled'};
+  assert.equal(phase(cancelled),'Cancelled');
+  assert.equal(renderDetail(cancelled),'Removed from render queue; camera preview retained.');
+});

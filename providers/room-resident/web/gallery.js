@@ -14,6 +14,7 @@ function duration(item){
 }
 export function phase(item){
   if(item.status==='queued')return item.queuePosition?'Queued #'+item.queuePosition:'Queued';
+  if(item.status==='cancelled')return 'Cancelled';
   if(item.status==='failed')return 'Render failed';
   if(item.status==='ready')return '';
   if(item.completed===item.frames)return 'Saving';
@@ -30,6 +31,7 @@ export function renderDetail(item){
   if(item.status==='queued'){
     return item.queuePosition?'Waiting in queue · Position '+item.queuePosition:'Queued';
   }
+  if(item.status==='cancelled')return 'Removed from render queue; camera preview retained.';
   if(item.status==='failed')return item.error||'Rendering failed.';
   if(item.status!=='rendering')return '';
   if(item.completed===item.frames)details.push('Saving original…');
@@ -102,7 +104,12 @@ export function mountGallery(api){
   }
 
   function makeTile(item){
-    const button=document.createElement('button'),image=document.createElement('img');
+    const entry=document.createElement('div'),button=document.createElement('button'),image=document.createElement('img');
+    entry.className='roll-entry';
+    const cancel=document.createElement('button');
+    cancel.className='roll-cancel';cancel.type='button';cancel.textContent='×';
+    cancel.setAttribute('aria-label','Cancel queued '+title(item).toLowerCase());
+    cancel.title='Cancel queued render';cancel.hidden=item.status!=='queued';
     button.className='roll-tile';
     button.dataset.id=item.id;
     button.setAttribute('aria-haspopup','dialog');
@@ -116,10 +123,29 @@ export function mountGallery(api){
     frame.append(image,badge,state);
     caption.textContent=lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
-    const tile={button,image,state,item};
+    entry.append(button,cancel);
+    const tile={entry,button,image,state,item,cancel};
+    cancel.onclick=()=>cancelTile(tile);
     tiles.set(item.id,tile);
     observer.observe(button);
     return tile;
+  }
+
+  async function cancelTile(tile){
+    if(tile.item.status!=='queued'||tile.cancel.disabled)return;
+    tile.cancel.disabled=true;
+    try{
+      const result=await (await api(mediaPath(tile.item.id)+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+      if(result.id!==tile.item.id||result.status!=='cancelled')throw Error('Unconfirmed cancellation');
+      tile.item={...tile.item,status:'cancelled'};
+      tile.button.dataset.status='cancelled';
+      tile.state.textContent=phase(tile.item);
+      tile.cancel.hidden=true;
+      await refresh();
+    }catch{
+      await refresh();
+      status.textContent='Could not confirm cancellation. Check the current capture status.';
+    }finally{tile.cancel.disabled=false}
   }
 
   function draw(items){
@@ -129,8 +155,8 @@ export function mountGallery(api){
       clearTile(tile);
       tiles.delete(id);
     }
-    const changed=items.length!==grid.querySelectorAll('button').length ||
-      Array.from(grid.querySelectorAll('button')).some((b,i)=>b.dataset.id!==items[i].id);
+    const changed=items.length!==grid.querySelectorAll('.roll-tile').length ||
+      Array.from(grid.querySelectorAll('.roll-tile')).some((b,i)=>b.dataset.id!==items[i].id);
     let lastDay='';
     if(changed)grid.replaceChildren();
     for(const item of items){
@@ -139,6 +165,7 @@ export function mountGallery(api){
       tile.item=item;
       tile.button.dataset.status=item.status;
       tile.state.textContent=phase(item);
+      tile.cancel.hidden=item.status!=='queued';
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
       if(changed){
@@ -147,7 +174,7 @@ export function mountGallery(api){
           header.textContent=lastDay=date;
           grid.append(header);
         }
-        grid.append(tile.button);
+        grid.append(tile.entry);
       }
       loadTile(tile);
     }

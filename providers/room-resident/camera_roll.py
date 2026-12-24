@@ -109,7 +109,10 @@ def items(db,uid=None):
     if uid is not None:
         row=db.execute('SELECT * FROM renders WHERE id=?',(uid,)).fetchone()
         return describe(row) if row else None
-    return [describe(row) for row in db.execute('SELECT * FROM renders ORDER BY created DESC,rowid DESC LIMIT 24')]
+    # All current render work must be visible, even when older than the gallery page.
+    return [describe(row) for row in db.execute("""SELECT * FROM renders
+        WHERE status IN ('queued','rendering') OR id IN (SELECT id FROM renders ORDER BY created DESC,rowid DESC LIMIT 24)
+        ORDER BY created DESC,rowid DESC""")]
 
 
 _TILES = re.compile(rb'\bRendered (\d{1,7})/(\d{1,7}) Tiles?\b')
@@ -175,7 +178,7 @@ def progress(db,data,items):
 
 def resident_pending(db):
     """All unfinished captures, including rendered items awaiting phone delivery."""
-    rows=db.execute("""SELECT * FROM renders WHERE status!='ready' OR phone=0
+    rows=db.execute("""SELECT * FROM renders WHERE status!='cancelled' AND (status!='ready' OR phone=0)
                        ORDER BY created,rowid""")
     items=_queue_positions(db,[describe(row) for row in rows])
     result=[]
@@ -185,6 +188,14 @@ def resident_pending(db):
         if item['kind']=='video':fact['durationSeconds']=item['frames']/item['fps']
         result.append(fact)
     return result
+
+
+def cancel(db,uid):
+    # Atomic with the worker claim; do not throw away an existing capture or
+    # interrupt a job that has already been claimed by the active renderer.
+    changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status='queued'",(uid,)).rowcount
+    row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
+    return bool(changed or (row and row[0]=='cancelled'))
 
 
 def retry(db,uid):
