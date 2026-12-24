@@ -2893,7 +2893,8 @@ def loop(service):
     from thought_budget import SharedContext,STARTING
     caption_priority=getattr(getattr(service,'training',None),'priority',None)
     prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
-    service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
+    if getattr(service,'thought_budget',None) is None:
+        service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
     slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)

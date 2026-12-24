@@ -317,11 +317,15 @@ class TrainingLibrary:
         # The durable pending list, not the old current marker, controls resume.
         for path,r in self._records():
             job=r.get('captionJob') or {}
-            if 'current' not in job:continue
-            job.pop('current',None)
-            if not job.get('pending'):job['status']='complete'
+            if job.get('status') not in ('queued','running','paused'):continue
+            had_current='current' in job;job.pop('current',None)
+            selected={f['index'] for f in r['frames'] if f['selected']}
+            old=job.get('pending',[])
+            pending=[x for x in old if x['index'] in selected]
+            job['pending']=pending;job['skipped']+=len(old)-len(pending)
+            if not pending:job['status']='complete'
             elif job.get('status')=='running':job['status']='queued'
-            self._write(path,r)
+            if had_current or pending!=old or job['status'] in ('complete','queued'):self._write(path,r)
 
     def _start_caption_worker(self):
         if self.captioner is None or (self.caption_worker and self.caption_worker.is_alive()):return

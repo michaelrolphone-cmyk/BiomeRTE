@@ -83,3 +83,10 @@ class CaptionSelection(unittest.TestCase):
         self.assertNotIn('A test context.',seen[0]['messages'][0]['content'])
         self.assertIn('A test context.',seen[0]['messages'][1]['content'][0]['text'])
         self.assertNotIn('A test context.',seen[1]['messages'][1]['content'][0]['text'])
+
+    def test_restart_prunes_old_deselected_entries(self):
+        with tempfile.TemporaryDirectory() as root:
+            lib=TrainingLibrary(Path(root));key='c'*32;path=lib.sources/key;path.mkdir()
+            lib._write(path,dict(id=key,status='ready',frames=[dict(index=0,selected=False,caption='',rotation=0),dict(index=1,selected=True,caption='',rotation=0)],captionJob=dict(status='paused',id='prior',pending=[dict(index=0,rotation=0),dict(index=1,rotation=0)],current=0,total=2,completed=0,skipped=0,errors=[],priority=True)))
+            restored=TrainingLibrary(Path(root));job=restored._read(path)['captionJob']
+            self.assertEqual(job['pending'],[dict(index=1,rotation=0)]);self.assertEqual(job['skipped'],1);self.assertNotIn('current',job);self.assertFalse(restored.priority.is_set())

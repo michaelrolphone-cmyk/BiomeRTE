@@ -278,7 +278,7 @@ class Resident(LiveView):
         data.mkdir(exist_ok=True,parents=True,mode=0o700)
         from training_media import TrainingLibrary
         import training_caption
-        self.training=TrainingLibrary(data,captioner=lambda image,context: training_caption.describe(self,image,context))
+        self.training=TrainingLibrary(data)
         self.keys={k:token(data,k) for k in ('owner','phone','renderer','coach')}
         self.play=Setup(data) if data.resolve()==DEFAULT.resolve() and sys.platform=='darwin' else None
         self.portrait = None
@@ -331,6 +331,10 @@ class Resident(LiveView):
         self.fabric_hit=None
         self.fabric_look=None
         self.brain={'status':'off'}
+        from thought_budget import SharedContext
+        self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,self.training.priority.is_set)
+        self.training.captioner=lambda image,context: training_caption.describe(self,image,context)
+        self.training._start_caption_worker()
         self.sensing=False
         self.rig='waiting'
         self.cycle=None
