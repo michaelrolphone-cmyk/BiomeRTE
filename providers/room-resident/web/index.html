@@ -408,11 +408,20 @@
       <a id="media-save" hidden>Download</a>
       <button id="media-controls" hidden>Depth &amp; pose</button>
       <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
+      <div id="media-prompt-panel" hidden>
+        <label for="media-prompt-text">Image generation prompt</label>
+        <textarea id="media-prompt-text" rows="4" spellcheck="false"></textarea>
+        <label><input id="media-prompt-trigger" type="checkbox" checked> Include the selected model's trigger word</label>
+        <p id="media-prompt-preview"></p><p id="media-used-prompt" hidden></p>
+        <button id="media-prompt-save" type="button">Save as default prompt</button>
+        <p id="media-prompt-status" role="status"></p>
+      </div>
       <button id="media-transform" hidden>Photorealistic transform</button>
       <button id="media-checkpoint-now" hidden>Test saved checkpoint now</button>
       <button id="media-checkpoint-test" hidden>Test next saved training checkpoint</button>
       <button id="media-transform-result" hidden>Open transformed copy</button>
       <button id="media-retry" hidden>Retry render</button>
+      <button id="media-delete" hidden>Delete this photo</button>
     </div>
     <progress id="media-progress" aria-label="Rendering progress" hidden></progress>
     <p id="media-status" role="status"></p>

@@ -57,6 +57,7 @@ export function mountGallery(api){
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
   const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
+  const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -142,7 +143,7 @@ export function mountGallery(api){
     button.append(frame,caption);
     pair.append(rawButton,button);entry.append(pair,cancel,transformBadge);rawButton.hidden=!item.preRender;entry.classList.toggle('roll-paired',!!item.preRender);
     const tile={entry,button,image,state,item,cancel,rawButton,rawImage,transformBadge};
-    cancel.onclick=()=>cancelTile(tile);
+    cancel.onclick=()=>tile.item.status==='queued'?cancelTile(tile):deletePhoto(tile.item);
     tiles.set(item.id,tile);
     observer.observe(button);
     return tile;
@@ -163,6 +164,21 @@ export function mountGallery(api){
     }finally{tile.cancel.disabled=false}
   }
 
+  async function deletePhoto(item){
+    if(!item||item.kind!=='photo'||item.status!=='ready')return;
+    const wording=item.variant==='photorealistic'?'Delete this test photo from the Room camera roll? The source photo is kept.':'Delete this photo from the Room camera roll? Its raw and rendered previews are the same capture.';
+    if(!window.confirm(wording))return;
+    const current=session;
+    if(deleteButton)deleteButton.disabled=true;
+    try{
+      const result=await (await api(mediaPath(item.id)+'/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+      if(result.id!==item.id||result.status!=='deleted')throw Error('Deletion not confirmed');
+      if(session?.id===item.id){dialog.close();release()}
+      draw(Array.from(grid.querySelectorAll('.roll-tile')).filter(b=>b.dataset.id!==item.id).map(b=>tiles.get(b.dataset.id).item));await refresh();
+    }catch(e){if(current===session&&session)notice.textContent='Deletion not confirmed: '+e.message;else status.textContent='Deletion not confirmed. Refresh the camera roll.'}
+    finally{if(deleteButton)deleteButton.disabled=false}
+  }
+
   function draw(items){
     const ids=new Set(items.map(item=>item.id));
     for(const [id,tile] of tiles)if(!ids.has(id)){
@@ -181,7 +197,7 @@ export function mountGallery(api){
       tile.button.dataset.status=item.status;
       tile.state.textContent=phase(item);tile.rawButton.hidden=!item.preRender;tile.entry.classList.toggle('roll-paired',!!item.preRender);
       const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?(current.sourceVariant==='raw'?'Raw':'Ray-traced')+' transform: '+current.stage:'';
-      tile.cancel.hidden=item.status!=='queued';
+      const deletable=item.kind==='photo'&&item.status==='ready';tile.cancel.hidden=item.status!=='queued'&&!deletable;tile.cancel.title=deletable?'Delete this photo':'Cancel queued render';tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
       if(changed){
@@ -316,6 +332,7 @@ export function mountGallery(api){
         progress.max=item.samples;
         progress.value=item.sample;
       }else progress.removeAttribute('value');
+      view.item=item;if(deleteButton){deleteButton.hidden=item.kind!=='photo'||item.status!=='ready';deleteButton.disabled=false}
       showTransform(view,item);
       if(view.status!==item.status||!view.download){
         view.status=item.status;
@@ -336,14 +353,20 @@ export function mountGallery(api){
     const raw=view.variant==='raw',eligible=item.kind==='photo'&&(raw?item.preRender:item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
+    if(promptPanel)promptPanel.hidden=!eligible;
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
+    if(promptText&&!view.promptInitialized){
+      view.promptInitialized=true;promptText.value=item.imagePrompt?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
+      promptTrigger.checked=item.imagePrompt?.includeTrigger??true;promptStatus.textContent='';
+    }
+    if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?'Prompt used to create this photo: '+item.generationPrompt:''}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
     const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===view.variant);
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
     transform.disabled=!!activeJob||!!view.requesting;
     const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
-    view.checkpointOption=checkpoint;checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
+    view.checkpointOption=checkpoint;view.transformOptions=opts;updatePromptPreview();checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
     checkpointNow.disabled=checkpointTest.disabled=!!activeJob||!!view.requesting;
     if(checkpoint){checkpointTest.textContent='Test next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
     transformResult.hidden=!latest?.resultId;
@@ -354,14 +377,32 @@ export function mountGallery(api){
     }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
     else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original photos stay unchanged.':'Test only: fixed model, seed and strength. Original photos stay unchanged.';
   }
+  function updatePromptPreview(){
+    if(!promptPreview||!session)return;
+    const text=promptText.value,include=promptTrigger.checked;
+    const trigger=session.transformOptions?.find(x=>x.id===lora.value)?.trigger||'';
+    const checkpoint=session.checkpointOption?.trigger||'';
+    const full=t=>include&&t?t+(text?', '+text:''):text;
+    promptPreview.textContent='Actual normal-transform prompt: '+full(trigger)+(session.checkpointOption&&full(checkpoint)!==full(trigger)?'\nCheckpoint-test prompt: '+full(checkpoint):'');
+  }
+  if(promptText){promptText.oninput=updatePromptPreview;promptTrigger.onchange=updatePromptPreview;lora.onchange=updatePromptPreview;
+    promptSave.onclick=async()=>{const view=session;if(!view)return;const sent={text:promptText.value,includeTrigger:promptTrigger.checked};promptSave.disabled=true;
+      try{const result=await (await api(mediaPath(view.id)+'/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sent)})).json();if(session===view){promptStatus.textContent='Saved as default for future tests.';if(promptText.value===sent.text&&promptTrigger.checked===sent.includeTrigger){promptText.value=result.text;promptTrigger.checked=result.includeTrigger;updatePromptPreview()}}}
+      catch(e){if(session===view)promptStatus.textContent='Save not confirmed: '+e.message}
+      finally{promptSave.disabled=false}
+    }
+  }
+  if(deleteButton)deleteButton.onclick=()=>deletePhoto(session?.item);
   async function submitTransform(checkpointTrain=null,now=false){
     const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?(now?checkpointNow.disabled:checkpointTest.disabled):transform.disabled))return;
     view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain?null:lora.value;
-    if(!view.transformRequest||view.transformRequest.lora!==selected||view.transformRequest.checkpointTrain!==checkpointTrain||view.transformRequest.checkpointNow!==now)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now};
+    const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
+    const signature=JSON.stringify({selected,checkpointTrain,now,...custom});
+    if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
-      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now})})).json();
+      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant:view.variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now,...custom})})).json();
       if(session!==view)return;
       view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
     }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
@@ -382,7 +423,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(deleteButton)deleteButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

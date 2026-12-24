@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
 import away,camera_roll as roll,test_lan
-from photo_transform import PhotoJobs,publish,prepare_checkpoint
+from photo_transform import PhotoJobs,publish,prepare_checkpoint,DEFAULT_PROMPT,effective_prompt
 from mflux_jobs import Jobs,atomic_json
 import zipfile,subprocess
 
@@ -47,6 +47,30 @@ class PhotoTransform(unittest.TestCase):
                 self.assertEqual(bytes(db.execute("SELECT image FROM photos WHERE id=?",(source,)).fetchone()[0]),raw)
                 self.assertEqual((roll.gallery(data)/(source+".jpg")).read_bytes(),rendered)
                 self.assertEqual(db.execute("SELECT count(*) FROM renders").fetchone()[0],3)
+            db.close()
+    def test_prompt_saved_and_bound_to_actual_job(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder);db=sqlite3.connect(data/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            source="a"*32;capture(db,data,source);db.commit();jobs=PhotoJobs(data)
+            self.assertEqual(jobs.prompt_settings(),dict(text=DEFAULT_PROMPT,includeTrigger=True))
+            text="Neutral scene — exact Unicode and newlines.\nNo hidden additions."
+            self.assertEqual(jobs.save_prompt(dict(text=text,includeTrigger=False)),dict(text=text,includeTrigger=False))
+            with patch.object(jobs,"ensure_worker"):
+                j=jobs.queue_photo(db,source,dict(requestId="b"*32,variant="raw"))
+                self.assertEqual(j["prompt"],text)
+                self.assertEqual(effective_prompt(text,"test_trigger",True),"test_trigger, "+text)
+                jobs.save_prompt(dict(text="New default",includeTrigger=True))
+                self.assertEqual(jobs.read(j["id"])["prompt"],text)
+                Image.new("RGB",(j["width"],j["height"]),"green").save(jobs.folder(j["id"])/"result.png")
+                publish(jobs,j)
+                self.assertEqual(roll.items(db,j["id"])["generationPrompt"],text)
+                with db:self.assertTrue(roll.delete_photo(db,j["id"]))
+                jobs.remove_result(j["id"])
+                self.assertEqual(jobs.read(j["id"])["status"],"deleted")
+                self.assertFalse((jobs.folder(j["id"])/"result.png").exists())
+                self.assertIsNotNone(roll.items(db,source))
+                self.assertIsNone(roll.items(db,j["id"]))
             db.close()
 
 class PartialCheckpointTests(unittest.TestCase):
@@ -156,3 +180,12 @@ class PhotoTransport(unittest.TestCase):
             self.assertEqual(json.loads(result[1])["checkpointTarget"],18)
             self.assertFalse(trainer.read(train)["stopRequested"])
             self.assertEqual(self.call('/api/roll/'+uid+'/transform',role='coach',body=checkpoint)[0],401)
+            prompt=json.dumps(dict(text="Custom neutral prompt",includeTrigger=False)).encode()
+            res=signed('POST','/api/roll/'+uid+'/prompt',prompt)
+            self.assertEqual(res[0],200);self.assertEqual(json.loads(res[1])["text"],"Custom neutral prompt")
+            self.assertEqual(self.call('/api/roll/'+uid+'/prompt',role='coach',body=prompt)[0],401)
+            self.assertEqual(json.loads(self.call('/api/roll/'+uid)[1])["imagePrompt"]["text"],"Custom neutral prompt")
+            self.assertEqual(self.call('/api/roll/'+uid+'/delete',role='coach',body=b'{}')[0],401)
+            result=signed('POST','/api/roll/'+uid+'/delete',b'{}')
+            self.assertEqual(result[0],200);self.assertEqual(json.loads(result[1])["status"],"deleted")
+            self.assertEqual(signed('GET','/api/roll/'+uid)[0],404)

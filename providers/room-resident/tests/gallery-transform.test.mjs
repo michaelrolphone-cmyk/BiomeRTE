@@ -17,9 +17,9 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora'])ids[name]=new Element(name);
+for(const name of ['roll','roll-grid','roll-status','roll-empty','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete'])ids[name]=new Element(name);
 globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
-globalThis.window={addEventListener:()=>{}};
+globalThis.window={addEventListener:()=>{},confirm:()=>true};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
 globalThis.setTimeout=()=>1;globalThis.clearTimeout=()=>{};
 const id='a'.repeat(32),item={id,kind:'photo',lens:'front',status:'ready',created:10,frames:1,fps:24,width:2160,height:3840,preRender:true,transformJobs:[],transformOptions:[],checkpointOptions:[{id:"d".repeat(32),active:true,savedSteps:0,targetSteps:18,totalSteps:180}]};
@@ -28,6 +28,8 @@ async function api(path,opts={}){
  requests.push({path,opts});
  if(path==='/api/roll')return {json:async()=>[structuredClone(item)]};
  if(path==='/api/roll/'+id)return {json:async()=>structuredClone(item)};
+ if(path.endsWith('/prompt')){const x=JSON.parse(opts.body);item.imagePrompt=x;return {json:async()=>x}}
+ if(path.endsWith('/delete'))return {json:async()=>({id,status:'deleted'})};
  if(path.endsWith('/transform')){const body=JSON.parse(opts.body),job={id:body.requestId,sourceVariant:body.variant,status:'queued',stage:'Queued'};item.transformJobs.push(job);return {json:async()=>job}}
  return {blob:async()=>new Blob(['neutral'],{type:'image/jpeg'})}
 }
@@ -51,4 +53,12 @@ assert.equal(ids['media-checkpoint-now'].textContent,'Test saved checkpoint now 
 assert(ids['media-transform-status'].textContent.includes('replay 6'));
 await ids['media-checkpoint-now'].onclick();const saved=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
 assert.equal(saved.checkpointNow,true);assert.equal(saved.checkpointTrain,'d'.repeat(32));
-console.log('PASS normal, next-checkpoint and saved-checkpoint tests');
+item.transformJobs=[];gallery.open(id);await wait(10);
+ids['media-prompt-text'].value='Neutral custom prompt, exactly.';ids['media-prompt-trigger'].checked=false;ids['media-prompt-text'].oninput();
+assert(ids['media-prompt-preview'].textContent.includes('Neutral custom prompt, exactly.'));
+await ids['media-prompt-save'].onclick();assert.equal(item.imagePrompt.text,'Neutral custom prompt, exactly.');assert.equal(item.imagePrompt.includeTrigger,false);
+await ids['media-transform'].onclick();
+const custom=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(custom.promptText,'Neutral custom prompt, exactly.');assert.equal(custom.includeTrigger,false);
+await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
+console.log('PASS source selection, checkpoint tests, editable exact prompt and delete receipt');

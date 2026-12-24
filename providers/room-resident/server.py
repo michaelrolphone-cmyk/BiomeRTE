@@ -596,9 +596,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(409,dict(error='Capture is no longer queued',status=current['status']))
                 roll.cleanup_cancelled(w,self.server.resident.data,uid)
                 return self.reply(200,dict(id=uid,status='cancelled'))
+            if verb=='POST' and part=='delete':
+                if self.data()!={}:raise ValueError('Invalid photo deletion')
+                with w.db:deleted=roll.delete_photo(w.db,uid)
+                if not deleted:return self.reply(409,dict(error='Only a ready photo can be deleted'))
+                roll.cleanup_cancelled(w,self.server.resident.data,uid)
+                self.server.resident.photo_jobs.remove_result(uid)
+                return self.reply(200,dict(id=uid,status='deleted'))
             item=roll.items(w.db,uid)
             if not item:return self.reply(404)
             self.server.resident.photo_jobs.enrich(w.db,[item])
+            if verb=='POST' and part=='prompt':
+                if item['kind']!='photo':raise ValueError('Choose a photo')
+                return self.reply(200,self.server.resident.photo_jobs.save_prompt(self.data()))
             if verb=='POST' and part=='transform':
                 return self.reply(200,self.server.resident.photo_jobs.describe(self.server.resident.photo_jobs.queue_photo(w.db,uid,self.data())))
             if verb=='GET' and part=='raw':
@@ -615,6 +625,7 @@ class Handler(BaseHTTPRequestHandler):
                 if item['kind']=='photo':
                     item['transformOptions']=self.server.resident.photo_jobs.options()
                     item['checkpointOptions']=self.server.resident.photo_jobs.checkpoint_options()
+                    item['imagePrompt']=self.server.resident.photo_jobs.prompt_settings()
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
@@ -1085,7 +1096,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/roll':
                 with w.lock: items=service.photo_jobs.enrich(w.db,roll.progress(w.db,service.data,roll.items(w.db)))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel|delete|prompt))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

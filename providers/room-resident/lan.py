@@ -224,7 +224,7 @@ def owner_route(verb, path):
             return 'owner'
     if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/stop',path)): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
-    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform)',path)):
+    if verb == 'POST' and (path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|delete|prompt)',path)):
         return 'owner'
     return None
 

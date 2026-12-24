@@ -84,7 +84,7 @@ def describe(row):
     return dict(id=row['id'],created=row['created'],status=row['status'],
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','checkpointTrain','checkpointSteps') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','checkpointTrain','checkpointSteps','generationPrompt') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -196,6 +196,13 @@ def cancel(db,uid):
     # Atomic with the worker claim; do not throw away an existing capture or
     # interrupt a job that has already been claimed by the active renderer.
     changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status='queued'",(uid,)).rowcount
+    row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
+    return bool(changed or (row and row[0]=='cancelled'))
+
+
+def delete_photo(db,uid):
+    """Remove an explicitly selected ready photo, not its source or other items."""
+    changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status='ready' AND json_extract(recipe,'$.kind')='photo'",(uid,)).rowcount
     row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
     return bool(changed or (row and row[0]=='cancelled'))
 

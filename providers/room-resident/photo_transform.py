@@ -17,6 +17,13 @@ import zipfile
 import camera_roll as roll
 from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
 
+DEFAULT_PROMPT="Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail."
+
+
+def effective_prompt(text,trigger,include_trigger):
+    return trigger+(", "+text if text else "") if include_trigger and trigger else text
+
+
 class PhotoJobs(Jobs):
     """A separate worker queue; the existing shared model-runtime lease
     serializes actual model-memory use with training and resident inference."""
@@ -35,6 +42,32 @@ class PhotoJobs(Jobs):
                 self.processes[mode]=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data),mode],
                     stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
+    def prompt_settings(self):
+        path=self.root/"default-prompt.json"
+        if not path.is_file():return dict(text=DEFAULT_PROMPT,includeTrigger=True)
+        return json.loads(path.read_text())
+
+    def save_prompt(self,spec):
+        text=spec.get("text");include=spec.get("includeTrigger")
+        if not isinstance(text,str) or type(include)!=bool:raise ValueError("Provide prompt text and trigger preference")
+        result=dict(text=text,includeTrigger=include)
+        with self.lock():atomic_json(self.root/"default-prompt.json",result)
+        return result
+
+    def remove_result(self,key):
+        # A completed result is an independent photo. Keep its durable
+        # receipt, but clear its duplicate work files, not the source capture.
+        with self.lock():
+            path=self.jobs/check_id(key)
+            if not path.is_dir() or path.is_symlink():return
+            job=self._read(path)
+            if job["status"]=="complete" and job.get("resultId")==key:
+                job.update(status="deleted",resultId=None,stage="Test photo removed from camera roll",updated=time.time())
+                atomic_json(path/"manifest.json",job)
+            if job["status"]=="deleted":
+                for name in ("result.png","input.jpg","checkpoint-adapter.safetensors"):
+                    (path/name).unlink(missing_ok=True)
+
     def options(self):
         return [dict(id=j["id"],trigger=j.get("trigger",""),label=Jobs.lineage(j)["modelName"]+" · v"+str(Jobs.lineage(j)["modelVersion"]))
                 for j in Jobs(self.data)._records() if j["kind"]=="train" and j["status"]=="complete"
@@ -49,7 +82,7 @@ class PhotoJobs(Jobs):
             active=j["status"] in ACTIVE and not j.get("stopRequested")
             if active or step:
                 target=min(j["totalSteps"],step+j["settings"]["checkpointEvery"]) if active else step
-                options.append(dict(id=j["id"],active=active,savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"],completedSteps=max(step,trainer.describe(j).get("stepsCompleted",0))))
+                options.append(dict(id=j["id"],active=active,savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"],completedSteps=max(step,trainer.describe(j).get("stepsCompleted",0)),trigger=j.get("trigger","")))
         return options
 
     def recover_checkpoint_tests(self):
@@ -83,15 +116,18 @@ class PhotoJobs(Jobs):
         checkpoint_now=spec.get("checkpointNow",False)
         if type(checkpoint_now)!=bool or (checkpoint_now and not checkpoint_train):raise ValueError("Choose a saved training checkpoint")
         if lora and checkpoint_train:raise ValueError("Choose a final adapter or a checkpoint test")
+        settings=self.prompt_settings()
+        prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
+        if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")))!=(source_id,variant,lora,checkpoint_train,checkpoint_now):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")))==(source_id,variant,lora,checkpoint_train,checkpoint_now):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True))==(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -129,7 +165,7 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit",lora=lora,trigger=trigger,checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit",lora=lora,trigger=trigger,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
@@ -188,8 +224,7 @@ def prepare_checkpoint(jobs,job):
 
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
-    prompt="Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail."
-    if job.get("trigger"):prompt=job["trigger"]+", "+prompt
+    prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
     args=[executable("mflux-generate-z-image-turbo"),"--model",str(model_snapshot()),"--base-model","z-image-turbo",
           "--quantize","4","--prompt",prompt,"--seed",str(job["seed"]),"--steps",str(job["steps"]),
@@ -211,7 +246,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
