@@ -100,6 +100,7 @@ class ResidentLearning(unittest.TestCase):
         save=[v for v in walk(schema) if v.get('properties',{}).get('action',{}).get('enum')==['memory'] and v.get('properties',{}).get('target',{}).get('enum')==['save']]
         self.assertEqual(len(save),1)
         self.assertIn('note',save[0]['required'])
-        self.assertTrue({'title','body'}.issubset(save[0]['properties']['note']['required']))
+        self.assertIn('body',save[0]['properties']['note']['required'])
+        self.assertNotIn('title',save[0]['properties']['note']['required'])
 
 if __name__=='__main__':unittest.main()

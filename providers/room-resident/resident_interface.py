@@ -128,10 +128,10 @@ def schema(available,observation):
             add(action)
         elif action=='memory':
             fields=deepcopy(vault.NOTE_SCHEMA['properties']);fields.pop('op',None)
-            # Match the notebook executor's required arguments. A selected
-            # save with no title/body cannot create any memory.
+            # A saved note needs its body. A missing title is derived by
+            # the notebook; explicit and incidental notes share that contract.
             for target in targets:
-                required={'save':('title','body'),'revise':('id','body'),'archive':('id',)}.get(target,())
+                required={'save':('body',),'revise':('id','body'),'archive':('id',)}.get(target,())
                 add(action,[target],{'note':obj(fields,required)},('note',))
         elif action=='express':
             channels=look['faceChannels']['properties']

@@ -27,6 +27,35 @@ class NotebookTests(unittest.TestCase):
         with self.db:
             return self.v.apply({'action':'memory','target':op,'note':fields},t)
 
+    def test_incidental_body_only_and_explicit_blank_title(self):
+        # Incidental note with the same shape as the actual model failure.
+        body='I learned where the brush is. I can reach it and test how it moves next.'
+        with self.db:
+            result=self.v.apply({'action':'move_object','target':'brush','note':{'kind':'skill','body':body}},10)
+        self.assertEqual(result,'Saved note #1')
+        self.assertEqual(self.v._get(1)['note'],body)
+        self.assertEqual(self.v._get(1)['kind'],'skill')
+        self.assertTrue(self.v._get(1)['title'])
+        self.assertEqual(self.act('save',title='   ',kind='skill',body='The handle fits in my hand.'),'Saved note #2')
+        self.assertEqual(self.v._get(2)['note'],'The handle fits in my hand.')
+        self.assertEqual(self.act('save',kind='skill',body=body),'Saved note #1')
+    def test_derived_title_collision_does_not_overwrite_distinct_bodies(self):
+        base='I learned the brush positions by moving them around the vanity table and looking closely. '
+        first=base+'The handle faces left.'
+        second=base+'The handle faces right.'
+        self.act('save',kind='skill',body=first)
+        self.act('save',kind='skill',body=second)
+        a,b=self.v._get(1),self.v._get(2)
+        self.assertNotEqual(a['title'],b['title'])
+        self.assertEqual((a['note'],b['note']),(first,second))
+        self.assertEqual(self.act('save',kind='skill',body=second),'Saved note #2')
+        with self.assertRaises(vault.NoteError):
+            self.act('save',title=a['title'],body='Unrelated',kind='skill')
+        self.assertEqual(self.v._get(1)['note'],first)
+    def test_missing_title_does_not_relax_content_checks(self):
+        with self.assertRaises(ValueError):self.act('save',body='https://example.invalid')
+        with self.assertRaises(ValueError):self.act('save',body='')
+        self.assertEqual(self.v.stats()['active'],0)
     def test_owner_delete_and_retirement(self):
         title='Android · Use TikTok'
         with self.db:

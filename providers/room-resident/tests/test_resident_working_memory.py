@@ -125,6 +125,23 @@ class WorkingMemory(unittest.TestCase):
         self.assertTrue(any('not executed' in n['note'] for n in w.vault.search('Experience')))
         self.assertNotEqual((w.s.get('activity') or {}).get('action'),'look')
 
+    def test_body_only_incidental_note_survives_selected_action(self):
+        w=self.w
+        stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),
+            cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,
+            display=lambda now:None)
+        calls=[];body='I saw the brush on the vanity. Next I can try to move it.'
+        def model(config,observation,**kwargs):
+            calls.append(observation)
+            if len(calls)>1:stop.set();return {'action':'wait','target':''}
+            return {'action':'sit','target':'','note':{'kind':'skill','body':body}}
+        with patch.object(brain,'resident_parallel_capacity',return_value=1),patch.object(brain,'choose',side_effect=model):
+            worker=threading.Thread(target=brain.loop,args=(service,),daemon=True)
+            worker.start();worker.join(6);stop.set();worker.join(3)
+        self.assertFalse(worker.is_alive())
+        notes=w.vault.search('brush')
+        self.assertTrue(any(n['note']==body and n['kind']=='skill' and n['title'] for n in notes))
+        self.assertTrue(any(x.get('action')=='sit' and x.get('result')=='started' for x in w.s['residentMind']['decisions']))
     def test_notebook_action_is_independent_of_physical_activity(self):
         w=self.w
         stop=threading.Event();service=SimpleNamespace(world=w,data=Path(self.tmp.name),

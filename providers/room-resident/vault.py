@@ -22,7 +22,7 @@ KINDS = ['fact', 'person', 'preference', 'project', 'goal', 'skill', 'episode']
 NOTE_SCHEMA = {'type':'object', 'additionalProperties':False, 'properties':{
     'op':{'type':'string', 'enum':OPS},
     'id':{'type':'integer', 'minimum':1},
-    'title':{'type':'string'}, 'kind':{'type':'string', 'enum':KINDS},
+    'title':{'type':'string','description':'Optional for save; if omitted or blank, a title is derived from the body.'}, 'kind':{'type':'string', 'enum':KINDS},
     'body':{'type':'string'}, 'query':{'type':'string'},
     'links':{'type':'array','items':{'type':'integer','minimum':1},'maxItems':8},
 }}
@@ -32,7 +32,7 @@ Keep your own interests, people, preferences, projects, goals and learned skills
 Use remember for a brief durable takeaway with an ordinary action, not a transcript. Never save
 passwords, codes, account identifiers, raw messages or screen contents. Do not invent history.
 For deliberate notebook work choose action memory and one target:
-save with note {title,kind,body,links} using kind fact, person, preference, project, goal, skill or episode.
+save with note {body,kind,optional title,links} using kind fact, person, preference, project, goal, skill or episode. A missing title is derived from the body.
 Optional links are existing numeric note IDs. Revise by id with the corrected body. Archive by id.
 Recall by query or id if needed, then use the returned memories and continue the original task.
 Example {"action":"memory","target":"recall","note":{"query":"painting"},"intent":"Find my plan","text":""}.
@@ -310,12 +310,29 @@ class Vault:
                     digest=hashlib.sha256(old['note'].casefold().encode()).hexdigest()
                     self.db.execute('INSERT OR IGNORE INTO vault_retired VALUES(?)',(digest,))
             else:
-                title=_clean(note.get('title'),96,owner=owner)
                 body=_clean(note.get('body'),700,owner=owner)
                 if not owner and self._retired('body',body):
                     return 'Skipped previously deleted note'
-                row=self.db.execute('SELECT id,body FROM vault_notes WHERE title=? COLLATE NOCASE AND archived=0',
-                                    (title,)).fetchone()
+                supplied=note.get('title')
+                derived=not owner and (supplied is None or isinstance(supplied,str) and not supplied.strip())
+                if derived:
+                    # Use the notebook's existing body-derived title convention.
+                    # Only the label is shortened; the authored body is intact.
+                    title=body[:64].strip()
+                    if len(body)>64 and not body[64].isspace() and ' ' in title:
+                        title=title.rsplit(' ',1)[0]
+                    try:title=_clean(title,96)
+                    except ValueError:title='Memory note'
+                else:title=_clean(supplied,96,owner=owner)
+                def matching(label):
+                    return self.db.execute('SELECT id,body FROM vault_notes WHERE title=? COLLATE NOCASE AND archived=0',
+                                           (label,)).fetchone()
+                row=matching(title)
+                if derived:
+                    base=title;index=2
+                    while row and row[1]!=body:
+                        title=f'{base} · {index}';index+=1
+                        row=matching(title)
                 if row and row[1]!=body:
                     raise NoteError('duplicate',f'Title exists. Revise note #{row[0]} to correct it')
                 i=row[0] if row else self._write(title,body,note.get('kind','fact'),now,note.get('links'),owner=owner)
