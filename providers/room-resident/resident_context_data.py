@@ -33,7 +33,7 @@ def room_turns(db,read_through):
                latestCoachMessageId=(latest.get('coach') or {}).get('id'),
                latestResidentMessageId=(outgoing or {}).get('id'),
                perceivedThroughId=read_through,incomingAfterLastResidentMessage=since,
-               meaning='Actual Room conversation chronology. Perceived means input was received by a thought, not that you sent a reply. These incoming messages occurred after your latest actual Room message, if any. They are conversation, not assignments or required actions. room_message sends directly to Room participants without Android.')
+               meaning='Actual Room conversation chronology. Perceived means input was received by a thought, not that you sent a reply. These incoming messages occurred after your latest actual Room message, if any. These are conversation records; a message can contain a request, question or remark. The chronology is not a list of required actions. The separately reported current request remains available. room_message sends directly to Room participants without Android.')
     return state,list(latest.values())
 
 
