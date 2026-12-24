@@ -144,6 +144,7 @@ public final class RoomCapture {
             ByteArrayOutputStream bytes=new ByteArrayOutputStream(200000);
             BufferedReader input=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
             int failures=0;
+            String lastEmpty="";
             for(;;){
                 long start=System.nanoTime();
                 if(input.ready()){
@@ -161,11 +162,14 @@ public final class RoomCapture {
                 bytes.reset();
                 try {
                     String component=foreground(atm);
-                    if(component.isEmpty()||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException();
+                    if(component.isEmpty())throw new IOException("foreground unavailable");
+                    if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked");
                     bitmap=call(ui,"takeScreenshot");
                     Object root=call(ui,"getRootInActiveWindow");
-                    if(root==null||bitmap==null||!component.startsWith(value(root,"getPackageName")+"/")
-                            ||!component.equals(foreground(atm)))throw new IOException();
+                    if(root==null)throw new IOException("accessibility root unavailable");
+                    if(bitmap==null)throw new IOException("screenshot unavailable");
+                    if(!component.startsWith(value(root,"getPackageName")+"/"))throw new IOException("accessibility root differs from foreground");
+                    if(!component.equals(foreground(atm)))throw new IOException("foreground changed during capture");
                     int width=(Integer)call(bitmap,"getWidth"), height=(Integer)call(bitmap,"getHeight");
                     StringBuilder xml=new StringBuilder().append(component).append('\n').append(width)
                         .append(' ').append(height).append("\n<hierarchy>");
@@ -177,11 +181,16 @@ public final class RoomCapture {
                         xml.setLength(prefix);
                         xml.append("<node password=\"true\"/>");
                     }
-                    if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException();
-                    if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException();
+                    if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked during capture");
+                    if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException("screenshot compression failed");
                     meta=xml.append("</hierarchy>").toString().getBytes("UTF-8");
                     failures=0;
-                } catch(IOException e){bytes.reset();}
+                    if(!lastEmpty.isEmpty()){System.err.println("Room capture recovered");lastEmpty="";}
+                } catch(IOException e){
+                    bytes.reset();
+                    String why=Objects.toString(e.getMessage(),"native I/O failure");
+                    if(!why.equals(lastEmpty)){System.err.println("Room capture empty: "+why);lastEmpty=why;}
+                }
                 catch(Exception e){
                     bytes.reset();
                     if(failures++==0)e.printStackTrace(System.err);

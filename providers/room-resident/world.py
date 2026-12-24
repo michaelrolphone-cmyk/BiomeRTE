@@ -665,7 +665,7 @@ class World:
         return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
 
     def online(self,now):
-        return self.device.current(now) is not None or self.app_online(now)
+        return self.device.connected() or (not self.device.session_managed and self.app_online(now))
 
     def fresh(self,now):
         return self.frame_seen is not None and 0 <= now-self.frame_seen < 5
@@ -709,7 +709,7 @@ class World:
         reconsider=bool(held and t.get('status') in ('blocked','waiting') and not goal.get('closed')
                         and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
         autonomous=getattr(self,'autonomous_resident',False)
-        if (ui and (autonomous or self.s['phoneHeld']) and not self.device.await_next and not self.device.manual
+        if (ui and self.device.live_observation() and (autonomous or self.s['phoneHeld']) and not self.device.await_next and not self.device.manual
                 and (autonomous or (not held or reconsider) and not t.get('proof'))):
             a['phone']=android.targets(ui)
         if 'text' in a:
@@ -844,7 +844,7 @@ class World:
                 raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
-            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now),phone_independent=resident)
+            a=motion(s,d,now,self.online(now),self.fresh(now),self.device.current(now) if self.device.live_observation() else None,phone_independent=resident)
             if not resident:purpose.guard(s,d,a)
             if resident:
                 import resident_working_memory
@@ -1288,6 +1288,17 @@ class World:
             if not self.s['paused']: raise ValueError('Use Take control for manual gestures')
             self.device.queue(data,now)
 
+    def handset_disconnected(self, session, now):
+        with self.lock,self.db:
+            if not self.device.detach(session):return False
+            self.phone_seen=None
+            a=self.s['activity']
+            if a and a['action']=='phone':
+                if a.get('issued'):a['outcomeUncertain']=True
+                self.finish(now,'Android disconnected; outcome unknown' if a.get('issued') else 'Android disconnected before input')
+            self.persist()
+            return True
+
     def handset(self, data, now):
         # The app and the device have independent heartbeats. Only the
         # sidecar can pull gestures. An issued touch must never be replayed.
@@ -1479,8 +1490,9 @@ class World:
             p.pop('roomRevision')
             p.pop('handset',None)
             ui=self.device.current(now)
-            if ui and 'phone' in p['available']:
+            if ui and ('phone' in p['available'] or (getattr(self,'autonomous_resident',False) and self.device.session_managed)):
                 p['android']={k:v for k,v in ui.items() if k not in ('view','surface')}
+                p['android']['online']=self.device.live_observation()
             visible=[]
             layout=places(p)
             for name,(x,z,h) in layout.items():

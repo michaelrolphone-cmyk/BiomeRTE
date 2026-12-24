@@ -102,8 +102,10 @@ def run(args):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port):
+            with phone.tunnel(relay.server_port), bridge.HandsetSession(phone.token,'physical') as lifecycle:
                 idle(args.data)
+                phone.lifecycle=lifecycle
+                lifecycle.ensure()
                 phone.activate()
                 print("USB Room connected. Press Ctrl-C to disconnect.", flush=True)
                 check = time.monotonic()
@@ -112,6 +114,7 @@ def run(args):
                         if not phone.owns_tunnel():
                             raise RuntimeError("USB tunnel changed, disconnecting")
                         check = time.monotonic() + 5
+                    lifecycle.ensure()
                     if not phone.locked():
                         phone.poll()
         finally:

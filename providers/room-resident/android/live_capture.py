@@ -68,7 +68,7 @@ class Capture:
                 break
             time.sleep(.25)
         self.proc=subprocess.Popen(["adb","-s",phone.serial,"shell","-T",
-            command+" exec app_process /system/bin RoomCapture"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            command+" exec app_process /system/bin RoomCapture"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=None)
         self.lock=threading.Condition()
         self.latest=None
         self.editor_latest=None

@@ -1066,6 +1066,34 @@ class Handset:
         self.manual = None
         self.result = ''
         self.await_next = False
+        self.session = None
+        self.session_managed = False
+        self.session_observed = False
+
+    def attach(self, session):
+        if self.session is not None:return False
+        self.session_managed = True
+        self.session = session
+        self.session_observed = False
+        return True
+
+    def detach(self, session):
+        if self.session != session:return False
+        self.session = None
+        self.session_observed = False
+        if self.manual:
+            issued=self.manual.get('issued')
+            self.manual = None
+            self.result = ('Android disconnected; check the outcome before repeating' if issued
+                           else 'Android disconnected before input')
+        self.await_next = False
+        return True
+
+    def connected(self):
+        return self.session is not None if self.session_managed else self.seen is not None
+
+    def live_observation(self):
+        return self.connected() and (not self.session_managed or self.session_observed)
 
     def current(self, now):
         if self.seen is not None:
@@ -1073,11 +1101,12 @@ class Handset:
 
     def public(self, now):
         ui = self.current(now)
-        if not ui: return None
+        if not ui or not self.live_observation(): return None
         return dict({k:v for k,v in ui.items() if k!='nodes'},
                     busy=bool(self.manual or self.await_next),result=self.result)
 
     def queue(self, data, now):
+        if not self.live_observation():raise ValueError('Android has no active observation')
         if self.manual or self.await_next: raise ValueError('Wait for Android to refresh')
         fields = plan(self.current(now), data, owner=True)
         self.manual = dict(id=uuid.uuid4().hex,action='phone',target=data['target'],**fields,
@@ -1092,6 +1121,7 @@ class Handset:
     def update(self, data, now):
         self.ui = observation(data)
         self.seen = now
+        if self.session is not None:self.session_observed = True
         self.await_next = False
         if self.manual and self.manual['target'] not in ('type','replace') and self.manual['expires'] <= now:
             self.complete('Android timed out. Check the screen before retrying.')

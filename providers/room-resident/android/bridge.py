@@ -64,6 +64,44 @@ class API(http.client.HTTPConnection):
         self.sock.connect(ENDPOINT)
 
 
+class HandsetSession:
+    """Own connection presence independently of observation cadence."""
+    def __init__(self, token, mode):
+        self.token,self.mode=token,mode
+        self.conn=self.response=None
+        self.ident=None
+
+    def ensure(self):
+        import select
+        if self.response is not None:
+            if self.response.fp is not None and not select.select([self.response.fp],[],[],0)[0]:
+                return
+            self.close()
+        conn=API('127.0.0.1',timeout=6)
+        try:
+            body=json.dumps({'device':self.mode}).encode()
+            conn.request('POST','/api/handset/session',body=body,headers={
+                'Authorization':'Bearer '+self.token,'Content-Type':'application/json','Connection':'close'})
+            response=conn.getresponse()
+            ident=response.getheader('X-Handset-Session','')
+            if response.status!=200 or not re.fullmatch(r'[a-f0-9]{32}',ident) or response.read(1)!=b'1':
+                response.close()
+                raise OSError('Room handset session not accepted')
+            self.conn,self.response=conn,response
+            self.ident=ident
+        except BaseException:
+            conn.close()
+            raise
+
+    def close(self):
+        if self.response is not None:self.response.close()
+        if self.conn is not None:self.conn.close()
+        self.response=self.conn=self.ident=None
+
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()
+
+
 def call(token, method, path, data=None, mime=None, source=None, view=None, participants=False):
     headers = {"Authorization": "Bearer " + token, "Connection": "close"}
     if mime:
@@ -218,6 +256,7 @@ class Handset:
         self.refresh_at = 0.
         self.receipt = self.installing = self.editing = None
         self.pending = False
+        self.lifecycle = None
         self.worker = ThreadPoolExecutor(max_workers=1)
 
     def adb(self, *args, timeout=10, stdin=None):
@@ -277,6 +316,7 @@ class Handset:
             raise OSError(f"Room rejected screen with HTTP {code}")
 
     def post(self, path, obj):
+        if path=='/api/handset' and self.lifecycle:obj=dict(obj,sessionId=self.lifecycle.ident)
         code, _, data = call(self.token, "POST", path,
                              json.dumps(obj, ensure_ascii=False).encode(), "application/json")
         if path == "/api/ack" and code == 409:
@@ -423,6 +463,7 @@ class Handset:
                          canCompose=not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
                          catalog=catalog.apps() if catalog else [])
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
+            if self.lifecycle:state['sessionId']=self.lifecycle.ident
             meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
             payload=len(meta).to_bytes(4,"big")+meta+frame
             code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
@@ -482,6 +523,8 @@ def main():
     if mode in ("physical", "play"):
         sys.exit("Use the host launcher with an explicitly selected phone")
     device = Handset(token, mode)
+    lifecycle=HandsetSession(token,mode)
+    device.lifecycle=lifecycle
     camera = emu = None
     if mode not in ("redroid", "physical"):
         camera = Camera(token)
@@ -516,9 +559,11 @@ def main():
                 if b"tcp:8765 tcp:18765" not in device.adb("reverse", "--list"):
                     device.connect()
                 check_at = time.monotonic() + 15
+            lifecycle.ensure()
             device.poll()
             time.sleep(.5)
         except (RuntimeError, subprocess.TimeoutExpired, OSError, http.client.HTTPException) as problem:
+            lifecycle.close()
             if isinstance(problem, (RuntimeError, subprocess.TimeoutExpired)):
                 if connected:
                     disconnected_at = time.monotonic()

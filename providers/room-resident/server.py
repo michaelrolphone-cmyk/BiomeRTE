@@ -378,6 +378,7 @@ class Resident(LiveView):
 
     def display(self,now):
         ui=self.world.device.current(now)
+        if self.world.device.session_managed and not self.world.device.live_observation():return None
         if self.screen and now-self.screen_at<12:
             if not self.screen_view or (ui and self.screen_view==ui['view'] and not ui['sensitive']):
                 return self.screen
@@ -895,6 +896,36 @@ class Handler(BaseHTTPRequestHandler):
                             w.frame_action=a['id']
             return self.reply()
         if role=='phone':
+            if verb=='POST' and p=='/api/handset/session':
+                # The authenticated bridge owns a local transport socket.
+                # EOF marks disconnection independently of screen or thought age.
+                mode=self.data().get('device')
+                if mode not in ('play','physical','redroid','kvm','tcg'):raise ValueError('Invalid handset device')
+                import uuid
+                session=uuid.uuid4().hex
+                with w.lock:
+                    if not w.device.attach(session):return self.reply(409,{'error':'another handset is connected'})
+                try:
+                    self.close_connection=True
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/octet-stream')
+                    self.send_header('Cache-Control','no-store')
+                    self.send_header('Connection','close')
+                    self.send_header('X-Handset-Session',session)
+                    self.end_headers()
+                    self.wfile.write(b'1');self.wfile.flush()
+                    self.connection.settimeout(None)
+                    self.rfile.read(1)
+                except (OSError,EOFError):
+                    pass
+                finally:
+                    with w.lock:
+                        if w.handset_disconnected(session,time.time()):
+                            service.screen=None
+                            service.screen_view=None
+                            service.screen_at=0
+                            service.phone_ready.set()
+                return
             if verb=='POST' and p=='/api/owner-preview':
                 frame=self.body(4500000)
                 with w.lock:
@@ -916,6 +947,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     state=self.data(65536)
                 with w.lock:
+                    if w.device.session_managed and (not w.device.session or state.get('sessionId')!=w.device.session):
+                        return self.reply(409,{'error':'handset session changed'})
                     at=time.time()
                     result=w.handset(state,at)
                     service.owner_touch.poll(w,result)

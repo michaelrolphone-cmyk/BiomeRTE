@@ -471,8 +471,10 @@ def serve(phone, a, proc, stop):
         relay.token, relay.camera = phone.token, None
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         try:
-            with phone.tunnel(relay.server_port), live_capture.session(phone,a) as ensure_stream:
+            with phone.tunnel(relay.server_port), live_capture.session(phone,a) as ensure_stream, bridge.HandsetSession(phone.token,'play') as lifecycle:
                 selected(phone, a)
+                phone.lifecycle=lifecycle
+                lifecycle.ensure()
                 phone.activate()
                 print("Play handset paired. Check Android in the room.", flush=True)
                 last = time.monotonic()
@@ -486,11 +488,13 @@ def serve(phone, a, proc, stop):
                             if not phone.owns_tunnel():
                                 phone.connect()
                             check=time.monotonic()+5
+                        lifecycle.ensure()
                         ensure_stream()
                         if phone.capture_stream or not phone.locked():
                             phone.poll()
                         last = time.monotonic()
                     except TRANSPORT:
+                        lifecycle.close()
                         if time.monotonic()-last >= 60:
                             raise RuntimeError("No verified handset contact for 60 seconds")
                         stop.wait(2)
