@@ -4,7 +4,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const form=$('#training-upload'), files=$('#training-files'), count=$('#training-count'), trigger=$('#training-trigger');
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null;
   const sources=new Map(),edits=new Set(),errors=new Map();
-  const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false;
+  const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path)).json();
   const note=text=>{status.textContent=text};
@@ -209,30 +209,56 @@ export function mountTraining(api,resourceBudget=()=>null){
   }
   function trainingEstimate(){
     if(!datasetSelect)return;
-    const selected=datasets.find(d=>d.id===datasetSelect.value),epochs=Number($('#training-epochs').value);
-    $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
-    runStart.disabled=!selected||startingRun;
+    const selected=datasets.find(d=>d.id===datasetSelect.value),epochs=Number($('#training-epochs').value),mode=modeSelect?.value||'new';
+    const parent=parents.find(x=>x.value===parentSelect?.value),fromParent=mode!=='new';
+    if(modeSelect){
+      $('#training-parent-row').hidden=!fromParent;
+      $('#training-history-row').hidden=!fromParent;
+      $('#training-model-name-row').hidden=mode==='continue';
+      const rank=$('#training-rank');rank.disabled=fromParent;
+      if(fromParent&&parent)rank.value=parent.rank;
+      const replay=fromParent&&historySelect.checked;
+      const help=fromParent?(parent?'Saved weights initialize a new run with a fresh optimizer. Original version is preserved.'+(replay?' Earlier samples are included; duplicate frame IDs are counted once.':' New samples only may shift earlier learned features.')+(selected&&selected.trigger!==parent.trigger?' The selected dataset has a different trigger word than the parent.':''):'Choose a completed adapter or saved checkpoint.'):'Starts a separate model from the base weights.';
+      $('#training-lineage-help').textContent=help;
+      runStart.textContent=mode==='continue'?'Continue selected model':mode==='fork'?'Train a model fork':'Start new model training';
+      $('#training-estimate').textContent=selected?(replay&&parent?'Up to '+(selected.count+parent.historyImageCount)+' unique images × '+epochs+' epochs (actual count on receipt).':selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates.')+' Saves a checkpoint each epoch.':'Prepare a dataset before training.';
+    }else $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
+    runStart.disabled=!selected||startingRun||(fromParent&&!parent);
   }
   function renderRuns(data){
     datasets=data.datasets||[];
     const sig=JSON.stringify(datasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt]));
     if(sig!==datasetSignature){const previous=datasetSelect.value;datasetSignature=sig;datasetSelect.replaceChildren();for(const d of datasets){const opt=node('option',d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString());opt.value=d.id;datasetSelect.append(opt)}datasetSelect.value=datasets.some(d=>d.id===previous)?previous:(datasets.at(-1)?.id||'')}
+    const runs=data.runs||[];
+    if(parentSelect){
+      parents=runs.flatMap(j=>{
+        const name=j.modelName||('Model '+j.id.slice(0,8)),version=j.modelVersion||1,
+          base={id:j.id,rank:j.settings.rank,trigger:j.trigger||'',historyImageCount:j.historyImageCount||j.images||0};
+        const checkpoints=(j.savedCheckpoints||[]).map(step=>({...base,value:j.id+':'+step,step,label:name+' · v'+version+' · checkpoint '+step}));
+        return j.adapterReady?[{...base,value:j.id+':final',step:null,label:name+' · v'+version+' · final adapter'},...checkpoints]:checkpoints;
+      });
+      const signature=JSON.stringify(parents);
+      if(signature!==parentSignature){const previous=parentSelect.value;parentSignature=signature;parentSelect.replaceChildren();
+        for(const entry of parents){const opt=node('option',entry.label);opt.value=entry.value;parentSelect.append(opt)}
+        parentSelect.value=parents.some(x=>x.value===previous)?previous:(parents[0]?.value||'');
+      }
+    }
     trainingEstimate();
-    const runs=data.runs||[],next=JSON.stringify(runs);
+    const next=JSON.stringify(runs);
     if(next===runSignature)return;runSignature=next;runsNode.replaceChildren();
     for(const job of runs){
       const box=node('article');box.className='training-source';const phase=job.checkpointTest?'Checkpoint test (training will resume)':{queued:'Queued',waiting:'Waiting for exclusive model memory',running:'Training',complete:'Adapter saved',failed:'Failed',stopped:'Stopped'}[job.status]||job.status;
-      box.append(node('h4',phase+' · '+job.images+' images · '+job.settings.epochs+' epochs'),node('p',job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
+      box.append(node('h4',(job.modelName||('Model '+job.id.slice(0,8)))+' · v'+(job.modelVersion||1)+' · '+phase),node('p',job.images+' images · '+job.settings.epochs+' epochs'+(job.parentRun?' · '+(job.trainingMode==='fork'?'Fork':'Continuation')+' from '+job.parentRun.slice(0,8)+(job.parentCheckpoint?' checkpoint '+job.parentCheckpoint:' final adapter'):'')),node('p',job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
       if(job.checkpointTest||['queued','waiting','running'].includes(job.status)){const stop=node('button','Stop this training run');stop.type='button';stop.onclick=async()=>{try{await post('/api/training/run/'+job.id+'/stop',{});runFeedback.textContent='Stop requested. Existing checkpoints retained.';await refresh()}catch(e){runFeedback.textContent='Stop not confirmed: '+e.message}};box.append(stop)}
       if(job.adapterReady){const save=node('button','Download trained LoRA adapter');save.type='button';save.onclick=async()=>{try{save.disabled=true;const resp=await api('/api/training/run/'+job.id+'/adapter'),blob=await resp.blob(),url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download='Room-LoRA-'+job.id+'.safetensors';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){runFeedback.textContent='Download failed: '+e.message}finally{save.disabled=false}};box.append(save)}
       runsNode.append(box)
     }
   }
   if(datasetSelect){
-    datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;
+    datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;if(modeSelect){modeSelect.onchange=trainingEstimate;parentSelect.onchange=trainingEstimate;historySelect.onchange=trainingEstimate;}
     runStart.onclick=async()=>{if(startingRun)return;startingRun=true;trainingEstimate();
       try{
-        await flush();const params={dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
+        await flush();const mode=modeSelect?.value||'new',parent=parents.find(x=>x.value===parentSelect?.value);const params={trainingMode:mode,modelName:mode==='continue'?'':(modelName?.value||''),parentRun:mode==='new'?null:parent?.id,parentCheckpoint:mode==='new'?null:parent?.step,includeHistory:mode!=='new'&&!!historySelect?.checked,dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
         const signature=JSON.stringify(params);if(trainRequest?.signature!==signature)trainRequest={signature,id:crypto.randomUUID().replaceAll('-','')};
         runFeedback.textContent='Requesting training; waiting for the Mac receipt…';
         const job=await post('/api/training/train',{...params,requestId:trainRequest.id});trainRequest=null;

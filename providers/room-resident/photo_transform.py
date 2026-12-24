@@ -36,7 +36,7 @@ class PhotoJobs(Jobs):
                     stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
     def options(self):
-        return [dict(id=j["id"],trigger=j.get("trigger",""),label="Trained LoRA "+j["id"][:8])
+        return [dict(id=j["id"],trigger=j.get("trigger",""),label=Jobs.lineage(j)["modelName"]+" · v"+str(Jobs.lineage(j)["modelVersion"]))
                 for j in Jobs(self.data)._records() if j["kind"]=="train" and j["status"]=="complete"
                 and (Jobs(self.data).folder(j["id"])/"adapter.safetensors").is_file()]
 

@@ -122,6 +122,15 @@ class Jobs:
                         job["stepsCompleted"]=int(done);break
             except OSError:pass
         if job["kind"]=="train":
+            job.update(self.lineage(job))
+            job["savedCheckpoints"]=[x[0] for x in checkpoints(path)]
+            try:
+                names=set()
+                for prior in self.history_runs(job):
+                    manifest=json.loads((self.folder(prior["id"])/"dataset-manifest.json").read_text())
+                    names.update(x["image"] for x in manifest["frames"])
+                job["historyImageCount"]=len(names)
+            except (OSError,ValueError,KeyError):job["historyImageCount"]=job.get("images",0)
             checkpoint=latest_checkpoint(path)
             if checkpoint:job["checkpointSteps"]=checkpoint[0]
             job["adapterReady"]=(path/"adapter.safetensors").is_file() and job["status"]=="complete"
@@ -129,52 +138,111 @@ class Jobs:
                 job["stage"]="Camera-roll checkpoint test; training will resume automatically"
         return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
 
-    def queue_training(self,spec):
-        key=check_id(spec.get("requestId"));dataset_id=check_id(spec.get("dataset"))
-        source=self.data/"mflux-training"/"datasets"/dataset_id
-        if not source.is_dir() or source.is_symlink():raise ValueError("Prepared dataset not found")
-        manifest=json.loads((source/"manifest.json").read_text())
-        if manifest.get("id")!=dataset_id or not manifest.get("frames") or manifest.get("count")!=len(manifest["frames"]):
+    @staticmethod
+    def lineage(job):
+        return dict(modelId=job.get("modelId",job["id"]),modelName=job.get("modelName","Model "+job["id"][:8]),
+                    modelVersion=job.get("modelVersion",1),parentRun=job.get("parentRun"),
+                    parentCheckpoint=job.get("parentCheckpoint"),trainingMode=job.get("trainingMode","new"),
+                    includeHistory=job.get("includeHistory",False),datasetIds=job.get("datasetIds",[job["dataset"]] if job.get("dataset") else []))
+
+    @staticmethod
+    def dataset_rows(source,manifest):
+        if not manifest.get("frames") or manifest.get("count")!=len(manifest["frames"]):
             raise ValueError("Invalid prepared dataset manifest")
-        settings={}
-        for k,default in (("epochs",10),("rank",16),("resolution",768)):
-            value=spec.get(k,default)
-            if type(value)!=int or value<1:raise ValueError(k+" must be a positive integer")
-            settings[k]=value
-        rate=spec.get("learningRate",0.0001)
-        if type(rate) not in (int,float) or not math.isfinite(rate) or rate<=0:raise ValueError("Learning rate must be positive")
-        settings["learningRate"]=rate;settings["checkpointEvery"]=manifest["count"]
-        paths=[]
+        rows={}
         for frame in manifest["frames"]:
             name=frame.get("image")
             if not isinstance(name,str) or not re.fullmatch(r"[a-f0-9]{32}_\d+\.jpg",name):raise ValueError("Invalid prepared image name")
             image=source/name;caption=image.with_suffix(".txt")
             if image.is_symlink() or caption.is_symlink() or not image.is_file() or not caption.is_file():raise ValueError("Prepared image or caption missing")
-            text=caption.read_text()
-            if text!=frame.get("caption") or not text.strip():raise ValueError("Prepared caption missing or changed")
-            paths.append((image,caption))
-        if len({im.name for im,_ in paths})!=manifest["count"]:raise ValueError("Duplicate prepared image")
-        snapshot=model_snapshot()
-        executable("mflux-train")
+            if caption.read_text()!=frame.get("caption") or not frame["caption"].strip():raise ValueError("Prepared caption missing or changed")
+            if name in rows:raise ValueError("Duplicate prepared image")
+            rows[name]=(image,caption,frame)
+        return rows
+
+    def history_runs(self,parent):
+        lineage=[];seen=set()
+        while parent:
+            key=parent["id"]
+            if key in seen:raise ValueError("Invalid model ancestry")
+            seen.add(key);lineage.append(parent)
+            parent=self.read(parent["parentRun"]) if parent.get("parentRun") else None
+        return list(reversed(lineage))
+
+    def queue_training(self,spec):
+        key=check_id(spec.get("requestId"));dataset_id=check_id(spec.get("dataset"))
+        source=self.data/"mflux-training"/"datasets"/dataset_id
+        if not source.is_dir() or source.is_symlink():raise ValueError("Prepared dataset not found")
+        manifest=json.loads((source/"manifest.json").read_text())
+        if manifest.get("id")!=dataset_id:raise ValueError("Invalid dataset identity")
+        mode=spec.get("trainingMode","new")
+        if mode not in ("new","continue","fork"):raise ValueError("Choose new, continue or fork")
+        parent_id=spec.get("parentRun") or None
+        parent_step=spec.get("parentCheckpoint")
+        if mode=="new" and (parent_id or parent_step is not None):raise ValueError("New models do not have a parent")
+        if mode!="new" and not parent_id:raise ValueError("Choose a parent model version")
+        history=spec.get("includeHistory",False)
+        if type(history)!=bool or (mode=="new" and history):raise ValueError("Choose a parent for previous samples")
+        requested_name=spec.get("modelName","")
+        if not isinstance(requested_name,str):raise ValueError("Model name must be text")
+        requested_name=requested_name.strip()
+        parent=self.read(check_id(parent_id)) if parent_id else None
+        source_adapter=None;source_checkpoint=None
+        if parent:
+            if parent["kind"]!="train":raise ValueError("Choose a training version")
+            if parent_step is not None:
+                if type(parent_step)!=int or parent_step<=0:raise ValueError("Invalid parent checkpoint")
+                source_checkpoint=next((x for x in checkpoints(self.folder(parent_id)) if x[0]==parent_step),None)
+                if not source_checkpoint:raise ValueError("Saved parent checkpoint unavailable")
+            else:source_adapter=self.adapter(parent_id)
+        settings={}
+        for k,default in (("epochs",10),("rank",parent["settings"]["rank"] if parent else 16),("resolution",768)):
+            value=spec.get(k,default)
+            if type(value)!=int or value<1:raise ValueError(k+" must be a positive integer")
+            settings[k]=value
+        if parent and settings["rank"]!=parent["settings"]["rank"]:raise ValueError("Parent adapter rank must be preserved; choose a new model to change rank")
+        rate=spec.get("learningRate",0.0001)
+        if type(rate) not in (int,float) or not math.isfinite(rate) or rate<=0:raise ValueError("Learning rate must be positive")
+        settings["learningRate"]=rate
+        rows={};dataset_ids=[]
+        if history:
+            for prior in self.history_runs(parent):
+                folder=self.folder(prior["id"])
+                prior_manifest=json.loads((folder/"dataset-manifest.json").read_text())
+                rows.update(self.dataset_rows(folder/"dataset",prior_manifest))
+                for did in self.lineage(prior)["datasetIds"]:
+                    if did not in dataset_ids:dataset_ids.append(did)
+        rows.update(self.dataset_rows(source,manifest))
+        if dataset_id not in dataset_ids:dataset_ids.append(dataset_id)
+        settings["checkpointEvery"]=len(rows)
+        snapshot=model_snapshot();executable("mflux-train")
+        family=self.lineage(parent) if parent else None
+        model_id=family["modelId"] if mode=="continue" else key
+        model_name=family["modelName"] if mode=="continue" else requested_name or ((family["modelName"]+" fork") if family else "Model "+key[:8])
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if job["kind"]!="train" or job["dataset"]!=dataset_id or job["settings"]!=settings:raise ValueError("Job receipt conflict")
+                if (job["kind"],job["dataset"],job["settings"],job.get("trainingMode","new"),job.get("parentRun"),job.get("parentCheckpoint"),job.get("includeHistory",False),job.get("modelName","Model "+key[:8]))!=("train",dataset_id,settings,mode,parent_id,parent_step,history,model_name):raise ValueError("Job receipt conflict")
                 return job
-            for job in self._records():
-                if job["kind"]=="train" and job["status"] in ACTIVE and job["dataset"]==dataset_id and job["settings"]==settings:
-                    return job
+            version=1+max((self.lineage(j)["modelVersion"] for j in self._records() if j["kind"]=="train" and self.lineage(j)["modelId"]==model_id),default=0)
             path.mkdir(mode=0o700);inputs=path/"dataset";inputs.mkdir(mode=0o700)
             try:
-                for image,caption in paths:
+                for image,caption,_ in rows.values():
                     os.link(image,inputs/image.name);shutil.copyfile(caption,inputs/caption.name)
-                atomic_json(path/"dataset-manifest.json",manifest)
+                selected=dict(manifest,frames=[frame for _,_,frame in rows.values()],count=len(rows),datasetIds=dataset_ids)
+                atomic_json(path/"dataset-manifest.json",selected)
+                if parent:
+                    adapter_path=path/"parent-adapter.safetensors"
+                    if source_checkpoint:extract_checkpoint_adapter(source_checkpoint,adapter_path)
+                    else:shutil.copyfile(source_adapter,adapter_path)
+                    validate_adapter(adapter_path,settings["rank"])
                 atomic_json(path/"train.json",config_for(inputs,path/"output",settings,snapshot))
                 now=time.time();job=dict(id=key,kind="train",dataset=dataset_id,created=now,updated=now,status="queued",
                     stage="Queued for local training",settings=settings,model=MODEL,quantization=4,trigger=manifest.get("trigger",""),
-                    images=manifest["count"],totalSteps=settings["epochs"]*manifest["count"],stepsCompleted=0,
-                    error="",stopRequested=False)
+                    images=len(rows),totalSteps=settings["epochs"]*len(rows),stepsCompleted=0,error="",stopRequested=False,
+                    trainingMode=mode,modelId=model_id,modelName=model_name,modelVersion=version,parentRun=parent_id,
+                    parentCheckpoint=parent_step,includeHistory=history,datasetIds=dataset_ids)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -249,15 +317,28 @@ def latest_checkpoint(path):
     matches=checkpoints(path)
     return matches[-1] if matches else None
 
+def validate_adapter(path,rank=None):
+    with path.open("rb") as fp:
+        size=int.from_bytes(fp.read(8),"little")
+        if not 2<=size<=path.stat().st_size-8:raise ValueError("Invalid LoRA safetensors header")
+        tensors=json.loads(fp.read(size))
+    loras={k:v for k,v in tensors.items() if k!="__metadata__" and "lora" in k.lower()}
+    if not loras:raise ValueError("Checkpoint has no LoRA tensors")
+    if rank is not None:
+        meta=tensors.get("__metadata__",{})
+        if meta.get("model") not in (None,MODEL):raise ValueError("Parent adapter base model is incompatible")
+        for k,v in loras.items():
+            dims=v.get("shape",[])
+            if len(dims)!=2 or (k.endswith("lora_A.weight") and dims[0]!=rank) or (k.endswith("lora_B.weight") and dims[1]!=rank):
+                raise ValueError("Parent adapter rank does not match its training configuration")
+    return tensors
+
+
 def extract_checkpoint_adapter(result,destination):
     step,checkpoint,name=result
     tmp=destination.with_name(destination.name+"."+uuid.uuid4().hex+".tmp")
     with zipfile.ZipFile(checkpoint) as z,z.open(name) as src,tmp.open("wb") as dst:shutil.copyfileobj(src,dst)
-    with tmp.open("rb") as fp:
-        size=int.from_bytes(fp.read(8),"little")
-        if not 2<=size<=tmp.stat().st_size-8:raise ValueError("Invalid LoRA safetensors header")
-        tensors=json.loads(fp.read(size))
-        if not any(k!="__metadata__" and "lora" in k.lower() for k in tensors):raise ValueError("Checkpoint has no LoRA tensors")
+    validate_adapter(tmp)
     os.replace(tmp,destination)
     return step
 
@@ -282,7 +363,11 @@ def execute_training(jobs,job):
     checkpoint=latest_checkpoint(path)
     if checkpoint and checkpoint[0]>=job["totalSteps"]:
         steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
-    args=[cmd,"--resume",str(checkpoint[1])] if checkpoint else [cmd,"--config",str(path/"train.json")]
+    if checkpoint:args=[cmd,"--resume",str(checkpoint[1])]
+    elif job.get("parentRun"):
+        python=Path(cmd).resolve().parent/"python"
+        args=[str(python),str(Path(__file__).with_name("mflux_warm_start.py")),"--config",str(path/"train.json"),"--adapter",str(path/"parent-adapter.safetensors")]
+    else:args=[cmd,"--config",str(path/"train.json")]
     jobs.change(key,stage="Validating training configuration",status="waiting")
     check=subprocess.run([*args,"--dry-run"],cwd=path,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
     if check.returncode:raise ValueError("MFLUX training configuration validation failed")
