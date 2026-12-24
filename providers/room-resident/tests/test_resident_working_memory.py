@@ -78,6 +78,7 @@ class WorkingMemory(unittest.TestCase):
         service.cycle.record.side_effect=RuntimeError('Resident effect does not match the pending action')
         calls=[]
         def model(config,observation,**kwargs):
+            bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);observation=bundle['observation']
             calls.append(observation)
             if len(calls)>1:stop.set();return {'action':'wait','target':''}
             return {'action':'sit','target':'','intent':'Sit to rest',
@@ -113,6 +114,7 @@ class WorkingMemory(unittest.TestCase):
             display=lambda now:None)
         calls=[]
         def model(config,observation,**kwargs):
+            bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);observation=bundle['observation']
             calls.append(observation)
             if len(calls)>1:stop.set();return {'action':'wait','target':''}
             return {'action':'look','target':'unavailable-test-object','intent':'Inspect an object',
@@ -132,6 +134,7 @@ class WorkingMemory(unittest.TestCase):
             display=lambda now:None)
         calls=[];body='I saw the brush on the vanity. Next I can try to move it.'
         def model(config,observation,**kwargs):
+            bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);observation=bundle['observation']
             calls.append(observation)
             if len(calls)>1:stop.set();return {'action':'wait','target':''}
             return {'action':'sit','target':'','note':{'kind':'skill','body':body}}
@@ -149,6 +152,7 @@ class WorkingMemory(unittest.TestCase):
             display=lambda now:None)
         calls=[]
         def model(config,observation,**kwargs):
+            bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);observation=bundle['observation']
             calls.append(observation)
             if len(calls)>1:stop.set();return {'action':'wait','target':''}
             return {'action':'memory','target':'save','note':{'title':'Independent note','body':'A physical movement does not prevent learning.'}}

@@ -260,50 +260,57 @@ PRESENTATION="""
 You care about looking presentable. While absorbed in an activity, minor shifts can settle and free-hand reflexes can help. Quietly notice your outfit, hair, makeup and expression every turn, especially before a photo or performance. In clothingFit compare at with prefer in millimetres [up, outward]. Outward applies to straps. hairFit shows percentages of hair falling in front of or behind each shoulder. Stale readings are memories. Use lastKnownMillimetres or lastMeasured with ageSeconds to recall how things last sat. When stale or unavailable, current placement is unknown. Wait for fresh feedback before acting on a suspected slip or assuming a correction worked. Your hands make small fit corrections as you move. Let fabric settle and consider your appearance alongside your other interests. Groom when it matters to you. Keep measurements private and out of messages and profile fields."""
 
 
-def _infer(body,headers,guide,context,kind,service,attachments=()):
-    # Slot acquisition and the first pose pass can both take longer than the
-    # lifetime of a sensor reading. Refresh immediately before every request.
-    context=dict(context)
-    context.pop('fitMotion',None)  # renderer animation phase expires quickly
-    context.pop('outfitDescription',None)
-    if service:
-        w=service.world
-        # Only the service knows if both readings are still current. Its
-        # bounded refresh needs the world lock free to receive new samples.
-        ready=getattr(service,'sense_ready',None)
-        if callable(ready):
-            ready()
-        with w.lock:
-            context.update({key:w.s[key] for key in APPEARANCE if key in w.s})
-            context.update(w.appearance(time.time()))
-            if 'energy' in w.s and 'posture' in w.s:
-                context.update(energy=round(w.s['energy'],3),energySense=comfort.energy_sense(w.s))
-            if 'makeupStrokes' in w.s:
-                context['makeupStrokeCount']=len(w.s['makeupStrokes'])
-    if context.get('outfit') in performance.WARDROBE or performance.outfit_items(context.get('outfit')):
-        context['outfitDescription']=performance.wardrobe_description(context['outfit'])
-    fit=context.setdefault('clothingFit',dict(status='unavailable'))
-    hair=context.setdefault('hairFit',dict(status='unavailable'))
-    text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
-    awareness='' if kind=='resident_decision' else PRESENTATION
-    if kind in ('plan','preflight','owner_report','reply','effect_scope'):
-        awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
-                   'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
-                   'Judge progress against the actual owner request. Keep observations private.')
-    if 'energySense' in context and kind!='resident_decision':
-        awareness+=' Energy ranges from empty (0) to full (1). Quiet seated or reclining activities, including browsing, allow gradual recovery. Keep physical readings private.'
-    checking=kind=='preflight' and 'condition' in body['response_format']['json_schema']['schema']['properties']
-    if checking:
-        # Preserve the review decision and its evidence, not an essay about
-        # background sensors. Leave headroom for the closing JSON delimiter.
-        body['max_tokens']=max(256,body['max_tokens'])
-        awareness+=' Return one JSON object. Make condition a single observable requirement in at most 16 words. No rationale.'
-    body['messages']=[dict(role='system',content=guide+awareness),
-                      dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
-    if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
-        body=_compact_decision(body)
-    elif kind in ('plan','preflight') and isinstance(context.get('device'),dict):
-        body=_compact_planning(body)
+def _infer(body,headers,guide,context,kind,service,attachments=(),*,prepared=False,reserved=False):
+    if prepared:
+        # The coherent observation has already been serialized and measured.
+        # Do not mix in new sensors between token accounting and dispatch.
+        fit=context.get('clothingFit',{'status':'unavailable'})
+        hair=context.get('hairFit',{'status':'unavailable'})
+        checking=False
+    else:
+        # Slot acquisition and the first pose pass can both take longer than the
+        # lifetime of a sensor reading. Refresh immediately before every request.
+        context=dict(context)
+        context.pop('fitMotion',None)  # renderer animation phase expires quickly
+        context.pop('outfitDescription',None)
+        if service:
+            w=service.world
+            # Only the service knows if both readings are still current. Its
+            # bounded refresh needs the world lock free to receive new samples.
+            ready=getattr(service,'sense_ready',None)
+            if callable(ready):
+                ready()
+            with w.lock:
+                context.update({key:w.s[key] for key in APPEARANCE if key in w.s})
+                context.update(w.appearance(time.time()))
+                if 'energy' in w.s and 'posture' in w.s:
+                    context.update(energy=round(w.s['energy'],3),energySense=comfort.energy_sense(w.s))
+                if 'makeupStrokes' in w.s:
+                    context['makeupStrokeCount']=len(w.s['makeupStrokes'])
+        if context.get('outfit') in performance.WARDROBE or performance.outfit_items(context.get('outfit')):
+            context['outfitDescription']=performance.wardrobe_description(context['outfit'])
+        fit=context.setdefault('clothingFit',dict(status='unavailable'))
+        hair=context.setdefault('hairFit',dict(status='unavailable'))
+        text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
+        awareness='' if kind=='resident_decision' else PRESENTATION
+        if kind in ('plan','preflight','owner_report','reply','effect_scope'):
+            awareness=('\nAppearance sensors are background data. Automatic adjustments run independently. '
+                       'Do not make personal preferences, memories or unrelated sensor readings into prerequisites. '
+                       'Judge progress against the actual owner request. Keep observations private.')
+        if 'energySense' in context and kind!='resident_decision':
+            awareness+=' Energy ranges from empty (0) to full (1). Quiet seated or reclining activities, including browsing, allow gradual recovery. Keep physical readings private.'
+        checking=kind=='preflight' and 'condition' in body['response_format']['json_schema']['schema']['properties']
+        if checking:
+            # Preserve the review decision and its evidence, not an essay about
+            # background sensors. Leave headroom for the closing JSON delimiter.
+            body['max_tokens']=max(256,body['max_tokens'])
+            awareness+=' Return one JSON object. Make condition a single observable requirement in at most 16 words. No rationale.'
+        body['messages']=[dict(role='system',content=guide+awareness),
+                          dict(role='user',content=[dict(type='text',text=text),*attachments] if attachments else text)]
+        if kind=='decision' and guide.startswith(SYSTEM) and len(guide)+len(text)>24000:
+            body=_compact_decision(body)
+        elif kind in ('plan','preflight') and isinstance(context.get('device'),dict):
+            body=_compact_planning(body)
     if service:
         with service.world.lock:
             # Public telemetry contains only counts and measurement availability.
@@ -321,7 +328,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=()):
     token=model_log.context.set((getattr(service,'data',None),kind))
     try:
         try:
-            if kind=='resident_decision' and service and getattr(service,'thought_budget',None):
+            if kind=='resident_decision' and service and getattr(service,'thought_budget',None) and not reserved:
                 import thought_budget
                 capacity,prompt=thought_budget.measure(body)
                 lane=context.get('thoughtLane',1)
@@ -2014,7 +2021,7 @@ def resident_context(observation):
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
-          'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady',
+          'room','objects','placement','ringLight','lamp','closetOpen','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
           'previousError','experienceReview','learnedSkills',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
@@ -2062,7 +2069,7 @@ def resident_learning_context(world,context,topic,depth):
     return context
 
 
-def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,service=None):
+def resident_payload(config,observation,eyes,photo,screen,instance,service):
     import resident_interface,thought_budget
     observation=resident_context(observation)
     actions=observation['available']
@@ -2079,15 +2086,67 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
             if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
         if screen and 'phone' in actions:
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
+    wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
+    body=dict(model=instance,temperature=.69,stream=False,reasoning_effort=RESIDENT_DEPTHS[depth][0],thinking_budget_tokens=0 if depth=='quick' else wanted)
+    if config.get('structured',True):
+        body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':resident_interface.schema(actions,observation)}}
+    return body,guide,observation,content
+
+
+def resident_wire(body,guide,context,content):
+    # Same serialization as _infer, without a late partial sensor refresh.
+    context=dict(context)
+    context.pop('fitMotion',None)
+    context.pop('outfitDescription',None)
+    if context.get('outfit') in performance.WARDROBE or performance.outfit_items(context.get('outfit')):
+        context['outfitDescription']=performance.wardrobe_description(context['outfit'])
+    context.setdefault('clothingFit',dict(status='unavailable'))
+    context.setdefault('hairFit',dict(status='unavailable'))
+    text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
+    body['messages']=[dict(role='system',content=guide),
+                      dict(role='user',content=[dict(type='text',text=text),*content] if content else text)]
+    return body,context
+
+
+def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,refresh=None,on_dispatch=None):
+    import resident_interface,thought_budget
     slot,headers=model_access(config)
     with slot as instance:
-        wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
-        body=dict(model=instance,temperature=.69,stream=False,reasoning_effort=RESIDENT_DEPTHS.get(depth,RESIDENT_DEPTHS['reflect'])[0],thinking_budget_tokens=0 if depth=='quick' else wanted)
-        if config.get('structured',True):
-            body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':resident_interface.schema(actions,observation)}}
-        decision=resident_interface.decode(_infer(body,headers,guide,observation,'resident_decision',service,content))
-        # Preserve the room-style wire normalization used by the existing
-        # action executor, now after unpacking the selected operation.
+        if refresh is None:
+            body,guide,context,content=resident_payload(config,observation,eyes,photo,screen,instance,service)
+            reply=_infer(body,headers,guide,context,'resident_decision',service,content)
+        else:
+            # The callback returns one immutable world/controls/frame bundle.
+            # First measure after model-slot admission; then rebuild after the
+            # cache grant, and resize to the actual outgoing request.
+            pool=service.thought_budget
+            bundle=refresh()
+            def build(b):
+                body,guide,context,content=resident_payload(config,b['observation'],b['eyes'],photo,b['screen'],instance,service)
+                body,context=resident_wire(body,guide,context,content)
+                capacity,prompt=thought_budget.measure(body)
+                return body,guide,context,content,capacity,prompt
+            candidate=build(bundle)
+            while True:
+                body,guide,context,content,capacity,prompt=candidate
+                lane=context.get('thoughtLane',1)
+                wanted=body.get('thinking_budget_tokens',0)
+                with pool.reserve(lane,capacity,prompt,wanted):
+                    bundle=refresh()
+                    candidate=build(bundle)
+                    body,guide,context,content,capacity,prompt=candidate
+                    wanted=body.get('thinking_budget_tokens',0)
+                    allowed=pool.adjust(lane,capacity,prompt,wanted)
+                    if allowed is not None:
+                        # Same bundle and exact measured body used for the
+                        # later action, receipt and working-memory merge.
+                        body['thinking_budget_tokens']=allowed
+                        if on_dispatch:on_dispatch(bundle)
+                        reply=_infer(body,headers,guide,context,'resident_decision',service,content,prepared=True,reserved=True)
+                        break
+                # Capacity changed. Do not hold the reservation while waiting
+                # on a larger fresh payload, or hold any world lock.
+        decision=resident_interface.decode(reply)
         decision=parse(json.dumps(decision,ensure_ascii=False))
         action=decision.get('action')
         if action=='room_message':
@@ -2101,8 +2160,8 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
         return decision
 
 
-def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,direct=False,autonomous=False):
-    if autonomous:return resident_choose(config,observation,eyes,photo,screen,service=service)
+def choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,direct=False,autonomous=False,refresh=None,on_dispatch=None):
+    if autonomous:return resident_choose(config,observation,eyes,photo,screen,service=service,refresh=refresh,on_dispatch=on_dispatch)
     observation=general_device_context(observation)
     objective=observation.get('phoneTask') or {}
     original_task=objective
@@ -2781,16 +2840,40 @@ def loop(service):
         service.brain['threads']=copy.deepcopy(slots)
     publish_threads()
     seed_depths=True
-    def think(ticket,topic,settings,observation,device,eyes,screen,epoch):
+    def think(ticket,topic,settings,metadata,epoch):
+        dispatched={}
+        def refresh():
+            now=time.time()
+            with world.lock,world.db:
+                if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
+                    raise ValueError('Resident thought interrupted before inference')
+                obs=world.observe(now)
+                if not obs.get('available') and world.s.get('activity'):
+                    obs['available']=world.choices(now)
+                device=world.device.current(now) if 'phone' in obs['available'] else None
+                if device and 'android' not in obs:
+                    obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
+                screen=service.display(now) if device and device.get('package')!=android.ROOM else None
+                eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
+                obs.update(metadata,resourceBudget=service.thought_budget.snapshot())
+                resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])
+                return dict(observation=copy.deepcopy(obs),device=copy.deepcopy(device),eyes=eyes,screen=screen)
+        def mark_dispatch(bundle):
+            with world.lock:
+                if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
+                    raise ValueError('Resident thought interrupted before inference')
+                dispatched.update(bundle)
         try:
-            decision=choose(settings,observation,eyes=eyes,screen=screen,service=service,autonomous=True)
-            results.put((ticket,topic,device,epoch,decision,None,observation))
-        except Exception as exc:results.put((ticket,topic,device,epoch,None,exc,{}))
+            decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
+            results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation']))
+        except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{}))
     def deliver(result):
         ticket,topic,device,epoch,decision,error,observation=result
         running.pop(ticket,None);now=time.time();lane=lanes.pop(ticket);slot=slots[lane]
         slot.update(status='idle',finished=now)
         with world.lock,world.db:
+            if epoch!=service.epoch or world.s['paused']:
+                slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
             mind=world.s.setdefault('residentMind',{})
             if error:
                 reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
@@ -2798,8 +2881,6 @@ def loop(service):
                 purpose.resident_event(world.s,dict(kind='thought feedback',attention=topic,observation=reason,at=now,confidence='observed failure'))
                 world.persist()
                 return
-            if epoch!=service.epoch or world.s['paused']:
-                slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
             world.acknowledge_room_observation(observation.get('incomingMessages',[]))
             import resident_working_memory
             intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
@@ -2844,8 +2925,14 @@ def loop(service):
                         observation=result,confidence='observed',at=now,intentionId=intention))
                 elif decision['action']=='phone':
                     decision['view']=android.decision_view(device,world.device.current(now),decision)
-                if not memory_only:
-                    # Attempt every chosen physical action against the actual world.
+                if not memory_only and decision['action'] in ('text','read'):
+                    # Separate correspondence transport; preserve the actual
+                    # originating observation and all concurrent body state.
+                    action=uuid.uuid4().hex
+                    resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
+                    receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
+                    thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
+                elif not memory_only:
                     action=world.begin(decision,now,resident=True)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')
@@ -2892,38 +2979,24 @@ def loop(service):
                 if free<=0:
                     if changed:world.persist()
                     continue
-                obs=world.observe(now)
-                # Active motion is a real observation, not a cognitive gate.
-                # Expose actual possible capabilities for independent thought;
-                # execution rechecks the real world at the time of the attempt.
-                if not obs.get('available') and world.s.get('activity'):
-                    obs['available']=world.choices(now)
-                device=world.device.current(now) if 'phone' in obs['available'] else None
-                if device and 'android' not in obs:
-                    obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
-                screen=service.display(now) if device and device.get('package')!=android.ROOM else None
-                eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
                 epoch=service.epoch
-                service.brain.update(status='thinking',model=config['model'],vision=bool(screen or eyes),parallelCapacity=capacity)
+                service.brain.update(status='thinking',model=config['model'],parallelCapacity=capacity)
                 world.persist()
             for lane,suggested,depth,budget in launch:
                 ticket=uuid.uuid4().hex
-                context=copy.deepcopy(obs)
                 wanted=STARTING[depth] if budget is None else budget
                 wanted=0 if depth=='quick' else wanted
                 topic=suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
-                # Present the proposal as optional context, never as a fixed assignment.
-                context.update(availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted,resourceBudget=service.thought_budget.snapshot())
-                if suggested:context['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
-                resident_learning_context(world,context,suggested,depth)
+                metadata=dict(availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted)
+                if suggested:metadata['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
                 running[ticket]=topic
                 lanes[ticket]=lane
                 slots[lane].update(status='thinking',attention=topic,depth=depth,reasoning=RESIDENT_DEPTHS[depth][0]!='none',started=time.time(),ticket=ticket);publish_threads()
                 if capacity==1:
-                    think(ticket,topic,config,context,device,eyes,screen,epoch)
+                    think(ticket,topic,config,metadata,epoch)
                     deliver(results.get())
                 else:
-                    threading.Thread(target=think,args=(ticket,topic,config,context,copy.deepcopy(device),eyes,screen,epoch),daemon=True).start()
+                    threading.Thread(target=think,args=(ticket,topic,config,metadata,epoch),daemon=True).start()
             if launch:seed_depths=False
             with world.lock,world.db:
                 world.s.setdefault('residentMind',{})['activeAttentions']=list(running.values())

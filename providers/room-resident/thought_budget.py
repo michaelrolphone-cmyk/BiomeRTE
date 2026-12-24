@@ -70,6 +70,31 @@ class SharedContext:
                         active={str(k):dict(v) for k,v in self.active.items()},
                         waiting={str(k):dict(v) for k,v in self.waiting.items()})
 
+    def adjust(self,lane,capacity,prompt,wanted):
+        # Reconcile a provisional grant with the exact newly observed payload.
+        # No waiting here: a larger request releases its grant before waiting.
+        base=prompt+FINAL_RESERVE
+        if base>capacity:raise ValueError('Observed input and required answer space do not fit the loaded context')
+        if type(wanted) is not int or wanted<0:raise ValueError('Invalid chosen reasoning budget')
+        with self.cv:
+            if lane not in self.active or capacity!=self.capacity:
+                raise ValueError('The loaded model context changed during active inference')
+            other={k:v for k,v in self.active.items() if k!=lane}
+            if lane==1:self.quick_need=base
+            remaining=capacity-sum(v['total'] for v in other.values())
+            fast=0
+            if lane!=1 and 1 not in other:
+                fast=self.quick_need or base
+                if base+fast>capacity and not other and 1 not in self.waiting:fast=0
+            space=remaining-fast
+            if space<base:return None
+            allocated=min(wanted,space-base)
+            if allocated<wanted and other and wanted<=capacity-fast-base:return None
+            self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,
+                                   answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
+            self.publish(self.snapshot());self.cv.notify_all()
+            return allocated
+
     @contextlib.contextmanager
     def reserve(self,lane,capacity,prompt,wanted):
         # This is a reservation for answer space, not max_tokens; the

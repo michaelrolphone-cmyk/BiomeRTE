@@ -100,6 +100,7 @@ class OpenResident(unittest.TestCase):
         service=SimpleNamespace(world=self.w,data=Path('/tmp'),
             cycle=Mock(),brain={},stop=stop,epoch=1,fabric=[],eye_revision=None,display=lambda now:None)
         def decide(config,obs,**kwargs):
+            bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);obs=bundle['observation']
             with guard:
                 topics.append(obs['thoughtLane'])
                 if len(topics)>=4:entered.set()

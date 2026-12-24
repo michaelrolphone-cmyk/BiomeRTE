@@ -14,7 +14,7 @@ CATEGORIES = ('notes', 'conversation', 'thoughts', 'logs', 'context')
 NOTE_TABLES = ('app_guides', 'memories', 'vault_links', 'vault_files',
                'vault_retired', 'vault_fts', 'vault_notes')
 TABLES = NOTE_TABLES + ('messages', 'journal', 'receipts')
-THOUGHT_KEYS = ('lastStarted', 'lastOutcome', 'phoneTask', 'photoSource',
+THOUGHT_KEYS = ('lastStarted', 'lastOutcome', 'lastRoomOutcome', 'phoneTask', 'photoSource',
                 'pendingReview', 'residentMind', 'residentSubmissionHistory',
                 'purpose', 'parkedPhoneTasks', 'itineraryArchives', 'itineraryResults',
                 'reviewedClips', 'reviewedOffers', 'attemptedEffects', 'recentComments')
@@ -50,7 +50,9 @@ def clear_history(data, selected=None):
             if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone():
                 raise RuntimeError('Reset verification failed')
         state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
-        if 'conversation' in chosen: state['readThrough']=0
+        if 'conversation' in chosen:
+            state['readThrough']=0
+            state.pop('lastRoomOutcome',None)
         if 'thoughts' in chosen:
             for key in THOUGHT_KEYS: state.pop(key,None)
             state.update(activity=None, intent='', last='', turns=0, photoId=None, time=time.time())

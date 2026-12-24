@@ -1098,6 +1098,59 @@ class World:
             purpose.restore(self)
         self.persist()
 
+    def resident_correspondence(self,d,observation,now,*,operation,intention=None,thought=None):
+        # Autonomous correspondence has its own database transaction and outcome.
+        # It never borrows the body slot, calls finish(), or mutates Android.
+        with self.lock,self.db:
+            s=self.s
+            if s['paused']:raise ValueError('busy')
+            action=d.get('action')
+            if action not in ROOM_CHAT:raise ValueError('Not a Room correspondence action')
+            if d.get('target'):raise ValueError('Room chat reaches only the owner and coach')
+            text=d.get('text','')
+            if action=='text' and (not isinstance(text,str) or not text.strip()):
+                raise ValueError('text must not be empty')
+            turns=observation.get('roomTurns') or {}
+            through=max((turns.get(k) or 0 for k in ('latestOwnerMessageId','latestCoachMessageId')),default=0)
+            wanted=action=='text' and d.get('attach') is True
+            capture=(observation.get('roomAttachment') or {}).get('id') if wanted else None
+            payload=dict(id=operation,action=action,text=text,through=through,attach=wanted,capture=capture)
+            digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+            old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(operation,)).fetchone()
+            if old:
+                if old[0]!=digest:raise ValueError('Room delivery receipt conflict')
+                row=self.db.execute('SELECT id,photo FROM messages WHERE nonce=?',(operation,)).fetchone()
+                return dict(id=operation,ok=True,transport='room-direct',messageId=row[0] if row else None,
+                            attachment='delivered' if row and row[1] else 'unavailable' if wanted else 'not requested')
+            error=None;message_id=None;photo=None
+            if action=='text':
+                if self.latest()>through:error='New Room message arrived after this thought observed the conversation'
+                last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+                if not error and last and last[0]=='resident' and last[1]==text and now-last[2]<3600:
+                    error='already sent that message'
+                if not error:
+                    if capture and self.db.execute('SELECT 1 FROM photos WHERE id=?',(capture,)).fetchone():photo=capture
+                    row=self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",(text,now,photo,operation))
+                    message_id=row.lastrowid
+            else:
+                # Only the originating observation can acknowledge its input.
+                self.acknowledge_room_observation(observation.get('incomingMessages',[]))
+            attachment='delivered' if photo else 'unavailable' if wanted else 'not requested'
+            outcome=dict(id=operation,action=action,ok=not bool(error),transport='room-direct',messageId=message_id,
+                         attachment=attachment,through=through)
+            if error:outcome['error']=error
+            else:self.db.execute('INSERT INTO receipts VALUES(?,?)',(operation,digest))
+            s['lastRoomOutcome']=outcome
+            s['turns']+=1
+            result=error or ('Room text delivered; optional attachment unavailable' if wanted and not photo else
+                'Room text and selected attachment delivered' if photo else 'Room text delivered' if action=='text' else 'Room messages perceived')
+            purpose.resident_event(s,dict(kind='action result',operation=operation,action=action,target='',
+                thoughtId=thought,intentionId=intention,observation=result,confidence='not executed' if error else 'observed',at=now))
+            self.vault.experience(action,result,'not executed' if error else 'observed',now)
+            self.journal(now,result)
+            self.persist()
+            return outcome
+
     def direct_correspondence(self,a,now):
         """Commit the server-owned Room read/send and finish atomically.
 
@@ -1576,6 +1629,8 @@ class World:
             if ring_light.mounted(p): p['phoneLocation']='mounted on the ring light'
             latest=p.pop('photoId')
             p['photoReady']=bool(latest)
+            if getattr(self,'autonomous_resident',False) and latest and self.db.execute('SELECT 1 FROM photos WHERE id=?',(latest,)).fetchone():
+                p['roomAttachment']={'id':latest,'meaning':'This exact existing Room capture may be attached to a private message.'}
             media=roll.items(self.db,latest) if latest else None
             if media:
                 p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}

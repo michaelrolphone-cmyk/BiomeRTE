@@ -123,7 +123,10 @@ def schema(available,observation):
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
         elif action=='room_message':
-            add(action,(),{'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'},'attach':{'type':'boolean','description':'Attach your existing capture if photoReady is true.'}},['text'])
+            fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
+            if (observation.get('roomAttachment') or {}).get('id'):
+                fields['attach']={'type':'boolean','description':'Optionally attach the specific existing capture in roomAttachment. Text delivery is independent of attachment availability.'}
+            add(action,(),fields,['text'])
         elif action=='room_read':
             add(action)
         elif action=='memory':
