@@ -163,6 +163,15 @@ class PhotoTransport(unittest.TestCase):
         self.assertEqual(self.call('/api/roll/'+uid+'/raw',role='phone')[0],401)
         self.assertEqual(self.call('/api/roll/'+uid+'/raw'),(200,raw))
         self.assertEqual(signed('GET','/api/roll/'+uid+'/raw'),(200,raw))
+        self.assertEqual(self.call('/api/lora')[0],200)
+        self.assertEqual(signed('GET','/api/lora')[0],200)
+        for role in ('phone','coach'):
+            self.assertEqual(self.call('/api/lora',role=role)[0],401)
+        browse=json.dumps(dict(url="https://huggingface.co/owner/repo")).encode()
+        with patch('hf_loras.Library.discover',return_value=dict(repo="owner/repo",files=[])):
+            self.assertEqual(self.call('/api/lora/browse',body=browse)[0],200)
+            self.assertEqual(signed('POST','/api/lora/browse',browse)[0],200)
+
         with patch('photo_transform.PhotoJobs.ensure_worker'):
             for i,variant in enumerate(['raw','rendered']):
                 data=json.dumps(dict(requestId=('b' if i==0 else 'c')*32,variant=variant)).encode()

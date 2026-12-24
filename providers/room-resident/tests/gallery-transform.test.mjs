@@ -17,8 +17,8 @@ class Element {
  pause(){}load(){}click(){this.onclick?.()}
 }
 const ids={};
-for(const name of ['roll','roll-grid','roll-status','roll-empty','roll-work','roll-work-summary','roll-work-list','media-work','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary','media-video-sample','media-video-full'])ids[name]=new Element(name);
-ids['media-video-source'].options=[{},{}];ids['media-video-temporal'].value='0.35';ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),hidden:false,addEventListener:()=>{}};
+for(const name of ['roll','roll-grid','roll-status','roll-empty','roll-work','roll-work-summary','roll-work-list','media-work','media-dialog','media-photo','media-video','media-stage','media-zoom','media-save','media-controls','media-retry','media-progress','media-quality','media-status','media-placeholder','media-refresh','media-title','media-date','media-meta','media-close','roll-refresh','media-transform','media-checkpoint-now','media-checkpoint-test','media-transform-result','media-transform-status','media-lora-label','media-lora','media-prompt-panel','media-prompt-text','media-prompt-trigger','media-prompt-preview','media-prompt-save','media-prompt-status','media-used-prompt','media-delete','media-inference-controls','media-use-controls','media-control-status','media-depth-strength','media-pose-strength','media-video-test','media-video-source','media-video-temporal','media-video-summary','media-video-sample','media-video-full','media-hf-panel','media-hf-url','media-hf-browse','media-hf-filter','media-hf-files','media-hf-import','media-hf-status','media-hf-rows'])ids[name]=new Element(name);
+ids['media-video-source'].options=[{},{}];ids['media-video-temporal'].value='0.35';ids['media-depth-strength'].value='0.8';ids['media-pose-strength'].value='0.8';globalThis.document={getElementById:n=>ids[n],createElement:n=>new Element(n),createTextNode:t=>Object.assign(new Element('#text'),{textContent:t}),hidden:false,addEventListener:()=>{}};
 globalThis.window={addEventListener:()=>{},confirm:()=>true};
 globalThis.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){this.cb([{target:el,isIntersecting:true}])}unobserve(){}disconnect(){}};
 globalThis.setTimeout=()=>1;globalThis.clearTimeout=()=>{};
@@ -28,6 +28,8 @@ async function api(path,opts={}){
  requests.push({path,opts});
  if(path==='/api/roll?work=1')return {json:async()=>({items:[structuredClone(item)],transforms:item.transformJobs.filter(j=>['queued','waiting','running'].includes(j.status)),training:[]})};
  if(path==='/api/roll/'+id)return {json:async()=>structuredClone(item)};
+ if(path==='/api/lora/browse')return {json:async()=>({repo:'owner/model',files:[{filename:'a.safetensors',url:'https://huggingface.co/owner/model/resolve/abc/a.safetensors',bytes:30}]})};
+ if(path==='/api/lora/import'){const a={id:'e'.repeat(32),filename:'a.safetensors',repo:'owner/model',status:'ready',stage:'Downloaded',bytes:30};item.importedLoraOptions=[a];return {json:async()=>a}};
  if(path.endsWith('/prompt')){const x=JSON.parse(opts.body);item.imagePrompt=x;return {json:async()=>x}}
  if(path.endsWith('/delete'))return {json:async()=>({id,status:'deleted'})};
  if(path.endsWith('/transform')){const body=JSON.parse(opts.body),job={id:body.requestId,sourceVariant:body.variant,status:'queued',stage:'Queued'};item.transformJobs.push(job);return {json:async()=>job}}
@@ -81,3 +83,17 @@ console.log('PASS video delete and active-render delete controls');
 
 const measured=transformDetail({status:'running',stage:'Converting',transformKind:'video',useControls:false,workProgress:{framesCompleted:8,framesTotal:24,denoiseCompleted:2,denoiseTotal:5,lastLogAt:100,etaSeconds:1200}},110);assert(measured.includes('8/24 frames'));assert(measured.includes('step 2/5'));assert(measured.includes('10s ago'));assert(measured.includes('20 min'));
 console.log('PASS measured frame, denoise, heartbeat, ETA');
+
+item.kind='photo';item.status='ready';item.frames=1;item.transformJobs=[];item.preRender=true;item.videoOptions={};
+gallery.open(id);await wait(10);
+ids['media-hf-url'].value='https://huggingface.co/owner/model/tree/main';
+await ids['media-hf-browse'].onclick();
+assert.equal(ids['media-hf-files'].children.length,1);
+ids['media-hf-files'].value=ids['media-hf-files'].children[0].value;
+await ids['media-hf-import'].onclick();
+assert.equal(ids['media-hf-rows'].children.length,1);
+const check=ids['media-hf-rows'].children[0].children[0].children[0];assert.equal(check.checked,true);
+const scale=ids['media-hf-rows'].children[0].children[2].children[0];scale.valueAsNumber=.6;scale.oninput();
+await ids['media-transform'].onclick();
+const imported=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.deepEqual(imported.importedLoras,[{id:'e'.repeat(32),scale:.6}]);
+console.log('PASS Hugging Face browse/import/selected layer and strength');

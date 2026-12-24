@@ -8,7 +8,8 @@ const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==
 const lens=item=>item.lens==='front'?'Front':'Rear';
 const pending=item=>item.status==='queued'||item.status==='rendering';
 const transforming=job=>['queued','waiting','running'].includes(job.status);
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image')+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'');
+const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -83,6 +84,61 @@ export function mountGallery(api){
   const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary'),videoSample=$('media-video-sample'),videoFull=$('media-video-full');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
+
+
+  const hfPanel=$('media-hf-panel'),hfURL=$('media-hf-url'),hfBrowse=$('media-hf-browse'),hfFilter=$('media-hf-filter'),hfFiles=$('media-hf-files'),hfImport=$('media-hf-import'),hfStatus=$('media-hf-status'),hfRows=$('media-hf-rows');
+  function hfFileList(view){
+    if(!hfFiles)return;
+    const existing=hfFiles.value,term=hfFilter.value.toLowerCase();
+    hfFiles.replaceChildren();
+    const files=(view.hfFiles||[]).filter(x=>x.filename.toLowerCase().includes(term));
+    for(const f of files){
+      const option=document.createElement('option');option.value=f.url;
+      option.textContent=f.filename+(f.bytes!=null?' · '+(f.bytes/1e6).toFixed(1)+' MB':'');
+      hfFiles.append(option);
+    }
+    if(files.some(f=>f.url===existing))hfFiles.value=existing;
+    hfFiles.disabled=hfImport.disabled=!files.length;
+    hfFilter.disabled=!(view.hfFiles||[]).length;
+  }
+  function showImported(view,items){
+    if(!hfRows)return;
+    view.hfSelection??=new Map();
+    const signature=JSON.stringify(items);
+    if(view.hfSignature===signature)return;
+    view.hfSignature=signature;hfRows.replaceChildren();
+    for(const item of items){
+      const row=document.createElement('div');row.className='media-hf-row';
+      const label=document.createElement('label');const checked=document.createElement('input');checked.type='checkbox';
+      checked.disabled=item.status!=='ready';
+      const selected=view.hfSelection.get(item.id)||{enabled:false,scale:1};
+      if(view.hfWanted?.has(item.id)&&item.status==='ready'){selected.enabled=true;view.hfWanted.delete(item.id);}
+      view.hfSelection.set(item.id,selected);
+      checked.checked=selected.enabled;
+      label.append(checked,document.createTextNode(' '+item.filename));row.append(label);
+      const progress=document.createElement('p');progress.textContent=item.status==='ready'?'Downloaded · '+item.repo+' · '+(item.bytes/1e6).toFixed(1)+' MB':item.stage+(item.error?' · '+item.error:'');row.append(progress);
+      const sl=document.createElement('label');sl.textContent='Strength ';
+      const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(selected.scale);scale.disabled=item.status!=='ready';
+      checked.onchange=()=>{selected.enabled=checked.checked;};
+      scale.oninput=()=>{selected.scale=scale.valueAsNumber;};
+      sl.append(scale);row.append(sl);hfRows.append(row);
+    }
+  }
+  if(hfPanel){
+    hfFilter.oninput=()=>{if(session)hfFileList(session)};
+    hfBrowse.onclick=async()=>{const view=session;if(!view)return;hfBrowse.disabled=true;hfStatus.textContent='Finding available adapter files…';
+      try{const result=await(await api('/api/lora/browse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:hfURL.value})})).json();
+        if(session!==view)return;view.hfFiles=result.files||[];hfFilter.value='';hfFileList(view);
+        hfStatus.textContent='Found '+view.hfFiles.length+' safetensors files in '+result.repo+'. Choose one to download.';
+      }catch(e){if(session===view)hfStatus.textContent='Lookup failed: '+e.message;}finally{hfBrowse.disabled=false;}
+    };
+    hfImport.onclick=async()=>{const view=session;if(!view||!hfFiles.value)return;hfImport.disabled=true;hfStatus.textContent='Queueing selected adapter…';
+      try{const result=await(await api('/api/lora/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:hfFiles.value})})).json();
+        if(session!==view)return;view.hfWanted??=new Set();view.hfWanted.add(result.id);view.hfSignature=null;hfStatus.textContent=result.stage+': '+result.filename;await inspect(view);
+      }catch(e){if(session===view)hfStatus.textContent='Download not confirmed: '+e.message}
+      finally{if(session===view)hfImport.disabled=!hfFiles.value;}
+    };
+  }
 
   // Each object URL belongs to one tile or viewer. Abort covers downloads
   // still in flight, including large files on a slow private Wi-Fi network.
@@ -162,7 +218,7 @@ export function mountGallery(api){
     state.className='roll-state';caption.className='roll-caption';
     if(item.kind==='video')badge.textContent='▶ '+duration(item);
     frame.append(image,badge,state);
-    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?'Ray-traced · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
+    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?'Ray-traced'+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
     pair.append(rawButton,button);entry.append(pair,cancel,transformBadge);rawButton.hidden=!item.preRender;entry.classList.toggle('roll-paired',!!item.preRender);
     const tile={entry,button,image,state,item,cancel,rawButton,rawImage,transformBadge};
@@ -327,7 +383,7 @@ export function mountGallery(api){
     clearViewer();
     const request=view.download=new AbortController();
     placeholder.textContent=master?'Loading full resolution…':raw?'Loading raw shutter preview…':'Waiting for ray-traced output';
-    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original':'Camera preview';
+    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original'+sampleLabel(item):'Camera preview';
     try{
       if(!raw&&item.preRender&&!master){placeholder.textContent='Ray-traced photo not ready';return}
       const url=await asset(item.id,raw?'raw':master?'master':'preview',movie?'video/mp4':'image/jpeg',request);
@@ -369,6 +425,7 @@ export function mountGallery(api){
         meta.push(item.width+' × '+item.height);
         if(item.kind==='video')meta.push(item.fps+' fps');
         if(item.phone)meta.push('Saved on phone');
+        if(item.importedLoras?.length)meta.push(item.importedLoras.map(x=>x.filename+' × '+x.scale).join(', '));
       }
       $('media-meta').textContent=meta.join(' · ');
       retry.hidden=item.status!=='failed';
@@ -391,7 +448,7 @@ export function mountGallery(api){
         view.status=item.status;
         showAsset(view,item);
       }
-      if(pending(item)||(item.transformJobs||[]).some(transforming)||(item.checkpointOptions||[]).some(x=>x.active))delay=2500;
+      if(pending(item)||(item.transformJobs||[]).some(transforming)||(item.checkpointOptions||[]).some(x=>x.active)||(item.importedLoraOptions||[]).some(x=>['queued','downloading'].includes(x.status)))delay=2500;
     }catch{
       if(view!==session||ticket!==view.ticket)return;
       notice.textContent='Couldn’t load capture details.';
@@ -419,6 +476,7 @@ export function mountGallery(api){
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
+    if(hfPanel){hfPanel.hidden=!eligible;if(eligible)showImported(view,item.importedLoraOptions||[]);}
     if(inferenceControls){
       inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
       if(isVideo){if(!view.videoControlInitialized){view.videoControlInitialized=true;useControls.checked=false}if(!option.available)useControls.checked=false;}else if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=false}
@@ -480,6 +538,7 @@ export function mountGallery(api){
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain?null:lora.value;
     const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
+    if(hfPanel){const chosen=[...(view.hfSelection||new Map())].filter(([id,v])=>v.enabled).map(([id,v])=>({id,scale:v.scale}));if(chosen.some(v=>!Number.isFinite(v.scale))){view.requesting=false;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false;transformStatus.textContent='Enter a numeric strength for each selected LoRA.';return}custom.importedLoras=chosen;}
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
     if(isVideo)Object.assign(custom,{sampleOneSecond:!!view.sampleOneSecond,temporalStrength:Number(videoTemporal.value)});
@@ -509,7 +568,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(hfPanel){hfPanel.hidden=true;hfPanel.open=false;hfRows.replaceChildren();hfFiles.replaceChildren();hfFiles.disabled=hfFilter.disabled=hfImport.disabled=true;hfStatus.textContent='';}if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

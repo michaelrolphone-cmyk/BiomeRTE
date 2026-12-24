@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from mflux_control_transform import generate
+from hf_loras import layers
 
 def temporal_input(previous_source,current_source,previous_result,amount):
     """Backward flow maps current pixels to the previous frame. Forward/backward
@@ -31,7 +32,8 @@ def main(folder,model_path,adapter=None):
     job=json.loads((folder/"manifest.json").read_text());source=folder/"source";out=folder/"generated";out.mkdir(exist_ok=True)
     mx.set_cache_limit(int(2e9))
     controls=job.get('useControls',True)
-    common=dict(model_path=str(model_path),quantize=4,lora_paths=[str(adapter)] if adapter else None,lora_scales=[1.] if adapter else None)
+    selected=layers(folder,job,adapter)
+    common=dict(model_path=str(model_path),quantize=4,lora_paths=[x[0] for x in selected] or None,lora_scales=[x[1] for x in selected] or None)
     if controls:model=ZImageTurboControlnet(model_config=ModelConfig.z_image_turbo_controlnet_union_2_1(),**common)
     else:
         from mflux.models.z_image import ZImage

@@ -1,0 +1,153 @@
+"""Owner-selected public Hugging Face adapter imports. Never load remote code."""
+from __future__ import annotations
+import contextlib,fcntl,hashlib,json,math,os,re,subprocess,sys,time
+from pathlib import Path,PurePosixPath
+from urllib.parse import urlparse,unquote,quote
+from mflux_jobs import atomic_json,check_id,executable
+
+def parse_link(value):
+    if not isinstance(value,str):raise ValueError("Paste a Hugging Face model or safetensors link")
+    u=urlparse(value.strip())
+    if u.scheme!="https" or u.netloc.lower()!="huggingface.co":raise ValueError("Use an HTTPS huggingface.co model link")
+    parts=[unquote(x) for x in u.path.strip("/").split("/")]
+    if len(parts)<2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+",x) and x not in (".","..") for x in parts[:2]):
+        raise ValueError("Missing Hugging Face model repository")
+    repo="/".join(parts[:2]); rev="main"; filename=None; prefix=""
+    if len(parts)>2:
+        if parts[2] not in ("tree","blob","resolve") or len(parts)<4:raise ValueError("Choose a model repository, folder or file")
+        rev=parts[3]
+        if not rev or rev in (".",".."):raise ValueError("Missing repository revision")
+        rest="/".join(parts[4:])
+        if rest and (PurePosixPath(rest).is_absolute() or any(x in (".","..") for x in rest.split("/"))):raise ValueError("Invalid repository file path")
+        if parts[2] in ("blob","resolve"):
+            if not rest.lower().endswith(".safetensors"):raise ValueError("Choose a .safetensors adapter file")
+            filename=rest
+        else:prefix=rest.rstrip("/")+"/" if rest else ""
+    return repo,rev,filename,prefix
+
+def browse(value):
+    from huggingface_hub import HfApi
+    repo,rev,filename,prefix=parse_link(value)
+    info=HfApi().model_info(repo,revision=rev,files_metadata=True,token=False)
+    files=[]
+    for f in info.siblings:
+        n=f.rfilename
+        if not n.lower().endswith(".safetensors") or not n.startswith(prefix) or filename and n!=filename:continue
+        lfs=getattr(f,"lfs",None)
+        files.append(dict(filename=n,bytes=f.size,sha256=getattr(lfs,"sha256",None),
+            url="https://huggingface.co/"+repo+"/resolve/"+quote(info.sha,safe="")+"/"+quote(n,safe="/")))
+    if filename and not files:raise ValueError("Adapter was not found at this revision")
+    return dict(repo=repo,revision=info.sha,files=files)
+
+def python():
+    return str(Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python")
+
+class Library:
+    def __init__(self,data):
+        self.root=Path(data)/"mflux-imported-loras";self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        self.processes={}
+    def folder(self,key):return self.root/check_id(key)
+    def read(self,key):
+        try:return json.loads((self.folder(key)/"manifest.json").read_text())
+        except OSError:raise ValueError("Imported LoRA not found")
+    def listing(self):
+        out=[]
+        for p in sorted(self.root.glob("*/manifest.json")):
+            try:
+                j=self.read(p.parent.name)
+                if j["status"] in ("queued","downloading"):self.ensure(j["id"])
+                out.append(j)
+            except (ValueError,KeyError,OSError):continue
+        return out
+    def discover(self,url):
+        parse_link(url)
+        a=subprocess.run([python(),str(Path(__file__).resolve()),"browse",url],capture_output=True,text=True)
+        if a.returncode:raise ValueError(a.stderr.strip().splitlines()[-1] if a.stderr.strip() else "Hugging Face lookup failed")
+        return json.loads(a.stdout)
+    def queue(self,url):
+        repo,rev,name,_=parse_link(url)
+        if not name:raise ValueError("Select one adapter from the repository")
+        b=self.discover(url);f=b["files"][0]
+        key=hashlib.sha256(json.dumps([b["repo"],b["revision"],f["filename"]]).encode()).hexdigest()[:32]
+        folder=self.folder(key);folder.mkdir(mode=0o700,exist_ok=True)
+        if (folder/"manifest.json").is_file():
+            j=self.read(key)
+            if j["status"] in ("ready","queued","downloading"):
+                if j["status"]!="ready":self.ensure(key)
+                return j
+        with (folder/"lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            meta=folder/"manifest.json"
+            if not meta.exists():
+                j=dict(id=key,repo=b["repo"],revision=b["revision"],filename=f["filename"],url=f["url"],bytes=f["bytes"],
+                    expectedSha256=f["sha256"],status="queued",stage="Queued for download",created=time.time(),error="")
+                atomic_json(meta,j)
+            else:
+                j=self.read(key)
+                if j["status"]=="failed":
+                    j.update(status="queued",stage="Retrying download",error="");atomic_json(meta,j)
+        if j["status"]!="ready":self.ensure(key)
+        return j
+    def ensure(self,key):
+        old=self.processes.get(key)
+        if old and old.poll() is None:return
+        folder=self.folder(key)
+        with (folder/"run.log").open("ab") as log:
+            self.processes[key]=subprocess.Popen([python(),str(Path(__file__).resolve()),"download",str(self.root),key],
+                 stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+    def selection(self,values):
+        if values is None:values=[]
+        if not isinstance(values,list):raise ValueError("Choose imported adapters and their strengths")
+        out=[]
+        for val in values:
+            if not isinstance(val,dict):raise ValueError("Choose imported adapters and their strengths")
+            j=self.read(val.get("id"));scale=val.get("scale",1.)
+            if type(scale) not in (float,int) or not math.isfinite(scale):raise ValueError("LoRA strength must be a finite number")
+            if j["status"]!="ready" or not (self.folder(j["id"])/"adapter.safetensors").is_file():raise ValueError("Selected adapter download is not complete")
+            out.append(dict(id=j["id"],scale=scale,repo=j["repo"],revision=j["revision"],filename=j["filename"],sha256=j["sha256"]))
+        return out
+    def snapshot(self,selection,path):
+        if not selection:return
+        folder=path/"imported-loras";folder.mkdir(exist_ok=True)
+        for v in selection:
+            src=self.folder(v["id"])/"adapter.safetensors";dst=folder/(v["id"]+".safetensors")
+            if not dst.exists():os.link(src,dst)
+
+def layers(folder,job,primary=None):
+    rows=[(str(primary),1.)] if primary else []
+    for v in job.get("importedLoras",[]):
+        f=folder/"imported-loras"/(check_id(v["id"])+".safetensors")
+        if not f.is_file():raise ValueError("Queued imported LoRA is missing")
+        rows.append((str(f),v["scale"]))
+    return rows
+
+def download(root,key):
+    from huggingface_hub import hf_hub_download
+    from safetensors import safe_open
+    folder=Path(root)/check_id(key);meta=folder/"manifest.json"
+    with (folder/"lock").open("a") as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return
+        j=json.loads(meta.read_text())
+        if j["status"]=="ready":return
+        j.update(status="downloading",stage="Downloading selected safetensors file",error="");atomic_json(meta,j)
+        try:
+            f=Path(hf_hub_download(j["repo"],j["filename"],revision=j["revision"],token=False,local_dir=folder/"download"))
+            if j.get("bytes") is not None and f.stat().st_size!=j["bytes"]:raise ValueError("Downloaded size differs from Hugging Face metadata")
+            h=hashlib.sha256()
+            with f.open("rb") as fp:
+                for block in iter(lambda:fp.read(1024*1024),b""):h.update(block)
+            digest=h.hexdigest()
+            if j.get("expectedSha256") and digest!=j["expectedSha256"]:raise ValueError("Downloaded checksum differs from Hugging Face metadata")
+            # Validate the tensor container, not the model name; MFLUX's native
+            # loader verifies compatibility and will fail rather than silently ignore it.
+            with safe_open(str(f),framework="np") as handle:
+                if not list(handle.keys()):raise ValueError("No tensors in adapter file")
+            os.replace(f,folder/"adapter.safetensors")
+            j.update(status="ready",stage="Downloaded; compatibility checked when applied",sha256=digest,bytes=(folder/"adapter.safetensors").stat().st_size,error="")
+        except Exception as exc:j.update(status="failed",stage="Download failed",error=str(exc))
+        atomic_json(meta,j)
+
+if __name__=="__main__":
+    if sys.argv[1]=="browse":print(json.dumps(browse(sys.argv[2])))
+    else:download(sys.argv[2],sys.argv[3])

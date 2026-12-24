@@ -68,7 +68,7 @@ def generate(model,args):
 def main():
     parser=argparse.ArgumentParser()
     for key in ("model","image","depth","pose","output"):parser.add_argument("--"+key,required=True,type=Path)
-    parser.add_argument("--lora",type=Path);parser.add_argument("--prompt",required=True)
+    parser.add_argument("--lora",action="append",nargs="+",default=[]);parser.add_argument("--prompt",required=True)
     parser.add_argument("--width",type=int,required=True);parser.add_argument("--height",type=int,required=True)
     parser.add_argument("--seed",type=int,default=42);parser.add_argument("--steps",type=int,default=9)
     parser.add_argument("--strength",type=float,default=.45);parser.add_argument("--depth-strength",type=float,default=.8);parser.add_argument("--pose-strength",type=float,default=.8)
@@ -81,8 +81,10 @@ def main():
     from mflux.models.common.config.model_config import ModelConfig
     from mflux.models.z_image.variants.controlnet.z_image_turbo_controlnet import ZImageTurboControlnet
     mx.set_cache_limit(int(2e9))
+    layers=[(g[0],float(g[1]) if len(g)==2 else 1.) for g in args.lora]
+    if any(len(g) not in (1,2) for g in args.lora):raise ValueError("Each LoRA takes a path and optional scale")
     model=ZImageTurboControlnet(model_path=str(args.model),model_config=ModelConfig.z_image_turbo_controlnet_union_2_1(),
-                              quantize=4,lora_paths=[str(args.lora)] if args.lora else None,lora_scales=[1.] if args.lora else None)
+                              quantize=4,lora_paths=[x[0] for x in layers] or None,lora_scales=[x[1] for x in layers] or None)
     image=generate(model,args)
     image.save(path=str(args.output),export_json_metadata=True)
     print("Saved image with actual RGB initialization, prepared depth and pose ControlNet residuals.",flush=True)
