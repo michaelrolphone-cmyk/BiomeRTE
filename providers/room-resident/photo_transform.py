@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import io
+import math
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,26 @@ from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,mo
 
 DEFAULT_PROMPT="Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail."
 
+
+CONTROL_SHA="7f611e6d52b133f64b84bef2549fcb84589a766b8255954f96ea34684f52b633"
+
+def control_weights_ready(data):
+    receipt=Path(data).parent/"controlnet-install"/"receipt.json"
+    try:
+        j=json.loads(receipt.read_text());p=Path(j["file"])
+        return j["sha256"]==CONTROL_SHA and p.is_file() and j["bytes"]==p.stat().st_size
+    except (OSError,ValueError,KeyError):return False
+
+def control_bundle(data,item):
+    if not item.get("controlData"):return None
+    p=roll.control_path(data,item)
+    if not p.is_file() or p.is_symlink():return None
+    with zipfile.ZipFile(p) as z:
+        meta=json.loads(z.read("manifest.json"))
+        if (meta.get("width"),meta.get("height"),meta.get("frames"))!=(item["width"],item["height"],1):raise ValueError("Capture control identity or dimensions do not match")
+        pose=json.loads(z.read("pose/000000.json"))
+        if (pose.get("width"),pose.get("height"),pose.get("frame"))!=(item["width"],item["height"],0):raise ValueError("Capture pose frame does not match")
+        return dict(path=p,faceCount=len(pose.get("facialGeometry",{}).get("landmarks",{})))
 
 def effective_prompt(text,trigger,include_trigger):
     return trigger+(", "+text if text else "") if include_trigger and trigger else text
@@ -73,6 +94,10 @@ class PhotoJobs(Jobs):
                 for j in Jobs(self.data)._records() if j["kind"]=="train" and j["status"]=="complete"
                 and (Jobs(self.data).folder(j["id"])/"adapter.safetensors").is_file()]
 
+    def control_options(self,item):
+        bundle=control_bundle(self.data,item) if item["kind"]=="photo" else None
+        return dict(available=bool(bundle),faceCount=bundle["faceCount"] if bundle else 0,weightsReady=control_weights_ready(self.data))
+
     def checkpoint_options(self):
         trainer=Jobs(self.data);options=[]
         for j in sorted(trainer._records(),key=lambda x:x["created"],reverse=True):
@@ -119,15 +144,21 @@ class PhotoJobs(Jobs):
         settings=self.prompt_settings()
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
+        source_item=roll.items(db,source_id)
+        bundle=control_bundle(self.data,source_item) if source_item and source_item["kind"]=="photo" else None
+        use_controls=spec.get("useControls",bool(bundle))
+        depth_strength=spec.get("depthStrength",.8);pose_strength=spec.get("poseStrength",.8)
+        if type(use_controls)!=bool or any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth_strength,pose_strength)):raise ValueError("Invalid control settings")
+        if use_controls and not bundle:raise ValueError("This capture has no aligned depth and pose maps")
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True))==(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8))==(source_id,variant,lora,checkpoint_train,checkpoint_now,prompt_text,include_trigger,use_controls,depth_strength,pose_strength):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -162,10 +193,19 @@ class PhotoJobs(Jobs):
             path.mkdir(mode=0o700)
             try:
                 (path/"input.jpg").write_bytes(original)
+                if use_controls:
+                    # Snapshot exact aligned hints; never run DepthPro/OpenPose over a prepared map.
+                    with zipfile.ZipFile(bundle["path"]) as z:
+                        for member,name in (("depth/000000.png","depth.png"),("pose/000000.png","pose.png")):
+                            content=z.read(member)
+                            with Image.open(io.BytesIO(content)) as hint:
+                                if hint.size!=(item["width"],item["height"]):raise ValueError("Control map dimensions mismatch")
+                                hint.verify()
+                            (path/name).write_bytes(content)
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit",lora=lora,trigger=trigger,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
@@ -224,6 +264,18 @@ def prepare_checkpoint(jobs,job):
 
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
+    if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
+    elif job.get("lora"):adapter=Jobs(jobs.data).adapter(job["lora"])
+    else:adapter=None
+    if job.get("useControls"):
+        if not control_weights_ready(jobs.data):raise ValueError("Union ControlNet model weights not installed")
+        python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
+        args=[str(python),str(Path(__file__).with_name("mflux_control_transform.py")),"--model",str(model_snapshot()),"--prompt",job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),
+              "--seed",str(job["seed"]),"--steps",str(job["steps"]),"--width",str(job["width"]),"--height",str(job["height"]),
+              "--image",str(path/"input.jpg"),"--strength",str(job["strength"]),"--depth",str(path/"depth.png"),"--pose",str(path/"pose.png"),
+              "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
+        if adapter:args.extend(["--lora",str(adapter)])
+        run_child(jobs,job,args,path);return
     prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
     args=[executable("mflux-generate-z-image-turbo"),"--model",str(model_snapshot()),"--base-model","z-image-turbo",
@@ -246,7 +298,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
@@ -274,6 +326,15 @@ def worker(data,mode="normal"):
             try:
                 if job.get("stopRequested"):raise Stopped()
                 if not (path/"result.png").is_file():
+                    while job.get("useControls") and not control_weights_ready(jobs.data):
+                        if jobs.read(key).get("stopRequested"):raise Stopped()
+                        root=jobs.data.parent/"controlnet-install"
+                        try:pid=int((root/"pid").read_text())
+                        except (OSError,ValueError):raise ValueError("Union ControlNet weights have not been installed")
+                        if subprocess.run(["ps","-p",str(pid)],capture_output=True).returncode and not control_weights_ready(jobs.data):
+                            raise ValueError("Union ControlNet model installation ended without a verified receipt")
+                        jobs.change(key,status="waiting",stage="Waiting for verified Union ControlNet model weights")
+                        time.sleep(2)
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
                     sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))

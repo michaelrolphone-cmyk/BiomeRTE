@@ -6,6 +6,8 @@ import camera_roll as roll
 import view_capture
 import studio
 import test_lan
+from photo_transform import PhotoJobs
+from unittest.mock import patch
 
 def image_bytes(im,fmt):
     f=io.BytesIO();im.save(f,format=fmt);return base64.b64encode(f.getvalue()).decode()
@@ -40,6 +42,16 @@ class OwnerViewCapture(unittest.TestCase):
             self.assertEqual(view_capture.accept(w,data,spec)["status"],"ready")
             self.assertIsNone(view_capture.pending(w.db))
             self.assertEqual(w.db.execute("SELECT count(*) FROM renders").fetchone()[0],1)
+            jobs=PhotoJobs(data)
+            with patch.object(jobs,"ensure_worker"):
+                guided=jobs.queue_photo(w.db,key,dict(requestId="b"*32,variant="raw",useControls=True))
+                plain=jobs.queue_photo(w.db,key,dict(requestId="c"*32,variant="raw",useControls=False))
+            self.assertTrue(guided["useControls"]);self.assertEqual(guided["faceCount"],2)
+            self.assertFalse(plain["useControls"])
+            with zipfile.ZipFile(roll.control_path(data,item)) as z:
+                self.assertEqual((jobs.folder(guided["id"])/"depth.png").read_bytes(),z.read("depth/000000.png"))
+                self.assertEqual((jobs.folder(guided["id"])/"pose.png").read_bytes(),z.read("pose/000000.png"))
+            self.assertFalse((jobs.folder(plain["id"])/"depth.png").exists())
             w.db.close()
     def test_manual_queue_priority_preserves_progress(self):
         with tempfile.TemporaryDirectory() as temp:

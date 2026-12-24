@@ -379,3 +379,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #media-prompt-panel{flex:1 0 100%;min-width:0;overflow-wrap:anywhere;display:grid;gap:6px}#media-prompt-text{width:100%;min-width:0;resize:vertical}#media-prompt-panel label{font-size:14px}#media-prompt-preview,#media-used-prompt,#media-prompt-status{font-size:13px;color:var(--quiet);white-space:pre-wrap}#media-prompt-save{justify-self:start}#media-delete{color:#ffb4ab}
 
 #view-capture-tools{position:absolute;z-index:3;top:64px;right:10px;max-width:calc(100% - 20px);text-align:right}#view-capture{background:#271e20df;color:#ffe0ba;font-size:12px}#view-capture-status{background:#271e20e6;border-radius:8px;padding:5px 8px;margin-top:4px;max-width:220px;overflow-wrap:anywhere;font-size:12px}
+
+#media-inference-controls{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0;flex:1 0 100%}#media-inference-controls>p{flex:1 0 100%;font-size:13px;color:var(--quiet);overflow-wrap:anywhere}#media-inference-controls input[type=number]{width:4rem;max-width:100%;padding:5px}

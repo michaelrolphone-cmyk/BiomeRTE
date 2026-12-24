@@ -633,6 +633,7 @@ class Handler(BaseHTTPRequestHandler):
                     item['transformOptions']=self.server.resident.photo_jobs.options()
                     item['checkpointOptions']=self.server.resident.photo_jobs.checkpoint_options()
                     item['imagePrompt']=self.server.resident.photo_jobs.prompt_settings()
+                    item['controlOptions']=self.server.resident.photo_jobs.control_options(item)
                 return self.reply(200,item)
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()

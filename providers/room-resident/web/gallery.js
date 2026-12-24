@@ -58,6 +58,7 @@ export function mountGallery(api){
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
   const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
+  const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
@@ -355,6 +356,14 @@ export function mountGallery(api){
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo';
     if(promptPanel)promptPanel.hidden=!eligible;
+    if(inferenceControls){
+      inferenceControls.hidden=!eligible;const option=item.controlOptions||{available:false};
+      if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=option.available}
+      useControls.disabled=!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
+      controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
+      if(item.controlsUsed?.length)controlStatus.textContent+=' This result used '+item.controlsUsed.join(' and ')+' controls.';
+      view.controlOption=option;
+    }
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent='';return}
     if(promptText&&!view.promptInitialized){
       view.promptInitialized=true;promptText.value=item.imagePrompt?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
@@ -393,6 +402,7 @@ export function mountGallery(api){
       finally{promptSave.disabled=false}
     }
   }
+  if(useControls)useControls.onchange=()=>{depthStrength.disabled=poseStrength.disabled=useControls.disabled||!useControls.checked};
   if(deleteButton)deleteButton.onclick=()=>deletePhoto(session?.item);
   if(prioritizeButton)prioritizeButton.onclick=async()=>{const view=session;if(!view)return;prioritizeButton.disabled=true;
     try{await api(mediaPath(view.id)+'/prioritize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await inspect(view)}
@@ -404,6 +414,7 @@ export function mountGallery(api){
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain?null:lora.value;
     const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
+    if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const signature=JSON.stringify({selected,checkpointTrain,now,...custom});
     if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
@@ -428,7 +439,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';
