@@ -1541,7 +1541,7 @@ class World:
             query=' '.join([focus,*words[:1],task.get('goal','') if active else ''])
             package=task.get('package') if active else None
             if ui and not ui.get('sensitive'):
-                package=package or ui.get('package')
+                package=ui.get('package') if getattr(self,'autonomous_resident',False) else (package or ui.get('package'))
                 if package in ui.get('apps',()):
                     p['appGuidance']=app_notes.guidance(self.vault,package)
             if task and task.get('status')=='done' and task.get('kind')=='install':
@@ -1559,6 +1559,14 @@ class World:
             media=roll.items(self.db,latest) if latest else None
             if media:
                 p['latestMedia']={k:media[k] for k in ('kind','lens','status','phone')}
+            if ui and ui.get('canCompose'):
+                # Expose every actually synced Room album item and its concrete
+                # filename. No files or images are opened or published here.
+                ready=self.db.execute("SELECT id,created,recipe FROM renders WHERE status='ready' AND phone=1 ORDER BY created DESC").fetchall()
+                p['mediaCatalog']={'supportedEditorPackages':[name for name in ui.get('apps',[]) if name in tiktok.nav.TIKTOK],
+                    'syncedFiles':[dict(file=row['id']+('.mp4' if json.loads(row['recipe'])['kind']=='video' else '.jpg'),
+                                        capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens')) for row in ready]}
+
             p['notification']='No unread texts'
             if p['unread']:
                 senders={r[0] for r in self.db.execute("""SELECT DISTINCT sender FROM messages

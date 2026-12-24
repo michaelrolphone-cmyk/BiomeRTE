@@ -86,6 +86,24 @@ def view(mind,lane=None):
     return dict(sharedIntentions=shared,
                 meaning='These are your previous and ongoing intentions, shared among all thoughts. You may continue, revise, abandon, or create any intention, or simply act. Omitted intention metadata selects none; no previous intention determines this thought.')
 
+def inference_view(mind,depth):
+    # Recent actual selections, not stored intentions or a lane, establish
+    # current attention. History is retained intact and remains accessible.
+    recent={d.get('intentionId') for d in mind.get('decisions',[]) if d.get('intentionId')}
+    intentions=mind.get('workingMemory',{}).get('intentions',{})
+    active=[];history=[]
+    for ident,r in intentions.items():
+        base=dict(id=ident,sources=r.get('sources',[]),created=r.get('created'),
+                  updated=r.get('updated',r.get('created')),outcomeCount=r.get('outcomeCount',0),retired=r.get('retired'))
+        if ident in recent and not r.get('retired'):
+            active.append(dict(base,description=r['description'],outcomes=deepcopy(r.get('outcomes',[])[-3:])))
+        elif depth=='deep':
+            history.append(dict(base,description=r['description'],outcomes=deepcopy(r.get('outcomes',[])[-3:])))
+        else:history.append(base)
+    return dict(currentlySelectedIntentions=active,historicalIntentions=history,
+                meaning='These are observations of your recent selections and older saved intentions, not assignments. Historical records are retained, not presumed active. Deep thoughts can review their descriptions and evidence. Any thought can adopt, revise, retire or create an intention, or act without one.')
+
+
 def schema_fields():
     source={'type':'integer','minimum':1}
     item={'type':'object','properties':{'messageId':source,'kind':{'type':'string','enum':list(KINDS)},

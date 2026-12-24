@@ -144,7 +144,8 @@ class OpenResident(unittest.TestCase):
         content=body['messages'][1]['content']
         if isinstance(content,list):content=content[0]['text']
         received=json.loads(content)['incomingMessages']
-        self.assertEqual(received,o['incomingMessages'])
+        self.assertEqual([{k:m[k] for k in ('id','from','text','time')} for m in received],o['incomingMessages'])
+        self.assertTrue(all(m['channel']=='room' for m in received))
         self.assertEqual(self.w.s['readThrough'],0)
         with self.w.db:
             self.w.db.execute("INSERT INTO messages(sender,body,stamp) VALUES('owner','Arrived later',?)",(self.now,))
@@ -270,7 +271,8 @@ class OpenResident(unittest.TestCase):
         payload=json.loads(req['messages'][1]['content'])
         self.assertNotIn('decisions',payload['residentMind'])
         self.assertNotIn('focus',payload['residentMind'])
-        self.assertEqual(len(payload['residentMind']['observations']),1)
+        self.assertEqual(len(payload['actionFeedback']),1)
+        self.assertEqual(payload['actionFeedback'][0]['count'],12)
         self.assertEqual(len(self.w.s['residentMind']['decisions']),30)
         self.assertIn('Find something interesting',payload['residentMind']['goals'])
         self.assertEqual(infer.call_count,1)

@@ -76,7 +76,8 @@ DEVICE_EFFECTS={
     'browse':('Open the supplied public HTTPS page.','Browser displays the requested page or navigation result.'),
     'store':('Open a store listing or search.','Store result/listing appears.'),
     'install':('Request installation of the selected package.','Installed package list changes if successful.'),
-    'compose':('Open a supported editor with the selected synced media.','Editor displays the media; nothing is published.'),
+    'compose':('Open an existing synced Room photo/video in a supported app media editor. Not a message composer.','Editor displays the chosen media; nothing is published.'),
+    'open_media_editor':('Open an existing synced Room photo/video in a supported app media editor. Not a message composer.','Editor displays the chosen media; nothing is published.'),
 }
 def capability_effects(available):
     # Match the actual offered operations dynamically; no extra actions, no
@@ -115,14 +116,14 @@ def schema(available,observation):
             phone_group(offered('tap','hold'),{'input':obj({k:android.MODEL_INPUT_SCHEMA['properties'][k] for k in ('x','y')},['x','y'])},['input'])
             phone_group(offered('swipe'),{'input':obj({k:android.MODEL_INPUT_SCHEMA['properties'][k] for k in android.COORDS},android.COORDS)},['input'])
             phone_group(offered('type','replace'),{'text':{'type':'string','description':'Literal text for the focused editor, including Unicode punctuation and emoji'}},['text'])
-            phone_group(offered('open','install','store'),{'input':obj({'package':STR},['package'])},['input'])
+            phone_group(offered('open','install','store'),{'input':obj({'package':{'type':'string','description':'Actual Android package identifier: installed apps for open, catalog for install/store.'}},['package'])},['input'])
             phone_group(offered('store'),{'text':STR},['text'])
             phone_group(offered('browse'),{'input':obj({'url':STR},['url'])},['input'])
-            phone_group(offered('compose'),{'input':obj({'package':STR,'media':STR},['package','media'])},['input'])
-            other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose')]
+            phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing file from mediaCatalog.syncedFiles[].file, not a message, caption or object name.'}},['package','media'])},['input'])
+            other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
         elif action=='room_message':
-            add(action,(),{'text':STR,'attach':BOOL},['text'])
+            add(action,(),{'text':{'type':'string','description':'Your message to the actual private Room participants (owner and coach), not an Android contact.'},'attach':{'type':'boolean','description':'Attach your existing capture if photoReady is true.'}},['text'])
         elif action=='room_read':
             add(action)
         elif action=='memory':

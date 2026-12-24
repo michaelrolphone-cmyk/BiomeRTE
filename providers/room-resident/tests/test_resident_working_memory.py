@@ -47,7 +47,7 @@ class WorkingMemory(unittest.TestCase):
         w.acknowledge_room_observation(o['incomingMessages'])
         later=w.observe(12);c=brain.resident_context(later)
         self.assertIsNone(c['ownerRequests']['current']);self.assertIn(mid,c['ownerRequests']['uninterpretedIds'])
-        self.assertIn(mid,[m['id'] for m in c['inputEvents']])
+        self.assertIn(mid,[m['id'] for k in ('incomingMessages','conversation','inputEvents','ownerInputHistory') for m in c.get(k,[])])
         w.begin(d,12,resident=True);w.tick(40)
         self.assertEqual(w.s['posture'],'sitting')
 

@@ -1962,23 +1962,35 @@ def resident_context(observation):
     g=o.pop('purpose',{}) or {}
     t=o.pop('phoneTask',{}) or {}
     import resident_working_memory
-    o['ownerRequests']=resident_working_memory.request_view(o.get('residentMind',{}),o)
-    o['workingMemory']=resident_working_memory.view(o.get('residentMind',{}),o.get('thoughtLane',1))
-    o['deviceFeedback']={k:t[k] for k in ('status','step','reason','recent','lastObservedChange') if k in t}
+    import resident_context_data as context_data
+    depth=o.get('thinkingDepth','reflect')
+    mind=o.get('residentMind',{})
+    o['ownerRequests']=context_data.request_projection(resident_working_memory.request_view(mind,o),depth)
+    o['workingMemory']=resident_working_memory.inference_view(mind,depth)
+    o['conversation']=o.get('conversation',[])[-6:]
+    # The model needs the latest real attempt and its target, not a stale
+    # last-dispatched task step repeated after an executor rejection.
+    o['actionFeedback']=context_data.action_evidence(mind)
+    o['deviceFeedback']={k:t[k] for k in ('lastObservedChange',) if k in t}
+    context_data.correspondence(o)
     o['available']=dict(o.get('available',{}))
     o['available'].pop('phone_result',None)
+    if 'phone' in o['available']:
+        o['available']['phone']=['open_media_editor' if v=='compose' else v for v in o['available']['phone']]
     # These are two different communications transports, not goal rules.
     if 'text' in o['available']:o['available'].pop('text');o['available']['room_message']=['Room chat']
     if 'read' in o['available']:o['available'].pop('read');o['available']['room_read']=[]
-    for key in ('composerState','externalConversation','deliveryPending','deviceFocus','feedChoice','feedMemory',
+    for key in ('deliveryPending','deviceFocus','feedChoice','feedMemory',
                 'routine','routineParkable','recoveryOption','targetChanged','retryCount','objectNames','graspSkills',
                 'learnedActions','movementOptions','observedMovements','actionEffects','visualReferences','styleGuide',
                 'observationGuide','ringLightGuide','expressionNames','wardrobe','priorStyle','roomRevision',
-                'appGuidance','observedView','lastStarted','pendingReview'):
+                'observedView','lastStarted','pendingReview'):
         o.pop(key,None)
     # Memory and real action labels remain present. Large learned geometry is
     # represented by its actual callable actions instead of prompt payloads.
-    o['conversation']=[{k:m[k] for k in ('id','from','text') if k in m} for m in o.get('conversation',[])[-6:]]
+    # Conversation history and inputs contain actual channel/sender/recipient
+    # identity; duplicate message bodies were removed by correspondence().
+    o['conversation']=o.get('conversation',[])[-6:]
     o['recent']=o.get('recent',[])[-6:]
     if isinstance(o.get('memories'),list):
         o['memories']=[{k:m[k] for k in ('id','title','kind','note') if k in m} for m in o['memories'][:4]]
@@ -1989,9 +2001,16 @@ def resident_context(observation):
     if o.get('android'):
         ui=o['android']
         o['android']={k:ui[k] for k in ('package','apps','catalog','device','online','blocked','canCompose','canReplace','sensitive','result','observedAt','observationAgeSeconds') if k in ui}
-        o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint','bounds','editorState','textUnits','showingHint') if k in n and n[k] is not False}
-                               for n in (ui.get('nodes') or [])[:48]]
-    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','android','suggestedTopic','availableInferenceSlots',
+        o['android']['nodes']=[{k:n[k] for k in ('label','x','y','editable','focused','clickable','selected','checked','hint','bounds','editorState','textUnits','showingHint') if k in n}
+                               for n in (ui.get('nodes') or [])]
+        o['androidEditor']=context_data.android_editor(ui)
+    if o.get('composerState'):
+        # Preserve factual editor evidence without legacy recovery verbs,
+        # task-specific restrictions or approval conditions.
+        o['composerState']={k:v for k,v in o['composerState'].items() if k not in ('recoveryVerbs','instruction','required','gate','approval','status')}
+    if o.get('appGuidance'):
+        o['appGuidance']={'package':(o.get('android') or {}).get('package'),'notes':o['appGuidance'],'meaning':'Saved app guidance is information for the observed app, not an execution gate.'}
+    keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','actionFeedback','android','androidEditor','externalConversation','composerState','appGuidance','mediaCatalog','roomCorrespondence','suggestedTopic','availableInferenceSlots',
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
@@ -1999,18 +2018,9 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
-        # The full decision history is durable; don't repeat it in every
-        # independent thought. Show her goals, proposed topics and the
-        # latest distinct factual results, not another lane's old intentions.
+        # The full decision history is durable. The model receives its goals
+        # and actual operation evidence once, with kind, target and count.
         compact={k:mind[k] for k in ('goals',) if k in mind}
-        observations=[];seen=set()
-        for item in reversed(mind.get('observations',[])):
-            key=(item.get('action'),item.get('observation'),item.get('confidence'))
-            if key in seen:continue
-            seen.add(key)
-            observations.append({k:item[k] for k in ('action','observation','confidence') if k in item})
-            if len(observations)>=4:break
-        compact['observations']=list(reversed(observations))
         # Previous topic proposals and attentions remain in durable history.
         # They are not repeated to new thoughts as unfinished assignments.
         if o.get('thinkingDepth')=='deep' and 'experienceReview' in o:
@@ -2020,6 +2030,11 @@ def resident_context(observation):
     # thought's stated intent should not masquerade as today's focus.
     o.pop('intent',None)
     o.pop('recent',None)
+    # The generic waitingForReply/notification labels referred only to Room
+    # correspondence yet resembled external chat state. Actual messages already
+    # record the channel and delivery recipients.
+    o.pop('waitingForReply',None)
+    o.pop('notification',None)
     return {k:v for k,v in o.items() if k in keep}
 
 def default_resident_prompt(config):
@@ -2080,7 +2095,9 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                 raise ValueError('Room chat delivers only to the owner and coach; external friends use their app.')
             return dict(decision,action='text',target='')
         if action=='room_read':return dict(decision,action='read',target='')
-        if action=='phone':return android.model_action(decision)
+        if action=='phone':
+            if decision.get('target')=='open_media_editor':decision['target']='compose'
+            return android.model_action(decision)
         return decision
 
 
@@ -2809,7 +2826,8 @@ def loop(service):
                 world.vault.episode('Resident observation',reflection[:350],now)
             mind['updated']=now
             history=mind.setdefault('decisions',[])
-            thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),intent=reported_intent,at=now)
+            import resident_context_data
+            thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),target=decision.get('target'),intent=reported_intent,at=now,parameters=resident_context_data.attempted_parameters(decision))
             if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
             # Cognitive notes are independent of the physical capability selected.
@@ -2836,6 +2854,7 @@ def loop(service):
                 thought.update(result='attempt failed',feedback=reason)
                 event=dict(kind='action attempt',attention=topic,thoughtId=ticket,action=decision.get('action'),
                     target=decision.get('target',''),before=resident_working_memory.physical_facts(observation),
+                    parameters=resident_context_data.attempted_parameters(decision),
                     observation=reason,confidence='observed failure',at=now)
                 if intention:event['intentionId']=intention
                 purpose.resident_event(world.s,event)
