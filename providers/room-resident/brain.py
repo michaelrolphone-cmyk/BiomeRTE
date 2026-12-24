@@ -2807,7 +2807,7 @@ def resident_parallel_capacity(config):
 # allowed_options=['off','on']; OpenAI-compatible none/minimal/low accepted.
 # Reflection and deep are distinct intentions, not guaranteed compute budgets.
 RESIDENT_DEPTHS={
-    'quick':('none','Quick thought: notice, judge or act; suggest other thoughts if useful.'),
+    'quick':('none','Quick thought: What are my goals and intentions? What should I be doing now? Consider your interests, current observations, recent requests and past results. Choose what matters to you now; originate, revise or pursue your own goals and intentions as useful. Act directly or suggest other thoughts when useful.'),
     'reflect':('minimal','Reflective thought: consider the topic and choose what to do.'),
     'critical':('minimal','Critical thought: weigh relevant evidence and alternatives.'),
     'deep':('low','Deep thought: study the causes and effects of past experiences, synthesize transferable skills and save or revise useful lessons. Learning itself is a real action.'),

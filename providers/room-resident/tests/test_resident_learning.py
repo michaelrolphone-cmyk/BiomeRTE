@@ -88,6 +88,23 @@ class ResidentLearning(unittest.TestCase):
                 self.assertEqual(review['history']['events'][-1]['after']['posture'],'sitting')
             finally:w.db.close()
 
+    def test_quick_self_orientation_remains_owner_editable_and_independent(self):
+        import resident_interface
+        cfg={'personality':'Private persona text'}
+        default=brain.default_resident_prompt(cfg)
+        quick=resident_interface.render_system_prompt(default,'quick',True,'Owner custom text')
+        self.assertIn('What are my goals and intentions?',quick)
+        self.assertIn('What should I be doing now?',quick)
+        self.assertIn('Private persona text',quick)
+        self.assertIn('Owner custom text',quick)
+        self.assertNotIn('What are my goals and intentions?',resident_interface.render_system_prompt(default,'deep',True,''))
+        custom=default.replace('What are my goals and intentions?','Owner-edited quick question')
+        self.assertIn('Owner-edited quick question',resident_interface.render_system_prompt(custom,'quick',True,''))
+        self.assertNotIn('What are my goals and intentions?',resident_interface.render_system_prompt(custom,'quick',True,''))
+        self.assertIn('goals',resident_interface.schema({'wait':[]},{})['properties'])
+        self.assertIn('intention',resident_interface.schema({'wait':[]},{})['properties'])
+        self.assertEqual(resident_interface.schema({'wait':[]},{})['required'],['operation'])
+
     def test_memory_save_requires_real_note_payload(self):
         import resident_interface
         schema=resident_interface.schema({'memory':['save','recall','revise','archive']},{})
