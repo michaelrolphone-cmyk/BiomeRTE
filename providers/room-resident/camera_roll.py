@@ -113,10 +113,10 @@ def items(db,uid=None):
     if uid is not None:
         row=db.execute("SELECT * FROM renders WHERE id=? AND status!='cancelled'",(uid,)).fetchone()
         return describe(row) if row else None
-    # All current render work must be visible, even when older than the gallery page.
+    # The gallery lazily loads visible previews. Return every non-cancelled
+    # capture in date order so older items remain accessible.
     return [describe(row) for row in db.execute("""SELECT * FROM renders
-        WHERE status!='cancelled' AND (status IN ('queued','rendering') OR id IN (SELECT id FROM renders WHERE status!='cancelled' ORDER BY created DESC,rowid DESC LIMIT 24))
-        ORDER BY created DESC,rowid DESC""")]
+        WHERE status!='cancelled' ORDER BY created DESC,rowid DESC""")]
 
 
 _TILES = re.compile(rb'\bRendered (\d{1,7})/(\d{1,7}) Tiles?\b')
