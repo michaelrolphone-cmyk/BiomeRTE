@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
-import {bakeVertices,createStudio,garmentCorners,geometryChanged,inventory,encode} from '../web/film.js';
+import {bakeVertices,createStudio,garmentCorners,geometryChanged,inventory,encode,projectPose,projectReflections} from '../web/film.js';
 
 // No WebGL or display is needed for scene extraction. This stub omits only
 // Canvas2D painting and PNG compression, tested separately in Chromium.
@@ -87,6 +87,35 @@ test('a frozen camera take retains real geometry, materials, mirrors and lightin
     assert.equal(m.position,undefined); // the built-in rig is rigid
   }
   await assert.rejects(studio.frame(2),/sequential/);
+});
+
+test('pose coordinates share the camera projection and captured frame index',async t=>{
+  canvases(t);
+  const camera=new T.PerspectiveCamera(90,1,.1,100);
+  const q=projectPose({center:[0,0,-2],right:[1,0,-2],behind:[0,0,2]},camera,100,100);
+  assert.deepEqual(q.center.pixel,[50,50]);
+  assert.ok(Math.abs(q.right.pixel[0]-75)<1e-9);
+  assert.equal(q.behind.inFrame,false);
+  const job={...shot(),width:320,height:568,controlData:'union-v1'};
+  const studio=await createStudio(job,()=>assert.fail('Unexpected model fetch'));
+  const first=await unpack(await studio.frame(0)),second=await unpack(await studio.frame(1));
+  assert.ok(first.pose.Pelvis&&first.pose.UpperArmL&&first.pose.FootR);
+  assert.ok(Object.values(first.pose).every(j=>j.pixel.every(Number.isFinite)&&j.world.length===3));
+  assert.ok(second.pose&&second.index===1);
+});
+
+test('mirror pose comes from the finite actual reflector, not direct camera projection',()=>{
+  const camera=new T.PerspectiveCamera(90,1,.1,100);
+  camera.updateMatrixWorld(true);
+  const mirror=new T.Mesh(new T.PlaneGeometry(2,2),new T.MeshBasicMaterial({side:T.DoubleSide}));
+  mirror.position.z=-4;mirror.updateMatrixWorld(true);
+  const points={UpperArmR:[0,0,2],UpperArmL:[20,0,2]};
+  const out=projectReflections(points,camera,[mirror],100,100);
+  assert.equal(out.length,1);
+  assert.equal(out[0].joints.UpperArmR.inFrame,true);
+  assert.equal(out[0].joints.UpperArmL.inFrame,false);
+  assert.deepEqual(out[0].joints.UpperArmR.world,[0,0,-10]);
+  assert.equal(projectPose(points,camera,100,100).UpperArmR.inFrame,false);
 });
 
 test('a fixed transform still exports cloth deformation and revised shading normals',()=>{

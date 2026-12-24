@@ -262,7 +262,7 @@ function packPattern(packet,item,part,position,normal,index,video){
   return true;
 }
 
-export async function encode(index,camera,focus,cast,lens){
+export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
   let bakedMesh,baked;
@@ -322,14 +322,54 @@ export async function encode(index,camera,focus,cast,lens){
       character:part.character,system:hairline?'HairCommon':part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0};
   }
   return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
-    near:camera.near,far:camera.far,focus},lights,meshes,textures});
+    near:camera.near,far:camera.far,focus},lights,meshes,textures,...(pose?{pose}:{}),...(reflectedPoses?.length?{reflectedPoses}:{})});
+}
+
+export function projectPose(points,camera,width,height){
+  camera.updateMatrixWorld(true);
+  const joints={};
+  for(const [name,coords] of Object.entries(points)){
+    if(!Array.isArray(coords)||coords.length!==3||!coords.every(Number.isFinite))continue;
+    const point=new T.Vector3(...coords),view=point.clone().applyMatrix4(camera.matrixWorldInverse);
+    const ndc=point.clone().project(camera);
+    const xy=[(ndc.x+1)*width/2,(1-ndc.y)*height/2];
+    if(!xy.every(Number.isFinite))continue;
+    joints[name]={world:coords,pixel:xy,inFrame:view.z<0&&ndc.z>=-1&&ndc.z<=1&&xy[0]>=0&&xy[0]<width&&xy[1]>=0&&xy[1]<height,distanceMetres:point.distanceTo(camera.getWorldPosition(new T.Vector3()))};
+  }
+  return joints;
+}
+
+export function projectReflections(points,camera,mirrors,width,height){
+  const eye=camera.getWorldPosition(new T.Vector3()),result=[];
+  for(const mesh of new Set(mirrors)){
+    const origin=mesh.getWorldPosition(new T.Vector3());
+    const normal=new T.Vector3(0,0,1).applyQuaternion(mesh.getWorldQuaternion(new T.Quaternion()));
+    const side=eye.clone().sub(origin).dot(normal);
+    const virtual={};
+    for(const [name,coords] of Object.entries(points)){
+      const point=new T.Vector3(...coords),dist=point.clone().sub(origin).dot(normal);
+      if(dist*side<=0)continue;
+      virtual[name]=point.addScaledVector(normal,-2*dist).toArray();
+    }
+    const projected=projectPose(virtual,camera,width,height);
+    for(const [name,joint] of Object.entries(projected)){
+      if(!joint.inFrame)continue;
+      const ray=new T.Raycaster(eye,new T.Vector3(...virtual[name]).sub(eye).normalize());
+      joint.inFrame=ray.intersectObject(mesh,false).length>0;
+    }
+    if(Object.values(projected).some(j=>j.inFrame)){
+      result.push({mirror:mesh.name||'Reflector',joints:projected});
+    }
+  }
+  return result;
 }
 
 export async function createStudio(job,load){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
      !['front','rear'].includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,9/16,.012,35);
+  const aspect=Number.isFinite(job.width)&&Number.isFinite(job.height)&&job.width>0&&job.height>0?job.width/job.height:9/16;
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,aspect,.012,35);
   // Earlier shutter recipes predate the stepladder, brush and removable
   // drawers. Recreate their recorded room even after a live upgrade.
   const room=buildBedroom(scene,{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
@@ -348,8 +388,14 @@ export async function createStudio(job,load){
         room.update(state);
         scene.updateMatrixWorld(true);
         const focus=setLens(camera,body,state);
+        // The live viewport is 9:16; offline geometry follows the actual
+        // master dimensions so projected joints match the Cycles sensor.
+        camera.aspect=aspect;camera.updateProjectionMatrix();
         cast??={...inventory(scene,body,room),video:job.frames>1};
-        const blob=await encode(index,camera,focus,cast,job.lens);
+        const points=job.controlData?body.posePoints():null;
+        const pose=points?projectPose(points,camera,job.width,job.height):null;
+        const reflections=points?projectReflections(points,camera,cast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),job.width,job.height):null;
+        const blob=await encode(index,camera,focus,cast,job.lens,pose,reflections);
         next++;
         return blob;
       } finally {busy=false}

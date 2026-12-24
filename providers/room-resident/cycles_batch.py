@@ -63,7 +63,11 @@ def main(folder):
             scene.apply_frame(source,i)
         else:
             tmp=folder/('frame'+ext)
-            scene.render(source,tmp,i)
+            if plan.get('controlData'):
+                scene.render(source,tmp,i,controls=folder/'controls')
+            else:
+                scene.render(source,tmp,i)
+            # RGB completion is recorded only after its control data exists.
             tmp.replace(dest)
         source.unlink()
         if (folder/'yield').exists() and i<frames-1:

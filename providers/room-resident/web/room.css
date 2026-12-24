@@ -254,7 +254,7 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
   header #time{display:none}
   header h1{margin-right:auto}
 }
-#media-save,#media-retry{flex:none;display:inline-block;background:var(--peach);color:#392821;font-size:14px;font-weight:550;text-decoration:none;padding:10px 15px;border-radius:12px}
+#media-save,#media-retry,#media-controls{flex:none;display:inline-block;background:var(--peach);color:#392821;font-size:14px;font-weight:550;text-decoration:none;padding:10px 15px;border-radius:12px}
 #media-retry:disabled{opacity:.55}
 #media-save:focus-visible{outline:2px solid #fff;outline-offset:3px}
 #media-progress{display:block;margin-top:11px;width:100%;height:6px;accent-color:var(--peach)}

@@ -953,10 +953,59 @@ class Studio:
                 if normals is not None:
                     mesh.normals_split_custom_set_from_vertices(normals)
         self.number = index
+        return doc
 
-    def render(self, path, output, index):
-        self.apply_frame(path, index)
+    def _depth_pass(self,folder):
+        # Same Cycles sample and same camera: no separate ray-tracing pass.
+        scene=self.scene
+        if not hasattr(self,'control_depth_output'):
+            scene.view_layers[0].use_pass_z=True
+            scene.use_nodes=True
+            tree=scene.node_tree
+            tree.nodes.clear()
+            layers=tree.nodes.new('CompositorNodeRLayers')
+            layers.scene=scene
+            layers.layer=scene.view_layers[0].name
+            composite=tree.nodes.new('CompositorNodeComposite')
+            tree.links.new(layers.outputs['Image'],composite.inputs['Image'])
+            output=tree.nodes.new('CompositorNodeOutputFile')
+            output.format.file_format='OPEN_EXR'
+            output.format.color_mode='RGB'
+            output.format.color_depth='32'
+            output.format.exr_codec='ZIP'
+            output.file_slots[0].path='depth-'
+            tree.links.new(layers.outputs['Depth'],output.inputs[0])
+            self.control_depth_output=output
+        self.control_depth_output.base_path=str(Path(folder).resolve())
+
+    def _read_depth_pass(self,folder):
+        paths=list(Path(folder).glob('depth-*'))
+        if len(paths)!=1 or not paths[0].is_file():raise RuntimeError('Expected exactly one Cycles depth pass')
+        path=paths[0]
+        if path.suffix!='.exr':path=path.rename(path.with_suffix('.exr'))
+        image=bpy.data.images.load(str(path),check_existing=False)
+        try:
+            width,height=map(int,image.size)
+            if (width,height)!=(self.scene.render.resolution_x,self.scene.render.resolution_y):
+                raise RuntimeError('Depth pass resolution differs from camera')
+            values=np.empty(width*height*4,np.float32)
+            image.pixels.foreach_get(values)
+            # Blender image buffers are bottom-up; PNG and projected points
+            # are top-down, matching the RGB master.
+            return values.reshape(height,width,4)[::-1,:,0].copy()
+        finally:bpy.data.images.remove(image)
+
+    def render(self, path, output, index, controls=None):
+        doc=self.apply_frame(path,index)
         self.scene.render.filepath = str(Path(output).resolve())
-        result = bpy.ops.render.render(write_still=True, scene=self.scene.name)
-        if 'FINISHED' not in result:
-            raise RuntimeError("Cycles failed to write the frame")
+        if controls is None:
+            result=bpy.ops.render.render(write_still=True,scene=self.scene.name)
+            if 'FINISHED' not in result:raise RuntimeError('Cycles failed to write the frame')
+            return
+        import capture_control
+        with tempfile.TemporaryDirectory(prefix='depth-',dir=Path(output).parent) as temp:
+            self._depth_pass(temp)
+            result=bpy.ops.render.render(write_still=True,scene=self.scene.name)
+            if 'FINISHED' not in result:raise RuntimeError('Cycles failed to write the frame')
+            depth=self._read_depth_pass(temp)
+            capture_control.write_frame(controls,index,doc,depth,self.scene.render.resolution_x,self.scene.render.resolution_y)

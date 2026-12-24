@@ -122,6 +122,22 @@ class ShutterTests(unittest.TestCase):
             self.assertIsNone(lan.owner_route('GET',invalid))
         with self.assertRaises(ValueError):roll.path(self.folder,dict(id='../models',kind='photo'))
 
+    def test_control_archive_owner_only_and_linked_to_exact_capture(self):
+        uid=self.start('photo');self.lens(uid);self.capture(uid)
+        w=self.app.world
+        item=self.api('/api/roll/'+uid)
+        self.assertEqual(item['controlData'],'union-v1')
+        path='/api/roll/'+uid+'/controls'
+        for role in ('phone','renderer',None):
+            self.api(path,role,status=403 if role else 401)
+        self.api(path,status=404)
+        gallery=roll.gallery(self.folder);gallery.mkdir(exist_ok=True)
+        roll.control_path(self.folder,item).write_bytes(b'neutral control fixture')
+        with w.db:w.db.execute("UPDATE renders SET status='ready' WHERE id=?",(uid,))
+        self.assertEqual(self.api(path),b'neutral control fixture')
+        self.assertEqual(lan.owner_route('GET',path),'owner')
+        self.assertIsNone(lan.owner_route('POST',path))
+
     def test_reject_malformed_video(self):
         w=self.app.world
         w.s.update(phoneHeld=True)

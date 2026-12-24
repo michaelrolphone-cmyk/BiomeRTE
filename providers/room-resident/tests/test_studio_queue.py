@@ -48,6 +48,11 @@ class StudioQueue(unittest.TestCase):
             f.write_bytes(f.name.encode())
         return files
 
+    def control_output(self,uid):
+        path=self.data/(uid+'-control.zip')
+        path.write_bytes(b'validated control fixture')
+        return path
+
     def test_gallery_exposes_metadata_without_private_state(self):
         video = self.enqueue(self.a,'video')
         self.enqueue(self.b,'photo',2)
@@ -141,10 +146,12 @@ class StudioQueue(unittest.TestCase):
         with self.assertRaises(ValueError):
             roll.retry(self.db,self.a)
         fresh = studio.claim(self.world)
-        files = self.outputs(self.a)
+        files = (*self.outputs(self.a),self.control_output(self.a))
         self.assertFalse(studio.publish(self.world,self.data,prior,*files))
         self.assertTrue(all(f.exists() for f in files))
+        with self.assertRaises(studio.CameraError):studio.publish(self.world,self.data,fresh,*files[:2])
         self.assertTrue(studio.publish(self.world,self.data,fresh,*files))
+        self.assertEqual(roll.control_path(self.data,self.item(self.a)).read_bytes(),b'validated control fixture')
         self.assertEqual(self.item(self.a)['status'],'ready')
         self.assertEqual(self.item(self.a)['completed'],1)
         self.assertFalse(studio.publish(self.world,self.data,fresh,*files))
@@ -158,7 +165,8 @@ class StudioQueue(unittest.TestCase):
         messages = [dict(id=1,photo=True),dict(id=2,photo=True)]
         self.assertEqual(roll.thread(self.db,messages)[0]['quality'],'rendering')
         with patch.object(studio,'render',return_value=True), \
-                patch.object(studio,'encode',return_value=self.outputs(self.a)):
+                patch.object(studio,'encode',return_value=self.outputs(self.a)), \
+                patch('capture_control.bundle',return_value=self.control_output(self.a)):
             studio.develop(self.world,self.data,row,self.stop)
         self.assertEqual(self.world.s['photoId'],self.b)
         self.assertEqual([r['image'] for r in self.db.execute('SELECT image FROM photos')],[b'preview']*2)
@@ -173,7 +181,7 @@ class StudioQueue(unittest.TestCase):
 
     def test_album_delivery_is_deferred_then_confirmed(self):
         self.enqueue(self.a)
-        studio.publish(self.world,self.data,studio.claim(self.world),*self.outputs(self.a))
+        studio.publish(self.world,self.data,studio.claim(self.world),*self.outputs(self.a),self.control_output(self.a))
         self.world.device.current.return_value = dict(device='play')
         with patch('phone_album.publish',side_effect=[False,True]) as copy, \
                 patch.object(studio.time,'time',return_value=1000) as clock:

@@ -213,7 +213,7 @@ def paired(data, value):
 def owner_route(verb, path):
     """An explicit allowlist. A new loopback route always starts private."""
     if verb == 'GET':
-        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master))?)?',path):
+        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|controls))?)?',path):
             return 'owner'
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
             return 'static'

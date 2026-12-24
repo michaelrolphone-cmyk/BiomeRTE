@@ -583,13 +583,14 @@ class Handler(BaseHTTPRequestHandler):
             if part=='preview' and item['status']!='ready':
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
                 return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
-        if part not in ('preview','master') or item['status']!='ready':return self.reply(404)
-        path=roll.path(self.server.resident.data,item,part=='preview')
+        if part not in ('preview','master','controls') or item['status']!='ready':return self.reply(404)
+        if part=='controls' and not item.get('controlData'):return self.reply(404)
+        path=roll.control_path(self.server.resident.data,item) if part=='controls' else roll.path(self.server.resident.data,item,part=='preview')
         if not path.is_file() or path.is_symlink():return self.reply(404)
         self.connection.settimeout(120)
         with path.open('rb') as src:
             self.send_response(200)
-            self.send_header('Content-Type','video/mp4' if path.suffix=='.mp4' else 'image/jpeg')
+            self.send_header('Content-Type','application/zip' if part=='controls' else 'video/mp4' if path.suffix=='.mp4' else 'image/jpeg')
             self.send_header('Content-Length',str(os.fstat(src.fileno()).st_size))
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Cache-Control','private, no-store')
@@ -1012,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/roll':
                 with w.lock: items=roll.progress(w.db,service.data,roll.items(w.db))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|retry))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|retry))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

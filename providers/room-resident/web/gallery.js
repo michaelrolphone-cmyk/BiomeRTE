@@ -50,7 +50,7 @@ export function renderDetail(item){
 export function mountGallery(api){
   const roll=$('roll'), grid=$('roll-grid'), status=$('roll-status'), empty=$('roll-empty');
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
-  const zoom=$('media-zoom'), save=$('media-save'), retry=$('media-retry'), progress=$('media-progress');
+  const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
@@ -197,7 +197,9 @@ export function mountGallery(api){
   }
   function clearViewer(){
     magnify(false);
-    zoom.hidden=save.hidden=photo.hidden=video.hidden=true;
+    zoom.hidden=save.hidden=controls.hidden=photo.hidden=video.hidden=true;
+    session?.controlDownload?.abort();
+    controls.disabled=false;
     save.removeAttribute('href');photo.removeAttribute('src');
     if(video.hasAttribute('src')){
       video.pause();
@@ -226,6 +228,7 @@ export function mountGallery(api){
       save.href=url;
       save.download='Room-'+item.id+'.'+(movie?'mp4':'jpg');
       save.hidden=false;
+      controls.hidden=!item.controlData;
     }catch{
       if(view!==session||view.download!==request)return;
       view.download=null;
@@ -317,6 +320,26 @@ export function mountGallery(api){
     button.append(label);
   }
 
+  controls.onclick=async()=>{
+    const view=session;
+    if(!view||controls.hidden||controls.disabled)return;
+    controls.disabled=true;
+    const controller=view.controlDownload=new AbortController();
+    try{
+      const response=await api(mediaPath(view.id)+'/controls',{signal:controller.signal,cache:'no-store'});
+      const blob=await response.blob();
+      if(view!==session||controller.signal.aborted)return;
+      if(blob.type!=='application/zip'||!blob.size)throw Error('Missing control archive');
+      const url=URL.createObjectURL(blob),link=document.createElement('a');
+      link.href=url;link.download='Room-'+view.id+'.controls.zip';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch{
+      if(view===session&&!controller.signal.aborted)notice.textContent='Couldn’t download depth and pose data.';
+    }finally{
+      if(view===session){controls.disabled=false;view.controlDownload=null}
+    }
+  };
   retry.onclick=async()=>{
     const view=session;
     if(!view||view.status!=='failed'||retry.disabled)return;

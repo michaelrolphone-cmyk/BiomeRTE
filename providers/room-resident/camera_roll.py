@@ -28,7 +28,7 @@ def exposure(frame, action, digest, models):
     return dict(lens=action.get('target') or 'rear',kind=kind,
                 frames=action['seconds']*FPS if video else 1, fps=FPS,
                 width=1080 if video else 2160,height=1920 if video else 3840,
-                renderProfile='v2',samples=12 if video else 32,state=state,portraitDigest=digest,
+                renderProfile='v2',controlData='union-v1',samples=12 if video else 32,state=state,portraitDigest=digest,
                 models=models)
 
 
@@ -51,6 +51,7 @@ def describe(row):
     plan=json.loads(row['recipe'])
     return dict(id=row['id'],created=row['created'],status=row['status'],
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
+                **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -151,6 +152,12 @@ def path(data,item,preview=False):
     if not re.fullmatch('[a-f0-9]{32}',uid): raise ValueError('Invalid camera identity')
     ext='.poster.jpg' if preview else '.mp4' if item['kind']=='video' else '.jpg'
     return gallery(data)/(uid+ext)
+
+
+def control_path(data,item):
+    uid=item['id']
+    if not re.fullmatch('[a-f0-9]{32}',uid):raise ValueError('Invalid camera identity')
+    return gallery(data)/(uid+'.controls.zip')
 
 
 def thread(db,rows):

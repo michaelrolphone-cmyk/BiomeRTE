@@ -294,3 +294,33 @@ bash android/app/test.sh
 The native process test needs the BiomeRTE checkout. The app transport suite needs Java. See [device acceptance](android/app/README.md#opt-in-handset-acceptance) for the real Android and renderer checks using disposable state. The scripted device test does not assess the language model. For autonomous verification compare the live turn count, workflow phase, action outcomes, phone receipts and a fresh screen and lens. Login registration alone does not verify the app.
 
 Use `python3 lan.py --uninstall` and `python3 install_mac.py --stop` to remove the optional listener and resident services. Follow the Android guide to stop the phone and VM without clearing their data.
+
+
+### Camera controls for local Union ControlNet processing
+
+New Room-rendered captures include a private `<capture-id>.controls.zip`
+alongside the unchanged JPEG/MP4 and poster in the Camera Roll gallery.
+Use **Depth & pose** in the opened capture to download it, or extract the
+archive locally alongside the original before running a model. Existing
+rendered captures are not re-rendered or given invented depth or pose data.
+
+Each archive contains `manifest.json` (dimensions, frame count, FPS and
+depth range), zero-based `depth/%06d.png` RGB near-white inverse-depth
+controls normalized consistently across the whole clip,
+`depth-mm/%06d.png` 16-bit lossless metric Z-pass data in millimetres
+(0 invalid; first visible surface, including mirror glass),
+`pose/%06d.png` OpenPose COCO-18 RGB body controls on black, and
+`pose/%06d.json` projected actual rig joints, camera matrix and OpenPose
+coordinates. Reflected poses are projected through the actual finite
+mirror; unknown facial landmarks are omitted rather than estimated.
+Every sidecar uses the same camera, frame index and dimensions as the
+master; video time is frame index divided by FPS. The Z pass is written
+during the original Cycles render, not a second lighting render.
+
+MFLUX's documented Qwen-Image-2.1 Fun Union accepts prepared control
+images directly via `--controlnet-image-path`. Use a matching frame's
+depth or pose PNG; see the [MFLUX Qwen Union documentation](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/qwen21/README.md#controlnet).
+The documented [Z-Image Union CLI](https://github.com/mflux-community/mflux/blob/main/src/mflux/models/z_image/README.md#z-image-turbo-controlnet-union-21)
+runs its own preprocessors on ordinary source images; use a compatible
+prepared-hint interface if supplying these already-computed maps instead.
+No model download, image conversion or training is triggered by capture.

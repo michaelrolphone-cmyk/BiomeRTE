@@ -229,8 +229,16 @@ def render(data,plan,work,stop,progress):
     models=capture_models(data/'models',plan.get('portraitDigest'))
     ext=frame_extension(work,plan['frames'])
     count=progress_count(work,ext=ext)
+    if plan.get('controlData'):
+        import capture_control
+        for i in range(count):
+            if not all(f.is_file() for f in capture_control.frame_files(work/'controls',i)):
+                raise CameraError('Completed frame lacks matching control data.')
     if count==plan['frames']:return True
     frame_bytes=plan['width']*plan['height']*3+65536 if ext=='.png' else 3_000_000
+    if plan.get('controlData'):
+        # Account for the metric-depth sidecars in the existing disk-space check.
+        frame_bytes+=plan['width']*plan['height']*3
     if shutil.disk_usage(work).free < 500_000_000 + frame_bytes*(plan['frames']-count):
         raise CameraError('Free some space on the Mac before retrying.')
     for old in work.glob('*.bin'):old.unlink()
@@ -292,7 +300,7 @@ def claim(world):
     return row
 
 
-def publish(world,data,row,master,poster):
+def publish(world,data,row,master,poster,controls=None):
     """Caller holds lock and transaction. Never replace the preview or change
     the active photo pointer. Promote matching outputs together or neither."""
     uid=row['id']
@@ -300,6 +308,9 @@ def publish(world,data,row,master,poster):
                             WHERE id=? AND attempt=? AND status='rendering'""",
                             (uid,row['attempt'])).fetchone():return False
     item=roll.describe(row)
+    if item.get('controlData'):
+        if not controls or not controls.is_file():raise CameraError('Missing matching control archive.')
+        controls.replace(roll.control_path(data,item))
     poster.replace(roll.path(data,item,True))
     master.replace(roll.path(data,item))
     world.db.execute("UPDATE renders SET status='ready',completed=?,error='' WHERE id=?",
@@ -323,9 +334,13 @@ def develop(world,data,row,stop):
             update(progress_count(work),'queued')
             return
         master,poster=encode(work,plan)
+        controls=None
+        if plan.get('controlData'):
+            import capture_control
+            controls=capture_control.bundle(work/'controls',plan,work/'controls.zip')
         if stop.is_set():raise Interrupted()
         with world.lock,world.db:
-            if not publish(world,data,row,master,poster):return
+            if not publish(world,data,row,master,poster,controls):return
         shutil.rmtree(work,ignore_errors=True)
     except Interrupted:
         with contextlib.suppress(Interrupted):update(progress_count(work),'queued')

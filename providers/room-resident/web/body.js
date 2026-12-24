@@ -631,7 +631,23 @@ export function buildBody(scene,{preview=false}={}) {
     return rig.names;
   }
   update({});
-  return {root,phone,screen,eyes,update,loadModel,loadPortrait,
+  function posePoints(){
+    // The same evaluated joints used by the actual renderer; do not infer
+    // the body from its RGB image or use a different animation clock.
+    if(rig?.poseJoints){
+      return Object.fromEntries(Object.entries(rig.poseJoints).filter(([,node])=>node?.isObject3D)
+        .map(([name,node])=>[name,node.getWorldPosition(V()).toArray()]));
+    }
+    const points={Pelvis:torso.getWorldPosition(V()).toArray(),Head:head.getWorldPosition(V()).toArray(),
+      Nose:head.localToWorld(V(0,.068,.113)).toArray()};
+    for(const l of limbs){
+      const suffix=l.s===1?'L':'R';
+      for(const [name,node] of Object.entries({Thigh:l.thigh,Shin:l.shin,Foot:l.foot,UpperArm:l.upper,Forearm:l.lower,Hand:l.hand}))
+        points[name+suffix]=node.getWorldPosition(V()).toArray();
+    }
+    return points;
+  }
+  return {root,phone,screen,eyes,update,loadModel,loadPortrait,posePoints,
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
     clothingFit(){return rig?.fabric?.fit()??null},
@@ -827,7 +843,15 @@ function bindSkin(model,map,nativeHands=false) {
       }
     }
   }
-  return {model,names,metrics,apply};
+  const poseJoints={...Object.fromEntries(nodes),Pelvis:hips.node,Head:head.node};
+  if(spine)poseJoints.Spine=spine.node;
+  if(chest)poseJoints.Chest=chest.node;
+  for(const [i,side] of sides.entries()){
+    const suffix=i?'L':'R';
+    for(const [key,value] of Object.entries({Thigh:side.thigh,Shin:side.shin,Foot:side.foot,UpperArm:side.upper,Forearm:side.lower,Hand:side.hand}))
+      poseJoints[key+suffix]=value.node;
+  }
+  return {model,names,metrics,apply,poseJoints};
 }
 
 // Portrait's animation contains two consecutive performances and a joint
@@ -1169,5 +1193,5 @@ async function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply,fabric,groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair)};
+  return {...skin,wardrobe,apply,fabric,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair)};
 }
