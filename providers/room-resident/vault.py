@@ -61,6 +61,13 @@ def _clean(value, maximum, *, owner=False):
     return value
 
 
+def _body(value):
+    # Body storage is lossless; shorten only context presentation when needed.
+    if not isinstance(value,str) or not value.strip():
+        raise ValueError('Provide non-empty note text')
+    return value
+
+
 def _tokens(value):
     text=''.join(c for c in unicodedata.normalize('NFKD',value.casefold()) if not unicodedata.combining(c))
     words = re.findall(r'[^\W_]+',text)
@@ -160,7 +167,7 @@ class Vault:
 
     def _write(self,title,body,kind,now,links=None,i=None,auto=False,*,owner=False):
         title=_clean(title,96,owner=owner)
-        body=_clean(body,700,owner=owner)
+        body=_body(body)
         if kind not in KINDS:
             raise ValueError('Choose a notebook kind')
         # Unlinked notes (including legacy memories) should still find their
@@ -189,7 +196,7 @@ class Vault:
 
     def _remember(self,body,now):
         try:
-            body=_clean(body,700)
+            body=_body(body)
         except ValueError:
             return None
         # An old conversation can still contain a fact that was corrected.
@@ -233,7 +240,7 @@ class Vault:
         """Use only for a trustworthy, brief milestone, never a UI dump or transcript."""
         try:
             title=_clean(title,96)
-            summary=_clean(summary,350)
+            summary=_body(summary)
             if self._retired('body',summary):return None
             row=self.db.execute('SELECT id FROM vault_notes WHERE auto=1 AND title=? AND body=? '
                                 'AND archived=0 AND stamp>=?',(title,summary,now-86400)).fetchone()
@@ -285,7 +292,7 @@ class Vault:
                     self._remove(i)
                     result=f'Archived note #{i}'
                 else:
-                    body=_clean(note.get('body'),700,owner=owner)
+                    body=_body(note.get('body'))
                     title=body[:64] if old['title']==old['note'][:64].strip() else old['title']
                     self._write(note.get('title',title),body,note.get('kind',old['kind']),
                                 now,note.get('links'),i,owner=owner)
@@ -294,7 +301,7 @@ class Vault:
                     digest=hashlib.sha256(old['note'].casefold().encode()).hexdigest()
                     self.db.execute('INSERT OR IGNORE INTO vault_retired VALUES(?)',(digest,))
             else:
-                body=_clean(note.get('body'),700,owner=owner)
+                body=_body(note.get('body'))
                 if not owner and self._retired('body',body):
                     return 'Skipped previously deleted note'
                 supplied=note.get('title')

@@ -39,6 +39,22 @@ class NotebookTests(unittest.TestCase):
         self.assertEqual(self.act('save',title='   ',kind='skill',body='The handle fits in my hand.'),'Saved note #2')
         self.assertEqual(self.v._get(2)['note'],'The handle fits in my hand.')
         self.assertEqual(self.act('save',kind='skill',body=body),'Saved note #1')
+    def test_full_reflection_body_survives_storage_retrieval_and_revision(self):
+        # Exercise the same automatic episode storage used by brain.deliver.
+        body=('A previous attempt failed; I tried something new.  🌱\n'*40)+'Final observation, not truncated.'
+        with self.db:
+            episode=self.v.episode('Resident observation',body,10)
+        self.assertIsNotNone(episode)
+        self.assertEqual(self.v._get(episode)['note'],body)
+        self.assertEqual(self.v.search('#'+str(episode))[0]['note'],body)
+        self.assertEqual(self.v.episode('Resident observation',body,11),episode)
+        self.act('save',title='Long skill',kind='skill',body=body)
+        self.assertEqual(self.v._get(episode+1)['note'],body)
+        revised=body+' More evidence.'
+        self.act('revise',id=episode+1,body=revised)
+        self.assertEqual(self.v._get(episode+1)['note'],revised)
+        with self.assertRaises(ValueError):self.act('save',body='   ')
+
     def test_derived_title_collision_does_not_overwrite_distinct_bodies(self):
         base='I learned the brush positions by moving them around the vanity table and looking closely. '
         first=base+'The handle faces left.'

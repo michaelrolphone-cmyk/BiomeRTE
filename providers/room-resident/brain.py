@@ -2966,8 +2966,8 @@ def loop(service):
                 pending[:]=suggestions
             reflection=decision.pop('reflection','')
             if isinstance(reflection,str) and reflection.strip():
-                mind['reflection']=reflection[:500]
-                world.vault.episode('Resident observation',reflection[:350],now)
+                mind['reflection']=reflection
+                world.vault.episode('Resident observation',reflection,now)
                 if observation.get('thinkingDepth')=='critical':
                     resident_working_memory.share_critical_assessment(mind,observation,ticket,now,reflection)
                     purpose.resident_event(world.s,dict(kind='critical assessment',thoughtId=ticket,observation=reflection,confidence='resident interpretation',at=now))
