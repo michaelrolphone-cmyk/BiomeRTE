@@ -56,16 +56,16 @@ class ClipTests(unittest.TestCase):
             jobs=PhotoJobs(p)
             self.assertEqual(jobs.video_options(db,item)["rendered"],True)
             with patch.object(jobs,"ensure_worker"):
-                j=jobs.queue_video(db,source,dict(requestId=key,variant="rendered",startFrame=1,frameCount=2))
-            self.assertEqual(j["totalSteps"],2)
+                j=jobs.queue_video(db,source,dict(requestId=key,variant="rendered"))
+            self.assertEqual(j["totalSteps"],4)
             video.prepare(jobs,j);folder=jobs.folder(key)/"source"
-            self.assertEqual(sorted(x.name for x in folder.glob("??????.png")),["000000.png","000001.png"])
+            self.assertEqual(sorted(x.name for x in folder.glob("??????.png")),["000000.png","000001.png","000002.png","000003.png"])
             with zipfile.ZipFile(roll.control_path(p,item)) as z:
-                self.assertEqual((folder/"000000.pose.png").read_bytes(),z.read("pose/000001.png"))
-                self.assertEqual((folder/"000001.depth.png").read_bytes(),z.read("depth/000002.png"))
+                self.assertEqual((folder/"000000.pose.png").read_bytes(),z.read("pose/000000.png"))
+                self.assertEqual((folder/"000001.depth.png").read_bytes(),z.read("depth/000001.png"))
             generated=jobs.folder(key)/"generated";generated.mkdir()
-            for i in range(2):Image.open(folder/f"{i:06d}.png").resize((j["width"],j["height"])).save(generated/f"{i:06d}.png")
-            studio.encode(generated,dict(frames=2,fps=24,width=j["width"],height=j["height"]))
+            for i in range(4):Image.open(folder/f"{i:06d}.png").resize((j["width"],j["height"])).save(generated/f"{i:06d}.png")
+            studio.encode(generated,dict(frames=4,fps=24,width=j["width"],height=j["height"]))
             video.publish(jobs,j)
             result=roll.items(db,key);self.assertEqual(result["sourceCaptureId"],source);self.assertEqual(result["controlsUsed"],["depth","pose"])
             self.assertTrue(roll.path(p,result).exists());self.assertTrue(roll.path(p,item).exists())

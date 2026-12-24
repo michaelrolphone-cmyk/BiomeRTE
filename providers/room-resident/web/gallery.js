@@ -60,7 +60,7 @@ export function mountGallery(api){
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
-  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoStart=$('media-video-start'),videoCount=$('media-video-count'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary');
+  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -358,15 +358,14 @@ export function mountGallery(api){
       videoTest.hidden=!hasVideo;
       if(hasVideo){
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
-        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=vopt.rendered?'rendered':'raw';videoStart.value='0';videoCount.value=String(Math.min(item.frames,item.fps));}
+        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
-        videoStart.max=String(item.frames-2);videoCount.max=String(item.frames-Number(videoStart.value));
-        videoSummary.textContent=(Number(videoCount.value)/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+item.frames+' source frames. Inference runs once per selected frame.';
+        videoSummary.textContent=(item.frames/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+item.frames+' frames. Converts the entire video.';
       }
     }
     const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
     transform.hidden=loraLabel.hidden=!eligible;
-    transform.textContent=isVideo?(raw?'Test unrendered video clip':'Test ray-traced video clip'):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
+    transform.textContent=isVideo?(raw?'Transform unrendered video':'Transform ray-traced video'):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(inferenceControls){
       inferenceControls.hidden=!eligible;const option=isVideo?{available:hasVideo,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
@@ -429,7 +428,7 @@ export function mountGallery(api){
     const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
-    if(isVideo)Object.assign(custom,{useControls:true,startFrame:Number(videoStart.value),frameCount:Number(videoCount.value),temporalStrength:Number(videoTemporal.value)});
+    if(isVideo)Object.assign(custom,{useControls:true,temporalStrength:Number(videoTemporal.value)});
     const signature=JSON.stringify({selected,checkpointTrain,now,variant,...custom});
     if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
@@ -439,7 +438,7 @@ export function mountGallery(api){
     }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
     finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false}}
   }
-  if(videoTest)for(const el of [videoSource,videoStart,videoCount,videoTemporal])el.oninput=()=>{if(session?.item)showTransform(session,session.item)};
+  if(videoTest)for(const el of [videoSource,videoTemporal])el.oninput=()=>{if(session?.item)showTransform(session,session.item)};
   transform.onclick=()=>submitTransform();
   checkpointTest.onclick=()=>{if(session?.checkpointOption) return submitTransform(session.checkpointOption.id)};
   checkpointNow.onclick=()=>{if(session?.checkpointOption?.savedSteps) return submitTransform(session.checkpointOption.id,true)};

@@ -149,8 +149,7 @@ class PhotoJobs(Jobs):
         if not item or item["kind"]!="video":raise ValueError("Choose a camera-roll video")
         variant=spec.get("variant");options=self.video_options(db,item)
         if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
-        start=spec.get("startFrame",0);count=spec.get("frameCount",item["frames"])
-        if type(start)!=int or type(count)!=int or start<0 or count<2 or start+count>item["frames"]:raise ValueError("Select at least two frames within the original clip")
+        start=0;count=item['frames']
         lora=spec.get("lora") or None; checkpoint_train=spec.get("checkpointTrain") or None
         if lora:check_id(lora)
         if checkpoint_train:check_id(checkpoint_train)

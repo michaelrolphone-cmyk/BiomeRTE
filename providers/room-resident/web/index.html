@@ -411,8 +411,6 @@
       <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
       <div id="media-video-test" hidden>
         <label>Test video source <select id="media-video-source"><option value="raw">Unrendered recording (3D replay)</option><option value="rendered">Ray-traced video</option></select></label>
-        <label>Start frame (zero is the beginning) <input id="media-video-start" type="number" min="0" step="1" value="0"></label>
-        <label>Number of frames <input id="media-video-count" type="number" min="2" step="1" value="24"></label>
         <label>Temporal guidance <input id="media-video-temporal" type="number" step="0.05" min="0" max="1" value="0.35"></label>
         <p id="media-video-summary" role="status"></p>
       </div>
