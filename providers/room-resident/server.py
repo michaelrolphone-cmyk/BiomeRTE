@@ -619,6 +619,11 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and part=='transform':
                 jobs=self.server.resident.photo_jobs
                 return self.reply(200,jobs.describe((jobs.queue_video if item['kind']=='video' else jobs.queue_photo)(w.db,uid,self.data())))
+            if verb=='GET' and part=='controls' and parse_qs(urlsplit(self.path).query).get('variant')==['raw']:
+                if item.get('variant')!='view-capture':return self.reply(404)
+                raw=roll.gallery(self.server.resident.data)/(uid+('.controls.zip' if item.get('rawOnly') else '.raw.controls.zip'))
+                if not raw.is_file() or raw.is_symlink():return self.reply(404)
+                return self.reply(200,raw.read_bytes(),'application/zip')
             if verb=='GET' and part=='raw':
                 if not (item.get('preRender') or item.get('rawOnly')):return self.reply(404)
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
@@ -919,6 +924,8 @@ class Handler(BaseHTTPRequestHandler):
             with w.lock:
                 receipt=view_capture.status(w.db,p.rsplit('/',1)[-1])
                 return self.reply(200,receipt) if receipt else self.reply(404)
+        if role=='renderer' and verb=='PUT' and re.fullmatch(r'/api/view-capture/packet/[a-f0-9]{32}',p):
+            return self.reply(200,view_capture.save_packet(w,service.data,p.rsplit('/',1)[-1],self.body(studio.LIMIT)))
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):

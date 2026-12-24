@@ -292,7 +292,7 @@ export function mountGallery(api){
       save.href=url;
       save.download='Room-'+item.id+(raw?'-raw':'')+'.'+(movie?'mp4':'jpg');
       save.hidden=false;
-      controls.hidden=(raw&&!item.rawOnly)||!item.controlData;
+      controls.hidden=(raw&&item.variant!=='view-capture')||!item.controlData;
     }catch{
       if(view!==session||view.download!==request)return;
       view.download=null;
@@ -369,7 +369,7 @@ export function mountGallery(api){
     transform.textContent=isVideo?(raw?'Test unrendered video clip':'Test ray-traced video clip'):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(inferenceControls){
-      inferenceControls.hidden=!eligible;const option=isVideo?{available:hasVideo,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions||{available:false};
+      inferenceControls.hidden=!eligible;const option=isVideo?{available:hasVideo,weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
       if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=option.available}
       if(isVideo)useControls.checked=hasVideo;useControls.disabled=isVideo||!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
       controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
@@ -485,7 +485,7 @@ export function mountGallery(api){
     controls.disabled=true;
     const controller=view.controlDownload=new AbortController();
     try{
-      const response=await api(mediaPath(view.id)+'/controls',{signal:controller.signal,cache:'no-store'});
+      const response=await api(mediaPath(view.id)+'/controls'+(view.variant==='raw'&&view.item?.variant==='view-capture'?'?variant=raw':''),{signal:controller.signal,cache:'no-store'});
       const blob=await response.blob();
       if(view!==session||controller.signal.aborted)return;
       if(blob.type!=='application/zip'||!blob.size)throw Error('Missing control archive');

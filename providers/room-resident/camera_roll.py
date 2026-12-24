@@ -253,10 +253,11 @@ def cleanup_cancelled(world,data,uid=None):
         if root.is_symlink():return
         for key in removable:
             if not re.fullmatch('[a-f0-9]{32}',key):continue
-            for ext in ('.jpg','.mp4','.poster.jpg','.controls.zip'):
+            for ext in ('.jpg','.mp4','.poster.jpg','.controls.zip','.raw.controls.zip'):
                 candidate=root/(key+ext)
                 try:candidate.unlink(missing_ok=True)
                 except OSError:pass
+            (root/'.view-scenes'/(key+'.bin')).unlink(missing_ok=True)
             folder=root/'.frames'/key
             if not folder.parent.is_symlink() and not folder.is_symlink():
                 try:shutil.rmtree(folder)

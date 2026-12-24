@@ -1,4 +1,4 @@
-import base64,io,json,sqlite3,tempfile,threading,unittest,zipfile
+import base64,io,json,sqlite3,tempfile,threading,unittest,zipfile,struct
 from pathlib import Path
 from PIL import Image
 import numpy as np
@@ -53,6 +53,43 @@ class OwnerViewCapture(unittest.TestCase):
                 self.assertEqual((jobs.folder(guided["id"])/"pose.png").read_bytes(),z.read("pose/000000.png"))
             self.assertFalse((jobs.folder(plain["id"])/"depth.png").exists())
             w.db.close()
+    def test_owner_packet_queues_raytrace_preserving_raw_controls(self):
+        with tempfile.TemporaryDirectory() as t:
+            data=Path(t);w=World(data);key="d"*32
+            req=dict(id=key,lens="follow",width=32,height=48,view=dict(yaw=0,pitch=0,zoom=1,aspect=2/3,panX=0,panY=0))
+            with w.db:view_capture.request(w.db,req)
+            lm=dict(world=[0,0,2],pixel=[16,24],inFrame=True,distanceMetres=2)
+            cam=dict(lens="follow",matrix=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1],fov=50,near=.02,far=40)
+            geo=dict(camera=cam,pose={"Head":lm})
+            header=json.dumps(dict(index=0,meshes=[{"id":0}],**geo)).encode();packet=struct.pack("<I",len(header))+header+b"fixture"
+            view_capture.save_packet(w,data,key,packet)
+            depth=np.zeros((48,32,3),np.uint8);depth[:,:,0]=2000//256;depth[:,:,1]=2000%256
+            jpeg=image_bytes(Image.new("RGB",(32,48),"teal"),"JPEG")
+            receipt=view_capture.accept(w,data,dict(id=key,jpeg=jpeg,depth=image_bytes(Image.fromarray(depth),"PNG"),geometry=geo))
+            self.assertTrue(receipt["renderQueued"])
+            item=roll.items(w.db,key);self.assertEqual(item["status"],"queued");self.assertFalse(item["rawOnly"])
+            self.assertEqual(view_capture.packet_path(data,key).read_bytes(),packet);self.assertTrue(roll.prioritize(w.db,key))
+            raw=roll.gallery(data)/(key+".raw.controls.zip");self.assertTrue(raw.exists());self.assertFalse(roll.control_path(data,item).exists())
+            jobs=PhotoJobs(data);opts=jobs.control_options(item)["byVariant"];self.assertTrue(opts["raw"]["available"]);self.assertFalse(opts["rendered"]["available"])
+            self.assertTrue(jobs.enrich(w.db,[item])[0]["preRender"])
+            with patch.object(jobs,"ensure_worker"):
+                job=jobs.queue_photo(w.db,key,dict(requestId="e"*32,variant="raw",useControls=True))
+            self.assertTrue(job["useControls"])
+            # The render worker only uses the captured binary, not a new scene.
+            work=roll.gallery(data)/".frames"/key;work.mkdir(parents=True)
+            import contextlib
+            from unittest.mock import Mock
+            @contextlib.contextmanager
+            def child(argv,log):
+                self.assertEqual((work/"0.bin").read_bytes(),packet)
+                (work/"0.bin").unlink()
+                (work/"000000.jpg").write_bytes(base64.b64decode(jpeg))
+                yield Mock(poll=lambda:0,returncode=0)
+            with patch.object(studio,"child",child),patch.object(studio,"command",return_value="blender"):
+                self.assertTrue(studio.render(data,json.loads(w.db.execute("SELECT recipe FROM renders WHERE id=?",(key,)).fetchone()[0]),work,threading.Event(),lambda _:False))
+            self.assertEqual(view_capture.packet_path(data,key).read_bytes(),packet)
+            w.db.close()
+
     def test_manual_queue_priority_preserves_progress(self):
         with tempfile.TemporaryDirectory() as temp:
             w=World(temp);a="a"*32;b="b"*32

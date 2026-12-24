@@ -30,9 +30,9 @@ def control_weights_ready(data):
         return j["sha256"]==CONTROL_SHA and p.is_file() and j["bytes"]==p.stat().st_size
     except (OSError,ValueError,KeyError):return False
 
-def control_bundle(data,item):
+def control_bundle(data,item,variant=None):
     if not item.get("controlData"):return None
-    p=roll.control_path(data,item)
+    p=roll.gallery(data)/(item['id']+'.raw.controls.zip') if item.get('variant')=='view-capture' and not item.get('rawOnly') and variant=='raw' else roll.control_path(data,item)
     if not p.is_file() or p.is_symlink():return None
     with zipfile.ZipFile(p) as z:
         meta=json.loads(z.read("manifest.json"))
@@ -95,8 +95,10 @@ class PhotoJobs(Jobs):
                 and (Jobs(self.data).folder(j["id"])/"adapter.safetensors").is_file()]
 
     def control_options(self,item):
-        bundle=control_bundle(self.data,item) if item["kind"]=="photo" else None
-        return dict(available=bool(bundle),faceCount=bundle["faceCount"] if bundle else 0,weightsReady=control_weights_ready(self.data))
+        bundle=control_bundle(self.data,item,'raw' if item.get('rawOnly') else 'rendered') if item["kind"]=="photo" else None
+        raw=control_bundle(self.data,item,'raw') if item["kind"]=="photo" else None
+        ready=control_weights_ready(self.data)
+        return dict(available=bool(bundle),faceCount=bundle['faceCount'] if bundle else 0,weightsReady=ready,byVariant={v:dict(available=bool(b),faceCount=b['faceCount'] if b else 0,weightsReady=ready) for v,b in (('raw',raw),('rendered',bundle))})
 
     def checkpoint_options(self):
         trainer=Jobs(self.data);options=[]
@@ -125,7 +127,7 @@ class PhotoJobs(Jobs):
         for job in jobs:source_jobs.setdefault(job["sourceCaptureId"],[]).append(job)
         for item in items:
             raw=db.execute("SELECT image IS NOT NULL AND length(image)>0 FROM photos WHERE id=?",(item["id"],)).fetchone()
-            item["preRender"]=bool(item["kind"]=="photo" and item.get("variant") not in ("photorealistic","view-capture") and raw and raw[0])
+            item["preRender"]=bool(item["kind"]=="photo" and item.get("variant")!="photorealistic" and not item.get('rawOnly') and raw and raw[0])
             item["transformJobs"]=source_jobs.get(item["id"],[])
         return items
 
@@ -209,7 +211,7 @@ class PhotoJobs(Jobs):
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         source_item=roll.items(db,source_id)
-        bundle=control_bundle(self.data,source_item) if source_item and source_item["kind"]=="photo" else None
+        bundle=control_bundle(self.data,source_item,variant) if source_item and source_item["kind"]=="photo" else None
         use_controls=spec.get("useControls",bool(bundle))
         depth_strength=spec.get("depthStrength",.8);pose_strength=spec.get("poseStrength",.8)
         if type(use_controls)!=bool or any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth_strength,pose_strength)):raise ValueError("Invalid control settings")
@@ -253,7 +255,7 @@ class PhotoJobs(Jobs):
             # Both variants of a capture use the same test geometry, model,
             # seed, prompt and strength. Original source bytes stay immutable.
             ratio=item["width"]/item["height"]
-            width,height=(item['width'],item['height']) if item.get('rawOnly') else (576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
+            width,height=(item['width'],item['height']) if item.get('variant')=='view-capture' else (576,1024) if ratio<.9 else (1024,576) if ratio>1.1 else (768,768)
             path.mkdir(mode=0o700)
             try:
                 (path/"input.jpg").write_bytes(original)

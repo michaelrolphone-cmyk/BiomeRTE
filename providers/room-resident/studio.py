@@ -219,10 +219,30 @@ def progress_count(work,i=0,ext=None):
     return i
 
 
+def render_owner_packet(data,plan,work,stop,progress):
+    # This is the exact evaluated scene from the user's capture. Do not
+    # reconstruct it from a later world state or from a raster image.
+    import view_capture
+    original=view_capture.packet_path(data,plan["ownerViewPacket"])
+    if not original.is_file():raise CameraError("Original captured scene geometry is unavailable.")
+    if progress_count(work,ext=".jpg")==1:return True
+    if stop.wait(0):raise Interrupted()
+    packet=work/"0.bin";packet.unlink(missing_ok=True);os.link(original,packet)
+    (work/"plan.json").write_text(json.dumps(dict(plan,resume=0,device=os.environ.get("ROOM_STUDIO_DEVICE","AUTO"))))
+    blender=command("blender",[os.getenv("ROOM_BLENDER"),data.parent/"studio"/BLENDER,Path("/Applications")/BLENDER])
+    trace=[blender,"--background","--factory-startup","--disable-autoexec","-t","3","--python-exit-code","9","--python",str(HERE/"cycles_batch.py"),"--",str(work)]
+    with (work/"render.log").open("wb") as log,child(trace,log) as process:
+        while process.poll() is None:
+            if stop.wait(.5):raise Interrupted()
+        if process.returncode or progress_count(work,ext=".jpg")!=1:raise CameraError("Ray-tracing the captured scene did not finish.")
+    progress(1)
+    return True
+
 def render(data,plan,work,stop,progress):
     """Replay the real solver on a fixed timebase. Hold at most three packets
     ahead. A resumed movie rebuilds the cloth solver without retracing frames."""
     work.mkdir(parents=True,exist_ok=True,mode=0o700)
+    if plan.get('ownerViewPacket'):return render_owner_packet(data,plan,work,stop,progress)
     chrome=command('chromium',[os.getenv('CHROME'),CHROME,shutil.which('google-chrome')])
     blender=command('blender',[os.getenv('ROOM_BLENDER'),data.parent/'studio'/BLENDER,Path('/Applications')/BLENDER])
     for name in ('ffmpeg','ffprobe'):command(name)

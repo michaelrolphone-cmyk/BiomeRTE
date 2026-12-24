@@ -1,6 +1,6 @@
 """Owner-created 3D view captures. RGB, metric depth and pose come from one evaluated camera."""
 from pathlib import Path
-import base64,io,json,math,re,time
+import base64,io,json,math,re,time,struct,os,tempfile
 import numpy as np
 from PIL import Image
 import camera_roll as roll
@@ -15,7 +15,9 @@ def valid_id(value):
 
 def status(db,key):
     row=db.execute("SELECT status,error FROM owner_view_captures WHERE id=?",(valid_id(key),)).fetchone()
-    return dict(id=key,status=row[0],error=row[1]) if row else None
+    if not row:return None
+    item=roll.items(db,key) if row[0]=='ready' else None
+    return dict(id=key,status=row[0],error=row[1],**({'renderQueued':bool(item and not item.get('rawOnly') and item['status'] in ('queued','rendering','ready'))} if row[0]=='ready' else {}))
 
 def request(db,spec):
     key=valid_id(spec.get("id"));lens=spec.get("lens")
@@ -44,6 +46,28 @@ def pending(db):
     row=db.execute("SELECT request FROM owner_view_captures WHERE status='queued' ORDER BY created,rowid LIMIT 1").fetchone()
     return json.loads(row[0]) if row else None
 
+def packet_path(data,key):
+    return roll.gallery(data)/".view-scenes"/(valid_id(key)+".bin")
+
+def save_packet(world,data,key,blob):
+    key=valid_id(key)
+    if len(blob)<5:raise ValueError("Incomplete scene packet")
+    size=struct.unpack_from("<I",blob)[0]
+    if size<=0 or size+4>len(blob):raise ValueError("Incomplete scene header")
+    meta=json.loads(blob[4:4+size]);cam=meta.get("camera",{})
+    if meta.get("index")!=0 or not meta.get("meshes") or not meta.get("pose") or len(cam.get("matrix",[]))!=16:raise ValueError("Missing exact scene geometry")
+    with world.lock:
+        row=world.db.execute("SELECT request,status FROM owner_view_captures WHERE id=?",(key,)).fetchone()
+        if not row or row["status"]!="queued":raise ValueError("Capture request is not pending")
+        if cam.get("lens")!=json.loads(row["request"])["lens"]:raise ValueError("Capture camera differs from request")
+    path=packet_path(data,key);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as out:out.write(blob)
+        os.replace(tmp,path)
+    finally:Path(tmp).unlink(missing_ok=True)
+    return {"id":key,"bytes":len(blob)}
+
 def accept(world,data,spec):
     key=valid_id(spec.get("id"))
     with world.lock:
@@ -70,7 +94,14 @@ def accept(world,data,spec):
     root=roll.gallery(data);root.mkdir(parents=True,exist_ok=True)
     folder=root/".view-capture-work"/key;folder.mkdir(parents=True,exist_ok=True)
     control.write_frame(folder,0,doc,depth,width,height)
-    plan=dict(kind="photo",lens=requested["lens"],frames=1,fps=24,width=width,height=height,variant="view-capture",rawOnly=True,controlData=control.VERSION,depthSource="actual view depth buffer",captureCamera=doc["camera"])
+    packet=packet_path(data,key);queued=packet.is_file() and not spec.get("renderError")
+    if queued:
+        with packet.open("rb") as f:
+            meta=json.loads(f.read(struct.unpack("<I",f.read(4))[0]))
+        camera=meta["camera"]
+        if any(camera.get(k)!=doc["camera"].get(k) for k in ("matrix","fov","near","far","lens")) or meta["pose"]!=doc["pose"]:raise ValueError("Raw and ray-trace geometry do not match")
+    plan=dict(kind="photo",lens=requested["lens"],frames=1,fps=24,width=width,height=height,variant="view-capture",rawOnly=not queued,controlData=control.VERSION,depthSource="actual view depth buffer",captureCamera=doc["camera"])
+    if queued:plan.update(ownerViewPacket=key,renderProfile="v2",samples=32,state=spec.get("state",{}),depthSource="Cycles first-hit distance; raw control data retained separately")
     control.bundle(folder,plan,folder/"controls.zip")
     (folder/"master.jpg").write_bytes(jpeg)
     with Image.open(io.BytesIO(jpeg)) as im:
@@ -78,12 +109,12 @@ def accept(world,data,spec):
     with world.lock,world.db:
         current=status(world.db,key)
         if current["status"]!="queued":return current
-        (folder/"controls.zip").replace(root/(key+".controls.zip"))
-        (folder/"master.jpg").replace(root/(key+".jpg"))
+        (folder/"controls.zip").replace(root/(key+(".raw.controls.zip" if queued else ".controls.zip")))
+        if not queued:(folder/"master.jpg").replace(root/(key+".jpg"))
         (folder/"poster.jpg").replace(root/(key+".poster.jpg"))
         world.db.execute("INSERT INTO photos(id,image,source) VALUES(?,?,?)",(key,jpeg,"owner-view"))
-        world.db.execute("INSERT INTO renders(id,created,recipe,status,completed) VALUES(?,?,?,'ready',1)",(key,row["created"],json.dumps(plan,allow_nan=False)))
-        world.db.execute("UPDATE owner_view_captures SET status='ready',error='' WHERE id=?",(key,))
+        world.db.execute("INSERT INTO renders(id,created,recipe,status,completed) VALUES(?,?,?,?,?)",(key,row["created"],json.dumps(plan,allow_nan=False),'queued' if queued else 'ready',0 if queued else 1))
+        world.db.execute("UPDATE owner_view_captures SET status='ready',error=? WHERE id=?",(str(spec.get('renderError') or ''),key))
     import shutil
     shutil.rmtree(folder,ignore_errors=True)
     return status(world.db,key)

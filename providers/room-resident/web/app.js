@@ -6,7 +6,7 @@ import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining } from './training.js';
-import {projectPose,projectReflections} from './film.js';
+import {projectPose,projectReflections,inventory,encode} from './film.js';
 import {captureViewBuffers} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
@@ -38,7 +38,7 @@ async function requestViewCapture(which,view){
       catch{status.textContent='Waiting for the Mac capture receipt…';await wait(1500)}
     }
     if(receipt.status!=='ready')throw Error(receipt.error||'Capture did not complete');
-    status.textContent='Saved to camera roll with depth and pose.';
+    status.textContent=receipt.renderQueued?'Saved raw capture with depth and pose. Ray-trace queued.':('Saved raw capture with depth and pose. '+(receipt.error||'Ray-trace geometry unavailable.'));
   }catch(e){status.textContent='Capture not confirmed: '+e.message}
   finally{button.disabled=false}
 }
@@ -1969,7 +1969,14 @@ async function mount(){
         return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,safe):safe()};
       const packet=await captureViewBuffers(renderer,scene,c,width,height,draw);
       const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which},clock:s.clock};
-      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
+      let renderError='';
+      try{
+        let cast;draw(()=>{cast=inventory(scene,body,room)});
+        const focus=c.position.distanceTo(body.eyes.getWorldPosition(new T.Vector3()));
+        const exact=await encode(0,c,Math.max(c.near,focus),cast,which,pose,reflectedPoses);
+        await api('/api/view-capture/packet/'+id,{method:'PUT',body:exact,signal:AbortSignal.timeout?.(180000)});
+      }catch(e){renderError='Could not preserve the exact ray-trace scene: '+String(e.message||e)}
+      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
   async function capture(which){
