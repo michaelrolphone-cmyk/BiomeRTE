@@ -66,13 +66,13 @@ def valid_frames(path,job):
         count+=1
     return count
 
-def receive_batch(ssh,remote,folder,start,end,job,lease,check):
+def receive_batch(ssh,remote,folder,start,end,job,lease,check,directory="generated"):
     from PIL import Image
     names=[f"{i:06d}.png" for i in range(start,end)]
     if not names:return
     folder.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        tmp=Path(tmp);command="cd "+shlex.quote(remote+"/generated")+" && tar -cf - "+" ".join(names)
+        tmp=Path(tmp);command="cd "+shlex.quote(remote+"/"+directory)+" && tar -cf - "+" ".join(names)
         archive=tmp/"frames.tar"
         with archive.open("wb") as out:
             child=subprocess.Popen(ssh+[command],stdout=out,stderr=subprocess.DEVNULL)
@@ -112,6 +112,13 @@ def receive_ray_source(ssh,remote,path,job,lease,check):
         files.append((f"{i:06d}.png",frame["sha256"]))
         if job.get("useControls"):
             files.extend([(f"{i:06d}.depth.png",frame["depthSha256"]),(f"{i:06d}.pose.png",frame["poseSha256"])])
+    # The ray worker returns atomic PNGs as they are completed. Reuse
+    # previously received exact bytes rather than transfer them twice.
+    for name,h in files:
+        if name.count(".")!=1:continue
+        partial=path/"ray-partial"/f"{int(name.split('.')[0])+job['startFrame']:06d}.png"
+        dest=source/name
+        if partial.is_file() and remote_cycles.digest(partial)==h and not dest.exists():os.link(partial,dest)
     for start in range(0,len(files),12):
         pending=[(n,h) for n,h in files[start:start+12] if not (source/n).is_file() or remote_cycles.digest(source/n)!=h]
         if not pending:continue
@@ -247,12 +254,24 @@ def execute(jobs,job):
         if job.get("rayTraceFirst") and not job.get("raySourceJob"):
             # Bootstrap has generated the ray pass and waits for a locally
             # captioned prompt; recovering it first preserves paid lighting work.
+            partial=path/"ray-partial";partial.mkdir(exist_ok=True)
+            first=job["startFrame"];ray_local=first
+            while (partial/f"{ray_local:06d}.png").is_file():ray_local+=1
             while True:
                 check()
                 try:
-                    raw=vast.run_ssh(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\nROOM_EXIT\n'; cat done 2>/dev/null || true")
-                    log,done=raw.rsplit(b"\nROOM_EXIT\n",1)
+                    raw=vast.run_ssh(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\nROOM_RAY_FILES\n'; for f in ray-packets/[0-9][0-9][0-9][0-9][0-9][0-9].png; do [ ! -f \"$f\" ] || basename \"$f\"; done; printf '\nROOM_EXIT\n'; cat done 2>/dev/null || true")
+                    log,tail=raw.rsplit(b"\nROOM_RAY_FILES\n",1);rayfiles,done=tail.rsplit(b"\nROOM_EXIT\n",1)
                     (path/"remote-run.log").write_bytes(log)
+                    available={int(x[:6]) for x in rayfiles.splitlines() if re.fullmatch(rb"[0-9]{6}\.png",x)}
+                    end=ray_local
+                    while end in available and end<first+job["frames"]:end+=1
+                    while ray_local<end:
+                        check();batch=min(ray_local+4,end)
+                        shape=dict(job,width=job["rayWidth"],height=job["rayHeight"])
+                        receive_batch(ssh,remote,partial,ray_local,batch,shape,lease,check,directory="ray-packets")
+                        ray_local=batch
+                        jobs.change(key,rayFramesVerified=ray_local-first,stage=f"CUDA ray pass {ray_local-first}/{job['frames']} frames received")
                     if b"RAY_READY" in log or (path/"ray-receipt.json").is_file():
                         receipt=receive_ray_source(ssh,remote,path,job,lease,check)
                         jobs.change(key,rayBackend="rented",rayReceipt=receipt["render"],stage="Rented CUDA ray pass verified on Mac")
@@ -271,7 +290,7 @@ def execute(jobs,job):
                     if done.strip():raise ValueError("Rented ray pass ended before source receipt: "+done.decode().strip())
                 except (vast.CloudUnavailable,subprocess.TimeoutExpired):
                     check();lease.stop.wait(2);continue
-                jobs.change(key,stage="CUDA Cycles ray tracing frozen clip")
+                jobs.change(key,stage=f"CUDA Cycles ray pass {ray_local-first}/{job['frames']} frames received")
                 lease.stop.wait(2)
         received=valid_frames(output,job)
         while received<job["frames"]:

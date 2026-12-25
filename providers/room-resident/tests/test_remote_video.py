@@ -112,9 +112,12 @@ class RentedVideo(unittest.TestCase):
         receipt=dict(**identity,render=dict(device="CUDA",samples=32,resolution=[64,48]),frames=frames)
         rc.save_json(remote/"ray-receipt.json",receipt)
         fake=type("Lease",(),{"stop":threading.Event()})()
+        partial=path/"ray-partial";partial.mkdir()
+        (partial/"000000.png").write_bytes((src/"000000.png").read_bytes())
         with patch("vast_compute.run_ssh",return_value=json.dumps(receipt).encode()):
             actual=rv.receive_ray_source(["/bin/bash","-c"],str(remote),path,job,fake,lambda:None)
         self.assertEqual(actual,receipt)
+        self.assertTrue(os.path.samefile(partial/"000000.png",path/"source/000000.png"))
         self.assertTrue((path/"source/prepared.json").is_file())
         for i in range(3):self.assertEqual(rc.digest(path/"source"/f"{i:06d}.png"),frames[i]["sha256"])
         # A different recording identity is rejected without overwriting verified source.
