@@ -408,3 +408,12 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .training-source-editor{padding-top:.5rem;min-width:0}
 
 #training-caption-prompt{display:block;box-sizing:border-box;width:100%;min-width:0;resize:vertical}#training-recaption-status,#training-caption-save-status,#training-recaption-progress{overflow-wrap:anywhere;font-size:.85rem}#training-recaption-progress:empty{display:none}
+
+/* Keep the three independent editors together and always expanded. */
+#training-prompts{min-width:0;margin:1rem 0}
+#training-prompts>h2{font-size:1.15rem;margin:.5rem 0}
+#training-prompts>.training-run-panel{margin:.7rem 0;padding:.7rem 0;scroll-margin-top:12px}
+#training-prompts h3{font-size:1rem;margin:0 0 .45rem}
+#training-prompts textarea{display:block;width:100%;min-width:0;box-sizing:border-box;resize:vertical}
+.training-prompt-jumps{display:flex;flex-wrap:wrap;gap:6px;margin:.6rem 0}
+.training-prompt-jumps button{padding:8px 10px;border:1px solid var(--line);white-space:normal}

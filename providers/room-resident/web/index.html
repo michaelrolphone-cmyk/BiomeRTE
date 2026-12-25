@@ -240,6 +240,43 @@
 <section id="training" aria-label="Local MFLUX training dataset" hidden>
   <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
   <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
+  <section id="training-prompts" aria-labelledby="training-prompts-title">
+    <h2 id="training-prompts-title">Prompt settings</h2>
+    <p>These are three separate saved prompts. Edit and save the one you want.</p>
+    <div class="training-prompt-jumps" role="group" aria-label="Jump to prompt editor">
+      <button type="button" data-training-prompt="training-image-prompt-panel" aria-controls="training-image-prompt-panel">Image generation</button>
+      <button type="button" data-training-prompt="training-scene-prompt-panel" aria-controls="training-scene-prompt-panel">Scene description</button>
+      <button type="button" data-training-prompt="training-caption-settings" aria-controls="training-caption-settings">Training captions</button>
+    </div>
+  <section id="training-image-prompt-panel" class="training-run-panel" aria-labelledby="training-image-prompt-title">
+    <h3 id="training-image-prompt-title">1. Default image generation prompt (MFLUX)</h3>
+    <p>Used by all newly queued automatic photo/video transformations and manual tests unless you choose a per-test override. Existing jobs retain the prompt they were queued with.</p>
+    <label for="training-image-prompt">Base prompt</label>
+    <textarea id="training-image-prompt" rows="5" spellcheck="false"></textarea>
+    <label><input id="training-image-trigger" type="checkbox"> Include the selected model's trigger word</label>
+    <button id="training-image-prompt-save" type="button" disabled>Save global image prompt</button>
+    <p id="training-image-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
+  </section>
+  <section id="training-scene-prompt-panel" class="training-run-panel" aria-labelledby="training-scene-prompt-title">
+    <h3 id="training-scene-prompt-title">2. Default inference scene-description prompt (vision model)</h3>
+    <p>Instructions for the local vision model describing the rendered photo or video. Its description supplements the image generation prompt. New transformations use the saved text; previously queued jobs keep their original instruction. Raw comparisons and training captions are unchanged.</p>
+    <label for="training-scene-prompt">Scene-description instruction</label>
+    <textarea id="training-scene-prompt" rows="6" spellcheck="false"></textarea>
+    <button id="training-scene-prompt-save" type="button" disabled>Save scene-description prompt</button>
+    <p id="training-scene-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
+  </section>
+  <section class="training-run-panel" id="training-caption-settings" aria-labelledby="training-caption-prompt-title">
+     <h3 id="training-caption-prompt-title">3. Training caption prompt (dataset)</h3>
+     <p>Used only to describe selected training images, not to generate new photos or videos.</p>
+     <label>Caption prompt <textarea id="training-caption-prompt" rows="6" placeholder="Instructions for the local vision model"></textarea></label>
+     <button id="training-caption-save" type="button">Save caption prompt</button>
+     <p id="training-caption-save-status" role="status"></p>
+     <p class="training-help">New caption batches use the saved prompt and each source's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
+     <button id="training-recaption-all" type="button">Recaption all selected frames</button>
+     <p id="training-recaption-status" role="status"></p>
+     <p id="training-recaption-progress" aria-live="polite"></p>
+   </section>
+  </section>
       <details id="training-hf-panel" class="media-hf-panel training-run-panel">
         <summary>LoRAs — shared transform settings</summary>
         <label>Default photo and video model <select id="training-hf-default-model" disabled><option value="auto">Automatic — newest usable model</option></select></label>
@@ -258,23 +295,7 @@
         <button id="training-hf-save" type="button" disabled>Save shared LoRA settings</button>
         <p id="training-hf-receipt" role="status" aria-live="polite"></p>
       </details>
-  <details id="training-image-prompt-panel" class="training-run-panel" open>
-    <summary>Default image generation prompt</summary>
-    <p>Used by all newly queued automatic photo/video transformations and manual tests unless you choose a per-test override. Existing jobs retain the prompt they were queued with.</p>
-    <label for="training-image-prompt">Base prompt</label>
-    <textarea id="training-image-prompt" rows="5" spellcheck="false"></textarea>
-    <label><input id="training-image-trigger" type="checkbox"> Include the selected model's trigger word</label>
-    <button id="training-image-prompt-save" type="button" disabled>Save global image prompt</button>
-    <p id="training-image-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
-  </details>
-  <details id="training-scene-prompt-panel" class="training-run-panel" open>
-    <summary>Default inference scene-description prompt</summary>
-    <p>Instructions for the local vision model describing the rendered photo or video. Its description supplements the image generation prompt. New transformations use the saved text; previously queued jobs keep their original instruction. Raw comparisons and training captions are unchanged.</p>
-    <label for="training-scene-prompt">Scene-description instruction</label>
-    <textarea id="training-scene-prompt" rows="6" spellcheck="false"></textarea>
-    <button id="training-scene-prompt-save" type="button" disabled>Save scene-description prompt</button>
-    <p id="training-scene-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
-  </details>
+
   <p>Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple></label>
@@ -284,16 +305,7 @@
     <button type="submit">Upload photos or videos</button>
   </form>
   <p id="training-status" role="status"></p>
-  <section class="training-run-panel" id="training-caption-settings">
-     <h3>Caption generation settings</h3>
-     <label>Caption prompt <textarea id="training-caption-prompt" rows="6" placeholder="Instructions for the local vision model"></textarea></label>
-     <button id="training-caption-save" type="button">Save caption prompt</button>
-     <p id="training-caption-save-status" role="status"></p>
-     <p class="training-help">New caption batches use the saved prompt and each source's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
-     <button id="training-recaption-all" type="button">Recaption all selected frames</button>
-     <p id="training-recaption-status" role="status"></p>
-     <p id="training-recaption-progress" aria-live="polite"></p>
-   </section>
+
    <div id="training-sources"></div>
   <label>Optional trigger word <input id="training-trigger" placeholder="Unique training trigger"></label>
   <button id="training-prepare" type="button">Prepare selected dataset</button>

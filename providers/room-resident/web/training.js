@@ -8,6 +8,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
+  mountPromptNavigation();
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),scenePrompt=mountSceneDescriptionPrompt(api),compute=mountTrainingCompute(api);
   const captionPrompt=$('#training-caption-prompt'),captionSave=$('#training-caption-save'),captionSaveStatus=$('#training-caption-save-status'),recaptionAll=$('#training-recaption-all'),recaptionStatus=$('#training-recaption-status'),recaptionProgress=$('#training-recaption-progress');
   let savedCaptionPrompt=null,captionPromptDirty=false,captionPromptSaving=false,captionPromptPending=null,recaptionRequest=null,recaptionSending=false;
@@ -390,6 +391,15 @@ export function mountTraining(api,resourceBudget=()=>null){
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
   return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);scenePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+}
+
+// The editors stay expanded. Jump buttons scroll directly to the existing
+// fields without creating duplicate settings or modifying the saved values.
+export function mountPromptNavigation(root=document){
+  const panel=root.getElementById('training-prompts');if(!panel)return;
+  for(const button of panel.querySelectorAll('[data-training-prompt]')){
+    button.onclick=()=>root.getElementById(button.dataset.trainingPrompt)?.scrollIntoView({block:'start'});
+  }
 }
 
 // One owner-controlled training backend preference; actual run status is separate.
