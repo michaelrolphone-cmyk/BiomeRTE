@@ -56,9 +56,14 @@ def complete(client, req, model, decode):
         # A local inference is not a timed task. Wait for the actual response
         # or a real transport failure; process termination closes the socket
         # on explicit resident shutdown. Elapsed time is telemetry only.
-        with client.open(req, timeout=None) as response:
-            status = getattr(response, 'status', 200)
-            raw = response.read()
+        from resident_priority import current,request
+        ticket=current.get()
+        if ticket is not None:
+            status,raw=request(req,ticket)
+        else:
+            with client.open(req, timeout=None) as response:
+                status = getattr(response, 'status', 200)
+                raw = response.read()
         return decode(raw)
     except HTTPError as exc:
         status, error = exc.code, 'HTTPError'

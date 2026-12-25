@@ -351,3 +351,19 @@ export function mountImportedLoras(api){
     saving=false;draw(true);receipt.textContent='Saved for all future photo and video transformations.'};
   return {refresh,setActive(value){active=value;clearInterval(poll);if(active){refresh();poll=setInterval(refresh,4000)}}};
 }
+
+// The two controls share one server-owned resource priority, not the pause switch.
+export function mountModelPriority(api,getState,applyState){
+  const buttons=[...document.querySelectorAll('[data-model-priority]')],labels=[...document.querySelectorAll('[data-model-priority-status]')];
+  let sending=false,error='';
+  function render(priority={}){
+    for(const b of buttons){b.disabled=sending;b.setAttribute('aria-pressed',String(!!priority.enabled));b.textContent=priority.enabled?'Restore normal inference priority':'Prioritize queued model work'}
+    for(const el of labels)el.textContent=error||(priority.active?'Owner-priority model work · '+priority.yielded+' resident thoughts yielded. Normal inference resumes when queued work finishes.':priority.enabled?'Armed for the next queued model workload. Resident continues until work is queued.':'Give queued image, caption or training work the model now instead of waiting for resident thoughts.');
+  }
+  for(const button of buttons)button.onclick=async()=>{
+    if(sending)return;sending=true;error='';const current=getState()||{};render(current);
+    try{const result=await(await api('/api/model-work-priority',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:!current.enabled})})).json();applyState(result);sending=false;render(result)}
+    catch(e){sending=false;error='Priority not confirmed: '+e.message;render(current)}
+  };
+  render(getState());return {render};
+}

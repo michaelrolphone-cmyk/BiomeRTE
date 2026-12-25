@@ -167,6 +167,13 @@ class PhotoTransport(unittest.TestCase):
         self.assertEqual(signed('GET','/api/lora')[0],200)
         self.assertEqual(self.call('/api/lora/settings')[0],200)
         self.assertEqual(signed('GET','/api/lora/settings')[0],200)
+        priority=json.dumps(dict(enabled=True)).encode()
+        self.assertEqual(self.call('/api/model-work-priority',body=priority,role='phone')[0],401)
+        status,body=self.call('/api/model-work-priority',body=priority);self.assertEqual(status,200)
+        self.assertTrue(json.loads(body)['enabled'])
+        status,body=signed('POST','/api/model-work-priority',json.dumps(dict(enabled=False)).encode())
+        self.assertEqual(status,200);self.assertFalse(json.loads(body)['enabled'])
+
         shared=json.dumps(dict(importedLoras=[])).encode()
         self.assertEqual(self.call('/api/lora/settings',body=shared)[0],200)
         self.assertEqual(signed('POST','/api/lora/settings',shared)[0],200)

@@ -111,6 +111,8 @@ class SharedContext:
             self.publish(self.snapshot());self.cv.notify_all()
             try:
                 while True:
+                    from resident_priority import check
+                    check()
                     if self.stop.is_set():raise ValueError('Resident stopped')
                     priority=self.caption_priority()
                     # Owner-requested resource priority: do not cancel a

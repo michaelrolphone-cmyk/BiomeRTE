@@ -5,7 +5,7 @@ import { buildBedroom } from './bedroom.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
-import { mountTraining } from './training.js';
+import { mountTraining,mountModelPriority } from './training.js';
 import {projectPose,projectReflections,inventory,encode} from './film.js';
 import {captureViewBuffers} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
@@ -86,7 +86,9 @@ async function start(){
     else setTimeout(()=>location.reload(),5000);
   }
 }
+let modelPriority;
 function controls(){
+  modelPriority=mountModelPriority(api,()=>s?.brain?.modelWorkPriority,result=>{if(s?.brain)s.brain.modelWorkPriority=result});
   gallery=mountGallery(api);
   training=mountTraining(api,()=>s?.brain?.resourceBudget);
   fit=mountFit(api,()=>s,()=>lens);
@@ -1081,6 +1083,7 @@ function info(){
   refreshPortraitPicker();
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';
+  modelPriority?.render(s.brain?.modelWorkPriority);
   $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
   $('#receipt').textContent=s.unread?'Room message · unread':!s.online?'Room chat available · Android offline':'Room chat available · Android connected';

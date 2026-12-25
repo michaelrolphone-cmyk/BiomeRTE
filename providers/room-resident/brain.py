@@ -597,7 +597,8 @@ def model_access(config):
     if config['slot'] and (runtime/'model_runtime.py').is_file():
         if str(runtime) not in sys.path: sys.path.insert(0,str(runtime))
         from model_runtime import ModelRuntime
-        slot=ModelRuntime().slot('llm',model,shared=bool(config.get('shared_resident_inference')))
+        from resident_priority import current,check
+        slot=ModelRuntime().slot('llm',model,progress=(lambda event:check()) if current.get() else None,shared=bool(config.get('shared_resident_inference')))
     headers={'Content-Type':'application/json'}
     token=SHARE/'biome-lmstudio/api-token'
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()
@@ -2892,6 +2893,8 @@ def loop(service):
     capacity=resident_parallel_capacity(config)
     from thought_budget import SharedContext,STARTING
     from mflux_jobs import local_image_work_pending
+    from resident_priority import Priority,Yielded
+    if getattr(service,'model_priority',None) is None:service.model_priority=Priority()
     caption_priority=getattr(getattr(service,'training',None),'priority',None)
     prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
     if getattr(service,'thought_budget',None) is None:
@@ -2927,7 +2930,9 @@ def loop(service):
                 if "cursorAtSnapshot" in review and review["cursorAtSnapshot"]!=(world.s.get("residentMind") or {}).get("experienceCursor",0):return False
                 dispatched.update(bundle)
         try:
-            decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
+            with service.model_priority.thought() as priority_ticket:
+                decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
+                priority_ticket.finish()
             results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation']))
         except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{}))
     def deliver(result):
@@ -2938,6 +2943,8 @@ def loop(service):
             if epoch!=service.epoch or world.s['paused']:
                 slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
             mind=world.s.setdefault('residentMind',{})
+            if isinstance(error,Yielded):
+                slot.update(last=dict(status='yielded to owner-priority work',attention=topic,finished=now));publish_threads();return
             if error:
                 reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
                 slot.update(last=dict(status='thought failed',attention=topic,feedback=reason,finished=now));publish_threads()
@@ -3045,11 +3052,18 @@ def loop(service):
                 except queue.Empty:break
             now=time.time()
             with world.lock,world.db:
+                image_pending=local_image_work_pending(service.data)
+                caption_pending=getattr(getattr(service,'training',None),'caption_pending',lambda:False)()
+                state=service.model_priority.tick(image_pending,caption_pending)
+                service.brain['modelWorkPriority']=state
                 if world.s['paused']:continue
+                if state['active']:
+                    service.brain.update(status='owner-priority model work',imagePriority=image_pending,captionPriority=caption_pending,activeInferences=len(running))
+                    continue
                 # Image work owns the model resource; allow already launched
                 # thoughts to drain, but do not queue new ones between a
                 # checkpoint test and training resumption.
-                if local_image_work_pending(service.data):
+                if image_pending:
                     service.brain.update(status='image model priority',imagePriority=True,captionPriority=False,activeInferences=len(running))
                     continue
                 service.brain['imagePriority']=False

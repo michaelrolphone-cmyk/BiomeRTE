@@ -340,8 +340,11 @@ class Resident(LiveView):
         self.fabric_hit=None
         self.fabric_look=None
         self.brain={'status':'off'}
+        from resident_priority import Priority
+        self.model_priority=Priority()
+        self.brain['modelWorkPriority']=self.model_priority.snapshot()
         from thought_budget import SharedContext
-        self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,self.training.priority.is_set)
+        self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,lambda:self.training.priority.is_set() or self.model_priority.captions)
         self.training.caption_stop=self.stop
         self.training.captioner=lambda image,context: training_caption.describe(self,image,context)
         self.training._start_caption_worker()
@@ -1092,6 +1095,11 @@ class Handler(BaseHTTPRequestHandler):
                 row=w.db.execute('SELECT image FROM photos JOIN messages ON messages.photo=photos.id WHERE messages.id=?',(int(p.split('/')[-1]),)).fetchone()
             return self.reply(200,row[0],'image/jpeg') if row else self.reply(404)
         if role=='owner':
+            if verb=='POST' and p=='/api/model-work-priority':
+                from mflux_jobs import local_image_work_pending
+                result=service.model_priority.set(self.data().get('enabled'),local_image_work_pending(service.data),service.training.caption_pending())
+                service.brain['modelWorkPriority']=result
+                return self.reply(200,result)
             if get and p=='/api/lora': return self.reply(200,service.photo_jobs.external_loras.listing())
             if get and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.settings())
             if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))

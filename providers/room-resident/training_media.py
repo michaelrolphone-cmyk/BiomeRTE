@@ -42,7 +42,7 @@ class TrainingLibrary:
         self.caption_worker=None
         self.caption_stop=threading.Event()
         self.priority=threading.Event()
-        self._priority_sources=set()
+        self._priority_sources=set();self._caption_sources=set()
         for path,record in self._records():self._update_priority(path,record)
         self._recover_caption_jobs()
         self._start_worker()
@@ -59,7 +59,10 @@ class TrainingLibrary:
 
     def _update_priority(self,path,record):
         job=record.get('captionJob') or {}
-        active=job.get('priority',False) and (job.get('status') in ('queued','running') or job.get('current') is not None)
+        pending=job.get('status') in ('queued','running') or job.get('current') is not None
+        if pending:self._caption_sources.add(path.name)
+        else:self._caption_sources.discard(path.name)
+        active=job.get('priority',False) and pending
         if active:self._priority_sources.add(path.name)
         else:self._priority_sources.discard(path.name)
         if self._priority_sources:self.priority.set()
@@ -72,6 +75,9 @@ class TrainingLibrary:
     def _records(self):
         return [(p,self._read(p)) for p in sorted(self.sources.iterdir())
                 if ID.fullmatch(p.name) and p.is_dir() and not p.is_symlink() and (p/'manifest.json').is_file()]
+
+    def caption_pending(self):
+        with self.lock:return bool(self._caption_sources)
 
     def listing(self):
         with self.lock:

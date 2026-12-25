@@ -223,6 +223,7 @@
     <h2 id="roll-title">Camera roll</h2>
     <button id="roll-refresh" aria-label="Refresh camera roll">↻</button>
   </div>
+  <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
   <p id="roll-status" role="status"></p>
   <details id="roll-work" open hidden><summary id="roll-work-summary">Media activity</summary><div id="roll-work-list" role="status"></div></details>
   <div id="roll-empty" hidden>
@@ -238,6 +239,7 @@
 </section>
 <section id="training" aria-label="Local MFLUX training dataset" hidden>
   <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
+  <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
       <details id="training-hf-panel" class="media-hf-panel training-run-panel">
         <summary>Hugging Face LoRAs — shared transform settings</summary>
         <label>Hugging Face repository, folder or .safetensors URL <input id="training-hf-url" type="url" placeholder="https://huggingface.co/owner/model/tree/main"></label>

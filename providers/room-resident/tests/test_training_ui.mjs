@@ -14,7 +14,7 @@ class Element {
 const root=new Element('root'),ids={};
 for(const name of ['training-sources','training-status','training-upload','training-files','training-count','training-trigger','training-refresh','training-prepare','training-dataset','training-dataset-select','training-run-start','training-run-feedback','training-runs','training-estimate','training-epochs','training-rank','training-resolution','training-learning-rate','training-mode','training-parent','training-model-name','training-history','training-parent-row','training-history-row','training-model-name-row','training-lineage-help']){ids['#'+name]=new Element('div');root.append(ids['#'+name])}
 ids['#training-upload'].append(new Element('button'));ids['#training-epochs'].value='10';ids['#training-rank'].value='16';ids['#training-resolution'].value='768';ids['#training-learning-rate'].value='0.0001';ids['#training-mode'].value='new';ids['#training-history'].checked=false;
-globalThis.document={querySelector:q=>ids[q],createElement:t=>new Element(t),activeElement:null};
+globalThis.document={getElementById:id=>ids['#'+id],querySelector:q=>ids[q],createElement:t=>new Element(t),activeElement:null};
 globalThis.Image=class {async decode(){}};
 globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
 const state={sources:[{id:'source',status:'ready',name:'video',frames:[0,1,2].map(index=>({index,seconds:index+1,sharpness:10,selected:true,caption:'',rotation:0}))}],datasets:[{id:'prepared',count:3,trigger:'fixture',preparedAt:1}],runs:[],chunkBytes:32768};
