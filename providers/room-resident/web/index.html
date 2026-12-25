@@ -241,7 +241,10 @@
   <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
   <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
       <details id="training-hf-panel" class="media-hf-panel training-run-panel">
-        <summary>Hugging Face LoRAs — shared transform settings</summary>
+        <summary>LoRAs — shared transform settings</summary>
+        <label>Trained adapter weight <input id="training-hf-trained-weight" type="number" step="any" value="1" disabled></label>
+        <p>Applies to the selected trained model or checkpoint in future photo and video transformations. 1 is the original weight; 0 removes its influence.</p>
+        <h3>Hugging Face LoRAs</h3>
         <label>Hugging Face repository, folder or .safetensors URL <input id="training-hf-url" type="url" value="https://huggingface.co/Alex995647/loras-z-image-turbo/tree/main" placeholder="https://huggingface.co/owner/model/tree/main"></label>
         <button id="training-hf-browse" type="button">List adapter files</button>
         <label>Search files <input id="training-hf-filter" type="search" placeholder="Search by name" disabled></label>

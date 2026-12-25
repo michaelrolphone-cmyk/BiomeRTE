@@ -108,14 +108,21 @@ class Library:
         return out
     def settings(self):
         path=self.root/"transform-settings.json"
-        if not path.is_file():return dict(importedLoras=[])
-        return json.loads(path.read_text())
+        if not path.is_file():return dict(importedLoras=[],trainedAdapterWeight=1.)
+        result=json.loads(path.read_text())
+        result.setdefault("trainedAdapterWeight",1.)
+        return result
     def save_settings(self,spec):
-        if not isinstance(spec.get("importedLoras"),list):raise ValueError("Choose imported adapters and strengths")
-        chosen=self.selection(spec["importedLoras"])
-        result=dict(importedLoras=[dict(id=v["id"],scale=v["scale"]) for v in chosen])
         with (self.root/"settings.lock").open("a") as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX);atomic_json(self.root/"transform-settings.json",result)
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            result=self.settings()
+            if "importedLoras" in spec:
+                if not isinstance(spec["importedLoras"],list):raise ValueError("Choose imported adapters and strengths")
+                chosen=self.selection(spec["importedLoras"])
+                result["importedLoras"]=[dict(id=v["id"],scale=v["scale"]) for v in chosen]
+            if "trainedAdapterWeight" in spec:
+                result["trainedAdapterWeight"]=adapter_weight(spec["trainedAdapterWeight"])
+            atomic_json(self.root/"transform-settings.json",result)
         return result
     def snapshot(self,selection,path):
         if not selection:return
@@ -124,8 +131,12 @@ class Library:
             src=self.folder(v["id"])/"adapter.safetensors";dst=folder/(v["id"]+".safetensors")
             if not dst.exists():os.link(src,dst)
 
+def adapter_weight(value):
+    if type(value) not in (int,float) or not math.isfinite(value):raise ValueError("Trained adapter weight must be a finite number")
+    return value
+
 def layers(folder,job,primary=None):
-    rows=[(str(primary),1.)] if primary else []
+    rows=[(str(primary),adapter_weight(job.get("trainedAdapterWeight",1.)))] if primary else []
     for v in job.get("importedLoras",[]):
         f=folder/"imported-loras"/(check_id(v["id"])+".safetensors")
         if not f.is_file():raise ValueError("Queued imported LoRA is missing")

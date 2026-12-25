@@ -174,9 +174,11 @@ class PhotoTransport(unittest.TestCase):
         status,body=signed('POST','/api/model-work-priority',json.dumps(dict(enabled=False)).encode())
         self.assertEqual(status,200);self.assertFalse(json.loads(body)['enabled'])
 
-        shared=json.dumps(dict(importedLoras=[])).encode()
+        shared=json.dumps(dict(importedLoras=[],trainedAdapterWeight=1.4)).encode()
         self.assertEqual(self.call('/api/lora/settings',body=shared)[0],200)
         self.assertEqual(signed('POST','/api/lora/settings',shared)[0],200)
+        self.assertEqual(json.loads(self.call('/api/lora/settings')[1])['trainedAdapterWeight'],1.4)
+        self.assertEqual(json.loads(signed('GET','/api/lora/settings')[1])['trainedAdapterWeight'],1.4)
         for role in ('phone','coach'):
             self.assertEqual(self.call('/api/lora/settings',role=role)[0],401)
 

@@ -374,6 +374,7 @@ export function mountGallery(api){
         meta.push(item.width+' × '+item.height);
         if(item.kind==='video')meta.push(item.fps+' fps');
         if(item.phone)meta.push('Saved on phone');
+        if((item.lora||item.checkpointTrain)&&item.trainedAdapterWeight!=null)meta.push('Trained LoRA × '+item.trainedAdapterWeight);
         if(item.importedLoras?.length)meta.push(item.importedLoras.map(x=>x.filename+' × '+x.scale).join(', '));
       }
       $('media-meta').textContent=meta.join(' · ');

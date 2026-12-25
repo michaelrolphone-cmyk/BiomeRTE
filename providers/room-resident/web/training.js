@@ -348,8 +348,8 @@ export function mountGlobalImagePrompt(api){
 export function mountImportedLoras(api){
   const $=id=>document.getElementById(id);
   const panel=$('training-hf-panel');if(!panel)return {setActive(){},refresh(){}};
-  const url=$('training-hf-url'),browse=$('training-hf-browse'),filter=$('training-hf-filter'),files=$('training-hf-files'),download=$('training-hf-import'),status=$('training-hf-status'),rows=$('training-hf-rows'),save=$('training-hf-save'),receipt=$('training-hf-receipt');
-  let choices=[],catalog=[],selection=new Map(),loaded=false,dirty=false,saving=false,active=false,poll,loading=null,signature='';
+  const url=$('training-hf-url'),browse=$('training-hf-browse'),filter=$('training-hf-filter'),files=$('training-hf-files'),download=$('training-hf-import'),status=$('training-hf-status'),rows=$('training-hf-rows'),save=$('training-hf-save'),receipt=$('training-hf-receipt'),trainedWeight=$('training-hf-trained-weight');
+  let choices=[],catalog=[],selection=new Map(),weight=1,loaded=false,dirty=false,saving=false,active=false,poll,loading=null,signature='';
   const get=async(path)=>(await api(path)).json();
   const post=async(path,body)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   function listFiles(){
@@ -359,7 +359,7 @@ export function mountImportedLoras(api){
     if(found.some(f=>f.url===previous))files.value=previous;
     files.disabled=download.disabled=!found.length;filter.disabled=!choices.length;
   }
-  function updateSave(){save.disabled=!loaded||!dirty||saving;receipt.textContent=saving?'Saving shared settings…':dirty?'Unsaved changes — tap Save shared LoRA settings.':loaded?'Saved · '+[...selection.values()].filter(v=>v.enabled).length+' active imported LoRAs.':'Loading shared settings…'}
+  function updateSave(){trainedWeight.disabled=!loaded||saving;save.disabled=!loaded||!dirty||saving;receipt.textContent=saving?'Saving shared settings…':dirty?'Unsaved changes — tap Save shared LoRA settings.':loaded?'Saved · trained weight '+weight+' · '+[...selection.values()].filter(v=>v.enabled).length+' active imported LoRAs.':'Loading shared settings…'}
   function draw(force=false){
     const next=JSON.stringify(catalog);if(!force&&next===signature)return;signature=next;rows.replaceChildren();
     if(!catalog.length){const p=document.createElement('p');p.textContent='No downloaded adapters yet.';rows.append(p)}
@@ -378,19 +378,21 @@ export function mountImportedLoras(api){
     if(loading)return loading;
     loading=(async()=>{try{
       const [items,settings]=await Promise.all([get('/api/lora'),get('/api/lora/settings')]);
-      catalog=items;if(!dirty&&!saving){const old=JSON.stringify([...selection].filter(([,v])=>v.enabled));const chosen=(settings.importedLoras||[]).map(v=>[v.id,{enabled:true,scale:v.scale}]);const changed=old!==JSON.stringify(chosen)||!loaded;if(changed)selection=new Map(chosen);loaded=true;draw(changed)}else draw();
+      catalog=items;if(!dirty&&!saving){const old=JSON.stringify([...selection].filter(([,v])=>v.enabled));const chosen=(settings.importedLoras||[]).map(v=>[v.id,{enabled:true,scale:v.scale}]);const savedWeight=settings.trainedAdapterWeight??1;const changed=old!==JSON.stringify(chosen)||!loaded;if(changed)selection=new Map(chosen);if(savedWeight!==weight||!loaded){weight=savedWeight;trainedWeight.value=String(weight)}loaded=true;draw(changed);updateSave()}else draw();
     }catch(e){status.textContent='Could not load LoRA library: '+e.message}})();
     try{await loading}finally{loading=null}
   }
+  trainedWeight.oninput=()=>{weight=trainedWeight.valueAsNumber;dirty=true;updateSave()};
   filter.oninput=listFiles;
   browse.onclick=async()=>{browse.disabled=true;status.textContent='Finding available adapters…';try{const r=await post('/api/lora/browse',{url:url.value});choices=r.files||[];filter.value='';listFiles();status.textContent='Found '+choices.length+' files in '+r.repo+'. Select one to download.'}catch(e){status.textContent='Lookup failed: '+e.message}finally{browse.disabled=false}};
   download.onclick=async()=>{if(!files.value)return;download.disabled=true;status.textContent='Queueing selected adapter…';try{const r=await post('/api/lora/import',{url:files.value});status.textContent=r.stage+': '+r.filename;await refresh()}catch(e){status.textContent='Download not confirmed: '+e.message}finally{download.disabled=!files.value}};
   save.onclick=async()=>{if(!loaded||!dirty||saving)return;const importedLoras=[...selection].filter(([,v])=>v.enabled).map(([id,v])=>({id,scale:v.scale}));
+    if(!Number.isFinite(weight)){receipt.textContent='Enter a numeric trained adapter weight.';return}
     if(importedLoras.some(x=>!Number.isFinite(x.scale))){receipt.textContent='Enter a numeric strength for each selected adapter.';return}
     saving=true;draw(true);
-    try{const r=await post('/api/lora/settings',{importedLoras});selection=new Map(r.importedLoras.map(v=>[v.id,{enabled:true,scale:v.scale}]));dirty=false}
+    try{const r=await post('/api/lora/settings',{importedLoras,trainedAdapterWeight:weight});selection=new Map(r.importedLoras.map(v=>[v.id,{enabled:true,scale:v.scale}]));weight=r.trainedAdapterWeight??1;trainedWeight.value=String(weight);dirty=false}
     catch(e){saving=false;draw(true);receipt.textContent='Settings not saved: '+e.message;return}
-    saving=false;draw(true);receipt.textContent='Saved for all future photo and video transformations.'};
+    saving=false;draw(true);receipt.textContent='Saved trained weight '+weight+' and imported LoRAs for all future photo and video transformations.'};
   return {refresh,setActive(value){active=value;clearInterval(poll);if(active){refresh();poll=setInterval(refresh,4000)}}};
 }
 
