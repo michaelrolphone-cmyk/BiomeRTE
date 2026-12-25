@@ -439,7 +439,7 @@ def build_training_bundle(path,remote,archive,check):
         if (path/"parent-adapter.safetensors").is_file():entries.append((path/"parent-adapter.safetensors","parent-adapter.safetensors"))
         if checkpoint:
             f=tmp/"resume.zip";rebase_checkpoint(checkpoint[1],f,dataset=remote+"/dataset",model=model,output=remote+"/output");entries.append((f,"resume.zip"))
-        for name in ("mflux_checkpoint_runner.py","mflux_warm_start.py","mflux_jobs.py","vast_bootstrap.sh"):
+        for name in ("mflux_checkpoint_runner.py","mflux_cuda_runtime.py","mflux_warm_start.py","mflux_jobs.py","vast_bootstrap.sh"):
             entries.append((Path(__file__).with_name(name),"bootstrap.sh" if name=="vast_bootstrap.sh" else name))
         with tarfile.open(archive,"w") as bundle:
             for file,name in entries:

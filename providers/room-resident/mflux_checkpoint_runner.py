@@ -5,6 +5,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--root",required=True);p.add_argument("--config");p.add_argument("--resume");p.add_argument("--adapter")
     a=p.parse_args();root=Path(a.root);yield_file=root/"yield";receipts=root/"receipts.jsonl"
+    from mflux_cuda_runtime import configure
+    configure(a.config,a.resume,root)
     from mflux.models.common.training.state.training_state import TrainingState
     original=TrainingState.save;last_saved=None
     def save(state,adapter,spec):
