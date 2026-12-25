@@ -99,6 +99,98 @@ class RentedVideo(unittest.TestCase):
             job=self.jobs.queue_video(self.db,self.source,params)
         self.assertEqual((job["rayScale"],job["rayWidth"],job["rayHeight"],job["raySamples"],job["rayQuality"]),(1,64,96,32,"photo"))
 
+    def test_seed_conditioning_pins_exact_generated_frame_and_transfers_both_inputs(self):
+        import hashlib
+        from PIL import Image
+        params=dict(variant="rendered",videoBackend="local",sampleOneSecond=True)
+        with patch.object(self.jobs,"ensure_worker"):
+            ref=self.jobs.queue_video(self.db,self.source,dict(params,requestId=self.key))
+        seedjob=self.jobs.folder(ref["id"]);(seedjob/"generated").mkdir()
+        reference=seedjob/"generated/000000.png"
+        Image.new("RGB",(ref["width"],ref["height"]),"green").save(reference)
+        self.jobs.change(ref["id"],status="running",checkpointTrain="d"*32,checkpointSteps=2912,sceneDescription="Neutral geometric test scene.")
+        spec=dict(requestId="c"*32,variant="raw",videoBackend="rented-wan",sampleOneSecond=True,rayTraceFirst=True,referenceJob=ref["id"],referenceFrame=0)
+        with patch.object(self.jobs,"ensure_worker"):
+            job=self.jobs.queue_video(self.db,self.source,spec)
+            self.assertEqual(self.jobs.queue_video(self.db,self.source,spec)["id"],job["id"])
+        path=self.jobs.folder(job["id"])
+        self.assertEqual(job["referenceReceipt"]["checkpointSteps"],2912)
+        self.assertEqual(job["referenceReceipt"]["sha256"],hashlib.sha256(reference.read_bytes()).hexdigest())
+        self.assertEqual(job["sceneDescription"],"Neutral geometric test scene.")
+        self.assertTrue(os.path.samefile(reference,path/"reference.png"))
+        # Fixture ray pass already verified; production reuse follows the same
+        # bundle construction. Both RGB video and reference must be delivered.
+        source=path/"source";source.mkdir()
+        for i in range(job["frames"]):Image.new("RGB",(64,96),"blue").save(source/f"{i:06d}.png")
+        archive=path/"bundle.tar";job=dict(job,raySourceJob="e"*32)
+        rv.build_bundle(path,job,None,archive,lambda:None)
+        with tarfile.open(archive) as tar:
+            names=tar.getnames()
+            self.assertEqual(tar.extractfile("reference.png").read(),reference.read_bytes())
+            self.assertEqual(len([n for n in names if n.startswith("source/")]),24)
+            self.assertEqual(json.load(tar.extractfile("manifest.json"))["referenceReceipt"],job["referenceReceipt"])
+        img=Image.new("RGB",(64,96),"blue")
+        appearance=Image.new("RGB",(64,96),"green")
+        kwargs=native.conditioning([img]*25,appearance,25,(64,96))
+        self.assertEqual(kwargs["reference_images"],[appearance])
+        self.assertEqual(kwargs["video"],[img]*25)
+        self.assertEqual(kwargs["num_frames"],25)
+        self.assertEqual(len(kwargs["mask"]),25)
+        self.assertEqual(kwargs["mask"][0].getextrema(),(255,255))
+        self.assertNotIn("strength",kwargs)
+        (path/"reference.png").unlink()
+        (path/"reference.png").write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError,"pinned appearance reference"):
+            rv.build_bundle(path,job,None,archive,lambda:None)
+
+    def test_native_execution_calls_vace_with_reference_and_video_then_writes_proof(self):
+        import hashlib,types,sys
+        import native_video_test as n
+        from PIL import Image
+        path=self.data/"native-fixture";path.mkdir();source=path/"source";source.mkdir()
+        for i in range(2):Image.new("RGB",(64,96),"blue").save(source/f"{i:06d}.png")
+        reference=path/"reference.png";Image.new("RGB",(64,96),"green").save(reference)
+        digest=hashlib.sha256(reference.read_bytes()).hexdigest()
+        atomic_json(path/"manifest.json",dict(frames=2,width=64,height=96,seed=42,promptText="neutral fixture",referenceReceipt=dict(sha256=digest,resolution=[64,96])))
+        calls=[]
+        class Vae:
+            @classmethod
+            def from_pretrained(cls,*args,**kwargs):return cls()
+        class Pipe:
+            scheduler=types.SimpleNamespace(config={})
+            @classmethod
+            def from_pretrained(cls,model,**kwargs):
+                self.assertEqual(model,n.REFERENCE_MODEL);self.assertEqual(kwargs["revision"],n.REFERENCE_REVISION)
+                return cls()
+            def enable_model_cpu_offload(self):pass
+            def __call__(self,**kwargs):
+                calls.append(kwargs)
+                self_outer=self
+                return types.SimpleNamespace(frames=[kwargs["video"]])
+        class Unseeded:
+            @classmethod
+            def from_pretrained(cls,*args,**kwargs):raise AssertionError("Wrong pipeline loaded")
+        class Scheduler:
+            @classmethod
+            def from_config(cls,*args,**kwargs):return cls()
+        class Generator:
+            def __init__(self,**kwargs):pass
+            def manual_seed(self,seed):return self
+        torch=types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda:True),float32="fp32",bfloat16="bf16",Generator=Generator)
+        diff=types.SimpleNamespace(AutoencoderKLWan=Vae,WanVideoToVideoPipeline=Unseeded,WanVACEPipeline=Pipe)
+        scheduler=types.SimpleNamespace(UniPCMultistepScheduler=Scheduler)
+        with patch.dict(sys.modules,{"torch":torch,"diffusers":diff,"diffusers.schedulers.scheduling_unipc_multistep":scheduler}):
+            n.main(path)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0]["reference_images"][0].getpixel((0,0)),(0,128,0))
+        self.assertEqual(calls[0]["video"][0].getpixel((0,0)),(0,0,255))
+        self.assertEqual(len(calls[0]["video"]),5)
+        proof=json.loads((path/"reference-inference-receipt.json").read_text())
+        self.assertEqual(proof["referenceSha256"],digest)
+        self.assertEqual(proof["sourceFrames"],2)
+        self.assertEqual(proof["windows"][0]["referenceImages"],1)
+        self.assertEqual(len(list((path/"generated").glob("*.png"))),2)
+
     def test_ray_receipt_transfer_is_checksum_bound_to_frozen_capture(self):
         import remote_cycles as rc
         from test_remote_cycles import packet,recording

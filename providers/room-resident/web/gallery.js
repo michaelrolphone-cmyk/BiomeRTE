@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.actualVideoBackend==='rented-wan'?(item.referenceReceipt?'Wan VACE reference-guided video':'Wan video-to-video test'):item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 export function promptOverride(baseline,text,includeTrigger){
   return baseline&&text===baseline.text&&includeTrigger===baseline.includeTrigger?{}:{promptText:text,includeTrigger};
@@ -18,7 +18,7 @@ const paired=item=>mediaVariants(item).raw&&mediaVariants(item).rendered;
 const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
 const videoBackendLabel=value=>({'local':'Mac Z-Image','rented-cuda':'Rented CUDA Z-Image','rented-wan':'Rented native Wan'}[value]||'');
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'');
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+(item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);

@@ -8,6 +8,7 @@ import video_transform
 BACKENDS=("local","rented-cuda","rented-wan")
 CUDA_MODEL="Z-Image Turbo 4-bit (CUDA)"
 WAN_MODEL="Wan 2.1 1.3B native video-to-video"
+WAN_REFERENCE_MODEL="Wan VACE 1.3B (LoRA reference + RGB video)"
 
 def backend(value):
     if value not in BACKENDS:raise ValueError("Choose a video test backend")
@@ -18,11 +19,32 @@ def adapter_path(jobs,job):
     if job.get("lora"):return Jobs(jobs.data).adapter(job["lora"])
     return None
 
+def pin_reference(jobs,job,path):
+    """Bind an already-produced reference to the exact frozen recording."""
+    from PIL import Image
+    ref=jobs.read(job["referenceJob"])
+    previous=jobs.folder(ref["id"])
+    frame=job["referenceFrame"]-ref.get("startFrame",0)
+    if (ref.get("transformKind")!="video" or ref.get("sourceCaptureId")!=job["sourceCaptureId"]
+            or ref.get("fps")!=job["fps"] or not 0<=frame<ref["frames"]
+            or (previous/"recording.json").read_bytes()!=(path/"recording.json").read_bytes()):
+        raise ValueError("Reference frame does not belong to this frozen recording")
+    original=previous/"generated"/f"{frame:06d}.png"
+    if not original.is_file():raise ValueError("Requested generated reference frame is not available yet")
+    with Image.open(original) as im:
+        if im.size!=(ref["width"],ref["height"]):raise ValueError("Reference frame dimensions differ from its job")
+        im.verify()
+    dest=path/"reference.png";os.link(original,dest)
+    receipt=dict(jobId=ref["id"],sourceFrame=job["referenceFrame"],sourceCaptureId=ref["sourceCaptureId"],
+                 sha256=hashlib.sha256(dest.read_bytes()).hexdigest(),resolution=[ref["width"],ref["height"]],
+                 model=ref.get("model"),lora=ref.get("lora"),checkpointTrain=ref.get("checkpointTrain"),checkpointSteps=ref.get("checkpointSteps"))
+    return ref,receipt
+
 def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/"source"
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -40,6 +62,10 @@ def build_bundle(path,job,adapter,archive,check):
             if is_cuda and job.get("useControls"):
                 for name in ("depth","pose"):
                     entries.append((src/f"{i:06d}.{name}.png",f"source/{i:06d}.{name}.png"))
+    if job.get("referenceReceipt"):
+        from native_video_test import verified_reference
+        if is_cuda:raise ValueError("Native Wan reference cannot be supplied to CUDA Z-Image")
+        entries.append((verified_reference(path,job),"reference.png"))
     if is_cuda:
         # Restored CUDA outputs seed the same temporal continuation.
         count=min(valid_frames(path/"generated",job),int(job.get("remoteFramesCompleted",0)))
@@ -343,6 +369,29 @@ def execute(jobs,job):
             except (vast.CloudUnavailable,subprocess.TimeoutExpired):
                 check();lease.stop.wait(2);continue
             lease.stop.wait(2)
+        if native and job.get("referenceReceipt"):
+            # Confirm the actual inference call used the frozen reference, not
+            # just that it was present in the input tarball.
+            from native_video_test import REFERENCE_MODEL,REFERENCE_REVISION,clip_windows
+            while True:
+                check()
+                try:
+                    raw=vast.run_ssh(ssh,"cd "+remote+"; cat reference-inference-receipt.json 2>/dev/null || true")
+                    if raw.strip():break
+                    done=vast.run_ssh(ssh,"cat "+remote+"/done 2>/dev/null || true")
+                    if done.strip():raise ValueError("Wan reference conditioning receipt was not produced")
+                except (vast.CloudUnavailable,subprocess.TimeoutExpired):
+                    check()
+                lease.stop.wait(2)
+            proof=json.loads(raw)
+            windows=list(clip_windows(job["frames"]))
+            rows=proof.get("windows",[])
+            if (proof.get("referenceSha256")!=job["referenceReceipt"]["sha256"] or proof.get("model")!=REFERENCE_MODEL
+                or proof.get("revision")!=REFERENCE_REVISION or proof.get("sourceFrames")!=job["frames"]
+                or len(rows)!=len(windows) or any((row.get("start"),row.get("end"),row.get("conditioningFrames"),row.get("referenceImages"),row.get("masks"))!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a for row,(a,b,skip,n) in zip(rows,windows))):
+                raise ValueError("Wan reference conditioning receipt did not match the requested video")
+            atomic_json(path/"reference-inference-receipt.json",proof)
+            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"])
         if native:
             # Do not mix a partial native clip with Z-Image fallback frames.
             generated=path/"generated";generated.mkdir(exist_ok=True)
@@ -352,7 +401,7 @@ def execute(jobs,job):
         if valid_frames(path/"generated",job)!=job["frames"]:raise ValueError("Incomplete remote output")
         import studio
         jobs.change(key,executionBackend="rented",actualVideoBackend=engine,remoteFramesCompleted=job["frames"],
-                    model=WAN_MODEL if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
+                    model=(WAN_REFERENCE_MODEL if job.get("referenceReceipt") else WAN_MODEL) if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
                     remoteDurationSeconds=round(time.time()-start,2))
         studio.encode(path/"generated",dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))
         return True

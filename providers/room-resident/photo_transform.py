@@ -359,6 +359,14 @@ class PhotoJobs(Jobs):
         sample=spec.get('sampleOneSecond',False)
         if type(sample)!=bool:raise ValueError('Invalid sample selection')
         start=0;count=min(item['fps'],item['frames']) if sample else item['frames']
+        reference_job=spec.get("referenceJob")
+        reference_fields={}
+        if reference_job is not None:
+            reference_job=check_id(reference_job)
+            reference_frame=spec.get("referenceFrame",start)
+            if selected_backend!="rented-wan" or type(reference_frame)!=int or not start<=reference_frame<start+count:
+                raise ValueError("Choose a generated reference within the selected Wan video interval")
+            reference_fields=dict(referenceJob=reference_job,referenceFrame=reference_frame)
         lora=spec.get("lora") or None; checkpoint_train=spec.get("checkpointTrain") or None
         if lora:check_id(lora)
         if checkpoint_train:check_id(checkpoint_train)
@@ -391,7 +399,7 @@ class PhotoJobs(Jobs):
         trained_weight=self.trained_adapter_weight(key)
         stack=self.adapter_stack(key,selection,trained_weight)
         trigger=hf_loras.combined_trigger(trigger,stack)
-        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,concurrentRental=concurrent,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(**ray_fields,**reference_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,concurrentRental=concurrent,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
@@ -410,6 +418,15 @@ class PhotoJobs(Jobs):
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
                 job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
+                if reference_job:
+                    from remote_video import pin_reference
+                    ref,receipt=pin_reference(self,job,path)
+                    job.update(referenceReceipt=receipt,model="Wan VACE 1.3B (LoRA reference + RGB video)")
+                    if ref.get("sceneDescription"):
+                        description=ref["sceneDescription"]
+                        job.update(sceneDescription=description,sceneDescriptionReference=reference_job,
+                                   sceneDescriptionCoverage={"startFrame":ref["startFrame"],"frames":ref["frames"]},
+                                   prompt=effective_prompt(prompt_text+("\n\n" if prompt_text else "")+description,trigger,include_trigger))
                 if stack is not None:job["status"]="awaiting-worker"
                 atomic_json(path/"manifest.json",job)
             except BaseException:

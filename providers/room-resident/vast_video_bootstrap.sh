@@ -38,6 +38,19 @@ elif [ "$engine" = "rented-wan" ]; then
   # Wan prompt cleaning uses an optional dependency that diffusers does not
   # declare automatically. Exercise the exact pipeline helper before weights or ray work.
   env/bin/python -c 'from diffusers.pipelines.wan.pipeline_wan_video2video import prompt_clean; assert prompt_clean("  preflight &amp; test  ") == "preflight & test"'
+  env/bin/python - <<'PYTHON'
+import json,inspect
+from pathlib import Path
+from native_video_test import verified_reference
+job=json.load(open("manifest.json"))
+if job.get("referenceReceipt"):
+    from diffusers import WanVACEPipeline
+    from diffusers.pipelines.wan.pipeline_wan_vace import prompt_clean
+    assert prompt_clean("  preflight &amp; test  ") == "preflight & test"
+    assert {"video","reference_images","mask","num_frames","conditioning_scale"} <= set(inspect.signature(WanVACEPipeline.__call__).parameters)
+    verified_reference(Path("."),job)
+    print("Verified VACE reference and video conditioning API")
+PYTHON
   run_ray
   env/bin/python native_video_test.py "$PWD"
 else
