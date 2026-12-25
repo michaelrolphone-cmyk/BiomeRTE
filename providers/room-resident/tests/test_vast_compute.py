@@ -181,3 +181,41 @@ class VastPacingTests(unittest.TestCase):
             with patch("vast_compute.Client",return_value=fake),patch.object(fake,"account",side_effect=AssertionError("must not call account")):
                 guardian(data,p,"own")
             self.assertEqual(fake.releases,[99]);self.assertEqual(l.read()["state"],"released")
+
+class NativeResumeTests(unittest.TestCase):
+    def test_resume_same_job_preserves_native_state_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="e"*32;p=jobs.jobs/key;p.mkdir()
+            cfg=p/"train.json";cfg.write_bytes(b"frozen-config");checkpoint=p/"saved.zip";checkpoint.write_bytes(b"native optimizer/iterator/weights");dataset=p/"dataset";dataset.mkdir();(dataset/"sample.jpg").write_bytes(b"synthetic fixture")
+            j=dict(id=key,kind="train",status="stopped",dataset="f"*32,modelId="a"*32,modelName="fixture",modelVersion=2,settings={"rank":16,"epochs":10,"checkpointEvery":19},totalSteps=190,stepsCompleted=171,created=1,stopRequested=True,executionBackend="local",error="stopped",parentRun="b"*32,parentCheckpoint=180)
+            atomic_json(p/"manifest.json",j)
+            saved=(171,checkpoint,"adapter.safetensors")
+            with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=True) as validate,patch.object(jobs,"ensure_worker") as start:
+                result=jobs.resume_job(key);retry=jobs.resume_job(key)
+                validate.assert_called_once_with(saved,p);start.assert_called_once()
+            self.assertEqual(result["id"],key);self.assertEqual(result["status"],"queued");self.assertEqual(result["stepsCompleted"],171);self.assertFalse(result["stopRequested"])
+            self.assertEqual(result["settings"],j["settings"]);self.assertEqual(result["dataset"],j["dataset"]);self.assertEqual(result["modelVersion"],2);self.assertEqual(result["parentRun"],j["parentRun"]);self.assertEqual(retry,result)
+            self.assertEqual(cfg.read_bytes(),b"frozen-config");self.assertEqual(checkpoint.read_bytes(),b"native optimizer/iterator/weights");self.assertEqual((dataset/"sample.jpg").read_bytes(),b"synthetic fixture");self.assertEqual(len(list(jobs.jobs.iterdir())),1)
+    def test_resume_invalid_checkpoint_does_not_restart_or_modify_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            jobs=Jobs(Path(d));p=jobs.jobs/("e"*32);p.mkdir()
+            j=dict(id=p.name,kind="train",status="stopped",settings={},totalSteps=190,stepsCompleted=171,created=1,stopRequested=True)
+            atomic_json(p/"manifest.json",j)
+            for saved in (None,(171,p/"invalid.zip","adapter.safetensors")):
+                with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=False),patch.object(jobs,"ensure_worker") as start:
+                    with self.assertRaisesRegex(ValueError,"checkpoint"):jobs.resume_job(p.name)
+                    start.assert_not_called();self.assertEqual(jobs.read(p.name),j)
+    def test_final_native_checkpoint_exports_locally_without_rental(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("e"*32);p.mkdir();j=dict(id=p.name,kind="train",status="queued",settings={},totalSteps=190,stepsCompleted=190,created=1)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            with patch("mflux_jobs.executable",return_value="/fake/mflux-train"),patch("mflux_jobs.latest_checkpoint",return_value=(190,p/"saved.zip","adapter.safetensors")),patch("mflux_jobs.export_adapter",return_value=190) as export,patch("vast_compute.guarded_remote") as remote:
+                execute_training(jobs,j);remote.assert_not_called();export.assert_called_once_with(p,190)
+            self.assertEqual(jobs.read(p.name)["status"],"complete")
+    def test_resume_route_owner_only(self):
+        import lan,importlib.util
+        route="/api/training/run/"+("e"*32)+"/resume"
+        self.assertEqual(lan.owner_route("POST",route),"owner");self.assertIsNone(lan.owner_route("GET",route));self.assertIsNone(lan.owner_route("POST",route+"/extra"))
+        path=Path(lan.__file__).parent/"mac-away-support/lan.py"
+        spec=importlib.util.spec_from_file_location("away_resume_route",path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        self.assertEqual(module.owner_route("POST",route),"owner");self.assertIsNone(module.owner_route("GET",route))

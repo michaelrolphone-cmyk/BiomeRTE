@@ -271,6 +271,27 @@ class Jobs:
             else:j["stage"]="Stop requested; preserving saved checkpoints"
             j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
 
+    def resume_job(self,key):
+        """Requeue the same immutable training run at its native saved boundary."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j["kind"]!="train":raise ValueError("Choose a training run")
+            if j["status"] in ACTIVE:return j
+            if j["status"] not in ("stopped","failed"):raise ValueError("This training run is not stopped or failed")
+            saved=latest_checkpoint(path)
+            if saved and not resume_checkpoint_valid(saved,path):
+                raise ValueError("Latest native checkpoint is not valid; existing training data is unchanged")
+            if not saved and j.get("stepsCompleted",0):
+                raise ValueError("No native checkpoint for recorded progress; existing training data is unchanged")
+            step=saved[0] if saved else 0
+            for k in ("checkpointTest","mediaHandoff","computeHandoff"):j.pop(k,None)
+            j.update(status="queued",stopRequested=False,error="",stepsCompleted=step,
+                     executionBackend=None,remoteStepsCompleted=0,
+                     stage=("Resuming same run from saved checkpoint "+str(step) if saved else "Retrying same training run"),updated=time.time())
+            atomic_json(path/"manifest.json",j)
+        self.ensure_worker()
+        return j
+
     def pause_for_checkpoint_test(self,key,test,step):
         """Request the existing worker's graceful stop only after a durable checkpoint."""
         with self.lock():
@@ -481,6 +502,9 @@ def execute_training(jobs,job):
     key=job["id"];path=jobs.folder(key);cmd=executable("mflux-train")
     # An owner-selected rented backend is optional; the same immutable job always has a Mac path.
     settings=Settings(jobs.data)
+    checkpoint=latest_checkpoint(path)
+    if checkpoint and checkpoint[0]>=job["totalSteps"]:
+        steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
     if settings.read()["target"]=="rented":
         try:
             guarded_remote(jobs,job)
@@ -497,9 +521,6 @@ def execute_training(jobs,job):
             return
     jobs.change(key,executionBackend="local",remoteStepsCompleted=0)
 
-    checkpoint=latest_checkpoint(path)
-    if checkpoint and checkpoint[0]>=job["totalSteps"]:
-        steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
     if checkpoint:args=[cmd,"--resume",str(checkpoint[1])]
     elif job.get("parentRun"):
         python=Path(cmd).resolve().parent/"python"

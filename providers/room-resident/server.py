@@ -1115,10 +1115,11 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.select_compute(self.data().get('target')))
             if verb=='POST' and p=='/api/training/train':
                 return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(self.data())))
-            match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|adapter)',p)
+            match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|resume|adapter)',p)
             if match:
                 key,action=match.groups()
                 if verb=='POST' and action=='stop':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.stop_job(key)))
+                if verb=='POST' and action=='resume':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key)))
                 if get and action=='adapter':
                     path=service.mflux_jobs.adapter(key)
                     self.connection.settimeout(120)
