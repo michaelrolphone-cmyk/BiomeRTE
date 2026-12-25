@@ -91,7 +91,7 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','checkpointTrain','checkpointSteps','generationPrompt','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','checkpointTrain','checkpointSteps','generationPrompt','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -191,6 +191,7 @@ def progress(db,data,items):
 def resident_pending(db):
     """All unfinished captures, including rendered items awaiting phone delivery."""
     rows=db.execute("""SELECT r.* FROM renders r WHERE r.status!='cancelled' AND (r.status!='ready' OR r.phone=0)
+                          AND NOT coalesce(json_extract(r.recipe,'$.renderedDeleted'),0)
                           AND NOT EXISTS (SELECT 1 FROM renders f WHERE f.id=json_extract(r.recipe,'$.autoPipelineJob') AND f.status='ready')
                        ORDER BY r.created,r.rowid""")
     items=_queue_positions(db,[describe(row) for row in rows])
@@ -222,6 +223,89 @@ def prioritize(db,uid):
     return bool(db.execute("UPDATE renders SET priority=? WHERE id=? AND status='queued'",(priority,uid)).rowcount)
 
 
+
+def variants(db, item):
+    row=db.execute("SELECT r.recipe,p.image IS NOT NULL AND length(p.image)>0 FROM renders r LEFT JOIN photos p USING(id) WHERE r.id=?", (item['id'],)).fetchone()
+    plan=json.loads(row[0]) if row else {}
+    derived=plan.get('variant')=='photorealistic'
+    if derived:
+        return dict(raw=False,rendered=False,result=True)
+    if plan.get('kind')=='video':
+        state=plan.get('state')
+        timeline=plan.get('timeline')
+        raw=bool(isinstance(state,dict) and isinstance(state.get('clock'),(int,float)) and (timeline is None or len(timeline)==plan['frames']))
+    else:
+        raw=bool(row and row[1])
+    return dict(raw=raw and not plan.get('rawDeleted'),
+                rendered=not plan.get('rawOnly') and not plan.get('renderedDeleted'),
+                result=False)
+
+
+def delete_variant(db,uid,variant=None):
+    item=items(db,uid)
+    if not item:
+        row=db.execute("SELECT status FROM renders WHERE id=?",(uid,)).fetchone()
+        return (variant or 'capture',True) if row and row[0]=='cancelled' else (variant,False)
+    available=variants(db,item)
+    if variant is None:
+        # Existing clients display the master by default. Never silently
+        # interpret deletion of a displayed lighting pass as both variants.
+        variant='result' if item.get('variant')=='photorealistic' else 'raw' if item.get('rawOnly') else 'rendered'
+    if variant not in available:raise ValueError('Unknown media variant')
+    if not available[variant]:return variant,True
+    if variant=='result' or not any(v for k,v in available.items() if k!=variant):
+        return variant,delete_capture(db,uid)
+    text,status=db.execute("SELECT recipe,status FROM renders WHERE id=?",(uid,)).fetchone()
+    plan=json.loads(text)
+    if variant=='raw':
+        plan['rawDeleted']=True
+        if not db.execute("SELECT 1 FROM messages WHERE photo=? LIMIT 1",(uid,)).fetchone():
+            db.execute("UPDATE photos SET image=NULL WHERE id=?",(uid,))
+        db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(',',':')),uid))
+    else:
+        plan['renderedDeleted']=True
+        # A not-yet-queued automatic conversion must not recreate this
+        # output. Existing independent transform receipts remain intact.
+        for key in ('autoPipelineJob','autoPipelineQueued','autoPipelineError','autoPipelineControls'):
+            plan.pop(key,None)
+        if plan.get('kind')=='video' and plan.get('timeline') and status=='ready':
+            if not db.execute("SELECT 1 FROM messages WHERE photo=? LIMIT 1",(uid,)).fetchone():
+                db.execute("UPDATE photos SET image=NULL WHERE id=?",(uid,))
+        db.execute("UPDATE renders SET recipe=?,status='ready',completed=0,error='',phone=0,next_copy=0 WHERE id=?",(json.dumps(plan,separators=(',',':')),uid))
+    return variant,True
+
+
+def cleanup_deleted_variants(world,data,uid=None):
+    # Only erase files for the named variant, after an active renderer has
+    # released its scene dependencies. Never touch separately identified copies.
+    with world.lock,world.db:
+        query="SELECT id,recipe,status FROM renders WHERE status!='cancelled' AND (json_extract(recipe,'$.rawDeleted') OR json_extract(recipe,'$.renderedDeleted'))"
+        rows=world.db.execute(query+(" AND id=?" if uid is not None else ""), (uid,) if uid is not None else ()).fetchall()
+        root=gallery(data)
+        if root.is_symlink():return
+        for row in rows:
+            key=row['id']
+            if key==getattr(world,'active_render_id',None) or not re.fullmatch('[a-f0-9]{32}',key):continue
+            plan=json.loads(row['recipe'])
+            if plan.get('rawDeleted'):
+                try:(root/(key+'.raw.controls.zip')).unlink(missing_ok=True)
+                except OSError:pass
+                if row['status']=='ready':
+                    try:(root/'.view-scenes'/(key+'.bin')).unlink(missing_ok=True)
+                    except OSError:pass
+                    # A completed lighting pass no longer depends on its
+                    # original replay recipe. Keep metadata and result bytes.
+                    for field in ('timeline','state','ownerViewPacket','captureCamera','portraitDigest','models'):
+                        plan.pop(field,None)
+                    world.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(',',':')),key))
+            if plan.get('renderedDeleted'):
+                for suffix in ('.jpg','.mp4','.poster.jpg','.controls.zip'):
+                    try:(root/(key+suffix)).unlink(missing_ok=True)
+                    except OSError:pass
+                folder=root/'.frames'/key
+                if not folder.parent.is_symlink() and not folder.is_symlink():
+                    shutil.rmtree(folder,ignore_errors=True)
+
 def delete_capture(db,uid):
     """Remove exactly the selected photo or video, at any lifecycle stage."""
     changed=db.execute("UPDATE renders SET status='cancelled',error='' WHERE id=? AND status!='cancelled'",(uid,)).rowcount
@@ -230,6 +314,7 @@ def delete_capture(db,uid):
 
 
 def cleanup_cancelled(world,data,uid=None):
+    cleanup_deleted_variants(world,data,uid)
     # Cancellation is a durable receipt, not a gallery item. Clear only
     # cancelled material; an existing conversation's attachment is immutable.
     with world.lock:

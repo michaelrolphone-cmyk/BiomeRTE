@@ -14,7 +14,8 @@ def options(data,item,db):
     timeline=plan.get("timeline")
     raw=bool(isinstance(plan.get("state"),dict) and isinstance(plan["state"].get("clock"),(int,float)) and (timeline is None or len(timeline)==item["frames"]))
     archive=roll.control_path(data,item)
-    rendered=item['status']=='ready' and roll.path(data,item).is_file()
+    raw=raw and not plan.get('rawDeleted')
+    rendered=item['status']=='ready' and not plan.get('renderedDeleted') and roll.path(data,item).is_file()
     rendered_controls=rendered and archive.is_file()
     if rendered_controls:
         try:

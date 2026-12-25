@@ -33,7 +33,7 @@ def control_weights_ready(data):
     except (OSError,ValueError,KeyError):return False
 
 def control_bundle(data,item,variant=None):
-    if not item.get("controlData"):return None
+    if not item.get("controlData") or (variant=='raw' and item.get('rawDeleted')) or (variant!='raw' and item.get('renderedDeleted')):return None
     p=roll.gallery(data)/(item['id']+'.raw.controls.zip') if item.get('variant')=='view-capture' and not item.get('rawOnly') and variant=='raw' else roll.control_path(data,item)
     if not p.is_file() or p.is_symlink():return None
     with zipfile.ZipFile(p) as z:
@@ -154,8 +154,8 @@ class PhotoJobs(Jobs):
         source_jobs={}
         for job in jobs:source_jobs.setdefault(job["sourceCaptureId"],[]).append(job)
         for item in items:
-            raw=db.execute("SELECT image IS NOT NULL AND length(image)>0 FROM photos WHERE id=?",(item["id"],)).fetchone()
-            item["preRender"]=bool(item["kind"]=="photo" and item.get("variant")!="photorealistic" and not item.get('rawOnly') and raw and raw[0])
+            item['variants']=roll.variants(db,item)
+            item['preRender']=bool(item['variants']['raw'] and item['variants']['rendered'] and item['kind']=='photo')
             item["transformJobs"]=source_jobs.get(item["id"],[])
             if item.get("autoPipelineJob") and item["status"]=="ready":
                 auto=next((j for j in item["transformJobs"] if j["id"]==item["autoPipelineJob"]),None)
@@ -299,12 +299,12 @@ class PhotoJobs(Jobs):
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
-                if item.get("variant")=="photorealistic":raise ValueError("No raw shutter preview for a transformed copy")
+                if not roll.variants(db,item)['raw']:raise ValueError("Raw shutter preview unavailable")
                 row=db.execute("SELECT image FROM photos WHERE id=?",(source_id,)).fetchone()
                 if not row or not row[0]:raise ValueError("Raw shutter preview unavailable")
                 original=bytes(row[0])
             else:
-                if item["status"]!="ready":raise ValueError("Ray-traced photo is not ready")
+                if item["status"]!="ready" or item.get('renderedDeleted'):raise ValueError("Ray-traced photo is not ready")
                 source=roll.path(self.data,item)
                 if not source.is_file() or source.is_symlink():raise ValueError("Ray-traced photo unavailable")
                 original=source.read_bytes()

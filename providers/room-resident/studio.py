@@ -385,7 +385,7 @@ class CaptureStop:
     def cancelled(self):
         with self.world.lock:
             row=self.world.db.execute("SELECT status FROM renders WHERE id=?",(self.uid,)).fetchone()
-        return not row or row[0]=="cancelled"
+        return not row or row[0]!='rendering'
     def wait(self,seconds):return self.cancelled() or self.stop.wait(seconds) or self.cancelled()
     def is_set(self):return self.cancelled() or self.stop.is_set()
     def set(self):self.stop.set()
@@ -464,6 +464,7 @@ def sync_album(world,data,stop):
             if world.s.get('paused') or (world.device.current(time.time()) or {}).get('device')!='play':continue
             row=world.db.execute("""SELECT * FROM renders WHERE status='ready' AND phone=0 AND next_copy<=?
                                      AND json_extract(recipe,'$.autoPipelineJob') IS NULL
+                                     AND NOT coalesce(json_extract(recipe,'$.renderedDeleted'),0)
                                      ORDER BY created LIMIT 1""",(time.time(),)).fetchone()
             if not row:continue
             world.db.execute('UPDATE renders SET next_copy=? WHERE id=?',(time.time()+300,row['id']))

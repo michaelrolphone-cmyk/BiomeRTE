@@ -114,16 +114,23 @@ class ShutterTests(unittest.TestCase):
             item=roll.items(w.db,key);master=roll.path(self.folder,item);master.write_bytes(b"fixture")
             if status=="rendering":w.active_render_id=key
             self.api("/api/roll/"+key+"/delete",role="phone",body=b"{}",verb="POST",status=403)
-            result=self.api("/api/roll/"+key+"/delete",body=b"{}",verb="POST")
-            self.assertEqual(result,dict(id=key,status="deleted"))
-            self.assertIsNone(roll.items(w.db,key))
+            result=self.api("/api/roll/"+key+"/delete",body=b'{"variant":"rendered"}',verb="POST")
+            self.assertEqual(result,dict(id=key,status="deleted",variant="rendered",captureRemoved=kind=="video"))
+            if kind=="photo":
+                self.assertEqual(self.api("/api/roll/"+key+"/raw"),JPEG)
+            else:self.assertIsNone(roll.items(w.db,key))
             if status=="rendering":
                 import studio
                 self.assertTrue(studio.CaptureStop(threading.Event(),w,key).is_set())
                 self.assertTrue(master.exists())
                 w.active_render_id=None;roll.cleanup_cancelled(w,self.folder,key)
             self.assertFalse(master.exists())
-            self.assertEqual(self.api("/api/roll/"+key+"/delete",body=b"{}",verb="POST")["status"],"deleted")
+            self.assertEqual(self.api("/api/roll/"+key+"/delete",body=b'{"variant":"rendered"}',verb="POST")["status"],"deleted")
+            if kind=="photo":
+                self.assertEqual(self.api("/api/roll/"+key+"/raw"),JPEG)
+                raw=self.api("/api/roll/"+key+"/delete",body=b'{"variant":"raw"}',verb="POST")
+                self.assertTrue(raw["captureRemoved"])
+            self.assertIsNone(roll.items(w.db,key))
 
     def test_media_activity_owner_endpoint_includes_all_work(self):
         uid=self.start("video");self.lens(uid);self.capture(uid)

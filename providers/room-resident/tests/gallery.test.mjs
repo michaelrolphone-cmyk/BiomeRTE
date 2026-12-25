@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {phase,renderDetail} from '../web/gallery.js';
+import {phase,renderDetail,mediaVariants,mainVariant,variantLabel} from '../web/gallery.js';
 
 const photo={kind:'photo',status:'rendering',frames:1,completed:0};
 test('distinguish a waiting selfie from a running render',()=>{
@@ -31,4 +31,14 @@ test('cancelled capture is not a queued or rendering job',()=>{
   const cancelled={...photo,status:'cancelled'};
   assert.equal(phase(cancelled),'Cancelled');
   assert.equal(renderDetail(cancelled),'Removed from camera roll.');
+});
+
+test('each visible variant has its own exact deletion target and label',()=>{
+  const source={kind:'photo',variants:{raw:true,rendered:true,result:false}};
+  assert.equal(mainVariant(source),'rendered');
+  assert.equal(variantLabel(source,'raw'),'raw photo');
+  assert.equal(variantLabel(source,'rendered'),'lighting-pass photo');
+  assert.equal(mainVariant({...source,variants:{raw:true,rendered:false,result:false}}),'raw');
+  assert.equal(mainVariant({kind:'video',variants:{raw:false,rendered:false,result:true}}),'result');
+  assert.equal(variantLabel({kind:'video'},'raw'),'unrendered recording');
 });

@@ -391,3 +391,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .media-hf-panel input:not([type=checkbox]),.media-hf-panel select{box-sizing:border-box;max-width:100%;width:100%;min-width:0}
 .media-hf-row{padding:.5rem 0;border-top:1px solid #8885}
 .media-hf-panel input[type=number]{width:6rem}
+
+.roll-variant{position:relative;min-width:0}.roll-variant[hidden]{display:none}.roll-variant .roll-tile{width:100%}

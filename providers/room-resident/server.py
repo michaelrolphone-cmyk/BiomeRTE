@@ -607,14 +607,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not ok:return self.reply(409,dict(error='Only a queued render can move to the front'))
                 return self.reply(200,roll.progress(w.db,self.server.resident.data,[roll.items(w.db,uid)])[0])
             if verb=='POST' and part=='delete':
-                if self.data()!={}:raise ValueError('Invalid capture deletion')
-                with w.db:deleted=roll.delete_capture(w.db,uid)
+                spec=self.data()
+                if set(spec)-{'variant'}:raise ValueError('Invalid capture deletion')
+                with w.db:variant,deleted=roll.delete_variant(w.db,uid,spec.get('variant'))
                 if not deleted:return self.reply(404,dict(error='Capture not found'))
-                import auto_media_pipeline
-                auto_media_pipeline.stop_source(w.db,self.server.resident.data,uid)
+                remaining=roll.items(w.db,uid)
+                if remaining is None:
+                    self.server.resident.photo_jobs.remove_result(uid)
                 roll.cleanup_cancelled(w,self.server.resident.data,uid)
-                self.server.resident.photo_jobs.remove_result(uid)
-                return self.reply(200,dict(id=uid,status='deleted'))
+                return self.reply(200,dict(id=uid,status='deleted',variant=variant,captureRemoved=remaining is None))
             item=roll.items(w.db,uid)
             if not item:return self.reply(404)
             self.server.resident.photo_jobs.enrich(w.db,[item])
@@ -625,12 +626,12 @@ class Handler(BaseHTTPRequestHandler):
                 jobs=self.server.resident.photo_jobs
                 return self.reply(200,jobs.describe((jobs.queue_video if item['kind']=='video' else jobs.queue_photo)(w.db,uid,self.data())))
             if verb=='GET' and part=='controls' and parse_qs(urlsplit(self.path).query).get('variant')==['raw']:
-                if item.get('variant')!='view-capture':return self.reply(404)
+                if item.get('variant')!='view-capture' or not item['variants']['raw']:return self.reply(404)
                 raw=roll.gallery(self.server.resident.data)/(uid+('.controls.zip' if item.get('rawOnly') else '.raw.controls.zip'))
                 if not raw.is_file() or raw.is_symlink():return self.reply(404)
                 return self.reply(200,raw.read_bytes(),'application/zip')
             if verb=='GET' and part=='raw':
-                if not (item.get('preRender') or item.get('rawOnly')):return self.reply(404)
+                if not item['variants']['raw'] or item['kind']!='photo':return self.reply(404)
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
                 return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
             if verb=='POST' and part=='retry':
@@ -650,9 +651,11 @@ class Handler(BaseHTTPRequestHandler):
                     item['controlOptions']=self.server.resident.photo_jobs.control_options(item)
                     if item['kind']=='video':item['videoOptions']=self.server.resident.photo_jobs.video_options(w.db,item)
                 return self.reply(200,item)
-            if part=='preview' and item['status']!='ready':
+            if part=='preview' and (item['status']!='ready' or item.get('renderedDeleted')):
+                if item.get('renderedDeleted') and item['kind']=='video':return self.reply(404)
                 row=w.db.execute('SELECT image FROM photos WHERE id=?',(uid,)).fetchone()
                 return self.reply(200,row[0],'image/jpeg') if row and row[0] else self.reply(404)
+        if item.get('renderedDeleted'):return self.reply(404)
         if part not in ('preview','master','controls') or item['status']!='ready':return self.reply(404)
         if part=='controls' and not item.get('controlData'):return self.reply(404)
         path=roll.control_path(self.server.resident.data,item) if part=='controls' else roll.path(self.server.resident.data,item,part=='preview')

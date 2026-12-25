@@ -226,6 +226,14 @@ class PhotoTransport(unittest.TestCase):
             self.assertEqual(self.call('/api/roll/'+uid+'/delete',role='coach',body=b'{}')[0],401)
             result=signed('POST','/api/roll/'+uid+'/delete',b'{}')
             self.assertEqual(result[0],200);self.assertEqual(json.loads(result[1])["status"],"deleted")
+            self.assertEqual(json.loads(result[1])["variant"],"rendered")
+            self.assertFalse(json.loads(result[1])["captureRemoved"])
+            self.assertEqual(signed('GET','/api/roll/'+uid+'/raw'),(200,raw))
+            self.assertEqual(signed('GET','/api/roll/'+uid+'/master')[0],404)
+            self.assertEqual(signed('POST','/api/roll/'+uid+'/delete',b'{}')[0],200)
+            self.assertEqual(signed('GET','/api/roll/'+uid+'/raw'),(200,raw))
+            result=signed('POST','/api/roll/'+uid+'/delete',b'{"variant":"raw"}')
+            self.assertTrue(json.loads(result[1])["captureRemoved"])
             self.assertEqual(signed('GET','/api/roll/'+uid)[0],404)
 
 class HistoricalSelectionTests(unittest.TestCase):

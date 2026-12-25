@@ -7,6 +7,11 @@ const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'})
 const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 const pending=item=>item.status==='queued'||item.status==='rendering';
+export const mediaVariants=item=>item.variants||{raw:!!(item.preRender||item.rawOnly),rendered:!item.rawOnly&&item.variant!=='photorealistic',result:item.variant==='photorealistic'};
+export const mainVariant=item=>{const v=mediaVariants(item);return v.result?'result':v.rendered?'rendered':'raw'};
+export const variantLabel=(item,variant)=>variant==='result'?'inference result':variant==='raw'?(item.kind==='video'?'unrendered recording':'raw photo'):(item.kind==='video'?'ray-traced video':'lighting-pass photo');
+const paired=item=>mediaVariants(item).raw&&mediaVariants(item).rendered;
+
 const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
 const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'');
@@ -122,7 +127,7 @@ export function mountGallery(api){
   }
 
   async function loadRaw(tile){
-    if(!tile.visible||!tile.item.preRender||tile.rawRequest)return;
+    if(!tile.visible||!paired(tile.item)||tile.item.kind==='video'||tile.rawRequest)return;
     const request=tile.rawRequest=new AbortController();
     try{
       const url=await asset(tile.item.id,'raw','image/jpeg',request);
@@ -134,7 +139,7 @@ export function mountGallery(api){
   async function loadTile(tile){
     if(!tile.visible)return;
     loadRaw(tile);
-    if(tile.request||tile.item.preRender&&tile.item.status!=='ready')return;
+    if(tile.request||tile.item.preRender&&tile.item.status!=='ready'||tile.item.kind==='video'&&mainVariant(tile.item)==='raw')return;
     const request=tile.request=new AbortController();
     try{
       const url=await asset(tile.item.id,'preview','image/jpeg',request);
@@ -149,8 +154,8 @@ export function mountGallery(api){
 
   function makeTile(item){
     const entry=document.createElement('div'),button=document.createElement('button'),image=document.createElement('img');
-    const pair=document.createElement('div'),rawButton=document.createElement('button'),rawImage=document.createElement('img'),rawFrame=document.createElement('span'),rawCaption=document.createElement('span'),transformBadge=document.createElement('span');
-    entry.className='roll-entry';pair.className='roll-source-pair';rawButton.type='button';rawButton.className='roll-raw-tile';rawButton.setAttribute('aria-label','Open raw shutter preview');rawButton.setAttribute('aria-haspopup','dialog');rawButton.onclick=()=>open(item.id,'raw');rawImage.hidden=true;rawImage.alt='';rawImage.decoding='async';rawFrame.className='roll-frame';rawFrame.append(rawImage);rawCaption.className='roll-caption';rawCaption.textContent='Raw · '+clock.format(item.created*1000);rawButton.append(rawFrame,rawCaption);transformBadge.className='roll-transform-state';
+    const pair=document.createElement('div'),rawWrap=document.createElement('div'),mainWrap=document.createElement('div'),rawButton=document.createElement('button'),rawImage=document.createElement('img'),rawFrame=document.createElement('span'),rawCaption=document.createElement('span'),transformBadge=document.createElement('span');
+    entry.className='roll-entry';pair.className='roll-source-pair';rawButton.type='button';rawButton.className='roll-raw-tile';rawButton.setAttribute('aria-label','Open raw shutter preview');rawButton.setAttribute('aria-haspopup','dialog');rawButton.onclick=()=>open(item.id,'raw');rawImage.hidden=true;rawImage.alt='';rawImage.decoding='async';rawFrame.className='roll-frame';rawFrame.append(rawImage);rawCaption.className='roll-caption';rawCaption.textContent=(item.kind==='video'?'Unrendered recording':'Raw')+' · '+clock.format(item.created*1000);rawButton.append(rawFrame,rawCaption);transformBadge.className='roll-transform-state';
     const cancel=document.createElement('button');
     cancel.className='roll-cancel';cancel.type='button';cancel.textContent='×';
     cancel.setAttribute('aria-label','Cancel queued '+title(item).toLowerCase());
@@ -158,7 +163,7 @@ export function mountGallery(api){
     button.className='roll-tile';
     button.dataset.id=item.id;
     button.setAttribute('aria-haspopup','dialog');
-    button.onclick=()=>open(item.id,tiles.get(item.id)?.item.rawOnly?'raw':'rendered');
+    button.onclick=()=>open(item.id,mainVariant(tiles.get(item.id).item)==='raw'?'raw':'rendered');
     image.hidden=true;image.alt='';image.decoding='async';
     const frame=document.createElement('span'),badge=document.createElement('span');
     const state=document.createElement('span'),caption=document.createElement('span');
@@ -168,41 +173,32 @@ export function mountGallery(api){
     frame.append(image,badge,state);
     caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
-    pair.append(rawButton,button);entry.append(pair,cancel,transformBadge);rawButton.hidden=!item.preRender;entry.classList.toggle('roll-paired',!!item.preRender);
-    const tile={entry,button,image,state,item,cancel,rawButton,rawImage,transformBadge};
-    cancel.onclick=()=>tile.item.status==='queued'?cancelTile(tile):deletePhoto(tile.item);
+    const rawDelete=document.createElement('button');
+    rawDelete.className='roll-cancel';rawDelete.type='button';rawDelete.textContent='×';
+    rawDelete.title='Delete '+variantLabel(item,'raw');rawDelete.setAttribute('aria-label',rawDelete.title);
+    rawWrap.className=mainWrap.className='roll-variant';
+    rawWrap.append(rawButton,rawDelete);mainWrap.append(button,cancel);pair.append(rawWrap,mainWrap);
+    entry.append(pair,transformBadge);rawWrap.hidden=!paired(item);entry.classList.toggle('roll-paired',paired(item));
+    const tile={entry,button,image,state,item,cancel,rawButton,rawImage,rawWrap,rawDelete,transformBadge};
+    rawDelete.onclick=()=>deletePhoto(tile.item,'raw');
+    cancel.onclick=()=>deletePhoto(tile.item,mainVariant(tile.item));
     tiles.set(item.id,tile);
     observer.observe(button);
     return tile;
   }
 
-  async function cancelTile(tile){
-    if(tile.item.status!=='queued'||tile.cancel.disabled)return;
-    tile.cancel.disabled=true;
-    try{
-      const result=await (await api(mediaPath(tile.item.id)+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
-      if(result.id!==tile.item.id||result.status!=='cancelled')throw Error('Unconfirmed cancellation');
-      // Remove the confirmed entry immediately; the next refresh reconciles the list.
-      draw(Array.from(grid.querySelectorAll('.roll-tile')).filter(b=>b.dataset.id!==tile.item.id).map(b=>tiles.get(b.dataset.id).item));
-      await refresh();
-    }catch{
-      await refresh();
-      status.textContent='Could not confirm cancellation. Check the current capture status.';
-    }finally{tile.cancel.disabled=false}
-  }
-
-  async function deletePhoto(item){
+  async function deletePhoto(item,variant=mainVariant(item||{})){
     if(!item||!['photo','video'].includes(item.kind)||item.status==='cancelled')return;
     const kind=item.kind==='video'?'video':'photo';
-    const wording=item.variant==='photorealistic'?'Delete this test '+kind+' from the Room camera roll? The original is kept.':'Delete this '+kind+' from the Room camera roll?'+(pending(item)?' Its unfinished rendering will be cancelled.':'');
+    const wording='Delete this '+variantLabel(item,variant)+'? Other capture variants and independent inference results are kept.'+(variant==='rendered'&&pending(item)?' Its unfinished lighting pass will be cancelled.':'');
     if(!window.confirm(wording))return;
     const current=session;
     if(deleteButton)deleteButton.disabled=true;
     try{
-      const result=await (await api(mediaPath(item.id)+'/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
-      if(result.id!==item.id||result.status!=='deleted')throw Error('Deletion not confirmed');
+      const result=await (await api(mediaPath(item.id)+'/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({variant})})).json();
+      if(result.id!==item.id||result.status!=='deleted'||result.variant!==variant)throw Error('Deletion not confirmed');
       if(session?.id===item.id){dialog.close();release()}
-      draw(Array.from(grid.querySelectorAll('.roll-tile')).filter(b=>b.dataset.id!==item.id).map(b=>tiles.get(b.dataset.id).item));await refresh();
+      if(result.captureRemoved)draw(Array.from(grid.querySelectorAll('.roll-tile')).filter(b=>b.dataset.id!==item.id).map(b=>tiles.get(b.dataset.id).item));await refresh();
     }catch(e){if(current===session&&session)notice.textContent='Deletion not confirmed: '+e.message;else status.textContent='Deletion not confirmed. Refresh the camera roll.'}
     finally{if(deleteButton)deleteButton.disabled=false}
   }
@@ -249,12 +245,13 @@ export function mountGallery(api){
     if(changed)grid.replaceChildren();
     for(const item of items){
       const tile=tiles.get(item.id)||makeTile(item);
-      if(tile.item.status!==item.status){tile.request?.abort();tile.request=null;tile.image.hidden=true;tile.image.removeAttribute('src')}
+      if(tile.item.status!==item.status||JSON.stringify(mediaVariants(tile.item))!==JSON.stringify(mediaVariants(item))){clearTile(tile)}
       tile.item=item;
       tile.button.dataset.status=item.status;
-      tile.state.textContent=phase(item);tile.rawButton.hidden=!item.preRender;tile.entry.classList.toggle('roll-paired',!!item.preRender);
+      tile.state.textContent=item.kind==='video'&&mainVariant(item)==='raw'?'Recorded scene':phase(item);tile.rawWrap.hidden=!paired(item);tile.entry.classList.toggle('roll-paired',paired(item));
+      tile.button.lastChild.textContent=mainVariant(item)==='raw'?(item.kind==='video'?'Unrendered recording':'Raw photo')+' · '+clock.format(item.created*1000):item.variant==='photorealistic'?transformLabel(item):(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000);
       const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?transformDetail(current):'';
-      const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title=item.status==='queued'?'Cancel queued render':'Delete this '+item.kind;tile.cancel.setAttribute('aria-label',tile.cancel.title);
+      const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title='Delete '+variantLabel(item,mainVariant(item));tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
       tile.button.setAttribute('aria-label',[title(item),tile.button.lastChild.textContent,date,phase(item)].filter(Boolean).join(', '));
       if(changed){
@@ -327,8 +324,9 @@ export function mountGallery(api){
     if(session)session.download=null;
   }
   async function showAsset(view,item){
-    const raw=view.variant==='raw',master=item.status==='ready'&&!raw,movie=master&&item.kind==='video';
+    const raw=view.variant==='raw',master=item.status==='ready'&&!raw&&!item.renderedDeleted,movie=master&&item.kind==='video';
     clearViewer();
+    if(raw&&item.kind==='video'){placeholder.textContent='Unrendered recording retained. Use Transform unrendered video to process the recording.';quality.textContent='Original recorded scene';return}
     const request=view.download=new AbortController();
     placeholder.textContent=master?'Loading full resolution…':raw?'Loading raw shutter preview…':'Waiting for ray-traced output';
     quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original'+sampleLabel(item):'Camera preview';
@@ -390,7 +388,7 @@ export function mountGallery(api){
         progress.max=item.samples;
         progress.value=item.sample;
       }else progress.removeAttribute('value');
-      view.item=item;if(prioritizeButton){prioritizeButton.hidden=item.status!=='queued';prioritizeButton.disabled=item.queuePosition===1;prioritizeButton.textContent=item.queuePosition===1?'At front of render queue':'Move render to front'}if(deleteButton){deleteButton.hidden=!['photo','video'].includes(item.kind)||item.status==='cancelled';deleteButton.textContent='Delete this '+item.kind;deleteButton.disabled=false}
+      view.item=item;if(prioritizeButton){prioritizeButton.hidden=item.status!=='queued';prioritizeButton.disabled=item.queuePosition===1;prioritizeButton.textContent=item.queuePosition===1?'At front of render queue':'Move render to front'}if(deleteButton){deleteButton.hidden=!['photo','video'].includes(item.kind)||item.status==='cancelled';deleteButton.textContent='Delete '+variantLabel(item,view.variant==='raw'?'raw':mainVariant(item));deleteButton.disabled=false}
       showTransform(view,item);
       if(view.status!==item.status||!view.download){
         view.status=item.status;
@@ -413,14 +411,14 @@ export function mountGallery(api){
       videoTest.hidden=!hasVideo;
       if(hasVideo){
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
-        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=vopt.rendered?'rendered':'raw';}
+        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=view.variant==='raw'&&vopt.raw?'raw':vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
         const selectedFrames=view.sampleOneSecond?Math.min(item.fps,item.frames):item.frames;
         if(videoSample){videoSample.setAttribute('aria-pressed',String(!!view.sampleOneSecond));videoFull.setAttribute('aria-pressed',String(!view.sampleOneSecond));}
         videoSummary.textContent=(selectedFrames/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+selectedFrames+' frames. '+(view.sampleOneSecond?'First-second sample; original video stays unchanged.':'Converts the entire video.');
       }
     }
-    const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?(item.preRender||item.rawOnly):item.status==='ready');
+    const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?mediaVariants(item).raw:item.status==='ready'&&(mediaVariants(item).rendered||mediaVariants(item).result));
     transform.hidden=loraLabel.hidden=!eligible;
     transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
@@ -477,7 +475,7 @@ export function mountGallery(api){
     }
   }
   if(useControls)useControls.onchange=()=>{depthStrength.disabled=poseStrength.disabled=useControls.disabled||!useControls.checked;if(session?.item)showTransform(session,session.item)};
-  if(deleteButton)deleteButton.onclick=()=>deletePhoto(session?.item);
+  if(deleteButton)deleteButton.onclick=()=>{if(session?.item)deletePhoto(session.item,session.variant==='raw'?'raw':mainVariant(session.item))};
   if(prioritizeButton)prioritizeButton.onclick=async()=>{const view=session;if(!view)return;prioritizeButton.disabled=true;
     try{await api(mediaPath(view.id)+'/prioritize',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});await inspect(view)}
     catch(e){if(view===session)notice.textContent='Queue priority not confirmed: '+e.message;prioritizeButton.disabled=false}
