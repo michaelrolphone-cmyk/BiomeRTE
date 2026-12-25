@@ -146,3 +146,32 @@ class RentedVideo(unittest.TestCase):
         with tarfile.open(bundle) as tar:
             self.assertFalse(any(n.startswith("ray-packets/") for n in tar.getnames()))
             self.assertFalse(json.load(tar.extractfile("manifest.json"))["rayTraceFirst"])
+
+    def test_remote_worker_publication_with_verified_neutral_transfer(self):
+        import time,shutil,video_transform
+        job=self.queue("rented-cuda");job=self.jobs.change(self.key,width=64,height=96,frames=3,totalSteps=3,describeScene=False)
+        path=self.jobs.folder(self.key);source=path/"source";source.mkdir()
+        for i in range(3):Image.new("RGB",(64,96),(80+i*30,50,10)).save(source/f"{i:06d}.png")
+        atomic_json(source/"prepared.json",dict(frames=3,startFrame=0))
+        vast.Settings(self.data).update(target="rented")
+        released=[]
+        class Lease:
+            def __init__(self,*args):self.stop=threading.Event();self.guardian=None;self.row=None
+            def read(self):return self.row
+            def create(self,job,profile):
+                self.row=dict(state="active",id=99,gpu="fixture",rate=.50,created=time.time());return self.row
+            def start_guard(self):self.guardian=True
+            def wait_ready(self):return {"ssh_host":"fixture","ssh_port":22}
+            def finish(self):self.row["state"]="released";released.append(True);return True
+        def ssh(args,cmd,**kw):
+            if "ROOM_EXIT" in cmd:return b"FRAME 1/3\nFRAME 2/3\nFRAME 3/3\nROOM_EXIT\n0"
+            return b""
+        def fetch(ssh,remote,folder,start,end,j,lease,check):
+            for i in range(start,end):
+                file=f"{i:06d}.png";shutil.copyfile(source/file,folder/file)
+        with patch("vast_compute.Lease",Lease),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.upload_training_bundle"),patch("remote_video.receive_batch",side_effect=fetch):
+            rv.execute(self.jobs,job);video_transform.publish(self.jobs,self.jobs.read(self.key))
+        self.assertEqual(released,[True]);receipt=self.jobs.read(self.key)
+        self.assertEqual(receipt["status"],"complete");self.assertEqual(receipt["actualVideoBackend"],"rented-cuda")
+        self.assertTrue(receipt["remoteLeaseReleased"]);self.assertTrue((roll.gallery(self.data)/(self.key+".mp4")).is_file())
+        self.assertEqual((roll.gallery(self.data)/(self.source+".mp4")).read_bytes(),b"fixture source")
