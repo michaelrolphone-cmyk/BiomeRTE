@@ -43,22 +43,30 @@ export function mountTraining(api,resourceBudget=()=>null){
   }
   const rentedCaptionButton=$('#training-rented-captions'),rentedCaptionStatus=$('#training-rented-captions-status');
   let rentedCaptionState={},rentedCaptionSending=false;
+  const rentedSlots=$('#training-rented-caption-parallel'),rentedSlotsSave=$('#training-rented-caption-parallel-save');
+  let rentedSlotsDirty=false;
+  if(rentedSlots)rentedSlots.oninput=()=>{rentedSlotsDirty=true};
+  if(rentedSlotsSave)rentedSlotsSave.onclick=async()=>{
+    try{const parallel=Number(rentedSlots.value);if(!Number.isInteger(parallel)||parallel<1)throw new Error('Enter a positive whole number of slots');await post('/api/training/rented-captions',{parallel});rentedSlotsDirty=false;await refresh()}
+    catch(e){rentedCaptionStatus.textContent=e.message}
+  };
   function renderRentedCaptions(data){
     if(!rentedCaptionButton||!rentedCaptionStatus)return;
     rentedCaptionState=data.rentedCaptions||{};
+    if(rentedSlots&&!rentedSlotsDirty&&document.activeElement!==rentedSlots)rentedSlots.value=rentedCaptionState.requestedParallel??8;
     const phase=rentedCaptionState.phase||'idle';
-    const running=['preparing','renting','loading','captioning','stopping','releasing'].includes(phase);
+    const running=['preparing','renting','loading','captioning','scaling','stopping','releasing'].includes(phase);
     const pending=(data.sources||[]).some(s=>['queued','running'].includes(s.captionJob?.status)&&(s.captionJob?.pending||[]).length);
     rentedCaptionButton.textContent=running?'Stop rented caption assistance':'Assist pending captions with rented GPU';
     rentedCaptionButton.disabled=rentedCaptionSending||(!running&&(!pending||!data.compute?.configured))||['stopping','releasing'].includes(phase);
-    rentedCaptionStatus.textContent='Rented captions: '+phase+' · '+(rentedCaptionState.completed||0)+' saved'+(rentedCaptionState.queued!=null?' / '+rentedCaptionState.queued+' initial pending':'')+(rentedCaptionState.gpu?' · '+rentedCaptionState.gpu:'')+(rentedCaptionState.error?' · '+rentedCaptionState.error:'');
+    rentedCaptionStatus.textContent='Rented captions: '+phase+' · '+(rentedCaptionState.completed||0)+' saved · '+(rentedCaptionState.activeParallel||0)+' active slots / '+(rentedCaptionState.requestedParallel??8)+' requested'+(rentedCaptionState.queued!=null?' / '+rentedCaptionState.queued+' initial pending':'')+(rentedCaptionState.gpu?' · '+rentedCaptionState.gpu:'')+(rentedCaptionState.error?' · '+rentedCaptionState.error:'');
   }
   if(rentedCaptionButton)rentedCaptionButton.onclick=async()=>{
     if(rentedCaptionSending)return;rentedCaptionSending=true;rentedCaptionButton.disabled=true;
     try{
       await flush();
-      const enabled=!['preparing','renting','loading','captioning','stopping','releasing'].includes(rentedCaptionState.phase);
-      await post('/api/training/rented-captions',{enabled});await refresh();
+      const enabled=!['preparing','renting','loading','captioning','scaling','stopping','releasing'].includes(rentedCaptionState.phase);
+      await post('/api/training/rented-captions',{enabled,...(enabled&&rentedSlots?{parallel:Number(rentedSlots.value)}:{})});rentedSlotsDirty=false;await refresh();
     }catch(e){rentedCaptionStatus.textContent='Rented caption request not confirmed: '+e.message}
     finally{rentedCaptionSending=false;if(latestInventory)renderRentedCaptions(latestInventory)}
   };

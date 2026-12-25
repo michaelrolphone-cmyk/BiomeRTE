@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib,io,json,math,os,re,shlex,subprocess,threading,time,uuid
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor,wait,FIRST_COMPLETED
 import brain,training_caption
 import vast_compute as vast
 from mflux_jobs import atomic_json
@@ -47,13 +48,60 @@ def dependency_commands():
 # LOG_LEVEL_TRACE (4), while common/log.h's default is LOG_LEVEL_INFO (3).
 # Model-loader offloaded-layer receipts use LLAMA_LOG_INFO, so explicitly
 # request TRACE during startup. The relay discards subsequent inference logs.
-STARTUP_LOG_RELAY = """import pathlib,sys
-marker=pathlib.Path('setup-logging-complete')
-with pathlib.Path('server-setup.log').open('ab',buffering=0) as log:
-    for line in sys.stdin.buffer:
-        if not marker.exists():
-            log.write(line)
+SLOT_CONTEXT=32768
+DEFAULT_PARALLEL=8
+
+def validate_parallel(value):
+    # llama.cpp's CLI parses context size as a signed integer. No arbitrary
+    # software slot cap; the actual GPU/context admission is authoritative.
+    if type(value)!=int or value<1 or value*SLOT_CONTEXT>2147483647:
+        raise ValueError('Provide a positive caption slot count within llama.cpp context capacity')
+    return value
+
+LOG_RELAY_FUNCTION = """import pathlib,sys
+def relay(stream):
+    marker=pathlib.Path('setup-logging-complete')
+    with pathlib.Path('server-setup.log').open('ab',buffering=0) as log:
+        for line in stream:
+            if not marker.exists():
+                log.write(line)
 """
+STARTUP_LOG_RELAY = LOG_RELAY_FUNCTION+"\nrelay(sys.stdin.buffer)\n"
+# Every launch has a cooperative stop marker. The owner controller drains
+# all admitted receipt requests before signalling it; supervisor alone owns
+# its child, so no PID guessing or external process/service management.
+SERVER_SUPERVISOR = LOG_RELAY_FUNCTION+"""import subprocess,threading,time
+child=subprocess.Popen(sys.argv[1:],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+reader=threading.Thread(target=relay,args=(child.stdout,),daemon=True)
+reader.start()
+while child.poll() is None:
+    if pathlib.Path('stop-server').exists():
+        child.terminate()
+        break
+    time.sleep(.1)
+code=child.wait()
+reader.join()
+sys.exit(code if code>=0 else 128-code)
+"""
+
+def launch_command(parallel):
+    parallel=validate_parallel(parallel)
+    return ('python3 -u -c '+shlex.quote(SERVER_SUPERVISOR)+' "$server" --model '+shlex.quote(FILES[0])+
+            ' --mmproj '+shlex.quote(FILES[1])+' --host 127.0.0.1 --port 18790 --alias '+MODEL+
+            ' --gpu-layers 999 --ctx-size '+str(parallel*SLOT_CONTEXT)+' --parallel '+str(parallel)+
+            ' --reasoning off --reasoning-budget 0 --no-webui --log-verbosity 4')
+
+def runtime_discovery():
+    return ['server=$(find runtime -type f -name llama-server -print -quit); test -n "$server"',
+            'export LD_LIBRARY_PATH="$(find "$(pwd)/runtime" -type f -name "*.so*" -exec dirname {} \\; | sort -u | paste -sd: -):'+chr(36)+'{LD_LIBRARY_PATH:-}"']
+
+def relaunch_script(parallel):
+    # Reuse the very same files whose hashes passed initial bootstrap.
+    # Nothing here downloads or installs anything.
+    commands=['set -Eeuo pipefail','umask 077',SETUP_TRAP,*runtime_discovery()]
+    for name,(_,digest,_) in PUBLISHED.items():
+        commands.append('printf "%s  %s\n" '+digest+' '+shlex.quote(name)+' | sha256sum -c -')
+    return '\n'.join(commands+[launch_command(parallel)])+'\n'
 
 def offload_receipt(log):
     """Read the actual upstream layer placement receipt, not device discovery."""
@@ -65,16 +113,18 @@ def offload_receipt(log):
             matches.append((count,total,line))
     if not matches:return None
     count,total,line=matches[-1]
+    slot=re.search(r'n_slots\s*=\s*([0-9]+),\s*n_ctx_slot\s*=\s*([0-9]+)',log)
     return dict(offloadedLayers=count,totalLayers=total,verified=0<count<=total,
+                slots=int(slot[1]) if slot else None,contextPerSlot=int(slot[2]) if slot else None,
                 evidence=sanitize_diagnostic(line),
                 allocationEvidence=[sanitize_diagnostic(x) for x in log.splitlines()
                     if 'model buffer size' in x or 'CUDA' in x and 'buffer' in x])
 
-def verify_offload(ssh,remote,check):
+def verify_offload(ssh,remote,check,parallel=None):
     # A ready health response may precede the asynchronous trace logger.
     # Wait for an actual receipt or the known upstream listening marker;
     # never reject a healthy GPU because log delivery was a few ms late.
-    command='cd '+shlex.quote(remote)+'; if [ -f done ]; then echo ROOM_SERVER_EXIT; fi; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|listening on http" server-setup.log || true; fi'
+    command='cd '+shlex.quote(remote)+'; if [ -f done ]; then echo ROOM_SERVER_EXIT; fi; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|n_slots = [0-9]+, n_ctx_slot = [0-9]+|listening on http" server-setup.log || true; fi'
     while True:
         timeout=min(30,check())
         try:raw=vast.run_ssh(ssh,command,timeout=timeout).decode(errors='replace')
@@ -85,6 +135,8 @@ def verify_offload(ssh,remote,check):
             proof=offload_receipt(raw)
             if not proof:raise vast.CloudUnavailable('TRACE startup complete but no model GPU-offload receipt was emitted')
             if not proof['verified']:raise vast.CloudUnavailable('CUDA model reported zero or invalid GPU-offloaded layers: '+proof['evidence'])
+            if parallel is not None and (proof['slots']!=parallel or (proof['contextPerSlot'] or 0)<SLOT_CONTEXT):
+                raise vast.CloudUnavailable('Server slot/context receipt differs from requested capacity: '+str(proof['slots'])+' slots, '+str(proof['contextPerSlot'])+' tokens per slot')
             return proof
         time.sleep(min(1,check()))
 
@@ -93,7 +145,7 @@ def neutral_color_verified(caption,expected):
     # alternatives or merely containing a matching substring.
     return set(re.findall(r'\b(red|blue)\b',caption.lower()))=={expected}
 
-def bootstrap(files):
+def bootstrap(files,parallel=DEFAULT_PARALLEL):
     """Pin official CUDA binary and verify exact GGUF/projector before launch."""
     commands=['set -Eeuo pipefail','umask 077',SETUP_TRAP,*dependency_commands(),'mkdir -p runtime']
     for name,sha,_ in ASSETS:
@@ -114,8 +166,7 @@ def bootstrap(files):
         url=f'https://huggingface.co/{REPO}/resolve/{REVISION}/{PUBLISHED[name][0]}'
         commands.extend([f'printf "ROOM_SETUP download %s\\n" {shlex.quote(name)}',f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
                          f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -'])
-    commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",'"$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
-                     ' --host 127.0.0.1 --port 18790 --alias '+MODEL+' --gpu-layers 999 --ctx-size 32768 --parallel 1 --reasoning off --reasoning-budget 0 --no-webui --log-verbosity 4 2>&1 | python3 -u -c '+shlex.quote(STARTUP_LOG_RELAY)])
+    commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",launch_command(parallel)])
     return '\n'.join(commands)+'\n'
 
 def parse_caption(raw):
@@ -239,7 +290,7 @@ def capture_setup_diagnostic(folder,ssh,remote,lease,phase,error):
             remaining=lease.read()['deadline']-time.time() if lease and lease.read() else 0
             if remaining<=0:raise ValueError('Rental budget expired before diagnostic retrieval')
             command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log linkage.log devices.log version.log help.log server-setup.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
-            command+='; printf "\\nROOM_GPU_PROOF\\n"; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|listening on http" server-setup.log || true; fi'
+            command+='; printf "\\nROOM_GPU_PROOF\\n"; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|n_slots = [0-9]+, n_ctx_slot = [0-9]+|listening on http" server-setup.log || true; fi'
             raw=vast.run_ssh(ssh,command,timeout=min(30,remaining))
             receipt['hostSetupLogs']=sanitize_diagnostic(raw.decode(errors='replace'))
         except Exception as exc:
@@ -252,6 +303,8 @@ class Captions:
     def __init__(self,service):
         self.service=service;self.training=service.training;self.root=self.training.root/'rented-caption-runs'
         self.root.mkdir(mode=0o700,exist_ok=True);self.lock=threading.RLock();self.thread=None;self.stop=threading.Event()
+        self.settings_path=self.root/'settings.json'
+        self.requested_parallel=validate_parallel(json.loads(self.settings_path.read_text()).get('parallel',DEFAULT_PARALLEL) if self.settings_path.exists() else DEFAULT_PARALLEL)
         self.state={'phase':'idle','completed':0};self.lease=None
         prior=sorted(self.root.glob('*/status.json'),key=lambda x:x.stat().st_mtime)
         if prior:
@@ -260,7 +313,7 @@ class Captions:
                 self.state.update(phase='interrupted',current=None)
     def status(self):
         with self.lock:
-            state=dict(self.state)
+            state=dict(self.state,requestedParallel=self.requested_parallel,contextPerSlot=SLOT_CONTEXT)
             if state.get('phase') in ('releasing','interrupted') and state.get('id'):
                 receipt=self.root/state['id']/'vast-lease.json'
                 if receipt.is_file() and json.loads(receipt.read_text()).get('state')=='released':
@@ -272,8 +325,14 @@ class Captions:
             if self.state.get('id'):atomic_json(self.root/self.state['id']/'status.json',self.state)
     def control(self,spec):
         enabled=spec.get('enabled')
-        if type(enabled)!=bool:raise ValueError('Specify rented caption worker enabled')
+        if enabled is not None and type(enabled)!=bool:raise ValueError('Specify rented caption worker enabled')
+        if enabled is None and 'parallel' not in spec:raise ValueError('Specify caption slot count or worker enabled')
         with self.lock:
+            if 'parallel' in spec:
+                self.requested_parallel=validate_parallel(spec['parallel'])
+                atomic_json(self.settings_path,dict(parallel=self.requested_parallel))
+                self.update(requestedParallel=self.requested_parallel)
+            if enabled is None:return self.status()
             if not enabled:
                 self.stop.set()
                 if self.lease:self.lease.stop.set()
@@ -285,15 +344,139 @@ class Captions:
                 if json.loads(receipt.read_text()).get('state')!='released':raise ValueError('Previous caption rental is still awaiting confirmed release')
             if not vast.Settings(self.service.data).read()['configured']:raise ValueError('Rented GPU is not configured')
             key=uuid.uuid4().hex;folder=self.root/key;folder.mkdir(mode=0o700)
-            self.stop.clear();self.state=dict(id=key,phase='preparing',completed=0);self.update()
+            self.stop.clear();self.state=dict(id=key,phase='preparing',completed=0,requestedParallel=self.requested_parallel);self.update()
             self.thread=threading.Thread(target=self.run,args=(key,folder),daemon=True,name='rented-captions')
             self.thread.start();return self.status()
     def check(self,lease):
         if self.stop.is_set() or self.service.stop.is_set():raise vast.Handoff()
         if lease.stop.is_set() or time.time()>=lease.read()['deadline']:raise vast.CloudUnavailable('Rented caption budget exhausted')
         return max(1,math.floor(lease.read()['deadline']-time.time()))
+    def desired(self):
+        with self.lock:return self.requested_parallel
+
+    def launch(self,ssh,remote,script,lease,*,first=False):
+        self.check(lease)
+        if not first:
+            # Prior server is already stopped and all requests drained.
+            # Preserve its logs, never touch downloaded artifacts or receipts.
+            archive='launch-archive-'+uuid.uuid4().hex
+            vast.run_ssh(ssh,'set -e; cd '+remote+'; mkdir -p '+archive+
+                         '; for f in done stop-server setup-logging-complete server-setup.log bootstrap.log setup-failure; do [ ! -f "$f" ] || mv "$f" '+archive+'/; done')
+        # The same wrapper is used for initial bootstrap and warm relaunch.
+        vast.run_ssh(ssh,'cd '+remote+" && cat > bootstrap.sh && (nohup sh -c 'bash bootstrap.sh; echo $? > done' > bootstrap.log 2>&1 </dev/null &)",data=script.encode())
+
+    def await_ready(self,ssh,remote,lease,parallel):
+        while True:
+            self.check(lease)
+            if not self.training.caption_pending():raise vast.Handoff()
+            status=vast.run_ssh(ssh,'cd '+remote+'; if [ -f done ]; then echo failed; elif curl -fsS http://127.0.0.1:18790/health >/dev/null 2>&1; then echo ready; else echo loading; fi').strip()
+            if status==b'failed':raise vast.CloudUnavailable('CUDA model or projector bootstrap failed')
+            if status==b'ready':return verify_offload(ssh,remote,lambda:self.check(lease),parallel)
+            time.sleep(2)
+
+    def qualify(self,ssh,remote,lease,folder,parallel,generation):
+        proof=self.await_ready(ssh,remote,lease,parallel)
+        launch_folder=folder/'launches'/generation;launch_folder.mkdir(parents=True,exist_ok=True)
+        atomic_json(launch_folder/'gpu-proof.json',proof);atomic_json(folder/'gpu-proof.json',proof)
+        self.update(gpuProof=proof,activeParallel=parallel)
+        from PIL import Image
+        vision=[]
+        for color in ('red','blue'):
+            image=io.BytesIO();Image.new('RGB',(128,128),color).save(image,'JPEG')
+            caption=request(ssh,image.getvalue(),'','Name only the dominant visible color, choosing red or blue.',self.check(lease),remote=remote,
+                            identity='fixture:'+generation+':'+color,check=lambda:self.check(lease))
+            verified=neutral_color_verified(caption,color)
+            vision.append(dict(expected=color,response=sanitize_diagnostic(caption),verified=verified))
+            atomic_json(launch_folder/'vision-proof.json',vision);atomic_json(folder/'vision-proof.json',vision)
+            if not verified:raise vast.CloudUnavailable('Rented vision fixture did not recognize '+color)
+        vast.run_ssh(ssh,'cd '+remote+' && touch setup-logging-complete && test -f setup-logging-complete')
+        self.update(phase='captioning',visionVerified=True)
+
+    @staticmethod
+    def capacity_failure(diagnostic):
+        # Back off only for an actual allocation-capacity error, not for
+        # networking, incompatible binaries, or a failed vision fixture.
+        logs=diagnostic.get('hostSetupLogs','')
+        return bool(re.search(r'(?i)(?:CUDA[^\n]*(?:out of memory|allocation failed)|(?:out of memory|failed to allocate)[^\n]*CUDA)',logs))
+
+    def launch_requested(self,ssh,remote,lease,folder,files,requested,*,first=False):
+        actual=requested
+        while True:
+            gen=uuid.uuid4().hex;launch_folder=folder/'launches'/gen;launch_folder.mkdir(parents=True)
+            self.update(phase='loading',attemptedParallel=actual,activeParallel=0,launch=gen,visionVerified=False)
+            self.launch(ssh,remote,bootstrap(files,actual) if first else relaunch_script(actual),lease,first=first)
+            first=False
+            try:self.qualify(ssh,remote,lease,folder,actual,gen)
+            except vast.CloudUnavailable as exc:
+                diagnostic=capture_setup_diagnostic(launch_folder,ssh,remote,lease,'loading',exc)
+                if actual<=1 or not self.capacity_failure(diagnostic):
+                    atomic_json(folder/'setup-diagnostics.json',diagnostic);raise
+                # Capacity failure must have actually ended startup before
+                # another server can use this same GPU.
+                if vast.run_ssh(ssh,'cd '+remote+'; test -f done && echo stopped || true').strip()!=b'stopped':raise
+                history=list(self.state.get('capacityFallbacks',[]))
+                history.append(dict(attempted=actual,reason='Verified CUDA allocation capacity failure',next=actual-1,launch=gen))
+                self.update(capacityFallbacks=history);actual-=1;continue
+            return actual
+
+    def stop_server(self,ssh,remote,lease):
+        # Called only after every active caption future has a settled local
+        # receipt or its exact claim is returned. No active inference killed.
+        self.update(phase='scaling',activeRequests=0,current=[])
+        vast.run_ssh(ssh,'cd '+remote+' && touch stop-server')
+        while True:
+            self.check(lease)
+            if vast.run_ssh(ssh,'cd '+remote+'; test -f done && echo stopped || true').strip()==b'stopped':return
+            time.sleep(1)
+
+    def work_slots(self,ssh,remote,lease,allowed,active,requested):
+        """Bound concurrent requests to actual verified server slots."""
+        futures={};failure=None;executor=ThreadPoolExecutor(max_workers=active)
+        def perform(claim):
+            return request(ssh,claim['image'],claim['context'],claim['prompt'],self.check(lease),remote=remote,
+                           identity=claim['token'],check=lambda:self.check(lease))
+        def settle(future,claim):
+            nonlocal failure
+            try:
+                label=future.result()
+                if self.training.finish_caption(claim,label):self.update(completed=self.state['completed']+1)
+            except Exception as exc:
+                self.training.finish_caption(claim,retry=True)
+                if failure is None:failure=exc
+        def status():
+            self.update(activeRequests=len(futures),current=[dict(source=c['key'][0],index=c['key'][2]) for c in futures.values()])
+        try:
+            while True:
+                # The existing stop/budget guard governs all simultaneous
+                # requests, but any already-completed result still commits.
+                if failure is None:
+                    try:self.check(lease)
+                    except Exception as exc:failure=exc
+                if failure is None and self.desired()==requested:
+                    while len(futures)<active and self.desired()==requested:
+                        claim=self.training.claim_caption('rented',allowed)
+                        if claim is None:break
+                        if not claim['eligible'] or claim['error']:
+                            self.training.finish_caption(claim,error=claim['error']);continue
+                        try:futures[executor.submit(perform,claim)]=claim
+                        except Exception:
+                            self.training.finish_caption(claim,retry=True);raise
+                    status()
+                if not futures:
+                    if failure is not None:raise failure
+                    return 'scale' if self.desired()!=requested else 'complete'
+                done,_=wait(tuple(futures),timeout=.5,return_when=FIRST_COMPLETED)
+                if done:
+                    for future in done:settle(future,futures.pop(future))
+                    status()
+        finally:
+            # Even an unexpected controller exception does not discard an
+            # already completed individual result or leave a duplicate claim.
+            for future,claim in list(futures.items()):settle(future,claim)
+            executor.shutdown(wait=True);self.update(activeRequests=0,current=[])
+
     def run(self,key,folder):
-        lease=None;claim=None;ssh=None;remote=None
+        lease=None;ssh=None;remote=None
         try:
             files=model_files(self.service.data)
             if self.stop.is_set() or not self.training.caption_pending():raise vast.Handoff()
@@ -325,44 +508,14 @@ class Captions:
                 try:vast.run_ssh(ssh,'mkdir -p '+remote);break
                 except vast.CloudUnavailable:time.sleep(2)
             vast.run_ssh(ssh,'cd '+remote+' && cat > receipt-worker.py',data=RECEIPT_WORKER.encode())
-            script=bootstrap(files).encode()
-            vast.run_ssh(ssh,'cd '+remote+' && cat > bootstrap.sh && (nohup sh -c \'bash bootstrap.sh; echo $? > done\' > bootstrap.log 2>&1 </dev/null &)',data=script)
+            requested=self.desired()
+            actual=self.launch_requested(ssh,remote,lease,folder,files,requested,first=True)
             while True:
-                self.check(lease)
-                if not self.training.caption_pending():raise vast.Handoff()
-                status=vast.run_ssh(ssh,'cd '+remote+'; if [ -f done ]; then echo failed; elif curl -fsS http://127.0.0.1:18790/health >/dev/null 2>&1; then echo ready; else echo loading; fi').strip()
-                if status==b'failed':raise vast.CloudUnavailable('CUDA model or projector bootstrap failed')
-                if status==b'ready':
-                    proof=verify_offload(ssh,remote,lambda:self.check(lease))
-                    atomic_json(folder/'gpu-proof.json',proof)
-                    self.update(gpuProof=proof)
-                    break
-                time.sleep(2)
-            # Prove multimodal endpoint with two generated color fixtures, not user media.
-            from PIL import Image
-            vision=[]
-            for color in ('red','blue'):
-                image=io.BytesIO();Image.new('RGB',(128,128),color).save(image,'JPEG')
-                caption=request(ssh,image.getvalue(),'','Name only the dominant visible color, choosing red or blue.',self.check(lease),remote=remote,identity='fixture:'+color,check=lambda:self.check(lease))
-                verified=neutral_color_verified(caption,color)
-                # This response concerns a generated solid-color image only.
-                vision.append(dict(expected=color,response=sanitize_diagnostic(caption),verified=verified))
-                atomic_json(folder/'vision-proof.json',vision)
-                if not verified:raise vast.CloudUnavailable('Rented vision fixture did not recognize '+color)
-            # Confirm this marker before any owner frame is claimed. The
-            # trace log relay consumes but does not retain private inference.
-            vast.run_ssh(ssh,'cd '+remote+' && touch setup-logging-complete && test -f setup-logging-complete')
-            self.update(phase='captioning',visionVerified=True)
-            # Same single in-process claim registry as Mac, no remote manifest.
-            while True:
-                self.check(lease);claim=self.training.claim_caption('rented',allowed)
-                if claim is None:break
-                self.update(current=dict(source=claim['key'][0],index=claim['key'][2]))
-                if not claim['eligible'] or claim['error']:
-                    self.training.finish_caption(claim,error=claim['error']);claim=None;continue
-                label=request(ssh,claim['image'],claim['context'],claim['prompt'],self.check(lease),remote=remote,identity=claim['token'],check=lambda:self.check(lease))
-                if self.training.finish_caption(claim,label):self.update(completed=self.state['completed']+1)
-                claim=None
+                result=self.work_slots(ssh,remote,lease,allowed,actual,requested)
+                if result=='complete':break
+                self.stop_server(ssh,remote,lease)
+                requested=self.desired()
+                actual=self.launch_requested(ssh,remote,lease,folder,files,requested)
             self.update(phase='complete',current=None)
         except vast.Handoff:self.update(phase='stopped',current=None)
         except Exception as e:
@@ -370,7 +523,8 @@ class Captions:
             # Keep the exact safe provider/CLI diagnostic before lease teardown.
             # User-media inference logs are intentionally never collected.
             if phase in ('preparing','renting','loading'):
-                try:capture_setup_diagnostic(folder,ssh,remote,lease,phase,e)
+                try:
+                    if not (folder/'setup-diagnostics.json').exists():capture_setup_diagnostic(folder,ssh,remote,lease,phase,e)
                 except Exception as exc:self.update(diagnosticUnavailable=sanitize_diagnostic(type(exc).__name__+': '+str(exc)))
             detail=sanitize_diagnostic(e) if phase in ('preparing','renting','loading') else type(e).__name__
             # Caption failures can contain user content in raw exception
@@ -380,9 +534,8 @@ class Captions:
                         error=type(e).__name__+(': '+detail if detail and detail!=type(e).__name__ else ''),
                         errorType=type(e).__name__,failedDuring=phase,current=None)
         finally:
-            if claim:self.training.finish_caption(claim,retry=True)
             if lease:
                 released=lease.finish()
-                self.update(released=released)
+                self.update(released=released,lastParallel=self.state.get('activeParallel'),activeParallel=0,activeRequests=0)
                 if not released:self.update(phase='releasing')
             self.lease=None

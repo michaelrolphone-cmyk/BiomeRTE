@@ -78,7 +78,7 @@ class ParallelCaptions(unittest.TestCase):
             def finish(self):statuses.append(('finish',True));return True
         def ssh(_,command,**kw):
             if 'health' in command:return b'ready'
-            if 'grep -E' in command:return b'I load_tensors: offloaded 33/33 layers to GPU\nI load_tensors: CUDA0 model buffer size = 5200.00 MiB\nI srv server_on_li: listening on http://localhost:18790'
+            if 'grep -E' in command:return b'I load_tensors: offloaded 33/33 layers to GPU\nI load_tensors: CUDA0 model buffer size = 5200.00 MiB\nI srv server-context: initializing, n_slots = 8, n_ctx_slot = 32768, kv_unified = false\nI srv server_on_li: listening on http://localhost:18790'
             return b''
         def request(_,image,context,prompt,timeout,**kw):
             requests.append((context,prompt))
@@ -94,8 +94,8 @@ class ParallelCaptions(unittest.TestCase):
         self.assertTrue(rental.status()['released']);self.assertEqual(statuses[-1],('finish',True))
         self.assertTrue(statuses[0][1]['allowConcurrent']);self.assertTrue(statuses[0][1]['independentTarget'])
         self.assertEqual(requests[2],('blue fixture','Factual prompt'))
-        self.assertEqual(self.lib._read(self.source)['frames'][0]['caption'],'rented success')
-        self.assertEqual(self.lib.claim_caption('local')['key'][2],1)
+        self.assertEqual(sum(f['caption']=='rented success' for f in self.lib._read(self.source)['frames']),1)
+        self.assertIsNotNone(self.lib.claim_caption('local'))
     def test_setup_failure_retains_sanitized_host_logs_before_release(self):
         service=SimpleNamespace(data=self.data,training=self.lib,stop=threading.Event())
         rental=rc.Captions(service);key='d'*32;folder=rental.root/key;folder.mkdir()
@@ -299,3 +299,124 @@ class PinnedOffloadProof(unittest.TestCase):
         self.assertFalse(rc.neutral_color_verified('red and blue','red'))
         self.assertEqual(rc.parse_caption(b'{"choices":[{"finish_reason":"stop","message":{"content":"Red."}}]}'),'Red.')
         with self.assertRaises(ValueError):rc.parse_caption(b'{"choices":[{"finish_reason":"length","message":{"content":"Red"}}]}')
+
+
+class MultiSlotCaptions(unittest.TestCase):
+    def test_eight_simultaneous_claims_local_overlap_and_warm_scale_without_rerent(self):
+        import re
+        with tempfile.TemporaryDirectory() as tmp:
+            data=pathlib.Path(tmp);lib=TrainingLibrary(data);lib._start_caption_worker=lambda:None
+            key='a'*32;job='b'*32;source=lib.sources/key;source.mkdir();(source/'frames').mkdir()
+            for i in range(14):Image.new('RGB',(128,64),'blue').save(source/'frames'/f'{i}.jpg')
+            lib._write(source,dict(id=key,status='ready',captionContext='neutral fixture',frames=[
+                dict(index=i,selected=True,caption='',rotation=0) for i in range(14)],captionJob=dict(id=job,status='queued',
+                pending=[dict(index=i,rotation=0) for i in range(14)],total=14,completed=0,skipped=0,errors=[],prompt='Factual prompt')))
+            service=SimpleNamespace(data=data,training=lib,stop=threading.Event());rental=rc.Captions(service)
+            run='c'*32;folder=rental.root/run;folder.mkdir();rental.state=dict(id=run,phase='preparing',completed=0)
+            events=[];scripts=[];slots=[0];first_started=threading.Event();release=threading.Event()
+            mutex=threading.Lock();active=0;peak={8:0,4:0};ids=set();first_count=0
+            class FakeLease:
+                def __init__(self,settings,path):self.settings=settings;self.stop=threading.Event()
+                def create(self,job,profile):events.append('create')
+                def wait_ready(self,independent=False):return {}
+                def read(self):return dict(deadline=time.time()+90,gpu='fixture-CUDA')
+                def finish(self):events.append('release');return True
+            def ssh(_,command,**kw):
+                if 'cat > bootstrap.sh' in command:
+                    script=kw['data'].decode();scripts.append(script)
+                    slots[0]=int(re.search(r'--parallel ([0-9]+)',script)[1]);events.append('launch-'+str(slots[0]))
+                if 'touch stop-server' in command:
+                    self.assertEqual(len(ids),8)
+                    self.assertEqual(lib._read(source)['captionJob']['completed'],9)
+                    events.append('stop-child')
+                if 'test -f done' in command:return b'stopped'
+                if 'health' in command:return b'ready'
+                if 'grep -E' in command:
+                    return f'I offloaded 33/33 layers to GPU\nI initializing, n_slots = {slots[0]}, n_ctx_slot = 32768\nI listening on http://localhost:18790'.encode()
+                return b''
+            def request(_,image,context,prompt,timeout,**kw):
+                nonlocal active,first_count
+                if kw['identity'].startswith('fixture:'):
+                    with Image.open(io.BytesIO(image)) as im:return 'red' if im.getpixel((0,0))[0]>100 else 'blue'
+                with mutex:
+                    self.assertNotIn(kw['identity'],ids);ids.add(kw['identity'])
+                    active+=1;peak[slots[0]]=max(peak[slots[0]],active)
+                    if slots[0]==8:
+                        first_count+=1
+                        if first_count==8:first_started.set()
+                if slots[0]==8:
+                    if not release.wait(10):raise RuntimeError('fixture not released')
+                else:time.sleep(.05)
+                with mutex:active-=1
+                return 'remote '+kw['identity']
+            with patch.object(rc,'model_files',return_value=[(n,'a'*64,1) for n in rc.FILES]),patch.object(rc.vast,'Lease',FakeLease),patch.object(rc.vast,'ssh_args',return_value=[]),patch.object(rc.vast,'run_ssh',side_effect=ssh),patch.object(rc,'request',side_effect=request):
+                thread=threading.Thread(target=rental.run,args=(run,folder),daemon=True);rental.thread=thread;thread.start()
+                try:
+                    self.assertTrue(first_started.wait(10),rental.status())
+                    r=lib._read(source);self.assertEqual(len(r['captionJob']['remoteCurrents']),8)
+                    local=lib.claim_caption('local');self.assertNotIn(local['key'][2],r['captionJob']['remoteCurrents'])
+                    self.assertTrue(lib.finish_caption(local,'local result'))
+                    self.assertEqual(rental.control({'parallel':4})['requestedParallel'],4)
+                    self.assertEqual(rental.status()['activeParallel'],8)
+                finally:release.set()
+                thread.join(20);self.assertFalse(thread.is_alive(),rental.status())
+            self.assertEqual(events,['create','launch-8','stop-child','launch-4','release'])
+            self.assertEqual(peak[8],8);self.assertGreaterEqual(peak[4],2);self.assertLessEqual(peak[4],4)
+            self.assertIn('--ctx-size 262144 --parallel 8',scripts[0])
+            self.assertIn('--ctx-size 131072 --parallel 4',scripts[1])
+            self.assertNotIn('huggingface.co',scripts[1]);self.assertNotIn('github.com',scripts[1]);self.assertNotIn('apt-get',scripts[1])
+            self.assertEqual(rental.status()['phase'],'complete');self.assertEqual(rental.status()['completed'],13)
+            self.assertEqual(lib._read(source)['captionJob']['completed'],14)
+            self.assertEqual(len(ids),13);self.assertEqual(CaptionsParallelSetting(service),4)
+
+    def test_only_verified_capacity_failure_restarts_same_artifacts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data=pathlib.Path(tmp);lib=TrainingLibrary(data);service=SimpleNamespace(data=data,training=lib,stop=threading.Event())
+            rental=rc.Captions(service);key='d'*32;folder=rental.root/key;folder.mkdir();rental.state=dict(id=key,phase='preparing',completed=0)
+            attempts=[]
+            def launch(ssh,remote,script,lease,first=False):attempts.append((script,first))
+            def qualify(ssh,remote,lease,folder,parallel,generation):
+                if parallel==8:raise rc.vast.CloudUnavailable('startup failed')
+            with patch.object(rental,'launch',side_effect=launch),patch.object(rental,'qualify',side_effect=qualify),patch.object(rc,'capture_setup_diagnostic',return_value={'hostSetupLogs':'CUDA error: out of memory'}),patch.object(rc.vast,'run_ssh',return_value=b'stopped'):
+                value=rental.launch_requested([], '/fixture',None,folder,[(n,'a'*64,1) for n in rc.FILES],8,first=True)
+            self.assertEqual(value,7);self.assertEqual(len(attempts),2);self.assertTrue(attempts[0][1]);self.assertFalse(attempts[1][1])
+            self.assertNotIn('huggingface.co',attempts[1][0]);self.assertEqual(rental.status()['requestedParallel'],8)
+            self.assertEqual(rental.status()['capacityFallbacks'][0]['attempted'],8)
+            self.assertFalse(rental.capacity_failure({'hostSetupLogs':'TLS connection failed'}))
+            self.assertRaises(ValueError,rc.validate_parallel,0);self.assertRaises(ValueError,rc.validate_parallel,1.5)
+            self.assertEqual(rc.validate_parallel(9),9)
+
+def CaptionsParallelSetting(service):
+    return rc.Captions(service).status()['requestedParallel']
+
+class IndependentConcurrentReceipts(unittest.TestCase):
+    def test_eight_actual_remote_helpers_inflight(self):
+        import http.server,shlex,sys
+        from concurrent.futures import ThreadPoolExecutor
+        barrier=threading.Barrier(8);lock=threading.Lock();active=0;peak=0;hits=0
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                nonlocal active,peak,hits
+                self.rfile.read(int(self.headers['Content-Length']))
+                with lock:active+=1;peak=max(peak,active);hits+=1
+                barrier.wait(timeout=10)
+                body=b'{"choices":[{"finish_reason":"stop","message":{"content":"blue fixture"}}]}'
+                self.send_response(200);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+                with lock:active-=1
+        server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        server.request_queue_size=16
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);helper=root/'receipt-worker.py';helper.write_text(rc.RECEIPT_WORKER.replace('127.0.0.1:18790','127.0.0.1:'+str(server.server_port)))
+            image=io.BytesIO();Image.new('RGB',(128,128),'blue').save(image,'JPEG')
+            def ssh(_,cmd,**kw):
+                args=shlex.split(cmd);args[0]=sys.executable
+                return subprocess.run(args,input=kw.get('data'),capture_output=True,check=True).stdout
+            def run(i):return rc.request([],image.getvalue(),'fixture','Describe color.',25,remote=tmp,identity='distinct-'+str(i))
+            with patch.object(rc.vast,'run_ssh',side_effect=ssh):
+                with ThreadPoolExecutor(max_workers=8) as pool:values=list(pool.map(run,range(8)))
+            self.assertEqual(values,['blue fixture']*8);self.assertEqual(peak,8);self.assertEqual(hits,8)
+            self.assertEqual(len(list(root.glob('requests/*/receipt.json'))),8)
+            self.assertFalse(list(root.glob('requests/*/request.json')))

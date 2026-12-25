@@ -612,14 +612,16 @@ class TrainingLibrary:
                 # Rebuild only from the currently selected blank frames.
                 # A cleared result is eligible again, even if it appeared
                 # earlier in this batch. Kept captions are never rewritten.
-                current=job.get('current');remote=job.get('remoteCurrent');prior=job.get('pending',[])
+                current=job.get('current');remotes=set(job.get('remoteCurrents',[]));remote=job.get('remoteCurrent');prior=job.get('pending',[])
+                if remote is not None:remotes.add(remote)
+                active_indices={current,*remotes}
                 if job.get('recaption'):
                     selected={f['index'] for f in r['frames'] if f['selected']}
                     pending=[x for x in prior if x['index'] in selected]
                 else:
                     pending=[dict(index=f['index'],rotation=f.get('rotation',0)) for f in r['frames']
-                             if f['selected'] and not f['caption'].strip() and f['index'] not in (current,remote)]
-                    active=[x for x in prior if x['index'] in (current,remote)]
+                             if f['selected'] and not f['caption'].strip() and f['index'] not in active_indices]
+                    active=[x for x in prior if x['index'] in active_indices]
                     pending=active+pending
                 job['pending']=pending
                 retry_indices={x['index'] for x in pending}
@@ -627,7 +629,7 @@ class TrainingLibrary:
                 if previous:job.setdefault('previousErrors',[]).extend(previous)
                 job['errors']=[x for x in job['errors'] if x['index'] not in retry_indices]
                 job['total']=job['completed']+job['skipped']+len(job['errors'])+len(pending)
-                job['status']='running' if current is not None or remote is not None else ('queued' if pending else 'complete')
+                job['status']='running' if current is not None or remotes else ('queued' if pending else 'complete')
             self._write(path,r);self._start_caption_worker()
             return job
 
@@ -637,7 +639,7 @@ class TrainingLibrary:
         for path,r in self._records():
             job=r.get('captionJob') or {}
             if job.get('status') not in ('queued','running','paused'):continue
-            had_current='current' in job or 'remoteCurrent' in job;job.pop('current',None);job.pop('remoteCurrent',None)
+            had_current='current' in job or 'remoteCurrent' in job or 'remoteCurrents' in job;job.pop('current',None);job.pop('remoteCurrent',None);job.pop('remoteCurrents',None)
             selected={f['index'] for f in r['frames'] if f['selected']}
             old=job.get('pending',[])
             pending=[x for x in old if x['index'] in selected]
@@ -675,8 +677,13 @@ class TrainingLibrary:
                 if item is None:continue
                 index=item['index'];key=(path.name,job['id'],index);claim=dict(key=key,item=dict(item),worker=worker,token=uuid.uuid4().hex)
                 self._caption_claims[key]=(worker,claim['token'])
-                job['status']='running';field='current' if worker=='local' else 'remoteCurrent'
-                job[field]=index;self._write(path,r)
+                job['status']='running'
+                if worker=='local':job['current']=index
+                else:
+                    current=set(job.get('remoteCurrents',[]))
+                    if job.get('remoteCurrent') is not None:current.add(job['remoteCurrent'])
+                    current.add(index);job['remoteCurrents']=sorted(current);job['remoteCurrent']=job['remoteCurrents'][0]
+                self._write(path,r)
                 frame=next((f for f in r['frames'] if f['index']==index),None)
                 claim.update(eligible=self._caption_valid(frame,item),context=r.get('captionContext',''),
                              prompt=job['prompt'] if 'prompt' in job else self.caption_settings()['prompt'],image=None,error=None)
@@ -694,8 +701,14 @@ class TrainingLibrary:
             self._caption_claims.pop(key)
             path=self._folder(source);r=self._read(path);latest=r.get('captionJob') or {}
             if latest.get('id')!=job_id:return False
-            field='current' if claim['worker']=='local' else 'remoteCurrent'
-            if latest.get(field)==index:latest.pop(field,None)
+            if claim['worker']=='local':
+                if latest.get('current')==index:latest.pop('current',None)
+            else:
+                current=set(latest.get('remoteCurrents',[]))
+                if latest.get('remoteCurrent') is not None:current.add(latest['remoteCurrent'])
+                current.discard(index)
+                if current:latest['remoteCurrents']=sorted(current);latest['remoteCurrent']=latest['remoteCurrents'][0]
+                else:latest.pop('remoteCurrent',None);latest.pop('remoteCurrents',None)
             frame=next((f for f in r['frames'] if f['index']==index),None)
             queued=next((x for x in latest['pending'] if x==claim['item']),None)
             saved=False
