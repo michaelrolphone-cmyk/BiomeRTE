@@ -20,10 +20,12 @@ globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
 
 const id='e'.repeat(32);
 const state={sources:[],datasets:[],runs:[{id,kind:'train',images:19,totalSteps:190,settings:{epochs:10,rank:16,resolution:768},status:'stopped',stage:'Stopped',stepsCompleted:171,checkpointSteps:171,savedCheckpoints:[171],modelName:'fixture',modelVersion:2}],chunkBytes:32768};
-const calls=[];
-async function api(path,opts){if(path==='/api/training')return {json:async()=>structuredClone(state)};calls.push(path);assert.equal(path,'/api/training/run/'+id+'/resume');assert.equal(opts.method,'POST');state.runs[0]={...state.runs[0],status:'queued',stage:'Resuming same run from saved checkpoint 171'};return {json:async()=>structuredClone(state.runs[0])}}
+const calls=[];let loseReceipt=false;
+async function api(path,opts){if(path==='/api/training')return {json:async()=>structuredClone(state)};calls.push(path);assert.equal(path,'/api/training/run/'+id+'/resume');assert.equal(opts.method,'POST');state.runs[0]={...state.runs[0],status:'queued',stage:'Resuming same run from saved checkpoint 171'};if(loseReceipt)throw Error('502 receipt lost');return {json:async()=>structuredClone(state.runs[0])}}
 const {mountTraining}=await import('data:text/javascript;base64,'+fs.readFileSync(new URL('../web/training.js',import.meta.url)).toString('base64'));
 mountTraining(api,()=>({})).setActive(true);await wait(10);
 const resume=ids['#training-runs'].walk().find(x=>x.textContent==='Resume training from checkpoint 171');assert(resume);await resume.onclick();await wait(5);
 assert.deepEqual(calls,['/api/training/run/'+id+'/resume']);assert.equal(state.runs.length,1);assert.equal(state.runs[0].id,id);assert.match(ids['#training-run-feedback'].textContent,/171 \/ 190/);assert(ids['#training-runs'].walk().some(x=>x.textContent==='Stop this training run'));
 console.log('PASS same-run native checkpoint resume UI');
+
+state.runs[0].status='stopped';loseReceipt=true;ids['#training-refresh'].onclick();await wait(5);const retry=ids['#training-runs'].walk().find(x=>x.textContent==='Resume training from checkpoint 171');assert(retry);await retry.onclick();await wait(5);assert.equal(calls.length,2);assert.equal(state.runs.length,1);assert.match(ids['#training-run-feedback'].textContent,/Resume accepted: 171 \/ 190/);console.log('PASS lost resume receipt reconciles same run without replay');

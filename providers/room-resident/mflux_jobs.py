@@ -279,15 +279,14 @@ class Jobs:
             if j["status"] in ACTIVE:return j
             if j["status"] not in ("stopped","failed"):raise ValueError("This training run is not stopped or failed")
             saved=latest_checkpoint(path)
-            if saved and not resume_checkpoint_valid(saved,path):
-                raise ValueError("Latest native checkpoint is not valid; existing training data is unchanged")
             if not saved and j.get("stepsCompleted",0):
                 raise ValueError("No native checkpoint for recorded progress; existing training data is unchanged")
             step=saved[0] if saved else 0
             for k in ("checkpointTest","mediaHandoff","computeHandoff"):j.pop(k,None)
             j.update(status="queued",stopRequested=False,error="",stepsCompleted=step,
                      executionBackend=None,remoteStepsCompleted=0,
-                     stage=("Resuming same run from saved checkpoint "+str(step) if saved else "Retrying same training run"),updated=time.time())
+                     resumeValidationPending=bool(saved),resumeCheckpointStep=step,
+                     stage=("Resume queued; validating saved checkpoint "+str(step) if saved else "Retrying same training run"),updated=time.time())
             atomic_json(path/"manifest.json",j)
         self.ensure_worker()
         return j
@@ -503,6 +502,17 @@ def execute_training(jobs,job):
     # An owner-selected rented backend is optional; the same immutable job always has a Mac path.
     settings=Settings(jobs.data)
     checkpoint=latest_checkpoint(path)
+    # Acknowledge Resume before running the native dry-run. Only the single
+    # durable worker can validate and admit compute; failed validation cannot
+    # rent a GPU or overwrite the original native checkpoint.
+    validated=False
+    if job.get("resumeValidationPending"):
+        jobs.change(key,status="waiting",stage="Validating saved native checkpoint")
+        if not checkpoint or checkpoint[0]!=job["resumeCheckpointStep"] or not resume_checkpoint_valid(checkpoint,path):
+            raise ValueError("Saved native checkpoint validation failed; original training data unchanged")
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        jobs.change(key,resumeValidationPending=False,stage="Native checkpoint validated")
+        validated=True
     if checkpoint and checkpoint[0]>=job["totalSteps"]:
         steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
     if settings.read()["target"]=="rented":
@@ -527,8 +537,9 @@ def execute_training(jobs,job):
         args=[str(python),str(Path(__file__).with_name("mflux_warm_start.py")),"--config",str(path/"train.json"),"--adapter",str(path/"parent-adapter.safetensors")]
     else:args=[cmd,"--config",str(path/"train.json")]
     jobs.change(key,stage="Validating training configuration",status="waiting")
-    check=subprocess.run([*args,"--dry-run"],cwd=path,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
-    if check.returncode:raise ValueError("MFLUX training configuration validation failed")
+    if not validated:
+        check=subprocess.run([*args,"--dry-run"],cwd=path,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        if check.returncode:raise ValueError("MFLUX training configuration validation failed")
     runtime_dir=Path.home()/".local/share/biome-model-runtime"
     sys.path.insert(0,str(runtime_dir))
     from model_runtime import ModelRuntime

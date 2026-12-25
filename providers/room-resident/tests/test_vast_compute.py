@@ -177,7 +177,7 @@ class VastPacingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             data=Path(d);s=Settings(data);p=data/"job";p.mkdir();l=Lease(s,p)
             fake=FakeClient();fake.rows=[dict(id=99,label="own")]
-            l.write(dict(label="own",id=99,state="active",controllerPid=os.getpid(),deadline=time.time()-1))
+            l.write(dict(label="own",id=99,state="active",controllerPid=os.getpid(),deadline=time.time()-1,monthlyStart=0,spendStart=0,creditStart=10,rate=.46))
             with patch("vast_compute.Client",return_value=fake),patch.object(fake,"account",side_effect=AssertionError("must not call account")):
                 guardian(data,p,"own")
             self.assertEqual(fake.releases,[99]);self.assertEqual(l.read()["state"],"released")
@@ -192,19 +192,25 @@ class NativeResumeTests(unittest.TestCase):
             saved=(171,checkpoint,"adapter.safetensors")
             with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=True) as validate,patch.object(jobs,"ensure_worker") as start:
                 result=jobs.resume_job(key);retry=jobs.resume_job(key)
-                validate.assert_called_once_with(saved,p);start.assert_called_once()
-            self.assertEqual(result["id"],key);self.assertEqual(result["status"],"queued");self.assertEqual(result["stepsCompleted"],171);self.assertFalse(result["stopRequested"])
+                validate.assert_not_called();start.assert_called_once()
+            self.assertEqual(result["id"],key);self.assertEqual(result["status"],"queued");self.assertEqual(result["stepsCompleted"],171);self.assertFalse(result["stopRequested"]);self.assertTrue(result["resumeValidationPending"])
             self.assertEqual(result["settings"],j["settings"]);self.assertEqual(result["dataset"],j["dataset"]);self.assertEqual(result["modelVersion"],2);self.assertEqual(result["parentRun"],j["parentRun"]);self.assertEqual(retry,result)
             self.assertEqual(cfg.read_bytes(),b"frozen-config");self.assertEqual(checkpoint.read_bytes(),b"native optimizer/iterator/weights");self.assertEqual((dataset/"sample.jpg").read_bytes(),b"synthetic fixture");self.assertEqual(len(list(jobs.jobs.iterdir())),1)
-    def test_resume_invalid_checkpoint_does_not_restart_or_modify_job(self):
+    def test_resume_validation_runs_in_worker_before_rental(self):
         with tempfile.TemporaryDirectory() as d:
-            jobs=Jobs(Path(d));p=jobs.jobs/("e"*32);p.mkdir()
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("e"*32);p.mkdir()
             j=dict(id=p.name,kind="train",status="stopped",settings={},totalSteps=190,stepsCompleted=171,created=1,stopRequested=True)
             atomic_json(p/"manifest.json",j)
-            for saved in (None,(171,p/"invalid.zip","adapter.safetensors")):
-                with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=False),patch.object(jobs,"ensure_worker") as start:
-                    with self.assertRaisesRegex(ValueError,"checkpoint"):jobs.resume_job(p.name)
-                    start.assert_not_called();self.assertEqual(jobs.read(p.name),j)
+            with patch("mflux_jobs.latest_checkpoint",return_value=None),patch.object(jobs,"ensure_worker") as start:
+                with self.assertRaisesRegex(ValueError,"checkpoint"):jobs.resume_job(p.name)
+                start.assert_not_called();self.assertEqual(jobs.read(p.name),j)
+            saved=(171,p/"invalid.zip","adapter.safetensors")
+            Settings(data).update(target="rented")
+            with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=False) as validate,patch.object(jobs,"ensure_worker"),patch("mflux_jobs.executable",return_value="/fake/mflux-train"),patch("vast_compute.guarded_remote") as remote:
+                result=jobs.resume_job(p.name);self.assertTrue(result["resumeValidationPending"]);validate.assert_not_called()
+                with self.assertRaisesRegex(ValueError,"validation failed"):execute_training(jobs,result)
+                validate.assert_called_once_with(saved,p);remote.assert_not_called()
+                self.assertEqual(jobs.read(p.name)["stepsCompleted"],171)
     def test_final_native_checkpoint_exports_locally_without_rental(self):
         with tempfile.TemporaryDirectory() as d:
             data=Path(d);jobs=Jobs(data);p=jobs.jobs/("e"*32);p.mkdir();j=dict(id=p.name,kind="train",status="queued",settings={},totalSteps=190,stepsCompleted=190,created=1)
@@ -219,3 +225,46 @@ class NativeResumeTests(unittest.TestCase):
         path=Path(lan.__file__).parent/"mac-away-support/lan.py"
         spec=importlib.util.spec_from_file_location("away_resume_route",path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         self.assertEqual(module.owner_route("POST",route),"owner");self.assertIsNone(module.owner_route("GET",route))
+
+class GuardianResilienceTests(unittest.TestCase):
+    def test_read_connection_interruption_retries_existing_endpoint(self):
+        import io,urllib.error,socket
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));(s.root/"api-key").write_text("fixture");clock=[1000.];calls=[]
+            def transport(req,**kw):
+                calls.append(req.method)
+                if len(calls)==1:raise urllib.error.URLError(socket.timeout("temporary"))
+                return io.BytesIO(b'{"credit":9.75,"balance":0,"total_spend":0.25,"can_pay":true}')
+            with patch("vast_compute.time.time",side_effect=lambda:clock[0]),patch("vast_compute.time.sleep",side_effect=lambda n:clock.__setitem__(0,clock[0]+n)),patch("vast_compute.urllib.request.urlopen",side_effect=transport):
+                self.assertEqual(Client(s).account()["credit"],9.75)
+            self.assertEqual(calls,["GET","GET"]);self.assertGreater(clock[0],1000)
+    def test_guard_retains_paid_instance_through_billing_outage(self):
+        from vast_compute import guardian,TransientCloudUnavailable
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);s.update(target="rented",credit=10,monthlySpend=0);p=data/"job";p.mkdir();l=Lease(s,p)
+            fake=FakeClient();fake.rows=[dict(id=99,label="own")];clock=[1000.];calls=[0]
+            l.write(dict(label="own",id=99,state="active",controllerPid=os.getpid(),created=1000,deadline=10000,creditStart=10,monthlyStart=0,spendStart=0,rate=.46,networkReserve=.1,month=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).strftime("%Y-%m")))
+            def balance():
+                calls[0]+=1
+                if calls[0]==1:raise TransientCloudUnavailable("temporary connection")
+                self.assertEqual(fake.releases,[]);self.assertEqual(s.read()["target"],"rented")
+                if calls[0]==2:
+                    self.assertTrue(s.read()["billingDelayed"]);return dict(credit=9.8,spent=.2,canPay=True)
+                self.assertFalse(s.read()["billingDelayed"]);return dict(credit=1,spent=9,canPay=True)
+            with patch("vast_compute.Client",return_value=fake),patch.object(fake,"account",side_effect=balance),patch("vast_compute.time.time",side_effect=lambda:clock[0]),patch("vast_compute.time.sleep",side_effect=lambda n:clock.__setitem__(0,clock[0]+n)):
+                guardian(data,p,"own")
+            self.assertEqual(calls[0],3);self.assertEqual(fake.releases,[99]);self.assertEqual(l.read()["state"],"released")
+    def test_guard_projects_spend_during_extended_billing_outage(self):
+        from vast_compute import guardian,TransientCloudUnavailable,estimated_budget
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);s.update(target="rented",credit=1.3,monthlySpend=0);p=data/"job";p.mkdir();l=Lease(s,p)
+            fake=FakeClient();fake.rows=[dict(id=99,label="own")];clock=[1000.];calls=[0]
+            row=dict(label="own",id=99,state="active",controllerPid=os.getpid(),created=1000,deadline=10000,creditStart=1.3,monthlyStart=0,spendStart=0,rate=1,networkReserve=.1,month=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).strftime("%Y-%m"))
+            l.write(row)
+            def balance():
+                calls[0]+=1;self.assertEqual(fake.releases,[]);raise TransientCloudUnavailable("temporary connection")
+            with patch("vast_compute.Client",return_value=fake),patch.object(fake,"account",side_effect=balance),patch("vast_compute.time.time",side_effect=lambda:clock[0]),patch("vast_compute.time.sleep",side_effect=lambda n:clock.__setitem__(0,clock[0]+60)):
+                guardian(data,p,"own")
+            self.assertGreater(calls[0],1);self.assertEqual(fake.releases,[99])
+            self.assertIn("Estimated Vast spend",json.loads(l.marker.read_text())["reason"])
+            self.assertFalse(estimated_budget(row,dict(at=1000,credit=1.3,monthly=0),clock[0])["safe"])

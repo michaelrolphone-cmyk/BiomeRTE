@@ -10,6 +10,9 @@ IMAGE="nvidia/cuda:13.0.0-runtime-ubuntu24.04"
 MODEL_ID="filipstrand/Z-Image-Turbo-mflux-4bit"
 REMOTE="/workspace/room-lora"
 class CloudUnavailable(ValueError):pass
+class TransientCloudUnavailable(CloudUnavailable):pass
+VAST_STATUS_INTERVAL=10.0
+VAST_BILLING_RESERVE_SECONDS=90.0
 class Handoff(Exception):pass
 
 class Settings:
@@ -42,7 +45,7 @@ class Settings:
 class Client:
     # Vast documents an endpoint-specific minimum interval, without Retry-After.
     # Share pacing across the worker, guardian and owner status readers.
-    STATUS_INTERVAL=10.0
+    STATUS_INTERVAL=VAST_STATUS_INTERVAL
     REQUEST_TIMEOUT=20.0
     RETRY_WINDOW=60.0
     def __init__(self,settings):
@@ -55,7 +58,7 @@ class Client:
         return method+" "+re.sub(r"/[0-9]+(?=/|$)","/:id",route)
     def _pause(self,seconds,deadline,endpoint):
         if time.time()+seconds>=deadline:
-            raise CloudUnavailable("Vast API retry deadline reached for "+endpoint)
+            raise TransientCloudUnavailable("Vast API retry deadline reached for "+endpoint)
         time.sleep(max(0.,seconds))
     @staticmethod
     def _status_snapshot(value):
@@ -69,7 +72,8 @@ class Client:
         endpoint=self._endpoint(path,method)
         # Only read-only calls and an explicitly rejected idempotent DELETE can be
         # repeated. Creation is always reconciled by its unique label instead.
-        retryable=method in ("GET","DELETE") or (method=="POST" and path=="v0/bundles/")
+        read_only=method=="GET" or (method=="POST" and path=="v0/bundles/")
+        retryable=read_only or method=="DELETE"
         identity=hashlib.sha256(endpoint.encode()).hexdigest()
         state_path=self.pacer/(identity+".json")
         deadline=time.time()+self.RETRY_WINDOW
@@ -86,7 +90,7 @@ class Client:
                     return state["snapshot"]
                 wait=max(0.,float(state.get("next",0))-now)
                 if wait==0:
-                    if now>=deadline:raise CloudUnavailable("Vast API retry deadline reached for "+endpoint)
+                    if now>=deadline:raise TransientCloudUnavailable("Vast API retry deadline reached for "+endpoint)
                     req=urllib.request.Request(API+path,headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json"},data=json.dumps(data).encode() if data is not None else None,method=method)
                     try:
                         with urllib.request.urlopen(req,context=ssl.create_default_context(cafile=certifi.where()),timeout=min(self.REQUEST_TIMEOUT,max(.1,deadline-now))) as r:value=json.load(r)
@@ -95,7 +99,8 @@ class Client:
                         # threshold. Never emit raw headers, query strings or credentials.
                         message="Vast API HTTP "+str(e.code)+" for "+endpoint
                         if e.code==429:
-                            raw=e.read(512).decode("utf-8",errors="replace")
+                            try:raw=e.read(512).decode("utf-8",errors="replace")
+                            except OSError:raw=""
                             threshold=re.search(r"endpoint threshold=([0-9.]+)",raw)
                             if threshold:message+="; provider threshold="+threshold.group(1)
                             interval*=2
@@ -104,12 +109,24 @@ class Client:
                             print(message+"; backing off "+str(interval)+" seconds",file=sys.stderr,flush=True)
                             if not retryable:raise CloudUnavailable(message) from None
                             wait=interval
+                        elif e.code>=500 and read_only:
+                            wait=max(interval,float(state.get("transientWait",interval))*2)
+                            atomic_json(state_path,{"interval":interval,"next":time.time()+wait,"transientWait":wait})
+                            print(message+"; retrying read in "+str(wait)+" seconds",file=sys.stderr,flush=True)
                         else:
                             atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
                             raise CloudUnavailable(message) from None
-                    except (OSError,ValueError):
-                        atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
-                        raise CloudUnavailable("Vast API connection or response failed for "+endpoint) from None
+                    except (OSError,ValueError) as error:
+                        message="Vast API connection or response failed for "+endpoint+" ("+type(error).__name__+")"
+                        if isinstance(error,urllib.error.URLError) and getattr(error,"reason",None) is not None:
+                            message+=": "+type(error.reason).__name__
+                        if read_only:
+                            wait=max(interval,float(state.get("transientWait",interval))*2)
+                            atomic_json(state_path,{"interval":interval,"next":time.time()+wait,"transientWait":wait})
+                            print(message+"; retrying read in "+str(wait)+" seconds",file=sys.stderr,flush=True)
+                        else:
+                            atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
+                            raise CloudUnavailable(message) from None
                     else:
                         # Keep learned pacing even after a successful retry. A
                         # status snapshot is used only by readiness watchers, not
@@ -123,15 +140,18 @@ class Client:
             self._pause(wait,deadline,endpoint)
     def account(self):
         d=self.request("v0/users/current/")
-        credit=float(d["credit"])+min(0.,float(d.get("balance") or 0))
-        spent=abs(float(d.get("total_spend") or 0))
-        if not math.isfinite(credit) or not math.isfinite(spent):raise CloudUnavailable("Invalid provider billing data")
+        try:
+            credit=float(d["credit"])+min(0.,float(d.get("balance") or 0))
+            spent=abs(float(d.get("total_spend") or 0))
+            if not math.isfinite(credit) or not math.isfinite(spent):raise ValueError("nonfinite")
+        except (KeyError,TypeError,ValueError):
+            raise TransientCloudUnavailable("Vast account balance response was incomplete or invalid") from None
         return dict(credit=credit,spent=spent,canPay=bool(d.get("can_pay")))
     def month_spend(self):
         now=datetime.datetime.now(datetime.timezone.utc);start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
         qs=urllib.parse.urlencode(dict(owner="me",sdate=int(start.timestamp()),edate=int(now.timestamp()),inc_charges="true"))
         d=self.request("v0/users/me/invoices?"+qs)
-        if not isinstance(d.get("invoices"),list):raise CloudUnavailable("Monthly billing history unavailable")
+        if not isinstance(d.get("invoices"),list):raise TransientCloudUnavailable("Monthly billing history unavailable")
         rows=sum(max(0.,float(r["amount"])) for r in d["invoices"] if not r.get("is_credit") and r.get("instance_id") is not None)
         return max(rows,float((d.get("current") or {}).get("charges",0) or 0))
     def instances(self,*,fresh=True):
@@ -182,7 +202,7 @@ def budget_seconds(account,monthly,quote,transfer_gb):
     network=transfer_gb*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0))
     # Reserve transfer expense and the complete billing-check retry window.
     rate=float(quote["dph_total"])
-    seconds=math.floor((allowance-network)*3600/rate)-int(Client.RETRY_WINDOW+Client.REQUEST_TIMEOUT+Client.STATUS_INTERVAL)
+    seconds=math.floor((allowance-network)*3600/rate)-int(VAST_BILLING_RESERVE_SECONDS)
     return min(seconds,int(quote["duration"]))
 
 class Lease:
@@ -212,7 +232,7 @@ class Lease:
         quote=self.client.quote(disk);seconds=budget_seconds(acct,month,quote,network)
         if seconds<=0:raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
         label="room-lora-"+job["id"]+"-"+uuid.uuid4().hex[:10]
-        row=dict(label=label,state="creating",id=None,created=time.time(),deadline=time.time()+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid())
+        row=dict(label=label,state="creating",id=None,created=time.time(),deadline=time.time()+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid())
         if self.settings.read()["target"]!="rented":raise Handoff()
         self.write(row)
         self.start_guard()
@@ -398,26 +418,67 @@ def guarded_remote(jobs,job):
     finally:
         if not lease.finish():settings.update(target="local",reason="Rental teardown pending; no new rental will start")
 
+def estimated_budget(row,verified,now):
+    """A last verified balance plus known time-based spend; keep transfer reserve."""
+    elapsed=max(0.,now-verified["at"])
+    rate=max(0.,float(row.get("rate",0) or 0))
+    compute=elapsed*rate/3600
+    network=max(0.,float(row.get("networkReserve",0) or 0))
+    reserve=network+rate*VAST_BILLING_RESERVE_SECONDS/3600
+    return dict(credit=verified["credit"]-compute,monthlySpend=verified["monthly"]+compute,
+                estimatedCompute=compute,reserved=reserve,
+                safe=(verified["credit"]-compute-reserve>FLOOR and verified["monthly"]+compute+reserve<MONTHLY_BUDGET and now<row["deadline"]))
+
 def guardian(data,path,label):
     settings=Settings(data);lease=Lease(settings,path);row=lease.read()
     if not row or row["label"]!=label:return
-    reason=None
+    verified=dict(at=row.get("created",time.time()),credit=float(row.get("creditStart",settings.read().get("credit") or FLOOR)),monthly=float(row["monthlyStart"]))
+    reason=None;delayed=False
     while not reason:
         row=lease.read()
         if not row or row["label"]!=label or row.get("state")=="released":return
+        try:os.kill(int(row["controllerPid"]),0)
+        except OSError:
+            reason="Vast controller no longer running; releasing rental";break
+        now=time.time()
+        if now>=row["deadline"]:
+            reason="Vast reserved rental cost exhausted; continuing on Mac";break
+        # Use the last verified balance as the anchor for a conservative local
+        # clock/rate estimate. During a temporary billing outage, it is the
+        # budget forecast, not the network error, that governs teardown.
+        estimate=estimated_budget(row,verified,now)
+        if delayed and not estimate["safe"]:
+            reason="Estimated Vast spend approaching reserved budget; continuing on Mac";break
+        lease.client.deadline=row["deadline"]
+        rate=max(0.,float(row.get("rate",0) or 0))
+        if rate>0:
+            available=min(verified["credit"]-FLOOR,MONTHLY_BUDGET-verified["monthly"])-estimate["reserved"]
+            lease.client.deadline=min(row["deadline"],verified["at"]+max(0.,available)*3600/rate)
         try:
-            os.kill(int(row["controllerPid"]),0)
-            if time.time()>=row["deadline"]:
-                reason="Vast reserved rental cost exhausted; continuing on Mac";break
-            lease.client.deadline=row["deadline"]
             acct=lease.client.account()
             month=row["monthlyStart"]+max(0.,acct["spent"]-row["spendStart"])
             if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")!=row["month"]:month=lease.client.month_spend()
-            settings.update(credit=acct["credit"],monthlySpend=month)
-            if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or time.time()>=row["deadline"]:
+            verified=dict(at=time.time(),credit=acct["credit"],monthly=month)
+            estimate=estimated_budget(row,verified,verified["at"])
+            patch=dict(credit=acct["credit"],monthlySpend=month,billingVerifiedAt=verified["at"],
+                       estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingDelayed=False)
+            if delayed and settings.read()["target"]=="rented":patch["reason"]="Vast billing connection recovered; rented GPU continues"
+            settings.update(**patch);delayed=False
+            if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not estimate["safe"]:
                 reason="Vast budget floor or reserved cost exhausted; continuing on Mac"
-        except Exception as error:reason="Vast controller or billing receipt unavailable; continuing on Mac: "+str(error)
-        if not reason:time.sleep(Client.STATUS_INTERVAL)
+        except TransientCloudUnavailable as error:
+            now=time.time();estimate=estimated_budget(row,verified,now)
+            if not estimate["safe"]:
+                reason="Estimated Vast spend approaching reserved budget during billing outage; continuing on Mac"
+            else:
+                delayed=True
+                patch=dict(estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingVerifiedAt=verified["at"],billingDelayed=True)
+                if settings.read()["target"]=="rented":patch["reason"]="Vast billing read delayed; continuing within verified spend reserve"
+                settings.update(**patch)
+                print("billing read delayed; estimated credit "+str(round(estimate["credit"],4))+": "+str(error),file=sys.stderr,flush=True)
+        except Exception as error:
+            reason="Vast controller or billing receipt unavailable; continuing on Mac: "+str(error)
+        if not reason:time.sleep(VAST_STATUS_INTERVAL)
     settings.update(target="local",reason=reason)
     atomic_json(lease.marker,dict(label=label,reason=reason))
     while True:
@@ -425,6 +486,7 @@ def guardian(data,path,label):
         if not row or row["label"]!=label or row.get("state")=="released":return
         if lease.release():return
         time.sleep(5)
+
 
 if __name__=="__main__" and len(sys.argv)==5 and sys.argv[1]=="guardian":
     guardian(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])
