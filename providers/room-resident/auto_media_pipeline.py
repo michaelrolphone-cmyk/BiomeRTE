@@ -65,10 +65,20 @@ def model_choices(data):
     """List actual saved weights; choices remain independent of training scheduling."""
     from mflux_jobs import Jobs,checkpoints
     trainer=Jobs(data);result=[]
+    # The named catalog is an organization layer; it does not rename immutable
+    # model lineages or alter the checkpoint identities used by existing jobs.
+    groups_path=Path(data)/"mflux-training"/"groups.json"
+    try:groups=json.loads(groups_path.read_text())
+    except (OSError,ValueError):groups=[]
+    names={}
+    for group in groups:
+        for dataset in group.get("datasets",[]):names.setdefault(dataset,[]).append(group.get("name",""))
     for j in sorted(trainer._records(),key=lambda x:x["created"],reverse=True):
         if j["kind"]!="train":continue
         key=j["id"];lineage=trainer.lineage(j)
         label=lineage["modelName"]+" · v"+str(lineage["modelVersion"])
+        group_names=[x for x in names.get(j.get("dataset"),[]) if x]
+        if group_names:label=" / ".join(group_names)+" — "+label
         saved=checkpoints(trainer.folder(key))
         final=False
         try:trainer.adapter(key);final=True

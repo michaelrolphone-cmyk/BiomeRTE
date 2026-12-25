@@ -19,7 +19,7 @@ import zipfile
 import camera_roll as roll
 import hf_loras
 from training_caption import DEFAULT_SCENE_PROMPT
-from mflux_jobs import ModelSlotYield,Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
+from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
 
 DEFAULT_PROMPT="Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail."
 
@@ -60,6 +60,25 @@ class PhotoJobs(Jobs):
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
         self.jobs=self.root/"jobs";self.jobs.mkdir(mode=0o700,exist_ok=True);self.processes={}
         self.external_loras=hf_loras.Library(data)
+
+    @staticmethod
+    def visible(job):
+        if job["status"]=="awaiting-worker":return dict(job,status="queued")
+        return job
+
+    def _records(self):
+        return [self.visible(j) for j in super()._records()]
+
+    def read(self,key):
+        return self.visible(super().read(key))
+
+    def stop_job(self,key):
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j["status"]=="awaiting-worker":
+                j.update(status="stopped",stopRequested=True,stage="Stopped before starting",updated=time.time())
+                atomic_json(path/"manifest.json",j);return j
+        return super().stop_job(key)
 
     def ensure_worker(self):
         active=[j for j in self._records() if j["status"] in ACTIVE]
@@ -134,7 +153,7 @@ class PhotoJobs(Jobs):
             if job["status"]=="deleted":
                 for name in ('result.png','input.jpg','checkpoint-adapter.safetensors','original.mp4','original.controls.zip','depth.png','pose.png','initial.png'):
                     (path/name).unlink(missing_ok=True)
-                for name in ('source','generated','imported-loras'):
+                for name in ('source','generated','imported-loras','trained-loras'):
                     folder=path/name
                     if not folder.is_symlink():shutil.rmtree(folder,ignore_errors=True)
 
@@ -283,7 +302,7 @@ class PhotoJobs(Jobs):
             path=self.folder(check_id(key));job=self._read(path)
             if job.get("sourceCaptureId")!=check_id(source_id) or job.get("transformKind")!="video" or job.get("videoBackend") not in ("rented-cuda","rented-wan"):
                 raise ValueError("Choose an existing rented video test")
-            if job["status"] in ACTIVE:return job
+            if self.visible(job)["status"] in ACTIVE:return self.visible(job)
             if job["status"] not in ("failed","stopped"):raise ValueError("Choose a stopped or failed rented video test")
             from vast_compute import Lease,Settings
             lease=Lease(Settings(self.data),path);row=lease.read()
@@ -309,10 +328,10 @@ class PhotoJobs(Jobs):
             job.setdefault("remoteAttempts",[]).append(record)
             for k in ("actualVideoBackend","remoteFailure","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteLeaseReleased","transport","rentalPhases"):
                 job.pop(k,None)
-            job.update(status="queued",executionBackend="rented",error="",stopRequested=False,remoteFramesCompleted=count,stage="Resuming the same rented video test",updated=time.time())
+            job.update(status="awaiting-worker" if job.get("adapterStack") is not None else "queued",executionBackend="rented",error="",stopRequested=False,remoteFramesCompleted=count,stage="Resuming the same rented video test",updated=time.time())
             atomic_json(path/"manifest.json",job)
         self.ensure_worker()
-        return job
+        return self.visible(job)
 
     def queue_video(self,db,source_id,spec):
         import video_transform as video
@@ -376,7 +395,7 @@ class PhotoJobs(Jobs):
         with self.lock():
             path=self.jobs/key
             if path.exists():
-                job=self._read(self.folder(key))
+                job=self.read(key)
                 if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k in ("rayTraceFirst","concurrentRental") else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
@@ -391,10 +410,11 @@ class PhotoJobs(Jobs):
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
                 job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
+                if stack is not None:job["status"]="awaiting-worker"
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
-        self.ensure_worker();return job
+        self.ensure_worker();return self.visible(job)
 
     def queue_photo(self,db,source_id,spec):
         from PIL import Image
@@ -431,7 +451,7 @@ class PhotoJobs(Jobs):
         with self.lock():
             path=self.jobs/key
             if path.exists():
-                job=self._read(self.folder(key))
+                job=self.read(key)
                 if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant=="rendered" else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),job.get("adapterStack"),bool(job.get("autoPipeline")))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,stack,bool(spec.get("autoPipeline",False))):
                     raise ValueError("Transform receipt conflict")
                 return job
@@ -483,10 +503,11 @@ class PhotoJobs(Jobs):
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
                     model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Checkpoint {checkpoint_target} selected; waiting for safe training handoff" if requested is not None else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
+                if stack is not None:job["status"]="awaiting-worker"
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
-        self.ensure_worker();return job
+        self.ensure_worker();return self.visible(job)
 
 def prepare_checkpoint(jobs,job):
     """Use an immutable adapter and yield only at a saved training boundary."""
@@ -655,6 +676,9 @@ def publish(jobs,job):
     jobs.change(key,status="complete",stage="Photorealistic copy saved as a new camera-roll photo",stepsCompleted=job["totalSteps"],resultId=key)
 
 def worker(data,mode="normal"):
+    # The yield exception is needed only by a worker, not by clients importing
+    # prompt or metadata helpers from an older in-flight process.
+    from mflux_jobs import ModelSlotYield
     jobs=PhotoJobs(data)
     # Checkpoint coordination must not sit behind an ordinary transform
     # already waiting for the running training job's exclusive lease.
@@ -668,6 +692,10 @@ def worker(data,mode="normal"):
                 queued=sorted([j for j in jobs._records() if j["status"] in ACTIVE and worker_mode(j)==mode],key=lambda j:j["created"])
                 handoffs={j.get("checkpointTest") for j in Jobs(data)._records()} if checkpoint else set()
                 job=next((j for j in queued if j["id"] in handoffs),queued[0] if queued else None)
+                if job:
+                    path=jobs.folder(job["id"]);raw=jobs._read(path)
+                    if raw["status"]=="awaiting-worker":
+                        raw.update(status="queued",updated=time.time());atomic_json(path/"manifest.json",raw);job=raw
             if not job:return
             key=job["id"];path=jobs.folder(key)
             try:
@@ -700,7 +728,7 @@ def worker(data,mode="normal"):
                             remote_video.detach_native_output(path,job)
                             jobs.change(key,executionBackend="local",actualVideoBackend="local",remoteFailure=str(exc),
                                         model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if job.get("useControls") else "Z-Image Turbo 4-bit",
-                                        status="queued",stage="Rented video unavailable; continuing on Mac: "+str(exc))
+                                        status="awaiting-worker" if job.get("adapterStack") is not None else "queued",stage="Rented video unavailable; continuing on Mac: "+str(exc))
                             jobs.ensure_worker()
                             continue
                         publish(jobs,jobs.read(key));continue

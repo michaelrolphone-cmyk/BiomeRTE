@@ -4,7 +4,7 @@ from unittest.mock import patch
 import camera_roll as roll
 import hf_loras,remote_video
 from mflux_jobs import Jobs,atomic_json
-from photo_transform import PhotoJobs,render_result
+from photo_transform import PhotoJobs,render_result,worker
 from test_photo_transform import capture
 
 class OrderedAdapterStack(unittest.TestCase):
@@ -29,6 +29,10 @@ class OrderedAdapterStack(unittest.TestCase):
                 spec=dict(requestId="1"*32,lora=runids[0],variant="rendered")
                 job=jobs.queue_photo(db,photo,spec);folder=jobs.folder(job["id"])
                 self.assertEqual(job["trigger"],"hands, face")
+                self.assertEqual(job["status"],"queued")
+                self.assertEqual(json.loads((folder/"manifest.json").read_text())["status"],"awaiting-worker")
+                legacy=Jobs(data);legacy.jobs=jobs.jobs
+                self.assertEqual(legacy.read(job["id"])["status"],"awaiting-worker")
                 self.assertEqual([x["kind"] for x in job["adapterStack"]],["imported","trained","primary"])
                 layers=hf_loras.layers(folder,job,trainer.adapter(runids[0]))
                 self.assertEqual([x[1] for x in layers],[.3,.65,1.2]);self.assertEqual([Path(x[0]).read_bytes() for x in layers],[b"style",bytes([2]),bytes([1])])
@@ -55,4 +59,15 @@ class OrderedAdapterStack(unittest.TestCase):
                 fresh=jobs.queue_photo(db,photo,dict(spec,requestId="3"*32))
                 self.assertEqual([x["scale"] for x in fresh["adapterStack"]],[.9,.2])
                 self.assertEqual(hf_loras.layers(folder,job,trainer.adapter(runids[0])),layers)
+                self.assertEqual(jobs.stop_job(fresh["id"])["status"],"stopped")
+                # Only the compatible worker claims internally staged work.
+                pending=jobs.queue_photo(db,photo,dict(requestId="4"*32,variant="rendered"))
+                jobs.stop_job(job["id"]);jobs.stop_job(v["id"])
+                def inspect_claim(jobs_arg,job_arg,**kwargs):
+                    self.assertEqual(job_arg["id"],pending["id"])
+                    self.assertEqual(json.loads((jobs_arg.folder(job_arg["id"])/"manifest.json").read_text())["status"],"queued")
+                    raise ValueError("fixture completed worker admission")
+                with patch("photo_transform.prepare_scene_description",side_effect=inspect_claim):
+                    worker(data)
+                self.assertEqual(jobs.read(pending["id"])["error"],"ValueError: fixture completed worker admission")
             db.close()
