@@ -93,6 +93,12 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual((job["rayWidth"],job["rayHeight"],job["raySamples"]),(128,192,32))
         self.assertTrue(job["describeScene"]);self.assertIsInstance(job["scenePrompt"],str)
         self.assertEqual(job["videoBackend"],"rented-cuda")
+    def test_ray_default_uses_native_capture_resolution_and_photo_quality(self):
+        params=dict(requestId=self.key,variant="raw",videoBackend="rented-wan",rayTraceFirst=True)
+        with patch.object(self.jobs,"ensure_worker"):
+            job=self.jobs.queue_video(self.db,self.source,params)
+        self.assertEqual((job["rayScale"],job["rayWidth"],job["rayHeight"],job["raySamples"],job["rayQuality"]),(1,64,96,32,"photo"))
+
     def test_ray_receipt_transfer_is_checksum_bound_to_frozen_capture(self):
         import remote_cycles as rc
         from test_remote_cycles import packet,recording

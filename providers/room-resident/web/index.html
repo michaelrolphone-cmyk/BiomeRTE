@@ -491,7 +491,7 @@
           <label><input type="checkbox" id="media-video-ray-first"> Ray trace the captured scene before inference</label>
           <label>Ray quality <select id="media-video-ray-quality"><option value="photo">Photo quality</option><option value="video">Existing video quality</option></select></label>
           <label>Ray samples <input type="number" id="media-video-ray-samples" min="1" step="1" value="32"></label>
-          <label>Ray resolution multiplier <input type="number" id="media-video-ray-scale" min="1" step="1" value="2"></label>
+          <label>Ray resolution multiplier (1 = original capture resolution) <input type="number" id="media-video-ray-scale" min="1" step="1" value="1"></label>
           <p>Photo-quality light pass restores lighting bounces, denoising and higher detail; original capture remains unchanged. Uses the same rental. Mac fallback uses original video quality and resolution.</p>
         </div>
         <label>Temporal guidance <input id="media-video-temporal" type="number" step="0.05" min="0" max="1" value="0.35"></label>

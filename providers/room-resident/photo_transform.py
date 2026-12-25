@@ -325,7 +325,7 @@ class PhotoJobs(Jobs):
         if ray_first and variant!="raw":raise ValueError("Ray-trace testing requires the recorded scene source")
         ray_fields={}
         if ray_first:
-            scale=spec.get("rayScale",2);samples=spec.get("raySamples",32);quality=spec.get("rayQuality","photo")
+            scale=spec.get("rayScale",1);samples=spec.get("raySamples",32);quality=spec.get("rayQuality","photo")
             if type(scale)!=int or scale<1 or type(samples)!=int or samples<1 or quality not in ("photo","video"):
                 raise ValueError("Provide positive ray scale, ray samples and quality")
             ray_fields=dict(rayTraceFirst=True,rayScale=scale,raySamples=samples,rayQuality=quality,
