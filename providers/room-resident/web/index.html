@@ -321,10 +321,10 @@
   <p id="training-upload-destination">Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Add videos (select one or more; repeat to add more) <input id="training-files" type="file" accept="video/*" multiple></label>
-    <p id="training-video-queue-status" role="status">No videos selected.</p>
-    <div id="training-video-queue" aria-label="Video upload batch"></div>
+    <p id="training-video-queue-status" role="status">No files selected.</p>
+    <div id="training-video-queue" aria-label="Training upload batch"></div>
     <label>Frames per video <input id="training-count" type="number" min="1" value="24"></label>
-    <label>Photos <input id="training-photo-files" type="file" accept="image/*" multiple></label>
+    <label>Add photo set (select one or more) <input id="training-photo-files" type="file" accept="image/*" multiple></label>
     <label>Photo set name (optional) <input id="training-photo-name" placeholder="Photo set"></label>
     <button id="training-upload-submit" type="submit">Upload selected files in parallel</button>
   </form>

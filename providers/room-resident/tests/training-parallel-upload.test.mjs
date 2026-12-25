@@ -21,7 +21,7 @@ globalThis.setInterval=()=>1;globalThis.clearInterval=()=>{};
 const faces='faces',legs='legs';
 const state={sources:[],datasets:[],runs:[],groups:[{id:legs,name:'Legs',sources:[],members:[],datasets:[],availableCount:0,missingCount:0},{id:faces,name:'Faces',sources:[],members:[],datasets:[],availableCount:0,missingCount:0}],chunkBytes:4,captionSettings:{prompt:'Caption'}};
 const $=id=>ids['#'+id],starts=[],chunks=[];
-let activeChunks=0,peakChunks=0,failB=true;
+let activeChunks=0,peakChunks=0,failB=true,hold=null,failPhoto=false;
 const response=body=>({json:async()=>structuredClone(body),blob:async()=>new Blob(['preview'])});
 async function api(path,opts={}){
  if(path==='/api/training')return response(state);
@@ -36,7 +36,9 @@ async function api(path,opts={}){
  if(path.startsWith('/api/training/chunk/')){
    const [,id,offset]=path.match(/chunk\/([^/]+)\/(\d+)$/);const src=state.sources.find(x=>x.id===id);
    chunks.push([src.name,Number(offset)]);activeChunks++;peakChunks=Math.max(peakChunks,activeChunks);
+   if(src.name==="held.mp4"&&hold)await hold;
    await wait(8);activeChunks--;
+   if(src.name==="Photo test"&&Number(offset)===4&&failPhoto)throw Error("photo fixture temporary failure");
    if(src.name==='b.mp4'&&Number(offset)===4&&failB)throw Error('fixture temporary failure');
    assert.equal(src.received,Number(offset));src.received+=Buffer.from(data.bytes,'base64').length;
    if(src.received>=src.size){src.status='ready';src.frames=[{index:0,seconds:0,sharpness:10,selected:true,caption:'',rotation:0}];state.groups[0].members.push({source:src.id,index:0,seconds:0});state.groups[0].availableCount=state.groups[0].members.length;}
@@ -68,3 +70,40 @@ assert.equal(chunks.at(-1)[1],4,'resumed existing offset without reuploading com
 assert.equal(state.groups[1].sources.length,0);
 assert.equal($('training-video-queue').children.length,0);
 console.log('PASS 3 simultaneous chunk uploads, independent failure, exact offset/group resume, repeated Android picker selection');
+
+// Add a photo set and a new video while an already-admitted video is blocked
+// inside its first chunk (not merely all present at original submit).
+$('training-group-select').value=legs;$('training-group-select').onchange();
+const long=file('held.mp4','xxxxxxxxxxxxxxxx');
+let releaseHeld;hold=new Promise(resolve=>releaseHeld=resolve);
+$('training-files').files=[long];$('training-files').onchange();$('training-files').files=[];
+const original=$('training-upload').onsubmit({preventDefault(){}});
+for(let i=0;i<100&&!chunks.some(x=>x[0]==='held.mp4');i++)await wait(2);
+assert(chunks.some(x=>x[0]==='held.mp4'),'original upload in flight');
+$('training-photo-name').value='Photo test';
+$('training-photo-files').files=[file('first.jpg','1111'),file('second.jpg','2222')];
+$('training-photo-files').onchange();$('training-photo-files').files=[];
+assert($('training-video-queue-status').textContent.includes('1 photo set'));
+assert.equal($('training-upload-submit').disabled,false,'photo selection can be admitted while video is active');
+$('training-files').files=[file('extra.mp4','eeeeeeee')];$('training-files').onchange();$('training-files').files=[];
+failPhoto=true;
+const additions=$('training-upload').onsubmit({preventDefault(){}});
+for(let i=0;i<100&&!chunks.some(x=>x[0]==='Photo test');i++)await wait(4);
+assert.equal(state.sources.find(x=>x.name==='held.mp4').received,0,'video still blocked by fixture');
+assert(chunks.some(x=>x[0]==='Photo test'),'photo set chunks started before original video ends');
+assert(chunks.some(x=>x[0]==='extra.mp4'),'additional video also started');
+await additions;
+assert.equal(state.sources.find(x=>x.name==='Photo test').received,4);
+assert.equal(state.sources.find(x=>x.name==='extra.mp4').status,'ready');
+assert.equal(starts.find(x=>x.name==='Photo test').kind,'photos');
+assert.deepEqual(starts.find(x=>x.name==='Photo test').files,[{name:'first.jpg',size:4},{name:'second.jpg',size:4}]);
+$('training-group-select').value=faces;$('training-group-select').onchange();
+failPhoto=false;
+await $('training-upload').onsubmit({preventDefault(){}});
+assert.equal(state.sources.find(x=>x.name==='Photo test').received,8);
+assert.equal(starts.at(-1).group,legs,'photo retry retains original group');
+assert.equal(chunks.at(-1)[1],4,'photo retry retains original byte offset');
+assert.equal(state.sources.find(x=>x.name==='held.mp4').received,0);
+releaseHeld();await original;assert.equal(state.sources.find(x=>x.name==='held.mp4').received,16);
+assert.equal($('training-video-queue').children.length,0);
+console.log('PASS late photo set and video admitted independently during active video transfer, photo resume preserves exact bytes/group');
