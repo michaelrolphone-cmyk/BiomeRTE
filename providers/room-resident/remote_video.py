@@ -225,7 +225,7 @@ def execute(jobs,job):
             if job.get("rayTraceFirst") and not job.get("raySourceJob"):
                 model_bytes+=remote_cycles.BLENDER_BYTES
                 output_bytes+=job["frames"]*job["rayWidth"]*job["rayHeight"]*3*(3 if job.get("useControls") else 1)
-            profile=dict(purpose="video",networkGB=(model_bytes+total+output_bytes)/1e9,
+            profile=dict(purpose="video",allowConcurrent=job.get("concurrentRental",False),networkGB=(model_bytes+total+output_bytes)/1e9,
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
             if row and row["state"]=="released":raise vast.CloudUnavailable("Previous rental already ended")

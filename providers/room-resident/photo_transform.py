@@ -250,6 +250,8 @@ class PhotoJobs(Jobs):
         if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
         from remote_video import backend
         selected_backend=backend(spec.get("videoBackend","local"))
+        concurrent=spec.get("concurrentRental",False)
+        if type(concurrent)!=bool:raise ValueError("Choose concurrent rental preference")
         ray_first=spec.get("rayTraceFirst",False)
         if type(ray_first)!=bool:raise ValueError("Choose whether to render the frozen source first")
         if ray_first and variant!="raw":raise ValueError("Ray-trace testing requires the recorded scene source")
@@ -295,15 +297,15 @@ class PhotoJobs(Jobs):
         now=time.time()
         selection=self.imported_selection(key,spec)
         trained_weight=self.trained_adapter_weight(key)
-        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,concurrentRental=concurrent,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k=="rayTraceFirst" else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
+                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k in ("rayTraceFirst","concurrentRental") else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k=="rayTraceFirst" else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)==v for k,v in spec_fields.items()):return job
+                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k in ("rayTraceFirst","concurrentRental") else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)==v for k,v in spec_fields.items()):return job
             path.mkdir(mode=0o700)
             try:
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]

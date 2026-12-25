@@ -240,12 +240,12 @@ def rebase_checkpoint(source,dest,*,dataset,model,output):
 def transfer_bytes(path):
     p=Path(path);return sum(f.stat().st_size for f in p.iterdir() if f.is_file() and f.suffix in (".jpg",".txt"))
 
-def budget_seconds(account,monthly,quote,transfer_gb):
+def budget_seconds(account,monthly,quote,transfer_gb,*,other_rate=0.,other_network=0.):
     allowance=min(account["credit"]-FLOOR,MONTHLY_BUDGET-monthly)
     network=transfer_gb*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0))
     # Reserve transfer expense and the complete billing-check retry window.
-    rate=float(quote["dph_total"])
-    seconds=math.floor((allowance-network)*3600/rate)-int(VAST_BILLING_RESERVE_SECONDS)
+    rate=float(quote["dph_total"])+other_rate
+    seconds=math.floor((allowance-network-other_network)*3600/rate)-int(VAST_BILLING_RESERVE_SECONDS)
     return min(seconds,int(quote["duration"]))
 
 class Lease:
@@ -257,17 +257,24 @@ class Lease:
     def write(self,row):atomic_json(self.receipt,row)
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
     def create(self,job,profile=None):
-        # Shared budget accounting assumes one active allocation. Serialize
-        # admission, including training and video, without touching the owner queue.
+        # Serialize budget admission even when the owner explicitly permits
+        # concurrent jobs. A second allocation uses the combined spend rate.
         with (self.settings.root/"rental-admission.lock").open("a+") as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             return self._create(job,profile)
     def _create(self,job,profile=None):
         if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
+        peers=[]
         for p in lease_paths(self.settings.data):
             if p==self.receipt:continue
             other=json.loads(p.read_text())
-            if other.get("state") not in ("released",):raise RentalBusy("Previous rental is not released")
+            if other.get("state")=="released":continue
+            if not profile or not profile.get("allowConcurrent"):raise RentalBusy("Previous rental is not released")
+            if other.get("state")!="active" or not other.get("id") or not other.get("rate") or not other.get("deadline"):
+                raise RentalBusy("Previous rental needs a confirmed budget receipt before another allocation")
+            peers.append((p,other))
+        other_rate=sum(float(peer["rate"]) for _,peer in peers)
+        other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
         if self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account();month=self.client.month_spend()
         if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not acct["canPay"]:raise CloudUnavailable("Vast budget or funding unavailable")
@@ -288,12 +295,17 @@ class Lease:
         row=None
         failed=[]
         for quote in quotes:
-            seconds=budget_seconds(acct,month,quote,network)
+            seconds=budget_seconds(acct,month,quote,network,other_rate=other_rate,other_network=other_network)
             if seconds<=0:continue
             if self.settings.read()["target"]!="rented":raise Handoff()
             now=time.time()
             row=dict(label=label,state="creating",id=None,created=now,deadline=now+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:])
             if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+            if peers:
+                # Tighten peer fail-safe timers before spending on a new
+                # contract. Existing jobs keep running; only budget deadline
+                # is reconciled so the aggregate worst-case stays within cap.
+                protect_peers(self.settings,self.client,peers,row["deadline"])
             self.write(row)
             if self.guardian is None:self.start_guard()
 
@@ -376,6 +388,29 @@ class Lease:
             if time.time()>=row["deadline"]:raise CloudUnavailable("Rental time budget exhausted")
             self.stop.wait(Client.STATUS_INTERVAL)
         raise CloudUnavailable("Rented instance returned to local compute")
+
+def protect_peers(settings,client,peers,deadline):
+    instances={r["id"]:r for r in client.instances(fresh=True)}
+    for receipt,previous in peers:
+        current=json.loads(receipt.read_text())
+        if current.get("state")=="released":continue
+        if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental receipt changed during budget admission")
+        limit=min(float(current["deadline"]),float(deadline))
+        if limit>=float(current["deadline"]):continue
+        instance=instances.get(current["id"])
+        if not instance or not instance.get("ssh_host") or not instance.get("ssh_port"):raise RentalBusy("Cannot confirm peer budget timer")
+        # The instance-local scoped key is never copied to the Mac or logged.
+        expiry=int(limit)
+        shell='delay=$(( '+str(expiry)+' - $(date +%s) )); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done'
+        import shlex
+        command="CONTAINER_ID="+shlex.quote(str(current["id"]))+"; if [ -z \"$CONTAINER_API_KEY\" ]; then CONTAINER_API_KEY=$(tr '\\000' '\\n' </proc/1/environ | sed -n 's/^CONTAINER_API_KEY=//p' | head -n1); fi; export CONTAINER_ID CONTAINER_API_KEY; test -n \"$CONTAINER_API_KEY\" && (nohup sh -c "+shlex.quote(shell)+" </dev/null >/dev/null 2>&1 & echo armed)"
+        if run_ssh(ssh_args(instance,settings),command).strip()!=b"armed":
+            raise CloudUnavailable("Could not arm combined budget cutoff on the existing rental")
+        current=json.loads(receipt.read_text())
+        if current.get("state")=="released":continue
+        if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental changed while protecting cutoff")
+        current["deadline"]=min(float(current["deadline"]),limit);current["parallelBudgetProtectedAt"]=time.time()
+        atomic_json(receipt,current)
 
 def ssh_args(inst,settings):
     key=Path.home()/".ssh/id_ed25519_vast_room";hosts=Path.home()/".ssh/known_hosts_vast_room"
@@ -547,6 +582,18 @@ def guarded_remote(jobs,job):
     finally:
         if not lease.finish():settings.update(target="local",reason="Rental teardown pending; no new rental will start")
 
+def combined_budget(settings,row,verified):
+    peers=[row];label=row["label"]
+    for path in lease_paths(settings.data):
+        other=json.loads(path.read_text())
+        if other.get("label")!=label and other.get("state") in ("active","creating","uncertain"):
+            peers.append(other)
+    rate=sum(max(0.,float(p.get("rate",0) or 0)) for p in peers)
+    network=sum(max(0.,float(p.get("networkReserve",0) or 0)) for p in peers)
+    rate=max(rate,verified.get("peakRate",0.));network=max(network,verified.get("peakNetwork",0.))
+    verified.update(peakRate=rate,peakNetwork=network)
+    return dict(row,rate=rate,networkReserve=network)
+
 def estimated_budget(row,verified,now):
     """A last verified balance plus known time-based spend; keep transfer reserve."""
     elapsed=max(0.,now-verified["at"])
@@ -575,11 +622,12 @@ def guardian(data,path,label):
         # Use the last verified balance as the anchor for a conservative local
         # clock/rate estimate. During a temporary billing outage, it is the
         # budget forecast, not the network error, that governs teardown.
-        estimate=estimated_budget(row,verified,now)
+        budget_row=combined_budget(settings,row,verified)
+        estimate=estimated_budget(budget_row,verified,now)
         if delayed and not estimate["safe"]:
             reason="Estimated Vast spend approaching reserved budget; continuing on Mac";break
         lease.client.deadline=row["deadline"]
-        rate=max(0.,float(row.get("rate",0) or 0))
+        rate=max(0.,float(budget_row.get("rate",0) or 0))
         if rate>0:
             available=min(verified["credit"]-FLOOR,MONTHLY_BUDGET-verified["monthly"])-estimate["reserved"]
             lease.client.deadline=min(row["deadline"],verified["at"]+max(0.,available)*3600/rate)
@@ -588,7 +636,7 @@ def guardian(data,path,label):
             month=row["monthlyStart"]+max(0.,acct["spent"]-row["spendStart"])
             if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")!=row["month"]:month=lease.client.month_spend()
             verified=dict(at=time.time(),credit=acct["credit"],monthly=month)
-            estimate=estimated_budget(row,verified,verified["at"])
+            estimate=estimated_budget(combined_budget(settings,row,verified),verified,verified["at"])
             patch=dict(credit=acct["credit"],monthlySpend=month,billingVerifiedAt=verified["at"],
                        estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingDelayed=False)
             if delayed and settings.read()["target"]=="rented":patch["reason"]="Vast billing connection recovered; rented GPU continues"
@@ -596,7 +644,7 @@ def guardian(data,path,label):
             if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not estimate["safe"]:
                 reason="Vast budget floor or reserved cost exhausted; continuing on Mac"
         except TransientCloudUnavailable as error:
-            now=time.time();estimate=estimated_budget(row,verified,now)
+            now=time.time();estimate=estimated_budget(combined_budget(settings,row,verified),verified,now)
             if not estimate["safe"]:
                 reason="Estimated Vast spend approaching reserved budget during billing outage; continuing on Mac"
             else:

@@ -178,3 +178,38 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(receipt["status"],"complete");self.assertEqual(receipt["actualVideoBackend"],"rented-cuda")
         self.assertTrue(receipt["remoteLeaseReleased"]);self.assertTrue((roll.gallery(self.data)/(self.key+".mp4")).is_file())
         self.assertEqual((roll.gallery(self.data)/(self.source+".mp4")).read_bytes(),b"fixture source")
+
+    def test_explicit_parallel_rental_accounts_for_peer_rate_and_protects_cutoff(self):
+        import time
+        setting=vast.Settings(self.data);setting.update(target="rented")
+        train=Jobs(self.data).jobs/("d"*32);train.mkdir()
+        active=dict(state="active",label="training",id=11,rate=.5,networkReserve=.05,deadline=time.time()+999999)
+        atomic_json(train/"vast-lease.json",active)
+        path=self.jobs.jobs/self.key;path.mkdir()
+        fake=FakeClient();lease=vast.Lease(setting,path,fake)
+        profile=dict(networkGB=8,diskGB=45,purpose="video",allowConcurrent=True)
+        with patch.object(lease,"start_guard"),patch("vast_compute.protect_peers") as protect:
+            row=lease.create({"id":self.key},profile)
+        self.assertEqual(row["state"],"active");protect.assert_called_once()
+        expected=vast.budget_seconds(fake.account(),0,fake.quote(45),8,other_rate=.5,other_network=.05)
+        self.assertAlmostEqual(row["deadline"]-row["created"],expected,delta=.01)
+        verified=dict(at=time.time()-3600,credit=10.,monthly=0)
+        combined=vast.combined_budget(setting,row,verified)
+        self.assertAlmostEqual(combined["rate"],.97)
+        self.assertAlmostEqual(vast.estimated_budget(combined,verified,time.time())["estimatedCompute"],.97,delta=.01)
+        # A peer release during a billing outage must not lower the rate
+        # already used since the last verified balance.
+        atomic_json(train/"vast-lease.json",dict(active,state="released"))
+        self.assertAlmostEqual(vast.combined_budget(setting,row,verified)["rate"],.97)
+        self.assertTrue(lease.finish())
+    def test_peer_provider_cutoff_is_armed_before_local_deadline_changes(self):
+        import time
+        settings=vast.Settings(self.data);train=Jobs(self.data).jobs/("d"*32);train.mkdir()
+        path=train/"vast-lease.json";deadline=time.time()+1000
+        row=dict(state="active",label="peer",id=11,rate=.5,deadline=deadline+100)
+        atomic_json(path,row);fake=FakeClient();fake.rows=[dict(id=11,ssh_host="fixture",ssh_port=22)]
+        with patch("vast_compute.run_ssh",return_value=b"armed") as call:
+            vast.protect_peers(settings,fake,[(path,row)],deadline)
+        self.assertEqual(json.loads(path.read_text())["deadline"],deadline)
+        self.assertIn("curl",call.call_args.args[1])
+        self.assertNotIn("fixture-secret",call.call_args.args[1])
