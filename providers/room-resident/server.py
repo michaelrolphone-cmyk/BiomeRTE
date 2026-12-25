@@ -1123,6 +1123,11 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))
             if verb=='POST' and p=='/api/lora/browse': return self.reply(200,service.photo_jobs.external_loras.discover(self.data().get('url')))
             if verb=='POST' and p=='/api/lora/import': return self.reply(200,service.photo_jobs.external_loras.queue(self.data().get('url')))
+            if verb=='POST' and p=='/api/training/groups':return self.reply(200,service.training.create_group(self.data()))
+            match=re.fullmatch(r'/api/training/groups/([a-f0-9]{32})(?:/(members))?',p)
+            if verb=='POST' and match:
+                key,action=match.groups()
+                return self.reply(200,service.training.edit_group(key,self.data()) if action else service.training.rename_group(key,self.data()))
             if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings()))
             if get and p=='/api/training/caption-prompt':return self.reply(200,service.training.caption_settings())
             if verb=='POST' and p=='/api/training/caption-prompt':return self.reply(200,service.training.save_caption_prompt(self.data()))
@@ -1130,7 +1135,9 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.compute_settings())
             if verb=='POST' and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.select_compute(self.data().get('target')))
             if verb=='POST' and p=='/api/training/train':
-                return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(self.data())))
+                spec=self.data()
+                if spec.get('group') is not None:service.training.require_group_dataset(spec['group'],spec.get('dataset'))
+                return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(spec)))
             match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|resume|adapter)',p)
             if match:
                 key,action=match.groups()

@@ -238,7 +238,7 @@
   <div id="roll-grid"></div>
 </section>
 <section id="training" aria-label="Local MFLUX training dataset" hidden>
-  <div class="training-head"><h2>Training dataset</h2><button id="training-refresh">Refresh</button></div>
+  <div class="training-head"><h2>Training dataset</h2><div class="training-head-actions"><button id="training-groups-jump" type="button" aria-controls="training-groups">Training groups</button><button id="training-refresh">Refresh</button></div></div>
   <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
   <section id="training-prompts" aria-labelledby="training-prompts-title">
     <h2 id="training-prompts-title">Prompt settings</h2>
@@ -296,6 +296,22 @@
         <p id="training-hf-receipt" role="status" aria-live="polite"></p>
       </details>
 
+  <section id="training-groups" class="training-run-panel" aria-labelledby="training-groups-title">
+    <h2 id="training-groups-title">Training groups</h2>
+    <p>Choose a group, then include frames from source cards below. Source caption selections remain independent. Prepared datasets are immutable snapshots.</p>
+    <div id="training-group-overview" aria-label="Training group overview"></div>
+    <label>Active group <select id="training-group-select"></select></label>
+    <p id="training-group-summary" aria-live="polite"></p>
+    <label>Rename selected group <input id="training-group-rename-name" type="text" autocomplete="off"></label>
+    <button id="training-group-rename" type="button">Rename group</button>
+    <button id="training-group-remove-missing" type="button" hidden>Remove unavailable group memberships</button>
+    <div class="training-group-create">
+      <label>New group name <input id="training-group-new-name" type="text" autocomplete="off" placeholder="e.g. Faces, Dance"></label>
+      <label>Start with <select id="training-group-seed"><option value="">Empty group</option></select></label>
+      <button id="training-group-create" type="button">Create group</button>
+    </div>
+    <p id="training-group-status" role="status"></p>
+  </section>
   <p>Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple></label>
@@ -308,7 +324,7 @@
 
    <div id="training-sources"></div>
   <label>Optional trigger word <input id="training-trigger" placeholder="Unique training trigger"></label>
-  <button id="training-prepare" type="button">Prepare selected dataset</button>
+  <button id="training-prepare" type="button">Prepare selected group dataset</button>
   <p id="training-dataset" role="status"></p>
   <section class="training-run-panel">
     <h3>Train a LoRA adapter</h3>
@@ -316,7 +332,8 @@
     <label><input id="training-rented-gpu" type="checkbox" disabled> Train on rented Vast GPU (uncheck for Mac)</label>
     <p>Changes take effect at the next saved checkpoint. Selecting Vast authorizes uploading this run's selected dataset and checkpoint to the rented host; the Mac retains verified checkpoints. Paid work ends at $1 remaining.</p>
     <p id="training-compute-status" role="status" aria-live="polite">Loading compute preference…</p>
-    <label>Prepared dataset <select id="training-dataset-select"></select></label>
+    <label>Prepared dataset snapshot for the active group <select id="training-dataset-select"></select></label>
+    <p class="training-help">Prepare a new snapshot after changing group membership or captions. A previous snapshot remains available and is not modified.</p>
     <label>Training operation <select id="training-mode">
       <option value="new">New model (start from base)</option>
       <option value="continue">Continue an existing model</option>

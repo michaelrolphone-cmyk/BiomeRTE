@@ -137,6 +137,29 @@ class TrainingTransport(unittest.TestCase):
             self.assertEqual(len(list(p.glob('*.jpg'))),dataset['count'])
             self.assertEqual(len(list(p.glob('*.txt'))),dataset['count'])
             self.assertTrue(any(f.read_text()=='fixture, blue test pattern' for f in p.glob('*.txt')))
+            # Owner group routes traverse the same TLS and signed relay.
+            group_path='/api/training/groups'
+            group=post(route,group_path,dict(requestId=uuid.uuid4().hex,name='Fixture group '+str(i)))
+            gid=group['id'];members=group_path+'/'+gid+'/members'
+            self.assertEqual(lan_call('POST',group_path,b'{}',role='coach')[0],401)
+            self.assertEqual(lan_call('POST',members,b'{}',role='coach')[0],401)
+            self.assertEqual(signed('POST',members,b'{}',tamper=True)[0],403)
+            self.assertEqual(post(route,members,dict(source=source,mode='selected'))['availableCount'],2)
+            updated=post(route,members,dict(source=source,index=frames[0]['index'],seconds=frames[0]['seconds'],included=True))
+            self.assertEqual(updated['availableCount'],3)
+            self.assertEqual(post(route,group_path+'/'+gid,dict(name='Renamed '+str(i)))['name'],'Renamed '+str(i))
+            group_dataset=post(route,'/api/training/prepare',dict(trigger='fixture',group=gid))
+            self.assertEqual(group_dataset['count'],3)
+            self.assertEqual({f['source'] for f in group_dataset['frames']},{source})
+            state=json.loads(route('GET','/api/training')[1])
+            self.assertEqual(next(g for g in state['groups'] if g['id']==gid)['datasets'],[group_dataset['id']])
+            current=next(s for s in state['sources'] if s['id']==source)
+            self.assertFalse(current['frames'][0]['selected'])
+            with patch('mflux_jobs.Jobs.ensure_worker'):
+                rid=uuid.uuid4().hex
+                self.assertEqual(post(route,'/api/training/train',dict(requestId=rid,dataset=group_dataset['id'],group=gid,epochs=2,rank=4,resolution=256,learningRate=.0001))['totalSteps'],6)
+                post(route,f'/api/training/run/{rid}/stop',{})
+                self.assertEqual(route('POST','/api/training/train',json.dumps(dict(requestId=uuid.uuid4().hex,dataset=dataset['id'],group=gid)).encode())[0],409)
             # The prepared synthetic dataset has reviewed captions; use an exact
             # new job receipt and a stubbed worker so no real training runs.
             # Fill the remaining selected blank fixtures in other source, if any.

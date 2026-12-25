@@ -9,6 +9,9 @@ export function mountTraining(api,resourceBudget=()=>null){
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
   mountPromptNavigation();
+  let latestInventory=null;
+  const groups=mountTrainingGroups(api,updateGroupViews);
+  if($('#training-groups-jump'))$('#training-groups-jump').onclick=()=>$('#training-groups')?.scrollIntoView({block:'start'});
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),scenePrompt=mountSceneDescriptionPrompt(api),compute=mountTrainingCompute(api);
   const captionPrompt=$('#training-caption-prompt'),captionSave=$('#training-caption-save'),captionSaveStatus=$('#training-caption-save-status'),recaptionAll=$('#training-recaption-all'),recaptionStatus=$('#training-recaption-status'),recaptionProgress=$('#training-recaption-progress');
   let savedCaptionPrompt=null,captionPromptDirty=false,captionPromptSaving=false,captionPromptPending=null,recaptionRequest=null,recaptionSending=false;
@@ -138,6 +141,14 @@ export function mountTraining(api,resourceBudget=()=>null){
     const controls=node('div');controls.className='training-rotation';
     const saved=node('span');saved.className='training-save-state';saved.setAttribute('role','status');const frameStatus=node('span');frameStatus.className='training-frame-state';
     const v={source,index:f.index,card,img,box,time,caption,saved,frameStatus,receipt:'',rotation:normalize(f.rotation||0),previewRotation:normalize(f.rotation||0),server:f,unsent:{},localEpoch:0,stamp:f.seconds+':'+f.sharpness};
+    box.setAttribute('aria-label','Select this frame for source captioning');
+    if(groups.enabled)label.append(node('span',' · caption selection'));
+    if(groups.enabled){
+      const groupLabel=node('label'),groupBox=node('input'),groupText=node('span');groupLabel.className='training-group-member';groupBox.type='checkbox';groupLabel.append(groupBox,groupText);
+      card.append(groupLabel);Object.assign(v,{groupLabel,groupBox,groupText});
+      groupBox.onchange=()=>groups.edit({source,index:v.index,seconds:v.server.seconds,included:groupBox.checked});
+      syncGroupFrame(v);
+    }
     box.onchange=()=>queueEdit(v,{selected:box.checked});
     caption.onchange=()=>queueEdit(v,{caption:caption.value});
     for(const [delta,text] of [[-90,'↶ Rotate left'],[90,'↷ Rotate right']]){
@@ -150,14 +161,31 @@ export function mountTraining(api,resourceBudget=()=>null){
   }
   function syncFrame(v,f,requestEpoch){
     if(v.drain||v.failed||v.localEpoch>requestEpoch)return;
-    v.server=f;v.box.checked=f.selected;
+    v.server=f;v.box.checked=f.selected;syncGroupFrame(v);
     if(document.activeElement!==v.caption)v.caption.value=f.caption||'';
     v.rotation=normalize(f.rotation||0);v.stamp=f.seconds+':'+f.sharpness;v.time.textContent=' '+(f.name||f.seconds+'s');draw(v);
     if(v.previewRotation!==v.rotation||v.previewStamp!==v.stamp)preview(v,v.rotation,v.stamp);
   }
+  function syncGroupFrame(v){
+    if(!v.groupBox)return;
+    const g=groups.current();v.groupLabel.hidden=!g;
+    v.groupBox.checked=!!g&&groups.includes(v.source,v.server);
+    v.groupBox.disabled=groups.busy();
+    v.groupText.textContent=g?' Include in '+g.name:'';
+  }
+  function syncGroupSource(v){
+    if(v.groupActions){v.groupActions.hidden=!groups.current();for(const button of v.groupButtons)button.disabled=groups.busy()||v.source.status!=='ready'}
+    for(const f of v.frames.values())syncGroupFrame(f);
+  }
+  function updateGroupViews(){
+    for(const v of sources.values()){syncGroupSource(v);updateOverview(v)}
+    if(groups.enabled)$('#training-prepare').disabled=!groups.current()||groups.busy();
+    if(datasetSelect&&latestInventory)renderRuns(latestInventory);
+  }
   function updateOverview(v){
     const s=v.source,selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>(f.caption||'').trim()).length;
     v.summaryCount.textContent=selected.length+' selected · '+filled+' captioned · '+(s.frames||[]).length+(s.kind==='photos'?' total photos':' total frames');
+    if(groups.current())v.summaryCount.textContent+=' · '+(s.frames||[]).filter(f=>groups.includes(s.id,f)).length+' in '+groups.current().name;
     v.summaryContext.textContent=v.contextSaved||'No saved source context';v.summaryContext.classList.toggle('training-context-empty',!v.contextSaved);
     const j=s.captionJob;v.summaryStatus.textContent=s.status==='ready'?(j?.recaption?'Recaption: '+j.completed+'/'+j.total+' saved'+(j.status==='paused'?' (paused)':j.status==='complete'?' (finished)':''):v.jobStatus==='running'||v.jobStatus==='queued'?'Captioning in progress':v.jobStatus==='paused'?'Captioning paused':''):uploadProgress(s);
     const first=selected[0],key=first?s.id+':'+first.index+':'+normalize(first.rotation||0)+':'+first.seconds+':'+first.sharpness:null;
@@ -224,6 +252,13 @@ export function mountTraining(api,resourceBudget=()=>null){
     priority.onclick=async()=>{feedback('Saving inference priority…');try{priority.disabled=true;const job=await post('/api/training/caption-priority/'+s.id,{enabled:!v.jobPriority});v.jobPriority=!!job.priority;feedback(job.priority?'Caption priority enabled. Existing resident inferences can finish; new resident inferences wait.':'Caption priority disabled. Resident and captions share the model normally.');applyJob(job);await refresh()}catch(e){feedback('Priority not saved: '+e.message,true)}finally{priority.disabled=false}};
     retry.onclick=async()=>{if(s.kind==='photos'){feedback('Retrying failed photos…');try{await flush();await post('/api/training/retry/'+s.id,{});await refresh()}catch(e){feedback('Photo retry not saved: '+e.message,true)}return}if(!globalThis.confirm('Replace this video’s sampled frames? This discards its existing frame selections, rotations and captions. To regenerate text only, use the caption queue button instead.')){feedback('Frame extraction cancelled. Existing frames kept.');return}feedback('Re-extracting video frames…');try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});feedback('Frame extraction requested; new sample previews will appear as it completes.');await refresh()}catch(e){feedback('Frame extraction not started: '+e.message,true)}};
     const guidance=node('p',s.kind==='photos'?'Each original photo is one selectable image. Retrying failed photos keeps existing selections, rotations and captions.':'Caption controls do not change the sampled images. Replace sampled frames is a separate operation and discards this video’s captions and selections.');guidance.className='training-help';
+    if(groups.enabled){
+      const actions=node('div');actions.className='training-group-actions';v.groupActions=actions;v.groupButtons=[];
+      for(const [mode,text] of [['selected','Add source-selected frames to group'],['all','Add all frames to group'],['clear','Remove this source from group']]){
+        const b=node('button',text);b.type='button';b.onclick=()=>groups.edit({source:s.id,mode});actions.append(b);v.groupButtons.push(b);
+      }
+      editor.append(actions);syncGroupSource(v);
+    }
     editor.append(state,contextLabel,saveContextButton,contextState,describe,pause,priority,progress,actionState,guidance,retry,grid);section.append(summary,editor);summary.onclick=()=>setExpanded(v,!v.expanded);list.append(section);return v;
   }
   function removeFrame(v){
@@ -232,7 +267,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   function syncSource(v,s,requestEpoch){
     if(v.jobEpoch>requestEpoch)s={...s,captionJob:v.source.captionJob};
     if(v.frames.size)s={...s,frames:(s.frames||[]).map(f=>{const card=v.frames.get(f.index);return card&&(card.drain||card.failed||card.localEpoch>requestEpoch)&&card.server?.seconds===f.seconds&&card.server?.sharpness===f.sharpness?card.server:f})};
-    v.source=s;v.title.textContent=s.name;v.state.textContent=(s.kind==='photos'?'Photo processing: ':'Frame extraction: ')+uploadProgress(s);
+    v.source=s;syncGroupSource(v);v.title.textContent=s.name;v.state.textContent=(s.kind==='photos'?'Photo processing: ':'Frame extraction: ')+uploadProgress(s);
     if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved;v.contextState.textContent=v.contextSaved?'Saved on Mac ('+v.contextSaved.length+' characters)':'No source context saved'}
     const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
     v.jobStatus=job?.status;v.jobPriority=!!job?.priority&&!!(describing||paused);
@@ -268,15 +303,15 @@ export function mountTraining(api,resourceBudget=()=>null){
   const empty=node('p','Upload a video or photo set to begin.');list.append(empty);
   function refresh(){
     if(refreshing)return refreshing;
-    const requestEpoch=epoch;
+    const requestEpoch=epoch,groupEpoch=groups.version();
     const task=(async()=>{
-      const data=await get('/api/training');chunkBytes=data.chunkBytes;empty.hidden=!!data.sources.length;
+      const data=await get('/api/training');latestInventory=data;groups.render(data,groupEpoch);chunkBytes=data.chunkBytes;empty.hidden=!!data.sources.length;
       const present=new Set();
       for(const s of data.sources){present.add(s.id);if(!sources.has(s.id)){sources.set(s.id,makeSource(s,inventoryLoaded||openOnArrival.has(s.id)));openOnArrival.delete(s.id)}syncSource(sources.get(s.id),s,requestEpoch)}
       inventoryLoaded=true;
       for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.thumbWanted=null;if(s.thumbUrl)URL.revokeObjectURL(s.thumbUrl);s.section.remove();sources.delete(key)}
-      const latest=data.datasets[data.datasets.length-1];if(latest)$('#training-dataset').textContent=latest.count+' selected images and captions ready at '+latest.path;
-      compute.render(data.compute||{});renderCaptionSettings(data);if(datasetSelect)renderRuns(data);
+      const groupData=groups.filterDatasets(data.datasets||[]),latest=groupData[groupData.length-1];if(latest)$('#training-dataset').textContent=latest.count+' images and captions ready at '+latest.path;else if(groups.enabled)$('#training-dataset').textContent='No prepared dataset for the active group.';
+      compute.render(data.compute||{});renderCaptionSettings(data);if(datasetSelect)renderRuns(data);if(groups.enabled)$('#training-prepare').disabled=!groups.current()||groups.busy();
       return data;
     })();
     refreshing=task;task.finally(()=>{if(refreshing===task)refreshing=null}).catch(()=>{});return task;
@@ -297,12 +332,12 @@ export function mountTraining(api,resourceBudget=()=>null){
       runStart.textContent=mode==='continue'?'Continue selected model':mode==='fork'?'Train a model fork':'Start new model training';
       $('#training-estimate').textContent=selected?(replay&&parent?'Up to '+(selected.count+parent.historyImageCount)+' unique images × '+epochs+' epochs (actual count on receipt).':selected.count+' images × '+epochs+' epochs, batch '+batch+' = '+(Math.ceil(selected.count/batch)*epochs)+' training updates.')+' Saves a checkpoint each epoch.':'Prepare a dataset before training.';
     }else $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs, batch '+batch+' = '+(Math.ceil(selected.count/batch)*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
-    runStart.disabled=!selected||startingRun||(fromParent&&!parent);
+    runStart.disabled=!selected||startingRun||groups.busy()||(fromParent&&!parent);
   }
   function renderRuns(data){
-    datasets=data.datasets||[];
-    const sig=JSON.stringify(datasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt]));
-    if(sig!==datasetSignature){const previous=datasetSelect.value;datasetSignature=sig;datasetSelect.replaceChildren();for(const d of datasets){const opt=node('option',d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString());opt.value=d.id;datasetSelect.append(opt)}datasetSelect.value=datasets.some(d=>d.id===previous)?previous:(datasets.at(-1)?.id||'')}
+    datasets=groups.filterDatasets(data.datasets||[]);
+    const sig=JSON.stringify([groups.current()?.name||'',datasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt])]);
+    if(sig!==datasetSignature){const previous=datasetSelect.value;datasetSignature=sig;datasetSelect.replaceChildren();for(const d of datasets){const opt=node('option',(groups.current()?groups.current().name+' · ':'')+d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString());opt.value=d.id;datasetSelect.append(opt)}datasetSelect.value=datasets.some(d=>d.id===previous)?previous:(datasets.at(-1)?.id||'')}
     const runs=data.runs||[];
     if(parentSelect){
       parents=runs.flatMap(j=>{
@@ -339,7 +374,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;if($('#training-batch-size'))$('#training-batch-size').oninput=trainingEstimate;if(modeSelect){modeSelect.onchange=trainingEstimate;parentSelect.onchange=trainingEstimate;historySelect.onchange=trainingEstimate;}
     runStart.onclick=async()=>{if(startingRun)return;startingRun=true;trainingEstimate();
       try{
-        await flush();const mode=modeSelect?.value||'new',parent=parents.find(x=>x.value===parentSelect?.value);const params={trainingMode:mode,modelName:mode==='continue'?'':(modelName?.value||''),parentRun:mode==='new'?null:parent?.id,parentCheckpoint:mode==='new'?null:parent?.step,includeHistory:mode!=='new'&&!!historySelect?.checked,dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),...($('#training-batch-size')?{batchSize:Number($('#training-batch-size').value)}:{}),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
+        await flush();await groups.wait();const mode=modeSelect?.value||'new',parent=parents.find(x=>x.value===parentSelect?.value);const params={trainingMode:mode,modelName:mode==='continue'?'':(modelName?.value||''),parentRun:mode==='new'?null:parent?.id,parentCheckpoint:mode==='new'?null:parent?.step,includeHistory:mode!=='new'&&!!historySelect?.checked,dataset:datasetSelect.value,...(groups.current()?{group:groups.current().id}:{}),epochs:Number($('#training-epochs').value),...($('#training-batch-size')?{batchSize:Number($('#training-batch-size').value)}:{}),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
         const signature=JSON.stringify(params);if(trainRequest?.signature!==signature)trainRequest={signature,id:crypto.randomUUID().replaceAll('-','')};
         runFeedback.textContent='Requesting training; waiting for the Mac receipt…';
         const job=await post('/api/training/train',{...params,requestId:trainRequest.id});trainRequest=null;
@@ -386,11 +421,88 @@ export function mountTraining(api,resourceBudget=()=>null){
   $('#training-prepare').onclick=async()=>{try{
     // Save visible edits before creating a stable selected dataset.
     await flush();
-    const result=await post('/api/training/prepare',{trigger:trigger.value});
+    await groups.wait();const group=groups.current();if(groups.enabled&&!group)throw new Error('Choose a training group first');
+    const result=await post('/api/training/prepare',{trigger:trigger.value,...(group?{group:group.id}:{})});
+    if(group){if(latestInventory&&!latestInventory.datasets.some(d=>d.id===result.id))latestInventory.datasets=[...latestInventory.datasets,{...result,preparedAt:Date.now()/1000}];groups.linkPrepared(result,group.id)}
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
   return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);scenePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+}
+
+// Independent frame groups. The source's selected flag is still used for
+// captioning; group membership and immutable prepared datasets stay separate.
+export function mountTrainingGroups(api,onChange=()=>{}){
+  const $=id=>document.getElementById(id);
+  if(!$('training-groups'))return {enabled:false,current:()=>null,includes:()=>false,busy:()=>false,version:()=>0,render(){},filterDatasets:d=>d,wait:()=>Promise.resolve(),edit(){},linkPrepared(){}};
+  const overview=$('training-group-overview'),select=$('training-group-select'),summary=$('training-group-summary'),rename=$('training-group-rename-name'),renameButton=$('training-group-rename'),removeMissing=$('training-group-remove-missing'),newName=$('training-group-new-name'),seed=$('training-group-seed'),create=$('training-group-create'),status=$('training-group-status');
+  let catalog=[],allDatasets=[],active='',initialized=false,pending=null,revision=0,signature='',seedSignature='',renameDirty=false,createRequest=null,lastError=null,members=new Set(),overviewSignature='';
+  const current=()=>catalog.find(g=>g.id===active)||null;
+  const key=(source,f)=>JSON.stringify([source,f.index,f.seconds]);
+  const includes=(source,f)=>members.has(key(source,f));
+  const opt=(label,value)=>{const o=document.createElement('option');o.value=value;o.textContent=label;return o};
+  function draw(){
+    const g=current();members=new Set((g?.members||[]).map(f=>key(f.source,f)));
+    const next=JSON.stringify(catalog.map(x=>[x.id,x.name,x.availableCount,x.missingCount]));
+    if(next!==signature){signature=next;select.replaceChildren(opt('Earlier ungrouped datasets (no active group)',''),...catalog.map(x=>opt(x.name+' · '+x.availableCount+' frames'+(x.missingCount?' · '+x.missingCount+' unavailable':''),x.id)))}
+    select.value=active;
+    if(overview){
+      const sig=JSON.stringify([next,active,!!pending]);
+      if(sig!==overviewSignature){overviewSignature=sig;overview.replaceChildren(...catalog.map(x=>{const button=document.createElement('button');button.type='button';button.textContent=x.name+' · '+x.availableCount+' frames';button.setAttribute('aria-pressed',String(x.id===active));button.disabled=!!pending;button.onclick=()=>choose(x.id);return button}))}
+    }
+    const seeds=JSON.stringify(allDatasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt]));
+    if(seeds!==seedSignature){const previous=seed.value;seedSignature=seeds;seed.replaceChildren(opt('Empty group',''),...allDatasets.map(d=>opt(d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString(),d.id)));seed.value=allDatasets.some(d=>d.id===previous)?previous:''}
+    if(!renameDirty)rename.value=g?.name||'';
+    summary.textContent=g?g.name+': '+g.availableCount+' available frames · '+g.datasets.length+' prepared snapshots'+(g.missingCount?' · '+g.missingCount+' unavailable memberships (must be resolved before preparing)':''):'Choose or create a group to prepare a new dataset. Earlier ungrouped snapshots remain available for explicit training.';
+    select.disabled=!!pending;rename.disabled=renameButton.disabled=!g||!!pending;newName.disabled=seed.disabled=create.disabled=!!pending;
+    removeMissing.hidden=!g?.missingCount;removeMissing.disabled=!!pending;
+  }
+  function adopt(g){
+    const i=catalog.findIndex(x=>x.id===g.id);if(i<0)catalog.push(g);else catalog[i]=g;
+  }
+  async function mutate(path,body,success){
+    if(pending)return pending;
+    revision++;status.textContent='Saving group change…';
+    pending=(async()=>{try{
+      const result=await(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:undefined})).json();
+      adopt(result);success?.(result);lastError=null;status.textContent='Saved '+result.name+' on Mac.';
+    }catch(e){lastError=e;status.textContent='Group change not confirmed: '+e.message}
+    finally{pending=null;revision++;draw();onChange()}})();
+    draw();onChange();return pending;
+  }
+  function choose(id){active=id;renameDirty=false;lastError=null;revision++;draw();onChange()}
+  select.onchange=()=>choose(select.value);
+  rename.oninput=()=>{renameDirty=true};
+  renameButton.onclick=()=>{const g=current();if(g)mutate('/api/training/groups/'+g.id,{name:rename.value},()=>{renameDirty=false})};
+  create.onclick=()=>{
+    const name=newName.value.trim(),dataset=seed.value||null;if(!name){status.textContent='Enter a group name.';return}
+    const sig=JSON.stringify([name,dataset]);if(createRequest?.signature!==sig)createRequest={signature:sig,id:crypto.randomUUID().replaceAll('-','')};
+    mutate('/api/training/groups',{requestId:createRequest.id,name,dataset},g=>{active=g.id;renameDirty=false;newName.value='';seed.value='';createRequest=null});
+  };
+  removeMissing.onclick=()=>{const g=current();if(g)mutate('/api/training/groups/'+g.id+'/members',{removeUnavailable:true})};
+  function render(data,version){
+    allDatasets=data.datasets||[];
+    if(!pending&&version===revision){
+      catalog=data.groups||[];
+      if(!initialized){initialized=true;active=catalog[0]?.id||''}
+      else if(active&&!current())active='';
+    }
+    draw();
+  }
+  function edit(spec){const g=current();if(g)return mutate('/api/training/groups/'+g.id+'/members',spec)}
+  function filterDatasets(data){
+    const g=current();if(g)return data.filter(d=>g.datasets.includes(d.id));
+    const linked=new Set(catalog.flatMap(x=>x.datasets));return data.filter(d=>!linked.has(d.id));
+  }
+  function linkPrepared(dataset,groupId){
+    const g=catalog.find(x=>x.id===groupId);
+    if(g&&!g.datasets.includes(dataset.id)){g.datasets=[...g.datasets,dataset.id];revision++}
+    if(!allDatasets.some(x=>x.id===dataset.id))allDatasets=[...allDatasets,{...dataset,preparedAt:Date.now()/1000}];
+    draw();onChange();
+  }
+  draw();
+  return {enabled:true,current,includes,busy:()=>!!pending,version:()=>revision,render,filterDatasets,edit,linkPrepared,wait:async()=>{if(pending)await pending;if(lastError)throw lastError}};
+
 }
 
 // The editors stay expanded. Jump buttons scroll directly to the existing

@@ -37,6 +37,7 @@ class TrainingLibrary:
         self.sources.mkdir(mode=0o700,exist_ok=True)
         self.datasets=self.root/'datasets'
         self.datasets.mkdir(mode=0o700,exist_ok=True)
+        self.groups_path=self.root/'groups.json'
         self.caption_settings_path=self.root/'caption-settings.json'
         self.recaption_receipts=self.root/'recaption-receipts'
         self.recaption_receipts.mkdir(mode=0o700,exist_ok=True)
@@ -83,9 +84,112 @@ class TrainingLibrary:
     def caption_pending(self):
         with self.lock:return bool(self._caption_sources)
 
+    @staticmethod
+    def _member(source,frame):
+        # The sampled timestamp distinguishes a new sample reusing an index.
+        return dict(source=source,index=frame['index'],seconds=frame['seconds'])
+
+    @staticmethod
+    def _member_key(member):
+        return (member['source'],member['index'],member['seconds'])
+
+    def _groups(self):
+        return json.loads(self.groups_path.read_text()) if self.groups_path.is_file() else []
+
+    def _group(self,groups,key):
+        group=next((g for g in groups if g['id']==key),None)
+        if group is None:raise ValueError('Training group not found')
+        return group
+
+    def _dataset(self,key):
+        if not isinstance(key,str) or not ID.fullmatch(key):raise ValueError('Invalid prepared dataset')
+        path=self.datasets/key
+        if path.is_symlink() or not (path/'manifest.json').is_file():raise ValueError('Prepared dataset not found')
+        record=json.loads((path/'manifest.json').read_text())
+        if record.get('id')!=key or record.get('count')!=len(record.get('frames',[])):raise ValueError('Invalid prepared dataset manifest')
+        return record
+
+    def _available(self,records=None):
+        return {self._member_key(self._member(r['id'],f)):(p,r,f)
+                for p,r in (self._records() if records is None else records) if r['status']=='ready' for f in r['frames']}
+
+    def _group_view(self,group,available=None):
+        if available is None:available=self._available()
+        count=sum(self._member_key(m) in available for m in group['members'])
+        return dict(group,availableCount=count,missingCount=len(group['members'])-count)
+
+    def create_group(self,spec):
+        name=spec.get('name');key=spec.get('requestId') or uuid.uuid4().hex
+        if not isinstance(name,str) or not name.strip():raise ValueError('Enter a training group name')
+        if not isinstance(key,str) or not ID.fullmatch(key):raise ValueError('Invalid group identity')
+        dataset=spec.get('dataset')
+        with self.lock:
+            groups=self._groups()
+            old=next((g for g in groups if g['id']==key),None)
+            if old:
+                if old.get('seedDataset')!=dataset:raise ValueError('Group creation receipt conflict')
+                return self._group_view(old)
+            members=[];linked=[]
+            if dataset:
+                record=self._dataset(dataset)
+                # Import the exact immutable training manifest, not the
+                # currently selected source frames. Keep unresolved members.
+                members=[self._member(f['source'],f) for f in record['frames']]
+                linked=[dataset]
+            group=dict(id=key,name=name.strip(),members=members,datasets=linked,seedDataset=dataset)
+            groups.append(group);write_json(self.groups_path,groups)
+            return self._group_view(group)
+
+    def rename_group(self,key,spec):
+        name=spec.get('name')
+        if not isinstance(name,str) or not name.strip():raise ValueError('Enter a training group name')
+        with self.lock:
+            groups=self._groups();group=self._group(groups,key);group['name']=name.strip()
+            write_json(self.groups_path,groups)
+            return self._group_view(group)
+
+    def edit_group(self,key,spec):
+        with self.lock:
+            groups=self._groups();group=self._group(groups,key)
+            available=self._available()
+            members={self._member_key(m):m for m in group['members']}
+            if spec.get('removeUnavailable') is True:
+                members={k:m for k,m in members.items() if k in available}
+            else:
+                source=spec.get('source');path=self._folder(source);record=self._read(path)
+                if record['status']!='ready':raise ValueError('Sampling not complete')
+                if 'index' in spec:
+                    index=spec['index'];included=spec.get('included')
+                    if type(index)!=int or type(included)!=bool:raise ValueError('Choose an exact frame and membership')
+                    frame=next((f for f in record['frames'] if f['index']==index),None)
+                    if frame is None or ('seconds' in spec and frame['seconds']!=spec['seconds']):raise ValueError('That sample has changed; refresh the source')
+                    members={k:m for k,m in members.items() if not(k[0]==source and k[1]==index)}
+                    if included:
+                        m=self._member(source,frame);members[self._member_key(m)]=m
+                else:
+                    mode=spec.get('mode')
+                    if mode not in ('selected','all','clear'):raise ValueError('Choose selected frames, all frames or clear this source')
+                    if mode=='clear':members={k:m for k,m in members.items() if k[0]!=source}
+                    else:
+                        frames=[f for f in record['frames'] if mode=='all' or f['selected']]
+                        indices={f['index'] for f in frames}
+                        # An explicit addition selects the actual current sample.
+                        members={k:m for k,m in members.items() if not(k[0]==source and k[1] in indices)}
+                        for frame in frames:
+                            m=self._member(source,frame);members[self._member_key(m)]=m
+            group['members']=list(members.values());write_json(self.groups_path,groups)
+            return self._group_view(group,available)
+
+    def require_group_dataset(self,key,dataset):
+        with self.lock:
+            group=self._group(self._groups(),key)
+            if dataset not in group['datasets']:raise ValueError('Choose a prepared dataset belonging to this training group')
+
     def listing(self):
         with self.lock:
-            return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,captionSettings=self.caption_settings(),
+            records=self._records();available=self._available(records)
+            return dict(sources=[r for _,r in records],chunkBytes=CHUNK,captionSettings=self.caption_settings(),
+                        groups=[self._group_view(g,available) for g in self._groups()],
                         datasets=[dict(json.loads(p.read_text()),preparedAt=p.stat().st_mtime) for p in sorted(self.datasets.glob('*/manifest.json'),key=lambda v:v.stat().st_mtime)])
 
     @staticmethod
@@ -524,12 +628,31 @@ class TrainingLibrary:
         trigger=spec.get('trigger','')
         if not isinstance(trigger,str): raise ValueError('Invalid trigger')
         with self.lock:
-            selected=[(p,r,f) for p,r in self._records() if r['status']=='ready'
-                      for f in r['frames'] if f['selected']]
+            group_id=spec.get('group');groups=self._groups();group=None
+            if group_id is not None:
+                group=self._group(groups,group_id)
+                available=self._available()
+                keys={self._member_key(m) for m in group['members']}
+                missing=keys-available.keys()
+                if missing:raise ValueError(f'{len(missing)} group samples are unavailable; restore them or remove the unavailable memberships')
+                selected=[row for key,row in available.items() if key in keys]
+            else:
+                # Older API callers retain the original source selection
+                # workflow. The owner UI explicitly chooses a group.
+                selected=[(p,r,f) for p,r in self._records() if r['status']=='ready'
+                          for f in r['frames'] if f['selected']]
             if not selected:raise ValueError('Select at least one frame')
             manifest=[dict(source=r['id'],index=f['index'],seconds=f['seconds'],rotation=f.get('rotation',0),caption=', '.join(v for v in (trigger.strip(),f['caption'].strip()) if v)) for p,r,f in selected]
             key=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()[:32]
-            dataset=self.datasets/key; dataset.mkdir(mode=0o700,exist_ok=True)
+            dataset=self.datasets/key
+            if (dataset/'manifest.json').is_file():
+                # A prepared dataset is immutable, including its names,
+                # captions and identity. A group merely links to this snapshot.
+                record=self._dataset(key)
+                if group is not None and key not in group['datasets']:
+                    group['datasets'].append(key);write_json(self.groups_path,groups)
+                return record
+            dataset.mkdir(mode=0o700,exist_ok=True)
             for item,(p,r,f) in zip(manifest,selected):
                 name=r['id']+'_'+str(f['index'])
                 dst=dataset/(name+'.jpg')
@@ -541,4 +664,6 @@ class TrainingLibrary:
                 item['image']=name+'.jpg'
             record=dict(id=key,path=str(dataset),count=len(manifest),trigger=trigger,frames=manifest)
             write_json(dataset/'manifest.json',record)
+            if group is not None and key not in group['datasets']:
+                group['datasets'].append(key);write_json(self.groups_path,groups)
             return record

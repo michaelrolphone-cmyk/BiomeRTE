@@ -417,3 +417,18 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #training-prompts textarea{display:block;width:100%;min-width:0;box-sizing:border-box;resize:vertical}
 .training-prompt-jumps{display:flex;flex-wrap:wrap;gap:6px;margin:.6rem 0}
 .training-prompt-jumps button{padding:8px 10px;border:1px solid var(--line);white-space:normal}
+
+#training-groups h2{font-size:1.15rem;margin:.5rem 0}
+#training-group-summary,#training-group-status{overflow-wrap:anywhere;font-size:.9rem;margin:.5rem 0}
+#training-groups input[type=text]{display:block;width:100%;min-width:0}
+.training-group-create{border-top:1px solid var(--line);margin-top:.75rem;padding-top:.5rem}
+.training-group-actions{display:flex;flex-wrap:wrap;gap:6px;margin:.5rem 0}
+.training-group-actions[hidden],.training-group-member[hidden]{display:none!important}
+.training-group-actions button{white-space:normal}
+.training-group-member{font-size:.85rem;color:#b8dfbc;overflow-wrap:anywhere}
+
+#training-group-overview{display:flex;flex-wrap:wrap;gap:5px;margin:.5rem 0}
+#training-group-overview button{white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere}
+#training-group-overview button[aria-pressed=true]{border:1px solid var(--peach)}
+
+.training-head{flex-wrap:wrap;gap:6px}.training-head-actions{display:flex;flex-wrap:wrap;gap:5px}

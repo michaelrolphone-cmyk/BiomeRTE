@@ -220,6 +220,7 @@ def owner_route(verb, path):
             return 'owner'
         if path=='/api/training/caption-prompt' or path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
+    if verb=='POST' and (path=='/api/training/groups' or re.fullmatch(r'/api/training/groups/[a-f0-9]{32}(?:/members)?',path)):return 'owner'
     if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train','/api/training/compute','/api/training/caption-prompt','/api/training/recaption-all') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/(?:stop|resume)',path)): return 'owner'
     if verb == 'POST' and path in ('/api/lora/browse','/api/lora/import','/api/lora/settings','/api/model-work-priority','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
