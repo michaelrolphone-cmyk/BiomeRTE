@@ -196,14 +196,6 @@ def reuse_ray_source(jobs,job):
         return jobs.change(job["id"],**patch)
     return job
 
-def caption_resource_busy():
-    """Inspect actual local model occupancy, not the render queue or a timer."""
-    import sys
-    sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
-    from model_runtime import ModelRuntime
-    return any(row["phase"]=="running" and row["kind"]=="image" for row in ModelRuntime().state())
-
-
 def execute(jobs,job):
     """Return only after the complete movie is encoded; caller falls back locally on failure."""
     path=jobs.folder(job["id"]);key=job["id"];settings=vast.Settings(jobs.data)
@@ -226,8 +218,13 @@ def execute(jobs,job):
         else:
             video_transform.prepare(jobs,job)
             if job.get("raySourceJob"):
-                from photo_transform import prepare_scene_description
-                job=prepare_scene_description(jobs,job)
+                from photo_transform import prepare_scene_description,SceneDescriptionUnavailable
+                try:job=prepare_scene_description(jobs,job,priority=True)
+                except SceneDescriptionUnavailable as exc:
+                    jobs.change(key,status="waiting",localVisionFailure=str(exc),stage="Verified ray pass saved; local vision unavailable; no rental active")
+                    # No paid rental is acquired until the local request actually succeeds.
+                    check();time.sleep(2);return False
+                jobs.change(key,localVisionFailure=None)
         with tempfile.TemporaryDirectory(dir=path) as tmp:
             archive=Path(tmp)/"video.tar"
             count,total,digest=build_bundle(path,job,adapter_path(jobs,job),archive,check)
@@ -297,12 +294,16 @@ def execute(jobs,job):
                         jobs.change(key,rayBackend="rented",rayReceipt=receipt["render"],stage="Rented CUDA ray pass verified on Mac")
                         # Rendered visual captions are the same owner-editable
                         # prompt as for other ray-traced sources.
-                        from photo_transform import prepare_scene_description
+                        from photo_transform import prepare_scene_description,SceneDescriptionUnavailable
                         current=jobs.read(key)
-                        if not current.get("sceneDescription") and caption_resource_busy():
-                            jobs.change(key,status="waiting",raySourceJob=key,stage="Verified ray pass saved; releasing GPU before local vision")
+                        try:
+                            job=prepare_scene_description(jobs,current,priority=True)
+                        except SceneDescriptionUnavailable as exc:
+                            # The complete verified ray receipt is durable. Only a genuine failed
+                            # local inference releases the rental, never ordinary queue contention.
+                            jobs.change(key,status="waiting",raySourceJob=key,localVisionFailure=str(exc),stage="Verified ray pass saved; local vision failed; releasing GPU")
                             return False
-                        job=prepare_scene_description(jobs,current)
+                        jobs.change(key,localVisionFailure=None)
                         check()
                         patch=json.dumps({k:job[k] for k in ("prompt","promptText","sceneDescription") if k in job}).encode()
                         import base64
@@ -350,7 +351,8 @@ def execute(jobs,job):
         return True
     finally:
         # All verified local frames are retained even if lease teardown is delayed.
-        if lease.read():
+        # A prior released receipt while retrying local vision is not a live paid phase.
+        if lease.read() and (lease.read().get("state")!="released" or lease.guardian is not None):
             released=lease.finish();row=lease.read()
             if row and row.get("rate") and row.get("created"):
                 elapsed=max(0,time.time()-row["created"])

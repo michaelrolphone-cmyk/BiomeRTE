@@ -56,4 +56,6 @@ def main(folder,model_path,adapter=None):
             tmp=out/'partial.png';img.save(path=str(tmp),export_json_metadata=False)
             tmp.replace(result)
         print(f"FRAME {i+1}/{job['frames']}",flush=True)
-if __name__=="__main__":main(Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3]) if len(sys.argv)>3 else None)
+        if i+1<job["frames"] and (folder/"yield-model-slot").is_file():return 75
+    return 0
+if __name__=="__main__":raise SystemExit(main(Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3]) if len(sys.argv)>3 else None))

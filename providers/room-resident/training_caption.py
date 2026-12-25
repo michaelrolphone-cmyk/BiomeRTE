@@ -5,11 +5,11 @@ import json
 from contextlib import nullcontext
 from urllib.request import Request
 
-def _describe(service,images,instruction,request_text,on_admitted=None):
+def _describe(service,images,instruction,request_text,on_admitted=None,*,priority=False,on_wait=None):
     from PIL import Image
     import brain
     import thought_budget
-    cfg=dict(brain.read_config(service.data),shared_resident_inference=True)
+    cfg=dict(brain.read_config(service.data),shared_resident_inference=True,inference_priority=priority,admission_progress=on_wait)
     slot,headers=brain.model_access(cfg)
     parts=[dict(type='text',text=request_text)]
     for image in images:
@@ -55,8 +55,8 @@ DEFAULT_SCENE_PROMPT=('Write a concise factual photographic description of the v
                       'If several chronological images are supplied, describe their common appearance and setting plus '
                       'the visible changes or movement in one coherent description. No markdown or analysis.')
 
-def describe_scene(service,images,on_admitted=None,prompt=None):
+def describe_scene(service,images,on_admitted=None,prompt=None,*,priority=False,on_wait=None):
     """One photographic description of the supplied actual rendered scene."""
     instruction=DEFAULT_SCENE_PROMPT if prompt is None else prompt
     return _describe(service,images,instruction,'Describe the supplied ray-traced source as a natural photograph. '
-                      'The description will supplement the image transformation prompt.',on_admitted)
+                      'The description will supplement the image transformation prompt.',on_admitted,priority=priority,on_wait=on_wait)

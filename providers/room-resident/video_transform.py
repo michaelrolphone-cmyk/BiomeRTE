@@ -125,7 +125,7 @@ def transform(jobs,job,adapter):
     python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
     args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_snapshot())]
     if adapter:args.append(str(adapter))
-    run_child(jobs,job,args,path)
+    run_child(jobs,job,args,path,yield_for_vision=True)
     result=path/"generated"
     if job["frames"]==1:raise ValueError("Video clip needs at least two frames")
     master,poster=studio.encode(result,dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))

@@ -208,7 +208,7 @@ class ModelRuntime:
             # adapters and maintenance processes using the same lock.
             db.execute('BEGIN IMMEDIATE')
             cols={r[1] for r in db.execute('PRAGMA table_info(queue)')}
-            for name,spec in [('shared','INTEGER NOT NULL DEFAULT 0'),('instance','TEXT'),('capacity','INTEGER NOT NULL DEFAULT 1')]:
+            for name,spec in [('shared','INTEGER NOT NULL DEFAULT 0'),('instance','TEXT'),('capacity','INTEGER NOT NULL DEFAULT 1'),('priority','INTEGER NOT NULL DEFAULT 0')]:
                 if name not in cols:db.execute('ALTER TABLE queue ADD COLUMN '+name+' '+spec)
 
     def db(self):
@@ -220,11 +220,11 @@ class ModelRuntime:
 
     def state(self):
         with self.db() as db:
-            return [dict(zip(('ticket','id','pid','kind','model','phase','shared','instance','capacity'),row)) for row in
-                    db.execute('SELECT ticket,id,pid,kind,model,phase,shared,instance,capacity FROM queue ORDER BY ticket')]
+            return [dict(zip(('ticket','id','pid','kind','model','phase','shared','instance','capacity','priority'),row)) for row in
+                    db.execute('SELECT ticket,id,pid,kind,model,phase,shared,instance,capacity,priority FROM queue ORDER BY ticket')]
 
     @contextlib.contextmanager
-    def slot(self, kind, model=None, progress=None, *, shared=False):
+    def slot(self, kind, model=None, progress=None, *, shared=False, priority=False):
         """Share only the identical loaded LLM. Model changes and images drain active readers.
 
         Old callers keep exclusive admission unless they opt in. Queue
@@ -239,8 +239,8 @@ class ModelRuntime:
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             self.clean(db)
-            db.execute('INSERT INTO queue(id,pid,birth,kind,model,phase,shared) VALUES(?,?,?,?,?,?,?)',
-                       (ident,pid,birth,kind,model,'queued',int(shared)))
+            db.execute('INSERT INTO queue(id,pid,birth,kind,model,phase,shared,priority) VALUES(?,?,?,?,?,?,?,?)',
+                       (ident,pid,birth,kind,model,'queued',int(shared),int(bool(priority))))
         lock=open(self.root/'active.lock','a+b');locked=False;selected=None;joined=False
         try:
             while not locked:
@@ -250,7 +250,7 @@ class ModelRuntime:
                     else:
                         with self.db() as db:
                             db.execute('BEGIN IMMEDIATE');self.clean(db)
-                            head=db.execute("SELECT id FROM queue WHERE phase='queued' ORDER BY ticket LIMIT 1").fetchone()
+                            head=db.execute("SELECT id FROM queue WHERE phase='queued' ORDER BY priority DESC,ticket LIMIT 1").fetchone()
                             active=db.execute("SELECT kind,model,shared,instance,capacity FROM queue WHERE phase IN ('running','preparing') ORDER BY ticket").fetchall()
                             if (head and head[0]==ident and active and all(r[0]=='llm' and r[1]==model and r[2] and r[3] and r[3]==active[0][3] for r in active)
                                     and len(active)<active[0][4]):
@@ -264,7 +264,7 @@ class ModelRuntime:
                     else:
                         with self.db() as db:
                             db.execute('BEGIN IMMEDIATE');self.clean(db)
-                            head=db.execute('SELECT id FROM queue ORDER BY ticket LIMIT 1').fetchone()
+                            head=db.execute("SELECT id FROM queue WHERE phase='queued' ORDER BY priority DESC,ticket LIMIT 1").fetchone()
                             if head and head[0]==ident:
                                 db.execute("UPDATE queue SET phase='preparing' WHERE id=?",(ident,))
                                 locked=True

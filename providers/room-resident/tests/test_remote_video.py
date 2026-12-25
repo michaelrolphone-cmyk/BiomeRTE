@@ -28,7 +28,7 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(worker_mode(job),"remote");self.assertFalse(local_image_work_pending(self.data))
         self.assertEqual(self.queue("rented-cuda")["id"],job["id"])
         with self.assertRaisesRegex(ValueError,"receipt conflict"):self.queue("rented-wan")
-        with patch("photo_transform.prepare_scene_description",side_effect=lambda j,k:k),patch("remote_video.execute",side_effect=vast.CloudUnavailable("fixture budget")),patch.object(PhotoJobs,"ensure_worker"):
+        with patch("photo_transform.prepare_scene_description",side_effect=lambda j,k,**kwargs:k),patch("remote_video.execute",side_effect=vast.CloudUnavailable("fixture budget")),patch.object(PhotoJobs,"ensure_worker"):
             worker(self.data,"remote")
         local=self.jobs.read(self.key)
         self.assertEqual(worker_mode(local),"normal");self.assertTrue(local_image_work_pending(self.data))

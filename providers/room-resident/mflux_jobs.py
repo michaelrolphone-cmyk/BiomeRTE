@@ -36,6 +36,10 @@ def local_image_work_pending(data):
 class Stopped(Exception):
     pass
 
+
+class ModelSlotYield(Exception):
+    pass
+
 def check_id(value):
     if not isinstance(value,str) or not ID.fullmatch(value):raise ValueError("Invalid job or dataset identity")
     return value
@@ -508,16 +512,30 @@ def export_adapter(path,total):
     if not result or result[0]<total:raise ValueError("Training exited without the final checkpoint")
     return extract_checkpoint_adapter(result,path/"adapter.safetensors")
 
-def run_child(jobs,job,args,path):
+def run_child(jobs,job,args,path,*,yield_for_vision=False):
+    marker=Path(path)/"yield-model-slot"
+    runtime=None
+    if yield_for_vision:
+        sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
+        from model_runtime import ModelRuntime
+        runtime=ModelRuntime()
     with (path/"run.log").open("ab",buffering=0) as log:
         child=subprocess.Popen(args,cwd=path,stdout=log,stderr=subprocess.STDOUT)
         stop=False
-        while child.poll() is None:
-            if jobs.read(job["id"]).get("stopRequested") and not stop:
-                child.send_signal(signal.SIGINT);stop=True
-            time.sleep(.5)
-        if stop or jobs.read(job["id"]).get("stopRequested"):raise Stopped()
-        if child.returncode:raise ValueError("MFLUX exited with code "+str(child.returncode)+"; saved checkpoints retained")
+        try:
+            while child.poll() is None:
+                if jobs.read(job["id"]).get("stopRequested") and not stop:
+                    child.send_signal(signal.SIGINT);stop=True
+                if runtime is not None:
+                    waiting=any(r["kind"]=="llm" and r["phase"]=="queued" and r.get("priority") for r in runtime.state())
+                    if waiting:marker.touch(exist_ok=True)
+                    else:marker.unlink(missing_ok=True)
+                time.sleep(.5)
+            if stop or jobs.read(job["id"]).get("stopRequested"):raise Stopped()
+            if yield_for_vision and child.returncode==75:raise ModelSlotYield()
+            if child.returncode:raise ValueError("MFLUX exited with code "+str(child.returncode)+"; saved checkpoints retained")
+        finally:
+            if yield_for_vision:marker.unlink(missing_ok=True)
 
 def execute_training(jobs,job):
     from vast_compute import Settings,guarded_remote,CloudUnavailable,Handoff

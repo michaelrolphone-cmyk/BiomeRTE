@@ -598,7 +598,11 @@ def model_access(config):
         if str(runtime) not in sys.path: sys.path.insert(0,str(runtime))
         from model_runtime import ModelRuntime
         from resident_priority import current,check
-        slot=ModelRuntime().slot('llm',model,progress=(lambda event:check()) if current.get() else None,shared=bool(config.get('shared_resident_inference')))
+        callback=config.get('admission_progress')
+        def progress(event):
+            if current.get():check()
+            if callback:callback(event)
+        slot=ModelRuntime().slot('llm',model,progress=progress if current.get() or callback else None,shared=bool(config.get('shared_resident_inference')),priority=bool(config.get('inference_priority')))
     headers={'Content-Type':'application/json'}
     token=SHARE/'biome-lmstudio/api-token'
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()

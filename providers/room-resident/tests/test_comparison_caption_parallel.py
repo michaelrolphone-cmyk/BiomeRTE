@@ -29,11 +29,18 @@ class ComparisonCaption(unittest.TestCase):
             (jobs.jobs/dst/"recording.json").write_bytes(b"other recording")
             with self.assertRaises(ValueError):jobs.use_comparison_caption(dst,ref)
 
-    def test_resource_check_distinguishes_actual_image_admission(self):
+    def test_priority_frame_yield_preserves_output(self):
         import sys
-        fake=SimpleNamespace(ModelRuntime=lambda:SimpleNamespace(state=lambda:[{"phase":"queued","kind":"image"},{"phase":"running","kind":"llm"}]))
-        with patch.dict(sys.modules,{"model_runtime":fake}):self.assertFalse(remote_video.caption_resource_busy())
-        fake=SimpleNamespace(ModelRuntime=lambda:SimpleNamespace(state=lambda:[{"phase":"running","kind":"image"}]))
-        with patch.dict(sys.modules,{"model_runtime":fake}):self.assertTrue(remote_video.caption_resource_busy())
+        from mflux_jobs import run_child,ModelSlotYield
+        fake=SimpleNamespace(ModelRuntime=lambda:SimpleNamespace(state=lambda:[{"phase":"queued","kind":"llm","priority":1}]))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=pathlib.Path(tmp)
+            jobs=SimpleNamespace(read=lambda _: {"stopRequested":False})
+            command=[sys.executable,"-c","import pathlib,time; p=pathlib.Path('.'); (p/'frame.png').write_bytes(b'preserved');\nwhile not (p/'yield-model-slot').exists(): time.sleep(.05)\nraise SystemExit(75)"]
+            with patch.dict(sys.modules,{"model_runtime":fake}):
+                with self.assertRaises(ModelSlotYield):run_child(jobs,{"id":"a"*32},command,folder,yield_for_vision=True)
+            self.assertEqual((folder/"frame.png").read_bytes(),b"preserved")
+            self.assertFalse((folder/"yield-model-slot").exists())
+
 
 if __name__=="__main__":unittest.main()

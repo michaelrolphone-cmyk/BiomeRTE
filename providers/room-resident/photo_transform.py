@@ -19,7 +19,7 @@ import zipfile
 import camera_roll as roll
 import hf_loras
 from training_caption import DEFAULT_SCENE_PROMPT
-from mflux_jobs import Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
+from mflux_jobs import ModelSlotYield,Jobs,ACTIVE,ID,Stopped,atomic_json,check_id,executable,model_snapshot,run_child,latest_checkpoint,extract_checkpoint_adapter,checkpoints
 
 DEFAULT_PROMPT="Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail."
 
@@ -550,7 +550,11 @@ def prepare_checkpoint(jobs,job):
                 continue
         return
 
-def prepare_scene_description(jobs,job):
+class SceneDescriptionUnavailable(ValueError):
+    """Actual local vision failure; ray output can be retained independently."""
+
+
+def prepare_scene_description(jobs,job,*,priority=False):
     """Caption actual immutable lighting output before acquiring MFLUX memory."""
     if not job.get("describeScene") or job.get("sceneDescription"):return job
     from types import SimpleNamespace
@@ -573,12 +577,14 @@ def prepare_scene_description(jobs,job):
         jobs.change(key,status="running",stage="Qwen describing ray-traced source")
     jobs.change(key,status="waiting",stage="Waiting for Qwen vision model")
     try:
-        description=training_caption.describe_scene(SimpleNamespace(data=jobs.data),images,on_admitted=admitted,prompt=job.get("scenePrompt",DEFAULT_SCENE_PROMPT)).strip()
+        def waiting(event):
+            if jobs.read(key).get("stopRequested"):raise Stopped()
+        description=training_caption.describe_scene(SimpleNamespace(data=jobs.data),images,on_admitted=admitted,prompt=job.get("scenePrompt",DEFAULT_SCENE_PROMPT),priority=priority,on_wait=waiting).strip()
         if not description:raise ValueError("Empty scene description")
     except Stopped:raise
     except Exception as exc:
         if jobs.read(key).get("stopRequested"):raise Stopped() from exc
-        raise ValueError("Scene description failed: "+str(exc)) from exc
+        raise SceneDescriptionUnavailable("Scene description failed: "+str(exc)) from exc
     if jobs.read(key).get("stopRequested"):raise Stopped()
     # Derive from the immutable base text, not the previous effective prompt.
     base=job.get("promptText",DEFAULT_PROMPT)
@@ -667,7 +673,7 @@ def worker(data,mode="normal"):
                         time.sleep(2)
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
-                    if mode!="remote" or not job.get("rayTraceFirst"):job=prepare_scene_description(jobs,job)
+                    if mode!="remote" or not job.get("rayTraceFirst"):job=prepare_scene_description(jobs,job,priority=mode=="remote")
                     if mode=="remote":
                         import remote_video,vast_compute
                         try:
@@ -700,6 +706,9 @@ def worker(data,mode="normal"):
                         jobs.change(key,status="running",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
                         render_result(jobs,job)
                 publish(jobs,job)
+            except ModelSlotYield:
+                jobs.change(key,status="queued",stage="Saved frame boundary; priority vision taking model slot")
+                continue
             except Stopped:
                 jobs.change(key,status="stopped",stage="Transform stopped; original capture kept")
                 if job.get('autoPipeline'):
@@ -711,7 +720,7 @@ def worker(data,mode="normal"):
                     import auto_media_pipeline
                     auto_media_pipeline.record_failure(jobs.data,job,f'{type(e).__name__}: {e}')
             finally:
-                if job.get("checkpointTrain"):
+                if job.get("checkpointTrain") and jobs.read(key)["status"] not in ACTIVE:
                     trainer=Jobs(jobs.data)
                     while True:
                         state=trainer.read(job["checkpointTrain"])
