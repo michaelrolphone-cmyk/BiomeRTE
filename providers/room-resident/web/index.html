@@ -267,6 +267,14 @@
     <button id="training-image-prompt-save" type="button" disabled>Save global image prompt</button>
     <p id="training-image-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
   </details>
+  <details id="training-scene-prompt-panel" class="training-run-panel" open>
+    <summary>Default inference scene-description prompt</summary>
+    <p>Instructions for the local vision model describing the rendered photo or video. Its description supplements the image generation prompt. New transformations use the saved text; previously queued jobs keep their original instruction. Raw comparisons and training captions are unchanged.</p>
+    <label for="training-scene-prompt">Scene-description instruction</label>
+    <textarea id="training-scene-prompt" rows="6" spellcheck="false"></textarea>
+    <button id="training-scene-prompt-save" type="button" disabled>Save scene-description prompt</button>
+    <p id="training-scene-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
+  </details>
   <p>Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple></label>

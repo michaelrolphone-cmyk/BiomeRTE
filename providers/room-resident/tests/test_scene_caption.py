@@ -24,11 +24,18 @@ class SceneDescription(unittest.TestCase):
         return self.jobs.queue_photo(self.db,self.source,dict(requestId=key,variant=variant))
 
     def test_caption_exact_ray_source_and_frozen_prompt_recovery(self):
+        default=training_caption.DEFAULT_SCENE_PROMPT
+        self.assertEqual(self.jobs.scene_prompt_settings(),dict(prompt=default))
+        custom="Describe the colored panel — exactly.\nUse neutral wording."
+        self.assertEqual(self.jobs.save_scene_prompt(dict(prompt=custom)),dict(prompt=custom))
         j=self.photo();self.assertTrue(j["describeScene"])
+        self.assertEqual(j["scenePrompt"],custom)
+        self.jobs.save_scene_prompt(dict(prompt="Changed scene instruction while queued"))
+        self.assertEqual(self.photo()["scenePrompt"],custom)
         j=self.jobs.change(j["id"],trigger="fixture")
         self.jobs.save_prompt(dict(text="Changed default while queued",includeTrigger=False))
-        def describe(service,images,on_admitted):
-            self.assertEqual(images,[self.ray]);on_admitted()
+        def describe(service,images,on_admitted,prompt):
+            self.assertEqual(prompt,custom);self.assertEqual(images,[self.ray]);on_admitted()
             self.assertEqual(self.jobs.read(j["id"])["stage"],"Qwen describing ray-traced source")
             return "A blue rectangular panel against a plain background."
         with patch.object(training_caption,"describe_scene",side_effect=describe) as call:
@@ -41,6 +48,8 @@ class SceneDescription(unittest.TestCase):
             again=prepare_scene_description(new,new.read(j["id"]))
             self.assertEqual(again["prompt"],result["prompt"]);self.assertEqual(call.call_count,1)
         self.assertEqual(self.jobs.prompt_settings()["text"],"Changed default while queued")
+        self.assertEqual(PhotoJobs(self.data).scene_prompt_settings(),dict(prompt="Changed scene instruction while queued"))
+        self.assertEqual(self.photo("d"*32)["scenePrompt"],"Changed scene instruction while queued")
         Image.new("RGB",(result["width"],result["height"]),"blue").save(self.jobs.folder(j["id"])/"result.png")
         publish(self.jobs,result)
         item=roll.items(self.db,j["id"])
@@ -56,7 +65,7 @@ class SceneDescription(unittest.TestCase):
 
     def test_cancel_and_empty_caption_do_not_start_conversion(self):
         j=self.photo()
-        def cancel(service,images,on_admitted):
+        def cancel(service,images,on_admitted,prompt):
             on_admitted();self.jobs.stop_job(j["id"]);return "A blue panel"
         with patch.object(training_caption,"describe_scene",side_effect=cancel),self.assertRaises(Stopped):
             prepare_scene_description(self.jobs,j)
@@ -74,8 +83,14 @@ class SceneDescription(unittest.TestCase):
         self.db.execute("INSERT INTO photos VALUES(?,?,?)",(source,b"poster","renderer"))
         roll.enqueue(self.db,source,2,plan);self.db.execute("UPDATE renders SET status='ready',completed=5 WHERE id=?",(source,));self.db.commit()
         master,poster=studio.encode(frames,plan);master.replace(roll.gallery(self.data)/(source+".mp4"))
+        self.jobs.save_scene_prompt(dict(prompt="Describe the moving panel"))
         j=self.jobs.queue_video(self.db,source,dict(requestId=key,variant="rendered"))
-        def describe(service,images,on_admitted):
+        self.assertEqual(j["scenePrompt"],"Describe the moving panel")
+        self.jobs.save_scene_prompt(dict(prompt="New video instruction"))
+        self.assertEqual(self.jobs.queue_video(self.db,source,dict(requestId=key,variant="rendered"))["scenePrompt"],"Describe the moving panel")
+        self.assertEqual(self.jobs.queue_video(self.db,source,dict(requestId="9"*32,variant="rendered"))["scenePrompt"],"New video instruction")
+        def describe(service,images,on_admitted,prompt):
+            self.assertEqual(prompt,"Describe the moving panel")
             path=self.jobs.folder(key)/"source"
             self.assertEqual(images,[(path/f"{i:06d}.png").read_bytes() for i in (0,2,4)])
             self.assertEqual(len(list(path.glob("??????.png"))),5)
@@ -87,6 +102,18 @@ class SceneDescription(unittest.TestCase):
             self.assertEqual(result["prompt"],"Original base prompt\n\nA colored panel changes brightness.")
             prepare_scene_description(self.jobs,self.jobs.read(key));self.assertEqual(call.call_count,1)
 
+    def test_legacy_queued_job_keeps_original_instruction(self):
+        j=self.photo()
+        legacy=dict(j);legacy.pop("scenePrompt")
+        from mflux_jobs import atomic_json
+        atomic_json(self.jobs.folder(j["id"])/"manifest.json",legacy)
+        self.jobs.save_scene_prompt(dict(prompt="Later scene description prompt"))
+        self.assertEqual(self.photo()["id"],j["id"])
+        self.assertNotIn("scenePrompt",self.photo())
+        with patch.object(training_caption,"describe_scene",return_value="Blue panel") as call:
+            prepare_scene_description(self.jobs,legacy)
+            self.assertEqual(call.call_args.kwargs["prompt"],training_caption.DEFAULT_SCENE_PROMPT)
+
     def test_scene_model_wire_one_request_multiple_images(self):
         seen=[]
         class Local:
@@ -95,7 +122,9 @@ class SceneDescription(unittest.TestCase):
                 return nullcontext(io.StringIO(json.dumps({"choices":[{"message":{"content":"A blue panel"},"finish_reason":"stop"}]})))
         with patch.object(brain,"model_access",return_value=(nullcontext("fixture"),{})),patch.object(brain,"LOCAL",Local()):
             text=training_caption.describe_scene(SimpleNamespace(data=self.data),[self.ray,self.raw])
-        self.assertEqual(text,"A blue panel");self.assertEqual(len(seen),1)
+            training_caption.describe_scene(SimpleNamespace(data=self.data),[self.ray],prompt="Custom wire prompt")
+        self.assertEqual(text,"A blue panel");self.assertEqual(len(seen),2)
+        self.assertEqual(seen[1]["messages"][0]["content"],"Custom wire prompt")
         self.assertEqual(len(seen[0]["messages"][1]["content"]),3)
         self.assertEqual(seen[0]["messages"][1]["content"][1]["type"],"image_url")
         self.assertIn("real photograph",seen[0]["messages"][0]["content"])

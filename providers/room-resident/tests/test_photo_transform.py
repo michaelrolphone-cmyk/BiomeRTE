@@ -228,6 +228,17 @@ class PhotoTransport(unittest.TestCase):
         self.assertEqual(signed('POST','/api/image-prompt',body)[0],200)
         self.assertEqual(json.loads(self.call('/api/image-prompt')[1]),global_default)
         self.assertEqual(json.loads(signed('GET','/api/image-prompt')[1]),global_default)
+        scene_path='/api/scene-description-prompt'
+        scene_default=dict(prompt="Neutral scene instruction — local owner.")
+        scene_body=json.dumps(scene_default).encode()
+        for role in ('phone','coach'):
+            self.assertEqual(self.call(scene_path,role=role)[0],401)
+            self.assertEqual(self.call(scene_path,body=scene_body,role=role)[0],401)
+        self.assertEqual(signed('POST',scene_path,scene_body)[0],200)
+        self.assertEqual(json.loads(self.call(scene_path)[1]),scene_default)
+        self.assertEqual(json.loads(signed('GET',scene_path)[1]),scene_default)
+        self.assertEqual(self.call(scene_path,body=scene_body)[0],200)
+
         with patch('photo_transform.PhotoJobs.ensure_worker'):
             for i,variant in enumerate(['raw','rendered']):
                 data=json.dumps(dict(requestId=('b' if i==0 else 'c')*32,variant=variant)).encode()
@@ -235,6 +246,7 @@ class PhotoTransport(unittest.TestCase):
                 result=self.call(path,body=data) if i==0 else signed('POST',path,data)
                 self.assertEqual(result[0],200,result[1]);job=json.loads(result[1]);self.assertEqual(job['sourceVariant'],variant)
                 self.assertEqual(job['promptText'],global_default['text']);self.assertFalse(job['includeTrigger'])
+                self.assertEqual(job['scenePrompt'],scene_default['prompt'] if variant=='rendered' else None)
                 self.assertEqual(self.call(path,role='coach',body=data)[0],401)
             detail=json.loads(self.call('/api/roll/'+uid)[1]);self.assertTrue(detail['preRender']);self.assertEqual(len(detail['transformJobs']),2)
             trainer=Jobs(self.data);train="d"*32;folder=trainer.jobs/train;folder.mkdir()

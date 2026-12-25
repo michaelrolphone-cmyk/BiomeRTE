@@ -8,7 +8,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
-  const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),compute=mountTrainingCompute(api);
+  const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),scenePrompt=mountSceneDescriptionPrompt(api),compute=mountTrainingCompute(api);
   const captionPrompt=$('#training-caption-prompt'),captionSave=$('#training-caption-save'),captionSaveStatus=$('#training-caption-save-status'),recaptionAll=$('#training-recaption-all'),recaptionStatus=$('#training-recaption-status'),recaptionProgress=$('#training-recaption-progress');
   let savedCaptionPrompt=null,captionPromptDirty=false,captionPromptSaving=false,captionPromptPending=null,recaptionRequest=null,recaptionSending=false;
   function saveCaptionPrompt(){
@@ -381,7 +381,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     }catch(e){note('Upload paused: '+e.message+'. Select the same files to resume.')}
     finally{busy=false;form.querySelector('button').disabled=false;await refresh().catch(()=>{})}
   };
-  $('#training-refresh').onclick=()=>{imagePrompt.refresh();refresh().catch(e=>note(e.message))};
+  $('#training-refresh').onclick=()=>{imagePrompt.refresh();scenePrompt.refresh();refresh().catch(e=>note(e.message))};
   $('#training-prepare').onclick=async()=>{try{
     // Save visible edits before creating a stable selected dataset.
     await flush();
@@ -389,7 +389,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
-  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);scenePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
 }
 
 // One owner-controlled training backend preference; actual run status is separate.
@@ -450,6 +450,42 @@ export function mountGlobalImagePrompt(api){
   };
   feedback();
   return {setActive(active){if(active)refresh()},refresh};
+}
+
+// Separate owner-controlled instruction for the vision description, not
+// the image generator or training caption model.
+export function mountSceneDescriptionPrompt(api){
+  const $=id=>document.getElementById(id);
+  if(!$('training-scene-prompt-panel'))return {setActive(){},refresh(){}};
+  const field=$('training-scene-prompt'),save=$('training-scene-prompt-save'),status=$('training-scene-prompt-status');
+  let baseline=null,saving=false,loading=null,revision=0;
+  const dirty=()=>baseline!==null&&field.value!==baseline;
+  function feedback(message){
+    field.disabled=baseline===null;
+    save.disabled=baseline===null||!dirty()||saving;
+    status.textContent=message||(saving?'Saving scene-description prompt…':dirty()?'Unsaved changes — tap Save scene-description prompt.':baseline!==null?'Saved for newly queued scene descriptions.':'Loading saved prompt…');
+  }
+  async function refresh(){
+    if(loading)return loading;
+    const start=revision;
+    loading=(async()=>{try{
+      const r=await(await api('/api/scene-description-prompt')).json();
+      if(typeof r.prompt!=='string')throw Error('Invalid prompt receipt');
+      if(!saving&&revision===start&&!dirty()){baseline=r.prompt;field.value=baseline;feedback()}
+    }catch(e){feedback('Could not load scene-description prompt: '+e.message)}})();
+    try{await loading}finally{loading=null}
+  }
+  field.oninput=()=>{revision++;feedback()};
+  save.onclick=async()=>{
+    if(baseline===null||saving||!dirty())return;
+    const sent=field.value;saving=true;revision++;feedback();
+    try{
+      const r=await(await api('/api/scene-description-prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:sent})})).json();
+      if(r.prompt!==sent)throw Error('Saved prompt differs from submitted text');
+      baseline=r.prompt;saving=false;feedback();
+    }catch(e){saving=false;feedback('Save not confirmed: '+e.message)}
+  };
+  feedback();return {setActive(active){if(active)refresh()},refresh};
 }
 
 // Shared imported LoRA selection, persisted by the owner on the Mac.
