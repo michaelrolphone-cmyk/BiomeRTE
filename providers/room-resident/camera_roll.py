@@ -91,7 +91,7 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 

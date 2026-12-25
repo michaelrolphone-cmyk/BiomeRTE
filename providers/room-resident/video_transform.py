@@ -78,6 +78,16 @@ def prepare(jobs,job):
     start,count=job["startFrame"],job["frames"]
     if (folder/"prepared.json").exists():return
     plan=json.loads((path/"recording.json").read_text())
+    if job.get("rayTraceFirst"):
+        import remote_cycles
+        from mflux_jobs import Stopped
+        def check():
+            if jobs.read(job["id"]).get("stopRequested"):raise Stopped()
+        remote_cycles.prepare_packets(jobs.data,plan,job,path,check,lambda n:jobs.change(job["id"],stage=f"Reconstructing scene packets {n}/{job['frames']}"))
+        quality=dict(quality=job["rayQuality"],samples=job["raySamples"]) if job.get("videoBackend")=="local" else {}
+        receipt=remote_cycles.render_local(jobs.data,path,check,lambda n:jobs.change(job["id"],stage=f"Mac ray pass {n}/{job['frames']}"),**quality)
+        jobs.change(job["id"],rayBackend="local",rayReceipt=receipt["render"])
+        return
     if job["sourceVariant"]=="raw":
         archive=raw_frames(jobs.data,plan,folder,start,count,job["width"],job["height"],lambda:jobs.read(job['id']).get('stopRequested'),guides=job.get('useControls',True))
         index=0
@@ -128,7 +138,7 @@ def publish(jobs,job):
         if not dest.exists():
             tmp=dest.with_suffix(dest.suffix+".tmp");shutil.copyfile(src,tmp);tmp.replace(dest)
     native=job.get("actualVideoBackend")=="rented-wan"
-    recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=None if native else job.get("lora"),importedLoras=[] if native else job.get("importedLoras",[]),trainedAdapterWeight=0 if native else job.get("trainedAdapterWeight",1.),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=['depth','pose'] if not native and job.get('useControls',True) else [],generationPrompt=(job["promptText"]+(", "+job["sceneDescription"] if job.get("sceneDescription") else "")) if native else job["prompt"],sceneDescription=job.get("sceneDescription"),checkpointTrain=None if native else job.get("checkpointTrain"),checkpointSteps=None if native else job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"],videoBackend=job.get("videoBackend","local"),actualVideoBackend=job.get("actualVideoBackend","local"),remoteFailure=job.get("remoteFailure"),remoteDurationSeconds=job.get("remoteDurationSeconds"),remoteLeaseSeconds=job.get("remoteLeaseSeconds"),remoteComputeCostEstimate=job.get("remoteComputeCostEstimate"),remoteLeaseReleased=job.get("remoteLeaseReleased"))
+    recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=None if native else job.get("lora"),importedLoras=[] if native else job.get("importedLoras",[]),trainedAdapterWeight=0 if native else job.get("trainedAdapterWeight",1.),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=['depth','pose'] if not native and job.get('useControls',True) else [],generationPrompt=(job["promptText"]+(", "+job["sceneDescription"] if job.get("sceneDescription") else "")) if native else job["prompt"],sceneDescription=job.get("sceneDescription"),checkpointTrain=None if native else job.get("checkpointTrain"),checkpointSteps=None if native else job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"],videoBackend=job.get("videoBackend","local"),actualVideoBackend=job.get("actualVideoBackend","local"),remoteFailure=job.get("remoteFailure"),remoteDurationSeconds=job.get("remoteDurationSeconds"),remoteLeaseSeconds=job.get("remoteLeaseSeconds"),remoteComputeCostEstimate=job.get("remoteComputeCostEstimate"),remoteLeaseReleased=job.get("remoteLeaseReleased"),rayBackend=job.get("rayBackend"),rayReceipt=job.get("rayReceipt"),raySourceJob=job.get("raySourceJob"))
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))

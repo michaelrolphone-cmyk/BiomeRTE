@@ -22,16 +22,21 @@ def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/"source"
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
+    if job.get("raySourceJob"):manifest["rayTraceFirst"]=False
     entries=[]
-    for i in range(job["frames"]):
-        entries.append((src/f"{i:06d}.png",f"source/{i:06d}.png"))
-        if is_cuda and job.get("useControls"):
-            for name in ("depth","pose"):
-                entries.append((src/f"{i:06d}.{name}.png",f"source/{i:06d}.{name}.png"))
+    if job.get("rayTraceFirst") and not job.get("raySourceJob"):
+        import remote_cycles
+        entries.extend(remote_cycles.bundle_entries(path))
+    else:
+        for i in range(job["frames"]):
+            entries.append((src/f"{i:06d}.png",f"source/{i:06d}.png"))
+            if is_cuda and job.get("useControls"):
+                for name in ("depth","pose"):
+                    entries.append((src/f"{i:06d}.{name}.png",f"source/{i:06d}.{name}.png"))
     if is_cuda:
         if adapter:entries.append((Path(adapter),"primary.safetensors"))
         for v in manifest["importedLoras"]:
@@ -89,12 +94,96 @@ def receive_batch(ssh,remote,folder,start,end,job,lease,check):
                     im.verify()
                 dest.replace(folder/m.name)
 
+def receive_ray_source(ssh,remote,path,job,lease,check):
+    """Recover the whole verified ray pass before starting ML conversion."""
+    from PIL import Image
+    import remote_cycles
+    path=Path(path);source=path/"source";source.mkdir(exist_ok=True)
+    receipt=json.loads(vast.run_ssh(ssh,"cat "+remote+"/ray-receipt.json"))
+    profile=receipt["render"]
+    if profile["device"]!="CUDA" or profile["resolution"]!=[job["rayWidth"],job["rayHeight"]] or profile["samples"]!=job["raySamples"]:
+        raise ValueError("Rented ray pass differs from the requested quality")
+    frozen=remote_cycles.validate_packets(path/"ray-packets")
+    if receipt["planDigest"]!=frozen["planDigest"] or receipt["recordingDigest"]!=frozen["recordingDigest"] or len(receipt["frames"])!=job["frames"]:
+        raise ValueError("Rented ray result is not from the frozen capture")
+    files=[]
+    for i,frame in enumerate(receipt["frames"]):
+        if frame["index"]!=i:raise ValueError("Rented ray frame order differs")
+        files.append((f"{i:06d}.png",frame["sha256"]))
+        if job.get("useControls"):
+            files.extend([(f"{i:06d}.depth.png",frame["depthSha256"]),(f"{i:06d}.pose.png",frame["poseSha256"])])
+    for start in range(0,len(files),12):
+        pending=[(n,h) for n,h in files[start:start+12] if not (source/n).is_file() or remote_cycles.digest(source/n)!=h]
+        if not pending:continue
+        names=[n for n,h in pending];check()
+        with tempfile.TemporaryDirectory(dir=source) as tmp:
+            tmp=Path(tmp);archive=tmp/"ray-source.tar";cmd="cd "+shlex.quote(remote+"/source")+" && tar -cf - "+" ".join(names)
+            with archive.open("wb") as out:
+                child=subprocess.Popen(ssh+[cmd],stdout=out,stderr=subprocess.DEVNULL)
+                try:
+                    while child.poll() is None:
+                        check()
+                        if lease.stop.wait(.5):raise vast.CloudUnavailable("Rental ended during ray transfer")
+                    if child.returncode:raise vast.CloudUnavailable("Rented ray source transfer interrupted")
+                finally:
+                    if child.poll() is None:child.terminate();child.wait()
+            with tarfile.open(archive) as tar:
+                members=tar.getmembers()
+                if [m.name for m in members]!=names or any(not m.isfile() for m in members):raise ValueError("Unexpected ray source archive members")
+                hashes=dict(pending)
+                for m in members:
+                    dest=tmp/m.name
+                    with dest.open("wb") as f:
+                        import shutil
+                        shutil.copyfileobj(tar.extractfile(m),f)
+                    if remote_cycles.digest(dest)!=hashes[m.name]:raise ValueError("Rented ray source checksum failed")
+                    with Image.open(dest) as im:
+                        if im.size!=(job["rayWidth"],job["rayHeight"]):raise ValueError("Rented ray image dimensions differ")
+                        im.verify()
+                    dest.replace(source/m.name)
+    atomic_json(path/"ray-receipt.json",receipt)
+    atomic_json(source/"prepared.json",dict(frames=job["frames"],startFrame=job["startFrame"],rayTraceFirst=True))
+    return receipt
+
 def detach_native_output(path,job):
     if job.get("videoBackend")!="rented-wan":return
     path=Path(path)
     for i in range(job["frames"]):
         name=f"{i:06d}.png";original=path/"native-remote-frames"/name;linked=path/"generated"/name
         if original.is_file() and linked.is_file() and os.path.samefile(original,linked):linked.unlink()
+
+def reuse_ray_source(jobs,job):
+    """Reuse only exact verified ray receipts from the same frozen recording."""
+    import remote_cycles
+    path=jobs.folder(job["id"]);own=path/"source";own.mkdir(exist_ok=True)
+    fields=("sourceCaptureId","sourceVariant","startFrame","frames","rayTraceFirst","rayWidth","rayHeight","raySamples","rayQuality","useControls")
+    for old in jobs._records():
+        if old["id"]==job["id"] or any(old.get(k)!=job.get(k) for k in fields):continue
+        previous=jobs.folder(old["id"])
+        if not (previous/"ray-receipt.json").is_file() or not (previous/"source/prepared.json").is_file():continue
+        if (previous/"recording.json").read_bytes()!=(path/"recording.json").read_bytes():continue
+        receipt=json.loads((previous/"ray-receipt.json").read_text());profile=receipt.get("render",{})
+        if profile.get("device")!="CUDA" or profile.get("samples")!=job["raySamples"] or profile.get("resolution")!=[job["rayWidth"],job["rayHeight"]] or len(receipt.get("frames",[]))!=job["frames"]:continue
+        files=[]
+        for i,row in enumerate(receipt["frames"]):
+            if row.get("index")!=i:raise ValueError("Invalid prior ray receipt")
+            files.append((f"{i:06d}.png",row["sha256"]))
+            if job.get("useControls"):files.extend([(f"{i:06d}.depth.png",row["depthSha256"]),(f"{i:06d}.pose.png",row["poseSha256"])])
+        if not all((previous/"source"/name).is_file() and remote_cycles.digest(previous/"source"/name)==h for name,h in files):continue
+        for name,h in files:
+            source=previous/"source"/name;dest=own/name
+            if dest.exists():
+                if remote_cycles.digest(dest)!=h:raise ValueError("Existing comparison source differs")
+            else:os.link(source,dest)
+        atomic_json(path/"ray-receipt.json",receipt)
+        atomic_json(own/"prepared.json",dict(frames=job["frames"],startFrame=job["startFrame"],rayTraceFirst=True))
+        patch=dict(raySourceJob=old["id"],rayBackend="reused-rented",rayReceipt=profile,stage="Reusing the exact verified rented ray pass")
+        if old.get("scenePrompt")==job.get("scenePrompt") and old.get("sceneDescription"):
+            from photo_transform import effective_prompt
+            description=old["sceneDescription"];base=job.get("promptText","")
+            patch.update(sceneDescription=description,prompt=effective_prompt(base+("\n\n" if base else "")+description,job.get("trigger",""),job.get("includeTrigger",True)))
+        return jobs.change(job["id"],**patch)
+    return job
 
 def execute(jobs,job):
     """Return only after the complete movie is encoded; caller falls back locally on failure."""
@@ -109,13 +198,26 @@ def execute(jobs,job):
         if settings.read()["target"]!="rented":raise vast.Handoff()
     try:
         check()
-        video_transform.prepare(jobs,job)
+        if job.get("rayTraceFirst"):
+            job=reuse_ray_source(jobs,job)
+        if job.get("rayTraceFirst") and not job.get("raySourceJob"):
+            import remote_cycles
+            recording=json.loads((path/"recording.json").read_text())
+            remote_cycles.prepare_packets(jobs.data,recording,job,path,check,lambda n:jobs.change(key,stage=f"Reconstructing frozen scene {n}/{job['frames']} packets"))
+        else:
+            video_transform.prepare(jobs,job)
+            if job.get("raySourceJob"):
+                from photo_transform import prepare_scene_description
+                job=prepare_scene_description(jobs,job)
         with tempfile.TemporaryDirectory(dir=path) as tmp:
             archive=Path(tmp)/"video.tar"
             count,total,digest=build_bundle(path,job,adapter_path(jobs,job),archive,check)
             # Actual bundle size plus conservative model and returned image byte estimate.
             model_bytes=20e9 if native or job.get("useControls") else 8e9
             output_bytes=job["frames"]*job["width"]*job["height"]*3
+            if job.get("rayTraceFirst") and not job.get("raySourceJob"):
+                model_bytes+=remote_cycles.BLENDER_BYTES
+                output_bytes+=job["frames"]*job["rayWidth"]*job["rayHeight"]*3*(3 if job.get("useControls") else 1)
             profile=dict(purpose="video",networkGB=(model_bytes+total+output_bytes)/1e9,
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
@@ -142,6 +244,35 @@ def execute(jobs,job):
                 vast.upload_training_bundle(ssh,archive,remote,lease,check,progress,digest)
                 check()
                 vast.run_ssh(ssh,"cd "+remote+" && (set -C; : > launch.lock) && (nohup bash bootstrap.sh > run.log 2>&1 </dev/null &); echo started")
+        if job.get("rayTraceFirst") and not job.get("raySourceJob"):
+            # Bootstrap has generated the ray pass and waits for a locally
+            # captioned prompt; recovering it first preserves paid lighting work.
+            while True:
+                check()
+                try:
+                    raw=vast.run_ssh(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\nROOM_EXIT\n'; cat done 2>/dev/null || true")
+                    log,done=raw.rsplit(b"\nROOM_EXIT\n",1)
+                    (path/"remote-run.log").write_bytes(log)
+                    if b"RAY_READY" in log or (path/"ray-receipt.json").is_file():
+                        receipt=receive_ray_source(ssh,remote,path,job,lease,check)
+                        jobs.change(key,rayBackend="rented",rayReceipt=receipt["render"],stage="Rented CUDA ray pass verified on Mac")
+                        # Rendered visual captions are the same owner-editable
+                        # prompt as for other ray-traced sources.
+                        from photo_transform import prepare_scene_description
+                        job=prepare_scene_description(jobs,jobs.read(key))
+                        check()
+                        patch=json.dumps({k:job[k] for k in ("prompt","promptText","sceneDescription") if k in job}).encode()
+                        import base64
+                        enc=base64.b64encode(patch).decode()
+                        # Atomic manifest update, then commit admission of ML phase.
+                        command="cd "+remote+" && env/bin/python -c "+shlex.quote("import base64,json,pathlib; p=pathlib.Path('manifest.json'); d=json.loads(p.read_text()); d.update(json.loads(base64.b64decode("+repr(enc)+"))); t=p.with_suffix('.tmp'); t.write_text(json.dumps(d)); t.replace(p); pathlib.Path('inference-go').touch()")
+                        vast.run_ssh(ssh,command)
+                        break
+                    if done.strip():raise ValueError("Rented ray pass ended before source receipt: "+done.decode().strip())
+                except (vast.CloudUnavailable,subprocess.TimeoutExpired):
+                    check();lease.stop.wait(2);continue
+                jobs.change(key,stage="CUDA Cycles ray tracing frozen clip")
+                lease.stop.wait(2)
         received=valid_frames(output,job)
         while received<job["frames"]:
             check()

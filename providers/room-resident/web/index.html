@@ -474,6 +474,13 @@
           <option value="rented-wan">Rented GPU — native Wan video-to-video (RGB, no Z-Image LoRA)</option>
         </select></label>
         <p>Rented tests wait for the active rental to finish. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Native Wan does not use Z-Image LoRAs; the selected LoRA and controls apply on Mac fallback.</p>
+        <div id="media-ray-test" hidden>
+          <label><input type="checkbox" id="media-video-ray-first"> Ray trace the captured scene before inference</label>
+          <label>Ray quality <select id="media-video-ray-quality"><option value="photo">Photo quality</option><option value="video">Existing video quality</option></select></label>
+          <label>Ray samples <input type="number" id="media-video-ray-samples" min="1" step="1" value="32"></label>
+          <label>Ray resolution multiplier <input type="number" id="media-video-ray-scale" min="1" step="1" value="2"></label>
+          <p>Photo-quality light pass restores lighting bounces, denoising and higher detail; original capture remains unchanged. Uses the same rental. Mac fallback uses original video quality and resolution.</p>
+        </div>
         <label>Temporal guidance <input id="media-video-temporal" type="number" step="0.05" min="0" max="1" value="0.35"></label>
         <p id="media-video-summary" role="status"></p>
       </div>

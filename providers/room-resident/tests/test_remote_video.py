@@ -17,7 +17,7 @@ class RentedVideo(unittest.TestCase):
         self.db=sqlite3.connect(self.data/"room.sqlite");self.db.row_factory=sqlite3.Row;self.addCleanup(self.db.close)
         self.db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(self.db)
         self.db.execute("INSERT INTO photos VALUES(?,?,?)",(self.source,b"poster","renderer"))
-        roll.enqueue(self.db,self.source,1,dict(kind="video",lens="front",frames=24,fps=24,width=64,height=96))
+        roll.enqueue(self.db,self.source,1,dict(kind="video",lens="front",frames=24,fps=24,width=64,height=96,samples=8,state=dict(clock=23.4)))
         self.db.execute("UPDATE renders SET status='ready'");self.db.commit()
         roll.gallery(self.data).mkdir(exist_ok=True);(roll.gallery(self.data)/(self.source+".mp4")).write_bytes(b"fixture source")
     def queue(self,backend):
@@ -83,3 +83,66 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(row["state"],"active");self.assertTrue(row["label"].startswith("room-video-"))
         self.assertEqual(len(fake.calls),1)
         self.assertTrue(lease.finish());self.assertEqual(lease.read()["state"],"released")
+
+    def test_ray_queue_exact_quality_and_scene_prompt(self):
+        params=dict(requestId=self.key,variant="raw",videoBackend="rented-cuda",rayTraceFirst=True,rayQuality="photo",raySamples=32,rayScale=2)
+        with patch.object(self.jobs,"ensure_worker"):
+            job=self.jobs.queue_video(self.db,self.source,params)
+            self.assertEqual(self.jobs.queue_video(self.db,self.source,params)["id"],self.key)
+            with self.assertRaisesRegex(ValueError,"receipt conflict"):self.jobs.queue_video(self.db,self.source,dict(params,raySamples=48))
+        self.assertEqual((job["rayWidth"],job["rayHeight"],job["raySamples"]),(128,192,32))
+        self.assertTrue(job["describeScene"]);self.assertIsInstance(job["scenePrompt"],str)
+        self.assertEqual(job["videoBackend"],"rented-cuda")
+    def test_ray_receipt_transfer_is_checksum_bound_to_frozen_capture(self):
+        import remote_cycles as rc
+        from test_remote_cycles import packet,recording
+        path=self.data/"test-ray";path.mkdir();frozen=path/"ray-packets";frozen.mkdir()
+        source_record=recording();job=dict(frames=3,startFrame=0,rayWidth=64,rayHeight=48,raySamples=32,useControls=False,rayTraceFirst=True)
+        replay,plan=rc.clip_plan(source_record,job);rc.save_json(frozen/"plan.json",plan)
+        records=[]
+        for i in range(3):
+            file=frozen/f"{i}.bin";file.write_bytes(packet(i));records.append(rc.packet_record(file,i))
+        identity=dict(recordingDigest=rc.object_digest(replay),planDigest=rc.object_digest(plan))
+        rc.save_json(frozen/"frozen.json",dict(**identity,packets=records))
+        remote=self.data/"remote-ray";src=remote/"source";src.mkdir(parents=True)
+        frames=[]
+        for i in range(3):
+            file=src/f"{i:06d}.png";Image.new("RGB",(64,48),(i*60,90,80)).save(file)
+            frames.append(dict(index=i,bytes=file.stat().st_size,sha256=rc.digest(file)))
+        receipt=dict(**identity,render=dict(device="CUDA",samples=32,resolution=[64,48]),frames=frames)
+        rc.save_json(remote/"ray-receipt.json",receipt)
+        fake=type("Lease",(),{"stop":threading.Event()})()
+        with patch("vast_compute.run_ssh",return_value=json.dumps(receipt).encode()):
+            actual=rv.receive_ray_source(["/bin/bash","-c"],str(remote),path,job,fake,lambda:None)
+        self.assertEqual(actual,receipt)
+        self.assertTrue((path/"source/prepared.json").is_file())
+        for i in range(3):self.assertEqual(rc.digest(path/"source"/f"{i:06d}.png"),frames[i]["sha256"])
+        # A different recording identity is rejected without overwriting verified source.
+        with patch("vast_compute.run_ssh",return_value=json.dumps(dict(receipt,recordingDigest="wrong")).encode()):
+            with self.assertRaisesRegex(ValueError,"frozen capture"):rv.receive_ray_source(["/bin/bash","-c"],str(remote),path,job,fake,lambda:None)
+
+    def test_same_ray_source_reused_across_cuda_and_native_without_new_rental(self):
+        import remote_cycles as rc
+        params=dict(variant="raw",rayTraceFirst=True,rayQuality="photo",raySamples=32,rayScale=2,sampleOneSecond=True)
+        with patch.object(self.jobs,"ensure_worker"):
+            first=self.jobs.queue_video(self.db,self.source,dict(params,requestId=self.key,videoBackend="rented-cuda"))
+            second=self.jobs.queue_video(self.db,self.source,dict(params,requestId="c"*32,videoBackend="rented-wan"))
+        path=self.jobs.folder(self.key);source=path/"source";source.mkdir()
+        frames=[]
+        for i in range(first["frames"]):
+            f=source/f"{i:06d}.png";Image.new("RGB",(first["rayWidth"],first["rayHeight"]),"blue").save(f)
+            frames.append(dict(index=i,sha256=rc.digest(f),bytes=f.stat().st_size))
+        atomic_json(source/"prepared.json",dict(frames=first["frames"],startFrame=0,rayTraceFirst=True))
+        profile=dict(device="CUDA",samples=32,resolution=[first["rayWidth"],first["rayHeight"]])
+        atomic_json(path/"ray-receipt.json",dict(render=profile,frames=frames))
+        self.jobs.change(self.key,status="complete",sceneDescription="A neutral blue textile plane.")
+        reused=rv.reuse_ray_source(self.jobs,second)
+        self.assertEqual(reused["raySourceJob"],first["id"])
+        self.assertEqual(reused["rayBackend"],"reused-rented")
+        self.assertEqual(reused["sceneDescription"],"A neutral blue textile plane.")
+        dst=self.jobs.folder(second["id"])
+        self.assertTrue(os.path.samefile(source/"000000.png",dst/"source/000000.png"))
+        bundle=dst/"fixture.tar";rv.build_bundle(dst,reused,None,bundle,lambda:None)
+        with tarfile.open(bundle) as tar:
+            self.assertFalse(any(n.startswith("ray-packets/") for n in tar.getnames()))
+            self.assertFalse(json.load(tar.extractfile("manifest.json"))["rayTraceFirst"])

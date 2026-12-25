@@ -8,6 +8,13 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 export HF_HOME="$PWD/hf"
 uv venv --python 3.13 env
+run_ray() {
+  if env/bin/python -c 'import json,sys;sys.exit(0 if json.load(open("manifest.json")).get("rayTraceFirst") else 1)'; then
+    uv pip install --python env/bin/python numpy pillow
+    bash remote_cycles_bootstrap.sh
+    while [ ! -f inference-go ]; do sleep 1; done
+  fi
+}
 engine=$(env/bin/python -c 'import json;print(json.load(open("manifest.json"))["videoBackend"])')
 if [ "$engine" = "rented-cuda" ]; then
   uv pip install --python env/bin/python 'torch==2.13.0' --index-url https://download.pytorch.org/whl/cpu
@@ -21,12 +28,14 @@ mx.eval(mx.ones((32,32))@mx.ones((32,32)))
 p=snapshot_download(repo_id="filipstrand/Z-Image-Turbo-mflux-4bit",revision="b3a8f31115a11f2f9e2fa0bfbc8d78dcc3e6568b",token=False)
 Path("model").symlink_to(p,target_is_directory=True)
 PYTHON
+  run_ray
   args=()
   if [ -f primary.safetensors ]; then args+=("$PWD/primary.safetensors"); fi
   env/bin/python mflux_video_transform.py "$PWD" "$PWD/model" "${args[@]}"
 elif [ "$engine" = "rented-wan" ]; then
   uv pip install --python env/bin/python 'torch==2.13.0' 'torchvision==0.28.0' --index-url https://download.pytorch.org/whl/cu130
   uv pip install --python env/bin/python 'diffusers==0.43.0' transformers accelerate sentencepiece protobuf pillow
+  run_ray
   env/bin/python native_video_test.py "$PWD"
 else
   echo "Unknown backend" >&2; exit 2

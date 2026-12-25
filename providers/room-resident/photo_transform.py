@@ -250,6 +250,18 @@ class PhotoJobs(Jobs):
         if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
         from remote_video import backend
         selected_backend=backend(spec.get("videoBackend","local"))
+        ray_first=spec.get("rayTraceFirst",False)
+        if type(ray_first)!=bool:raise ValueError("Choose whether to render the frozen source first")
+        if ray_first and variant!="raw":raise ValueError("Ray-trace testing requires the recorded scene source")
+        ray_fields={}
+        if ray_first:
+            scale=spec.get("rayScale",2);samples=spec.get("raySamples",32);quality=spec.get("rayQuality","photo")
+            if type(scale)!=int or scale<1 or type(samples)!=int or samples<1 or quality not in ("photo","video"):
+                raise ValueError("Provide positive ray scale, ray samples and quality")
+            ray_fields=dict(rayTraceFirst=True,rayScale=scale,raySamples=samples,rayQuality=quality,
+                            rayWidth=item["width"]*scale,rayHeight=item["height"]*scale)
+        else:ray_fields=dict(rayTraceFirst=False)
+
         sample=spec.get('sampleOneSecond',False)
         if type(sample)!=bool:raise ValueError('Invalid sample selection')
         start=0;count=min(item['fps'],item['frames']) if sample else item['frames']
@@ -267,7 +279,7 @@ class PhotoJobs(Jobs):
             prior=self.read(key)
             settings=dict(text=prior.get("promptText",DEFAULT_PROMPT),includeTrigger=prior.get("includeTrigger",True))
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
-        scene_prompt=self.scene_prompt_for(variant,key)
+        scene_prompt=self.scene_prompt_for("rendered" if ray_first else variant,key)
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         depth=spec.get("depthStrength",.8);pose=spec.get("poseStrength",.8);temporal=spec.get("temporalStrength",.35)
         if any(type(v) not in (int,float) or not math.isfinite(v) for v in (depth,pose,temporal)) or not 0<=temporal<=1:raise ValueError("Invalid depth, pose or temporal blend")
@@ -283,15 +295,15 @@ class PhotoJobs(Jobs):
         now=time.time()
         selection=self.imported_selection(key,spec)
         trained_weight=self.trained_adapter_weight(key)
-        spec_fields=dict(importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else (DEFAULT_SCENE_PROMPT if variant=="rendered" else None) if k=="scenePrompt" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
+                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k=="rayTraceFirst" else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else (DEFAULT_SCENE_PROMPT if variant=="rendered" else None) if k=="scenePrompt" else None)==v for k,v in spec_fields.items()):return job
+                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else False if k=="rayTraceFirst" else (DEFAULT_SCENE_PROMPT if variant=="rendered" or ray_first else None) if k=="scenePrompt" else None)==v for k,v in spec_fields.items()):return job
             path.mkdir(mode=0o700)
             try:
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
@@ -300,7 +312,7 @@ class PhotoJobs(Jobs):
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
-                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
+                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -585,7 +597,7 @@ def worker(data,mode="normal"):
                         time.sleep(2)
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
-                    job=prepare_scene_description(jobs,job)
+                    if mode!="remote" or not job.get("rayTraceFirst"):job=prepare_scene_description(jobs,job)
                     if mode=="remote":
                         import remote_video,vast_compute
                         try:
