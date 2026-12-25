@@ -94,6 +94,35 @@ class ParallelCaptions(unittest.TestCase):
         self.assertEqual(requests[2],('blue fixture','Factual prompt'))
         self.assertEqual(self.lib._read(self.source)['frames'][0]['caption'],'rented success')
         self.assertEqual(self.lib.claim_caption('local')['key'][2],1)
+    def test_setup_failure_retains_sanitized_host_logs_before_release(self):
+        service=SimpleNamespace(data=self.data,training=self.lib,stop=threading.Event())
+        rental=rc.Captions(service);key='d'*32;folder=rental.root/key;folder.mkdir()
+        rental.state=dict(id=key,phase='preparing',completed=0)
+        order=[]
+        class FakeLease:
+            def __init__(self,settings,path):self.settings=settings;self.stop=threading.Event()
+            def create(self,job,profile):pass
+            def wait_ready(self,independent=False):return {}
+            def read(self):return dict(deadline=time.time()+90,gpu='fixture-CUDA')
+            def finish(self):order.append('release');return True
+        def ssh(_,command,**kw):
+            if 'ROOM_FILE' in command:
+                order.append('diagnostic')
+                return b'ROOM_FILE done\n1\nROOM_FILE bootstrap.log\nunsupported fixture flag\nAuthorization: Bearer secret123\nhttps://fixture.test/x?token=secret456\ndata:image/jpeg;base64,ABCDEF'
+            if 'health' in command:return b'failed'
+            return b''
+        with patch.object(rc,'model_files',return_value=[(n,'a'*64,1) for n in rc.FILES]),patch.object(rc.vast,'Lease',FakeLease),patch.object(rc.vast,'ssh_args',return_value=[]),patch.object(rc.vast,'run_ssh',side_effect=ssh):
+            rental.run(key,folder)
+        self.assertEqual(order,['diagnostic','release'])
+        status=rental.status()
+        self.assertEqual(status['errorType'],'CloudUnavailable')
+        self.assertIn('CUDA model or projector bootstrap failed',status['error'])
+        diagnostic=json.loads((folder/'setup-diagnostics.json').read_text())
+        logs=diagnostic['hostSetupLogs']
+        self.assertIn('unsupported fixture flag',logs)
+        self.assertNotIn('secret123',logs);self.assertNotIn('secret456',logs);self.assertNotIn('ABCDEF',logs)
+        self.assertIn('[redacted]',logs)
+        self.assertEqual(diagnostic['errorType'],'CloudUnavailable')
     def test_lease_discovery_caption_and_exact_wire_prompt(self):
         run=self.data/'mflux-training'/'rented-caption-runs'/'c'
         run.mkdir(parents=True);(run/'vast-lease.json').write_text('{}')

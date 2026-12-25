@@ -1,6 +1,6 @@
 """One separately authorized parallel caption rental; Mac owns all claims."""
 from __future__ import annotations
-import hashlib,io,json,math,os,shlex,subprocess,threading,time,uuid
+import hashlib,io,json,math,os,re,shlex,subprocess,threading,time,uuid
 from pathlib import Path
 import brain,training_caption
 import vast_compute as vast
@@ -30,22 +30,22 @@ def model_files(data):
 
 def bootstrap(files):
     """Pin official CUDA binary and verify exact GGUF/projector before launch."""
-    commands=['set -eu','umask 077','command -v curl >/dev/null && command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates python3)','mkdir -p runtime']
+    commands=['set -eu','umask 077',"trap 'rc=$?; printf \\\"exit=%s command=%s\\\\n\\\" \\\"$rc\\\" \\\"$BASH_COMMAND\\\" > setup-failure; exit \\\"$rc\\\"' ERR","printf 'ROOM_SETUP dependencies\\n'",'command -v curl >/dev/null && command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates python3)','mkdir -p runtime']
     for name,sha,_ in ASSETS:
         url=f'https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/{name}'
-        commands.extend([f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
+        commands.extend([f'printf "ROOM_SETUP download %s\\n" {shlex.quote(name)}',f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
                          f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -',f'tar -xzf {shlex.quote(name)} -C runtime'])
-    commands.extend(['server=$(find runtime -type f -name llama-server -print -quit); test -n "$server"',
+    commands.extend(["printf 'ROOM_SETUP CUDA discovery and CLI verification\\n'",'server=$(find runtime -type f -name llama-server -print -quit); test -n "$server"',
                      'export LD_LIBRARY_PATH="$(find "$(pwd)/runtime" -type f -name "*.so*" -exec dirname {} \\; | sort -u | paste -sd: -):${LD_LIBRARY_PATH:-}"',
                      '"$server" --list-devices > devices.log 2>&1; grep -q CUDA devices.log' ])
     commands.extend(['"$server" --version > version.log 2>&1','"$server" --help > help.log 2>&1'])
     for flag in ('--mmproj','--reasoning','--reasoning-budget','--gpu-layers','--ctx-size','--parallel','--alias','--no-webui'):
-        commands.append('grep -q -- '+shlex.quote(flag)+' help.log')
+        commands.append('printf "ROOM_SETUP verify flag %s\\n" '+shlex.quote(flag));commands.append('grep -q -- '+shlex.quote(flag)+' help.log')
     for name,sha,_ in files:
         url=f'https://huggingface.co/{REPO}/resolve/{REVISION}/{PUBLISHED[name][0]}'
-        commands.extend([f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
+        commands.extend([f'printf "ROOM_SETUP download %s\\n" {shlex.quote(name)}',f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
                          f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -'])
-    commands.extend(['exec "$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
+    commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",'exec "$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
                      ' --host 127.0.0.1 --port 18790 --alias '+MODEL+' --gpu-layers 999 --ctx-size 32768 --parallel 1 --reasoning off --reasoning-budget 0 --no-webui'])
     return '\n'.join(commands)+'\n'
 
@@ -153,6 +153,31 @@ def request(ssh,image,context,prompt,timeout,*,remote,identity,check=None):
         elif status!='running':raise RemoteCaptionFailed('Unknown rented caption receipt state')
         time.sleep(min(1.,remaining()))
 
+def sanitize_diagnostic(value):
+    text=str(value)
+    text=re.sub(r'(https?://[^\s?]+)\?[^\s]+',r'\1?[redacted]',text)
+    text=re.sub(r'(?i)(authorization\s*[:=]\s*(?:bearer\s+)?|(?:api[-_]?key|token|secret|password)\s*[:=]\s*)[^\s,;]+',r'\1[redacted]',text)
+    text=re.sub(r'data:[^\s,]+;base64,[A-Za-z0-9+/=]+','[image data omitted]',text)
+    return text.replace(chr(13),'\n')
+
+
+def capture_setup_diagnostic(folder,ssh,remote,lease,phase,error):
+    receipt=dict(phase=phase,errorType=type(error).__name__,error=sanitize_diagnostic(error),at=time.time())
+    # Local status retains the exact sanitized exception even if the provider
+    # already stopped the host. Never request logs after real images begin.
+    if phase=='loading' and ssh is not None and remote is not None:
+        try:
+            remaining=lease.read()['deadline']-time.time() if lease and lease.read() else 0
+            if remaining<=0:raise ValueError('Rental budget expired before diagnostic retrieval')
+            command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log devices.log version.log help.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
+            raw=vast.run_ssh(ssh,command,timeout=min(30,remaining))
+            receipt['hostSetupLogs']=sanitize_diagnostic(raw.decode(errors='replace'))
+        except Exception as exc:
+            receipt['hostSetupLogsUnavailable']=sanitize_diagnostic(type(exc).__name__+': '+str(exc))
+    atomic_json(Path(folder)/'setup-diagnostics.json',receipt)
+    return receipt
+
+
 class Captions:
     def __init__(self,service):
         self.service=service;self.training=service.training;self.root=self.training.root/'rented-caption-runs'
@@ -198,7 +223,7 @@ class Captions:
         if lease.stop.is_set() or time.time()>=lease.read()['deadline']:raise vast.CloudUnavailable('Rented caption budget exhausted')
         return max(1,math.floor(lease.read()['deadline']-time.time()))
     def run(self,key,folder):
-        lease=None;claim=None
+        lease=None;claim=None;ssh=None;remote=None
         try:
             files=model_files(self.service.data)
             if self.stop.is_set() or not self.training.caption_pending():raise vast.Handoff()
@@ -264,7 +289,19 @@ class Captions:
             self.update(phase='complete',current=None)
         except vast.Handoff:self.update(phase='stopped',current=None)
         except Exception as e:
-            self.update(phase='stopped' if self.stop.is_set() or self.service.stop.is_set() else 'failed',error=type(e).__name__,failedDuring=self.state.get('phase'),current=None)
+            phase=self.state.get('phase')
+            # Keep the exact safe provider/CLI diagnostic before lease teardown.
+            # User-media inference logs are intentionally never collected.
+            if phase in ('preparing','renting','loading'):
+                try:capture_setup_diagnostic(folder,ssh,remote,lease,phase,e)
+                except Exception as exc:self.update(diagnosticUnavailable=sanitize_diagnostic(type(exc).__name__+': '+str(exc)))
+            detail=sanitize_diagnostic(e) if phase in ('preparing','renting','loading') else type(e).__name__
+            # Caption failures can contain user content in raw exception
+            # strings; the receipt helper reports only explicit server errors.
+            if isinstance(e,RemoteCaptionFailed):detail=sanitize_diagnostic(e)
+            self.update(phase='stopped' if self.stop.is_set() or self.service.stop.is_set() else 'failed',
+                        error=type(e).__name__+(': '+detail if detail and detail!=type(e).__name__ else ''),
+                        errorType=type(e).__name__,failedDuring=phase,current=None)
         finally:
             if claim:self.training.finish_caption(claim,retry=True)
             if lease:
