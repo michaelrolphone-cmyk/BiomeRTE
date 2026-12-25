@@ -62,7 +62,12 @@ assert(ids['media-prompt-preview'].textContent.includes('Neutral custom prompt, 
 await ids['media-prompt-save'].onclick();assert.equal(item.imagePrompt.text,'Neutral custom prompt, exactly.');assert.equal(item.imagePrompt.includeTrigger,false);
 await ids['media-transform'].onclick();
 const custom=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
-assert.equal(custom.promptText,'Neutral custom prompt, exactly.');assert.equal(custom.includeTrigger,false);assert.equal(custom.useControls,true);assert.equal(custom.depthStrength,.8);
+assert.equal(custom.promptText,undefined);assert.equal(custom.includeTrigger,undefined);assert.equal(custom.useControls,true);assert.equal(custom.depthStrength,.8);
+item.transformJobs=[];gallery.open(id);await wait(10);
+ids['media-prompt-text'].value='One deliberate per-image override';ids['media-prompt-text'].oninput();
+await ids['media-transform'].onclick();
+const override=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(override.promptText,'One deliberate per-image override');assert.equal(override.includeTrigger,false);
 await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
 console.log('PASS source selection, checkpoint tests, editable exact prompt and delete receipt');
 
@@ -77,7 +82,7 @@ ids['media-video-source'].value='rendered';ids['media-video-source'].oninput();i
 const sample=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sample.variant,'rendered');assert.equal(sample.sampleOneSecond,true);assert.equal(sample.useControls,false);
 console.log('PASS whole video conversion for both sources, pose/depth and temporal guidance');
 
-item.status='ready';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);assert.equal(ids['media-delete'].textContent,'Delete this video');await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
+item.status='ready';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);assert.equal(ids['media-delete'].textContent,'Delete ray-traced video');await ids['media-delete'].onclick();assert(requests.some(x=>x.path.endsWith('/delete')));
 item.status='rendering';gallery.open(id);await wait(10);assert.equal(ids['media-delete'].hidden,false);
 console.log('PASS video delete and active-render delete controls');
 
@@ -88,3 +93,8 @@ item.kind='photo';item.status='ready';item.frames=1;item.transformJobs=[];item.p
 gallery.open(id);await wait(10);await ids['media-transform'].onclick();
 const imported=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(imported.importedLoras,undefined);
 console.log('PASS camera roll leaves shared imported LoRAs to server defaults');
+
+item.variant='photorealistic';item.preRender=false;item.sceneDescription='A blue panel';item.generationPrompt='Base prompt, A blue panel';gallery.open(id);await wait(10);
+assert.equal(ids['media-used-prompt'].hidden,false);assert(ids['media-used-prompt'].textContent.includes('Scene description: A blue panel'));
+assert(ids['media-used-prompt'].textContent.includes('Base prompt, A blue panel'));
+console.log('PASS generated scene caption and effective prompt visible');

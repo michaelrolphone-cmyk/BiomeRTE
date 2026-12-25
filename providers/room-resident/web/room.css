@@ -395,3 +395,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .roll-variant{position:relative;min-width:0}.roll-variant[hidden]{display:none}.roll-variant .roll-tile{width:100%}
 
 #training-image-prompt{display:block;width:100%;box-sizing:border-box;resize:vertical}
+
+#media-used-prompt{flex:1 0 100%;min-width:0;overflow-wrap:anywhere}

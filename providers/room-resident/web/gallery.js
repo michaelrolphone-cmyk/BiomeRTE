@@ -437,6 +437,7 @@ export function mountGallery(api){
       view.controlOption=option;
     }
     if(mediaWork){const active=(item.transformJobs||[]).filter(transforming);mediaWork.hidden=!active.length;mediaWork.replaceChildren(...active.map(job=>workRow(transformTitle(job),transformDetail(job),transformFraction(job))));}
+    if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?(item.sceneDescription?'Scene description: '+item.sceneDescription+'\n\n':'')+'Prompt used to create this '+item.kind+': '+item.generationPrompt:''}
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
     if(promptText){
       const current=item.imagePrompt;
@@ -448,7 +449,6 @@ export function mountGallery(api){
         if(!view.promptStatusInitialized){view.promptStatusInitialized=true;promptStatus.textContent=''}
       }
     }
-    if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?'Prompt used to create this photo: '+item.generationPrompt:''}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
     const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===variant&&(!isVideo||!!j.sampleOneSecond===!!view.sampleOneSecond));

@@ -262,7 +262,7 @@ class PhotoJobs(Jobs):
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
-                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
+                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -348,7 +348,7 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Checkpoint {checkpoint_target} selected; waiting for safe training handoff" if requested is not None else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
@@ -417,6 +417,42 @@ def prepare_checkpoint(jobs,job):
                 continue
         return
 
+def prepare_scene_description(jobs,job):
+    """Caption actual immutable lighting output before acquiring MFLUX memory."""
+    if not job.get("describeScene") or job.get("sceneDescription"):return job
+    from types import SimpleNamespace
+    import training_caption
+    key=job["id"];path=jobs.folder(key)
+    if jobs.read(key).get("stopRequested"):raise Stopped()
+    jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description")
+    if job.get("transformKind")=="video":
+        import video_transform
+        # Reuse the exact prepared RGB frames that inference will consume.
+        video_transform.prepare(jobs,job)
+        n=job["frames"]
+        indices=sorted({0,(n-1)//2,n-1})
+        images=[(path/"source"/f"{i:06d}.png").read_bytes() for i in indices]
+    else:
+        images=[(path/"input.jpg").read_bytes()]
+    if jobs.read(key).get("stopRequested"):raise Stopped()
+    def admitted():
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        jobs.change(key,status="running",stage="Qwen describing ray-traced source")
+    jobs.change(key,status="waiting",stage="Waiting for Qwen vision model")
+    try:
+        description=training_caption.describe_scene(SimpleNamespace(data=jobs.data),images,on_admitted=admitted).strip()
+        if not description:raise ValueError("Empty scene description")
+    except Stopped:raise
+    except Exception as exc:
+        if jobs.read(key).get("stopRequested"):raise Stopped() from exc
+        raise ValueError("Scene description failed: "+str(exc)) from exc
+    if jobs.read(key).get("stopRequested"):raise Stopped()
+    # Derive from the immutable base text, not the previous effective prompt.
+    base=job.get("promptText",DEFAULT_PROMPT)
+    combined=base+("\n\n" if base else "")+description
+    prompt=effective_prompt(combined,job.get("trigger",""),job.get("includeTrigger",True))
+    return jobs.change(key,sceneDescription=description,prompt=prompt,stage="Scene described; waiting for MFLUX")
+
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
     if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
@@ -458,7 +494,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
@@ -497,6 +533,7 @@ def worker(data,mode="normal"):
                         time.sleep(2)
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
+                    job=prepare_scene_description(jobs,job)
                     sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
                     from model_runtime import ModelRuntime
                     def progress(event):
