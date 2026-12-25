@@ -124,7 +124,7 @@ def queue_ready(world,data,*,handoff=None):
                     # current production backend at admission without altering
                     # the existing immutable capture or previously queued jobs.
                     if plan["kind"]=="video":
-                        spec.update(videoBackend="rented-wan",productionVideo=True,referenceMotion="depth")
+                        spec.update(videoBackend="rented-wan",productionVideo=True,referenceMotion="depth",appearanceKeyframes=True)
                     job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec)
                     if job["id"]!=key:raise ValueError("Pipeline receipt conflict")
                 plan["autoPipelineQueued"]=True

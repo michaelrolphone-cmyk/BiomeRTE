@@ -94,7 +94,7 @@ def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -119,6 +119,11 @@ def build_bundle(path,job,adapter,archive,check):
         from native_video_test import verified_reference
         if is_cuda:raise ValueError("Native Wan reference cannot be supplied to CUDA Z-Image")
         entries.append((verified_reference(path,job),"reference.png"))
+    if job.get("appearanceKeyframes"):
+        from native_video_test import verified_keyframes
+        if is_cuda:raise ValueError("Native Wan keyframes cannot be supplied to CUDA Z-Image")
+        for i,file in verified_keyframes(path,job).items():
+            if i:entries.append((file,f"keyframes/{i:06d}.png"))
     if is_cuda:
         # Restored CUDA outputs seed the same temporal continuation.
         count=min(valid_frames(path/"generated",job),int(job.get("remoteFramesCompleted",0)))
@@ -459,19 +464,23 @@ def execute(jobs,job):
             if job.get("referenceMotion"):
                 if (proof.get("motionMode")!=job["referenceMotion"] or proof.get("motionReceiptDigest")!=job["motionReceipt"]["digest"]):
                     raise ValueError("The inferred motion input did not match the pinned control sequence")
-                reference_index=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
-                last_pixels=None
-                for row,(a,b,skip,n) in zip(rows,windows):
-                    expected=0 if job.get("productionVideo") and a>0 else reference_index-a if a<=reference_index<b else None
-                    expected_pixels=last_pixels if job.get("productionVideo") and a>0 else row.get("referencePixelsSha256")
-                    if (row.get("anchorIndex")!=expected or not row.get("otherMasksWhite") or
-                        (expected is not None and (row.get("anchorMask")!=[0,0] or
-                         row.get("anchorPixelsSha256")!=expected_pixels or not row.get("anchorPixelsSha256")))):
-                        raise ValueError("The actual Wan call did not apply the requested appearance keyframe mask")
-                    last_pixels=row.get("lastPixelsSha256")
-                    if job.get("productionVideo") and not last_pixels:raise ValueError("Missing native overlap receipt")
+                if job.get("appearanceKeyframes"):
+                    from native_video_test import verified_keyframe_proof
+                    verified_keyframe_proof(path,job,proof)
+                else:
+                    reference_index=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
+                    last_pixels=None
+                    for row,(a,b,skip,n) in zip(rows,windows):
+                        expected=0 if job.get("productionVideo") and a>0 else reference_index-a if a<=reference_index<b else None
+                        expected_pixels=last_pixels if job.get("productionVideo") and a>0 else row.get("referencePixelsSha256")
+                        if (row.get("anchorIndex")!=expected or not row.get("otherMasksWhite") or
+                            (expected is not None and (row.get("anchorMask")!=[0,0] or
+                             row.get("anchorPixelsSha256")!=expected_pixels or not row.get("anchorPixelsSha256")))):
+                            raise ValueError("The actual Wan call did not apply the requested appearance keyframe mask")
+                        last_pixels=row.get("lastPixelsSha256")
+                        if job.get("productionVideo") and not last_pixels:raise ValueError("Missing native overlap receipt")
             atomic_json(path/"reference-inference-receipt.json",proof)
-            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")))
+            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")),**({"keyframeInferenceVerified":True} if job.get("appearanceKeyframes") else {}))
         if native:
             # Do not mix a partial native clip with Z-Image fallback frames.
             generated=path/"generated";generated.mkdir(exist_ok=True)
@@ -481,7 +490,7 @@ def execute(jobs,job):
         if valid_frames(path/"generated",job)!=job["frames"]:raise ValueError("Incomplete remote output")
         import studio
         jobs.change(key,executionBackend="rented",actualVideoBackend=engine,remoteFramesCompleted=job["frames"],
-                    model=(("Wan VACE 1.3B (LoRA anchor + "+job["referenceMotion"]+")") if job.get("referenceMotion") else WAN_REFERENCE_MODEL if job.get("referenceReceipt") else WAN_MODEL) if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
+                    model=(("Wan VACE 1.3B (LoRA "+("keyframes" if job.get("appearanceKeyframes") else "anchor")+" + "+job["referenceMotion"]+")") if job.get("referenceMotion") else WAN_REFERENCE_MODEL if job.get("referenceReceipt") else WAN_MODEL) if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
                     remoteDurationSeconds=round(time.time()-start,2))
         studio.encode(path/"generated",dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))
         return True

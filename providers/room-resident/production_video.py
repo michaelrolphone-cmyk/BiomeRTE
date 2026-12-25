@@ -13,14 +13,20 @@ def caption_priority(jobs,job):
     time.sleep(2)
     return True
 
+def scene_indices(job):
+    n=job["frames"];return sorted({job["startFrame"],job["startFrame"]+(n-1)//2,job["startFrame"]+n-1})
+
 def scene_inputs(jobs,job,check):
     """Decode only the selected three scene observations, never a framewise ML video."""
+    return decode_inputs(jobs,job,check,scene_indices(job),"appearance-inputs")
+
+def decode_inputs(jobs,job,check,indices,folder_name):
+    """Decode exact selected shutter frames from the existing ray-lit capture."""
     from PIL import Image
     import studio
     from mflux_jobs import atomic_json
-    path=jobs.folder(job["id"]);folder=path/"appearance-inputs";folder.mkdir(exist_ok=True)
+    path=jobs.folder(job["id"]);folder=path/folder_name;folder.mkdir(exist_ok=True)
     source=path/"original.mp4";source_sha=digest(source)
-    n=job["frames"];indices=sorted({job["startFrame"],job["startFrame"]+(n-1)//2,job["startFrame"]+n-1})
     files=[folder/f"{i:06d}.png" for i in range(len(indices))]
     marker=folder/"prepared.json"
     if marker.is_file():
@@ -51,11 +57,85 @@ def appearance_settings(path,job,adapter,source_sha,first_sha):
                 adapterLayers=selected,seed=job["seed"],steps=job["steps"],strength=job["strength"],
                 resolution=[job["width"],job["height"]])
 
+def prepare_keyframes(jobs,job,check,adapter):
+    from PIL import Image
+    from mflux_jobs import atomic_json
+    from photo_transform import prepare_scene_description,render_rgb_image
+    from native_video_test import verified_keyframes,keyframe_indices,motion_digest
+    path=jobs.folder(job["id"]);key=job["id"]
+    check()
+    if job.get("keyframeReceipt"):
+        verified_keyframes(path,job)
+        return job
+    relative=keyframe_indices(job["frames"])
+    absolute=[job["startFrame"]+i for i in relative]
+    captions=scene_indices(job)
+    needed=sorted(set(absolute+captions))
+    files,source_sha=decode_inputs(jobs,job,check,needed,"keyframe-inputs")
+    inputs=dict(zip(needed,files))
+    if caption_priority(jobs,job):return None
+    job=prepare_scene_description(jobs,job,priority=False,scene_images=[inputs[i] for i in captions])
+    if caption_priority(jobs,job):return None
+    folder=path/"keyframes";folder.mkdir(exist_ok=True)
+    config=appearance_settings(path,job,adapter,source_sha,None)
+    config.pop("sourceFrame");config.pop("sourceImageSha256")
+    rows=[];first=None
+    for i in relative:
+        check()
+        src=folder/f"{i:06d}.initial.png"
+        with Image.open(inputs[job["startFrame"]+i]) as im:
+            im.convert("RGB").resize((job["width"],job["height"]),Image.Resampling.LANCZOS).save(src)
+        expected=dict(config,index=i,sourceFrame=job["startFrame"]+i,sourceImageSha256=digest(src))
+        dest=folder/f"{i:06d}.png";marker=folder/f"{i:06d}.json"
+        if marker.is_file():
+            saved=json.loads(marker.read_text())
+            if any(saved.get(k)!=v for k,v in expected.items()) or not dest.is_file() or digest(dest)!=saved.get("sha256"):
+                raise ValueError("Saved appearance keyframe differs from its queued settings")
+            with Image.open(dest) as im:
+                if list(im.size)!=config["resolution"]:raise ValueError("Saved appearance keyframe dimensions changed")
+                im.verify()
+        else:
+            if caption_priority(jobs,job):return None
+            sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
+            from model_runtime import ModelRuntime
+            def waiting(event):
+                check();jobs.change(key,status="waiting",stage=f"Waiting for Mac image memory: {len(rows)}/{len(relative)} appearance keyframes saved; no rental active")
+            waiting({})
+            os.environ["HF_HUB_OFFLINE"]="1"
+            with ModelRuntime().slot("image",progress=waiting):
+                check()
+                from auto_media_pipeline import prioritized_caption_batches
+                if prioritized_caption_batches(jobs.data):
+                    jobs.change(key,status="waiting",stage="Owner prioritized training captions; no video rental started")
+                    return None
+                jobs.change(key,status="running",stage=f"Generating LoRA appearance keyframe {len(rows)+1}/{len(relative)} on Mac; no rental active")
+                temp=folder/f"{i:06d}.partial.png"
+                render_rgb_image(jobs,job,src,temp,adapter)
+                check()
+                with Image.open(temp) as im:
+                    if list(im.size)!=config["resolution"]:raise ValueError("Appearance keyframe output resolution differs")
+                    im.verify()
+                temp.replace(dest)
+                saved=dict(expected,sha256=digest(dest),jobId=key)
+                atomic_json(marker,saved)
+        if i==0:first=saved
+        rows.append({k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")})
+        jobs.change(key,keyframesPrepared=len(rows),keyframesTotal=len(relative),stage=f"Verified {len(rows)}/{len(relative)} appearance keyframes on Mac; no rental active")
+    ref=path/"reference.png"
+    if ref.exists():
+        if digest(ref)!=first["sha256"]:raise ValueError("Existing identity reference differs from first keyframe")
+    else:os.link(folder/"000000.png",ref)
+    receipt=dict(sourceCaptureId=job["sourceCaptureId"],startFrame=job["startFrame"],frameCount=job["frames"],fps=job["fps"],configuration=config,keyframes=rows)
+    receipt["digest"]=motion_digest(receipt)
+    verified_keyframes(path,dict(job,referenceReceipt=first,keyframeReceipt=receipt))
+    return jobs.change(key,referenceReceipt=first,keyframeReceipt=receipt,stage=f"Verified {len(relative)} appearance keyframes and aligned depth; ready for video rental")
+
 def prepare(jobs,job,check,adapter):
     from PIL import Image
     from mflux_jobs import atomic_json
     from photo_transform import prepare_scene_description,render_rgb_image
     from native_video_test import verified_reference
+    if job.get("appearanceKeyframes"):return prepare_keyframes(jobs,job,check,adapter)
     path=jobs.folder(job["id"]);key=job["id"]
     check()
     if job.get("referenceReceipt"):

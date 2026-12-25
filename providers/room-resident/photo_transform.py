@@ -366,6 +366,9 @@ class PhotoJobs(Jobs):
         reference_job=spec.get("referenceJob")
         if production and reference_job:raise ValueError("Production video prepares its own first frame")
         reference_fields={"productionVideo":True} if production else {}
+        keyframes=spec.get("appearanceKeyframes",False)
+        if type(keyframes)!=bool or keyframes and not production:raise ValueError("Appearance keyframes require an automatic production video")
+        if keyframes:reference_fields["appearanceKeyframes"]=True
         if reference_job is not None:
             reference_job=check_id(reference_job)
             reference_frame=spec.get("referenceFrame",start)
@@ -436,7 +439,7 @@ class PhotoJobs(Jobs):
                     os.link(roll.control_path(self.data,item),path/'original.controls.zip')
                 job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
                 if production:
-                    job.update(model="Wan VACE 1.3B (LoRA anchor + depth)",stage="Queued full depth-guided native video")
+                    job.update(model="Wan VACE 1.3B (LoRA keyframes + depth)" if keyframes else "Wan VACE 1.3B (LoRA anchor + depth)",stage="Queued full depth-guided native video")
                 if reference_job:
                     from remote_video import pin_reference
                     ref,receipt=pin_reference(self,job,path)

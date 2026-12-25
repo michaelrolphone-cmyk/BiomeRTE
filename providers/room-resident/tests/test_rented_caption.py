@@ -420,3 +420,86 @@ class IndependentConcurrentReceipts(unittest.TestCase):
             self.assertEqual(values,['blue fixture']*8);self.assertEqual(peak,8);self.assertEqual(hits,8)
             self.assertEqual(len(list(root.glob('requests/*/receipt.json'))),8)
             self.assertFalse(list(root.glob('requests/*/request.json')))
+
+
+class IndependentFrameFailures(unittest.TestCase):
+    def fixture(self,tmp,count=12):
+        data=pathlib.Path(tmp);lib=TrainingLibrary(data);lib._start_caption_worker=lambda:None
+        source_id='a'*32;job_id='b'*32;source=lib.sources/source_id;source.mkdir();(source/'frames').mkdir()
+        for i in range(count):Image.new('RGB',(64,64),'blue').save(source/'frames'/f'{i}.jpg')
+        pending=[dict(index=i,rotation=0) for i in range(count)]
+        lib._write(source,dict(id=source_id,status='ready',frames=[dict(index=i,selected=True,caption='',rotation=0) for i in range(count)],
+                              captionJob=dict(id=job_id,status='queued',pending=pending,total=count,completed=0,skipped=0,errors=[],prompt='Factual prompt')))
+        rental=rc.Captions(SimpleNamespace(data=data,training=lib,stop=threading.Event()))
+        run='c'*32;folder=rental.root/run;folder.mkdir();rental.state=dict(id=run,phase='captioning',completed=0)
+        allowed={(source_id,job_id,i['index']):dict(i) for i in pending}
+        lease=SimpleNamespace(stop=threading.Event(),read=lambda:dict(deadline=time.time()+90))
+        return lib,source,rental,folder,allowed,lease
+
+    def test_invalid_model_result_and_frame_claim_defer_only_their_own_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib,source,rental,folder,allowed,lease=self.fixture(tmp)
+            original=lib._oriented;lock=threading.Lock();calls=[]
+            def oriented(path,rotation):
+                if pathlib.Path(path).stem=='10':raise OSError('private sentinel not stored')
+                return original(path,rotation)
+            def request(*args,**kwargs):
+                with lock:
+                    calls.append(kwargs['identity']);first=len(calls)==1
+                if first:raise rc.CaptionResultInvalid('incomplete_caption','length')
+                return 'valid independent caption'
+            with patch.object(lib,'_oriented',side_effect=oriented),patch.object(rc,'request',side_effect=request):
+                self.assertEqual(rental.work_slots([], '/fixture',lease,allowed,8,8),'complete')
+            self.assertEqual(len(calls),11) # one claim failed before inference; no duplicate compute
+            self.assertEqual(len(set(calls)),11)
+            self.assertEqual(rental.status()['completed'],10);self.assertEqual(rental.status()['deferredLocal'],2)
+            receipts=[json.loads(f.read_text()) for f in (folder/'item-failures').glob('*.json')]
+            self.assertEqual(len(receipts),2)
+            output=next(x for x in receipts if x['stage']=='model_output')
+            claim=next(x for x in receipts if x['stage']=='frame')
+            self.assertEqual(output['finishReason'],'length');self.assertEqual(output['reason'],'incomplete_caption')
+            self.assertEqual(claim['reason'],'frame_claim_image_failed');self.assertEqual(claim['frameErrorType'],'OSError')
+            self.assertEqual(claim['index'],10);self.assertTrue(all(x['disposition']=='local_retry' for x in receipts))
+            self.assertNotIn('private sentinel',json.dumps(receipts));self.assertNotIn('valid independent caption',json.dumps(receipts))
+            r=lib._read(source);indices={x['index'] for x in r['captionJob']['pending']}
+            self.assertEqual(indices,{x['index'] for x in receipts});self.assertEqual(r['captionJob']['errors'],[])
+            for item in receipts:self.assertNotIn((item['source'],item['job'],item['index']),allowed)
+            self.assertFalse(r['captionJob'].get('remoteCurrents'))
+            while (local:=lib.claim_caption('local')) is not None:
+                self.assertTrue(lib.finish_caption(local,'local completion'))
+            self.assertEqual(lib._read(source)['captionJob']['completed'],12)
+
+    def test_unspecified_valueerror_still_drains_and_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib,source,rental,folder,allowed,lease=self.fixture(tmp)
+            lock=threading.Lock();calls=[]
+            def request(*args,**kwargs):
+                with lock:
+                    calls.append(kwargs['identity']);first=len(calls)==1
+                if first:raise ValueError('private unknown detail must not persist')
+                return 'valid caption'
+            with patch.object(rc,'request',side_effect=request):
+                with self.assertRaises(ValueError):rental.work_slots([], '/fixture',lease,allowed,2,8)
+            self.assertLessEqual(len(calls),2)
+            self.assertEqual(rental.status().get('deferredLocal',0),0)
+            receipt=json.loads(next((folder/'item-failures').glob('*.json')).read_text())
+            self.assertEqual(receipt['errorType'],'ValueError');self.assertEqual(receipt['stage'],'request')
+            self.assertEqual(receipt['disposition'],'local_retry_and_drain')
+            self.assertNotIn('private unknown detail',json.dumps(receipt))
+            self.assertIsNotNone(lib.claim_caption('local'))
+
+    def test_model_receipt_types_and_image_preprocessing_boundary(self):
+        for body,reason,finish in (
+            (b'{"choices":[{"finish_reason":"length","message":{"content":"private partial"}}]}','incomplete_caption','length'),
+            (b'{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}','empty_caption','stop'),
+            (b'{"choices":[{"finish_reason":"private unusual value","message":{"content":"secret"}}]}','incomplete_caption','unexpected'),
+            (b'{"choices":[]}','missing_caption_choice','missing'),
+            (b'{"choices":[{"finish_reason":"stop","message":{"content":null}}]}','invalid_caption_content','stop'),
+        ):
+            with self.assertRaises(rc.CaptionResultInvalid) as exc:rc.parse_caption(body)
+            self.assertEqual(exc.exception.reason,reason);self.assertEqual(exc.exception.finish_reason,finish)
+            self.assertNotIn('private',str(exc.exception))
+        self.assertEqual(rc.parse_caption(b'{"choices":[{"finish_reason":"stop","message":{"content":"blue fixture"}}]}'),'blue fixture')
+        with patch.object(rc.vast,'run_ssh') as ssh:
+            with self.assertRaises(rc.CaptionFrameInvalid) as exc:rc.request([],b'not a jpeg','','fixture',20,remote='/fixture',identity='bad-frame')
+            self.assertEqual(exc.exception.reason,'frame_image_preprocessing_failed');ssh.assert_not_called()

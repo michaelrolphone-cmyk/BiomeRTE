@@ -17,10 +17,22 @@ def image_parts(images,request_text):
         parts.append(dict(type='image_url',image_url={'url':uri}))
     return parts
 
+class CaptionImageInvalid(ValueError):
+    """Exact input image could not be decoded/preprocessed."""
+    def __init__(self,error_type):
+        super().__init__('Caption frame image preprocessing failed')
+        self.error_type=error_type
+
 def caption_request(image,context,prompt):
     instruction=DEFAULT_CAPTION_PROMPT if prompt is None else prompt
     request_text=('Owner-provided general source context (may not apply to this frame):\n'+context+'\n\n' if context else '')+'Describe this individual frame.'
-    return dict(messages=[dict(role='system',content=instruction),dict(role='user',content=image_parts([image],request_text))],
+    from PIL import Image
+    try:parts=image_parts([image],request_text)
+    except (OSError,ValueError,Image.DecompressionBombError) as exc:
+        # This boundary handles actual image decode/convert/encode errors
+        # only. Memory exhaustion or unrelated programming errors propagate.
+        raise CaptionImageInvalid(type(exc).__name__) from None
+    return dict(messages=[dict(role='system',content=instruction),dict(role='user',content=parts)],
                 reasoning_effort='none',thinking_budget_tokens=0,stream=False)
 
 def _describe(service,images,instruction,request_text,on_admitted=None,*,priority=False,on_wait=None):

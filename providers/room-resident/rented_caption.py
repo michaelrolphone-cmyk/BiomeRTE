@@ -169,11 +169,37 @@ def bootstrap(files,parallel=DEFAULT_PARALLEL):
     commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",launch_command(parallel)])
     return '\n'.join(commands)+'\n'
 
+class CaptionResultInvalid(ValueError):
+    """One completed response did not contain a usable caption."""
+    def __init__(self,reason,finish_reason=None):
+        super().__init__(reason)
+        self.reason=reason
+        # Preserve an actual standard finish reason, not arbitrary response
+        # strings that might contain private text.
+        standard={'stop','length','tool_calls','content_filter','function_call'}
+        self.finish_reason=(finish_reason if isinstance(finish_reason,str) and finish_reason in standard
+                            else 'missing' if finish_reason is None else 'unexpected')
+
+class CaptionFrameInvalid(ValueError):
+    """One exact source frame cannot be prepared by the rented worker."""
+    def __init__(self,reason,error_type):
+        super().__init__(reason)
+        self.reason=reason
+        self.error_type=error_type if isinstance(error_type,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',error_type) else 'UnknownError'
+
 def parse_caption(raw):
-    result=json.loads(raw);c=result['choices'][0]
-    if c.get('finish_reason')!='stop':raise ValueError('Incomplete rented caption')
-    value=c['message']['content'].strip()
-    if not value:raise ValueError('Empty rented caption')
+    try:result=json.loads(raw)
+    except (json.JSONDecodeError,UnicodeError) as exc:raise CaptionResultInvalid('malformed_completed_response') from None
+    choices=result.get('choices') if isinstance(result,dict) else None
+    if not isinstance(choices,list) or not choices or not isinstance(choices[0],dict):
+        raise CaptionResultInvalid('missing_caption_choice')
+    c=choices[0];finish=c.get('finish_reason')
+    if finish!='stop':raise CaptionResultInvalid('incomplete_caption',finish)
+    message=c.get('message')
+    value=message.get('content') if isinstance(message,dict) else None
+    if not isinstance(value,str):raise CaptionResultInvalid('invalid_caption_content',finish)
+    value=value.strip()
+    if not value:raise CaptionResultInvalid('empty_caption',finish)
     return value
 
 # Standalone remote helper, transferred through the existing authenticated SSH
@@ -241,7 +267,9 @@ else:raise SystemExit(4)
 class RemoteCaptionFailed(ValueError):pass
 
 def request(ssh,image,context,prompt,timeout,*,remote,identity,check=None):
-    body=training_caption.caption_request(image,context,prompt)
+    try:body=training_caption.caption_request(image,context,prompt)
+    except training_caption.CaptionImageInvalid as exc:
+        raise CaptionFrameInvalid('frame_image_preprocessing_failed',exc.error_type) from None
     # llama.cpp implements reasoning off at the server; omit LM Studio extension.
     body.pop('thinking_budget_tokens',None);body.pop('reasoning_effort',None);body['model']=MODEL
     wire=json.dumps(body,sort_keys=True,separators=(',',':')).encode()
@@ -265,7 +293,7 @@ def request(ssh,image,context,prompt,timeout,*,remote,identity,check=None):
             time.sleep(min(1.,remaining()));continue
         if receipt.get('requestSha')!=sha or receipt.get('requestKey')!=key:raise RemoteCaptionFailed('Rented caption response identity mismatch')
         status=receipt.get('status')
-        if status=='complete':return parse_caption(json.dumps(receipt['response']).encode())
+        if status=='complete':return parse_caption(json.dumps(receipt.get('response')).encode())
         if status=='error':raise RemoteCaptionFailed('Rented inference failed: '+str(receipt.get('error','unknown')))
         if status=='unsubmitted':
             try:vast.run_ssh(ssh,cmd+' submit'+address,data=wire,timeout=remaining())
@@ -429,20 +457,61 @@ class Captions:
             if vast.run_ssh(ssh,'cd '+remote+'; test -f done && echo stopped || true').strip()==b'stopped':return
             time.sleep(1)
 
+    def item_failure_receipt(self,claim,error,stage,disposition):
+        """Durable metadata only: never store a private prompt, frame or reply."""
+        source,job,index=claim['key'];token=claim['token']
+        receipt=dict(source=source,job=job,index=index,claimToken=token,at=time.time(),
+                     stage=stage,errorType=type(error).__name__,disposition=disposition)
+        if isinstance(error,CaptionResultInvalid):
+            receipt.update(reason=error.reason,finishReason=error.finish_reason)
+        elif isinstance(error,CaptionFrameInvalid):
+            receipt.update(reason=error.reason,frameErrorType=error.error_type)
+        elif isinstance(error,vast.Handoff):receipt['reason']='owner_or_service_stop'
+        elif isinstance(error,vast.CloudUnavailable):receipt['reason']='lease_or_transport_failure'
+        elif isinstance(error,RemoteCaptionFailed):receipt['reason']='remote_receipt_or_inference_failure'
+        elif isinstance(error,subprocess.TimeoutExpired):receipt['reason']='transport_timeout'
+        elif isinstance(error,OSError):receipt['reason']=stage+'_io_failure'
+        else:receipt['reason']='unclassified_'+stage+'_failure'
+        folder=self.root/self.state['id']/'item-failures';folder.mkdir(mode=0o700,exist_ok=True)
+        atomic_json(folder/(token+'.json'),receipt)
+        return receipt
+
+    def defer_item(self,claim,error,allowed):
+        # Snapshot exclusion affects this rental only, not the manifest or
+        # selection. The exact pending item remains available to the Mac.
+        allowed.pop(claim['key'],None)
+        receipt=self.item_failure_receipt(claim,error,'frame' if isinstance(error,CaptionFrameInvalid) else 'model_output','local_retry')
+        self.training.finish_caption(claim,retry=True)
+        self.update(deferredLocal=self.state.get('deferredLocal',0)+1,lastDeferred=receipt)
+
     def work_slots(self,ssh,remote,lease,allowed,active,requested):
         """Bound concurrent requests to actual verified server slots."""
         futures={};failure=None;executor=ThreadPoolExecutor(max_workers=active)
         def perform(claim):
             return request(ssh,claim['image'],claim['context'],claim['prompt'],self.check(lease),remote=remote,
                            identity=claim['token'],check=lambda:self.check(lease))
-        def settle(future,claim):
+        def stop_for_claim(claim,exc,stage):
             nonlocal failure
-            try:
-                label=future.result()
-                if self.training.finish_caption(claim,label):self.update(completed=self.state['completed']+1)
+            try:self.item_failure_receipt(claim,exc,stage,'local_retry_and_drain')
+            except Exception as metadata_error:
+                if failure is None:failure=metadata_error
+            try:self.training.finish_caption(claim,retry=True)
+            except Exception as release_error:
+                if failure is None:failure=release_error
+            if failure is None:failure=exc
+        def settle(future,claim):
+            try:label=future.result()
+            except (CaptionResultInvalid,CaptionFrameInvalid) as exc:
+                try:self.defer_item(claim,exc,allowed)
+                except Exception as record_error:stop_for_claim(claim,record_error,'receipt')
+                return
             except Exception as exc:
-                self.training.finish_caption(claim,retry=True)
-                if failure is None:failure=exc
+                stop_for_claim(claim,exc,'request');return
+            # Persistence failure is not a malformed model result. Drain
+            # safely rather than broadly swallowing ValueError.
+            try:
+                if self.training.finish_caption(claim,label):self.update(completed=self.state['completed']+1)
+            except Exception as exc:stop_for_claim(claim,exc,'commit')
         def status():
             self.update(activeRequests=len(futures),current=[dict(source=c['key'][0],index=c['key'][2]) for c in futures.values()])
         try:
@@ -456,8 +525,13 @@ class Captions:
                     while len(futures)<active and self.desired()==requested:
                         claim=self.training.claim_caption('rented',allowed)
                         if claim is None:break
-                        if not claim['eligible'] or claim['error']:
-                            self.training.finish_caption(claim,error=claim['error']);continue
+                        if not claim['eligible']:
+                            self.training.finish_caption(claim);continue
+                        if claim['error']:
+                            try:self.defer_item(claim,CaptionFrameInvalid('frame_claim_image_failed',claim['error']),allowed)
+                            except Exception as exc:
+                                stop_for_claim(claim,exc,'receipt');break
+                            continue
                         try:futures[executor.submit(perform,claim)]=claim
                         except Exception:
                             self.training.finish_caption(claim,retry=True);raise
