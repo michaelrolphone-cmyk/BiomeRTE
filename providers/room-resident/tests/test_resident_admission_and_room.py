@@ -110,6 +110,25 @@ class RoomTransport(unittest.TestCase):
         self.assertIn('%032x'%0+'.mp4',[x['file'] for x in obs['mediaCatalog']['syncedFiles']])
         self.assertNotIn('phone',obs['available'])
 
+    def test_active_body_and_independent_recording_keep_correspondence_in_payload(self):
+        w=self.w
+        w.s['phoneHeld']=True
+        uid=w.begin(dict(action='wait',seconds=10),self.now,resident=True)
+        obs=self.obs()
+        self.assertIn('video',obs['available'])
+        self.assertIn('text',obs['available'])
+        self.assertIn('memory',obs['available'])
+        self.assertNotIn('walk',obs['available']) # body occupied, not correspondence
+        obs.update(thinkingDepth='quick',thoughtLane=1,resourceBudget={'capacity':32768})
+        body,_,context,_=brain.resident_payload(dict(model='local',vision=False,personality=''),obs,None,None,None,'local',None)
+        self.assertIn('room_message',context['available'])
+        self.assertIn('video',context['available'])
+        variants=body['response_format']['json_schema']['schema']['properties']['operation']['oneOf']
+        self.assertTrue(any('room_message' in v['properties']['action']['enum'] for v in variants))
+        self.assertEqual(w.db.execute("SELECT count(*) FROM messages WHERE sender='resident'").fetchone()[0],0)
+        self.assertTrue(self.send('Independent reply during body activity',obs,'busy-body')['ok'])
+        self.assertEqual(w.s['activity']['id'],uid)
+
     def test_room_send_and_rejection_preserve_inflight_phone(self):
         w=self.w
         ui=dict(view="a"*64,device="play",apps=["org.example.chat",android.ROOM],package="org.example.chat",
@@ -120,6 +139,13 @@ class RoomTransport(unittest.TestCase):
         self.now+=2
         self.assertEqual(w.handset(ui,self.now)["command"]["id"],uid)
         activity=copy.deepcopy(w.s["activity"]);evidence=copy.deepcopy(w.device.action_evidence.context(activity))
+        obs=self.obs()
+        self.assertIn('text',obs['available'])
+        self.assertIn('memory',obs['available'])
+        self.assertNotIn('phone',obs['available'])
+        obs.update(thinkingDepth='reflect',thoughtLane=2,resourceBudget={'capacity':32768})
+        body,_,context,_=brain.resident_payload(dict(model='local',vision=False,personality=''),obs,None,None,None,'local',None)
+        self.assertIn('room_message',context['available'])
         self.assertTrue(self.send("Independent reply",obs,"r4")["ok"])
         self.assertEqual(w.s["activity"],activity)
         self.assertEqual(w.device.action_evidence.context(activity),evidence)

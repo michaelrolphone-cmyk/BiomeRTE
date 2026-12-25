@@ -2912,8 +2912,6 @@ def loop(service):
                 if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
                     raise ValueError('Resident thought interrupted before inference')
                 obs=world.observe(now)
-                if not obs.get('available') and world.s.get('activity'):
-                    obs['available']=world.choices(now)
                 device=world.device.current(now) if 'phone' in obs['available'] else None
                 if device and 'android' not in obs:
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}

@@ -1705,12 +1705,19 @@ class World:
                 p['recording']=dict(id=recording['id'],lens=recording['lens'],seconds=recording['seconds'],framesRecorded=len(recording['timeline']),fps=roll.FPS)
                 p['lens']=recording['lens']
                 p['captureKind']='video'
-            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
-                     available=self.choices(now) if not s['activity'] else {})
-            if getattr(self,'autonomous_resident',False):
-                p['available'].pop('video',None)
+            autonomous=getattr(self,'autonomous_resident',False)
+            # Compose actual available capabilities by resource. Correspondence
+            # and cognitive memory do not acquire the body/Android action slot;
+            # a camera recording has its own availability independently too.
+            choices=self.choices(now) if not s['activity'] or autonomous else {}
+            if s['activity']:
+                choices={k:v for k,v in choices.items() if k in ('text','memory')} if autonomous else {}
+            if autonomous:
+                choices.pop('video',None)
                 lenses=self.recording_choices(now)
-                if lenses:p['available']['video']=lenses
+                if lenses:choices['video']=lenses
+            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+                     available=choices)
             if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
                 p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
                 p['handset']['controlEvidence']=tiktok.feed.evidence(self.device.current(now))
