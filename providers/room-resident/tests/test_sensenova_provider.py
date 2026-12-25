@@ -64,9 +64,18 @@ class Provider(unittest.TestCase):
   self.addCleanup(db.close)
   world=SimpleNamespace(lock=threading.RLock(),db=db,s={"roomRevision":"r"},
       observe=lambda t:obs,device=SimpleNamespace(current=lambda t:obs["android"],live_observation=lambda:True))
-  service=SimpleNamespace(world=world,display=lambda t:img,eye=img,eye_revision="r",eye_at=99)
+  obs["android"]["view"]="v"
+  service=SimpleNamespace(world=world,screen=img,screen_view="v",screen_at=20,eye=img,eye_revision="r",eye_at=10)
   observed,images=model.capture_shadow_snapshot(service,now)
   self.assertEqual(images,{"room":img,"android":img})
-  obs["android"]["sensitive"]=True
+  self.assertEqual(observed["shadowViews"]["room"]["ageSeconds"],90)
+  self.assertEqual(observed["shadowViews"]["android"]["ageSeconds"],80)
+  payload,_=model.build_request(observed,"Choose",images=images)
+  self.assertEqual(payload["state"]["shadowViews"]["room"]["observedAt"],10)
+  service.screen_view="outdated"
+  self.assertEqual(model.capture_shadow_snapshot(service,now)[1],{"room":img})
+  service.screen_view="v";service.eye_revision="outdated"
+  self.assertEqual(model.capture_shadow_snapshot(service,now)[1],{"android":img})
+  service.eye_revision="r";obs["android"]["sensitive"]=True
   self.assertEqual(model.capture_shadow_snapshot(service,now)[1],{"room":img})
 if __name__=="__main__":unittest.main()

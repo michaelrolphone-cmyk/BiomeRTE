@@ -68,7 +68,7 @@ def _state(observation):
     # credentials, screen data from protected UI, or file locations.
     state={k:deepcopy(observation[k]) for k in ("available","posture","phoneHeld","near","placement","view","localTime",
         "energySense","recording","lastRecording","latestMedia","lastOutcome","lastRoomOutcome","androidOperation",
-        "clothingFit","hairFit","ringLight","objects","lamp","unread","phoneService") if k in observation}
+        "clothingFit","hairFit","ringLight","objects","lamp","unread","phoneService","shadowViews") if k in observation}
     ui=observation.get("android") or {}
     state["android"]={k:deepcopy(ui[k]) for k in ("package","device","online","blocked","sensitive","observedAt","observationAgeSeconds") if k in ui}
     if not (ui.get("sensitive") or ui.get("blocked")):
@@ -159,14 +159,31 @@ def capture_shadow_snapshot(service,now=None):
     now=time.time() if now is None else now
     world=service.world
     with world.lock,world.db:
-        observed=deepcopy(world.observe(now));images={}
+        observed=deepcopy(world.observe(now));images={};views={}
         ui=world.device.current(now) or {}
-        if world.device.live_observation() and not (ui.get("sensitive") or ui.get("blocked")):
-            screen=service.display(now)
-            if screen is not None:images["android"]=screen
-        if getattr(service,"eye_revision",None)==world.s.get("roomRevision") and now-getattr(service,"eye_at",0)<8:
-            eye=getattr(service,"eye",None)
-            if eye is not None:images["room"]=eye
+        def metadata(stamp,**more):
+            result=dict(more)
+            if isinstance(stamp,(int,float)) and stamp>0:
+                result.update(observedAt=stamp,ageSeconds=max(0,now-stamp))
+            return result
+        screen=getattr(service,"screen",None);screen_view=getattr(service,"screen_view",None)
+        android_view=metadata(getattr(service,"screen_at",None),cachedView=screen_view,currentView=ui.get("view"))
+        if ui.get("sensitive") or ui.get("blocked"):android_view["status"]="protected or unavailable"
+        elif not world.device.live_observation():android_view["status"]="device disconnected"
+        elif not screen:android_view["status"]="no cached image"
+        elif not screen_view or screen_view!=ui.get("view"):android_view["status"]="cached view identity mismatch"
+        else:
+            android_view["status"]="matching cached observation"
+            images["android"]=screen
+        eye=getattr(service,"eye",None);eye_revision=getattr(service,"eye_revision",None)
+        room_view=metadata(getattr(service,"eye_at",None),cachedRevision=eye_revision,currentRevision=world.s.get("roomRevision"))
+        if not eye:room_view["status"]="no cached image"
+        elif eye_revision is None or eye_revision!=world.s.get("roomRevision"):room_view["status"]="cached revision mismatch"
+        else:
+            room_view["status"]="matching cached room revision"
+            room_view["meaning"]="A historical image may differ from current body motion despite the matching room revision."
+            images["room"]=eye
+        observed["shadowViews"]={"room":room_view,"android":android_view}
         return observed,images
 
 class _NoRedirect(HTTPRedirectHandler):
