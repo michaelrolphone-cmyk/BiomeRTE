@@ -122,6 +122,9 @@ def transform(jobs,job,adapter):
     from mflux_jobs import executable,model_snapshot,run_child
     path=jobs.folder(job["id"])
     prepare(jobs,job)
+    if job.get("productionVideo"):
+        from production_video import reuse_seed_for_fallback
+        reuse_seed_for_fallback(jobs,job,adapter)
     python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
     args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_snapshot())]
     if adapter:args.append(str(adapter))
@@ -139,6 +142,8 @@ def publish(jobs,job):
             tmp=dest.with_suffix(dest.suffix+".tmp");shutil.copyfile(src,tmp);tmp.replace(dest)
     native=job.get("actualVideoBackend")=="rented-wan"
     recipe=dict(kind="video",lens=job["lens"],frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"],variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],sourceFrameStart=job["startFrame"],model=job["model"],lora=None if native else job.get("lora"),importedLoras=[] if native else job.get("importedLoras",[]),trainedAdapterWeight=0 if native else job.get("trainedAdapterWeight",1.),adapterStack=[] if native else job.get("adapterStack"),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=['depth','pose'] if not native and job.get('useControls',True) else [],generationPrompt=(job["promptText"]+(", "+job["sceneDescription"] if job.get("sceneDescription") else "")) if native else job["prompt"],sceneDescription=job.get("sceneDescription"),checkpointTrain=None if native else job.get("checkpointTrain"),checkpointSteps=None if native else job.get("checkpointSteps"),seed=job["seed"],temporalStrength=job["temporalStrength"],videoBackend=job.get("videoBackend","local"),actualVideoBackend=job.get("actualVideoBackend","local"),remoteFailure=job.get("remoteFailure"),remoteDurationSeconds=job.get("remoteDurationSeconds"),remoteLeaseSeconds=job.get("remoteLeaseSeconds"),remoteComputeCostEstimate=job.get("remoteComputeCostEstimate"),remoteLeaseReleased=job.get("remoteLeaseReleased"),rayBackend=job.get("rayBackend"),rayReceipt=job.get("rayReceipt"),raySourceJob=job.get("raySourceJob"),referenceReceipt=job.get("referenceReceipt") if native else None,referenceInferenceVerified=bool(job.get("referenceInferenceVerified")) if native else False,referenceMotion=job.get("referenceMotion") if native else None,anchorInferenceVerified=bool(job.get("anchorInferenceVerified")) if native else False)
+    if native and job.get("productionVideo"):
+        recipe.update(controlsUsed=["depth"],appearanceSeedReceipt=job["referenceReceipt"],productionVideo=True)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))

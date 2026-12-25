@@ -359,8 +359,13 @@ class PhotoJobs(Jobs):
         sample=spec.get('sampleOneSecond',False)
         if type(sample)!=bool:raise ValueError('Invalid sample selection')
         start=0;count=min(item['fps'],item['frames']) if sample else item['frames']
+        production=spec.get("productionVideo",False)
+        if type(production)!=bool:raise ValueError("Invalid production video preference")
+        if production and (not spec.get("autoPipeline") or variant!="rendered" or sample or ray_first or selected_backend!="rented-wan"):
+            raise ValueError("Production video requires an entire rendered recording")
         reference_job=spec.get("referenceJob")
-        reference_fields={}
+        if production and reference_job:raise ValueError("Production video prepares its own first frame")
+        reference_fields={"productionVideo":True} if production else {}
         if reference_job is not None:
             reference_job=check_id(reference_job)
             reference_frame=spec.get("referenceFrame",start)
@@ -369,9 +374,9 @@ class PhotoJobs(Jobs):
             reference_fields=dict(referenceJob=reference_job,referenceFrame=reference_frame)
         reference_motion=spec.get("referenceMotion")
         if reference_motion is not None:
-            if reference_motion not in ("depth","pose") or not reference_job or selected_backend!="rented-wan":
+            if reference_motion not in ("depth","pose") or (not reference_job and not production) or selected_backend!="rented-wan":
                 raise ValueError("Choose a supported saved motion control and a Wan appearance reference")
-            if not options.get("renderedControls"):
+            if not production and not options.get("renderedControls"):
                 raise ValueError("The selected recording has no aligned saved motion controls")
             if ray_first:raise ValueError("Saved motion control uses the existing recording without new ray tracing")
             reference_fields["referenceMotion"]=reference_motion
@@ -422,12 +427,16 @@ class PhotoJobs(Jobs):
                 (path/"recording.json").write_text(plan)
                 self.external_loras.snapshot(selection,path)
                 self.external_loras.snapshot_stack(stack,path)
+                if production and lora:
+                    os.link(trainer.adapter(lora),path/"production-primary.safetensors")
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
-                if reference_motion and not (path/'original.controls.zip').exists():
+                if reference_motion and not (path/'original.controls.zip').exists() and (not production or options.get('renderedControls')):
                     os.link(roll.control_path(self.data,item),path/'original.controls.zip')
                 job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
+                if production:
+                    job.update(model="Wan VACE 1.3B (LoRA anchor + depth)",stage="Queued full depth-guided native video")
                 if reference_job:
                     from remote_video import pin_reference
                     ref,receipt=pin_reference(self,job,path)
@@ -613,7 +622,7 @@ class SceneDescriptionUnavailable(ValueError):
     """Actual local vision failure; ray output can be retained independently."""
 
 
-def prepare_scene_description(jobs,job,*,priority=False):
+def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     """Caption actual immutable lighting output before acquiring MFLUX memory."""
     if not job.get("describeScene") or job.get("sceneDescription"):return job
     from types import SimpleNamespace
@@ -621,7 +630,9 @@ def prepare_scene_description(jobs,job,*,priority=False):
     key=job["id"];path=jobs.folder(key)
     if jobs.read(key).get("stopRequested"):raise Stopped()
     jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description")
-    if job.get("transformKind")=="video":
+    if scene_images is not None:
+        images=[Path(f).read_bytes() for f in scene_images]
+    elif job.get("transformKind")=="video":
         import video_transform
         # Reuse the exact prepared RGB frames that inference will consume.
         video_transform.prepare(jobs,job)
@@ -654,6 +665,7 @@ def prepare_scene_description(jobs,job,*,priority=False):
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
     if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
+    elif job.get("productionVideo") and (path/"production-primary.safetensors").is_file():adapter=path/"production-primary.safetensors"
     elif job.get("lora"):adapter=Jobs(jobs.data).adapter(job["lora"])
     else:adapter=None
     if job.get("transformKind")=="video":
@@ -668,12 +680,16 @@ def render_result(jobs,job):
               "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
         for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
         run_child(jobs,job,args,path);return
+    render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter)
+
+def render_rgb_image(jobs,job,source,result,adapter):
+    path=jobs.folder(job["id"])
     prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
     args=[executable("mflux-generate-z-image-turbo"),"--model",str(model_snapshot()),"--base-model","z-image-turbo",
           "--quantize","4","--prompt",prompt,"--seed",str(job["seed"]),"--steps",str(job["steps"]),
-          "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(path/"input.jpg"),str(job["strength"]),
-          "--mlx-cache-limit-gb","2","--no-exif","--output",str(path/"result.png")]
+          "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(source),str(job["strength"]),
+          "--mlx-cache-limit-gb","2","--no-exif","--output",str(result)]
     for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
     run_child(jobs,job,args,path)
 
@@ -728,7 +744,7 @@ def worker(data,mode="normal"):
             try:
                 if job.get("stopRequested"):raise Stopped()
                 if not (path/("generated/movie.mp4" if job.get("transformKind")=="video" else "result.png")).is_file():
-                    while job.get("useControls") and not control_weights_ready(jobs.data):
+                    while job.get("useControls") and not (mode=="remote" and job.get("productionVideo")) and not control_weights_ready(jobs.data):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
                         root=jobs.data.parent/"controlnet-install"
                         try:pid=int((root/"pid").read_text())
@@ -739,7 +755,7 @@ def worker(data,mode="normal"):
                         time.sleep(2)
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
-                    if mode!="remote" or not job.get("rayTraceFirst"):job=prepare_scene_description(jobs,job,priority=mode=="remote")
+                    if mode!="remote" or not (job.get("rayTraceFirst") or job.get("productionVideo")):job=prepare_scene_description(jobs,job,priority=mode=="remote")
                     if mode=="remote":
                         import remote_video,vast_compute
                         try:

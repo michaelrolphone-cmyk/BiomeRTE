@@ -58,7 +58,7 @@ def verified_motion(folder,job,source=None):
             im.verify()
     return receipt
 
-def conditioning(inputs,reference,padded,shape,*,motion=None,anchor_index=None):
+def conditioning(inputs,reference,padded,shape,*,motion=None,anchor_index=None,anchor=None):
     # VACE encodes RGB video and an independently encoded reference image.
     # White masks request regeneration, rather than preserving original pixels.
     if reference is None:return dict(video=inputs,strength=STRENGTH)
@@ -67,7 +67,7 @@ def conditioning(inputs,reference,padded,shape,*,motion=None,anchor_index=None):
     video=list(inputs)
     if motion and anchor_index is not None:
         # Frame-level conditioning, not merely an independent reference.
-        video[anchor_index]=reference
+        video[anchor_index]=anchor if anchor is not None else reference
         masks[anchor_index]=Image.new("L",shape,0)
     return dict(video=video,reference_images=[reference],mask=masks,
                 num_frames=padded,conditioning_scale=1.)
@@ -96,6 +96,7 @@ def main(folder):
     prompt=job["promptText"]
     if job.get("sceneDescription"):prompt+=", "+job["sceneDescription"]
     receipts=[]
+    previous=None
     start_time=time.monotonic()
     for start,end,skip,padded in clip_windows(job["frames"]):
         inputs=[]
@@ -110,7 +111,11 @@ def main(folder):
         if motion:
             absolute=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
             if start<=absolute<end:anchor_index=absolute-start
-        kwargs=conditioning(inputs,reference,padded,native,motion=motion,anchor_index=anchor_index)
+        anchor=None
+        if job.get("productionVideo") and start>0:
+            if previous is None:raise ValueError("Missing generated overlap frame")
+            anchor_index=0;anchor=previous
+        kwargs=conditioning(inputs,reference,padded,native,motion=motion,anchor_index=anchor_index,anchor=anchor)
         if reference is not None:
             print(f"WAN_CONDITIONING reference_images={len(kwargs['reference_images'])} video_frames={len(kwargs['video'])} masks={len(kwargs['mask'])} anchor_index={anchor_index} anchor_mask={kwargs['mask'][anchor_index].getextrema() if anchor_index is not None else None}",flush=True)
         result=pipe(**kwargs,prompt=prompt,width=native[0],height=native[1],
@@ -118,12 +123,15 @@ def main(folder):
                     generator=torch.Generator(device="cpu").manual_seed(job["seed"]),output_type="pil",
                     callback_on_step_end=progress).frames[0]
         if len(result)<end-start:raise ValueError("Native output shorter than requested clip")
+        previous=result[end-start-1].convert("RGB")
+        if previous.size!=native:raise ValueError("Native window output dimensions differ")
         if reference is not None:
             row=dict(start=start,end=end,conditioningFrames=len(kwargs["video"]),referenceImages=len(kwargs["reference_images"]),masks=len(kwargs["mask"]),outputFrames=len(result))
             if motion:
                 row.update(anchorIndex=anchor_index,otherMasksWhite=all(mask.getextrema()==(255,255) for i,mask in enumerate(kwargs["mask"]) if i!=anchor_index))
                 if anchor_index is not None:
                     row.update(anchorMask=list(kwargs["mask"][anchor_index].getextrema()),anchorPixelsSha256=hashlib.sha256(kwargs["video"][anchor_index].tobytes()).hexdigest(),referencePixelsSha256=hashlib.sha256(kwargs["reference_images"][0].tobytes()).hexdigest())
+            row["lastPixelsSha256"]=hashlib.sha256(previous.tobytes()).hexdigest()
             receipts.append(row)
         for offset in range(skip,end-start):
             i=start+offset

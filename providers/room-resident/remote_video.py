@@ -16,6 +16,8 @@ def backend(value):
 
 def adapter_path(jobs,job):
     if job.get("checkpointTrain"):return jobs.folder(job["id"])/"checkpoint-adapter.safetensors"
+    if job.get("productionVideo") and (jobs.folder(job["id"])/"production-primary.safetensors").is_file():
+        return jobs.folder(job["id"])/"production-primary.safetensors"
     if job.get("lora"):return Jobs(jobs.data).adapter(job["lora"])
     return None
 
@@ -92,7 +94,7 @@ def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -293,7 +295,13 @@ def execute(jobs,job):
         if settings.read()["target"]!="rented":raise vast.Handoff()
     try:
         check()
-        if job.get("referenceMotion"):
+        if job.get("productionVideo"):
+            from production_video import prepare,caption_priority
+            if not job.get("referenceReceipt") and caption_priority(jobs,job):return False
+            job=prepare_reference_motion(jobs,job,check)
+            job=prepare(jobs,job,check,adapter_path(jobs,job))
+            if job is None:return False
+        elif job.get("referenceMotion"):
             job=prepare_reference_motion(jobs,job,check)
         elif job.get("rayTraceFirst"):
             job=reuse_ray_source(jobs,job)
@@ -326,6 +334,8 @@ def execute(jobs,job):
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
             if row and row["state"]=="released":
+                if job.get("productionVideo") and not any(a.get("leaseId")==row.get("id") for a in job.get("remoteAttempts",[])):
+                    raise vast.CloudUnavailable("Previous video rental ended; retaining its output and using local fallback without another rental")
                 history=path/"released-rentals";history.mkdir(exist_ok=True)
                 receipt=history/(str(row.get("id") or row["label"])+".json")
                 if receipt.exists():
@@ -335,6 +345,7 @@ def execute(jobs,job):
                 row=None
             while row is None:
                 check()
+                if job.get("productionVideo") and caption_priority(jobs,job):return False
                 try:
                     row=lease.create(job,profile)
                 except vast.RentalBusy:
@@ -449,12 +460,16 @@ def execute(jobs,job):
                 if (proof.get("motionMode")!=job["referenceMotion"] or proof.get("motionReceiptDigest")!=job["motionReceipt"]["digest"]):
                     raise ValueError("The inferred motion input did not match the pinned control sequence")
                 reference_index=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
+                last_pixels=None
                 for row,(a,b,skip,n) in zip(rows,windows):
-                    expected=reference_index-a if a<=reference_index<b else None
+                    expected=0 if job.get("productionVideo") and a>0 else reference_index-a if a<=reference_index<b else None
+                    expected_pixels=last_pixels if job.get("productionVideo") and a>0 else row.get("referencePixelsSha256")
                     if (row.get("anchorIndex")!=expected or not row.get("otherMasksWhite") or
                         (expected is not None and (row.get("anchorMask")!=[0,0] or
-                         row.get("anchorPixelsSha256")!=row.get("referencePixelsSha256") or not row.get("anchorPixelsSha256")))):
+                         row.get("anchorPixelsSha256")!=expected_pixels or not row.get("anchorPixelsSha256")))):
                         raise ValueError("The actual Wan call did not apply the requested appearance keyframe mask")
+                    last_pixels=row.get("lastPixelsSha256")
+                    if job.get("productionVideo") and not last_pixels:raise ValueError("Missing native overlap receipt")
             atomic_json(path/"reference-inference-receipt.json",proof)
             jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")))
         if native:

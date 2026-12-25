@@ -16,18 +16,21 @@ def set_settings(db,spec):
     db.execute("INSERT OR REPLACE INTO media_pipeline_settings VALUES(1,?)",(json.dumps(cfg),))
     return cfg
 
-def prepare(db,uid,recipe,*,preserve_samples=False):
+def prepare(db,uid,recipe,*,preserve_samples=False,new_capture=True):
     cfg=settings(db)
     if not cfg["enabled"] or recipe.get("autoPipelineJob"):return recipe
     job=hashlib.sha256(("automatic-final:"+uid).encode()).hexdigest()[:32]
-    return dict(recipe,samples=recipe["samples"] if preserve_samples else cfg["raySamples"],autoPipelineJob=job,autoPipelineControls=cfg["useControls"])
+    result=dict(recipe,samples=recipe["samples"] if preserve_samples else cfg["raySamples"],autoPipelineJob=job,autoPipelineControls=cfg["useControls"])
+    if new_capture and recipe["kind"]=="video":
+        result["autoVideoPipeline"]="wan-depth-v1"
+    return result
 
 def apply_pending(db):
     """Existing untouched captures use the selected pass; retain partially rendered frame settings."""
     for uid,text,done in db.execute("SELECT id,recipe,completed FROM renders WHERE status IN ('queued','failed')"):
         old=json.loads(text)
         if old.get("variant")=="photorealistic" or old.get("rawOnly") or old.get("autoPipelineJob") or "samples" not in old:continue
-        plan=prepare(db,uid,old,preserve_samples=bool(done))
+        plan=prepare(db,uid,old,preserve_samples=bool(done),new_capture=False)
         if plan!=old:db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))
 
 def adapter_spec(data, selection="auto"):
@@ -117,6 +120,11 @@ def queue_ready(world,data,*,handoff=None):
                     selection=jobs.external_loras.settings()["defaultModel"]
                     adapter=adapter_spec(data,selection)
                     spec=dict(requestId=key,variant="rendered",autoPipeline=True,useControls=bool(plan.get("autoPipelineControls")),**adapter)
+                    # The source has no transform receipt yet. Adopt the
+                    # current production backend at admission without altering
+                    # the existing immutable capture or previously queued jobs.
+                    if plan["kind"]=="video":
+                        spec.update(videoBackend="rented-wan",productionVideo=True,referenceMotion="depth")
                     job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec)
                     if job["id"]!=key:raise ValueError("Pipeline receipt conflict")
                 plan["autoPipelineQueued"]=True
