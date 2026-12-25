@@ -16,7 +16,17 @@ MOUNT = BASE / 'workspace.mount'
 IMAGE = BASE / 'workspace.dmg'
 VAULT = BASE / 'sacred-backups.tar'
 GIB = 1024 ** 3
-WORKSPACE = 98 * GIB
+def workspace_reservation(state=None):
+    """Return the enrolled workspace's configured physical reservation."""
+    state = BASE / 'volume.json' if state is None else Path(state)
+    if not state.exists():
+        return 98 * GIB
+    value = json.loads(state.read_text()).get('workspace_bytes', 98 * GIB)
+    if type(value) is not int or value <= 0 or value % 512:
+        raise ValueError('Workspace reservation must be a positive sector-aligned byte size')
+    return value
+
+WORKSPACE = workspace_reservation()
 SACRED = 2 * GIB
 MARK = '.biomerte-volume'
 
@@ -64,7 +74,7 @@ def prepare():
     if not IMAGE.exists():
         with tempfile.TemporaryDirectory(dir=BASE) as stage:
             raw = Path(stage) / 'formatted.dmg'
-            subprocess.run(['/usr/bin/hdiutil','create','-size','98g','-fs','HFS+','-layout','NONE',
+            subprocess.run(['/usr/bin/hdiutil','create','-size',str(WORKSPACE//512)+'s','-fs','HFS+','-layout','NONE',
                             '-volname','BiomeWorkspace',str(raw)],check=True)
             if raw.stat().st_blocks * 512 < WORKSPACE:
                 thick = Path(stage) / 'reserved.dmg'
