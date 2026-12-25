@@ -43,6 +43,56 @@ def dependency_commands():
             "for pkg in "+packages+"; do if ! dpkg-query -W -f='${Status}' \"$pkg\" 2>/dev/null | grep -qx 'install ok installed'; then missing+=(\"$pkg\"); fi; done",
             'if [ -n "${missing[0]:-}" ]; then apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"; fi']
 
+# Pinned llama.cpp b13713 common/log.cpp maps GGML_LOG_LEVEL_INFO to
+# LOG_LEVEL_TRACE (4), while common/log.h's default is LOG_LEVEL_INFO (3).
+# Model-loader offloaded-layer receipts use LLAMA_LOG_INFO, so explicitly
+# request TRACE during startup. The relay discards subsequent inference logs.
+STARTUP_LOG_RELAY = """import pathlib,sys
+marker=pathlib.Path('setup-logging-complete')
+with pathlib.Path('server-setup.log').open('ab',buffering=0) as log:
+    for line in sys.stdin.buffer:
+        if not marker.exists():
+            log.write(line)
+"""
+
+def offload_receipt(log):
+    """Read the actual upstream layer placement receipt, not device discovery."""
+    matches=[]
+    for line in log.splitlines():
+        hit=re.search(r'offloaded ([0-9]+)/([0-9]+) layers to GPU',line)
+        if hit:
+            count,total=map(int,hit.groups())
+            matches.append((count,total,line))
+    if not matches:return None
+    count,total,line=matches[-1]
+    return dict(offloadedLayers=count,totalLayers=total,verified=0<count<=total,
+                evidence=sanitize_diagnostic(line),
+                allocationEvidence=[sanitize_diagnostic(x) for x in log.splitlines()
+                    if 'model buffer size' in x or 'CUDA' in x and 'buffer' in x])
+
+def verify_offload(ssh,remote,check):
+    # A ready health response may precede the asynchronous trace logger.
+    # Wait for an actual receipt or the known upstream listening marker;
+    # never reject a healthy GPU because log delivery was a few ms late.
+    command='cd '+shlex.quote(remote)+'; if [ -f done ]; then echo ROOM_SERVER_EXIT; fi; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|listening on http" server-setup.log || true; fi'
+    while True:
+        timeout=min(30,check())
+        try:raw=vast.run_ssh(ssh,command,timeout=timeout).decode(errors='replace')
+        except (vast.CloudUnavailable,subprocess.TimeoutExpired,OSError):
+            time.sleep(min(1,check()));continue
+        if 'ROOM_SERVER_EXIT' in raw:raise vast.CloudUnavailable('Model server ended before GPU offload was confirmed')
+        if 'listening on http' in raw:
+            proof=offload_receipt(raw)
+            if not proof:raise vast.CloudUnavailable('TRACE startup complete but no model GPU-offload receipt was emitted')
+            if not proof['verified']:raise vast.CloudUnavailable('CUDA model reported zero or invalid GPU-offloaded layers: '+proof['evidence'])
+            return proof
+        time.sleep(min(1,check()))
+
+def neutral_color_verified(caption,expected):
+    # Accept natural wording/punctuation, but not a reply naming both
+    # alternatives or merely containing a matching substring.
+    return set(re.findall(r'\b(red|blue)\b',caption.lower()))=={expected}
+
 def bootstrap(files):
     """Pin official CUDA binary and verify exact GGUF/projector before launch."""
     commands=['set -Eeuo pipefail','umask 077',SETUP_TRAP,*dependency_commands(),'mkdir -p runtime']
@@ -58,14 +108,14 @@ def bootstrap(files):
                      'if grep -q "not found" linkage.log; then cat linkage.log >&2; false; fi',
                      '"$server" --list-devices > devices.log 2>&1; grep -q CUDA devices.log' ])
     commands.extend(['"$server" --version > version.log 2>&1','"$server" --help > help.log 2>&1'])
-    for flag in ('--mmproj','--reasoning','--reasoning-budget','--gpu-layers','--ctx-size','--parallel','--alias','--no-webui'):
+    for flag in ('--mmproj','--reasoning','--reasoning-budget','--gpu-layers','--ctx-size','--parallel','--alias','--no-webui','--log-verbosity'):
         commands.append('printf "ROOM_SETUP verify flag %s\\n" '+shlex.quote(flag));commands.append('grep -q -- '+shlex.quote(flag)+' help.log')
     for name,sha,_ in files:
         url=f'https://huggingface.co/{REPO}/resolve/{REVISION}/{PUBLISHED[name][0]}'
         commands.extend([f'printf "ROOM_SETUP download %s\\n" {shlex.quote(name)}',f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
                          f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -'])
-    commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",'exec "$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
-                     ' --host 127.0.0.1 --port 18790 --alias '+MODEL+' --gpu-layers 999 --ctx-size 32768 --parallel 1 --reasoning off --reasoning-budget 0 --no-webui'])
+    commands.extend(["printf 'ROOM_SETUP load exact model and projector\\n'",'"$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
+                     ' --host 127.0.0.1 --port 18790 --alias '+MODEL+' --gpu-layers 999 --ctx-size 32768 --parallel 1 --reasoning off --reasoning-budget 0 --no-webui --log-verbosity 4 2>&1 | python3 -u -c '+shlex.quote(STARTUP_LOG_RELAY)])
     return '\n'.join(commands)+'\n'
 
 def parse_caption(raw):
@@ -188,7 +238,8 @@ def capture_setup_diagnostic(folder,ssh,remote,lease,phase,error):
         try:
             remaining=lease.read()['deadline']-time.time() if lease and lease.read() else 0
             if remaining<=0:raise ValueError('Rental budget expired before diagnostic retrieval')
-            command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log linkage.log devices.log version.log help.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
+            command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log linkage.log devices.log version.log help.log server-setup.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
+            command+='; printf "\\nROOM_GPU_PROOF\\n"; if [ -f server-setup.log ]; then grep -E "offloaded [0-9]+/[0-9]+ layers to GPU|model buffer size|CUDA.*buffer|listening on http" server-setup.log || true; fi'
             raw=vast.run_ssh(ssh,command,timeout=min(30,remaining))
             receipt['hostSetupLogs']=sanitize_diagnostic(raw.decode(errors='replace'))
         except Exception as exc:
@@ -282,19 +333,26 @@ class Captions:
                 status=vast.run_ssh(ssh,'cd '+remote+'; if [ -f done ]; then echo failed; elif curl -fsS http://127.0.0.1:18790/health >/dev/null 2>&1; then echo ready; else echo loading; fi').strip()
                 if status==b'failed':raise vast.CloudUnavailable('CUDA model or projector bootstrap failed')
                 if status==b'ready':
-                    # Confirm layers actually offloaded rather than silently
-                    # running a CPU-only model on a paid GPU.
-                    if vast.run_ssh(ssh,'cd '+remote+'; grep -E "offloaded [1-9][0-9]*/[1-9][0-9]* layers to GPU" bootstrap.log >/dev/null && echo gpu || true').strip()!=b'gpu':
-                        raise vast.CloudUnavailable('CUDA model layer offload was not confirmed')
+                    proof=verify_offload(ssh,remote,lambda:self.check(lease))
+                    atomic_json(folder/'gpu-proof.json',proof)
+                    self.update(gpuProof=proof)
                     break
                 time.sleep(2)
             # Prove multimodal endpoint with two generated color fixtures, not user media.
             from PIL import Image
+            vision=[]
             for color in ('red','blue'):
                 image=io.BytesIO();Image.new('RGB',(128,128),color).save(image,'JPEG')
-                caption=request(ssh,image.getvalue(),'','Name only the dominant visible color.',self.check(lease),remote=remote,identity='fixture:'+color,check=lambda:self.check(lease))
-                if color not in caption.lower():raise vast.CloudUnavailable('Rented vision fixture did not recognize '+color)
-            self.update(phase='captioning')
+                caption=request(ssh,image.getvalue(),'','Name only the dominant visible color, choosing red or blue.',self.check(lease),remote=remote,identity='fixture:'+color,check=lambda:self.check(lease))
+                verified=neutral_color_verified(caption,color)
+                # This response concerns a generated solid-color image only.
+                vision.append(dict(expected=color,response=sanitize_diagnostic(caption),verified=verified))
+                atomic_json(folder/'vision-proof.json',vision)
+                if not verified:raise vast.CloudUnavailable('Rented vision fixture did not recognize '+color)
+            # Confirm this marker before any owner frame is claimed. The
+            # trace log relay consumes but does not retain private inference.
+            vast.run_ssh(ssh,'cd '+remote+' && touch setup-logging-complete && test -f setup-logging-complete')
+            self.update(phase='captioning',visionVerified=True)
             # Same single in-process claim registry as Mac, no remote manifest.
             while True:
                 self.check(lease);claim=self.training.claim_caption('rented',allowed)

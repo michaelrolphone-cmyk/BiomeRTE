@@ -78,7 +78,7 @@ class ParallelCaptions(unittest.TestCase):
             def finish(self):statuses.append(('finish',True));return True
         def ssh(_,command,**kw):
             if 'health' in command:return b'ready'
-            if 'grep -E' in command:return b'gpu'
+            if 'grep -E' in command:return b'I load_tensors: offloaded 33/33 layers to GPU\nI load_tensors: CUDA0 model buffer size = 5200.00 MiB\nI srv server_on_li: listening on http://localhost:18790'
             return b''
         def request(_,image,context,prompt,timeout,**kw):
             requests.append((context,prompt))
@@ -89,6 +89,8 @@ class ParallelCaptions(unittest.TestCase):
         with patch.object(rc,'model_files',return_value=[(n,'a'*64,1) for n in rc.FILES]),patch.object(rc.vast,'Lease',FakeLease),patch.object(rc.vast,'ssh_args',return_value=[]),patch.object(rc.vast,'run_ssh',side_effect=ssh),patch.object(rc,'request',side_effect=request):
             rental.run(key,folder)
         self.assertEqual(rental.status()['completed'],1);self.assertEqual(rental.status()['phase'],'failed')
+        self.assertEqual(json.loads((folder/'gpu-proof.json').read_text())['offloadedLayers'],33)
+        self.assertTrue(all(r['verified'] for r in json.loads((folder/'vision-proof.json').read_text())))
         self.assertTrue(rental.status()['released']);self.assertEqual(statuses[-1],('finish',True))
         self.assertTrue(statuses[0][1]['allowConcurrent']);self.assertTrue(statuses[0][1]['independentTarget'])
         self.assertEqual(requests[2],('blue fixture','Factual prompt'))
@@ -225,7 +227,7 @@ cat > runtime/fake/llama-server <<'EOF'
 case "$1" in
 --list-devices) echo CUDA0;;
 --version) echo fixture;;
---help) echo '--mmproj --reasoning --reasoning-budget --gpu-layers --ctx-size --parallel --alias --no-webui';;
+--help) echo '--mmproj --reasoning --reasoning-budget --gpu-layers --ctx-size --parallel --alias --no-webui --log-verbosity';;
 *) printf '%s\n' "$*" > "$CAPTION_SERVER";;
 esac
 EOF
@@ -244,4 +246,56 @@ chmod +x runtime/fake/llama-server
                 else:
                     self.assertEqual(result.returncode,0,result.stderr)
                     self.assertIn('huggingface.co',downloads)
-                    self.assertIn('--mmproj',(root/'server.log').read_text())
+                    self.assertIn('--mmproj',(root/'server.log').read_text());self.assertIn('--log-verbosity 4',(root/'server.log').read_text())
+
+
+class PinnedOffloadProof(unittest.TestCase):
+    # b13713 common/log.h defines TRACE=4, INFO=3, default=3;
+    # common/log.cpp maps GGML_LOG_LEVEL_INFO to TRACE and the model's
+    # LLAMA_LOG_INFO is routed through that callback.
+    def test_genuine_default_trace_mapping_and_negative_gpu_proof(self):
+        actual_default='I srv server_run_i: model loaded\nI srv server_on_li: listening on http://localhost:18790\n'
+        genuine_trace=('I load_tensors: offloaded 33/33 layers to GPU\n'
+                      'I load_tensors: CUDA0 model buffer size = 5200.00 MiB\n'+actual_default)
+        # Faithful fixture: at default verbosity the model allocation receipt
+        # is omitted; TRACE emits it without changing calculation.
+        def upstream_log(verbosity):return genuine_trace if verbosity>=4 else actual_default
+        for v in (3,4):
+            with patch.object(rc.vast,'run_ssh',return_value=upstream_log(v).encode()):
+                if v==3:
+                    with self.assertRaises(rc.vast.CloudUnavailable):rc.verify_offload([], '/fixture',lambda:30)
+                else:
+                    receipt=rc.verify_offload([], '/fixture',lambda:30)
+                    self.assertEqual(receipt['offloadedLayers'],33);self.assertTrue(receipt['verified'])
+                    self.assertIn('5200.00 MiB',receipt['allocationEvidence'][0])
+        zero=genuine_trace.replace('33/33','0/33')
+        with patch.object(rc.vast,'run_ssh',return_value=zero.encode()):
+            with self.assertRaises(rc.vast.CloudUnavailable):rc.verify_offload([], '/fixture',lambda:30)
+        with patch.object(rc.vast,'run_ssh',side_effect=[b'',OSError('transient read'),genuine_trace.encode()]),patch.object(rc.time,'sleep'):
+            self.assertEqual(rc.verify_offload([], '/fixture',lambda:30)['offloadedLayers'],33)
+        self.assertIsNone(rc.offload_receipt(actual_default))
+        self.assertIn('--log-verbosity 4',rc.bootstrap([(f,'a'*64,1) for f in rc.FILES]))
+    def test_setup_log_relay_stops_before_private_sentinel(self):
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)
+            process=subprocess.Popen([sys.executable,'-u','-c',rc.STARTUP_LOG_RELAY],cwd=root,stdin=subprocess.PIPE)
+            try:
+                process.stdin.write(b'offloaded 33/33 layers to GPU\n');process.stdin.flush()
+                log=root/'server-setup.log';until=time.monotonic()+3
+                while (not log.exists() or not log.read_bytes()) and time.monotonic()<until:time.sleep(.02)
+                self.assertIn('offloaded 33/33',log.read_text())
+                (root/'setup-logging-complete').touch()
+                process.stdin.write(b'PRIVATE_SENTINEL_NOT_RETAINED\n');process.stdin.close()
+                self.assertEqual(process.wait(timeout=3),0)
+                self.assertNotIn('PRIVATE_SENTINEL',log.read_text())
+            finally:
+                if process.poll() is None:process.kill();process.wait()
+    def test_neutral_color_reply_and_finish_receipt(self):
+        self.assertTrue(rc.neutral_color_verified('The dominant color is RED.','red'))
+        self.assertTrue(rc.neutral_color_verified('Blue.','blue'))
+        self.assertFalse(rc.neutral_color_verified('not red, blue','red'))
+        self.assertFalse(rc.neutral_color_verified('credit','red'))
+        self.assertFalse(rc.neutral_color_verified('red and blue','red'))
+        self.assertEqual(rc.parse_caption(b'{"choices":[{"finish_reason":"stop","message":{"content":"Red."}}]}'),'Red.')
+        with self.assertRaises(ValueError):rc.parse_caption(b'{"choices":[{"finish_reason":"length","message":{"content":"Red"}}]}')
