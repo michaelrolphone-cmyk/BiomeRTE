@@ -11,6 +11,9 @@ MODEL_ID="filipstrand/Z-Image-Turbo-mflux-4bit"
 REMOTE="/workspace/room-lora"
 class CloudUnavailable(ValueError):pass
 class TransientCloudUnavailable(CloudUnavailable):pass
+class ProviderRejected(CloudUnavailable):
+    """An explicit provider rejection, not an ambiguous transport failure."""
+    def __init__(self,message,status=None):super().__init__(message);self.status=status
 VAST_STATUS_INTERVAL=10.0
 VAST_BILLING_RESERVE_SECONDS=90.0
 class Handoff(Exception):pass
@@ -40,6 +43,11 @@ class Settings:
         except (OSError,ValueError) as error:return self.update(target="local",reason="Vast unavailable: "+str(error))
         if account["credit"]<=FLOOR or monthly>=MONTHLY_BUDGET or not account["canPay"]:
             return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason="Vast budget exhausted; Mac selected")
+        # Selection is an explicit owner retry. Reconcile only completed
+        # unconfirmed creates, against the provider's complete fresh list and
+        # independent billing receipt; do not repeat the original PUT.
+        try:reconcile_unconfirmed(self,client,account)
+        except CloudUnavailable as error:return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason=str(error))
         return self.update(target="rented",credit=account["credit"],monthlySpend=monthly,reason="Rented GPU selected for next training checkpoint")
 
 class Client:
@@ -107,7 +115,7 @@ class Client:
                             state={"interval":interval,"next":time.time()+interval}
                             atomic_json(state_path,state)
                             print(message+"; backing off "+str(interval)+" seconds",file=sys.stderr,flush=True)
-                            if not retryable:raise CloudUnavailable(message) from None
+                            if not retryable:raise ProviderRejected(message,e.code) from None
                             wait=interval
                         elif e.code>=500 and read_only:
                             wait=max(interval,float(state.get("transientWait",interval))*2)
@@ -115,6 +123,8 @@ class Client:
                             print(message+"; retrying read in "+str(wait)+" seconds",file=sys.stderr,flush=True)
                         else:
                             atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
+                            if method=="PUT" and path.startswith("v0/asks/") and e.code in (400,401,403,404,409,422):
+                                raise ProviderRejected(message,e.code) from None
                             raise CloudUnavailable(message) from None
                     except (OSError,ValueError) as error:
                         message="Vast API connection or response failed for "+endpoint+" ("+type(error).__name__+")"
@@ -161,16 +171,43 @@ class Client:
             if not isinstance(d.get("instances"),list):raise CloudUnavailable("Cannot reconcile rental instances")
             rows+=d["instances"];cursor=d.get("next_token")
             if not cursor:return rows
-    def quote(self,disk):
+    def quotes(self,disk):
         q=dict(num_gpus={"eq":1},gpu_ram={"gte":24000},cuda_max_good={"gte":13.0},verified={"eq":True},rentable={"eq":True},rented={"eq":False},direct_port_count={"gte":1},disk_space={"gte":disk},cpu_ram={"gte":16000},type="on-demand",order=[["dlperf_per_dphtotal","desc"]],limit=20,allocated_storage=disk)
         rows=self.request("v0/bundles/","POST",q).get("offers",[])
         rows=[r for r in rows if r.get("dph_total",0)>0 and r.get("dlperf_per_dphtotal",0)>0 and r.get("duration",0)>0]
         if not rows:raise CloudUnavailable("No compatible verified CUDA GPU available")
-        return max(rows,key=lambda r:r["dlperf_per_dphtotal"])
+        return sorted(rows,key=lambda r:r["dlperf_per_dphtotal"],reverse=True)
+    def quote(self,disk):return self.quotes(disk)[0]
     def destroy(self,instance,instance_key=None):
         try:self.request("v0/instances/"+str(instance)+"/","DELETE",key=instance_key)
         except CloudUnavailable:pass
         return not any(x.get("id")==instance for x in self.instances(fresh=True))
+
+def reconcile_unconfirmed(settings,client,account):
+    root=settings.data/"mflux-jobs"/"jobs"
+    pending=[]
+    for path in root.glob("*/vast-lease.json"):
+        row=json.loads(path.read_text())
+        if row.get("state")=="uncertain" and not row.get("id"):pending.append((path,row))
+    if not pending:return
+    # This list includes provisioned and still-creating contracts. Never
+    # clear a live contract. Billing excludes a prior short-lived paid rental;
+    # if billing differs, retain the uncertainty for explicit reconciliation.
+    live=client.instances(fresh=True)
+    labels={row.get("label") for row in live}
+    for path,row in pending:
+        if row["label"] in labels:
+            raise CloudUnavailable("Prior creation now has a provider contract; awaiting its normal teardown")
+        if float(account["spent"])>float(row["spendStart"])+1e-9 or float(account["credit"])<float(row["creditStart"])-1e-9:
+            raise CloudUnavailable("Prior rental creation remains unconfirmed and billing changed; reconciliation required")
+        current=json.loads(path.read_text())
+        if current.get("label")!=row["label"] or current.get("state")!="uncertain" or current.get("id"):
+            raise CloudUnavailable("Rental receipt changed during reconciliation; refresh before retry")
+        current.update(state="released",reconciledAt=time.time(),reconciliation="Owner retry: fresh complete instance list contained no matching contract; billing unchanged; original create response remains unknown")
+        atomic_json(path,current)
+        # Keep a concise receipt after the released lease is replaced.
+        with (path.parent/"vast-create-events.jsonl").open("a") as log:
+            log.write(json.dumps({k:current.get(k) for k in ("label","created","state","quoteId","creationError","reconciliation","reconciledAt")})+"\n")
 
 def rebase_checkpoint(source,dest,*,dataset,model,output):
     """Change only machine-specific paths; preserve native weights, iterator, optimizer and metadata."""
@@ -229,26 +266,57 @@ class Lease:
         remaining=max(1,math.ceil((job["totalSteps"]-(existing[0] if existing else 0))/job["settings"]["checkpointEvery"]))
         network=(8e9+data_bytes+incoming+remaining*checkpoint_bytes)/1e9
         disk=math.ceil((data_bytes+incoming+remaining*checkpoint_bytes)/1e9+35)
-        quote=self.client.quote(disk);seconds=budget_seconds(acct,month,quote,network)
-        if seconds<=0:raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
+        quotes=self.client.quotes(disk)
         label="room-lora-"+job["id"]+"-"+uuid.uuid4().hex[:10]
-        row=dict(label=label,state="creating",id=None,created=time.time(),deadline=time.time()+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid())
-        if self.settings.read()["target"]!="rented":raise Handoff()
-        self.write(row)
-        self.start_guard()
-        # A scoped instance-local timer survives disconnection from the Mac and never receives the account key.
-        onstart='( delay=$(('+str(int(row["deadline"]))+' - $(date +%s))); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done ) </dev/null >/dev/null 2>&1 &'
-        try:
-            response=self.client.request("v0/asks/"+str(quote["id"])+"/","PUT",dict(image=IMAGE,disk=disk,label=label,runtype="ssh_direct",cancel_unavail=True,onstart=onstart))
-            if response.get("new_contract"):row.update(id=response["new_contract"],state="active")
-        except CloudUnavailable:pass
-        if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
-        if not row["id"]:
-            found=self.match(row)
-            if len(found)==1:row.update(id=found[0]["id"],state="active")
-            else:
-                row["state"]="uncertain";self.write(row);raise CloudUnavailable("Rental creation receipt uncertain; no second rental requested")
-        self.write(row);return row
+        row=None
+        failed=[]
+        for quote in quotes:
+            seconds=budget_seconds(acct,month,quote,network)
+            if seconds<=0:continue
+            if self.settings.read()["target"]!="rented":raise Handoff()
+            now=time.time()
+            row=dict(label=label,state="creating",id=None,created=now,deadline=now+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:])
+            if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+            self.write(row)
+            if self.guardian is None:self.start_guard()
+
+            # A scoped instance-local timer survives disconnection from the Mac.
+            onstart='( delay=$(('+str(int(row["deadline"]))+' - $(date +%s))); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done ) </dev/null >/dev/null 2>&1 &'
+            try:
+                response=self.client.request("v0/asks/"+str(quote["id"])+"/","PUT",dict(image=IMAGE,disk=disk,label=label,runtype="ssh_direct",cancel_unavail=True,onstart=onstart))
+                if response.get("new_contract"):
+                    row.update(id=response["new_contract"],state="active",creationOutcome="confirmed")
+                elif response.get("success") is False:
+                    # Keep a provider error code only; raw response may contain credentials.
+                    import re
+                    raw=response.get("error_code") or response.get("error") or "rejected"
+                    code=raw if isinstance(raw,str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}",raw) else "rejected"
+                    raise ProviderRejected("Vast offer rejected: "+code)
+                else:row["creationError"]="Vast response did not contain a contract or explicit rejection"
+            except ProviderRejected as error:
+                row.update(creationError=str(error),creationOutcome="rejected",requestCompletedAt=time.time())
+                failed.append(dict(quoteId=quote["id"],status=error.status,error=str(error)))
+                self.write(row)
+                with (self.path/"vast-create-events.jsonl").open("a") as log:
+                    log.write(json.dumps(dict(label=label,quoteId=quote["id"],status=error.status,error=str(error),at=time.time()))+"\n")
+                # Offer is definitely unavailable: only then try an already-discovered
+                # alternate offer. Never repeat the same mutation or retry rate limits.
+                if error.status in (404,409) or (error.status is None and any(word in str(error).lower() for word in ("no_such_ask","unavailable","not_available","offer_not_found","not_rentable"))):
+                    continue
+                row["state"]="rejected";self.write(row);raise
+            except CloudUnavailable as error:
+                row["creationError"]=str(error)
+            if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+            if not row["id"]:
+                row.update(state="uncertain",creationOutcome="unconfirmed",requestCompletedAt=time.time());self.write(row)
+                found=self.match(row)
+                if len(found)==1:row.update(id=found[0]["id"],state="active",creationOutcome="reconciled")
+                else:raise CloudUnavailable("Rental creation unconfirmed: "+row.get("creationError","no receipt")+"; no second rental requested")
+            self.write(row);return row
+        if row:
+            row["state"]="rejected";row["previousRejected"]=failed;self.write(row)
+            raise CloudUnavailable("All eligible offers rejected: "+(failed[-1]["error"] if failed else "no budget-qualified offer"))
+        raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
     def start_guard(self):
         row=self.read();row["controllerPid"]=os.getpid();self.write(row)
         self.marker.unlink(missing_ok=True)

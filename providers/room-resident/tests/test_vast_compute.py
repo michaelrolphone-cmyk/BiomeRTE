@@ -9,6 +9,7 @@ class FakeClient:
     def month_spend(self):return 10-self.c
     def instances(self,*,fresh=True):return list(self.rows)
     def quote(self,disk):return dict(id=4,dph_total=.47,gpu_name="RTX 5090",inet_up_cost=.005,inet_down_cost=.005,duration=999999)
+    def quotes(self,disk):return [self.quote(disk)]
     def request(self,path,method="GET",data=None):
         self.calls.append((path,method,data))
         if method=="PUT":self.rows=[dict(id=99,label=data["label"])];return dict(new_contract=99)
@@ -369,3 +370,54 @@ class NativeBatchSizeTests(unittest.TestCase):
             jobs.change(key,status="stopped",stepsCompleted=1)
             with self.assertRaises(ValueError):jobs.resume_job(key,3)
             self.assertEqual(json.loads((p/"train.json").read_text()),actual)
+
+class CreationReceiptTests(unittest.TestCase):
+    def test_explicit_offer_rejection_uses_next_ranked_offer_without_repeating(self):
+        from vast_compute import ProviderRejected,Lease
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);settings.update(target="rented");p=data/"mflux-jobs"/"jobs"/("d"*32);p.mkdir(parents=True);(p/"dataset").mkdir()
+            fake=FakeClient()
+            def quotes(disk):
+                first=fake.quote(disk);return [first,dict(first,id=5,dph_total=.48)]
+            fake.quotes=quotes;request_paths=[]
+            def request(path,method="GET",data=None):
+                request_paths.append(path)
+                if len(request_paths)==1:raise ProviderRejected("Vast API HTTP 404 for PUT v0/asks/:id/",404)
+                fake.rows=[dict(id=99,label=data["label"])];return {"success":True,"new_contract":99}
+            fake.request=request
+            with patch("vast_compute.Client",return_value=fake):
+                lease=Lease(settings,p)
+                def start():lease.guardian=True
+                with patch.object(lease,"start_guard",side_effect=start):
+                    result=lease.create({"id":p.name,"settings":{"rank":16,"checkpointEvery":1},"totalSteps":10})
+            self.assertEqual(request_paths,["v0/asks/4/","v0/asks/5/"]);self.assertEqual(result["id"],99)
+            self.assertEqual(result["state"],"active");self.assertEqual(result["previousRejected"][0]["status"],404)
+    def test_ambiguous_transport_failure_keeps_original_error_and_no_second_offer(self):
+        from vast_compute import Lease
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);settings.update(target="rented");p=data/"mflux-jobs"/"jobs"/("e"*32);p.mkdir(parents=True);(p/"dataset").mkdir()
+            fake=FakeClient();fake.quotes=lambda disk:[fake.quote(disk),dict(fake.quote(disk),id=8)]
+            requests=[]
+            def request(path,method="GET",data=None):
+                requests.append(path);raise CloudUnavailable("Vast API connection or response failed (URLError)")
+            fake.request=request
+            with patch("vast_compute.Client",return_value=fake):
+                lease=Lease(settings,p)
+                with patch.object(lease,"start_guard"):
+                    with self.assertRaisesRegex(CloudUnavailable,"connection or response failed"):lease.create({"id":p.name,"settings":{"rank":16,"checkpointEvery":1},"totalSteps":10})
+                row=lease.read();self.assertEqual(row["state"],"uncertain");self.assertIn("URLError",row["creationError"]);self.assertFalse(lease.release())
+            self.assertEqual(requests,["v0/asks/4/"])
+    def test_owner_retry_reconciles_no_matching_contract_and_unchanged_billing(self):
+        from vast_compute import reconcile_unconfirmed
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);p=data/"mflux-jobs"/"jobs"/("a"*32);p.mkdir(parents=True)
+            row=dict(label="own",state="uncertain",id=None,created=100,deadline=9999999999,spendStart=0,creditStart=10)
+            atomic_json(p/"vast-lease.json",row);fake=FakeClient()
+            fake.rows=[{"id":99,"label":"own"}]
+            with self.assertRaisesRegex(CloudUnavailable,"provider contract"):reconcile_unconfirmed(settings,fake,fake.account())
+            self.assertEqual(json.loads((p/"vast-lease.json").read_text())["state"],"uncertain")
+            fake.rows=[];fake.c=9
+            with self.assertRaisesRegex(CloudUnavailable,"billing changed"):reconcile_unconfirmed(settings,fake,fake.account())
+            fake.c=10
+            reconcile_unconfirmed(settings,fake,fake.account());result=json.loads((p/"vast-lease.json").read_text())
+            self.assertEqual(result["state"],"released");self.assertIn("original create response remains unknown",result["reconciliation"]);self.assertTrue((p/"vast-create-events.jsonl").is_file())
