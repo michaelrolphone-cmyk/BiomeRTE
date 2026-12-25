@@ -268,3 +268,34 @@ class GuardianResilienceTests(unittest.TestCase):
             self.assertGreater(calls[0],1);self.assertEqual(fake.releases,[99])
             self.assertIn("Estimated Vast spend",json.loads(l.marker.read_text())["reason"])
             self.assertFalse(estimated_budget(row,dict(at=1000,credit=1.3,monthly=0),clock[0])["safe"])
+
+
+class ComputeAdmissionTests(unittest.TestCase):
+    def test_validation_and_remote_admission_are_not_local_compute_handoffs(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("e"*32);p.mkdir()
+            j=dict(id=p.name,kind="train",status="stopped",settings={"rank":16,"checkpointEvery":19},totalSteps=190,stepsCompleted=171,created=1,stopRequested=True)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            saved=(171,p/"saved.zip","adapter.safetensors")
+            def validate(*args):
+                jobs.coordinate_compute()
+                actual=jobs.read(p.name);self.assertEqual(actual["status"],"waiting");self.assertTrue(actual["resumeValidationPending"]);self.assertFalse(actual["stopRequested"]);self.assertIsNone(actual.get("computeHandoff"))
+                return True
+            def remote(jobs,job):
+                jobs.coordinate_compute();actual=jobs.read(p.name)
+                self.assertEqual(actual["executionBackend"],"rented");self.assertFalse(actual["resumeValidationPending"]);self.assertFalse(actual["stopRequested"]);self.assertIsNone(actual.get("computeHandoff"))
+                jobs.change(p.name,status="complete",stepsCompleted=190)
+            with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",side_effect=validate),patch.object(jobs,"ensure_worker"),patch("mflux_jobs.executable",return_value="/fake/mflux-train"),patch("vast_compute.guarded_remote",side_effect=remote) as rented:
+                reply=jobs.resume_job(p.name);execute_training(jobs,reply);rented.assert_called_once()
+            self.assertEqual(jobs.read(p.name)["status"],"complete")
+    def test_unassigned_waiting_is_not_local_handoff_but_real_mac_waiting_is(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("e"*32);p.mkdir()
+            j=dict(id=p.name,kind="train",status="waiting",settings={"rank":16,"checkpointEvery":19},totalSteps=190,stepsCompleted=171,created=1,stopRequested=False,executionBackend=None)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            with patch("mflux_jobs.latest_checkpoint",return_value=(171,p/"saved.zip","adapter")),patch("mflux_jobs.resume_checkpoint_valid",return_value=True):
+                jobs.coordinate_compute()
+                self.assertFalse(jobs.read(p.name)["stopRequested"]);self.assertIsNone(jobs.read(p.name).get("computeHandoff"))
+                jobs.change(p.name,executionBackend="local")
+                jobs.coordinate_compute()
+            self.assertTrue(jobs.read(p.name)["stopRequested"]);self.assertEqual(jobs.read(p.name)["computeHandoff"]["target"],171)

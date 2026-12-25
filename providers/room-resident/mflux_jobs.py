@@ -397,6 +397,11 @@ class Jobs:
                     if j["status"] in ("complete","failed") and h:
                         j.pop("computeHandoff");atomic_json(path/"manifest.json",j);continue
                     if j["status"] not in ACTIVE or j.get("executionBackend")=="rented" or j.get("checkpointTest") or j.get("mediaHandoff"):continue
+                    # Unassigned admission/validation is not a local compute
+                    # execution. Only an admitted Mac worker can be migrated.
+                    # Legacy workers lacked backend metadata while actually running.
+                    backend=j.get("executionBackend")
+                    if j.get("resumeValidationPending") or not (backend=="local" or (backend is None and j["status"]=="running")):continue
                     if settings["target"]=="local":
                         if h and not j.get("stopRequested"):
                             j.pop("computeHandoff");atomic_json(path/"manifest.json",j)
@@ -511,11 +516,17 @@ def execute_training(jobs,job):
         if not checkpoint or checkpoint[0]!=job["resumeCheckpointStep"] or not resume_checkpoint_valid(checkpoint,path):
             raise ValueError("Saved native checkpoint validation failed; original training data unchanged")
         if jobs.read(key).get("stopRequested"):raise Stopped()
-        jobs.change(key,resumeValidationPending=False,stage="Native checkpoint validated")
         validated=True
     if checkpoint and checkpoint[0]>=job["totalSteps"]:
         steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return
-    if settings.read()["target"]=="rented":
+    if jobs.read(key).get("stopRequested"):raise Stopped()
+    # Select the backend only after native admission has succeeded. Publish
+    # both facts together so the coordinator never sees validation as Mac work.
+    target=settings.read()["target"]
+    facts=dict(executionBackend=target,remoteStepsCompleted=0,resumeValidationPending=False)
+    if validated:facts["stage"]="Native checkpoint validated"
+    jobs.change(key,**facts)
+    if target=="rented":
         try:
             guarded_remote(jobs,job)
             return
