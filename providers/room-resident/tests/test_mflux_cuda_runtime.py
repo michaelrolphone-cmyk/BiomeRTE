@@ -40,3 +40,59 @@ class CUDAConvCapacity(unittest.TestCase):
             with patch.object(runtime,'configure',side_effect=configure), patch.object(sys,'argv',['runner','--root',tmp,'--config','fixture.json']):
                 runner.main()
         self.assertEqual(seen,['configured','1024'])
+
+
+    def test_resolver_is_separate_and_fresh_process_inherits_capacity(self):
+        import json,os,sys,tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        report=runtime.descriptor_budget([(16*i,768) for i in range(1,26)])
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'cuda_backend',return_value=True),patch.dict(os.environ,{},clear=True):
+            with patch.object(runtime.subprocess,'run',return_value=SimpleNamespace(stdout=json.dumps(report))) as resolve,patch.object(runtime.os,'execve') as launch:
+                runtime.configure(None,'fixture.zip',tmp)
+                resolve.assert_called_once()
+                self.assertIn('--resolve',resolve.call_args.args[0])
+                self.assertIn('--resume',resolve.call_args.args[0])
+                executable,argv,env=launch.call_args.args
+                self.assertEqual(executable,sys.executable)
+                self.assertEqual(env[runtime.ENV_NAME],'1024')
+                self.assertNotIn(runtime.ENV_NAME,os.environ)
+                receipt=json.loads((Path(tmp)/'cuda-conv-cache.json').read_text())
+                self.assertEqual(receipt['launchEnvironment'],'inherited before process startup')
+                with patch.dict(os.environ,env,clear=True):
+                    self.assertEqual(runtime.configure(None,'fixture.zip',tmp)['capacity'],1024)
+                    self.assertEqual(resolve.call_count,1);self.assertEqual(launch.call_count,1)
+                    os.environ[runtime.ENV_NAME]='128'
+                    with self.assertRaises(RuntimeError):runtime.configure(None,'fixture.zip',tmp)
+    def test_higher_explicit_capacity_preserved_in_exec_environment(self):
+        import json,os,tempfile
+        from types import SimpleNamespace
+        report=runtime.descriptor_budget([(768,768)])
+        with tempfile.TemporaryDirectory() as tmp,patch.object(runtime,'cuda_backend',return_value=True),patch.dict(os.environ,{runtime.ENV_NAME:'2048'},clear=True):
+            with patch.object(runtime.subprocess,'run',return_value=SimpleNamespace(stdout=json.dumps(report))),patch.object(runtime.os,'execve') as launch:
+                runtime.configure('fixture.json',None,tmp)
+                self.assertEqual(launch.call_args.args[2][runtime.ENV_NAME],'2048')
+
+
+    def test_real_exec_restarts_with_capacity_already_in_environment(self):
+        import os,subprocess,sys,tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture=root/'fixture.py'
+            fixture.write_text("""import os,sys,json
+startup=os.environ.get('MLX_CUDA_CONV_CACHE_SIZE')
+sys.path.insert(0,sys.argv[1])
+import mflux_cuda_runtime as runtime
+from types import SimpleNamespace
+runtime.cuda_backend=lambda:True
+runtime.subprocess.run=lambda *a,**k:SimpleNamespace(stdout=json.dumps(runtime.descriptor_budget([(16*i,768) for i in range(1,26)])))
+result=runtime.configure(None,'fixture.zip',sys.argv[2])
+assert startup=='1024',startup
+assert result['capacity']==1024
+print('capacity inherited at interpreter entry')
+""")
+            env=os.environ.copy()
+            env.pop(runtime.ENV_NAME,None);env.pop(runtime.PREPARED_ENV,None)
+            child=subprocess.run([sys.executable,'-B',str(fixture),str(Path(runtime.__file__).parent),tmp],env=env,capture_output=True,text=True,timeout=20)
+            self.assertEqual(child.returncode,0,child.stderr+child.stdout)
+            self.assertIn('capacity inherited at interpreter entry',child.stdout)

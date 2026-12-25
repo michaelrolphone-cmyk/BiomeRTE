@@ -1,7 +1,7 @@
 """CUDA-specific MFLUX runtime preparation without changing training data."""
 from __future__ import annotations
 import importlib.metadata as metadata
-import json,os,sys
+import argparse,hashlib,json,os,subprocess,sys
 from pathlib import Path
 
 # Pinned MFLUX 0.25.0 Z-Image VAE graph: encoder input(1), four
@@ -41,11 +41,10 @@ def set_capacity(report,environ=None):
     environ[ENV_NAME]=str(capacity)
     return dict(report,priorCapacity=existing,capacity=capacity)
 
-def configure(config,resume,root):
-    # The CUDA LRU initializes on its first convolution, not on import.
-    # Native config resolution only reads paths/metadata, before any model
-    # or convolution is created. Metal is intentionally unchanged.
-    if not cuda_backend():return None
+PREPARED_ENV='BIOME_MFLUX_CUDA_CONV_PREPARED'
+
+def resolve_budget(config,resume):
+    # Only the disposable resolver may initialize MLX at the default capacity.
     from mflux.models.common.training.state.training_spec import TrainingSpec
     from mflux.models.common.training.runner import TrainingRunner
     from mflux.models.common.training.trainer import TrainingTrainer
@@ -53,15 +52,52 @@ def configure(config,resume,root):
     spec=TrainingSpec.resolve(config_path=config,resume_path=resume,create_output_dir=False)
     model=ModelConfig.from_name(spec.model)
     if model.model_name not in (ModelConfig.z_image_turbo().model_name,ModelConfig.z_image().model_name):
-        return None # No guessed descriptor budget for unrelated architectures.
+        return None
     sizes={TrainingRunner._resolve_data_dimensions(training_spec=spec,image_path=item.image) for item in spec.data}
     previews=set()
     if spec.monitoring is not None:
         for preview in spec.monitoring.preview_images or [None]:
             previews.add(TrainingTrainer._preview_dimensions(spec,preview_image=preview))
-    result=set_capacity(descriptor_budget(sizes,previews))
-    root=Path(root);path=root/'cuda-conv-cache.json';tmp=path.with_suffix('.tmp')
-    tmp.write_text(json.dumps(result,indent=2));os.replace(tmp,path)
-    print('CUDA convolution descriptor cache: '+str(result['trainingShapes'])+' training shapes, '+str(result['previewShapes'])+
-          ' preview shapes, estimated '+str(result['descriptorOccurrenceBound'])+' descriptors; capacity '+str(result['capacity']),flush=True)
-    return result
+    return descriptor_budget(sizes,previews)
+
+def invocation_key(config,resume,root):
+    values=[str(Path(v).resolve()) if v else None for v in (config,resume,root)]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+def configure(config,resume,root):
+    """Resolve with isolated native APIs; exec a fresh trainer with env set.
+
+    CUDA gpu::init eagerly constructs the convolution LRU at scheduler init.
+    Importing the resolver in the trainer can initialize the cache at 128
+    before Python sets the environment. The resolver must be a different
+    process; the actual trainer is exec'd with its final inherited environment.
+    """
+    if not cuda_backend():return None
+    root=Path(root);receipt=root/'cuda-conv-cache.json';key=invocation_key(config,resume,root)
+    if os.environ.get(PREPARED_ENV)==key:
+        result=json.loads(receipt.read_text())
+        if result.get('supported') is False:return None
+        if int(os.environ.get(ENV_NAME,'0'))!=result['capacity']:
+            raise RuntimeError('CUDA descriptor capacity differs from fresh process launch receipt')
+        print('CUDA convolution descriptor cache inherited before native imports: '+str(result['capacity']),flush=True)
+        return result
+    # Resolver stdout may include native import messages. Its final line is
+    # JSON; the parent never imports the native modules used to derive it.
+    args=[sys.executable,'-B',str(Path(__file__).resolve()),'--resolve']
+    args+=['--config',str(config)] if config else ['--resume',str(resume)]
+    child=subprocess.run(args,check=True,stdout=subprocess.PIPE,text=True)
+    report=json.loads(child.stdout.splitlines()[-1])
+    env=os.environ.copy()
+    result=set_capacity(report,env) if report is not None else {'supported':False}
+    result['launchEnvironment']='inherited before process startup'
+    tmp=receipt.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));os.replace(tmp,receipt)
+    env[PREPARED_ENV]=key
+    # Not a fork of a possibly initialized library. execve replaces the
+    # process and all native static/thread-local state.
+    os.execve(sys.executable,[sys.executable,*sys.argv],env)
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser();p.add_argument('--resolve',action='store_true')
+    p.add_argument('--config');p.add_argument('--resume');a=p.parse_args()
+    if not a.resolve:p.error('Expected --resolve')
+    print(json.dumps(resolve_budget(a.config,a.resume)))
