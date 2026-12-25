@@ -109,6 +109,11 @@ class RentedVideo(unittest.TestCase):
         reference=seedjob/"generated/000000.png"
         Image.new("RGB",(ref["width"],ref["height"]),"green").save(reference)
         self.jobs.change(ref["id"],status="running",checkpointTrain="d"*32,checkpointSteps=2912,sceneDescription="Neutral geometric test scene.")
+        # The source's pipeline dispatch status changes during local processing.
+        # This is not a new recording and must not invalidate its seed or rays.
+        original_recipe=json.loads(self.db.execute("SELECT recipe FROM renders WHERE id=?",(self.source,)).fetchone()[0])
+        revised=dict(original_recipe,autoPipelineQueued=True)
+        self.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(revised),self.source));self.db.commit()
         spec=dict(requestId="c"*32,variant="raw",videoBackend="rented-wan",sampleOneSecond=True,rayTraceFirst=True,referenceJob=ref["id"],referenceFrame=0)
         with patch.object(self.jobs,"ensure_worker"):
             job=self.jobs.queue_video(self.db,self.source,spec)
@@ -118,6 +123,9 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(job["referenceReceipt"]["sha256"],hashlib.sha256(reference.read_bytes()).hexdigest())
         self.assertEqual(job["sceneDescription"],"Neutral geometric test scene.")
         self.assertTrue(os.path.samefile(reference,path/"reference.png"))
+        self.assertTrue(rv.same_frozen_recording(seedjob/"recording.json",path/"recording.json"))
+        other=path/"different-recording.json";atomic_json(other,dict(revised,frames=99))
+        self.assertFalse(rv.same_frozen_recording(seedjob/"recording.json",other))
         # Fixture ray pass already verified; production reuse follows the same
         # bundle construction. Both RGB video and reference must be delivered.
         source=path/"source";source.mkdir()
@@ -227,6 +235,8 @@ class RentedVideo(unittest.TestCase):
         params=dict(variant="raw",rayTraceFirst=True,rayQuality="photo",raySamples=32,rayScale=2,sampleOneSecond=True)
         with patch.object(self.jobs,"ensure_worker"):
             first=self.jobs.queue_video(self.db,self.source,dict(params,requestId=self.key,videoBackend="rented-cuda"))
+            recipe=json.loads(self.db.execute("SELECT recipe FROM renders WHERE id=?",(self.source,)).fetchone()[0])
+            self.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(dict(recipe,autoPipelineQueued=True)),self.source));self.db.commit()
             second=self.jobs.queue_video(self.db,self.source,dict(params,requestId="c"*32,videoBackend="rented-wan"))
         path=self.jobs.folder(self.key);source=path/"source";source.mkdir()
         frames=[]

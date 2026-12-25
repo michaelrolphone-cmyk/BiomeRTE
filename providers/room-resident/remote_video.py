@@ -19,6 +19,17 @@ def adapter_path(jobs,job):
     if job.get("lora"):return Jobs(jobs.data).adapter(job["lora"])
     return None
 
+def same_frozen_recording(first,second):
+    # Queue receipts are mutable orchestration metadata, not scene inputs.
+    # Compare every other value, including the complete timeline, geometry,
+    # render settings, controls and portrait identity.
+    def frozen(path):
+        record=json.loads(path.read_text())
+        for key in ("autoPipelineJob","autoPipelineQueued","autoPipelineError"):
+            record.pop(key,None)
+        return record
+    return frozen(first)==frozen(second)
+
 def pin_reference(jobs,job,path):
     """Bind an already-produced reference to the exact frozen recording."""
     from PIL import Image
@@ -27,7 +38,7 @@ def pin_reference(jobs,job,path):
     frame=job["referenceFrame"]-ref.get("startFrame",0)
     if (ref.get("transformKind")!="video" or ref.get("sourceCaptureId")!=job["sourceCaptureId"]
             or ref.get("fps")!=job["fps"] or not 0<=frame<ref["frames"]
-            or (previous/"recording.json").read_bytes()!=(path/"recording.json").read_bytes()):
+            or not same_frozen_recording(previous/"recording.json",path/"recording.json")):
         raise ValueError("Reference frame does not belong to this frozen recording")
     original=previous/"generated"/f"{frame:06d}.png"
     if not original.is_file():raise ValueError("Requested generated reference frame is not available yet")
@@ -205,7 +216,7 @@ def reuse_ray_source(jobs,job):
         if old["id"]==job["id"] or any(old.get(k)!=job.get(k) for k in fields):continue
         previous=jobs.folder(old["id"])
         if not (previous/"ray-receipt.json").is_file() or not (previous/"source/prepared.json").is_file():continue
-        if (previous/"recording.json").read_bytes()!=(path/"recording.json").read_bytes():continue
+        if not same_frozen_recording(previous/"recording.json",path/"recording.json"):continue
         receipt=json.loads((previous/"ray-receipt.json").read_text());profile=receipt.get("render",{})
         if profile.get("device")!="CUDA" or profile.get("samples")!=job["raySamples"] or profile.get("resolution")!=[job["rayWidth"],job["rayHeight"]] or len(receipt.get("frames",[]))!=job["frames"]:continue
         files=[]
