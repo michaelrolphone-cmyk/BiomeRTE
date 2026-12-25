@@ -41,7 +41,7 @@ elif [ "$engine" = "rented-wan" ]; then
   env/bin/python - <<'PYTHON'
 import json,inspect
 from pathlib import Path
-from native_video_test import verified_reference
+from native_video_test import verified_reference,verified_motion
 job=json.load(open("manifest.json"))
 if job.get("referenceReceipt"):
     from diffusers import WanVACEPipeline
@@ -49,6 +49,7 @@ if job.get("referenceReceipt"):
     assert prompt_clean("  preflight &amp; test  ") == "preflight & test"
     assert {"video","reference_images","mask","num_frames","conditioning_scale"} <= set(inspect.signature(WanVACEPipeline.__call__).parameters)
     verified_reference(Path("."),job)
+    verified_motion(Path("."),job)
     print("Verified VACE reference and video conditioning API")
 PYTHON
   run_ray

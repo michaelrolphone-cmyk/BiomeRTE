@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
-const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.actualVideoBackend==='rented-wan'?(item.referenceReceipt?'Wan VACE reference-guided video':'Wan video-to-video test'):item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
+const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.actualVideoBackend==='rented-wan'?(item.anchorInferenceVerified?'Wan VACE '+item.referenceMotion+'-anchored video':item.referenceReceipt?'Wan VACE reference-guided video':'Wan video-to-video test'):item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
 export function promptOverride(baseline,text,includeTrigger){
   return baseline&&text===baseline.text&&includeTrigger===baseline.includeTrigger?{}:{promptText:text,includeTrigger};

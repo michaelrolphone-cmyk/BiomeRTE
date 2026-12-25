@@ -198,6 +198,76 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(proof["sourceFrames"],2)
         self.assertEqual(proof["windows"][0]["referenceImages"],1)
         self.assertEqual(len(list((path/"generated").glob("*.png"))),2)
+        # Repeat with actual motion conditioning, distinctly gray input and
+        # the generated appearance image locked at its original frame index.
+        latest=json.loads((path/"manifest.json").read_text())
+        latest.update(referenceMotion="depth",sourceCaptureId="fixture",startFrame=0,fps=24)
+        latest["referenceReceipt"]["sourceFrame"]=0
+        motion=dict(kind="depth",sourceCaptureId="fixture",startFrame=0,frames=[],resolution=[64,96],fps=24)
+        for i in range(2):
+            f=source/f"{i:06d}.png";Image.new("RGB",(64,96),(20+i,)*3).save(f)
+            motion["frames"].append(dict(index=i,sourceFrame=i,sha256=hashlib.sha256(f.read_bytes()).hexdigest()))
+        motion["digest"]=n.motion_digest(motion);latest["motionReceipt"]=motion
+        atomic_json(path/"manifest.json",latest)
+        with patch.dict(sys.modules,{"torch":torch,"diffusers":diff,"diffusers.schedulers.scheduling_unipc_multistep":scheduler}):
+            n.main(path)
+        kwargs=calls[-1]
+        self.assertEqual(kwargs["video"][0].getpixel((0,0)),(0,128,0))
+        self.assertEqual(kwargs["video"][1].getpixel((0,0)),(21,21,21))
+        self.assertEqual(kwargs["mask"][0].getextrema(),(0,0))
+        self.assertTrue(all(x.getextrema()==(255,255) for x in kwargs["mask"][1:]))
+        proof=json.loads((path/"reference-inference-receipt.json").read_text())
+        self.assertEqual(proof["motionMode"],"depth")
+        self.assertEqual(proof["motionReceiptDigest"],motion["digest"])
+        self.assertEqual(proof["windows"][0]["anchorIndex"],0)
+        self.assertEqual(proof["windows"][0]["anchorMask"],[0,0])
+        self.assertEqual(proof["windows"][0]["anchorPixelsSha256"],proof["windows"][0]["referencePixelsSha256"])
+        self.assertTrue(proof["windows"][0]["otherMasksWhite"])
+
+
+    def test_depth_control_bundle_uses_saved_aligned_archive_not_cgi_rgb(self):
+        import hashlib,io,zipfile
+        from PIL import Image
+        recipe=json.loads(self.db.execute("SELECT recipe FROM renders WHERE id=?",(self.source,)).fetchone()[0])
+        recipe["controlData"]="union-v1"
+        self.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(recipe),self.source));self.db.commit()
+        control=roll.gallery(self.data)/(self.source+".controls.zip")
+        with zipfile.ZipFile(control,"w") as z:
+            z.writestr("manifest.json",json.dumps(dict(frames=24,width=64,height=96,fps=24)))
+            for i in range(24):
+                image=Image.new("RGB",(64,96),(i+20,)*3);buf=io.BytesIO();image.save(buf,format="PNG")
+                z.writestr(f"depth/{i:06d}.png",buf.getvalue())
+                z.writestr(f"pose/{i:06d}.json",json.dumps(dict(frame=i,width=64,height=96)))
+        with patch.object(self.jobs,"ensure_worker"):
+            ref=self.jobs.queue_video(self.db,self.source,dict(requestId=self.key,variant="rendered",videoBackend="local",sampleOneSecond=True))
+        prev=self.jobs.folder(ref["id"]);(prev/"generated").mkdir()
+        Image.new("RGB",(ref["width"],ref["height"]),"green").save(prev/"generated/000000.png")
+        self.jobs.change(ref["id"],status="running",sceneDescription="Neutral fixture")
+        spec=dict(requestId="c"*32,variant="rendered",videoBackend="rented-wan",sampleOneSecond=True,
+                  referenceJob=ref["id"],referenceFrame=0,referenceMotion="depth")
+        with patch.object(self.jobs,"ensure_worker"):
+            job=self.jobs.queue_video(self.db,self.source,spec)
+            self.assertEqual(self.jobs.queue_video(self.db,self.source,spec)["id"],job["id"])
+        path=self.jobs.folder(job["id"])
+        self.assertTrue(os.path.samefile(path/"original.controls.zip",control))
+        job=rv.prepare_reference_motion(self.jobs,job,lambda:None)
+        self.assertEqual(job["motionReceipt"]["kind"],"depth")
+        self.assertEqual(len(job["motionReceipt"]["frames"]),24)
+        self.assertFalse((path/"source").exists(),"local fallback must not mistake condition images for RGB frames")
+        archive=path/"bundle.tar";rv.build_bundle(path,job,None,archive,lambda:None)
+        with tarfile.open(archive) as tar:
+            meta=json.load(tar.extractfile("manifest.json"))
+            self.assertEqual(meta["referenceMotion"],"depth")
+            self.assertEqual(meta["motionReceipt"],job["motionReceipt"])
+            for i in range(24):
+                content=tar.extractfile(f"source/{i:06d}.png").read()
+                self.assertEqual(hashlib.sha256(content).hexdigest(),job["motionReceipt"]["frames"][i]["sha256"])
+                with Image.open(io.BytesIO(content)) as im:self.assertEqual(im.getpixel((0,0)),(i+20,)*3)
+            self.assertIn("reference.png",tar.getnames())
+        self.assertFalse(job.get("rayTraceFirst"))
+        (path/"motion-source/000002.png").write_bytes(b"corrupted")
+        with self.assertRaisesRegex(ValueError,"differs from its verified frame receipt"):
+            rv.build_bundle(path,job,None,archive,lambda:None)
 
     def test_ray_receipt_transfer_is_checksum_bound_to_frozen_capture(self):
         import remote_cycles as rc

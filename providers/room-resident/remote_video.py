@@ -51,11 +51,48 @@ def pin_reference(jobs,job,path):
                  model=ref.get("model"),lora=ref.get("lora"),checkpointTrain=ref.get("checkpointTrain"),checkpointSteps=ref.get("checkpointSteps"))
     return ref,receipt
 
+def prepare_reference_motion(jobs,job,check):
+    """Use renderer-owned, aligned control data without reconstructing lighting or encoding CGI RGB."""
+    import zipfile,io
+    from PIL import Image
+    from native_video_test import verified_motion,motion_digest
+    path=jobs.folder(job["id"]);folder=path/"motion-source";folder.mkdir(exist_ok=True)
+    archive=path/"original.controls.zip";kind=job["referenceMotion"]
+    if kind not in ("depth","pose") or not archive.is_file():raise ValueError("Saved motion control archive unavailable")
+    if job.get("motionReceipt"):
+        verified_motion(path,job,source=folder)
+        return job
+    rows=[];start=job["startFrame"];end=start+job["frames"];resolution=[job["sourceWidth"],job["sourceHeight"]]
+    with zipfile.ZipFile(archive) as z:
+        meta=json.loads(z.read("manifest.json"))
+        if meta.get("frames",0)<end or [meta.get("width"),meta.get("height")]!=resolution or meta.get("fps",job["fps"])!=job["fps"]:
+            raise ValueError("Saved motion control dimensions or timeline do not match the recording")
+        for i in range(start,end):
+            check()
+            pose=json.loads(z.read(f"pose/{i:06d}.json"))
+            if (pose["frame"],pose["width"],pose["height"])!=(i,*resolution):raise ValueError("Saved motion control is not aligned with its source frame")
+            content=z.read(f"{kind}/{i:06d}.png")
+            with Image.open(io.BytesIO(content)) as im:
+                if list(im.size)!=resolution:raise ValueError("Saved motion frame has unexpected dimensions")
+                im.verify()
+            digest=hashlib.sha256(content).hexdigest();index=i-start
+            dest=folder/f"{index:06d}.png"
+            if dest.exists():
+                if hashlib.sha256(dest.read_bytes()).hexdigest()!=digest:raise ValueError("Saved motion frame differs from verified archive")
+            else:
+                temp=dest.with_suffix(".tmp");temp.write_bytes(content);temp.replace(dest)
+            rows.append(dict(index=index,sourceFrame=i,sha256=digest))
+    receipt=dict(kind=kind,sourceCaptureId=job["sourceCaptureId"],startFrame=start,frames=rows,resolution=resolution,fps=job["fps"])
+    receipt["digest"]=motion_digest(receipt)
+    verified_motion(path,dict(job,motionReceipt=receipt),source=folder)
+    atomic_json(folder/"prepared.json",receipt)
+    return jobs.change(job["id"],motionReceipt=receipt,stage=f"Verified {len(rows)} saved {kind} motion frames and appearance anchor")
+
 def build_bundle(path,job,adapter,archive,check):
-    path=Path(path);archive=Path(archive);src=path/"source"
+    path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -63,6 +100,9 @@ def build_bundle(path,job,adapter,archive,check):
         manifest["adapterStack"]=[{k:v[k] for k in ("kind","scale","id","file") if k in v} for v in job["adapterStack"]]
     if job.get("raySourceJob"):manifest["rayTraceFirst"]=False
     entries=[]
+    if job.get("referenceMotion"):
+        from native_video_test import verified_motion
+        verified_motion(path,job,source=src)
     if job.get("rayTraceFirst") and not job.get("raySourceJob"):
         import remote_cycles
         entries.extend(remote_cycles.bundle_entries(path))
@@ -253,9 +293,13 @@ def execute(jobs,job):
         if settings.read()["target"]!="rented":raise vast.Handoff()
     try:
         check()
-        if job.get("rayTraceFirst"):
+        if job.get("referenceMotion"):
+            job=prepare_reference_motion(jobs,job,check)
+        elif job.get("rayTraceFirst"):
             job=reuse_ray_source(jobs,job)
-        if job.get("rayTraceFirst") and not job.get("raySourceJob"):
+        if job.get("referenceMotion"):
+            pass # The dedicated saved control bundle is prepared above.
+        elif job.get("rayTraceFirst") and not job.get("raySourceJob"):
             import remote_cycles
             recording=json.loads((path/"recording.json").read_text())
             remote_cycles.prepare_packets(jobs.data,recording,job,path,check,lambda n:jobs.change(key,stage=f"Reconstructing frozen scene {n}/{job['frames']} packets"))
@@ -401,8 +445,18 @@ def execute(jobs,job):
                 or proof.get("revision")!=REFERENCE_REVISION or proof.get("sourceFrames")!=job["frames"]
                 or len(rows)!=len(windows) or any((row.get("start"),row.get("end"),row.get("conditioningFrames"),row.get("referenceImages"),row.get("masks"))!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a for row,(a,b,skip,n) in zip(rows,windows))):
                 raise ValueError("Wan reference conditioning receipt did not match the requested video")
+            if job.get("referenceMotion"):
+                if (proof.get("motionMode")!=job["referenceMotion"] or proof.get("motionReceiptDigest")!=job["motionReceipt"]["digest"]):
+                    raise ValueError("The inferred motion input did not match the pinned control sequence")
+                reference_index=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
+                for row,(a,b,skip,n) in zip(rows,windows):
+                    expected=reference_index-a if a<=reference_index<b else None
+                    if (row.get("anchorIndex")!=expected or not row.get("otherMasksWhite") or
+                        (expected is not None and (row.get("anchorMask")!=[0,0] or
+                         row.get("anchorPixelsSha256")!=row.get("referencePixelsSha256") or not row.get("anchorPixelsSha256")))):
+                        raise ValueError("The actual Wan call did not apply the requested appearance keyframe mask")
             atomic_json(path/"reference-inference-receipt.json",proof)
-            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"])
+            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")))
         if native:
             # Do not mix a partial native clip with Z-Image fallback frames.
             generated=path/"generated";generated.mkdir(exist_ok=True)
@@ -412,7 +466,7 @@ def execute(jobs,job):
         if valid_frames(path/"generated",job)!=job["frames"]:raise ValueError("Incomplete remote output")
         import studio
         jobs.change(key,executionBackend="rented",actualVideoBackend=engine,remoteFramesCompleted=job["frames"],
-                    model=(WAN_REFERENCE_MODEL if job.get("referenceReceipt") else WAN_MODEL) if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
+                    model=(("Wan VACE 1.3B (LoRA anchor + "+job["referenceMotion"]+")") if job.get("referenceMotion") else WAN_REFERENCE_MODEL if job.get("referenceReceipt") else WAN_MODEL) if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
                     remoteDurationSeconds=round(time.time()-start,2))
         studio.encode(path/"generated",dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))
         return True

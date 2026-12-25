@@ -367,6 +367,14 @@ class PhotoJobs(Jobs):
             if selected_backend!="rented-wan" or type(reference_frame)!=int or not start<=reference_frame<start+count:
                 raise ValueError("Choose a generated reference within the selected Wan video interval")
             reference_fields=dict(referenceJob=reference_job,referenceFrame=reference_frame)
+        reference_motion=spec.get("referenceMotion")
+        if reference_motion is not None:
+            if reference_motion not in ("depth","pose") or not reference_job or selected_backend!="rented-wan":
+                raise ValueError("Choose a supported saved motion control and a Wan appearance reference")
+            if not options.get("renderedControls"):
+                raise ValueError("The selected recording has no aligned saved motion controls")
+            if ray_first:raise ValueError("Saved motion control uses the existing recording without new ray tracing")
+            reference_fields["referenceMotion"]=reference_motion
         lora=spec.get("lora") or None; checkpoint_train=spec.get("checkpointTrain") or None
         if lora:check_id(lora)
         if checkpoint_train:check_id(checkpoint_train)
@@ -417,11 +425,13 @@ class PhotoJobs(Jobs):
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
+                if reference_motion and not (path/'original.controls.zip').exists():
+                    os.link(roll.control_path(self.data,item),path/'original.controls.zip')
                 job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered" or ray_first),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
                 if reference_job:
                     from remote_video import pin_reference
                     ref,receipt=pin_reference(self,job,path)
-                    job.update(referenceReceipt=receipt,model="Wan VACE 1.3B (LoRA reference + RGB video)")
+                    job.update(referenceReceipt=receipt,model=("Wan VACE 1.3B (LoRA anchor + "+reference_motion+")") if reference_motion else "Wan VACE 1.3B (LoRA reference + RGB video)")
                     if ref.get("sceneDescription"):
                         description=ref["sceneDescription"]
                         job.update(sceneDescription=description,sceneDescriptionReference=reference_job,
