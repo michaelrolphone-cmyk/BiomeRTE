@@ -6,7 +6,7 @@ class CaptionSelection(unittest.TestCase):
     def test_selection_and_manual_edit(self):
         with tempfile.TemporaryDirectory() as root:
             started=threading.Event();finish=threading.Event();calls=[]
-            def caption(image,context):
+            def caption(image,context,prompt):
                 calls.append((Image.open(io.BytesIO(image)).size,context))
                 started.set();finish.wait(5);return 'machine caption'
             lib=TrainingLibrary(Path(root),caption)
@@ -39,7 +39,7 @@ class CaptionSelection(unittest.TestCase):
     def test_pause_deselect_and_resume_cleared(self):
         with tempfile.TemporaryDirectory() as root:
             entered=threading.Event();released=threading.Event();calls=[]
-            def caption(image,context):
+            def caption(image,context,prompt):
                 calls.append((Image.open(io.BytesIO(image)).size,context));entered.set();released.wait(5);return 'new description'
             lib=TrainingLibrary(Path(root),caption);key='b'*32;path=lib.sources/key;path.mkdir();(path/'frames').mkdir()
             for i in range(4):Image.new('RGB',(50+i,30),'red').save(path/'frames'/f'{i}.jpg')
@@ -94,7 +94,7 @@ class CaptionSelection(unittest.TestCase):
     def test_shutdown_preserves_pending_caption_not_failure(self):
         with tempfile.TemporaryDirectory() as root:
             entered=threading.Event();released=threading.Event()
-            def interrupted(image,context):
+            def interrupted(image,context,prompt):
                 entered.set();released.wait(5);raise ValueError('Resident stopped')
             lib=TrainingLibrary(Path(root),interrupted);key='d'*32;path=lib.sources/key;path.mkdir();(path/'frames').mkdir()
             for i in range(2):Image.new('RGB',(50+i,30),'red').save(path/'frames'/f'{i}.jpg')
@@ -104,9 +104,79 @@ class CaptionSelection(unittest.TestCase):
                 if lib.caption_worker is None:break
                 time.sleep(.02)
             job=lib._read(path)['captionJob'];self.assertEqual(job['errors'],[]);self.assertEqual(len(job['pending']),2)
-            restored=TrainingLibrary(Path(root),lambda image,context:'completed caption')
+            restored=TrainingLibrary(Path(root),lambda image,context,prompt:'completed caption')
             for _ in range(100):
                 job=restored._read(path)['captionJob']
                 if job['status']=='complete':break
                 time.sleep(.02)
             self.assertEqual(job['completed'],2);self.assertEqual(job['errors'],[])
+
+class GlobalCaptionQueue(unittest.TestCase):
+    def test_recaption_all_replaces_only_successful_selected_unchanged_frames(self):
+        with tempfile.TemporaryDirectory() as root:
+            entered=threading.Event();release=threading.Event();calls=[]
+            def caption(image,context,prompt):
+                width=Image.open(io.BytesIO(image)).size[0];calls.append((width,context,prompt))
+                if width==51:entered.set();release.wait(5)
+                if width==61:raise ValueError('fixture inference failure')
+                return 'replacement '+str(width)
+            lib=TrainingLibrary(Path(root),caption)
+            for key,base,context in [('a'*32,51,'first context'),('b'*32,61,'second context')]:
+                path=lib.sources/key;path.mkdir();(path/'frames').mkdir()
+                for i in range(3):Image.new('RGB',(base+i,30),'red').save(path/'frames'/f'{i}.jpg')
+                lib._write(path,dict(id=key,status='ready',captionContext=context,frames=[dict(index=i,selected=i!=2,caption='old '+str(base+i),rotation=0) for i in range(3)]))
+            lib.save_caption_prompt({'prompt':'Use this exact caption instruction.'})
+            receipt=lib.recaption_all({'requestId':'c'*32});self.assertEqual((receipt['videoCount'],receipt['frameCount']),(2,4));self.assertTrue(entered.wait(5))
+            self.assertEqual(lib._read(lib.sources/('a'*32))['frames'][0]['caption'],'old 51')
+            lib.save_caption_prompt({'prompt':'Next batch prompt'})
+            lib.edit('a'*32,0,{'caption':'owner edit'});lib.edit('b'*32,1,{'selected':False})
+            release.set()
+            for _ in range(200):
+                a=lib._read(lib.sources/('a'*32));b=lib._read(lib.sources/('b'*32))
+                if a['captionJob']['status']==b['captionJob']['status']=='complete':break
+                time.sleep(.02)
+            self.assertEqual([f['caption'] for f in a['frames']],['owner edit','replacement 52','old 53'])
+            self.assertEqual([f['caption'] for f in b['frames']],['old 61','old 62','old 63'])
+            self.assertEqual(a['captionJob']['completed'],1);self.assertEqual(a['captionJob']['skipped'],1);self.assertEqual(len(b['captionJob']['errors']),1);self.assertEqual(b['captionJob']['skipped'],1)
+            self.assertEqual(calls,[(51,'first context','Use this exact caption instruction.'),(52,'first context','Use this exact caption instruction.'),(61,'second context','Use this exact caption instruction.')])
+            self.assertEqual(lib.recaption_all({'requestId':'c'*32}),receipt);self.assertEqual(len(calls),3)
+            reopened=TrainingLibrary(Path(root));self.assertEqual(reopened.caption_settings()['prompt'],'Next batch prompt')
+    def test_recaption_pause_resume_preserves_already_replaced_frames(self):
+        with tempfile.TemporaryDirectory() as root:
+            entered=threading.Event();release=threading.Event();calls=[]
+            def caption(image,context,prompt):
+                width=Image.open(io.BytesIO(image)).size[0];calls.append(width)
+                if len(calls)==1:entered.set();release.wait(5)
+                return 'new '+str(width)
+            lib=TrainingLibrary(Path(root),caption);key='a'*32;path=lib.sources/key;path.mkdir();(path/'frames').mkdir()
+            for i in range(3):Image.new('RGB',(51+i,30),'red').save(path/'frames'/f'{i}.jpg')
+            lib._write(path,dict(id=key,status='ready',frames=[dict(index=i,selected=True,caption='old',rotation=0) for i in range(3)]))
+            lib.recaption_all({'requestId':'b'*32});self.assertTrue(entered.wait(5))
+            lib.caption_control(key,{'paused':True});release.set()
+            for _ in range(100):
+                r=lib._read(path)
+                if 'current' not in r['captionJob']:break
+                time.sleep(.02)
+            self.assertEqual(r['frames'][0]['caption'],'new 51');self.assertEqual(r['frames'][1]['caption'],'old')
+            self.assertEqual(lib.caption_control(key,{'paused':False})['status'],'queued')
+            for _ in range(100):
+                r=lib._read(path)
+                if r['captionJob']['status']=='complete':break
+                time.sleep(.02)
+            self.assertEqual(calls,[51,52,53]);self.assertEqual(r['captionJob']['completed'],3)
+    def test_owner_routes_and_exact_prompt_wire(self):
+        import brain,training_caption,lan,importlib.util
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from contextlib import nullcontext
+        for path,method in [('/api/training/caption-prompt','GET'),('/api/training/caption-prompt','POST'),('/api/training/recaption-all','POST')]:self.assertEqual(lan.owner_route(method,path),'owner')
+        self.assertIsNone(lan.owner_route('GET','/api/training/recaption-all'))
+        spec=importlib.util.spec_from_file_location("away_caption_route",Path(lan.__file__).parent/"mac-away-support/lan.py");module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        self.assertEqual(module.owner_route('POST','/api/training/recaption-all'),'owner')
+        seen=[]
+        class Local:
+            def open(self,req,timeout=None):seen.append(json.loads(req.data));return nullcontext(io.StringIO(json.dumps({'choices':[{'message':{'content':'fixture'},'finish_reason':'stop'}]})))
+        b=io.BytesIO();Image.new('RGB',(20,20),'red').save(b,format='JPEG')
+        with tempfile.TemporaryDirectory() as root,patch.object(brain,'model_access',return_value=(nullcontext('fixture'),{})),patch.object(brain,'LOCAL',Local()):
+            training_caption.describe(SimpleNamespace(data=Path(root)),b.getvalue(),'separate context','Exact custom prompt')
+        self.assertEqual(seen[0]['messages'][0]['content'],'Exact custom prompt');self.assertIn('separate context',seen[0]['messages'][1]['content'][0]['text'])

@@ -12,6 +12,7 @@ import subprocess
 import threading
 import uuid
 from fractions import Fraction
+from training_caption import DEFAULT_CAPTION_PROMPT
 
 CHUNK=32768
 ID=re.compile(r'[a-f0-9]{32}')
@@ -36,6 +37,9 @@ class TrainingLibrary:
         self.sources.mkdir(mode=0o700,exist_ok=True)
         self.datasets=self.root/'datasets'
         self.datasets.mkdir(mode=0o700,exist_ok=True)
+        self.caption_settings_path=self.root/'caption-settings.json'
+        self.recaption_receipts=self.root/'recaption-receipts'
+        self.recaption_receipts.mkdir(mode=0o700,exist_ok=True)
         self.lock=threading.RLock()
         self.worker=None
         self.captioner=captioner
@@ -81,7 +85,7 @@ class TrainingLibrary:
 
     def listing(self):
         with self.lock:
-            return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,
+            return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,captionSettings=self.caption_settings(),
                         datasets=[dict(json.loads(p.read_text()),preparedAt=p.stat().st_mtime) for p in sorted(self.datasets.glob('*/manifest.json'),key=lambda v:v.stat().st_mtime)])
 
     def start(self,spec):
@@ -268,6 +272,55 @@ class TrainingLibrary:
             record['captionContext']=text;self._write(path,record)
             return {'context':text}
 
+    def caption_settings(self):
+        with self.lock:
+            saved=json.loads(self.caption_settings_path.read_text()) if self.caption_settings_path.exists() else {}
+            return dict(prompt=saved.get("prompt",DEFAULT_CAPTION_PROMPT),defaultPrompt=DEFAULT_CAPTION_PROMPT)
+
+    def save_caption_prompt(self,spec):
+        prompt=spec.get("prompt")
+        if not isinstance(prompt,str):raise ValueError("Caption prompt must be text")
+        with self.lock:
+            write_json(self.caption_settings_path,dict(prompt=prompt))
+            return self.caption_settings()
+
+    def recaption_all(self,spec):
+        """Durably queue exactly the currently selected frames; replace only on success."""
+        if self.captioner is None:raise ValueError("Local vision captioning is unavailable")
+        request=spec.get("requestId")
+        if not isinstance(request,str) or not ID.fullmatch(request):raise ValueError("Invalid recaption request ID")
+        with self.lock:
+            receipt_path=self.recaption_receipts/(request+".json")
+            if receipt_path.exists():
+                receipt=json.loads(receipt_path.read_text())
+                if receipt.get("status")=="complete":return receipt
+            else:
+                prompt=self.caption_settings()["prompt"]
+                plan=[]
+                for path,r in self._records():
+                    if r["status"]!="ready":continue
+                    items=[dict(index=f["index"],rotation=f.get("rotation",0),expectedCaption=f.get("caption","")) for f in r["frames"] if f["selected"]]
+                    if not items:continue
+                    plan.append(dict(source=r["id"],job=hashlib.sha256((request+":"+r["id"]).encode()).hexdigest()[:32],items=items))
+                receipt=dict(id=request,status="queuing",prompt=prompt,plan=plan,accepted=[],videoCount=len(plan),frameCount=sum(len(x["items"]) for x in plan))
+                write_json(receipt_path,receipt)
+            for entry in receipt["plan"]:
+                if entry["source"] in receipt["accepted"]:continue
+                path=self._folder(entry["source"]);r=self._read(path);prior=r.get("captionJob") or {}
+                if prior.get("id")!=entry["job"]:
+                    priority=bool(prior.get("priority")) and prior.get("status") in ("queued","running","paused")
+                    pending=entry["items"]
+                    r["captionJob"]=dict(id=entry["job"],status="queued" if pending else "complete",
+                        recaption=True,requestId=request,prompt=receipt["prompt"],pending=pending,total=len(pending),completed=0,skipped=0,errors=[],priority=priority)
+                    self._write(path,r)
+                receipt["accepted"].append(entry["source"]);write_json(receipt_path,receipt)
+            receipt.update(status="complete")
+            # After the queue is durably accepted, the request receipt needs only
+            # counts and identity. Existing captions remain in their own records.
+            receipt.pop("plan",None);receipt.pop("prompt",None)
+            write_json(receipt_path,receipt);self._start_caption_worker()
+            return receipt
+
     def describe(self,key):
         if self.captioner is None:raise ValueError('Local vision captioning is unavailable')
         with self.lock:
@@ -283,7 +336,7 @@ class TrainingLibrary:
             items=[dict(index=f['index'],rotation=f.get('rotation',0))
                    for f in r['frames'] if f['selected'] and not f['caption'].strip()]
             job=dict(id=uuid.uuid4().hex,status='queued' if items else 'complete',
-                     pending=items,total=len(items),completed=0,skipped=0,errors=[])
+                     pending=items,total=len(items),completed=0,skipped=0,errors=[],prompt=self.caption_settings()['prompt'])
             r['captionJob']=job;self._write(path,r);self._start_caption_worker()
             return job
 
@@ -310,10 +363,14 @@ class TrainingLibrary:
                 # A cleared result is eligible again, even if it appeared
                 # earlier in this batch. Kept captions are never rewritten.
                 current=job.get('current');prior=job.get('pending',[])
-                pending=[dict(index=f['index'],rotation=f.get('rotation',0)) for f in r['frames']
-                         if f['selected'] and not f['caption'].strip() and f['index']!=current]
-                active=next((x for x in prior if x['index']==current),None)
-                if active is not None:pending.insert(0,active)
+                if job.get('recaption'):
+                    selected={f['index'] for f in r['frames'] if f['selected']}
+                    pending=[x for x in prior if x['index'] in selected]
+                else:
+                    pending=[dict(index=f['index'],rotation=f.get('rotation',0)) for f in r['frames']
+                             if f['selected'] and not f['caption'].strip() and f['index']!=current]
+                    active=next((x for x in prior if x['index']==current),None)
+                    if active is not None:pending.insert(0,active)
                 job['pending']=pending
                 retry_indices={x['index'] for x in pending}
                 previous=[x for x in job['errors'] if x['index'] in retry_indices]
@@ -351,7 +408,8 @@ class TrainingLibrary:
 
     def _caption_work(self):
         def valid(frame,item):
-            return frame is not None and frame['selected'] and not frame['caption'].strip() and frame.get('rotation',0)==item['rotation']
+            if frame is None or not frame['selected'] or frame.get('rotation',0)!=item['rotation']:return False
+            return frame['caption']==item['expectedCaption'] if 'expectedCaption' in item else not frame['caption'].strip()
         while True:
             with self.lock:
                 if self.caption_stop.is_set():self.caption_worker=None;return
@@ -366,13 +424,13 @@ class TrainingLibrary:
                 job['current']=index;self._write(path,r)
                 frame=next((f for f in r['frames'] if f['index']==index),None)
                 eligible=valid(frame,item);label=None;error=None
-                context=r.get('captionContext','')
+                context=r.get('captionContext','');prompt=job['prompt'] if 'prompt' in job else self.caption_settings()['prompt']
                 if eligible:
                     try: image=self._oriented(path/'frames'/f'{index}.jpg',item['rotation'])
                     except Exception as exc: error=type(exc).__name__
             if eligible and not error:
                 try:
-                    label=self.captioner(image,context).strip()
+                    label=self.captioner(image,context,prompt).strip()
                     if not label:raise ValueError('Empty caption')
                 except Exception as exc: error=type(exc).__name__+': '+str(exc)
             with self.lock:

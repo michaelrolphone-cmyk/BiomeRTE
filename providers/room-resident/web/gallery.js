@@ -466,7 +466,7 @@ export function mountGallery(api){
       transformStatus.textContent='Final inference queued with current saved settings.';
     }else if(latest){
       transformStatus.textContent=transformDetail(latest);
-    }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
+    }else if(checkpoint?.active&&checkpoint.backend==='rented')transformStatus.textContent=checkpoint.savedSteps?'Test received checkpoints locally while rented GPU training continues.':'The next checkpoint becomes available when received on the Mac; remote training continues.';else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
     else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original captures stay unchanged.':'Test only: fixed model, seed and strength. Original captures stay unchanged.';
   }
   function updatePromptPreview(){

@@ -63,7 +63,7 @@ def config_for(dataset_dir,output,settings,model_path):
     targets.extend({"module_path":name,"rank":rank} for name in ("cap_embedder.1","all_final_layer.2-1.linear"))
     return dict(model=MODEL,model_path=str(model_path),data=str(dataset_dir),seed=4,steps=9,guidance=0.0,
                 quantize=4,max_resolution=settings["resolution"],low_ram=True,gradient_checkpointing=True,cache_limit_gb=2,
-                training_loop=dict(num_epochs=settings["epochs"],batch_size=1,timestep_low=4,timestep_high=9,timestep_type="sigmoid"),
+                training_loop=dict(num_epochs=settings["epochs"],batch_size=settings.get("batchSize",1),timestep_low=4,timestep_high=9,timestep_type="sigmoid"),
                 optimizer=dict(name="AdamW",learning_rate=settings["learningRate"]),
                 checkpoint=dict(save_frequency=settings["checkpointEvery"],output_path=str(output)),
                 lora_layers=dict(targets=targets))
@@ -125,6 +125,10 @@ class Jobs:
         job=dict(job)
         path=self.folder(job["id"])
         job["stepsCompleted"]=self.completed_steps(job)
+        if job["kind"]=="train" and job["status"]=="queued":
+            target=self.compute_settings()["target"]
+            job["stage"]="Queued for "+("rented GPU" if target=="rented" else "Mac GPU")+" training"
+
         if job["kind"]=="train":
             job.update(self.lineage(job))
             job["savedCheckpoints"]=[x[0] for x in checkpoints(path)]
@@ -210,6 +214,10 @@ class Jobs:
             value=spec.get(k,default)
             if type(value)!=int or value<1:raise ValueError(k+" must be a positive integer")
             settings[k]=value
+        if "batchSize" in spec:
+            batch_size=spec["batchSize"]
+            if type(batch_size)!=int or batch_size<1:raise ValueError("Batch size must be a positive integer")
+            settings["batchSize"]=batch_size
         if parent and settings["rank"]!=parent["settings"]["rank"]:raise ValueError("Parent adapter rank must be preserved; choose a new model to change rank")
         rate=spec.get("learningRate",0.0001)
         if type(rate) not in (int,float) or not math.isfinite(rate) or rate<=0:raise ValueError("Learning rate must be positive")
@@ -224,7 +232,7 @@ class Jobs:
                     if did not in dataset_ids:dataset_ids.append(did)
         rows.update(self.dataset_rows(source,manifest))
         if dataset_id not in dataset_ids:dataset_ids.append(dataset_id)
-        settings["checkpointEvery"]=len(rows)
+        settings["checkpointEvery"]=(len(rows)+settings.get("batchSize",1)-1)//settings.get("batchSize",1)
         snapshot=model_snapshot();executable("mflux-train")
         family=self.lineage(parent) if parent else None
         model_id=family["modelId"] if mode=="continue" else key
@@ -249,8 +257,8 @@ class Jobs:
                     validate_adapter(adapter_path,settings["rank"])
                 atomic_json(path/"train.json",config_for(inputs,path/"output",settings,snapshot))
                 now=time.time();job=dict(id=key,kind="train",dataset=dataset_id,created=now,updated=now,status="queued",
-                    stage="Queued for local training",settings=settings,model=MODEL,quantization=4,trigger=manifest.get("trigger",""),
-                    images=len(rows),totalSteps=settings["epochs"]*len(rows),stepsCompleted=0,error="",stopRequested=False,
+                    stage="Queued for training",settings=settings,model=MODEL,quantization=4,trigger=manifest.get("trigger",""),
+                    images=len(rows),totalSteps=settings["epochs"]*settings["checkpointEvery"],stepsCompleted=0,error="",stopRequested=False,
                     trainingMode=mode,modelId=model_id,modelName=model_name,modelVersion=version,parentRun=parent_id,
                     parentCheckpoint=parent_step,includeHistory=history,datasetIds=dataset_ids)
                 atomic_json(path/"manifest.json",job)
@@ -271,7 +279,7 @@ class Jobs:
             else:j["stage"]="Stop requested; preserving saved checkpoints"
             j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
 
-    def resume_job(self,key):
+    def resume_job(self,key,batch_size=None):
         """Requeue the same immutable training run at its native saved boundary."""
         with self.lock():
             path=self.folder(key);j=self._read(path)
@@ -282,7 +290,16 @@ class Jobs:
             if not saved and j.get("stepsCompleted",0):
                 raise ValueError("No native checkpoint for recorded progress; existing training data is unchanged")
             step=saved[0] if saved else 0
-            for k in ("checkpointTest","mediaHandoff","computeHandoff"):j.pop(k,None)
+            if batch_size is not None:
+                if type(batch_size)!=int or batch_size<1:raise ValueError("Batch size must be a positive integer")
+                if saved or j.get("stepsCompleted",0) or j.get("remoteStepsCompleted",0):raise ValueError("Batch size is frozen after training begins; start a continuation to change it")
+                settings=dict(j["settings"],batchSize=batch_size,checkpointEvery=(j["images"]+batch_size-1)//batch_size)
+                j.update(settings=settings,totalSteps=settings["epochs"]*settings["checkpointEvery"])
+            if not saved and (path/"train.json").is_file() and "batchSize" in j["settings"]:
+                # Reconcile the config from the durable job settings before admitting work.
+                cfg=json.loads((path/"train.json").read_text());cfg["training_loop"]["batch_size"]=j["settings"]["batchSize"]
+                cfg["checkpoint"]["save_frequency"]=j["settings"]["checkpointEvery"];atomic_json(path/"train.json",cfg)
+            for k in ("checkpointTest","mediaHandoff","computeHandoff","transport"):j.pop(k,None)
             j.update(status="queued",stopRequested=False,error="",stepsCompleted=step,
                      executionBackend=None,remoteStepsCompleted=0,
                      resumeValidationPending=bool(saved),resumeCheckpointStep=step,
@@ -296,6 +313,7 @@ class Jobs:
         with self.lock():
             path=self.folder(key);j=self._read(path)
             if j.get("checkpointTest")==test:return True
+            if j.get("executionBackend")=="rented":return False
             if j["status"] not in ACTIVE or j.get("stopRequested") or (j.get("mediaHandoff") or {}).get("step"):return False
             j.pop("mediaHandoff",None)
             checkpoint=latest_checkpoint(path)
@@ -535,8 +553,8 @@ def execute_training(jobs,job):
             jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stage="Continuing saved checkpoint on Mac",error="")
             return
         except Exception as error:
-            settings.update(target="local",reason="Rented GPU unavailable; continuing on Mac: "+str(error))
             if jobs.read(key).get("stopRequested"):raise Stopped()
+            settings.update(target="local",reason="Rented GPU unavailable; continuing on Mac: "+str(error))
             saved=latest_checkpoint(path)
             jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=saved[0] if saved else 0,stage="Rented GPU fallback; resuming local training",error="")
             return

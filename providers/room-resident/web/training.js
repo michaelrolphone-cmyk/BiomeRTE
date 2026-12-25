@@ -9,6 +9,47 @@ export function mountTraining(api,resourceBudget=()=>null){
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),compute=mountTrainingCompute(api);
+  const captionPrompt=$('#training-caption-prompt'),captionSave=$('#training-caption-save'),captionSaveStatus=$('#training-caption-save-status'),recaptionAll=$('#training-recaption-all'),recaptionStatus=$('#training-recaption-status'),recaptionProgress=$('#training-recaption-progress');
+  let savedCaptionPrompt=null,captionPromptDirty=false,captionPromptSaving=false,captionPromptPending=null,recaptionRequest=null,recaptionSending=false;
+  function saveCaptionPrompt(){
+    if(!captionPrompt)return Promise.resolve();
+    if(captionPromptPending)return captionPromptPending;
+    const prompt=captionPrompt.value;captionPromptSaving=true;captionSave.disabled=true;captionSaveStatus.textContent='Saving caption prompt…';
+    const task=(async()=>{
+      try{const value=await post('/api/training/caption-prompt',{prompt});savedCaptionPrompt=value.prompt;captionPromptDirty=captionPrompt.value!==savedCaptionPrompt;captionSaveStatus.textContent=captionPromptDirty?'Saved previous draft; current edit is unsaved.':'Caption prompt saved on Mac.';return value}
+      catch(e){captionSaveStatus.textContent='Caption prompt not saved: '+e.message;throw e}
+      finally{captionPromptSaving=false;captionSave.disabled=false;captionPromptPending=null}
+    })();
+    captionPromptPending=task;return task;
+  }
+  if(captionPrompt){
+    captionPrompt.oninput=()=>{captionPromptDirty=captionPrompt.value!==savedCaptionPrompt;captionSaveStatus.textContent=captionPromptDirty?'Unsaved caption prompt — press Save':'Saved on Mac'};
+    captionSave.onclick=()=>saveCaptionPrompt().catch(()=>{});
+    recaptionAll.onclick=async()=>{
+      if(recaptionSending)return;recaptionSending=true;recaptionAll.disabled=true;recaptionStatus.textContent='Saving edits and queuing recaption…';
+      try{
+        if(captionPromptPending)await captionPromptPending;while(captionPromptDirty||captionPrompt.value!==savedCaptionPrompt)await saveCaptionPrompt();
+        await flush();if(!recaptionRequest)recaptionRequest=crypto.randomUUID().replaceAll('-','');
+        const receipt=await post('/api/training/recaption-all',{requestId:recaptionRequest});recaptionRequest=null;
+        recaptionStatus.textContent=receipt.frameCount+' selected frames across '+receipt.videoCount+' videos queued for recaption. Existing captions remain until replacements succeed.';
+        await refresh();
+      }catch(e){recaptionStatus.textContent='Recaption receipt not confirmed: '+e.message+'. Retry safely; the same request is retained.'}
+      finally{recaptionSending=false;recaptionAll.disabled=false}
+    };
+  }
+  function renderCaptionSettings(data){
+    if(!captionPrompt)return;
+    const cfg=data.captionSettings;
+    if(cfg&&!captionPromptDirty&&!captionPromptSaving&&document.activeElement!==captionPrompt){savedCaptionPrompt=cfg.prompt;captionPrompt.value=cfg.prompt;captionSaveStatus.textContent='Caption prompt saved on Mac';}
+    const ready=(data.sources||[]).filter(s=>s.status==='ready'),count=ready.reduce((n,s)=>n+(s.frames||[]).filter(f=>f.selected).length,0);
+    recaptionAll.textContent='Recaption all '+count+' selected frames';recaptionAll.disabled=recaptionSending||!count;
+    const jobs=ready.map(s=>s.captionJob).filter(j=>j?.recaption);
+    if(jobs.length){
+      const total=jobs.reduce((n,j)=>n+j.total,0),done=jobs.reduce((n,j)=>n+j.completed,0),pending=jobs.reduce((n,j)=>n+(j.pending||[]).length,0),errors=jobs.reduce((n,j)=>n+(j.errors||[]).length,0),skipped=jobs.reduce((n,j)=>n+(j.skipped||0),0);
+      recaptionProgress.textContent='Recaption: '+done+' of '+total+' replacements saved · '+pending+' pending · '+errors+' errors · '+skipped+' skipped.';
+    }else recaptionProgress.textContent='';
+  }
+
   const note=text=>{status.textContent=text};
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const encode=buf=>{let s='';for(const b of new Uint8Array(buf))s+=String.fromCharCode(b);return btoa(s)};
@@ -117,7 +158,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     const s=v.source,selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>(f.caption||'').trim()).length;
     v.summaryCount.textContent=selected.length+' selected · '+filled+' captioned · '+(s.frames||[]).length+' total frames';
     v.summaryContext.textContent=v.contextSaved||'No saved video context';v.summaryContext.classList.toggle('training-context-empty',!v.contextSaved);
-    v.summaryStatus.textContent=s.status==='ready'?(v.jobStatus==='running'||v.jobStatus==='queued'?'Captioning in progress':v.jobStatus==='paused'?'Captioning paused':''):uploadProgress(s);
+    const j=s.captionJob;v.summaryStatus.textContent=s.status==='ready'?(j?.recaption?'Recaption: '+j.completed+'/'+j.total+' saved'+(j.status==='paused'?' (paused)':j.status==='complete'?' (finished)':''):v.jobStatus==='running'||v.jobStatus==='queued'?'Captioning in progress':v.jobStatus==='paused'?'Captioning paused':''):uploadProgress(s);
     const first=selected[0],key=first?s.id+':'+first.index+':'+normalize(first.rotation||0)+':'+first.seconds+':'+first.sharpness:null;
     if(v.thumbWanted===key)return;
     v.thumbWanted=key;v.thumb.hidden=true;v.thumbEmpty.hidden=false;v.thumbEmpty.textContent=first?'Loading…':'No selected frame';
@@ -194,10 +235,10 @@ export function mountTraining(api,resourceBudget=()=>null){
     const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
     v.jobStatus=job?.status;v.jobPriority=!!job?.priority&&!!(describing||paused);
     const selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>f.caption.trim()).length,blank=selected.length-filled;
-    const pending=new Set((job?.pending||[]).map(f=>f.index)),processing=selected.filter(f=>!f.caption.trim()&&f.index===job?.current).length,queued=selected.filter(f=>!f.caption.trim()&&pending.has(f.index)&&f.index!==job?.current).length,unqueued=Math.max(0,blank-queued-processing);
+    const replacement=!!job?.recaption;const pending=new Set((job?.pending||[]).map(f=>f.index)),eligible=f=>replacement||!f.caption.trim(),processing=selected.filter(f=>eligible(f)&&pending.has(f.index)&&f.index===job?.current).length,queued=selected.filter(f=>eligible(f)&&pending.has(f.index)&&f.index!==job?.current).length,unqueued=selected.filter(f=>!f.caption.trim()&&!pending.has(f.index)).length;
     const errors=(job?.errors||[]).filter(x=>selected.some(f=>f.index===x.index&&!f.caption.trim())&&!pending.has(x.index));
     v.describe.hidden=s.status!=='ready';v.describe.disabled=v.describing||(!blank&&!describing&&!paused);
-    v.describe.textContent=paused?'Resume captioning '+blank+' selected blanks':describing?'Update caption queue from '+blank+' selected blanks':'Start captioning '+blank+' selected blanks';
+    v.describe.textContent=replacement&&(paused||describing)?(paused?'Resume recaptioning '+pending.size+' selected frames':'Update recaption queue'):paused?'Resume captioning '+blank+' selected blanks':describing?'Update caption queue from '+blank+' selected blanks':'Start captioning '+blank+' selected blanks';
     v.jobPaused=!!paused;v.pause.hidden=!describing;v.pause.disabled=false;
     v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore normal resident inference':'Prioritize caption inference';
     v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
@@ -209,7 +250,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(paused)run=job.current!==undefined?'Pause requested; finishing '+frame:'Paused — no new captions will start';
     else if(describing)run=draining?'Priority on: finishing '+residentActive+' resident inference'+(residentActive===1?'':'s')+' before captioning':captionActive?'Caption inference active for '+frame:waiting['training-caption']?'Waiting for available model capacity for '+frame:'Preparing '+frame+' for model admission';
     v.progress.hidden=s.status!=='ready';
-    v.progress.textContent=filled+' of '+selected.length+' selected captions saved · '+processing+' current · '+queued+' queued · '+unqueued+' blank, not queued. '+run+'. '+(v.jobPriority?(paused&&job.current===undefined?'Caption priority selected; inactive while paused. ':'Caption priority ON. '):'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
+    v.progress.textContent=(replacement?'Recaption: '+job.completed+' of '+job.total+' replacements saved · '+processing+' current · '+queued+' queued · '+job.errors.length+' errors · '+job.skipped+' skipped. Existing captions remain until replaced. ':filled+' of '+selected.length+' selected captions saved · '+processing+' current · '+queued+' queued · '+unqueued+' blank, not queued. ')+run+'. '+(v.jobPriority?(paused&&job.current===undefined?'Caption priority selected; inactive while paused. ':'Caption priority ON. '):'Normal inference sharing. ')+(errors.length?errors.length+' missing caption(s) need retry.':'');
     updateOverview(v);
     if(!v.expanded)return;
     const present=new Set();
@@ -218,7 +259,7 @@ export function mountTraining(api,resourceBudget=()=>null){
       if(v.frames.has(f.index))syncFrame(v.frames.get(f.index),f,requestEpoch);
       else v.frames.set(f.index,makeFrame(s.id,f,v.grid));
       const card=v.frames.get(f.index);const isCurrent=job?.current===f.index,queuedFrame=pending.has(f.index);
-      card.frameStatus.textContent=!f.selected?'Excluded — no caption job':f.caption.trim()?'Caption saved — review/edit':isCurrent?(captionActive?'Caption inference active':draining?'Waiting for resident inference to finish':'Waiting for model admission'):queuedFrame?'Queued for captioning':'Blank — not queued';
+      card.frameStatus.textContent=!f.selected?'Excluded — no caption job':f.caption.trim()&&!queuedFrame?'Caption saved — review/edit':isCurrent?(captionActive?'Caption inference active':draining?'Waiting for resident inference to finish':'Waiting for model admission'):queuedFrame?'Queued for captioning':'Blank — not queued';
     }
     for(const [index,f] of v.frames)if(!present.has(index)&&!f.drain){removeFrame(f);v.frames.delete(index)}
   }
@@ -233,14 +274,14 @@ export function mountTraining(api,resourceBudget=()=>null){
       inventoryLoaded=true;
       for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.thumbWanted=null;if(s.thumbUrl)URL.revokeObjectURL(s.thumbUrl);s.section.remove();sources.delete(key)}
       const latest=data.datasets[data.datasets.length-1];if(latest)$('#training-dataset').textContent=latest.count+' selected images and captions ready at '+latest.path;
-      compute.render(data.compute||{});if(datasetSelect)renderRuns(data);
+      compute.render(data.compute||{});renderCaptionSettings(data);if(datasetSelect)renderRuns(data);
       return data;
     })();
     refreshing=task;task.finally(()=>{if(refreshing===task)refreshing=null}).catch(()=>{});return task;
   }
   function trainingEstimate(){
     if(!datasetSelect)return;
-    const selected=datasets.find(d=>d.id===datasetSelect.value),epochs=Number($('#training-epochs').value),mode=modeSelect?.value||'new';
+    const selected=datasets.find(d=>d.id===datasetSelect.value),epochs=Number($('#training-epochs').value),batch=Math.max(1,Number($('#training-batch-size')?.value||1)),mode=modeSelect?.value||'new';
     const parent=parents.find(x=>x.value===parentSelect?.value),fromParent=mode!=='new';
     if(modeSelect){
       $('#training-parent-row').hidden=!fromParent;
@@ -252,8 +293,8 @@ export function mountTraining(api,resourceBudget=()=>null){
       const help=fromParent?(parent?'Saved weights initialize a new run with a fresh optimizer. Original version is preserved.'+(replay?' Earlier samples are included; duplicate frame IDs are counted once.':' New samples only may shift earlier learned features.')+(selected&&selected.trigger!==parent.trigger?' The selected dataset has a different trigger word than the parent.':''):'Choose a completed adapter or saved checkpoint.'):'Starts a separate model from the base weights.';
       $('#training-lineage-help').textContent=help;
       runStart.textContent=mode==='continue'?'Continue selected model':mode==='fork'?'Train a model fork':'Start new model training';
-      $('#training-estimate').textContent=selected?(replay&&parent?'Up to '+(selected.count+parent.historyImageCount)+' unique images × '+epochs+' epochs (actual count on receipt).':selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates.')+' Saves a checkpoint each epoch.':'Prepare a dataset before training.';
-    }else $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs = '+(selected.count*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
+      $('#training-estimate').textContent=selected?(replay&&parent?'Up to '+(selected.count+parent.historyImageCount)+' unique images × '+epochs+' epochs (actual count on receipt).':selected.count+' images × '+epochs+' epochs, batch '+batch+' = '+(Math.ceil(selected.count/batch)*epochs)+' training updates.')+' Saves a checkpoint each epoch.':'Prepare a dataset before training.';
+    }else $('#training-estimate').textContent=selected?selected.count+' images × '+epochs+' epochs, batch '+batch+' = '+(Math.ceil(selected.count/batch)*epochs)+' training updates. Saves a checkpoint each epoch.':'Prepare a dataset before training.';
     runStart.disabled=!selected||startingRun||(fromParent&&!parent);
   }
   function renderRuns(data){
@@ -279,18 +320,24 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(next===runSignature)return;runSignature=next;runsNode.replaceChildren();
     for(const job of runs){
       const box=node('article');box.className='training-source';const phase=job.checkpointTest?'Checkpoint test (training will resume)':{queued:'Queued',waiting:'Waiting for exclusive model memory',running:'Training',complete:'Adapter saved',failed:'Failed',stopped:'Stopped'}[job.status]||job.status;
-      box.append(node('h4',(job.modelName||('Model '+job.id.slice(0,8)))+' · v'+(job.modelVersion||1)+' · '+phase),node('p',job.images+' images · '+job.settings.epochs+' epochs'+(job.parentRun?' · '+(job.trainingMode==='fork'?'Fork':'Continuation')+' from '+job.parentRun.slice(0,8)+(job.parentCheckpoint?' checkpoint '+job.parentCheckpoint:' final adapter'):'')),node('p',(job.executionBackend==='rented'?'Rented GPU':job.executionBackend==='local'?'Mac GPU':'')+(job.executionBackend?' · ':'')+job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
+      box.append(node('h4',(job.modelName||('Model '+job.id.slice(0,8)))+' · v'+(job.modelVersion||1)+' · '+phase),node('p',job.images+' images · '+job.settings.epochs+' epochs'+' · batch '+(job.settings.batchSize||1)+(job.parentRun?' · '+(job.trainingMode==='fork'?'Fork':'Continuation')+' from '+job.parentRun.slice(0,8)+(job.parentCheckpoint?' checkpoint '+job.parentCheckpoint:' final adapter'):'')),node('p',(job.executionBackend==='rented'?'Rented GPU':job.executionBackend==='local'?'Mac GPU':'')+(job.executionBackend?' · ':'')+job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
       if(job.checkpointTest||['queued','waiting','running'].includes(job.status)){const stop=node('button','Stop this training run');stop.type='button';stop.onclick=async()=>{try{await post('/api/training/run/'+job.id+'/stop',{});runFeedback.textContent='Stop requested. Existing checkpoints retained.';await refresh()}catch(e){runFeedback.textContent='Stop not confirmed: '+e.message}};box.append(stop)}
-      if(['stopped','failed'].includes(job.status)&&!job.checkpointTest&&!job.mediaHandoff&&!job.computeHandoff){const resume=node('button',job.checkpointSteps?'Resume training from checkpoint '+job.checkpointSteps:'Retry this training run');resume.type='button';resume.onclick=async()=>{resume.disabled=true;runFeedback.textContent='Requesting same-run resume…';try{const result=await post('/api/training/run/'+job.id+'/resume',{});runFeedback.textContent='Resume saved: '+result.stepsCompleted+' / '+result.totalSteps+' updates. '+result.stage+'.';await refresh()}catch(e){try{const data=await refresh(),actual=(data.runs||[]).find(x=>x.id===job.id);if(actual&&['queued','waiting','running','complete'].includes(actual.status)&&!actual.stopRequested){runFeedback.textContent='Resume accepted: '+actual.stepsCompleted+' / '+actual.totalSteps+' updates. '+actual.stage+'.'}else if(actual?.status==='failed'&&actual.error){runFeedback.textContent='Resume failed: '+actual.error}else runFeedback.textContent='Resume not confirmed: '+e.message}catch(check){runFeedback.textContent='Resume receipt uncertain; refresh to see the current run.'}}finally{resume.disabled=false}};box.append(resume)}
+      if(['stopped','failed'].includes(job.status)&&!job.checkpointTest&&!job.mediaHandoff&&!job.computeHandoff){const editable=!job.checkpointSteps&&!job.stepsCompleted&&!job.remoteStepsCompleted;const batchInput=editable?node('input'):null;if(batchInput){batchInput.type='number';batchInput.min='1';batchInput.value=String(job.settings.batchSize||$('#training-batch-size')?.value||1);const l=node('label','Batch size for retry before training starts');l.append(batchInput);box.append(l)}const resume=node('button',job.checkpointSteps?'Resume training from checkpoint '+job.checkpointSteps:'Retry this training run');resume.type='button';resume.onclick=async()=>{resume.disabled=true;runFeedback.textContent='Requesting same-run resume…';try{const result=await post('/api/training/run/'+job.id+'/resume',batchInput?{batchSize:Number(batchInput.value)}:{});runFeedback.textContent='Resume saved: '+result.stepsCompleted+' / '+result.totalSteps+' updates. '+result.stage+'.';await refresh()}catch(e){try{const data=await refresh(),actual=(data.runs||[]).find(x=>x.id===job.id);if(actual&&['queued','waiting','running','complete'].includes(actual.status)&&!actual.stopRequested){runFeedback.textContent='Resume accepted: '+actual.stepsCompleted+' / '+actual.totalSteps+' updates. '+actual.stage+'.'}else if(actual?.status==='failed'&&actual.error){runFeedback.textContent='Resume failed: '+actual.error}else runFeedback.textContent='Resume not confirmed: '+e.message}catch(check){runFeedback.textContent='Resume receipt uncertain; refresh to see the current run.'}}finally{resume.disabled=false}};box.append(resume)}
        if(job.adapterReady){const save=node('button','Download trained LoRA adapter');save.type='button';save.onclick=async()=>{try{save.disabled=true;const resp=await api('/api/training/run/'+job.id+'/adapter'),blob=await resp.blob(),url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download='Room-LoRA-'+job.id+'.safetensors';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){runFeedback.textContent='Download failed: '+e.message}finally{save.disabled=false}};box.append(save)}
       runsNode.append(box)
     }
   }
+  let trainingDefaultsInitialized=false;
+  function restoreTrainingDefaults(){
+    const epochs=$('#training-epochs'),resolution=$('#training-resolution');
+    if(epochs)epochs.value='10';if(resolution)resolution.value='768';trainingEstimate();
+  }
+  const restoreDefaults=$('#training-defaults-reset');if(restoreDefaults)restoreDefaults.onclick=restoreTrainingDefaults;
   if(datasetSelect){
-    datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;if(modeSelect){modeSelect.onchange=trainingEstimate;parentSelect.onchange=trainingEstimate;historySelect.onchange=trainingEstimate;}
+    datasetSelect.onchange=trainingEstimate;$('#training-epochs').oninput=trainingEstimate;if($('#training-batch-size'))$('#training-batch-size').oninput=trainingEstimate;if(modeSelect){modeSelect.onchange=trainingEstimate;parentSelect.onchange=trainingEstimate;historySelect.onchange=trainingEstimate;}
     runStart.onclick=async()=>{if(startingRun)return;startingRun=true;trainingEstimate();
       try{
-        await flush();const mode=modeSelect?.value||'new',parent=parents.find(x=>x.value===parentSelect?.value);const params={trainingMode:mode,modelName:mode==='continue'?'':(modelName?.value||''),parentRun:mode==='new'?null:parent?.id,parentCheckpoint:mode==='new'?null:parent?.step,includeHistory:mode!=='new'&&!!historySelect?.checked,dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
+        await flush();const mode=modeSelect?.value||'new',parent=parents.find(x=>x.value===parentSelect?.value);const params={trainingMode:mode,modelName:mode==='continue'?'':(modelName?.value||''),parentRun:mode==='new'?null:parent?.id,parentCheckpoint:mode==='new'?null:parent?.step,includeHistory:mode!=='new'&&!!historySelect?.checked,dataset:datasetSelect.value,epochs:Number($('#training-epochs').value),...($('#training-batch-size')?{batchSize:Number($('#training-batch-size').value)}:{}),rank:Number($('#training-rank').value),resolution:Number($('#training-resolution').value),learningRate:Number($('#training-learning-rate').value)};
         const signature=JSON.stringify(params);if(trainRequest?.signature!==signature)trainRequest={signature,id:crypto.randomUUID().replaceAll('-','')};
         runFeedback.textContent='Requesting training; waiting for the Mac receipt…';
         const job=await post('/api/training/train',{...params,requestId:trainRequest.id});trainRequest=null;
@@ -331,7 +378,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
-  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);active=value;clearInterval(poll);if(active){if(!trainingDefaultsInitialized){trainingDefaultsInitialized=true;restoreTrainingDefaults()}refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
 }
 
 // One owner-controlled training backend preference; actual run status is separate.

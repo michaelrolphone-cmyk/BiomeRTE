@@ -406,3 +406,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .training-source-meta{display:grid;gap:.2rem;min-width:0;overflow-wrap:anywhere}
 .training-source-name{font-weight:700;font-size:1rem}.training-source-count{font-size:.8rem;color:#a9d5ff}.training-source-context{font-size:.78rem;white-space:pre-wrap;overflow-wrap:anywhere}.training-context-empty{opacity:.55}.training-source-status{font-size:.75rem;color:#a9e8bb}.training-source-status:empty{display:none}.training-source-arrow{font-size:1.1rem;text-align:center}
 .training-source-editor{padding-top:.5rem;min-width:0}
+
+#training-caption-prompt{display:block;box-sizing:border-box;width:100%;min-width:0;resize:vertical}#training-recaption-status,#training-caption-save-status,#training-recaption-progress{overflow-wrap:anywhere;font-size:.85rem}#training-recaption-progress:empty{display:none}

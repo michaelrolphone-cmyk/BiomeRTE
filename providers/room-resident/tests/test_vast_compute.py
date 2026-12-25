@@ -299,3 +299,73 @@ class ComputeAdmissionTests(unittest.TestCase):
                 jobs.change(p.name,executionBackend="local")
                 jobs.coordinate_compute()
             self.assertTrue(jobs.read(p.name)["stopRequested"]);self.assertEqual(jobs.read(p.name)["computeHandoff"]["target"],171)
+
+class BatchedTransportTests(unittest.TestCase):
+    def test_entire_frozen_job_transfers_over_one_channel_and_verifies(self):
+        import threading,tarfile,hashlib,subprocess
+        from vast_compute import build_training_bundle,upload_training_bundle
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);job=p/"job";job.mkdir();dataset=job/"dataset";dataset.mkdir()
+            remote=p/"remote";remote.mkdir()
+            files={("a"*32+"_1.jpg"):b"synthetic image",("a"*32+"_1.txt"):b"synthetic caption",("b"*32+"_2.jpg"):b"another image",("b"*32+"_2.txt"):b"another caption"}
+            for name,content in files.items():(dataset/name).write_bytes(content)
+            (job/"private-unrelated").write_bytes(b"must not transfer")
+            (job/"parent-adapter.safetensors").write_bytes(b"synthetic weights")
+            atomic_json(job/"train.json",{"data":"local","model_path":"local","checkpoint":{"output_path":"local"}})
+            archive=p/"bundle.tar"
+            count,total,digest=build_training_bundle(job,str(remote),archive,lambda:None)
+            self.assertEqual(count,4);self.assertEqual(total,archive.stat().st_size)
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(),digest)
+            with tarfile.open(archive) as tar:
+                self.assertNotIn("private-unrelated",tar.getnames())
+                self.assertEqual(len([n for n in tar.getnames() if n.startswith("dataset/")]),4)
+            receipts=[];calls=[];real_popen=subprocess.Popen
+            def start(*a,**kw):calls.append(a[0]);return real_popen(*a,**kw)
+            lease=SimpleNamespace(stop=threading.Event())
+            with patch("vast_compute.subprocess.Popen",side_effect=start):
+                upload_training_bundle(["/bin/sh","-c"],archive,str(remote),lease,lambda:None,lambda *a:receipts.append(a),digest)
+            self.assertEqual(len(calls),1)
+            for name,content in files.items():self.assertEqual((remote/"dataset"/name).read_bytes(),content)
+            self.assertEqual((remote/"parent-adapter.safetensors").read_bytes(),b"synthetic weights")
+            self.assertEqual(json.loads((remote/"train.json").read_text())["data"],str(remote/"dataset"))
+            self.assertEqual(receipts[-1],(total,total,True))
+            self.assertFalse((remote/"training-bundle.tar.part").exists())
+            wrong=p/"wrong";wrong.mkdir()
+            with self.assertRaises(CloudUnavailable):
+                upload_training_bundle(["/bin/sh","-c"],archive,str(wrong),lease,lambda:None,lambda *a:None,"0"*64)
+            self.assertFalse((wrong/"dataset").exists())
+    def test_cancel_during_transport_does_not_trigger_fallback_or_restart(self):
+        from mflux_jobs import Stopped
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="e"*32;p=jobs.jobs/key;p.mkdir()
+            j=dict(id=key,kind="train",status="queued",settings={},totalSteps=12,stepsCompleted=0,created=1)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            def remote(*args):
+                jobs.stop_job(key)
+                raise RuntimeError("remote worker stop")
+            with patch("mflux_jobs.executable",return_value="/fake/mflux-train"),patch("vast_compute.guarded_remote",side_effect=remote):
+                with self.assertRaises(Stopped):execute_training(jobs,j)
+            self.assertEqual(Settings(data).read()["target"],"rented")
+            jobs.change(key,status="stopped")
+            with patch.object(jobs,"ensure_worker") as start:result=jobs.resume_job(key)
+            self.assertEqual(result["id"],key);self.assertEqual(result["status"],"queued");self.assertEqual(result["stepsCompleted"],0);start.assert_called_once()
+
+class NativeBatchSizeTests(unittest.TestCase):
+    def test_zero_step_retry_changes_native_batch_and_epoch_boundary(self):
+        from mflux_jobs import config_for
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="c"*32;p=jobs.jobs/key;p.mkdir()
+            settings=dict(epochs=10,rank=16,resolution=768,learningRate=.0001,checkpointEvery=311)
+            j=dict(id=key,kind="train",status="stopped",settings=settings,images=311,totalSteps=3110,stepsCompleted=0,remoteStepsCompleted=0,created=1)
+            atomic_json(p/"manifest.json",j)
+            cfg=config_for(p/"dataset",p/"output",settings,p/"model");atomic_json(p/"train.json",cfg)
+            with patch.object(jobs,"ensure_worker") as launch:
+                result=jobs.resume_job(key,2);launch.assert_called_once()
+            self.assertEqual(result["settings"]["batchSize"],2);self.assertEqual(result["settings"]["checkpointEvery"],156);self.assertEqual(result["totalSteps"],1560)
+            actual=json.loads((p/"train.json").read_text());self.assertEqual(actual["training_loop"]["batch_size"],2);self.assertEqual(actual["checkpoint"]["save_frequency"],156)
+            self.assertEqual(actual["training_loop"]["num_epochs"],10)
+            self.assertEqual(actual["optimizer"],cfg["optimizer"])
+            jobs.change(key,status="stopped",stepsCompleted=1)
+            with self.assertRaises(ValueError):jobs.resume_job(key,3)
+            self.assertEqual(json.loads((p/"train.json").read_text()),actual)

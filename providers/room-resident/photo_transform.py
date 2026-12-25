@@ -129,7 +129,7 @@ class PhotoJobs(Jobs):
             active=j["status"] in ACTIVE and not j.get("stopRequested")
             if active or step:
                 target=min(j["totalSteps"],step+j["settings"]["checkpointEvery"]) if active else step
-                options.append(dict(id=j["id"],active=active,savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"],completedSteps=max(step,trainer.describe(j).get("stepsCompleted",0)),trigger=j.get("trigger","")))
+                options.append(dict(id=j["id"],active=active,backend=j.get("executionBackend"),savedSteps=step,targetSteps=target,totalSteps=j["totalSteps"],completedSteps=max(step,trainer.describe(j).get("stepsCompleted",0)),trigger=j.get("trigger","")))
         return options
 
     def checkpoint_selection(self,trainer,train,now,requested):
@@ -374,7 +374,10 @@ def prepare_checkpoint(jobs,job):
         checkpoint=saved
         target=job["checkpointTarget"]
         historical=job.get("requestedCheckpointStep") is not None
-        if historical and not job.get("checkpointNow") and training["status"] in ACTIVE and not training.get("stopRequested"):
+        backend=training.get("executionBackend")
+        remote=backend=="rented"
+        local_yield=training["status"] in ACTIVE and not training.get("stopRequested") and (backend=="local" or (backend is None and training["status"]=="running"))
+        if historical and not job.get("checkpointNow") and local_yield:
             # Pin the comparison adapter separately; yield training only at
             # its next actual saved boundary, not at the historical step.
             boundary=job.get("yieldTarget")
@@ -387,6 +390,10 @@ def prepare_checkpoint(jobs,job):
         if job.get("checkpointNow") or historical:
             checkpoint=next((x for x in checkpoints(trainer.folder(train)) if x[0]==target),None)
             if not checkpoint:raise ValueError("Selected saved checkpoint is unavailable")
+        elif remote and saved and saved[0]>=target:
+            # A remote checkpoint is immutable once received. Pin the requested
+            # boundary, rather than chasing the remote trainer's live updates.
+            checkpoint=next((x for x in checkpoints(trainer.folder(train)) if x[0]>=target),saved)
         if not checkpoint or checkpoint[0]<target:
             if training["status"] not in ACTIVE:
                 if not checkpoint:raise ValueError("Training ended before saving a checkpoint")
@@ -397,7 +404,7 @@ def prepare_checkpoint(jobs,job):
         step,archive,_=checkpoint
         # A delayed request may arrive after the checkpoint and after more
         # completed steps. Do not roll those completed steps back.
-        if not historical and not job.get("checkpointNow") and training["status"] in ACTIVE and not training.get("stopRequested") and trainer.describe(training).get("stepsCompleted",0)>step:
+        if not historical and not job.get("checkpointNow") and local_yield and trainer.describe(training).get("stepsCompleted",0)>step:
             target=min(training["totalSteps"],step+training["settings"]["checkpointEvery"])
             jobs.change(key,checkpointTarget=target,status="waiting",stage=f"Waiting for training checkpoint {target}")
             job=jobs.read(key);time.sleep(1);continue
@@ -413,12 +420,16 @@ def prepare_checkpoint(jobs,job):
             extract_checkpoint_adapter(checkpoint,adapter)
             jobs.change(key,checkpointSteps=step)
         else:step=jobs.read(key).get("checkpointSteps",step)
+        # Remote training owns no local image-model memory. The local slot
+        # independently serializes local inference, even if training falls back.
+        training=trainer.read(train)
+        if training.get("executionBackend")=="rented":return
         if training.get("checkpointTest")==key:
             if training["status"] in ACTIVE:
                 jobs.change(key,status="waiting",stage=f"Checkpoint {step} saved; waiting for training memory to release")
                 time.sleep(.5);continue
             return
-        if training["status"] in ACTIVE and not training.get("stopRequested"):
+        if training["status"] in ACTIVE and not training.get("stopRequested") and (training.get("executionBackend")=="local" or (training.get("executionBackend") is None and training["status"]=="running")):
             # Re-read latest checkpoint under the training manifest lock;
             # the installed legacy worker already honors stopRequested.
             if trainer.pause_for_checkpoint_test(train,key,step):

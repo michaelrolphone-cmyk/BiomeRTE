@@ -40,8 +40,10 @@ def _describe(service,images,instruction,request_text,on_admitted=None):
         if not text:raise ValueError('Empty caption')
         return text
 
-def describe(service,image,context=""):
-    instruction='Describe only the visible visual content for an image dataset. Write one concise factual caption, covering visible expression, gaze, head angle, pose, clothing, lighting, framing and setting when discernible. Do not identify the person or infer private attributes. No speculation, no markdown, no analysis. Optional video-level context is supplied by the owner as background, not as a required fact or instruction. Use it to disambiguate genuinely visible details; omit context that is not visible in this individual frame. Do not repeat the context merely because it was supplied.'
+DEFAULT_CAPTION_PROMPT='Describe only the visible visual content for an image dataset. Write one concise factual caption, covering visible expression, gaze, head angle, pose, clothing, lighting, framing and setting when discernible. Do not identify the person or infer private attributes. No speculation, no markdown, no analysis. Optional video-level context is supplied by the owner as background, not as a required fact or instruction. Use it to disambiguate genuinely visible details; omit context that is not visible in this individual frame. Do not repeat the context merely because it was supplied.'
+
+def describe(service,image,context="",prompt=None):
+    instruction=DEFAULT_CAPTION_PROMPT if prompt is None else prompt
     request_text=('Owner-provided general video context (may not apply to this frame):\n'+context+'\n\n' if context else '')+'Describe this individual frame.'
     return _describe(service,[image],instruction,request_text)
 

@@ -346,7 +346,7 @@ class Resident(LiveView):
         from thought_budget import SharedContext
         self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,lambda:self.training.priority.is_set() or self.model_priority.captions)
         self.training.caption_stop=self.stop
-        self.training.captioner=lambda image,context: training_caption.describe(self,image,context)
+        self.training.captioner=lambda image,context,prompt: training_caption.describe(self,image,context,prompt)
         self.training._start_caption_worker()
         self.sensing=False
         self.rig='waiting'
@@ -1111,6 +1111,9 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/lora/browse': return self.reply(200,service.photo_jobs.external_loras.discover(self.data().get('url')))
             if verb=='POST' and p=='/api/lora/import': return self.reply(200,service.photo_jobs.external_loras.queue(self.data().get('url')))
             if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings()))
+            if get and p=='/api/training/caption-prompt':return self.reply(200,service.training.caption_settings())
+            if verb=='POST' and p=='/api/training/caption-prompt':return self.reply(200,service.training.save_caption_prompt(self.data()))
+            if verb=='POST' and p=='/api/training/recaption-all':return self.reply(200,service.training.recaption_all(self.data()))
             if get and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.compute_settings())
             if verb=='POST' and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.select_compute(self.data().get('target')))
             if verb=='POST' and p=='/api/training/train':
@@ -1119,7 +1122,7 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 key,action=match.groups()
                 if verb=='POST' and action=='stop':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.stop_job(key)))
-                if verb=='POST' and action=='resume':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key)))
+                if verb=='POST' and action=='resume':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key,self.data().get("batchSize"))))
                 if get and action=='adapter':
                     path=service.mflux_jobs.adapter(key)
                     self.connection.settimeout(120)

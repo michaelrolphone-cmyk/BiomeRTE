@@ -272,7 +272,17 @@
     <button type="submit">Upload and sample</button>
   </form>
   <p id="training-status" role="status"></p>
-  <div id="training-sources"></div>
+  <section class="training-run-panel" id="training-caption-settings">
+     <h3>Caption generation settings</h3>
+     <label>Caption prompt <textarea id="training-caption-prompt" rows="6" placeholder="Instructions for the local vision model"></textarea></label>
+     <button id="training-caption-save" type="button">Save caption prompt</button>
+     <p id="training-caption-save-status" role="status"></p>
+     <p class="training-help">New caption batches use the saved prompt and each video's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
+     <button id="training-recaption-all" type="button">Recaption all selected frames</button>
+     <p id="training-recaption-status" role="status"></p>
+     <p id="training-recaption-progress" aria-live="polite"></p>
+   </section>
+   <div id="training-sources"></div>
   <label>Optional trigger word <input id="training-trigger" placeholder="Unique training trigger"></label>
   <button id="training-prepare" type="button">Prepare selected dataset</button>
   <p id="training-dataset" role="status"></p>
@@ -292,9 +302,11 @@
     <label id="training-model-name-row">Model name <input id="training-model-name" placeholder="Optional name"></label>
     <label id="training-history-row" hidden><input type="checkbox" id="training-history"> Include earlier training samples too</label>
     <p id="training-lineage-help" role="status"></p>
-    <label>Training epochs <input id="training-epochs" type="number" min="1" value="10"></label>
+    <label>Training epochs <input id="training-epochs" type="number" min="1" value="10" autocomplete="off"></label>
+    <label>Training batch size (images per optimizer update) <input id="training-batch-size" type="number" min="1" value="2" autocomplete="off"></label>
     <label>LoRA rank <input id="training-rank" type="number" min="1" value="16"></label>
-    <label>Maximum image dimension (pixels) <input id="training-resolution" type="number" min="16" value="768"></label>
+    <label>Maximum image dimension (pixels) <input id="training-resolution" type="number" min="16" value="768" autocomplete="off"></label>
+    <button id="training-defaults-reset" type="button">Restore default epochs and resolution (10 / 768)</button>
     <label>Learning rate <input id="training-learning-rate" type="number" min="0.00000001" step="any" value="0.0001"></label>
     <p id="training-estimate"></p>
     <button id="training-run-start" type="button">Start new model training</button>

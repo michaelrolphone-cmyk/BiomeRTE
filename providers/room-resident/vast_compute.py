@@ -1,6 +1,6 @@
 """Owner-selected Vast training execution; local checkpoints are authoritative."""
 from __future__ import annotations
-import contextlib, datetime, fcntl, hashlib, json, math, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
+import contextlib, datetime, fcntl, hashlib, json, math, os, pathlib, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
 from mflux_jobs import atomic_json,check_id,checkpoints,latest_checkpoint,resume_checkpoint_valid,MODEL,SNAPSHOT,Stopped,export_adapter
 FLOOR=1.0
@@ -301,13 +301,58 @@ def run_ssh(ssh,command,*,data=None,timeout=30):
     if r.returncode:raise CloudUnavailable("Rented GPU SSH command failed: "+r.stderr.decode(errors="replace")[-300:])
     return r.stdout
 
-def upload(ssh,local,target,lease):
-    # Stream the exact job-owned file, not the enclosing filesystem.
-    with Path(local).open("rb") as f:
-        child=subprocess.Popen(ssh+["cat > "+target+".part && mv "+target+".part "+target],stdin=f,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        while child.poll() is None:
-            if lease.stop.wait(.5):child.terminate();child.wait();raise CloudUnavailable("Rental ended during upload")
-        if child.returncode:raise CloudUnavailable("Rented GPU upload failed")
+def build_training_bundle(path,remote,archive,check):
+    """Package the immutable job once, with no unrelated files or credentials."""
+    import re
+    path=Path(path);archive=Path(archive)
+    files=[]
+    for f in sorted((path/"dataset").iterdir()):
+        if f.is_file() and f.suffix in (".jpg",".txt"):
+            if not re.fullmatch(r"[a-f0-9]{32}_\d+\.(jpg|txt)",f.name):raise ValueError("Invalid dataset file")
+            files.append((f,"dataset/"+f.name))
+    checkpoint=latest_checkpoint(path)
+    model=remote+"/model"
+    cfg=json.loads((path/"train.json").read_text());cfg.update(data=remote+"/dataset",model_path=model);cfg["checkpoint"]["output_path"]=remote+"/output"
+    with tempfile.TemporaryDirectory(dir=path) as tmp:
+        tmp=Path(tmp);(tmp/"train.json").write_text(json.dumps(cfg))
+        entries=files+[(tmp/"train.json","train.json")]
+        if (path/"parent-adapter.safetensors").is_file():entries.append((path/"parent-adapter.safetensors","parent-adapter.safetensors"))
+        if checkpoint:
+            f=tmp/"resume.zip";rebase_checkpoint(checkpoint[1],f,dataset=remote+"/dataset",model=model,output=remote+"/output");entries.append((f,"resume.zip"))
+        for name in ("mflux_checkpoint_runner.py","mflux_warm_start.py","mflux_jobs.py","vast_bootstrap.sh"):
+            entries.append((Path(__file__).with_name(name),"bootstrap.sh" if name=="vast_bootstrap.sh" else name))
+        with tarfile.open(archive,"w") as bundle:
+            for file,name in entries:
+                check()
+                bundle.add(file,arcname=name,recursive=False)
+    with archive.open("rb") as stream:
+        digest=hashlib.file_digest(stream,"sha256").hexdigest()
+    return len(files),archive.stat().st_size,digest
+
+def upload_training_bundle(ssh,archive,remote,lease,check,progress,digest):
+    """Use one SSH channel for all files; verify every byte before extraction."""
+    import shlex
+    archive=Path(archive);total=archive.stat().st_size
+    directory=shlex.quote(remote);part=shlex.quote(remote+"/training-bundle.tar.part")
+    # A receipt is published only following complete hash verification and extraction.
+    command=("cat > "+part+" && actual=$(sha256sum < "+part+") && test \"${actual%% *}\" = "+shlex.quote(digest)+
+             " && tar -xf "+part+" -C "+directory+" && rm -f "+part)
+    with archive.open("rb",buffering=0) as stream:
+        child=subprocess.Popen(ssh+[command],stdin=stream,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+        last=-1
+        try:
+            while child.poll() is None:
+                check()
+                if lease.stop.wait(.5):raise CloudUnavailable("Rental ended during bundled transfer")
+                sent=min(total,stream.tell())
+                if sent!=last:
+                    progress(sent,total,False);last=sent
+            _,error=child.communicate()
+            if child.returncode:raise CloudUnavailable("Rented GPU bundle transfer or verification failed: "+error.decode(errors="replace")[-250:])
+        finally:
+            if child.poll() is None:child.terminate();child.wait()
+    progress(total,total,True)
+
 
 def fetch_checkpoint(ssh,remote,dest,lease):
     dest=Path(dest);dest.parent.mkdir(exist_ok=True,parents=True);tmp=dest.with_suffix(".partial")
@@ -346,25 +391,18 @@ def guarded_remote(jobs,job):
         else:raise CloudUnavailable("Rented GPU ended before SSH became ready")
         started=run_ssh(ssh,"test -f "+remote+"/launch.lock && echo yes || true").strip()==b"yes"
         if not started:
-            for f in sorted((path/"dataset").iterdir()):
-                if f.is_file() and f.suffix in (".jpg",".txt"):
-                    if not __import__("re").fullmatch(r"[a-f0-9]{32}_\d+\.(jpg|txt)",f.name):raise ValueError("Invalid dataset file")
-                    if settings.read()["target"]=="local":raise Handoff()
-                    if jobs.read(key).get("stopRequested"):raise Stopped()
-                    upload(ssh,f,remote+"/dataset/"+f.name,lease)
-            if (path/"parent-adapter.safetensors").is_file():upload(ssh,path/"parent-adapter.safetensors",remote+"/parent-adapter.safetensors",lease)
-            checkpoint=latest_checkpoint(path)
-            model=remote+"/model"
-            cfg=json.loads((path/"train.json").read_text());cfg.update(data=remote+"/dataset",model_path=model);cfg["checkpoint"]["output_path"]=remote+"/output"
+            def check_transfer():
+                if jobs.read(key).get("stopRequested"):raise Stopped()
+                if settings.read()["target"]=="local":raise Handoff()
+                if lease.stop.is_set():raise CloudUnavailable("Rental ended during preparation")
             with tempfile.TemporaryDirectory(dir=path) as tmp:
-                tmp=Path(tmp);(tmp/"train.json").write_text(json.dumps(cfg))
-                upload(ssh,tmp/"train.json",remote+"/train.json",lease)
-                if checkpoint:
-                    f=tmp/"resume.zip";rebase_checkpoint(checkpoint[1],f,dataset=remote+"/dataset",model=model,output=remote+"/output");upload(ssh,f,remote+"/resume.zip",lease)
-            for name in ("mflux_checkpoint_runner.py","mflux_warm_start.py","mflux_jobs.py"):
-                upload(ssh,Path(__file__).with_name(name),remote+"/"+name,lease)
-            script=Path(__file__).with_name("vast_bootstrap.sh")
-            upload(ssh,script,remote+"/bootstrap.sh",lease)
+                archive=Path(tmp)/"training-bundle.tar"
+                count,total,digest=build_training_bundle(path,remote,archive,check_transfer)
+                def progress(sent,total,verified):
+                    phase="Transfer verified; starting setup" if verified else "Uploading training bundle: "+str(round(sent*100/total,1))+"% ("+str(round(sent/1048576,1))+"/"+str(round(total/1048576,1))+" MiB)"
+                    jobs.change(key,stage=phase,transport=dict(files=count,bytesSent=sent,bytesTotal=total,verified=verified))
+                progress(0,total,False)
+                upload_training_bundle(ssh,archive,remote,lease,check_transfer,progress,digest)
             if settings.read()["target"]=="local":raise Handoff()
             if jobs.read(key).get("stopRequested"):raise Stopped()
             run_ssh(ssh,"cd "+remote+" && (set -C; : > launch.lock) && (nohup bash bootstrap.sh > run.log 2>&1 </dev/null &); echo started")

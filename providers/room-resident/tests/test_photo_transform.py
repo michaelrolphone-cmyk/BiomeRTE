@@ -133,6 +133,36 @@ class PartialCheckpointTests(unittest.TestCase):
             self.assertFalse(trainer.resume_after_checkpoint_test(train,test["id"]))
             db.close()
 
+    def test_remote_checkpoint_runs_locally_without_yielding_rental(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data=Path(folder);db=sqlite3.connect(data/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            source="a"*32;capture(db,data,source);db.commit()
+            trainer=Jobs(data);train="d"*32;path=trainer.jobs/train;path.mkdir()
+            atomic_json(path/"manifest.json",dict(id=train,kind="train",created=1,updated=1,status="running",executionBackend="rented",settings=dict(checkpointEvery=18),totalSteps=180,stepsCompleted=18,remoteStepsCompleted=27,trigger="test_subject",stopRequested=False))
+            saved=path/"output-cloud"/"checkpoints";saved.mkdir(parents=True)
+            header=json.dumps({"layer.lora_A":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}).encode()
+            adapter=len(header).to_bytes(8,"little")+header+b"\x00"*4
+            members={k:k+(".safetensors" if k in ("lora_adapter","optimizer") else ".json") for k in ("config","optimizer","iterator","loss","lora_adapter")}
+            def save(step):
+                with zipfile.ZipFile(saved/(f"{step:07d}_checkpoint.zip"),"w") as z:
+                    z.writestr("checkpoint.json",json.dumps({"files":members}))
+                    for k,name in members.items():z.writestr(name,adapter if k=="lora_adapter" else b"{}")
+            save(18);jobs=PhotoJobs(data)
+            with patch.object(jobs,"ensure_worker"):
+                self.assertEqual(jobs.checkpoint_options()[0]["backend"],"rented")
+                now=jobs.queue_photo(db,source,dict(requestId="b"*32,variant="raw",checkpointTrain=train,checkpointNow=True))
+                nxt=jobs.queue_photo(db,source,dict(requestId="c"*32,variant="raw",checkpointTrain=train))
+            self.assertEqual(now["checkpointTarget"],18);self.assertEqual(nxt["checkpointTarget"],36)
+            def next_saved(_):
+                save(36);trainer.change(train,stepsCompleted=36,remoteStepsCompleted=42)
+            with patch("photo_transform.time.sleep",side_effect=next_saved),patch("photo_transform.subprocess.run",return_value=subprocess.CompletedProcess([],0)),patch.object(Jobs,"pause_for_checkpoint_test",side_effect=AssertionError("rented training must never yield")):
+                prepare_checkpoint(jobs,now);prepare_checkpoint(jobs,nxt)
+            self.assertEqual(jobs.read(now["id"])["checkpointSteps"],18)
+            self.assertEqual(jobs.read(nxt["id"])["checkpointSteps"],36)
+            self.assertFalse(trainer.read(train)["stopRequested"]);self.assertEqual(trainer.read(train)["status"],"running")
+            db.close()
+
 class PhotoTransport(unittest.TestCase):
     setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
     call=test_lan.ProxyTests.call
