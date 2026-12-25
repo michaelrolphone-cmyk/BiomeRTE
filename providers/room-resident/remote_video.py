@@ -196,6 +196,14 @@ def reuse_ray_source(jobs,job):
         return jobs.change(job["id"],**patch)
     return job
 
+def caption_resource_busy():
+    """Inspect actual local model occupancy, not the render queue or a timer."""
+    import sys
+    sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
+    from model_runtime import ModelRuntime
+    return any(row["phase"]=="running" and row["kind"]=="image" for row in ModelRuntime().state())
+
+
 def execute(jobs,job):
     """Return only after the complete movie is encoded; caller falls back locally on failure."""
     path=jobs.folder(job["id"]);key=job["id"];settings=vast.Settings(jobs.data)
@@ -248,6 +256,7 @@ def execute(jobs,job):
                     jobs.change(key,status="waiting",stage="Waiting for active rental to release; no additional rental started")
                     lease.stop.wait(5)
             if lease.guardian is None:lease.start_guard()
+            jobs.change(key,status="waiting",stage="Vast provisioning rented "+str(row.get("gpu","GPU")))
             inst=lease.wait_ready();ssh=vast.ssh_args(inst,settings)
             jobs.change(key,status="running",stage="Rented "+row["gpu"]+" · preparing video test",executionBackend="rented",remoteGPU=row["gpu"],remoteRate=row["rate"])
             while True:
@@ -289,7 +298,11 @@ def execute(jobs,job):
                         # Rendered visual captions are the same owner-editable
                         # prompt as for other ray-traced sources.
                         from photo_transform import prepare_scene_description
-                        job=prepare_scene_description(jobs,jobs.read(key))
+                        current=jobs.read(key)
+                        if not current.get("sceneDescription") and caption_resource_busy():
+                            jobs.change(key,status="waiting",raySourceJob=key,stage="Verified ray pass saved; releasing GPU before local vision")
+                            return False
+                        job=prepare_scene_description(jobs,current)
                         check()
                         patch=json.dumps({k:job[k] for k in ("prompt","promptText","sceneDescription") if k in job}).encode()
                         import base64
@@ -334,12 +347,16 @@ def execute(jobs,job):
                     model=WAN_MODEL if native else CUDA_MODEL+(" + Union ControlNet 2.1" if job.get("useControls") else ""),
                     remoteDurationSeconds=round(time.time()-start,2))
         studio.encode(path/"generated",dict(frames=job["frames"],fps=job["fps"],width=job["width"],height=job["height"]))
+        return True
     finally:
         # All verified local frames are retained even if lease teardown is delayed.
         if lease.read():
             released=lease.finish();row=lease.read()
             if row and row.get("rate") and row.get("created"):
                 elapsed=max(0,time.time()-row["created"])
-                jobs.change(key,remoteLeaseReleased=released,remoteLeaseSeconds=round(elapsed,2),
-                            remoteComputeCostEstimate=round(elapsed*row["rate"]/3600,4))
+                phases=jobs.read(key).get("rentalPhases",[])
+                phase=dict(instanceId=row.get("id"),seconds=round(elapsed,2),cost=round(elapsed*row["rate"]/3600,4))
+                phases=[p for p in phases if p.get("instanceId")!=phase["instanceId"]]+[phase]
+                jobs.change(key,remoteLeaseReleased=released,remoteLeaseSeconds=round(sum(p["seconds"] for p in phases),2),
+                            rentalPhases=phases,remoteComputeCostEstimate=round(sum(p["cost"] for p in phases),4))
             if not released:settings.update(target="local",reason="Video rental teardown pending; no new rental will start")

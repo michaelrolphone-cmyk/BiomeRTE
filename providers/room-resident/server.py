@@ -622,6 +622,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and part=='prompt':
                 if item['kind'] not in ('photo','video'):raise ValueError('Choose a capture')
                 return self.reply(200,self.server.resident.photo_jobs.save_prompt(self.data()))
+            if verb=='POST' and part=='transform-caption-reference':
+                spec=self.data()
+                if set(spec)!={'jobId','referenceJobId'}:raise ValueError('Choose comparison and reference jobs')
+                jobs=self.server.resident.photo_jobs
+                if jobs.read(spec['jobId']).get('sourceCaptureId')!=uid:raise ValueError('Choose a job for this capture')
+                return self.reply(200,jobs.describe(jobs.use_comparison_caption(spec['jobId'],spec['referenceJobId'])))
             if verb=='POST' and part=='transform-resume':
                 spec=self.data()
                 if set(spec)!={'jobId'}:raise ValueError('Choose the existing rented video test')
@@ -1166,7 +1172,7 @@ class Handler(BaseHTTPRequestHandler):
                     training=[trainer.describe(j) for j in trainer._records() if j["kind"]=="train" and (j["status"] in ACTIVE or j.get("checkpointTest") or j.get("mediaHandoff"))]
                     return self.reply(200,dict(items=items,transforms=[j for j in jobs if j["status"] in ACTIVE],training=training,blenderPaused=studio.owner_render_paused(service.data),capturePipeline=__import__('auto_media_pipeline').settings(w.db)))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|transform-resume|retry|cancel|delete|prompt|prioritize))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|transform-resume|transform-caption-reference|retry|cancel|delete|prompt|prioritize))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':

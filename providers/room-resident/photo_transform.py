@@ -206,6 +206,11 @@ class PhotoJobs(Jobs):
         result=super().describe(job)
         folder=self.folder(result["id"])
         if result["status"] not in ACTIVE:return result
+        if result.get("executionBackend")=="rented" and result["status"]=="queued":
+            try:lease=json.loads((folder/"vast-lease.json").read_text())
+            except (OSError,ValueError):lease={}
+            if lease.get("state")=="active" and lease.get("id"):
+                result.update(status="waiting",stage="Vast provisioning rented GPU",remoteInstanceId=lease["id"])
         video=result.get("transformKind")=="video"
         metrics={}
         if video:
@@ -241,6 +246,32 @@ class PhotoJobs(Jobs):
         result["workProgress"]=metrics
         return result
 
+    def use_comparison_caption(self,key,reference):
+        """Explicitly use a verified description covering the same recorded clip."""
+        with self.lock():
+            path=self.folder(check_id(key));refpath=self.folder(check_id(reference))
+            job=self._read(path);ref=self._read(refpath)
+            if job.get("transformKind")!="video" or ref.get("transformKind")!="video":
+                raise ValueError("Choose video comparison jobs")
+            if job.get("sourceCaptureId")!=ref.get("sourceCaptureId") or (path/"recording.json").read_bytes()!=(refpath/"recording.json").read_bytes():
+                raise ValueError("Comparison description belongs to another recording")
+            if ref.get("sourceVariant")!="rendered" and not ref.get("rayTraceFirst"):
+                raise ValueError("Comparison description must come from a ray-traced source")
+            if not ref.get("sceneDescription") or job.get("scenePrompt",DEFAULT_SCENE_PROMPT)!=ref.get("scenePrompt",DEFAULT_SCENE_PROMPT):
+                raise ValueError("No verified matching scene-description prompt")
+            start,end=job["startFrame"],job["startFrame"]+job["frames"]
+            first,last=ref["startFrame"],ref["startFrame"]+ref["frames"]
+            if job["fps"]!=ref["fps"] or not first<=start<end<=last:
+                raise ValueError("Comparison description does not cover the selected interval")
+            if job.get("sceneDescriptionReference")==reference:return job
+            if job.get("sceneDescription") or job.get("remoteFramesCompleted",0) or any((path/"generated").glob("??????.png")):
+                raise ValueError("Comparison already has its own description or generated frames")
+            description=ref["sceneDescription"];base=job.get("promptText",DEFAULT_PROMPT)
+            job.update(sceneDescription=description,prompt=effective_prompt(base+("\n\n" if base else "")+description,job.get("trigger",""),job.get("includeTrigger",True)),
+                       sceneDescriptionReference=reference,sceneDescriptionCoverage={"startFrame":first,"frames":ref["frames"]},updated=time.time())
+            atomic_json(path/"manifest.json",job)
+            return job
+
     def resume_rented_video(self, key, source_id):
         """Explicitly resume the same immutable rental test; retain all work."""
         with self.lock():
@@ -268,10 +299,10 @@ class PhotoJobs(Jobs):
                 if native.is_dir():
                     dest=history/"native-remote-frames"
                     if not dest.exists():native.replace(dest)
-            record={k:job.get(k) for k in ("status","error","remoteFailure","actualVideoBackend","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteFramesCompleted")}
+            record={k:job.get(k) for k in ("status","error","remoteFailure","actualVideoBackend","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteFramesCompleted","rentalPhases")}
             if row:record["leaseId"]=row.get("id")
             job.setdefault("remoteAttempts",[]).append(record)
-            for k in ("actualVideoBackend","remoteFailure","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteLeaseReleased","transport"):
+            for k in ("actualVideoBackend","remoteFailure","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteLeaseReleased","transport","rentalPhases"):
                 job.pop(k,None)
             job.update(status="queued",executionBackend="rented",error="",stopRequested=False,remoteFramesCompleted=count,stage="Resuming the same rented video test",updated=time.time())
             atomic_json(path/"manifest.json",job)
@@ -640,7 +671,10 @@ def worker(data,mode="normal"):
                     if mode=="remote":
                         import remote_video,vast_compute
                         try:
-                            remote_video.execute(jobs,job)
+                            if remote_video.execute(jobs,job) is False:
+                                # The complete verified ray source is now local; next pass captions it
+                                # before acquiring any new billed remote instance.
+                                continue
                         except Stopped:raise
                         except (vast_compute.CloudUnavailable,vast_compute.Handoff,OSError,ValueError,subprocess.SubprocessError) as exc:
                             if jobs.read(key).get("stopRequested"):raise Stopped() from exc
