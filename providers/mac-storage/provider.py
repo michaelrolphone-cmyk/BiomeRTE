@@ -24,7 +24,7 @@ from workspace_db import namespace, WorkspaceError
 from usage import file_usage
 import mac_provider as gateway
 NAMESPACE='Shared project namespace: 1–63 lowercase ASCII letters, digits, periods or hyphens, beginning with a letter or digit. Create it with storage.namespace.create:1 first.'
-DURABILITY='98 GiB Mac workspace, unreplicated and unavailable when the Mac is offline. Paths are relative to the required namespace. '
+DURABILITY=f'{WORKSPACE/(1024**3):g} GiB Mac workspace, unreplicated and unavailable when the Mac is offline. Paths are relative to the required namespace. '
 SACRED_GUIDE='Read-only Mac backup of the authoritative 2 GiB Pi volume. Pulls every five minutes while both hosts are available. Local restore works without the Pi controller.'
 EXTRA={
     'create':('storage.namespace.create',{'namespace':'str'},'Create a workspace namespace. Existing namespaces are returned unchanged.'),

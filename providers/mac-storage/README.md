@@ -3,7 +3,7 @@
 | Storage | BiomeRTE interface | Placement |
 | --- | --- | --- |
 | Sacred primary | Existing Pi `storage.file.*:1` resource | Authoritative 2 GiB volume, asynchronously copied to the Mac |
-| Shared workspace | `storage.namespace.create:1`, the eleven `storage.file.*:2` operations, `storage.namespace.remove:1`, `storage.workspace.capacity:1` | 98 GiB fixed local Mac image. Unreplicated. Available while the Mac, its mounted image and provider are online |
+| Shared workspace | `storage.namespace.create:1`, the eleven `storage.file.*:2` operations, `storage.namespace.remove:1`, `storage.workspace.capacity:1` | Configured physically reserved local Mac image (98 GiB by default). Unreplicated. Available while the Mac, its mounted image and provider are online |
 | Sacred backup | `storage.sacred.status:1` and the local recovery command | Separate, physically reserved 2 GiB Mac archive with verified generations |
 
 The allocation uses GiB, matching the Pi volume. Filesystem overhead reduces usable workspace bytes. The capacity operation reports reserved, usable and available bytes. Lease capacity in discovery counts simultaneous calls.
