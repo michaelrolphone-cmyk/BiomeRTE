@@ -320,7 +320,8 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
       emissive:mat.emissive?.clone().multiplyScalar(mat.emissiveIntensity).toArray()??[0,0,0],
       roughness:mat.roughness??.75,metalness:mat.metalness??0,opacity:mat.opacity,
       map:maps.get(texture)??null,mirror:!!mesh.isReflector,unlit:!hairline&&!!mat.isMeshBasicMaterial,
-      character:part.character,system:hairline?'HairCommon':part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0};
+      character:part.character,system:hairline?'HairCommon':part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0,
+      side:mat.side===T.BackSide?'back':mat.side===T.DoubleSide?'double':'front'};
   }
   return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
     near:camera.near,far:camera.far,focus},lights,meshes,textures,...(pose?{pose}:{}),...(reflectedPoses?.length?{reflectedPoses}:{})});

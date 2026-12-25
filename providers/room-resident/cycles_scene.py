@@ -536,6 +536,43 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=N
     return mat
 
 
+
+def _view_sidedness(mat, side):
+    # Old recorded packets did not specify sidedness. Preserve their original
+    # shading; never guess which surfaces were single-sided.
+    if side not in ('front', 'back'):
+        return mat
+    tree = mat.node_tree
+    new, link = tree.nodes.new, tree.links.new
+    surface = tree.nodes.get('Material Output').inputs['Surface']
+    original = surface.links[0].from_socket
+    backface = new('ShaderNodeNewGeometry').outputs['Backfacing']
+    # Primary and reflected views follow authored face visibility. Other
+    # paths keep the physical shading and shadowing of the original scene.
+    rays = new('ShaderNodeLightPath').outputs
+    view = new('ShaderNodeMath')
+    view.operation = 'MAXIMUM'
+    link(rays['Is Camera Ray'], view.inputs[0])
+    link(rays['Is Glossy Ray'], view.inputs[1])
+    culled = backface
+    if side == 'back':
+        invert = new('ShaderNodeMath')
+        invert.operation = 'SUBTRACT'
+        invert.inputs[0].default_value = 1
+        link(backface, invert.inputs[1])
+        culled = invert.outputs[0]
+    mask = new('ShaderNodeMath')
+    mask.operation = 'MULTIPLY'
+    link(view.outputs[0], mask.inputs[0])
+    link(culled, mask.inputs[1])
+    mix = new('ShaderNodeMixShader')
+    link(mask.outputs[0], mix.inputs[0])
+    link(original, mix.inputs[1])
+    link(new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
+    link(mix.outputs[0], surface)
+    return mat
+
+
 def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
@@ -576,7 +613,8 @@ def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
         attr.data.foreach_set('vector', xyz.ravel())
     if kind:
         _finish_uv(mesh, spec, data, xyz, indices, kind)
-    mesh.materials.append(_material(spec, mesh, images, wet, kind, pixel_angle, lip_amount))
+    mat = _material(spec, mesh, images, wet, kind, pixel_angle, lip_amount)
+    mesh.materials.append(_view_sidedness(mat, m.get('side')))
     return mesh
 
 

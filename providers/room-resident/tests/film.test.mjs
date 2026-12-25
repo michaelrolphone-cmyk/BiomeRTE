@@ -307,3 +307,16 @@ test('recorded timeline changes physical pose, camera and lighting instead of re
   assert.equal(first.lights.find(l=>l.name==='ceiling').intensity,2.7);
   assert.equal(second.lights.find(l=>l.name==='ceiling').intensity,2.7*10/35);
 });
+
+
+test('frozen packets preserve each authored material sidedness',async ()=>{
+  const camera=new T.PerspectiveCamera(50,1,.1,10);
+  const parts=[T.FrontSide,T.BackSide,T.DoubleSide].map((side,id)=>{
+    const mat=new T.MeshStandardMaterial({side});
+    const mesh=new T.Mesh(new T.PlaneGeometry(),mat);
+    mesh.updateMatrixWorld(true);
+    return {id,mesh,mat,name:'neutral'+id};
+  });
+  const doc=await unpack(await encode(0,camera,2,{parts,lights:[]},'owner'));
+  assert.deepEqual(doc.meshes.map(m=>m.material.side),['front','back','double']);
+});
