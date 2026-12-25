@@ -30,6 +30,7 @@ def main(folder,model_path,adapter=None):
     from mflux.models.common.config.model_config import ModelConfig
     from mflux.models.z_image.variants.controlnet.z_image_turbo_controlnet import ZImageTurboControlnet
     job=json.loads((folder/"manifest.json").read_text());source=folder/"source";out=folder/"generated";out.mkdir(exist_ok=True)
+    mx.set_default_device(mx.gpu)
     mx.set_cache_limit(int(2e9))
     controls=job.get('useControls',True)
     selected=layers(folder,job,adapter)

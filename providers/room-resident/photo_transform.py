@@ -47,6 +47,10 @@ def effective_prompt(text,trigger,include_trigger):
     return trigger+(", "+text if text else "") if include_trigger and trigger else text
 
 
+def worker_mode(job):
+    if job.get("transformKind")=="video" and job.get("videoBackend","local")!="local" and job.get("executionBackend")=="rented":return "remote"
+    return "checkpoint" if job.get("checkpointTrain") else "normal"
+
 class PhotoJobs(Jobs):
     """A separate worker queue; the existing shared model-runtime lease
     serializes actual model-memory use with training and resident inference."""
@@ -58,8 +62,8 @@ class PhotoJobs(Jobs):
 
     def ensure_worker(self):
         active=[j for j in self._records() if j["status"] in ACTIVE]
-        for mode in ("normal","checkpoint"):
-            if not any(bool(j.get("checkpointTrain"))==(mode=="checkpoint") for j in active):continue
+        for mode in ("normal","checkpoint","remote"):
+            if not any(worker_mode(j)==mode for j in active):continue
             process=self.processes.get(mode)
             if process is not None and process.poll() is None:continue
             with (self.root/(mode+"-worker.log")).open("ab") as log:
@@ -186,8 +190,9 @@ class PhotoJobs(Jobs):
         metrics={}
         if video:
             frames=sorted((f for f in (folder/"generated").glob("??????.png") if f.stem.isdigit()),key=lambda f:f.name)
-            result["stepsCompleted"]=len(frames)
-            metrics.update(framesCompleted=len(frames),framesTotal=result["frames"])
+            completed=max(len(frames),int(result.get("remoteFramesCompleted",0))) if result.get("executionBackend")=="rented" else len(frames)
+            result["stepsCompleted"]=completed
+            metrics.update(framesCompleted=completed,framesTotal=result["frames"])
             try:
                 times=[f.stat().st_mtime for f in frames]
                 intervals=[b-a for a,b in zip(times,times[1:]) if b>a]
@@ -199,7 +204,7 @@ class PhotoJobs(Jobs):
             except OSError:pass
         if result["status"]=="running":
             try:
-                log=folder/"run.log"
+                log=folder/("remote-run.log" if result.get("executionBackend")=="rented" else "run.log")
                 with log.open("rb") as f:
                     f.seek(max(0,os.fstat(f.fileno()).st_size-32000));tail=f.read()
                 if video:
@@ -208,6 +213,9 @@ class PhotoJobs(Jobs):
                 counts=re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",tail)
                 if counts:
                     step,total=map(int,counts[-1]);metrics.update(denoiseCompleted=step,denoiseTotal=total)
+                native=re.findall(rb"WAN (\d+):(\d+) STEP (\d+)",tail)
+                if native:
+                    first,last,step=map(int,native[-1]);metrics.update(nativeWindowStart=first,nativeWindowEnd=last,nativeDenoiseStep=step)
                 metrics["lastLogAt"]=log.stat().st_mtime
             except OSError:pass
         result["workProgress"]=metrics
@@ -220,6 +228,8 @@ class PhotoJobs(Jobs):
         if not item or item["kind"]!="video":raise ValueError("Choose a camera-roll video")
         variant=spec.get("variant");options=self.video_options(db,item)
         if variant not in ("raw","rendered") or not options.get(variant):raise ValueError("That video source lacks the recording or aligned controls")
+        from remote_video import backend
+        selected_backend=backend(spec.get("videoBackend","local"))
         sample=spec.get('sampleOneSecond',False)
         if type(sample)!=bool:raise ValueError('Invalid sample selection')
         start=0;count=min(item['fps'],item['frames']) if sample else item['frames']
@@ -252,15 +262,15 @@ class PhotoJobs(Jobs):
         now=time.time()
         selection=self.imported_selection(key,spec)
         trained_weight=self.trained_adapter_weight(key)
-        spec_fields=dict(importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
+                if any(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else None)!=v for k,v in spec_fields.items()):raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else None)==v for k,v in spec_fields.items()):return job
+                if job["status"] in ACTIVE and all(job.get(k,[] if k=="importedLoras" else 1. if k=="trainedAdapterWeight" else False if k=="autoPipeline" else "local" if k=="videoBackend" else None)==v for k,v in spec_fields.items()):return job
             path.mkdir(mode=0o700)
             try:
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
@@ -269,7 +279,7 @@ class PhotoJobs(Jobs):
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
-                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",stage="Queued for guided video comparison",error="",stopRequested=False)
+                job=dict(id=key,kind="transform",**spec_fields,sourceWidth=item["width"],sourceHeight=item["height"],seed=42,steps=9,strength=.45,totalSteps=count,stepsCompleted=0,model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",trigger=trigger,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTarget=target,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",stage="Queued for "+("Mac video comparison" if selected_backend=="local" else "rented video comparison"),executionBackend="local" if selected_backend=="local" else "rented",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
                 shutil.rmtree(path);raise
@@ -376,7 +386,7 @@ def prepare_checkpoint(jobs,job):
         historical=job.get("requestedCheckpointStep") is not None
         backend=training.get("executionBackend")
         remote=backend=="rented"
-        local_yield=training["status"] in ACTIVE and not training.get("stopRequested") and (backend=="local" or (backend is None and training["status"]=="running"))
+        local_yield=job.get("executionBackend")!="rented" and training["status"] in ACTIVE and not training.get("stopRequested") and (backend=="local" or (backend is None and training["status"]=="running"))
         if historical and not job.get("checkpointNow") and local_yield:
             # Pin the comparison adapter separately; yield training only at
             # its next actual saved boundary, not at the historical step.
@@ -423,7 +433,7 @@ def prepare_checkpoint(jobs,job):
         # Remote training owns no local image-model memory. The local slot
         # independently serializes local inference, even if training falls back.
         training=trainer.read(train)
-        if training.get("executionBackend")=="rented":return
+        if training.get("executionBackend")=="rented" or job.get("executionBackend")=="rented":return
         if training.get("checkpointTest")==key:
             if training["status"] in ACTIVE:
                 jobs.change(key,status="waiting",stage=f"Checkpoint {step} saved; waiting for training memory to release")
@@ -528,12 +538,13 @@ def worker(data,mode="normal"):
     # Checkpoint coordination must not sit behind an ordinary transform
     # already waiting for the running training job's exclusive lease.
     checkpoint=mode=="checkpoint"
-    with (jobs.root/("checkpoint-worker.lock" if checkpoint else "worker.lock")).open("a+") as guard:
+    lockname={"normal":"worker.lock","checkpoint":"checkpoint-worker.lock","remote":"remote-video-worker.lock"}[mode]
+    with (jobs.root/lockname).open("a+") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
         if checkpoint:jobs.recover_checkpoint_tests()
         while True:
             with jobs.lock():
-                queued=sorted([j for j in jobs._records() if j["status"] in ACTIVE and bool(j.get("checkpointTrain"))==checkpoint],key=lambda j:j["created"])
+                queued=sorted([j for j in jobs._records() if j["status"] in ACTIVE and worker_mode(j)==mode],key=lambda j:j["created"])
                 handoffs={j.get("checkpointTest") for j in Jobs(data)._records()} if checkpoint else set()
                 job=next((j for j in queued if j["id"] in handoffs),queued[0] if queued else None)
             if not job:return
@@ -553,6 +564,22 @@ def worker(data,mode="normal"):
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
                     job=prepare_scene_description(jobs,job)
+                    if mode=="remote":
+                        import remote_video,vast_compute
+                        try:
+                            remote_video.execute(jobs,job)
+                        except Stopped:raise
+                        except (vast_compute.CloudUnavailable,vast_compute.Handoff,OSError,ValueError,subprocess.SubprocessError) as exc:
+                            if jobs.read(key).get("stopRequested"):raise Stopped() from exc
+                            # CUDA frames are reusable; native partial frames stay
+                            # separate and never contaminate the Mac output.
+                            remote_video.detach_native_output(path,job)
+                            jobs.change(key,executionBackend="local",actualVideoBackend="local",remoteFailure=str(exc),
+                                        model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if job.get("useControls") else "Z-Image Turbo 4-bit",
+                                        status="queued",stage="Rented video unavailable; continuing on Mac: "+str(exc))
+                            jobs.ensure_worker()
+                            continue
+                        publish(jobs,jobs.read(key));continue
                     sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
                     from model_runtime import ModelRuntime
                     def progress(event):

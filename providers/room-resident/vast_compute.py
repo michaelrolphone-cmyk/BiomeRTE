@@ -17,6 +17,13 @@ class ProviderRejected(CloudUnavailable):
 VAST_STATUS_INTERVAL=10.0
 VAST_BILLING_RESERVE_SECONDS=90.0
 class Handoff(Exception):pass
+class RentalBusy(CloudUnavailable):pass
+
+def lease_paths(data):
+    data=Path(data)
+    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs"):
+        yield from root.glob("*/vast-lease.json")
+
 
 class Settings:
     def __init__(self,data):
@@ -184,9 +191,8 @@ class Client:
         return not any(x.get("id")==instance for x in self.instances(fresh=True))
 
 def reconcile_unconfirmed(settings,client,account):
-    root=settings.data/"mflux-jobs"/"jobs"
     pending=[]
-    for path in root.glob("*/vast-lease.json"):
+    for path in lease_paths(settings.data):
         row=json.loads(path.read_text())
         if row.get("state")=="uncertain" and not row.get("id"):pending.append((path,row))
     if not pending:return
@@ -250,24 +256,35 @@ class Lease:
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
     def write(self,row):atomic_json(self.receipt,row)
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
-    def create(self,job):
+    def create(self,job,profile=None):
+        # Shared budget accounting assumes one active allocation. Serialize
+        # admission, including training and video, without touching the owner queue.
+        with (self.settings.root/"rental-admission.lock").open("a+") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            return self._create(job,profile)
+    def _create(self,job,profile=None):
         if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
-        for p in (self.path.parent).glob("*/vast-lease.json"):
+        for p in lease_paths(self.settings.data):
+            if p==self.receipt:continue
             other=json.loads(p.read_text())
-            if other.get("state") not in ("released",):raise CloudUnavailable("Previous rental is not released")
+            if other.get("state") not in ("released",):raise RentalBusy("Previous rental is not released")
         if self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account();month=self.client.month_spend()
         if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not acct["canPay"]:raise CloudUnavailable("Vast budget or funding unavailable")
-        data_bytes=transfer_bytes(self.path/"dataset")
-        existing=latest_checkpoint(self.path);parent=self.path/"parent-adapter.safetensors"
-        incoming=(existing[1].stat().st_size if existing else parent.stat().st_size if parent.exists() else 0)
-        # The tested base/model environment uses ~8 GB downloads; estimate native checkpoint size from measured rank.
-        checkpoint_bytes=int(393041548*job["settings"]["rank"]/16)
-        remaining=max(1,math.ceil((job["totalSteps"]-(existing[0] if existing else 0))/job["settings"]["checkpointEvery"]))
-        network=(8e9+data_bytes+incoming+remaining*checkpoint_bytes)/1e9
-        disk=math.ceil((data_bytes+incoming+remaining*checkpoint_bytes)/1e9+35)
+        if profile is None:
+            data_bytes=transfer_bytes(self.path/"dataset")
+            existing=latest_checkpoint(self.path);parent=self.path/"parent-adapter.safetensors"
+            incoming=(existing[1].stat().st_size if existing else parent.stat().st_size if parent.exists() else 0)
+            # The tested base/model environment uses ~8 GB downloads; estimate native checkpoint size from measured rank.
+            checkpoint_bytes=int(393041548*job["settings"]["rank"]/16)
+            remaining=max(1,math.ceil((job["totalSteps"]-(existing[0] if existing else 0))/job["settings"]["checkpointEvery"]))
+            network=(8e9+data_bytes+incoming+remaining*checkpoint_bytes)/1e9
+            disk=math.ceil((data_bytes+incoming+remaining*checkpoint_bytes)/1e9+35)
+            purpose="lora"
+        else:
+            network,disk,purpose=profile["networkGB"],profile["diskGB"],profile["purpose"]
         quotes=self.client.quotes(disk)
-        label="room-lora-"+job["id"]+"-"+uuid.uuid4().hex[:10]
+        label="room-"+purpose+"-"+job["id"]+"-"+uuid.uuid4().hex[:10]
         row=None
         failed=[]
         for quote in quotes:
@@ -446,7 +463,13 @@ def guarded_remote(jobs,job):
             if not row.get("id") or len(lease.match(row))!=1:raise CloudUnavailable("Previous rental receipt cannot be reconciled")
         else:
             jobs.change(key,status="waiting",executionBackend="rented",stage="Selecting budget-qualified rented GPU")
-            row=lease.create(job)
+            while row is None:
+                if jobs.read(key).get("stopRequested"):raise Stopped()
+                if settings.read()["target"]=="local":raise Handoff()
+                try:row=lease.create(job)
+                except RentalBusy:
+                    jobs.change(key,status="waiting",executionBackend="rented",stage="Waiting for active rental to release")
+                    lease.stop.wait(5)
         if lease.guardian is None:lease.start_guard()
         inst=lease.wait_ready();ssh=ssh_args(inst,settings)
         jobs.change(key,status="running",executionBackend="rented",stage="Rented GPU: "+row["gpu"]+" · preparing training")

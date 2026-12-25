@@ -17,7 +17,8 @@ const paired=item=>mediaVariants(item).raw&&mediaVariants(item).rendered;
 
 const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'');
+const videoBackendLabel=value=>({'local':'Mac Z-Image','rented-cuda':'Rented CUDA Z-Image','rented-wan':'Rented native Wan'}[value]||'');
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -64,12 +65,15 @@ export function transformDetail(job,now=Date.now()/1000){
   const parts=[job.stage||job.status],p=job.workProgress||{};
   const video=job.transformKind==='video';
   if(job.checkpointSteps||job.checkpointTarget)parts.push('Checkpoint '+(job.checkpointSteps||job.checkpointTarget));
-  parts.push(job.useControls?'Depth + pose':'RGB-only');
+  if(video&&job.videoBackend){parts.push(videoBackendLabel(job.actualVideoBackend||job.videoBackend));if(job.remoteFailure&&job.actualVideoBackend==='local')parts.push('Mac fallback');}
+  parts.push((job.actualVideoBackend||job.videoBackend)==='rented-wan'?'Native RGB video (no Z-Image adapter)':job.useControls?'Depth + pose':'RGB-only');
   if(video)parts.push((p.framesCompleted??job.stepsCompleted??0)+'/'+(p.framesTotal??job.totalSteps??0)+' frames');
   if(Number.isFinite(p.denoiseTotal))parts.push((video?'Current frame: ':'')+'step '+p.denoiseCompleted+'/'+p.denoiseTotal);
   else if(!video&&job.status==='running'&&Number.isFinite(job.totalSteps))parts.push((job.stepsCompleted||0)+'/'+job.totalSteps+' steps');
   if(Number.isFinite(p.lastLogAt)){const age=Math.max(0,Math.round(now-p.lastLogAt));parts.push('Last output '+(age<60?age+'s':Math.floor(age/60)+'m')+' ago')}
   if(Number.isFinite(p.etaSeconds)&&job.status==='running')parts.push('~'+Math.ceil(p.etaSeconds/60)+' min remaining');
+  if(Number.isFinite(p.nativeDenoiseStep))parts.push('Native window '+(p.nativeWindowStart+1)+'–'+p.nativeWindowEnd+' · step '+p.nativeDenoiseStep);
+  if(Number.isFinite(job.remoteComputeCostEstimate))parts.push('Estimated rental compute $'+job.remoteComputeCostEstimate.toFixed(3));
   if(job.error)parts.push(job.error);
   return parts.join(' · ');
 }
@@ -89,7 +93,7 @@ export function mountGallery(api){
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
-  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary'),videoSample=$('media-video-sample'),videoFull=$('media-video-full');
+  const videoTest=$('media-video-test'),videoSource=$('media-video-source'),videoTemporal=$('media-video-temporal'),videoSummary=$('media-video-summary'),videoSample=$('media-video-sample'),videoFull=$('media-video-full'),videoBackend=$('media-video-backend');
   const tiles=new Map();
   let active=false, listTimer, listTicket=0, session;
 
@@ -415,7 +419,7 @@ export function mountGallery(api){
       videoTest.hidden=!hasVideo;
       if(hasVideo){
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
-        if(!view.videoInitialized){view.videoInitialized=true;videoSource.value=view.variant==='raw'&&vopt.raw?'raw':vopt.rendered?'rendered':'raw';}
+        if(!view.videoInitialized){view.videoInitialized=true;if(videoBackend)videoBackend.value='rented-cuda';videoSource.value=view.variant==='raw'&&vopt.raw?'raw':vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
         const selectedFrames=view.sampleOneSecond?Math.min(item.fps,item.frames):item.frames;
         if(videoSample){videoSample.setAttribute('aria-pressed',String(!!view.sampleOneSecond));videoFull.setAttribute('aria-pressed',String(!view.sampleOneSecond));}
@@ -499,7 +503,7 @@ export function mountGallery(api){
 
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
-    if(isVideo)Object.assign(custom,{sampleOneSecond:!!view.sampleOneSecond,temporalStrength:Number(videoTemporal.value)});
+    if(isVideo)Object.assign(custom,{sampleOneSecond:!!view.sampleOneSecond,temporalStrength:Number(videoTemporal.value),videoBackend:videoBackend?.value||'local'});
     const signature=JSON.stringify({selected,checkpointTrain,now,variant,...custom});
     if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
