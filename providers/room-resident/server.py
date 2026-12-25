@@ -781,7 +781,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
         if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/training.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js'):
+                         '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])

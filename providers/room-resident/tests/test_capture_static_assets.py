@@ -1,0 +1,13 @@
+import ast
+from pathlib import Path
+import unittest
+ROOT=Path(__file__).resolve().parents[1]
+class CaptureStaticAssets(unittest.TestCase):
+    def test_every_owner_route_serves_capture_module_dependencies(self):
+        expected={'/film.js','/view_capture.js'}
+        for filename in ('server.py','lan.py','mac-away-support/lan.py'):
+            tree=ast.parse((ROOT/filename).read_text())
+            lists=[{n.value for n in ast.walk(node) if isinstance(n,ast.Constant) and isinstance(n.value,str)}
+                   for node in ast.walk(tree) if isinstance(node,(ast.Set,ast.Tuple))]
+            actual=next(s for s in lists if '/app.js' in s and '/gallery.js' in s)
+            self.assertTrue(expected<=actual,(filename,expected-actual))
