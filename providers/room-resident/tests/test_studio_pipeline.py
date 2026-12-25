@@ -90,6 +90,56 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.events, ['chromium','blender','close blender','close chromium'])
         self.assertEqual(studio.progress_count(self.work), 5)
 
+    def test_valid_scene_packet_survives_elapsed_time(self):
+        times=iter([0,121])
+        with patch.object(studio.time,'monotonic',side_effect=lambda:next(times,121)):
+            self.assertTrue(self.render())
+        self.assertEqual(studio.progress_count(self.work),5)
+
+    def test_delayed_frame_packet_has_no_expiry(self):
+        self.plan['frames']=2
+        (self.work/'plan.json').write_text(json.dumps(dict(self.plan,resume=0)))
+        (self.work/'0.bin').write_bytes(b'geometry')
+        module=Mock()
+        module.Studio.return_value.render.side_effect=lambda src,dest,index:dest.write_bytes(b'rendered')
+        def arrive(_):
+            (self.work/'1.bin').write_bytes(b'geometry')
+        with patch.dict('sys.modules',{'cycles_scene':module}), patch.object(cycles_batch.time,'monotonic',side_effect=[0,0,151,151]), patch.object(cycles_batch.time,'sleep',side_effect=arrive):
+            cycles_batch.main(self.work)
+        self.assertEqual(studio.progress_count(self.work),2)
+
+    def test_later_reconstruction_wait_is_not_ray_render_timeout(self):
+        self.plan['frames']=2
+        @contextlib.contextmanager
+        def delayed_process(argv,log):
+            name=argv[0];self.events.append(name)
+            proc=Mock(returncode=0)
+            if name=='chromium':
+                url=urlsplit(argv[-1]);self.port,self.key=url.port,url.fragment
+                self.request('/frame/0');proc.poll.return_value=None
+            else:
+                checks=0
+                def poll():
+                    nonlocal checks
+                    checks+=1
+                    if checks==1:
+                        (self.work/'0.bin').unlink()
+                        (self.work/'000000.png').write_bytes(b'rendered')
+                        return None
+                    if checks==2:
+                        # A later packet takes arbitrarily long to arrive.
+                        self.request('/frame/1')
+                        return None
+                    (self.work/'1.bin').unlink()
+                    (self.work/'000001.png').write_bytes(b'rendered')
+                    return 0
+                proc.poll.side_effect=poll
+            yield proc
+        clock=iter([0,4000,4000,8000,8000])
+        with patch.object(studio,'child',delayed_process),patch.object(studio,'command',side_effect=lambda name,*paths:name),patch.object(studio.time,'monotonic',side_effect=lambda:next(clock,8000)):
+            self.assertTrue(studio.render(self.work,self.plan,self.work,self.stop,Mock(return_value=False)))
+        self.assertEqual(studio.progress_count(self.work),2)
+
     def test_photo_releases_export_memory_before_tracing(self):
         self.plan['frames'] = 1
         self.assertTrue(self.render())

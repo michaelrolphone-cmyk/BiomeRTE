@@ -619,20 +619,24 @@ def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
 
 
 def _configure_devices(scene, device):
-    if device.upper() not in ('AUTO', 'METAL', 'CPU'):
-        raise ValueError("Expected AUTO, METAL or CPU")
-    if device.upper() != 'CPU':
+    mode = device.upper()
+    if mode not in ('AUTO', 'METAL', 'CUDA', 'OPTIX', 'CPU'):
+        raise ValueError("Expected AUTO, METAL, CUDA, OPTIX or CPU")
+    if mode != 'CPU':
         preferences = bpy.context.preferences.addons['cycles'].preferences
-        if 'METAL' in {kind[0] for kind in preferences.get_device_types(bpy.context)}:
-            preferences.compute_device_type = 'METAL'
+        # Preserve existing Mac AUTO. A rented GPU must explicitly acquire
+        # the requested GPU, never silently substitute CPU rendering.
+        selected = 'METAL' if mode == 'AUTO' else mode
+        if selected in {kind[0] for kind in preferences.get_device_types(bpy.context)}:
+            preferences.compute_device_type = selected
             preferences.refresh_devices()
             for adapter in preferences.devices:
-                adapter.use = adapter.type == 'METAL'
-            if any(d.use and d.type == 'METAL' for d in preferences.devices):
+                adapter.use = adapter.type == selected
+            if any(d.use and d.type == selected for d in preferences.devices):
                 scene.cycles.device = 'GPU'
-                return 'METAL'
-        if device.upper() == 'METAL':
-            raise RuntimeError("No Metal device available")
+                return selected
+        if mode != 'AUTO':
+            raise RuntimeError("No "+selected+" device available")
     scene.cycles.device = 'CPU'
     return 'CPU'
 
@@ -809,9 +813,15 @@ def _frame_geometry(spec, data, patterns, index):
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
-    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None):
+    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None, quality=None, control_projection=None):
         if not bpy.app.background:
             raise RuntimeError("Launch the studio in an independent background process")
+        if quality not in (None, 'video', 'photo'):
+            raise ValueError("Unknown Cycles quality profile")
+        fast_video = video and quality != 'photo'
+        self.control_projection=tuple(control_projection) if control_projection is not None else (width,height)
+        if len(self.control_projection)!=2 or min(self.control_projection)<=0 or self.control_projection[0]*height!=self.control_projection[1]*width:
+            raise ValueError("Invalid original control projection dimensions")
         self.scene = scene = bpy.data.scenes.new('Resident studio')
         scene.render.engine = 'CYCLES'
         self.device = _configure_devices(scene, device)
@@ -840,10 +850,10 @@ class Studio:
         cycles.samples = samples
         # Save work on long indirect paths. Keep glass and mirror paths,
         # fixed noise seed and normal/albedo-guided denoising for moving shots.
-        cycles.max_bounces = (6 if video else 8) if legacy else (5 if video else 6)
-        cycles.glossy_bounces = 4 if legacy else (2 if video else 3)
+        cycles.max_bounces = (6 if fast_video else 8) if legacy else (5 if fast_video else 6)
+        cycles.glossy_bounces = 4 if legacy else (2 if fast_video else 3)
         # The room relies on indirect fill. Further cuts here darken faces.
-        cycles.diffuse_bounces = 3 if video else 4
+        cycles.diffuse_bounces = 3 if fast_video else 4
         cycles.transmission_bounces = 3
         cycles.caustics_reflective = cycles.caustics_refractive = False
         cycles.sample_clamp_direct = 7
@@ -851,8 +861,8 @@ class Studio:
         cycles.use_animated_seed = False
         cycles.seed = 117
         cycles.use_adaptive_sampling = samples >= (16 if legacy else 8)
-        cycles.adaptive_threshold = (.037 if video else .019) if legacy else (.065 if video else .038)
-        minimum = (8 if video else 16) if legacy else (4 if video else 8)
+        cycles.adaptive_threshold = (.037 if fast_video else .019) if legacy else (.065 if fast_video else .038)
+        minimum = (8 if fast_video else 16) if legacy else (4 if fast_video else 8)
         cycles.adaptive_min_samples = min(samples, minimum)
         # Some distributor builds lack OIDN even with Cycles enabled.
         import _cycles
@@ -860,7 +870,7 @@ class Studio:
         if cycles.use_denoising:
             cycles.denoiser = 'OPENIMAGEDENOISE'
             cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
-            cycles.denoising_prefilter = 'FAST' if video and not legacy else 'ACCURATE'
+            cycles.denoising_prefilter = 'FAST' if fast_video and not legacy else 'ACCURATE'
             cycles.denoising_quality = 'HIGH'
         elif (4, 3) <= bpy.app.version[:2] < (4, 5):
             _filter_without_oidn(scene)
@@ -1033,6 +1043,25 @@ class Studio:
             return values.reshape(height,width,4)[::-1,:,0].copy()
         finally:bpy.data.images.remove(image)
 
+    def _aligned_control_doc(self, doc):
+        # A frozen camera's projection scales linearly at identical aspect.
+        # Reproject only the already-authored 2D coordinates, retaining world
+        # joints, frustum visibility and actual depth at fallback resolution.
+        width,height=self.scene.render.resolution_x,self.scene.render.resolution_y
+        original=self.control_projection
+        if (width,height)==original:return doc
+        sx,sy=width/original[0],height/original[1]
+        def joints(source):
+            result={}
+            for name,point in source.items():
+                point=dict(point);pixel=point.get('pixel')
+                if isinstance(pixel,(tuple,list)) and len(pixel)==2:
+                    point['pixel']=[pixel[0]*sx,pixel[1]*sy]
+                result[name]=point
+            return result
+        return dict(doc,pose=joints(doc.get('pose') or {}),
+                    reflectedPoses=[dict(r,joints=joints(r['joints'])) for r in doc.get('reflectedPoses') or []])
+
     def render(self, path, output, index, controls=None):
         doc=self.apply_frame(path,index)
         self.scene.render.filepath = str(Path(output).resolve())
@@ -1046,4 +1075,4 @@ class Studio:
             result=bpy.ops.render.render(write_still=True,scene=self.scene.name)
             if 'FINISHED' not in result:raise RuntimeError('Cycles failed to write the frame')
             depth=self._read_depth_pass(temp)
-            capture_control.write_frame(controls,index,doc,depth,self.scene.render.resolution_x,self.scene.render.resolution_y)
+            capture_control.write_frame(controls,index,self._aligned_control_doc(doc),depth,self.scene.render.resolution_x,self.scene.render.resolution_y)

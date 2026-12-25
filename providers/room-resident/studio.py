@@ -275,35 +275,41 @@ def render(data,plan,work,stop,progress):
                '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(work)]
         with contextlib.ExitStack() as workers:
             browser=workers.enter_context(child(web,log))
-            before=time.monotonic()+120
             # Frame zero is a complete scene. Start the one Cycles worker
             # as soon as it is committed, overlapping import and tracing
             # with the next two solves. Still captures release Chrome first.
             while True:
                 ready=channel.ready.wait(.2)
                 if stop.wait(0):raise Interrupted()
-                if (time.monotonic()>before or channel.failed.is_set() or
+                if (channel.failed.is_set() or
                         (browser.poll() is not None and channel.index<plan['frames'])):
                     raise CameraError('Could not reconstruct the captured scene.')
                 if ready:break
             if channel.index==plan['frames']:
                 workers.close()
             process=workers.enter_context(child(trace,log))
-            until=time.monotonic()+3600
+            ray_deadline=None
             yielding=False
             while process.poll() is None:
                 if stop.wait(.5): raise Interrupted()
                 if channel.index==plan["frames"] and browser.poll() is None:browser.terminate()
                 if channel.failed.is_set() or (browser.poll() is not None and channel.index < plan['frames']):
                     raise CameraError('Could not reconstruct the captured scene.')
-                if time.monotonic()>until:raise CameraError('This frame timed out. Retry after checking the renderer.')
                 new=progress_count(work,count,ext)
                 if new!=count:
-                    until=time.monotonic()+3600
+                    ray_deadline=None
                     count=new
                     if progress(count) and count<plan['frames']:
                         (work/'yield').touch()
                         yielding=True
+                # Keep the existing ray-trace watchdog only while its next
+                # actual input has been delivered. Reconstruction has no age
+                # deadline, including between later frames.
+                if channel.index>count:
+                    now=time.monotonic()
+                    if ray_deadline is None:ray_deadline=now+3600
+                    elif now>ray_deadline:raise CameraError('This frame timed out. Retry after checking the renderer.')
+                else:ray_deadline=None
             if process.returncode:
                 raise CameraError('Cycles stopped before finishing. Check the local render log and retry.')
             done=progress_count(work,ext=ext)

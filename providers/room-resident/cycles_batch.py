@@ -40,9 +40,11 @@ def main(folder):
     frames=plan['frames']
     # Keep previously rendered frames and their continuation visually matched.
     legacy=bool(frames>1 and not plan.get('renderProfile'))
+    kwargs={'quality':plan['cyclesQuality']} if 'cyclesQuality' in plan else {}
+    if 'controlProjectionSize' in plan:kwargs['control_projection']=plan['controlProjectionSize']
     scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],
-                 video=frames>1,legacy=legacy,lip_amount=portrait_finish(folder,plan))
-    ext=frame_extension(folder,frames)
+                 video=frames>1,legacy=legacy,lip_amount=portrait_finish(folder,plan),**kwargs)
+    ext='.png' if plan.get('forcePNG') else frame_extension(folder,frames)
     if ext=='.png':
         # AgX has already mapped the scene to display RGB. Keep those values
         # lossless through the one final chroma subsampling and H.264 encode.
@@ -53,13 +55,12 @@ def main(folder):
         image.compression=20
     for i in range(frames):
         source=folder/f'{i}.bin'
-        deadline=time.monotonic()+150
+        # The parent supervises producer failure, process exit and cancellation.
+        # Elapsed time alone does not mean a valid geometry packet has failed.
         while not source.exists():
-            if time.monotonic()>deadline:
-                raise TimeoutError('Scene export timed out')
             time.sleep(.12)
         dest=folder/f'{i:06d}{ext}'
-        if i < plan['resume']:
+        if i < max(plan['resume'],plan.get('skipFrames',0)):
             scene.apply_frame(source,i)
         else:
             tmp=folder/('frame'+ext)
@@ -69,9 +70,20 @@ def main(folder):
                 scene.render(source,tmp,i)
             # RGB completion is recorded only after its control data exists.
             tmp.replace(dest)
-        source.unlink()
+        if not plan.get('retainPackets'):
+            source.unlink()
         if (folder/'yield').exists() and i<frames-1:
             break
+    if plan.get('retainPackets'):
+        settings=scene.scene.cycles
+        receipt=dict(device=scene.device,frames=frames,resolution=[plan['width'],plan['height']],
+            samples=settings.samples,quality=plan.get('cyclesQuality','video'),
+            maxBounces=settings.max_bounces,glossyBounces=settings.glossy_bounces,
+            diffuseBounces=settings.diffuse_bounces,transmissionBounces=settings.transmission_bounces,
+            adaptiveThreshold=settings.adaptive_threshold,adaptiveMinimum=settings.adaptive_min_samples,
+            denoise=settings.use_denoising,
+            denoisePrefilter=settings.denoising_prefilter if settings.use_denoising else None)
+        tmp=folder/'cycles-receipt.tmp';tmp.write_text(json.dumps(receipt));tmp.replace(folder/'cycles-receipt.json')
 
 if __name__=='__main__':
     os.umask(0o077)
