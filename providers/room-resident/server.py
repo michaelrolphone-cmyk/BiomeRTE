@@ -346,7 +346,8 @@ class Resident(LiveView):
         from thought_budget import SharedContext
         self.thought_budget=SharedContext(lambda state:self.brain.update(resourceBudget=state),self.stop,lambda:self.training.priority.is_set() or self.model_priority.captions)
         self.training.caption_stop=self.stop
-        self.training.captioner=lambda image,context,prompt: training_caption.describe(self,image,context,prompt)
+        self.training.owner_caption_priority=lambda:self.model_priority.snapshot()['enabled']
+        self.training.captioner=lambda image,context,prompt: training_caption.describe(self,image,context,prompt,priority=self.training.active_caption_priority)
         self.training._start_caption_worker()
         self.sensing=False
         self.rig='waiting'

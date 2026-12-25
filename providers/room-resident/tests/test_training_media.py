@@ -146,7 +146,7 @@ class TrainingTransport(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertEqual(Image.open(io.BytesIO(preview)).size,(240,320))
             calls=[];entered=threading.Event();release=threading.Event()
-            def captioner(service,image,context,prompt=None):
+            def captioner(service,image,context,prompt=None,*,priority=False):
                 calls.append((Image.open(io.BytesIO(image)).size,context));entered.set();release.wait(8)
                 return 'upright colorful test bars'
             context='The color bars are a calibration target.'

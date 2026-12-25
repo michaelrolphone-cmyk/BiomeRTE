@@ -234,16 +234,26 @@ class ModelRuntime:
         if kind not in ('llm','image'): raise ValueError('Unknown workload kind')
         if kind=='llm' and not model: raise ValueError('Explicit model required')
         shared=bool(shared and kind=='llm')
+        # A dynamic owner priority belongs to this exact admission ticket.
+        # It may change while a model is occupied; never reprioritize other
+        # requests or preempt an already admitted inference here.
+        priority_value=lambda:int(bool(priority() if callable(priority) else priority))
+        admitted_priority=priority_value()
         ident=uuid.uuid4().hex;pid=os.getpid();birth=self.alive(pid)
         if birth is None: raise RuntimeError('Cannot identify model worker')
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             self.clean(db)
             db.execute('INSERT INTO queue(id,pid,birth,kind,model,phase,shared,priority) VALUES(?,?,?,?,?,?,?,?)',
-                       (ident,pid,birth,kind,model,'queued',int(shared),int(bool(priority))))
+                       (ident,pid,birth,kind,model,'queued',int(shared),admitted_priority))
         lock=open(self.root/'active.lock','a+b');locked=False;selected=None;joined=False
         try:
             while not locked:
+                requested_priority=priority_value()
+                if requested_priority!=admitted_priority:
+                    with self.db() as db:
+                        db.execute("UPDATE queue SET priority=? WHERE id=? AND phase='queued'",(requested_priority,ident))
+                    admitted_priority=requested_priority
                 if shared:
                     try:fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
                     except BlockingIOError:pass

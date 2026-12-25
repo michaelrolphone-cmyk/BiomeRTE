@@ -48,6 +48,7 @@ class TrainingLibrary:
         self.caption_stop=threading.Event()
         self.priority=threading.Event()
         self._priority_sources=set();self._caption_sources=set()
+        self._priority_jobs={};self._active_caption=None;self.owner_caption_priority=lambda:False
         for path,record in self._records():self._update_priority(path,record)
         self._recover_caption_jobs()
         self._recover_group_uploads()
@@ -69,10 +70,22 @@ class TrainingLibrary:
         if pending:self._caption_sources.add(path.name)
         else:self._caption_sources.discard(path.name)
         active=job.get('priority',False) and pending
-        if active:self._priority_sources.add(path.name)
-        else:self._priority_sources.discard(path.name)
+        if active:
+            self._priority_sources.add(path.name);self._priority_jobs[path.name]=job.get('id')
+        else:
+            self._priority_sources.discard(path.name);self._priority_jobs.pop(path.name,None)
         if self._priority_sources:self.priority.set()
         else:self.priority.clear()
+
+    def active_caption_priority(self):
+        # The callback is sampled by the runtime while this exact caption
+        # waits for admission. A different source's priority cannot promote it.
+        with self.lock:
+            active=self._active_caption
+            if active is None:return False
+            source,job_id=active
+            source_priority=self._priority_jobs.get(source)==job_id
+        return source_priority or bool(self.owner_caption_priority())
 
     def _write(self,path,record):
         write_json(path/'manifest.json',record)
@@ -666,10 +679,13 @@ class TrainingLibrary:
                     try: image=self._oriented(path/'frames'/f'{index}.jpg',item['rotation'])
                     except Exception as exc: error=type(exc).__name__
             if eligible and not error:
+                with self.lock:self._active_caption=(path.name,job['id'])
                 try:
                     label=self.captioner(image,context,prompt).strip()
                     if not label:raise ValueError('Empty caption')
                 except Exception as exc: error=type(exc).__name__+': '+str(exc)
+                finally:
+                    with self.lock:self._active_caption=None
             with self.lock:
                 # A service shutdown is not an image-caption failure. The
                 # durable pending frame remains available to the new process.

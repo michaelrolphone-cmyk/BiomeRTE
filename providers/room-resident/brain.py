@@ -602,7 +602,7 @@ def model_access(config):
         def progress(event):
             if current.get():check()
             if callback:callback(event)
-        slot=ModelRuntime().slot('llm',model,progress=progress if current.get() or callback else None,shared=bool(config.get('shared_resident_inference')),priority=bool(config.get('inference_priority')))
+        slot=ModelRuntime().slot('llm',model,progress=progress if current.get() or callback else None,shared=bool(config.get('shared_resident_inference')),priority=config.get('inference_priority',False))
     headers={'Content-Type':'application/json'}
     token=SHARE/'biome-lmstudio/api-token'
     if token.is_file(): headers['Authorization']='Bearer '+token.read_text().strip()

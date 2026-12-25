@@ -42,4 +42,39 @@ class PriorityAdmission(unittest.TestCase):
                 for e in release:e.set()
                 for t in threads:t.join(3)
 
+    def test_queued_caption_priority_changes_exact_ticket_before_admission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime=ModelRuntime(pathlib.Path(tmp),models=Models(),alive=lambda pid:'fixture')
+            release=[threading.Event() for _ in range(3)]
+            admitted=[threading.Event() for _ in range(3)]
+            priority=threading.Event();threads=[];errors=[]
+            def start(i,kind,model,priority=False):
+                def work():
+                    try:
+                        with runtime.slot(kind,model,shared=False,priority=priority):
+                            admitted[i].set();release[i].wait(8)
+                    except Exception as exc:errors.append(exc)
+                t=threading.Thread(target=work,daemon=True);threads.append(t);t.start()
+            def wait_row(kind,model,value):
+                deadline=time.monotonic()+4
+                while time.monotonic()<deadline:
+                    row=next((r for r in runtime.state() if r['kind']==kind and r['model']==model and r['phase']=='queued'),None)
+                    if row and row['priority']==value:return row
+                    time.sleep(.02)
+                self.fail(f'Queued request {model} never attained priority {value}: {runtime.state()}')
+            try:
+                start(0,'image',None);self.assertTrue(admitted[0].wait(3))
+                start(1,'llm','resident');resident=wait_row('llm','resident',0)
+                start(2,'llm','caption',priority.is_set);caption=wait_row('llm','caption',0)
+                priority.set();self.assertEqual(wait_row('llm','caption',1)['id'],caption['id'])
+                self.assertEqual(wait_row('llm','resident',0)['id'],resident['id'])
+                priority.clear();self.assertEqual(wait_row('llm','caption',0)['id'],caption['id'])
+                priority.set();wait_row('llm','caption',1)
+                release[0].set();self.assertTrue(admitted[2].wait(3));self.assertFalse(admitted[1].is_set())
+                release[2].set();self.assertTrue(admitted[1].wait(3))
+            finally:
+                for e in release:e.set()
+                for t in threads:t.join(3)
+            self.assertFalse(errors)
+
 if __name__=="__main__":unittest.main()
