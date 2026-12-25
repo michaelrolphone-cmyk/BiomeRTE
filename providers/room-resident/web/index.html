@@ -242,6 +242,8 @@
   <div class="model-work-priority"><button type="button" data-model-priority aria-pressed="false">Prioritize queued model work</button><p data-model-priority-status role="status"></p></div>
       <details id="training-hf-panel" class="media-hf-panel training-run-panel">
         <summary>LoRAs — shared transform settings</summary>
+        <label>Default photo and video model <select id="training-hf-default-model" disabled><option value="auto">Automatic — newest usable model</option></select></label>
+        <p>Applies to both your captures and the resident's captures when final conversion is queued. Choose a model to follow its latest weights, or pin an exact final adapter or checkpoint. Existing conversion jobs keep their original model.</p>
         <label>Trained adapter weight <input id="training-hf-trained-weight" type="number" step="any" value="1" disabled></label>
         <p>Applies to the selected trained model or checkpoint in future photo and video transformations. 1 is the original weight; 0 removes its influence.</p>
         <h3>Hugging Face LoRAs</h3>

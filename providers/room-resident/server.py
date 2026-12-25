@@ -1106,7 +1106,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p=='/api/image-prompt': return self.reply(200,service.photo_jobs.prompt_settings())
             if verb=='POST' and p=='/api/image-prompt': return self.reply(200,service.photo_jobs.save_prompt(self.data()))
             if get and p=='/api/lora': return self.reply(200,service.photo_jobs.external_loras.listing())
-            if get and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.settings())
+            if get and p=='/api/lora/settings': return self.reply(200,dict(service.photo_jobs.external_loras.settings(),defaultModelOptions=__import__('auto_media_pipeline').model_choices(service.data)))
             if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))
             if verb=='POST' and p=='/api/lora/browse': return self.reply(200,service.photo_jobs.external_loras.discover(self.data().get('url')))
             if verb=='POST' and p=='/api/lora/import': return self.reply(200,service.photo_jobs.external_loras.queue(self.data().get('url')))

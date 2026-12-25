@@ -112,3 +112,54 @@ class CapturePipeline(unittest.TestCase):
             with self.db:self.db.execute("UPDATE renders SET phone=1 WHERE id=?",(current,))
             self.assertEqual(roll.synced_filename(self.db,src),current+'.jpg')
             self.assertTrue(roll.items(self.db,current)['pipelineFinal'])
+
+    def test_global_model_choice_pins_photo_and_video_and_survives_new_training(self):
+        from mflux_jobs import Jobs,atomic_json
+        import zipfile
+        trainer=Jobs(self.data)
+        def make_run(key,name,created,status,step=None):
+            folder=trainer.jobs/key;folder.mkdir()
+            atomic_json(folder/"manifest.json",dict(id=key,kind="train",created=created,status=status,trigger=name,modelName=name))
+            if status=="complete":(folder/"adapter.safetensors").write_bytes(b"fixture")
+            if step is not None:
+                out=folder/"output"/"checkpoints";out.mkdir(parents=True)
+                with zipfile.ZipFile(out/(f"{step:07d}_checkpoint.zip"),"w") as z:
+                    z.writestr("checkpoint.json",json.dumps(dict(files=dict(lora_adapter="adapter.safetensors"))))
+                    z.writestr("adapter.safetensors",b"fixture")
+            return folder
+        old,new="1"*32,"2"*32
+        make_run(old,"old_trigger",1,"complete",54)
+        make_run(new,"new_trigger",2,"running",90)
+        pipeline.set_settings(self.db,dict(enabled=True,raySamples=8,useControls=False))
+        jobs=PhotoJobs(self.data)
+        self.assertEqual(jobs.external_loras.settings()["defaultModel"],"auto")
+        self.assertEqual(pipeline.adapter_spec(self.data)["checkpointStep"],90)
+        options=pipeline.model_choices(self.data)
+        self.assertIn(old+":54",[x["value"] for x in options])
+        self.assertIn(old+":final",[x["value"] for x in options])
+        self.assertIn(new+":latest",[x["value"] for x in options])
+        self.assertEqual(pipeline.adapter_spec(self.data,new+":latest")["checkpointStep"],90)
+        jobs.external_loras.save_settings(dict(defaultModel=old+":final",trainedAdapterWeight=.7))
+        self.assertEqual(PhotoJobs(self.data).external_loras.settings()["defaultModel"],old+":final")
+        src="a"*32;capture(self.db,self.data,src);self.db.commit()
+        with patch.object(PhotoJobs,"ensure_worker"):
+            self.assertTrue(pipeline.queue_ready(self.world,self.data,handoff=dict(train=new,step=90,captures={src:roll.items(self.db,src)["autoPipelineJob"]})))
+            photo=jobs.read(roll.items(self.db,src)["autoPipelineJob"])
+            self.assertEqual(photo["lora"],old);self.assertEqual(photo["trigger"],"old_trigger")
+            self.assertEqual(photo["trainedAdapterWeight"],.7)
+            jobs.external_loras.save_settings(dict(defaultModel=old+":54"))
+            vid="b"*32;self.db.execute("INSERT INTO photos VALUES(?,?,?)",(vid,b"poster","renderer"))
+            roll.enqueue(self.db,vid,1,dict(kind="video",lens="front",frames=24,fps=24,width=1080,height=1920,samples=8))
+            self.db.execute("UPDATE renders SET status='ready' WHERE id=?",(vid,));self.db.commit()
+            (roll.gallery(self.data)/(vid+".mp4")).write_bytes(b"fixture")
+            self.assertTrue(pipeline.queue_ready(self.world,self.data))
+            video=jobs.read(roll.items(self.db,vid)["autoPipelineJob"])
+            self.assertEqual(video["checkpointTrain"],old);self.assertEqual(video["checkpointTarget"],54)
+            self.assertEqual(video["trigger"],"old_trigger");self.assertEqual(video["frames"],24)
+            self.assertEqual(jobs.read(photo["id"])["lora"],old)
+        with self.assertRaises(ValueError):jobs.external_loras.save_settings(dict(defaultModel=new+":999"))
+        self.assertEqual(jobs.external_loras.settings()["defaultModel"],old+":54")
+        jobs.external_loras.save_settings(dict(defaultModel="base"))
+        self.assertEqual(pipeline.adapter_spec(self.data,"base"),{})
+        jobs.external_loras.save_settings(dict(defaultModel=new+":latest"))
+        self.assertEqual(pipeline.adapter_spec(self.data,new+":latest")["checkpointTrain"],new)

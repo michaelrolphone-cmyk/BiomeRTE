@@ -108,9 +108,10 @@ class Library:
         return out
     def settings(self):
         path=self.root/"transform-settings.json"
-        if not path.is_file():return dict(importedLoras=[],trainedAdapterWeight=1.)
+        if not path.is_file():return dict(importedLoras=[],trainedAdapterWeight=1.,defaultModel="auto")
         result=json.loads(path.read_text())
         result.setdefault("trainedAdapterWeight",1.)
+        result.setdefault("defaultModel","auto")
         return result
     def save_settings(self,spec):
         with (self.root/"settings.lock").open("a") as lock:
@@ -122,6 +123,10 @@ class Library:
                 result["importedLoras"]=[dict(id=v["id"],scale=v["scale"]) for v in chosen]
             if "trainedAdapterWeight" in spec:
                 result["trainedAdapterWeight"]=adapter_weight(spec["trainedAdapterWeight"])
+            if "defaultModel" in spec:
+                from auto_media_pipeline import adapter_spec
+                value=spec["defaultModel"];adapter_spec(self.root.parent,value)
+                result["defaultModel"]=value
             atomic_json(self.root/"transform-settings.json",result)
         return result
     def snapshot(self,selection,path):

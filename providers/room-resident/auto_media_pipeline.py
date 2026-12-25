@@ -30,10 +30,28 @@ def apply_pending(db):
         plan=prepare(db,uid,old,preserve_samples=bool(done))
         if plan!=old:db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))
 
-def adapter_spec(data):
+def adapter_spec(data, selection="auto"):
     """Select the newest trained family with actual usable weights, not a fabricated training result."""
-    from mflux_jobs import Jobs,latest_checkpoint
+    from mflux_jobs import Jobs,latest_checkpoint,checkpoints,check_id
     trainer=Jobs(data)
+    if selection=="base":return {}
+    if selection!="auto":
+        if not isinstance(selection,str) or ":" not in selection:raise ValueError("Choose an available trained model or checkpoint")
+        key,version=selection.split(":",1);check_id(key)
+        if version=="final":trainer.adapter(key);return dict(lora=key)
+        run=trainer.read(key)
+        if run["kind"]!="train":raise ValueError("Selected model unavailable")
+        if version=="latest":
+            if run["status"]=="complete":
+                try:trainer.adapter(key);return dict(lora=key)
+                except (OSError,ValueError):pass
+            saved=latest_checkpoint(trainer.folder(key))
+            if saved:return dict(checkpointTrain=key,checkpointStep=saved[0],checkpointNow=True)
+        elif version.isdecimal():
+            step=int(version)
+            if any(row[0]==step for row in checkpoints(trainer.folder(key))):
+                return dict(checkpointTrain=key,checkpointStep=step,checkpointNow=True)
+        raise ValueError("Selected trained model or checkpoint is unavailable")
     for j in sorted(trainer._records(),key=lambda x:x["created"],reverse=True):
         if j["kind"]!="train":continue
         if j["status"]=="complete":
@@ -42,6 +60,29 @@ def adapter_spec(data):
         saved=latest_checkpoint(trainer.folder(j["id"]))
         if saved:return dict(checkpointTrain=j["id"],checkpointStep=saved[0],checkpointNow=True)
     return {}
+
+def model_choices(data):
+    """List actual saved weights; choices remain independent of training scheduling."""
+    from mflux_jobs import Jobs,checkpoints
+    trainer=Jobs(data);result=[]
+    for j in sorted(trainer._records(),key=lambda x:x["created"],reverse=True):
+        if j["kind"]!="train":continue
+        key=j["id"];lineage=trainer.lineage(j)
+        label=lineage["modelName"]+" · v"+str(lineage["modelVersion"])
+        saved=checkpoints(trainer.folder(key))
+        final=False
+        try:trainer.adapter(key);final=True
+        except (OSError,ValueError):pass
+        if final or saved:
+            result.append(dict(value=key+":latest",label=label+" · follow latest usable weights"))
+        if final:result.append(dict(value=key+":final",label=label+" · final adapter"))
+        result.extend(dict(value=key+":"+str(step),label=label+" · checkpoint "+str(step)) for step,_,_ in reversed(saved))
+    actual=adapter_spec(data)
+    current=(actual.get("lora","")+":final" if actual.get("lora") else
+             actual.get("checkpointTrain","")+":"+str(actual["checkpointStep"]) if actual.get("checkpointTrain") else "base")
+    label=next((row["label"] for row in result if row["value"]==current),"base model")
+    return [dict(value="auto",label="Automatic — newest usable model ("+label+")"),
+            dict(value="base",label="Base model (no trained adapter)"),*result]
 
 def queue_ready(world,data,*,handoff=None):
     """Called by the renderer's existing worker after the ray pass (including recovery)."""
@@ -63,7 +104,8 @@ def queue_ready(world,data,*,handoff=None):
                     if job["sourceCaptureId"]!=uid or not job.get("autoPipeline"):raise ValueError("Pipeline receipt conflict")
                     if job["status"] in ("queued","waiting","running"):jobs.ensure_worker()
                 else:
-                    adapter=(dict(checkpointTrain=handoff["train"],checkpointStep=handoff["step"],checkpointNow=True) if handoff is not None else adapter_spec(data))
+                    selection=jobs.external_loras.settings()["defaultModel"]
+                    adapter=adapter_spec(data,selection)
                     spec=dict(requestId=key,variant="rendered",autoPipeline=True,useControls=bool(plan.get("autoPipelineControls")),**adapter)
                     job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec)
                     if job["id"]!=key:raise ValueError("Pipeline receipt conflict")
