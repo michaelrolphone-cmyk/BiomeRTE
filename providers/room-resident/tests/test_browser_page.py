@@ -12,6 +12,18 @@ from browser_page import owner_page
 
 
 class BundledLogin(unittest.TestCase):
+    def test_huggingface_repo_prefilled_and_editable(self):
+        from html.parser import HTMLParser
+        class Inputs(HTMLParser):
+            def __init__(self):
+                super().__init__();self.attrs=None
+            def handle_starttag(self,tag,attrs):
+                values=dict(attrs)
+                if tag=='input' and values.get('id')=='training-hf-url':self.attrs=values
+        parser=Inputs();parser.feed((Path(__file__).resolve().parents[1]/'web/index.html').read_text())
+        self.assertEqual(parser.attrs['value'],'https://huggingface.co/Alex995647/loras-z-image-turbo/tree/main')
+        self.assertNotIn('disabled',parser.attrs);self.assertNotIn('readonly',parser.attrs)
+
     def test_login_and_dynamic_rig_without_any_other_files(self):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
