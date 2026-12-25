@@ -1,29 +1,32 @@
-"""Use MFLUX native checkpoints as synchronization receipts on either accelerator."""
-import argparse,json,os,sys
+"""Owner-owned native checkpoint synchronization, without class monkeypatches."""
+import argparse,json,os
 from pathlib import Path
+
+def receipt_state_class(native_state,root):
+    """Subclass native state only to publish successful save receipts."""
+    root=Path(root)
+    class ReceiptState(native_state):
+        last_saved=None
+        def save(self,adapter,training_spec):
+            step=self.iterator.num_iterations
+            file=Path(training_spec.checkpoint.output_path)/"checkpoints"/f"{step:07d}_checkpoint.zip"
+            if step==self.last_saved and file.is_file():return
+            super().save(adapter,training_spec)
+            if not file.is_file():raise RuntimeError("Native checkpoint not saved")
+            self.last_saved=step
+            with (root/"receipts.jsonl").open("a") as f:
+                f.write(json.dumps(dict(step=step,file=str(file)))+"\n");f.flush();os.fsync(f.fileno())
+            if (root/"yield").exists():raise SystemExit(75)
+    return ReceiptState
+
 def main():
     p=argparse.ArgumentParser()
-    p.add_argument("--root",required=True);p.add_argument("--config");p.add_argument("--resume");p.add_argument("--adapter")
-    a=p.parse_args();root=Path(a.root);yield_file=root/"yield";receipts=root/"receipts.jsonl"
+    p.add_argument("--root",required=True);p.add_argument("--config");p.add_argument("--resume");p.add_argument("--adapter");p.add_argument("--cache-root");p.add_argument("--runtime-policy")
+    a=p.parse_args();root=Path(a.root)
     from mflux_cuda_runtime import configure
     configure(a.config,a.resume,root)
     from mflux.models.common.training.state.training_state import TrainingState
-    original=TrainingState.save;last_saved=None
-    def save(state,adapter,spec):
-        nonlocal last_saved
-        step=state.iterator.num_iterations;file=Path(spec.checkpoint.output_path)/"checkpoints"/f"{step:07d}_checkpoint.zip"
-        if step==last_saved and file.is_file():return
-        original(state,adapter,spec);last_saved=step
-        if not file.is_file():raise RuntimeError("Native checkpoint not saved")
-        with receipts.open("a") as f:
-            f.write(json.dumps(dict(step=step,file=str(file)))+"\n");f.flush();os.fsync(f.fileno())
-        if yield_file.exists():raise SystemExit(75)
-    TrainingState.save=save
-    if a.adapter and not a.resume:
-        import mflux_warm_start
-        sys.argv=[sys.argv[0],"--config",a.config,"--adapter",a.adapter];mflux_warm_start.main()
-    else:
-        from mflux.models.common.cli.train import main as native
-        sys.argv=[sys.argv[0]]+(["--resume",a.resume] if a.resume else ["--config",a.config]);result=native()
-        if result:raise SystemExit(result)
+    from mflux_warm_start import run_training
+    run_training(config=a.config,resume=a.resume,parent_adapter=a.adapter,root=root,cache_root=a.cache_root,
+                 policy_path=a.runtime_policy,state_type=receipt_state_class(TrainingState,root))
 if __name__=="__main__":main()

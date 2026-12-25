@@ -1143,10 +1143,11 @@ class Handler(BaseHTTPRequestHandler):
                 spec=self.data()
                 if spec.get('group') is not None:service.training.require_group_dataset(spec['group'],spec.get('dataset'))
                 return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(spec)))
-            match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|resume|adapter)',p)
+            match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|resume|adapter|cuda-runtime)',p)
             if match:
                 key,action=match.groups()
                 if verb=='POST' and action=='stop':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.stop_job(key)))
+                if verb=='POST' and action=='cuda-runtime':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.set_cuda_runtime(key,self.data())))
                 if verb=='POST' and action=='resume':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key,self.data().get("batchSize"))))
                 if get and action=='adapter':
                     path=service.mflux_jobs.adapter(key)

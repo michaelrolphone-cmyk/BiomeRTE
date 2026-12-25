@@ -394,6 +394,16 @@ class Jobs:
         from vast_compute import Settings
         return Settings(self.data).read()
 
+    def set_cuda_runtime(self,key,spec):
+        from mflux_training_runtime import validate_policy
+        update=validate_policy(spec)
+        with self.lock():
+            path=self.folder(key);j=self.read(key)
+            if j.get("kind")!="train":raise ValueError("CUDA runtime settings apply to training jobs")
+            policy=dict(j.get("cudaRuntime") or {});policy.update(update)
+            j.update(cudaRuntime=policy,updated=time.time());atomic_json(path/"manifest.json",j)
+        return j
+
     def select_compute(self,target):
         from vast_compute import Settings
         result=Settings(self.data).select(target)
@@ -597,7 +607,17 @@ def execute_training(jobs,job):
     with ModelRuntime().slot("image",progress=progress):
         if jobs.read(key).get("stopRequested"):raise Stopped()
         jobs.change(key,status="running",stage="Loading model, encoding samples, then training")
-        run_child(jobs,job,args,path)
+        # Preserve the native dry-run above. At actual Mac admission the
+        # wrapper uses the original Mac runtime fields, even when resuming
+        # a native checkpoint created under a different CUDA memory policy.
+        python=Path(cmd).resolve().parent/"python"
+        wrapped=[str(python),str(Path(__file__).with_name("mflux_checkpoint_runner.py")),"--root",str(path),
+                 "--cache-root",str(jobs.root/"encoded-cache-v1"),"--runtime-policy",str(path/"train.json")]
+        if checkpoint:wrapped+=["--resume",str(checkpoint[1])]
+        else:
+            wrapped+=["--config",str(path/"train.json")]
+            if job.get("parentRun"):wrapped+=["--adapter",str(path/"parent-adapter.safetensors")]
+        run_child(jobs,job,wrapped,path)
         steps=export_adapter(path,job["totalSteps"])
     jobs.change(key,status="complete",stage="Final LoRA adapter saved; resident inference can resume",stepsCompleted=steps)
 

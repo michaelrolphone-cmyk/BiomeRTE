@@ -104,6 +104,7 @@ class VastTests(unittest.TestCase):
                     if "test -f" in cmd:
                         if not finished:Settings(data).update(target="local")
                         return b"yes"
+                    if "runtime-policy.json" in cmd:return b"{}"
                     if "ROOM_RECEIPTS" in cmd:
                         return b"1/2 [0:02]\nROOM_RECEIPTS\n"+json.dumps({"step":step,"file":remote+"/output/checkpoints/"+f"{step:07d}_checkpoint.zip"}).encode()+b"\nROOM_EXIT\n"+(b"0" if finished else b"75")
                     return b""
@@ -115,6 +116,52 @@ class VastTests(unittest.TestCase):
                         with self.assertRaises(Handoff):guarded_remote(jobs,j)
                         self.assertEqual(checkpoints(path)[-1][0],1)
                 self.assertEqual(released,[True])
+
+
+    def test_runtime_policy_change_reuses_verified_checkpoint_and_lease(self):
+        import threading, struct, shutil
+        from vast_compute import guarded_remote,REMOTE
+        from mflux_jobs import config_for
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="e"*32;path=jobs.jobs/key;path.mkdir();(path/"dataset").mkdir()
+            j=dict(id=key,kind="train",status="queued",settings={"rank":1,"checkpointEvery":1,"epochs":2,"resolution":768,"learningRate":.0001},totalSteps=2,stepsCompleted=0,created=1,cudaRuntime={"cache_limit_gb":8})
+            atomic_json(path/"manifest.json",j)
+            cfg=config_for(path/"dataset",path/"output",j["settings"],path/"model");atomic_json(path/"train.json",cfg)
+            Settings(data).update(target="rented")
+            source=data/"remote.zip";remote=REMOTE+"/"+key
+            meta={"files":{"config":"cfg","optimizer":"opt","iterator":"it","loss":"loss","lora_adapter":"adapter.safetensors"}}
+            tensor={"diffusion_model.x.lora_A.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]}}
+            header=json.dumps(tensor).encode()
+            with zipfile.ZipFile(source,"w") as z:
+                z.writestr("checkpoint.json",json.dumps(meta));z.writestr("run.json",json.dumps({"data_root":remote+"/dataset","data_fingerprint":{"images":[]}}));z.writestr("cfg",json.dumps(cfg))
+                for n in ("opt","it","loss"):z.writestr(n,b"native")
+                z.writestr("adapter.safetensors",struct.pack("<Q",len(header))+header+b"\x00"*4)
+            released=[];restarts=[];calls=[]
+            class MockLease:
+                def __init__(self,*args):self.stop=threading.Event();self.guardian=None;self.receipt=path/"lease"
+                def read(self):return {"label":"fixture","gpu":"RTX 5090","id":22,"state":"active"}
+                def match(self,row):return [{"id":22}]
+                def start_guard(self):self.guardian=True
+                def wait_ready(self):return {"ssh_host":"fixture","ssh_port":22}
+                def finish(self):self.stop.set();released.append(True);return True
+            def ssh(ssh,cmd,**kwargs):
+                calls.append(cmd)
+                if "launch.lock" in cmd:return b"yes"
+                if "runtime-policy.json" in cmd:return b"{}"
+                if "ROOM_RECEIPTS" in cmd:
+                    step=2 if restarts else 1
+                    return b"1/2 [0:02]\nROOM_RECEIPTS\n"+json.dumps({"step":step,"file":remote+"/output/checkpoints/"+f"{step:07d}_checkpoint.zip"}).encode()+b"\nROOM_EXIT\n"+(b"0" if restarts else b"75")
+                return b""
+            def fetch(ssh,r,dest,lease):shutil.copyfile(source,dest)
+            def restart(ssh,r,c,p):
+                self.assertEqual(released,[]);self.assertEqual(checkpoints(path)[-1][0],1)
+                restarts.append((r,c,p))
+            with patch("vast_compute.Lease",MockLease),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.fetch_checkpoint",side_effect=fetch),patch("vast_compute.resume_checkpoint_valid",return_value=True),patch("vast_compute.restart_training_runtime",side_effect=restart):
+                guarded_remote(jobs,j)
+            self.assertEqual(restarts,[(remote,remote+"/output/checkpoints/0000001_checkpoint.zip",{"cache_limit_gb":8})])
+            self.assertEqual(jobs.read(key)["status"],"complete")
+            self.assertEqual(jobs.read(key)["cudaRuntimeApplied"],{"cache_limit_gb":8})
+            self.assertEqual(released,[True]);self.assertEqual(sum("touch " in c for c in calls),1)
 
 class VastPacingTests(unittest.TestCase):
     def test_429_recovers_and_shared_status_cache_redacts_credentials(self):

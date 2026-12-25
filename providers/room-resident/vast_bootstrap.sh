@@ -20,9 +20,9 @@ mx.set_default_device(mx.gpu)
 x=mx.ones((32,32));mx.eval(x@x)
 PY
 if [ -f resume.zip ]; then
-  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --resume "$PWD/resume.zip"
+  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --cache-root "$PWD/encoded-cache-v1" --runtime-policy "$PWD/runtime-policy.json" --resume "$PWD/resume.zip"
 elif [ -f parent-adapter.safetensors ]; then
-  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --config "$PWD/train.json" --adapter "$PWD/parent-adapter.safetensors"
+  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --cache-root "$PWD/encoded-cache-v1" --runtime-policy "$PWD/runtime-policy.json" --config "$PWD/train.json" --adapter "$PWD/parent-adapter.safetensors"
 else
-  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --config "$PWD/train.json"
+  env/bin/python mflux_checkpoint_runner.py --root "$PWD" --cache-root "$PWD/encoded-cache-v1" --runtime-policy "$PWD/runtime-policy.json" --config "$PWD/train.json"
 fi

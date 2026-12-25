@@ -421,7 +421,7 @@ def run_ssh(ssh,command,*,data=None,timeout=30):
     if r.returncode:raise CloudUnavailable("Rented GPU SSH command failed: "+r.stderr.decode(errors="replace")[-300:])
     return r.stdout
 
-def build_training_bundle(path,remote,archive,check):
+def build_training_bundle(path,remote,archive,check,runtime_policy=None):
     """Package the immutable job once, with no unrelated files or credentials."""
     import re
     path=Path(path);archive=Path(archive)
@@ -435,11 +435,12 @@ def build_training_bundle(path,remote,archive,check):
     cfg=json.loads((path/"train.json").read_text());cfg.update(data=remote+"/dataset",model_path=model);cfg["checkpoint"]["output_path"]=remote+"/output"
     with tempfile.TemporaryDirectory(dir=path) as tmp:
         tmp=Path(tmp);(tmp/"train.json").write_text(json.dumps(cfg))
-        entries=files+[(tmp/"train.json","train.json")]
+        (tmp/"runtime-policy.json").write_text(json.dumps(runtime_policy or {}))
+        entries=files+[(tmp/"train.json","train.json"),(tmp/"runtime-policy.json","runtime-policy.json")]
         if (path/"parent-adapter.safetensors").is_file():entries.append((path/"parent-adapter.safetensors","parent-adapter.safetensors"))
         if checkpoint:
             f=tmp/"resume.zip";rebase_checkpoint(checkpoint[1],f,dataset=remote+"/dataset",model=model,output=remote+"/output");entries.append((f,"resume.zip"))
-        for name in ("mflux_checkpoint_runner.py","mflux_cuda_runtime.py","mflux_warm_start.py","mflux_jobs.py","vast_bootstrap.sh"):
+        for name in ("mflux_checkpoint_runner.py","mflux_cuda_runtime.py","mflux_training_runtime.py","mflux_warm_start.py","mflux_jobs.py","vast_bootstrap.sh"):
             entries.append((Path(__file__).with_name(name),"bootstrap.sh" if name=="vast_bootstrap.sh" else name))
         with tarfile.open(archive,"w") as bundle:
             for file,name in entries:
@@ -487,6 +488,19 @@ def fetch_checkpoint(ssh,remote,dest,lease):
         os.replace(tmp,dest)
     finally:tmp.unlink(missing_ok=True)
 
+
+def restart_training_runtime(ssh,remote,checkpoint,policy):
+    """Restart only the native trainer on its existing verified lease."""
+    import re,shlex
+    from mflux_training_runtime import validate_policy
+    if not re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/\d+_checkpoint.zip",checkpoint):
+        raise ValueError("Unexpected remote checkpoint path")
+    policy=validate_policy(policy)
+    # No bootstrap, package/model download, checkpoint copy or lease creation.
+    command='export HF_HOME="$PWD/hf"; export PATH="$HOME/.local/bin:$PATH"; env/bin/python mflux_checkpoint_runner.py --root "$PWD" --resume '+shlex.quote(checkpoint)+' --cache-root "$PWD/encoded-cache-v1" --runtime-policy "$PWD/runtime-policy.json"; rc=$?; echo "$rc" > done'
+    receipt=run_ssh(ssh,"cd "+shlex.quote(remote)+" && test -f mflux_training_runtime.py && test -f "+shlex.quote(checkpoint)+" && test -f done && cat > runtime-policy.json.tmp && mv runtime-policy.json.tmp runtime-policy.json && rm -f yield done && (nohup sh -c "+shlex.quote(command)+" >> run.log 2>&1 </dev/null &) && echo restarted",data=json.dumps(policy).encode())
+    if receipt.strip()!=b"restarted":raise CloudUnavailable("Native trainer restart was not confirmed")
+
 def guarded_remote(jobs,job):
     """Execute the exact frozen training job on a rentable GPU; return at a native boundary."""
     settings=Settings(jobs.data);path=jobs.folder(job["id"]);lease=Lease(settings,path);key=job["id"];inst=None
@@ -516,6 +530,7 @@ def guarded_remote(jobs,job):
             except (CloudUnavailable,subprocess.TimeoutExpired):lease.stop.wait(2)
         else:raise CloudUnavailable("Rented GPU ended before SSH became ready")
         started=run_ssh(ssh,"test -f "+remote+"/launch.lock && echo yes || true").strip()==b"yes"
+        applied_policy=dict(jobs.read(key).get("cudaRuntime") or {});runtime_supported=True
         if not started:
             def check_transfer():
                 if jobs.read(key).get("stopRequested"):raise Stopped()
@@ -523,7 +538,7 @@ def guarded_remote(jobs,job):
                 if lease.stop.is_set():raise CloudUnavailable("Rental ended during preparation")
             with tempfile.TemporaryDirectory(dir=path) as tmp:
                 archive=Path(tmp)/"training-bundle.tar"
-                count,total,digest=build_training_bundle(path,remote,archive,check_transfer)
+                count,total,digest=build_training_bundle(path,remote,archive,check_transfer,runtime_policy=applied_policy)
                 def progress(sent,total,verified):
                     phase="Transfer verified; starting setup" if verified else "Uploading training bundle: "+str(round(sent*100/total,1))+"% ("+str(round(sent/1048576,1))+"/"+str(round(total/1048576,1))+" MiB)"
                     jobs.change(key,stage=phase,transport=dict(files=count,bytesSent=sent,bytesTotal=total,verified=verified))
@@ -532,20 +547,28 @@ def guarded_remote(jobs,job):
             if settings.read()["target"]=="local":raise Handoff()
             if jobs.read(key).get("stopRequested"):raise Stopped()
             run_ssh(ssh,"cd "+remote+" && (set -C; : > launch.lock) && (nohup bash bootstrap.sh > run.log 2>&1 </dev/null &); echo started")
+        else:
+            runtime_receipt=run_ssh(ssh,"cd "+remote+" && if [ -f mflux_training_runtime.py ]; then cat runtime-policy.json; else echo legacy; fi").strip()
+            runtime_supported=runtime_receipt!=b"legacy"
+            applied_policy=json.loads(runtime_receipt) if runtime_supported else {}
+        jobs.change(key,cudaRuntimeApplied=applied_policy)
         def request_boundary():
             while not lease.stop.wait(.5):
                 if jobs.read(key).get("stopRequested") or settings.read()["target"]=="local":
                     try:run_ssh(ssh,"touch "+remote+"/yield");return
                     except Exception:pass
         threading.Thread(target=request_boundary,daemon=True).start()
-        last_step=latest_checkpoint(path)[0] if latest_checkpoint(path) else 0
-        requested=False
+        last_step=latest_checkpoint(path)[0] if latest_checkpoint(path) else -1
+        requested=False;runtime_yield=False;last_remote_checkpoint=None;verified_remote=set()
         while not lease.stop.is_set():
             live=jobs.read(key)
             want_stop=live.get("stopRequested") or settings.read()["target"]=="local"
             if want_stop and not requested:
                 run_ssh(ssh,"touch "+remote+"/yield");requested=True
                 jobs.change(key,stage="Rented GPU yielding at next saved checkpoint")
+            if runtime_supported and not want_stop and dict(live.get("cudaRuntime") or {})!=applied_policy and not runtime_yield:
+                run_ssh(ssh,"touch "+remote+"/yield");runtime_yield=True
+                jobs.change(key,stage="Applying CUDA runtime policy at next saved checkpoint")
             raw=run_ssh(ssh,"cd "+remote+" && (tail -c 50000 run.log 2>/dev/null || true); printf '\\nROOM_RECEIPTS\\n'; (cat receipts.jsonl 2>/dev/null || true); printf '\\nROOM_EXIT\\n'; (cat done 2>/dev/null || true)")
             log,receipts=raw.rsplit(b"\nROOM_RECEIPTS\n",1);receipts,exit_code=receipts.rsplit(b"\nROOM_EXIT\n",1)
             # Show actual native progress without treating it as a saved checkpoint.
@@ -555,9 +578,9 @@ def guarded_remote(jobs,job):
             if progress:jobs.change(key,remoteStepsCompleted=max(progress))
             for line in receipts.splitlines():
                 r=json.loads(line);step=int(r["step"])
-                if step<=last_step:continue
                 rp=r["file"]
                 if not rp.startswith(remote+"/") or not re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/\d+_checkpoint.zip",rp):raise ValueError("Unexpected remote checkpoint path")
+                if step<last_step or (step,rp) in verified_remote:continue
                 original=path/"remote-checkpoint.zip";fetch_checkpoint(ssh,rp,original,lease)
                 target=path/"output-cloud"/"checkpoints"/f"{step:07d}_checkpoint.zip"
                 local=json.loads((path/"train.json").read_text())
@@ -565,16 +588,33 @@ def guarded_remote(jobs,job):
                     checkpoint_meta=json.loads(z.read("checkpoint.json"));actual=json.loads(z.read(checkpoint_meta["files"]["config"]))
                     for k in ("model","quantize","max_resolution","training_loop","optimizer","lora_layers"):
                         if actual.get(k)!=local.get(k):raise ValueError("Remote checkpoint differs from frozen training configuration: "+k)
-                rebase_checkpoint(original,target,dataset=local["data"],model=local["model_path"],output=local["checkpoint"]["output_path"])
-                original.unlink(missing_ok=True)
-                if not resume_checkpoint_valid((step,target,None),path):target.unlink(missing_ok=True);raise ValueError("Mac cannot validate transferred checkpoint")
-                last_step=step;jobs.change(key,stepsCompleted=step)
+                # Validate a separate file before atomically replacing an
+                # equal-step checkpoint retained from a prior controller.
+                incoming=target.with_name(target.stem+".incoming.zip")
+                try:
+                    rebase_checkpoint(original,incoming,dataset=local["data"],model=local["model_path"],output=local["checkpoint"]["output_path"])
+                    if not resume_checkpoint_valid((step,incoming,None),path):raise ValueError("Mac cannot validate transferred checkpoint")
+                    os.replace(incoming,target)
+                finally:
+                    incoming.unlink(missing_ok=True);original.unlink(missing_ok=True)
+                verified_remote.add((step,rp))
+                last_step=step;last_remote_checkpoint=rp;jobs.change(key,stepsCompleted=step)
             if exit_code.strip():
                 code=int(exit_code.strip())
                 if last_step>=job["totalSteps"]:
                     steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="Final rented-GPU adapter saved on Mac",stepsCompleted=steps);return
-                if code==75 or requested:
+                if code==75 and runtime_yield and not requested:
+                    live=jobs.read(key)
                     if live.get("stopRequested"):raise Stopped()
+                    if settings.read()["target"]=="local":raise Handoff()
+                    if not last_remote_checkpoint:raise CloudUnavailable("Runtime change lacks a verified native checkpoint")
+                    desired_policy=dict(live.get("cudaRuntime") or {})
+                    restart_training_runtime(ssh,remote,last_remote_checkpoint,desired_policy)
+                    applied_policy=desired_policy;runtime_yield=False
+                    jobs.change(key,cudaRuntimeApplied=applied_policy,stage="Resumed same rented GPU at verified checkpoint")
+                    continue
+                if code==75 or requested:
+                    if jobs.read(key).get("stopRequested"):raise Stopped()
                     raise Handoff()
                 raise CloudUnavailable("Rented GPU trainer exited with code "+str(code))
             lease.stop.wait(2)

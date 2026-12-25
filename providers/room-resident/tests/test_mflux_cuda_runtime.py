@@ -33,7 +33,7 @@ class CUDAConvCapacity(unittest.TestCase):
             def save(self,*args):pass
         fake_modules={
             'mflux.models.common.training.state.training_state':SimpleNamespace(TrainingState=TrainingState),
-            'mflux.models.common.cli.train':SimpleNamespace(main=lambda:seen.append(os.environ[runtime.ENV_NAME]))
+            'mflux_warm_start':SimpleNamespace(run_training=lambda **kwargs:seen.append(os.environ[runtime.ENV_NAME]))
         }
         with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules,fake_modules), patch.dict(os.environ,{},clear=False):
             def configure(*args):os.environ[runtime.ENV_NAME]='1024';seen.append('configured')
