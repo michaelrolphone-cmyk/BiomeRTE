@@ -303,10 +303,11 @@
 
   <section id="training-groups" class="training-run-panel" aria-labelledby="training-groups-title">
     <h2 id="training-groups-title">Training groups</h2>
-    <p>Choose a group, then include frames from source cards below. Source caption selections remain independent. Prepared datasets are immutable snapshots.</p>
+    <p>Choose a group to see only its assigned sources. Use Add from source library to attach existing sources, or upload directly into the active group. Source caption selections and selected training frames remain independent. Prepared datasets are immutable snapshots.</p>
     <div id="training-group-overview" aria-label="Training group overview"></div>
     <label>Active group <select id="training-group-select"></select></label>
     <p id="training-group-summary" aria-live="polite"></p>
+    <button id="training-group-library" type="button" aria-pressed="false" hidden>Add from source library</button>
     <label>Rename selected group <input id="training-group-rename-name" type="text" autocomplete="off"></label>
     <button id="training-group-rename" type="button">Rename group</button>
     <button id="training-group-remove-missing" type="button" hidden>Remove unavailable group memberships</button>
@@ -317,7 +318,7 @@
     </div>
     <p id="training-group-status" role="status"></p>
   </section>
-  <p>Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
+  <p id="training-upload-destination">Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple></label>
     <label>Frames per video <input id="training-count" type="number" min="1" value="24"></label>

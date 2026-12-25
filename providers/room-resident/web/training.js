@@ -3,13 +3,13 @@ export function mountTraining(api,resourceBudget=()=>null){
   const $=s=>document.querySelector(s), list=$('#training-sources'), status=$('#training-status');
   const form=$('#training-upload'), files=$('#training-files'), photoFiles=$('#training-photo-files'),photoName=$('#training-photo-name'), count=$('#training-count'), trigger=$('#training-trigger');
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null,inventoryLoaded=false;
-  const openOnArrival=new Set();
+  const openOnArrival=new Set(),knownSources=new Set();
   const sources=new Map(),edits=new Set(),errors=new Map();
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
   mountPromptNavigation();
-  let latestInventory=null;
+  let latestInventory=null,latestInventoryEpoch=0;
   const groups=mountTrainingGroups(api,updateGroupViews);
   if($('#training-groups-jump'))$('#training-groups-jump').onclick=()=>$('#training-groups')?.scrollIntoView({block:'start'});
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),scenePrompt=mountSceneDescriptionPrompt(api),compute=mountTrainingCompute(api);
@@ -174,13 +174,18 @@ export function mountTraining(api,resourceBudget=()=>null){
     v.groupText.textContent=g?' Include in '+g.name:'';
   }
   function syncGroupSource(v){
-    if(v.groupActions){v.groupActions.hidden=!groups.current();for(const button of v.groupButtons)button.disabled=groups.busy()||v.source.status!=='ready'}
+    if(v.groupActions){
+      v.groupActions.hidden=!groups.current();
+      for(const button of v.groupButtons)button.disabled=groups.busy()||v.source.status!=='ready';
+      if(v.associateButton){const assigned=groups.associated(v.source.id);v.associateButton.textContent=assigned?'Remove source from this group (keep in library)':'Add source to this group';v.associateButton.disabled=groups.busy()}
+    }
     for(const f of v.frames.values())syncGroupFrame(f);
   }
   function updateGroupViews(){
-    for(const v of sources.values()){syncGroupSource(v);updateOverview(v)}
+    if(latestInventory)reconcileSources(latestInventory,latestInventoryEpoch);
     if(groups.enabled)$('#training-prepare').disabled=!groups.current()||groups.busy();
     if(datasetSelect&&latestInventory)renderRuns(latestInventory);
+    const destination=$('#training-upload-destination');if(destination)destination.textContent=groups.current()?'Upload into '+groups.current().name+'. New sampled frames join this group; other groups are unchanged.':'Upload to the source library (no active group).';
   }
   function updateOverview(v){
     const s=v.source,selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>(f.caption||'').trim()).length;
@@ -188,7 +193,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(groups.current())v.summaryCount.textContent+=' · '+(s.frames||[]).filter(f=>groups.includes(s.id,f)).length+' in '+groups.current().name;
     v.summaryContext.textContent=v.contextSaved||'No saved source context';v.summaryContext.classList.toggle('training-context-empty',!v.contextSaved);
     const j=s.captionJob;v.summaryStatus.textContent=s.status==='ready'?(j?.recaption?'Recaption: '+j.completed+'/'+j.total+' saved'+(j.status==='paused'?' (paused)':j.status==='complete'?' (finished)':''):v.jobStatus==='running'||v.jobStatus==='queued'?'Captioning in progress':v.jobStatus==='paused'?'Captioning paused':''):uploadProgress(s);
-    const first=selected[0],key=first?s.id+':'+first.index+':'+normalize(first.rotation||0)+':'+first.seconds+':'+first.sharpness:null;
+    const first=(groups.current()&&!groups.library()?((s.frames||[]).find(f=>groups.includes(s.id,f))||selected[0]||(s.frames||[])[0]):selected[0]),key=first?s.id+':'+first.index+':'+normalize(first.rotation||0)+':'+first.seconds+':'+first.sharpness:null;
     if(v.thumbWanted===key)return;
     v.thumbWanted=key;v.thumb.hidden=true;v.thumbEmpty.hidden=false;v.thumbEmpty.textContent=first?'Loading…':'No selected frame';
     if(v.thumbUrl){URL.revokeObjectURL(v.thumbUrl);v.thumbUrl=null}
@@ -254,7 +259,8 @@ export function mountTraining(api,resourceBudget=()=>null){
     const guidance=node('p',s.kind==='photos'?'Each original photo is one selectable image. Retrying failed photos keeps existing selections, rotations and captions.':'Caption controls do not change the sampled images. Replace sampled frames is a separate operation and discards this video’s captions and selections.');guidance.className='training-help';
     if(groups.enabled){
       const actions=node('div');actions.className='training-group-actions';v.groupActions=actions;v.groupButtons=[];
-      for(const [mode,text] of [['selected','Add source-selected frames to group'],['all','Add all frames to group'],['clear','Remove this source from group']]){
+      const associate=node('button');associate.type='button';associate.onclick=()=>groups.edit({source:s.id,associate:!groups.associated(s.id)});v.associateButton=associate;actions.append(associate);
+      for(const [mode,text] of [['selected','Add source-selected frames to group'],['all','Add all frames to group'],['clear','Clear group frame selection (keep source)']]){
         const b=node('button',text);b.type='button';b.onclick=()=>groups.edit({source:s.id,mode});actions.append(b);v.groupButtons.push(b);
       }
       editor.append(actions);syncGroupSource(v);
@@ -301,15 +307,30 @@ export function mountTraining(api,resourceBudget=()=>null){
     for(const [index,f] of v.frames)if(!present.has(index)&&!f.drain){removeFrame(f);v.frames.delete(index)}
   }
   const empty=node('p','Upload a video or photo set to begin.');list.append(empty);
+  function reconcileSources(data,requestEpoch){
+    const present=new Set();let visible=0;
+    for(const s of data.sources){
+      present.add(s.id);
+      if(!groups.showsSource(s.id)){
+        if(sources.has(s.id))sources.get(s.id).section.hidden=true;
+        continue;
+      }
+      visible++;
+      if(!sources.has(s.id)){sources.set(s.id,makeSource(s,openOnArrival.has(s.id)||(inventoryLoaded&&!knownSources.has(s.id))));openOnArrival.delete(s.id)}
+      const v=sources.get(s.id);v.section.hidden=false;syncSource(v,s,requestEpoch);
+    }
+    for(const id of present)knownSources.add(id);
+    inventoryLoaded=true;
+    for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.thumbWanted=null;if(s.thumbUrl)URL.revokeObjectURL(s.thumbUrl);s.section.remove();sources.delete(key);knownSources.delete(key)}
+    empty.hidden=visible>0;
+    empty.textContent=groups.current()&&!groups.library()?groups.current().name+' has no assigned sources. Upload into this group or tap Add from source library.':'Upload a video or photo set to begin.';
+  }
   function refresh(){
     if(refreshing)return refreshing;
     const requestEpoch=epoch,groupEpoch=groups.version();
     const task=(async()=>{
-      const data=await get('/api/training');latestInventory=data;groups.render(data,groupEpoch);chunkBytes=data.chunkBytes;empty.hidden=!!data.sources.length;
-      const present=new Set();
-      for(const s of data.sources){present.add(s.id);if(!sources.has(s.id)){sources.set(s.id,makeSource(s,inventoryLoaded||openOnArrival.has(s.id)));openOnArrival.delete(s.id)}syncSource(sources.get(s.id),s,requestEpoch)}
-      inventoryLoaded=true;
-      for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.thumbWanted=null;if(s.thumbUrl)URL.revokeObjectURL(s.thumbUrl);s.section.remove();sources.delete(key)}
+      const data=await get('/api/training');latestInventory=data;latestInventoryEpoch=requestEpoch;groups.render(data,groupEpoch);chunkBytes=data.chunkBytes;reconcileSources(data,requestEpoch);
+      const destination=$('#training-upload-destination');if(destination)destination.textContent=groups.current()?'Upload into '+groups.current().name+'. New sampled frames join this group; other groups are unchanged.':'Upload to the source library (no active group).';
       const groupData=groups.filterDatasets(data.datasets||[]),latest=groupData[groupData.length-1];if(latest)$('#training-dataset').textContent=latest.count+' images and captions ready at '+latest.path;else if(groups.enabled)$('#training-dataset').textContent='No prepared dataset for the active group.';
       compute.render(data.compute||{});renderCaptionSettings(data);if(datasetSelect)renderRuns(data);if(groups.enabled)$('#training-prepare').disabled=!groups.current()||groups.busy();
       return data;
@@ -386,6 +407,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   }
   form.onsubmit=async e=>{
     e.preventDefault();if(busy)return;busy=true;form.querySelector('button').disabled=true;
+    const destination=groups.current();
     try{
       const videos=Array.from(files.files||[]),photos=Array.from(photoFiles?.files||[]);
       if(!videos.length&&!photos.length)throw new Error('Select at least one video or photo');
@@ -399,8 +421,8 @@ export function mountTraining(api,resourceBudget=()=>null){
         const file=new Blob(photos);uploads.push({file,spec:{name,size:file.size,fingerprint:hash,kind:'photos',files:parts.map(({name,size})=>({name,size}))}});
       }
       for(const {file,spec} of uploads){
-        note('Opening '+spec.name+'…');
-        let source=await post('/api/training/start',spec);
+        note('Opening '+spec.name+(destination?' for '+destination.name:'')+'…');
+        let source=await post('/api/training/start',{...spec,...(destination?{group:destination.id}:{})});
         openOnArrival.add(source.id);if(sources.has(source.id))setExpanded(sources.get(source.id),true);
         while(source.received<file.size){
           const start=source.received,end=Math.min(file.size,start+chunkBytes),bytes=encode(await file.slice(start,end).arrayBuffer());
@@ -434,26 +456,31 @@ export function mountTraining(api,resourceBudget=()=>null){
 // captioning; group membership and immutable prepared datasets stay separate.
 export function mountTrainingGroups(api,onChange=()=>{}){
   const $=id=>document.getElementById(id);
-  if(!$('training-groups'))return {enabled:false,current:()=>null,includes:()=>false,busy:()=>false,version:()=>0,render(){},filterDatasets:d=>d,wait:()=>Promise.resolve(),edit(){},linkPrepared(){}};
-  const overview=$('training-group-overview'),select=$('training-group-select'),summary=$('training-group-summary'),rename=$('training-group-rename-name'),renameButton=$('training-group-rename'),removeMissing=$('training-group-remove-missing'),newName=$('training-group-new-name'),seed=$('training-group-seed'),create=$('training-group-create'),status=$('training-group-status');
-  let catalog=[],allDatasets=[],active='',initialized=false,pending=null,revision=0,signature='',seedSignature='',renameDirty=false,createRequest=null,lastError=null,members=new Set(),overviewSignature='';
+  if(!$('training-groups'))return {enabled:false,current:()=>null,includes:()=>false,associated:()=>false,showsSource:()=>true,library:()=>true,busy:()=>false,version:()=>0,render(){},filterDatasets:d=>d,wait:()=>Promise.resolve(),edit(){},linkPrepared(){}};
+  const overview=$('training-group-overview'),libraryButton=$('training-group-library'),select=$('training-group-select'),summary=$('training-group-summary'),rename=$('training-group-rename-name'),renameButton=$('training-group-rename'),removeMissing=$('training-group-remove-missing'),newName=$('training-group-new-name'),seed=$('training-group-seed'),create=$('training-group-create'),status=$('training-group-status');
+  let catalog=[],allDatasets=[],active='',initialized=false,pending=null,revision=0,signature='',seedSignature='',renameDirty=false,createRequest=null,lastError=null,members=new Set(),overviewSignature='',showLibrary=false,sourceIds=new Set();
   const current=()=>catalog.find(g=>g.id===active)||null;
   const key=(source,f)=>JSON.stringify([source,f.index,f.seconds]);
   const includes=(source,f)=>members.has(key(source,f));
+  const groupSources=g=>g.sources||[...new Set((g.members||[]).map(f=>f.source))];
+  const associated=source=>sourceIds.has(source);
+  const library=()=>!current()||showLibrary;
+  const showsSource=source=>library()||associated(source);
   const opt=(label,value)=>{const o=document.createElement('option');o.value=value;o.textContent=label;return o};
   function draw(){
-    const g=current();members=new Set((g?.members||[]).map(f=>key(f.source,f)));
-    const next=JSON.stringify(catalog.map(x=>[x.id,x.name,x.availableCount,x.missingCount]));
-    if(next!==signature){signature=next;select.replaceChildren(opt('Earlier ungrouped datasets (no active group)',''),...catalog.map(x=>opt(x.name+' · '+x.availableCount+' frames'+(x.missingCount?' · '+x.missingCount+' unavailable':''),x.id)))}
+    const g=current();members=new Set((g?.members||[]).map(f=>key(f.source,f)));sourceIds=new Set(g?groupSources(g):[]);
+    const next=JSON.stringify(catalog.map(x=>[x.id,x.name,groupSources(x).length,x.availableCount,x.missingCount]));
+    if(next!==signature){signature=next;select.replaceChildren(opt('Source library / earlier ungrouped datasets',''),...catalog.map(x=>opt(x.name+' · '+groupSources(x).length+' sources · '+x.availableCount+' selected frames'+(x.missingCount?' · '+x.missingCount+' unavailable':''),x.id)))}
     select.value=active;
     if(overview){
       const sig=JSON.stringify([next,active,!!pending]);
-      if(sig!==overviewSignature){overviewSignature=sig;overview.replaceChildren(...catalog.map(x=>{const button=document.createElement('button');button.type='button';button.textContent=x.name+' · '+x.availableCount+' frames';button.setAttribute('aria-pressed',String(x.id===active));button.disabled=!!pending;button.onclick=()=>choose(x.id);return button}))}
+      if(sig!==overviewSignature){overviewSignature=sig;overview.replaceChildren(...catalog.map(x=>{const button=document.createElement('button');button.type='button';button.textContent=x.name+' · '+groupSources(x).length+' sources · '+x.availableCount+' selected frames';button.setAttribute('aria-pressed',String(x.id===active));button.disabled=!!pending;button.onclick=()=>choose(x.id);return button}))}
     }
     const seeds=JSON.stringify(allDatasets.map(d=>[d.id,d.count,d.trigger,d.preparedAt]));
     if(seeds!==seedSignature){const previous=seed.value;seedSignature=seeds;seed.replaceChildren(opt('Empty group',''),...allDatasets.map(d=>opt(d.count+' images · '+(d.trigger||'no trigger')+' · '+new Date((d.preparedAt||0)*1000).toLocaleString(),d.id)));seed.value=allDatasets.some(d=>d.id===previous)?previous:''}
     if(!renameDirty)rename.value=g?.name||'';
-    summary.textContent=g?g.name+': '+g.availableCount+' available frames · '+g.datasets.length+' prepared snapshots'+(g.missingCount?' · '+g.missingCount+' unavailable memberships (must be resolved before preparing)':''):'Choose or create a group to prepare a new dataset. Earlier ungrouped snapshots remain available for explicit training.';
+    summary.textContent=g?g.name+': '+sourceIds.size+' assigned sources · '+g.availableCount+' selected frames · '+g.datasets.length+' prepared snapshots'+(g.missingCount?' · '+g.missingCount+' unavailable memberships (must be resolved before preparing)':''):'Choose or create a group to prepare a new dataset. Earlier ungrouped snapshots remain available for explicit training.';
+    if(libraryButton){libraryButton.hidden=!g;libraryButton.disabled=!!pending;libraryButton.setAttribute('aria-pressed',String(showLibrary));libraryButton.textContent=showLibrary?'Back to '+(g?.name||'group'):'Add from source library'}
     select.disabled=!!pending;rename.disabled=renameButton.disabled=!g||!!pending;newName.disabled=seed.disabled=create.disabled=!!pending;
     removeMissing.hidden=!g?.missingCount;removeMissing.disabled=!!pending;
   }
@@ -470,14 +497,15 @@ export function mountTrainingGroups(api,onChange=()=>{}){
     finally{pending=null;revision++;draw();onChange()}})();
     draw();onChange();return pending;
   }
-  function choose(id){active=id;renameDirty=false;lastError=null;revision++;draw();onChange()}
+  function choose(id){active=id;showLibrary=false;renameDirty=false;lastError=null;revision++;draw();onChange()}
   select.onchange=()=>choose(select.value);
+  if(libraryButton)libraryButton.onclick=()=>{showLibrary=!showLibrary;draw();onChange()};
   rename.oninput=()=>{renameDirty=true};
   renameButton.onclick=()=>{const g=current();if(g)mutate('/api/training/groups/'+g.id,{name:rename.value},()=>{renameDirty=false})};
   create.onclick=()=>{
     const name=newName.value.trim(),dataset=seed.value||null;if(!name){status.textContent='Enter a group name.';return}
     const sig=JSON.stringify([name,dataset]);if(createRequest?.signature!==sig)createRequest={signature:sig,id:crypto.randomUUID().replaceAll('-','')};
-    mutate('/api/training/groups',{requestId:createRequest.id,name,dataset},g=>{active=g.id;renameDirty=false;newName.value='';seed.value='';createRequest=null});
+    mutate('/api/training/groups',{requestId:createRequest.id,name,dataset},g=>{active=g.id;showLibrary=false;renameDirty=false;newName.value='';seed.value='';createRequest=null});
   };
   removeMissing.onclick=()=>{const g=current();if(g)mutate('/api/training/groups/'+g.id+'/members',{removeUnavailable:true})};
   function render(data,version){
@@ -501,7 +529,7 @@ export function mountTrainingGroups(api,onChange=()=>{}){
     draw();onChange();
   }
   draw();
-  return {enabled:true,current,includes,busy:()=>!!pending,version:()=>revision,render,filterDatasets,edit,linkPrepared,wait:async()=>{if(pending)await pending;if(lastError)throw lastError}};
+  return {enabled:true,current,includes,associated,library,showsSource,busy:()=>!!pending,version:()=>revision,render,filterDatasets,edit,linkPrepared,wait:async()=>{if(pending)await pending;if(lastError)throw lastError}};
 
 }
 

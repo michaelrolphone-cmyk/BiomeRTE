@@ -58,8 +58,9 @@ class TrainingTransport(unittest.TestCase):
             self.assertEqual(status,200,(path,out))
             return json.loads(out)
         for i,route in enumerate((lan_call,signed)):
+            upload_group=post(route,'/api/training/groups',dict(name='Upload group '+str(i),requestId=uuid.uuid4().hex))
             rec=post(route,'/api/training/start',dict(name='../fixture.mp4',size=len(raw),
-                fingerprint=hashlib.sha256(raw+bytes([i])).hexdigest(),samples=3))
+                fingerprint=hashlib.sha256(raw+bytes([i])).hexdigest(),samples=3,group=upload_group['id']))
             source=rec['id']
             self.assertEqual(rec['name'],'fixture.mp4')
             for offset in range(0,len(raw),CHUNK):
@@ -80,6 +81,13 @@ class TrainingTransport(unittest.TestCase):
                 time.sleep(.25)
             self.assertEqual(current['status'],'ready',current)
             self.assertEqual(len(current['frames']),3)
+            state=json.loads(route('GET','/api/training')[1])
+            chosen=next(g for g in state['groups'] if g['id']==upload_group['id'])
+            self.assertEqual(chosen['sources'],[source]);self.assertEqual(chosen['availableCount'],3)
+            self.assertEqual(chosen['pendingUploads'],[])
+            attached=post(route,'/api/training/groups/'+upload_group['id']+'/members',dict(sources=[source],associate=True))
+            self.assertEqual(attached['members'],chosen['members'])
+
             frames=current['frames']; last=-1
             for f in frames:
                 self.assertGreater(f['seconds'],last);last=f['seconds']

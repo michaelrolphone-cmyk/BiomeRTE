@@ -50,6 +50,7 @@ class TrainingLibrary:
         self._priority_sources=set();self._caption_sources=set()
         for path,record in self._records():self._update_priority(path,record)
         self._recover_caption_jobs()
+        self._recover_group_uploads()
         self._start_worker()
         self._start_caption_worker()
 
@@ -113,10 +114,54 @@ class TrainingLibrary:
         return {self._member_key(self._member(r['id'],f)):(p,r,f)
                 for p,r in (self._records() if records is None else records) if r['status']=='ready' for f in r['frames']}
 
+    @staticmethod
+    def _group_sources(group):
+        # Older groups derive source association from their existing exact
+        # selected members. New associations persist independently.
+        return list(dict.fromkeys([*group.get('sources',[]),*(m['source'] for m in group['members'])]))
+
     def _group_view(self,group,available=None):
         if available is None:available=self._available()
         count=sum(self._member_key(m) in available for m in group['members'])
-        return dict(group,availableCount=count,missingCount=len(group['members'])-count)
+        return dict(group,sources=self._group_sources(group),availableCount=count,missingCount=len(group['members'])-count)
+
+    def _admit_group_upload(self,group_id,record):
+        # Store the chosen group in the group catalog itself, not an
+        # upload request or worker's stale copy of a source manifest.
+        groups=self._groups();group=self._group(groups,group_id);source=record['id']
+        if source in group.get('uploadReceipts',[]):return
+        group['sources']=list(dict.fromkeys([*self._group_sources(group),source]))
+        group['pendingUploads']=list(dict.fromkeys([*group.get('pendingUploads',[]),source]))
+        write_json(self.groups_path,groups)
+        if record['status']=='ready':self._recover_group_uploads([(None,record)])
+
+    def _recover_group_uploads(self,records=None):
+        # One atomic catalog write includes the selection and its receipt.
+        # A retry after the owner deselects a frame cannot silently re-add it.
+        with self.lock:
+            groups=self._groups()
+            pending={source for g in groups for source in g.get('pendingUploads',[])}
+            if not pending:return
+            ready={r['id']:r for _,r in (self._records() if records is None else records)
+                   if r['status']=='ready' and r['id'] in pending}
+            if not ready:return
+            changed=False
+            for group in groups:
+                done=[source for source in group.get('pendingUploads',[]) if source in ready]
+                if not done:continue
+                members={self._member_key(m):m for m in group['members']}
+                receipts=set(group.get('uploadReceipts',[]))
+                for source in done:
+                    if source not in receipts:
+                        for frame in ready[source]['frames']:
+                            if frame['selected']:
+                                m=self._member(source,frame);members[self._member_key(m)]=m
+                        receipts.add(source)
+                    changed=True
+                group['members']=list(members.values())
+                group['uploadReceipts']=sorted(receipts)
+                group['pendingUploads']=[source for source in group['pendingUploads'] if source not in done]
+            if changed:write_json(self.groups_path,groups)
 
     def create_group(self,spec):
         name=spec.get('name');key=spec.get('requestId') or uuid.uuid4().hex
@@ -136,7 +181,7 @@ class TrainingLibrary:
                 # currently selected source frames. Keep unresolved members.
                 members=[self._member(f['source'],f) for f in record['frames']]
                 linked=[dataset]
-            group=dict(id=key,name=name.strip(),members=members,datasets=linked,seedDataset=dataset)
+            group=dict(id=key,name=name.strip(),members=members,sources=list(dict.fromkeys(m['source'] for m in members)),datasets=linked,seedDataset=dataset)
             groups.append(group);write_json(self.groups_path,groups)
             return self._group_view(group)
 
@@ -153,6 +198,18 @@ class TrainingLibrary:
             groups=self._groups();group=self._group(groups,key)
             available=self._available()
             members={self._member_key(m):m for m in group['members']}
+            associated=self._group_sources(group)
+            if 'associate' in spec:
+                add=spec['associate'];sources=spec.get('sources',[spec.get('source')])
+                if type(add)!=bool or not isinstance(sources,list) or not sources:raise ValueError('Choose sources and source association')
+                for source in sources:self._folder(source)
+                if add:associated=list(dict.fromkeys([*associated,*sources]))
+                else:
+                    removed=set(sources);associated=[source for source in associated if source not in removed]
+                    members={k:m for k,m in members.items() if k[0] not in removed}
+                    group['pendingUploads']=[source for source in group.get('pendingUploads',[]) if source not in removed]
+                group['sources']=associated;group['members']=list(members.values());write_json(self.groups_path,groups)
+                return self._group_view(group,available)
             if spec.get('removeUnavailable') is True:
                 members={k:m for k,m in members.items() if k in available}
             else:
@@ -165,19 +222,21 @@ class TrainingLibrary:
                     if frame is None or ('seconds' in spec and frame['seconds']!=spec['seconds']):raise ValueError('That sample has changed; refresh the source')
                     members={k:m for k,m in members.items() if not(k[0]==source and k[1]==index)}
                     if included:
+                        associated=list(dict.fromkeys([*associated,source]))
                         m=self._member(source,frame);members[self._member_key(m)]=m
                 else:
                     mode=spec.get('mode')
                     if mode not in ('selected','all','clear'):raise ValueError('Choose selected frames, all frames or clear this source')
                     if mode=='clear':members={k:m for k,m in members.items() if k[0]!=source}
                     else:
+                        associated=list(dict.fromkeys([*associated,source]))
                         frames=[f for f in record['frames'] if mode=='all' or f['selected']]
                         indices={f['index'] for f in frames}
                         # An explicit addition selects the actual current sample.
                         members={k:m for k,m in members.items() if not(k[0]==source and k[1] in indices)}
                         for frame in frames:
                             m=self._member(source,frame);members[self._member_key(m)]=m
-            group['members']=list(members.values());write_json(self.groups_path,groups)
+            group['sources']=associated;group['members']=list(members.values());write_json(self.groups_path,groups)
             return self._group_view(group,available)
 
     def require_group_dataset(self,key,dataset):
@@ -187,7 +246,7 @@ class TrainingLibrary:
 
     def listing(self):
         with self.lock:
-            records=self._records();available=self._available(records)
+            records=self._records();self._recover_group_uploads(records);available=self._available(records)
             return dict(sources=[r for _,r in records],chunkBytes=CHUNK,captionSettings=self.caption_settings(),
                         groups=[self._group_view(g,available) for g in self._groups()],
                         datasets=[dict(json.loads(p.read_text()),preparedAt=p.stat().st_mtime) for p in sorted(self.datasets.glob('*/manifest.json'),key=lambda v:v.stat().st_mtime)])
@@ -215,6 +274,8 @@ class TrainingLibrary:
         if not isinstance(fingerprint,str) or not re.fullmatch('[a-f0-9]{64}',fingerprint):
             raise ValueError('File fingerprint required')
         with self.lock:
+            group_id=spec.get('group')
+            if group_id is not None:self._group(self._groups(),group_id)
             for path,rec in self._records():
                 if rec['fingerprint']==fingerprint and rec['size']==size and rec.get('kind','video')==kind and (kind!='photos' or rec.get('files')==parts):
                     actual=self._upload_file(path,rec).stat().st_size
@@ -222,6 +283,7 @@ class TrainingLibrary:
                         rec['received']=actual
                         if actual==size: rec['status']='queued'
                         self._write(path,rec); self._start_worker()
+                    if group_id is not None:self._admit_group_upload(group_id,rec)
                     return rec
             if size>shutil.disk_usage(self.root).free: raise ValueError('Not enough local disk space for the training source')
             key=uuid.uuid4().hex; path=self.sources/key; path.mkdir(mode=0o700)
@@ -230,6 +292,7 @@ class TrainingLibrary:
             if kind=='photos':rec['files']=parts
             self._upload_file(path,rec).touch(mode=0o600)
             self._write(path,rec)
+            if group_id is not None:self._admit_group_upload(group_id,rec)
             return rec
 
     def chunk(self,key,offset,encoded):
@@ -339,6 +402,8 @@ class TrainingLibrary:
         with self.lock:
             r.update(status='ready' if frames else 'error',frames=frames,progress=count,total=count,photoErrors=errors,error=None if frames else 'No decodable photos')
             self._write(p,r)
+            try:self._recover_group_uploads([(p,r)])
+            except OSError:pass  # Durable pending receipt is reconciled on the next listing.
 
     def _sample(self,p,r):
         from PIL import Image,ImageFilter,ImageStat
@@ -389,6 +454,8 @@ class TrainingLibrary:
                     os.replace(stage/name,frame_dir/name)
             r.update(status='ready',frames=frames,progress=count,total=count,duration=duration,error=None)
             self._write(p,r)
+            try:self._recover_group_uploads([(p,r)])
+            except OSError:pass  # Durable pending receipt is reconciled on the next listing.
         shutil.rmtree(stage)
 
     def preview(self,key,index):

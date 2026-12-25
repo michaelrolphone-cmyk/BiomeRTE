@@ -432,3 +432,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #training-group-overview button[aria-pressed=true]{border:1px solid var(--peach)}
 
 .training-head{flex-wrap:wrap;gap:6px}.training-head-actions{display:flex;flex-wrap:wrap;gap:5px}
+
+.training-source[hidden]{display:none!important}#training-group-library[aria-pressed=true]{outline:2px solid var(--peach)}

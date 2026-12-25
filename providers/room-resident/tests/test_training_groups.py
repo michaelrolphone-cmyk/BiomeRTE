@@ -14,7 +14,7 @@ class TrainingGroups(unittest.TestCase):
             for i in range(3):
                 Image.new('RGB',(32,24),color).save(frames/(str(i)+'.jpg'))
                 records.append(dict(index=i,seconds=float(i),selected=i!=2,caption=color+' panel '+str(i),rotation=0))
-            self.lib._write(root,dict(id=key,name=color,status='ready',frames=records))
+            self.lib._write(root,dict(id=key,name=color,status='ready',frames=records,fingerprint=hashlib.sha256(key.encode()).hexdigest(),size=1,kind='video'))
     def test_seed_exact_manifest_snapshot_not_current_selection(self):
         original=self.lib.prepare(dict(trigger='fixture'))
         path=pathlib.Path(original['path'])
@@ -59,3 +59,56 @@ class TrainingGroups(unittest.TestCase):
         g=self.lib.create_group(dict(name='Any label',dataset=original['id']))
         self.assertEqual(self.lib.prepare(dict(group=g['id'],trigger='fixture'))['id'],original['id'])
         self.assertEqual(path.stat().st_mtime_ns,before)
+
+    def test_source_association_is_independent_of_frame_selection(self):
+        pending='e'*32;p=self.lib.sources/pending;p.mkdir()
+        self.lib._write(p,dict(id=pending,name='Incomplete source',status='uploading',frames=[]))
+        old=self.lib.prepare(dict(trigger='fixture'))
+        faces=self.lib.create_group(dict(name='Faces',dataset=old['id']))
+        legs=self.lib.create_group(dict(name='Legs'))
+        before=faces['members']
+        attached=self.lib.edit_group(faces['id'],dict(sources=[self.a,self.b,pending],associate=True))
+        self.assertEqual(set(attached['sources']),{self.a,self.b,pending})
+        self.assertEqual(attached['members'],before)
+        self.assertEqual(legs['sources'],[]);self.assertEqual(legs['members'],[])
+        # Associate first, then choose any subset of frames.
+        legs=self.lib.edit_group(legs['id'],dict(source=self.a,associate=True))
+        self.assertEqual(legs['sources'],[self.a]);self.assertEqual(legs['members'],[])
+        self.lib.edit_group(legs['id'],dict(source=self.a,index=2,seconds=2.0,included=True))
+        legs=self.lib.edit_group(legs['id'],dict(source=self.a,mode='clear'))
+        self.assertEqual(legs['sources'],[self.a]);self.assertEqual(legs['members'],[])
+        legs=self.lib.edit_group(legs['id'],dict(source=self.a,associate=False))
+        self.assertEqual(legs['sources'],[])
+        state=self.lib.listing();face=next(g for g in state['groups'] if g['id']==faces['id'])
+        self.assertEqual(face['members'],before);self.assertEqual(set(face['sources']),{self.a,self.b,pending})
+        self.assertEqual(len(state['sources']),3)
+
+    def test_group_upload_admission_is_durable_and_idempotent(self):
+        import base64,io,time
+        faces=self.lib.create_group(dict(name='Faces'))
+        legs=self.lib.create_group(dict(name='Legs'))
+        picture=io.BytesIO();Image.new('RGB',(24,32),'green').save(picture,format='JPEG');raw=picture.getvalue()
+        spec=dict(name='new synthetic photo',kind='photos',files=[dict(name='one.jpg',size=len(raw))],
+                  fingerprint=hashlib.sha256(raw).hexdigest(),size=len(raw),group=legs['id'])
+        source=self.lib.start(spec);sid=source['id']
+        current=next(g for g in self.lib.listing()['groups'] if g['id']==legs['id'])
+        self.assertEqual(current['sources'],[sid]);self.assertEqual(current['members'],[])
+        self.assertEqual(current['pendingUploads'],[sid])
+        # Simulate a process restart before sending the rest of the upload.
+        self.lib=TrainingLibrary(pathlib.Path(self.tmp.name))
+        self.lib.chunk(sid,0,base64.b64encode(raw).decode())
+        until=time.monotonic()+20
+        while time.monotonic()<until:
+            state=self.lib.listing();current=next(g for g in state['groups'] if g['id']==legs['id'])
+            if current['availableCount']==1:break
+            time.sleep(.05)
+        self.assertEqual(current['availableCount'],1);self.assertEqual(current['pendingUploads'],[])
+        self.assertEqual(current['sources'],[sid]);self.assertEqual(current['uploadReceipts'],[sid])
+        self.assertEqual(next(g for g in state['groups'] if g['id']==faces['id'])['sources'],[])
+        self.lib.edit(sid,0,dict(caption='retain me',selected=False))
+        self.lib.edit_group(legs['id'],dict(source=sid,index=0,seconds=0.0,included=False))
+        self.lib.start(spec)
+        current=next(g for g in self.lib.listing()['groups'] if g['id']==legs['id'])
+        self.assertEqual(current['members'],[])
+        original=self.lib._read(self.lib.sources/sid)['frames'][0]
+        self.assertFalse(original['selected']);self.assertEqual(original['caption'],'retain me')
