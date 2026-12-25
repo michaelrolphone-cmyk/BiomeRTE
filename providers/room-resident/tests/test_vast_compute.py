@@ -7,7 +7,7 @@ class FakeClient:
     def __init__(self):self.c=10.;self.releases=[];self.rows=[];self.calls=[]
     def account(self):return dict(credit=self.c,spent=10-self.c,canPay=True)
     def month_spend(self):return 10-self.c
-    def instances(self):return list(self.rows)
+    def instances(self,*,fresh=True):return list(self.rows)
     def quote(self,disk):return dict(id=4,dph_total=.47,gpu_name="RTX 5090",inet_up_cost=.005,inet_down_cost=.005,duration=999999)
     def request(self,path,method="GET",data=None):
         self.calls.append((path,method,data))
@@ -114,3 +114,70 @@ class VastTests(unittest.TestCase):
                         with self.assertRaises(Handoff):guarded_remote(jobs,j)
                         self.assertEqual(checkpoints(path)[-1][0],1)
                 self.assertEqual(released,[True])
+
+class VastPacingTests(unittest.TestCase):
+    def test_429_recovers_and_shared_status_cache_redacts_credentials(self):
+        import io, urllib.error, contextlib
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));(s.root/"api-key").write_text("fixture-secret")
+            a,b=Client(s),Client(s);clock=[1000.];calls=[]
+            def sleep(n):clock[0]+=n
+            def transport(req,**kw):
+                calls.append((req.method,req.full_url,clock[0]))
+                if len(calls)==1:raise urllib.error.HTTPError(req.full_url,429,"rate limited",{},io.BytesIO(b"API requests too frequent: endpoint threshold=5"))
+                value={"instances":[{"id":99,"label":"own","actual_status":"loading" if len(calls)==2 else "running","ssh_host":"host","ssh_port":22,"instance_api_key":"never-cache"}],"next_token":None}
+                return io.BytesIO(json.dumps(value).encode())
+            logs=io.StringIO()
+            with patch("vast_compute.time.time",side_effect=lambda:clock[0]),patch("vast_compute.time.sleep",side_effect=sleep),patch("vast_compute.urllib.request.urlopen",side_effect=transport),contextlib.redirect_stderr(logs):
+                self.assertEqual(a.instances()[0]["actual_status"],"loading")
+                self.assertEqual(len(calls),2)
+                self.assertGreaterEqual(calls[1][2]-calls[0][2],20)
+                cached=b.instances(fresh=False)
+                self.assertEqual(cached[0]["actual_status"],"loading");self.assertEqual(len(calls),2)
+                self.assertNotIn("instance_api_key",cached[0])
+                self.assertEqual(b.instances(fresh=True)[0]["actual_status"],"running")
+                self.assertEqual(len(calls),3);self.assertGreaterEqual(calls[2][2]-calls[1][2],20)
+            self.assertIn("GET v1/instances/",logs.getvalue());self.assertIn("threshold=5",logs.getvalue())
+            for f in (s.root/"api-pacing").glob("*.json"):
+                self.assertNotIn("fixture-secret",f.read_text());self.assertNotIn("never-cache",f.read_text())
+    def test_creation_rate_limit_is_not_blindly_retried(self):
+        import io,urllib.error
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));(s.root/"api-key").write_text("fixture")
+            def reject(req,**kw):raise urllib.error.HTTPError(req.full_url,429,"rate limited",{},io.BytesIO(b"API requests too frequent"))
+            with patch("vast_compute.urllib.request.urlopen",side_effect=reject) as rpc:
+                with self.assertRaisesRegex(CloudUnavailable,"HTTP 429 for PUT v0/asks/:id/"):
+                    Client(s).request("v0/asks/4/","PUT",{"label":"own"})
+                rpc.assert_called_once()
+    def test_failed_read_does_not_reveal_query_credentials(self):
+        import io,urllib.error
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));(s.root/"api-key").write_text("fixture")
+            def reject(req,**kw):raise urllib.error.HTTPError(req.full_url,403,"forbidden",{},io.BytesIO(b"private token"))
+            with patch("vast_compute.urllib.request.urlopen",side_effect=reject):
+                with self.assertRaisesRegex(CloudUnavailable,"HTTP 403 for GET v0/users/me/invoices") as ctx:
+                    Client(s).request("v0/users/me/invoices?api_key=hidden")
+                self.assertNotIn("hidden",str(ctx.exception));self.assertNotIn("private token",str(ctx.exception))
+    def test_readiness_wait_recovers_existing_rental_from_429(self):
+        import io,urllib.error
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);s.update(target="rented");(s.root/"api-key").write_text("fixture")
+            p=data/"job";p.mkdir();lease=Lease(s,p);clock=[1000.];calls=[]
+            lease.write(dict(label="own",id=99,state="active",deadline=2000))
+            def sleep(n):clock[0]+=n
+            def response(req,**kw):
+                calls.append(req.method)
+                if len(calls)==1:raise urllib.error.HTTPError(req.full_url,429,"limited",{},io.BytesIO(b"API requests too frequent"))
+                return io.BytesIO(json.dumps({"instances":[{"id":99,"label":"own","actual_status":"loading" if len(calls)==2 else "running","ssh_host":"host","ssh_port":22}],"next_token":None}).encode())
+            with patch("vast_compute.time.time",side_effect=lambda:clock[0]),patch("vast_compute.time.sleep",side_effect=sleep),patch.object(lease.stop,"wait",side_effect=lambda n:(sleep(n),False)[1]),patch("vast_compute.urllib.request.urlopen",side_effect=response):
+                self.assertEqual(lease.wait_ready()["id"],99)
+            self.assertEqual(calls,["GET","GET","GET"])
+    def test_budget_deadline_still_releases_without_account_poll(self):
+        from vast_compute import guardian
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);p=data/"job";p.mkdir();l=Lease(s,p)
+            fake=FakeClient();fake.rows=[dict(id=99,label="own")]
+            l.write(dict(label="own",id=99,state="active",controllerPid=os.getpid(),deadline=time.time()-1))
+            with patch("vast_compute.Client",return_value=fake),patch.object(fake,"account",side_effect=AssertionError("must not call account")):
+                guardian(data,p,"own")
+            self.assertEqual(fake.releases,[99]);self.assertEqual(l.read()["state"],"released")
