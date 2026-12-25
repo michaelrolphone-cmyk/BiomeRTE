@@ -8,8 +8,47 @@ import away
 from training_media import CHUNK,binary
 import test_lan
 
-class TrainingTransport(unittest.TestCase):
+class ParallelTrainingTransport(unittest.TestCase):
     """Reuse the disposable real LAN proxy and upstream Resident."""
+    setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
+    call=test_lan.ProxyTests.call
+    def test_parallel_video_uploads_share_group_and_preserve_independent_offsets(self):
+        from concurrent.futures import ThreadPoolExecutor
+        fixture=self.data/'parallel-training-fixture.mp4'
+        subprocess.run([binary('ffmpeg'),'-v','error','-y','-f','lavfi','-i',
+            'testsrc2=size=320x240:rate=12','-t','3','-c:v','mpeg4','-q:v','2','-threads','1',str(fixture)],check=True)
+        raw=fixture.read_bytes()
+        self.assertGreater(len(raw),CHUNK)
+        def post(path,record):
+            status,out=self.call(path,role='owner',verb='POST',body=json.dumps(record).encode())
+            self.assertEqual(status,200,(path,out));return json.loads(out)
+        group=post('/api/training/groups',dict(name='Parallel upload group',requestId=uuid.uuid4().hex))
+        barrier=threading.Barrier(3)
+        def upload(i):
+            meta=dict(name=f'parallel-{i}.mp4',size=len(raw),fingerprint=hashlib.sha256(raw+bytes([i,37])).hexdigest(),samples=3,group=group['id'])
+            source=post('/api/training/start',meta);key=source['id'];barrier.wait(timeout=15)
+            for offset in range(0,len(raw),CHUNK):
+                part={'bytes':base64.b64encode(raw[offset:offset+CHUNK]).decode()}
+                receipt=post(f'/api/training/chunk/{key}/{offset}',part)
+                self.assertEqual(receipt['received'],min(offset+CHUNK,len(raw)))
+                if offset==0:self.assertEqual(post('/api/training/start',meta)['received'],CHUNK)
+            self.assertEqual((self.data/'mflux-training/sources'/key/'video').read_bytes(),raw)
+            return key
+        with ThreadPoolExecutor(max_workers=3) as pool:ids=list(pool.map(upload,range(3)))
+        self.assertEqual(len(set(ids)),3)
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            status,out=self.call('/api/training',role='owner',verb='GET')
+            self.assertEqual(status,200)
+            state=json.loads(out);chosen=next(g for g in state['groups'] if g['id']==group['id'])
+            items=[s for s in state['sources'] if s['id'] in ids]
+            if len(items)==3 and all(s['status'] in ('ready','error') for s in items):break
+            time.sleep(.25)
+        self.assertEqual(set(chosen['sources']),set(ids));self.assertEqual(chosen['availableCount'],9)
+        self.assertTrue(all(s['status']=='ready' for s in items),[(s['id'],s['status']) for s in items])
+
+class TrainingTransport(unittest.TestCase):
+    """Reuse a separate disposable LAN proxy and upstream Resident."""
     setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
     call=test_lan.ProxyTests.call
     def test_training_both_routes(self):

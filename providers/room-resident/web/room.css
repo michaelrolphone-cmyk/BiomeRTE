@@ -434,3 +434,8 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .training-head{flex-wrap:wrap;gap:6px}.training-head-actions{display:flex;flex-wrap:wrap;gap:5px}
 
 .training-source[hidden]{display:none!important}#training-group-library[aria-pressed=true]{outline:2px solid var(--peach)}
+
+/* One durable visible row per selected video; unrelated rows do not redraw for chunk progress. */
+.training-video-upload-row {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line, #444)}
+.training-video-upload-row p {flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;margin:0}
+.training-video-upload-row button {flex:0 0 auto}

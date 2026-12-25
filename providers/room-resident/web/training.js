@@ -405,39 +405,90 @@ export function mountTraining(api,resourceBudget=()=>null){
       finally{startingRun=false;trainingEstimate()}
     };
   }
+  const uploadQueue=$('#training-video-queue'),uploadQueueStatus=$('#training-video-queue-status'),uploadSubmit=$('#training-upload-submit')||form.querySelector('button');
+  let pendingVideos=[];
+  function updateUploadRow(v){
+    if(!uploadQueue)return;
+    if(!v.row){
+      v.row=node('div');v.row.className='training-video-upload-row';v.label=node('p');v.remove=node('button','Remove');v.remove.type='button';
+      v.remove.onclick=()=>{if(busy)return;pendingVideos=pendingVideos.filter(x=>x!==v);v.row.remove();updateUploadQueue()};v.row.append(v.label,v.remove);uploadQueue.append(v.row);
+    }
+    const mb=(v.file.size/1e6).toFixed(1)+' MB';
+    v.label.textContent=v.file.name+' · '+mb+' · '+(v.destination?' '+v.destination.name+' · ':'')+v.status+(v.received?' · '+Math.round(v.received/v.file.size*100)+'%':'')+(v.error?' · '+v.error:'');
+    v.remove.disabled=busy;
+  }
+  function updateUploadQueue(){
+    if(uploadQueueStatus)uploadQueueStatus.textContent=pendingVideos.length===0?'No videos selected.':pendingVideos.length+' video'+(pendingVideos.length===1?'':'s')+' in upload batch.';
+    for(const v of pendingVideos)updateUploadRow(v)
+  }
+  function collectVideos(){
+    for(const file of Array.from(files.files||[]))if(!pendingVideos.some(v=>v.file===file))pendingVideos.push({file,status:'Ready',received:0,error:''});
+    if(uploadQueue)files.value=''; // Preserve previous selections in the explicit batch.
+    updateUploadQueue()
+  }
+  if(uploadQueue)files.onchange=collectVideos;
   form.onsubmit=async e=>{
-    e.preventDefault();if(busy)return;busy=true;form.querySelector('button').disabled=true;
+    e.preventDefault();if(busy)return;collectVideos();busy=true;uploadSubmit.disabled=true;updateUploadQueue();
     const destination=groups.current();
     try{
-      const videos=Array.from(files.files||[]),photos=Array.from(photoFiles?.files||[]);
+      const videos=[...pendingVideos],photos=Array.from(photoFiles?.files||[]),sampleCount=Number(count.value);
       if(!videos.length&&!photos.length)throw new Error('Select at least one video or photo');
-      const uploads=[];
-      for(const file of videos)uploads.push({file,spec:{name:file.name,size:file.size,fingerprint:await fingerprint(file),samples:Number(count.value),kind:'video'}});
-      if(photos.length){
-        const parts=[];
-        for(const photo of photos)parts.push({name:photo.name,size:photo.size,fingerprint:await fingerprint(photo)});
-        const name=photoName?.value.trim()||('Photos: '+photos[0].name+(photos.length>1?' + '+(photos.length-1)+' more':''));
-        const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(parts))))].map(n=>n.toString(16).padStart(2,'0')).join('');
-        const file=new Blob(photos);uploads.push({file,spec:{name,size:file.size,fingerprint:hash,kind:'photos',files:parts.map(({name,size})=>({name,size}))}});
-      }
-      for(const {file,spec} of uploads){
-        note('Opening '+spec.name+(destination?' for '+destination.name:'')+'…');
-        let source=await post('/api/training/start',{...spec,...(destination?{group:destination.id}:{})});
-        openOnArrival.add(source.id);if(sources.has(source.id))setExpanded(sources.get(source.id),true);
-        while(source.received<file.size){
-          const start=source.received,end=Math.min(file.size,start+chunkBytes),bytes=encode(await file.slice(start,end).arrayBuffer());
-          let failures=0;
-          for(;;){
-            try{source=await post('/api/training/chunk/'+source.id+'/'+start,{bytes});break}
-            catch(err){if(++failures>=3)throw err;await sleep(failures*750)}
+      const total=videos.length+(photos.length?1:0),transferPromises=new Map(),results=[];
+      let settled=0,photoProgress='';
+      const progress=()=>note('Uploading '+total+' source'+(total===1?'':'s')+' in parallel — '+settled+' finished.'+(photoProgress?' '+photoProgress:''));
+      function send(file,spec,dest,report){
+        // The existing server fingerprint and offset receipts are idempotent.
+        // Identical files in one batch share a transfer instead of racing it.
+        const key=JSON.stringify([spec.kind,spec.name,spec.size,spec.fingerprint,spec.samples,dest?.id]);
+        if(transferPromises.has(key))return transferPromises.get(key);
+        const transfer=(async()=>{
+          let source=await post('/api/training/start',{...spec,...(dest?{group:dest.id}:{})});
+          openOnArrival.add(source.id);if(sources.has(source.id))setExpanded(sources.get(source.id),true);
+          report(source.received);
+          while(source.received<file.size){
+            const start=source.received,end=Math.min(file.size,start+chunkBytes),bytes=encode(await file.slice(start,end).arrayBuffer());
+            let failures=0;
+            for(;;){
+              try{source=await post('/api/training/chunk/'+source.id+'/'+start,{bytes});break}
+              catch(err){if(++failures>=3)throw err;await sleep(failures*750)}
+            }
+            report(source.received);
           }
-          note(spec.name+' — '+Math.round(source.received/file.size*100)+'% uploaded');
-        }
-        note(spec.name+' uploaded; '+(spec.kind==='photos'?'preparing photos':'sampling')+' on the Mac.');
-        await refresh();
+          return source;
+        })();
+        transferPromises.set(key,transfer);return transfer;
       }
-    }catch(e){note('Upload paused: '+e.message+'. Select the same files to resume.')}
-    finally{busy=false;form.querySelector('button').disabled=false;await refresh().catch(()=>{})}
+      const tasks=videos.map(async v=>{
+        v.destination=v.destination===undefined?destination:v.destination;
+        v.status='Preparing';v.error='';updateUploadRow(v);
+        try{
+          v.spec=v.spec||{name:v.file.name,size:v.file.size,fingerprint:await fingerprint(v.file),samples:sampleCount,kind:'video'};
+          v.status='Uploading';updateUploadRow(v);
+          await send(v.file,v.spec,v.destination,n=>{v.received=n;updateUploadRow(v)});
+          v.received=v.file.size;v.status='Uploaded; sampling on Mac';updateUploadRow(v);v.done=true;
+          results.push({ok:true,name:v.file.name})
+        }catch(err){v.status='Paused; retry to resume';v.error=err.message;updateUploadRow(v);results.push({ok:false,name:v.file.name,error:err.message})}
+        finally{settled++;progress()}
+      });
+      if(photos.length)tasks.push((async()=>{
+        let name='Photo set';
+        try{
+          const parts=[];
+          for(const photo of photos)parts.push({name:photo.name,size:photo.size,fingerprint:await fingerprint(photo)});
+          name=photoName?.value.trim()||('Photos: '+photos[0].name+(photos.length>1?' + '+(photos.length-1)+' more':''));
+          const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(parts))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+          const file=new Blob(photos),spec={name,size:file.size,fingerprint:hash,kind:'photos',files:parts.map(({name,size})=>({name,size}))};
+          await send(file,spec,destination,n=>{photoProgress=name+' — '+Math.round(n/file.size*100)+'% uploaded.';progress()});if(photoFiles)photoFiles.value='';results.push({ok:true,name});
+        }catch(err){results.push({ok:false,name,error:err.message})}
+        finally{settled++;progress()}
+      })());
+      progress();await Promise.allSettled(tasks);
+      for(const v of videos)if(v.done){v.row?.remove();pendingVideos=pendingVideos.filter(x=>x!==v)}
+      await refresh().catch(()=>{});
+      const succeeded=results.filter(x=>x.ok).length,failed=results.filter(x=>!x.ok);
+      note(succeeded+' of '+total+' sources uploaded; sampling on the Mac.'+(failed.length?' '+failed.length+' paused — '+failed.map(x=>x.name+': '+x.error).join('; ')+'. Tap Upload again to resume remaining videos.':''));
+    }catch(e){note('Upload not started: '+e.message)}
+    finally{busy=false;uploadSubmit.disabled=false;updateUploadQueue();await refresh().catch(()=>{})}
   };
   $('#training-refresh').onclick=()=>{imagePrompt.refresh();scenePrompt.refresh();refresh().catch(e=>note(e.message))};
   $('#training-prepare').onclick=async()=>{try{
