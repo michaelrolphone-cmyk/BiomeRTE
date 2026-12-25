@@ -281,7 +281,12 @@
         <summary>LoRAs — shared transform settings</summary>
         <label>Default photo and video model <select id="training-hf-default-model" disabled><option value="auto">Automatic — newest usable model</option></select></label>
         <p>Applies to both your captures and the resident's captures when final conversion is queued. Choose a model to follow its latest weights, or pin an exact final adapter or checkpoint. Existing conversion jobs keep their original model.</p>
-        <label>Trained adapter weight <input id="training-hf-trained-weight" type="number" step="any" value="1" disabled></label>
+        <label>Default model weight <input id="training-hf-trained-weight" type="number" step="any" value="1" disabled></label>
+        <h4>Ordered LoRA layers</h4>
+        <p>Applied top to bottom to new photo and Z-Image video transformations. Choose Base model above to omit the default trained adapter. An explicit checkpoint test replaces that default slot. Native Wan uses its own model, not these adapters.</p>
+        <label>Add trained adapter <select id="training-hf-stack-model"></select></label>
+        <button id="training-hf-stack-add" type="button" disabled>Add to ordered layers</button>
+        <div id="training-hf-stack-rows" aria-label="Ordered LoRA layers"></div>
         <p>Applies to the selected trained model or checkpoint in future photo and video transformations. 1 is the original weight; 0 removes its influence.</p>
         <h3>Hugging Face LoRAs</h3>
         <label>Hugging Face repository, folder or .safetensors URL <input id="training-hf-url" type="url" value="https://huggingface.co/Alex995647/loras-z-image-turbo/tree/main" placeholder="https://huggingface.co/owner/model/tree/main"></label>

@@ -1,0 +1,58 @@
+import json,sqlite3,tempfile,unittest,tarfile
+from pathlib import Path
+from unittest.mock import patch
+import camera_roll as roll
+import hf_loras,remote_video
+from mflux_jobs import Jobs,atomic_json
+from photo_transform import PhotoJobs,render_result
+from test_photo_transform import capture
+
+class OrderedAdapterStack(unittest.TestCase):
+    def test_trained_and_imported_order_strength_sealed_receipt_and_cuda_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data=Path(tmp);db=sqlite3.connect(data/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            photo="a"*32;capture(db,data,photo);db.commit()
+            trainer=Jobs(data);runids=["b"*32,"c"*32,"d"*32]
+            for i,k in enumerate(runids):
+                f=trainer.jobs/k;f.mkdir(parents=True)
+                atomic_json(f/"manifest.json",dict(id=k,kind="train",status="complete",trigger=("face","hands","disabled")[i]))
+                (f/"adapter.safetensors").write_bytes(bytes([i+1]))
+            jobs=PhotoJobs(data);imported="e"*32;f=jobs.external_loras.folder(imported);f.mkdir()
+            atomic_json(f/"manifest.json",dict(id=imported,repo="owner/test",revision="abc",filename="style.safetensors",sha256="fixture",status="ready"));(f/"adapter.safetensors").write_bytes(b"style")
+            stack=[dict(kind="imported",id=imported,scale=.3),dict(kind="trained",model=runids[1]+":final",scale=.65),dict(kind="primary",scale=1.2),dict(kind="trained",model=runids[2]+":final",scale=1,enabled=False)]
+            settings=jobs.external_loras.save_settings(dict(defaultModel=runids[0]+":final",adapterStack=stack))
+            self.assertEqual([x["kind"] for x in settings["adapterStack"]],["imported","trained","primary","trained"])
+            self.assertEqual(settings["importedLoras"],[dict(id=imported,scale=.3)])
+            self.assertEqual(settings["trainedAdapterWeight"],1.2)
+            with patch.object(jobs,"ensure_worker"):
+                spec=dict(requestId="1"*32,lora=runids[0],variant="rendered")
+                job=jobs.queue_photo(db,photo,spec);folder=jobs.folder(job["id"])
+                self.assertEqual(job["trigger"],"hands, face")
+                self.assertEqual([x["kind"] for x in job["adapterStack"]],["imported","trained","primary"])
+                layers=hf_loras.layers(folder,job,trainer.adapter(runids[0]))
+                self.assertEqual([x[1] for x in layers],[.3,.65,1.2]);self.assertEqual([Path(x[0]).read_bytes() for x in layers],[b"style",bytes([2]),bytes([1])])
+                with patch("photo_transform.run_child") as child:
+                    render_result(jobs,job);argv=child.call_args.args[2];self.assertEqual(argv[-9:],sum((["--lora",str(f),str(s)] for f,s in layers),[]))
+                vid="f"*32;db.execute("INSERT INTO photos VALUES(?,?,?)",(vid,b"poster","renderer"))
+                roll.enqueue(db,vid,1,dict(kind="video",lens="front",frames=2,fps=24,width=1080,height=1920))
+                db.execute("UPDATE renders SET status='ready' WHERE id=?",(vid,));db.commit();(roll.gallery(data)/(vid+".mp4")).write_bytes(b"fixture")
+                v=jobs.queue_video(db,vid,dict(requestId="2"*32,lora=runids[0],variant="rendered",videoBackend="rented-cuda"))
+                vf=jobs.folder(v["id"]);source=vf/"source";source.mkdir()
+                for i in range(v["frames"]):(source/f"{i:06d}.png").write_bytes(b"fixture")
+                for engine in ("rented-cuda","rented-wan"):
+                    archive=vf/(engine+".tar");remote_video.build_bundle(vf,dict(v,videoBackend=engine),trainer.adapter(runids[0]),archive,lambda:None)
+                    with tarfile.open(archive) as tar:
+                        doc=json.load(tar.extractfile("manifest.json"));names=tar.getnames()
+                        if engine=="rented-cuda":
+                            self.assertEqual([x["kind"] for x in doc["adapterStack"]],["imported","trained","primary"])
+                            self.assertIn("trained-loras/"+v["adapterStack"][1]["file"],names)
+                        else:
+                            self.assertNotIn("adapterStack",doc);self.assertFalse(any(x.startswith("trained-loras/") for x in names))
+                jobs.external_loras.save_settings(dict(adapterStack=[dict(kind="primary",scale=.9),dict(kind="trained",model=runids[1]+":final",scale=.2)]))
+                self.assertEqual(jobs.queue_photo(db,photo,spec)["adapterStack"],job["adapterStack"])
+                self.assertEqual(jobs.queue_video(db,vid,dict(requestId="2"*32,lora=runids[0],variant="rendered",videoBackend="rented-cuda"))["adapterStack"],v["adapterStack"])
+                fresh=jobs.queue_photo(db,photo,dict(spec,requestId="3"*32))
+                self.assertEqual([x["scale"] for x in fresh["adapterStack"]],[.9,.2])
+                self.assertEqual(hf_loras.layers(folder,job,trainer.adapter(runids[0])),layers)
+            db.close()

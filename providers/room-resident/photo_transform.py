@@ -85,6 +85,11 @@ class PhotoJobs(Jobs):
             return self.read(key).get("trainedAdapterWeight",1.)
         return self.external_loras.settings()["trainedAdapterWeight"]
 
+    def adapter_stack(self,key,selection,trained_weight):
+        if (self.jobs/key/"manifest.json").is_file():
+            return self.read(key).get("adapterStack")
+        return self.external_loras.resolve_stack(selection,trained_weight)
+
     def prompt_settings(self):
         path=self.root/"default-prompt.json"
         if not path.is_file():return dict(text=DEFAULT_PROMPT,includeTrigger=True)
@@ -365,7 +370,9 @@ class PhotoJobs(Jobs):
         now=time.time()
         selection=self.imported_selection(key,spec)
         trained_weight=self.trained_adapter_weight(key)
-        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,concurrentRental=concurrent,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        stack=self.adapter_stack(key,selection,trained_weight)
+        trigger=hf_loras.combined_trigger(trigger,stack)
+        spec_fields=dict(**ray_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,concurrentRental=concurrent,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
@@ -379,6 +386,7 @@ class PhotoJobs(Jobs):
                 plan=db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0]
                 (path/"recording.json").write_text(plan)
                 self.external_loras.snapshot(selection,path)
+                self.external_loras.snapshot_stack(stack,path)
                 if variant=="rendered":
                     os.link(roll.path(self.data,item),path/'original.mp4')
                     if use_controls:os.link(roll.control_path(self.data,item),path/'original.controls.zip')
@@ -413,6 +421,7 @@ class PhotoJobs(Jobs):
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         selection=self.imported_selection(key,spec)
         trained_weight=self.trained_adapter_weight(key)
+        stack=self.adapter_stack(key,selection,trained_weight)
         source_item=roll.items(db,source_id)
         bundle=control_bundle(self.data,source_item,variant) if source_item and source_item["kind"]=="photo" else None
         use_controls=spec.get("useControls",False)
@@ -423,11 +432,11 @@ class PhotoJobs(Jobs):
             path=self.jobs/key
             if path.exists():
                 job=self._read(self.folder(key))
-                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant=="rendered" else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),bool(job.get("autoPipeline")))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,bool(spec.get("autoPipeline",False))):
+                if (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant=="rendered" else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),job.get("adapterStack"),bool(job.get("autoPipeline")))!=(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,stack,bool(spec.get("autoPipeline",False))):
                     raise ValueError("Transform receipt conflict")
                 return job
             for job in self._records():
-                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant=="rendered" else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),bool(job.get("autoPipeline")))==(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,bool(spec.get("autoPipeline",False))):return job
+                if job["status"] in ACTIVE and (job["sourceCaptureId"],job["sourceVariant"],job.get("lora"),job.get("checkpointTrain"),bool(job.get("checkpointNow")),job.get("requestedCheckpointStep"),job.get("promptText",DEFAULT_PROMPT),job.get("includeTrigger",True),job.get("scenePrompt",DEFAULT_SCENE_PROMPT if variant=="rendered" else None),bool(job.get("useControls")),job.get("depthStrength",.8),job.get("poseStrength",.8),job.get("importedLoras",[]),job.get("trainedAdapterWeight",1.),job.get("adapterStack"),bool(job.get("autoPipeline")))==(source_id,variant,lora,checkpoint_train,checkpoint_now,requested,prompt_text,include_trigger,scene_prompt,use_controls,depth_strength,pose_strength,selection,trained_weight,stack,bool(spec.get("autoPipeline",False))):return job
             item=roll.items(db,source_id)
             if not item or item["kind"]!="photo":raise ValueError("Choose a camera-roll photo")
             if variant=="raw":
@@ -450,6 +459,7 @@ class PhotoJobs(Jobs):
             if checkpoint_train:
                 trainer=Jobs(self.data)
                 checkpoint_target,trigger=self.checkpoint_selection(trainer,checkpoint_train,checkpoint_now,requested)
+            trigger=hf_loras.combined_trigger(trigger,stack)
             # Both variants of a capture use the same test geometry, model,
             # seed, prompt and strength. Original source bytes stay immutable.
             ratio=item["width"]/item["height"]
@@ -458,6 +468,7 @@ class PhotoJobs(Jobs):
             try:
                 (path/"input.jpg").write_bytes(original)
                 self.external_loras.snapshot(selection,path)
+                self.external_loras.snapshot_stack(stack,path)
                 if use_controls:
                     # Snapshot exact aligned hints; never run DepthPro/OpenPose over a prepared map.
                     with zipfile.ZipFile(bundle["path"]) as z:
@@ -470,7 +481,7 @@ class PhotoJobs(Jobs):
                 now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
-                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trainedAdapterWeight=trained_weight,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",
+                    model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",
                     stage=(f"Testing saved checkpoint {checkpoint_target}; training resumes from its latest saved checkpoint" if checkpoint_now else f"Checkpoint {checkpoint_target} selected; waiting for safe training handoff" if requested is not None else f"Waiting for training checkpoint {checkpoint_target}") if checkpoint_train else "Queued for photorealistic conversion",error="",stopRequested=False)
                 atomic_json(path/"manifest.json",job)
             except BaseException:
@@ -633,7 +644,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),trainedAdapterWeight=job.get("trainedAdapterWeight",1.),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),trainedAdapterWeight=job.get("trainedAdapterWeight",1.),adapterStack=job.get("adapterStack"),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces

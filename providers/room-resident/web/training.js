@@ -615,7 +615,39 @@ export function mountImportedLoras(api){
   const $=id=>document.getElementById(id);
   const panel=$('training-hf-panel');if(!panel)return {setActive(){},refresh(){}};
   const url=$('training-hf-url'),browse=$('training-hf-browse'),filter=$('training-hf-filter'),files=$('training-hf-files'),download=$('training-hf-import'),status=$('training-hf-status'),rows=$('training-hf-rows'),save=$('training-hf-save'),receipt=$('training-hf-receipt'),trainedWeight=$('training-hf-trained-weight'),defaultModel=$('training-hf-default-model');
-  let choices=[],catalog=[],selection=new Map(),weight=1,model='auto',modelOptions=[],modelSignature='',loaded=false,dirty=false,saving=false,active=false,poll,loading=null,signature='';
+  const stackRows=$('training-hf-stack-rows'),stackModel=$('training-hf-stack-model'),stackAdd=$('training-hf-stack-add');
+  let choices=[],catalog=[],selection=new Map(),weight=1,model='auto',modelOptions=[],modelSignature='',loaded=false,dirty=false,saving=false,active=false,poll,loading=null,signature='',stack=[],stackSignature='',importedInputs=new Map();
+  function legacyStack(){return [{kind:'primary',scale:weight,enabled:true},...[...selection].filter(([,v])=>v.enabled).map(([id,v])=>({kind:'imported',id,scale:v.scale,enabled:true}))]}
+  function syncStack(){
+    if(!stackRows)return;
+    const known=new Set();
+    for(const v of stack){
+      if(v.kind==='primary')v.scale=weight;
+      if(v.kind==='imported'){const selected=selection.get(v.id);v.enabled=!!selected?.enabled;if(selected)v.scale=selected.scale;known.add(v.id)}
+    }
+    for(const [id,v] of selection)if(v.enabled&&!known.has(id))stack.push({kind:'imported',id,scale:v.scale,enabled:true});
+  }
+  function drawStack(){
+    if(!stackRows)return;
+    stackRows.replaceChildren();
+    const labelFor=model=>modelOptions.find(v=>v.value===model)?.label||model;
+    stack.forEach((layer,index)=>{
+      const row=document.createElement('div');row.className='media-hf-row';
+      const title=document.createElement('strong');title.textContent=(index+1)+'. '+(layer.kind==='primary'?'Default model — '+labelFor(model):layer.kind==='trained'?labelFor(layer.model):catalog.find(v=>v.id===layer.id)?.filename||layer.id);row.append(title);
+      if(layer.kind!=='primary'){
+        const label=document.createElement('label'),enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=layer.enabled!==false;enabled.disabled=!loaded||saving;label.append(enabled,document.createTextNode(' Enabled'));row.append(label);
+        enabled.onchange=()=>{layer.enabled=enabled.checked;if(layer.kind==='imported'){const v=selection.get(layer.id)||{scale:layer.scale};v.enabled=enabled.checked;selection.set(layer.id,v)}dirty=true;draw(true)};
+      }
+      const sl=document.createElement('label');sl.textContent='Strength ';const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(layer.scale);scale.disabled=!loaded||saving;sl.append(scale);row.append(sl);
+      scale.oninput=()=>{layer.scale=scale.valueAsNumber;if(layer.kind==='primary'){weight=layer.scale;trainedWeight.value=String(weight)}if(layer.kind==='imported'){const val=selection.get(layer.id);if(val)val.scale=layer.scale;const input=importedInputs.get(layer.id);if(input)input.value=String(layer.scale)}dirty=true;updateSave()};
+      for(const [text,delta] of [['Move up',-1],['Move down',1]]){
+        const b=document.createElement('button');b.type='button';b.textContent=text;b.disabled=saving||index+delta<0||index+delta>=stack.length;b.onclick=()=>{[stack[index],stack[index+delta]]=[stack[index+delta],stack[index]];dirty=true;drawStack();updateSave()};row.append(b)
+      }
+      if(layer.kind!=='primary'){const remove=document.createElement('button');remove.type='button';remove.textContent='Remove layer';remove.disabled=saving;remove.onclick=()=>{if(layer.kind==='imported'){const v=selection.get(layer.id);if(v)v.enabled=false}stack.splice(index,1);dirty=true;draw(true)};row.append(remove)}
+      stackRows.append(row);
+    });
+    if(stackAdd)stackAdd.disabled=!loaded||saving||!stackModel?.value;
+  }
   const get=async(path)=>(await api(path)).json();
   const post=async(path,body)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   function listFiles(){
@@ -632,42 +664,48 @@ export function mountImportedLoras(api){
     const sig=JSON.stringify(visible);
     if(sig!==modelSignature){modelSignature=sig;defaultModel.replaceChildren(...visible.map(x=>{const o=document.createElement('option');o.value=x.value;o.textContent=x.label;return o}))}
     defaultModel.value=model;
+    if(stackModel){
+      const next=JSON.stringify(options.filter(x=>x.value!=='auto'&&x.value!=='base'));
+      if(next!==stackSignature){stackSignature=next;const old=stackModel.value;stackModel.replaceChildren(...JSON.parse(next).map(x=>{const o=document.createElement('option');o.value=x.value;o.textContent=x.label;return o}));if(JSON.parse(next).some(x=>x.value===old))stackModel.value=old;else if(JSON.parse(next).length)stackModel.value=JSON.parse(next)[0].value}
+    }
   }
   function updateSave(){if(defaultModel)defaultModel.disabled=!loaded||saving;trainedWeight.disabled=!loaded||saving;save.disabled=!loaded||!dirty||saving;receipt.textContent=saving?'Saving shared settings…':dirty?'Unsaved changes — tap Save shared LoRA settings.':loaded?'Saved · trained weight '+weight+' · '+[...selection.values()].filter(v=>v.enabled).length+' active imported LoRAs.':'Loading shared settings…'}
   function draw(force=false){
-    const next=JSON.stringify(catalog);if(!force&&next===signature)return;signature=next;rows.replaceChildren();
+    const next=JSON.stringify(catalog);if(!force&&next===signature)return;signature=next;rows.replaceChildren();importedInputs.clear();
     if(!catalog.length){const p=document.createElement('p');p.textContent='No downloaded adapters yet.';rows.append(p)}
     for(const item of catalog){
       const row=document.createElement('div');row.className='media-hf-row';
-      const selected=selection.get(item.id)||{enabled:false,scale:1};selection.set(item.id,selected);
+      const selected=selection.get(item.id)||{enabled:false,scale:stack.find(v=>v.kind==='imported'&&v.id===item.id)?.scale??1};selection.set(item.id,selected);
       const label=document.createElement('label'),checked=document.createElement('input');checked.type='checkbox';checked.checked=selected.enabled;checked.disabled=!loaded||item.status!=='ready'||saving;label.append(checked,document.createTextNode(' '+item.filename));row.append(label);
       const progress=document.createElement('p');progress.textContent=item.status==='ready'?'Downloaded · '+item.repo+(item.bytes!=null?' · '+(item.bytes/1e6).toFixed(1)+' MB':''):item.stage+(item.error?' · '+item.error:'');row.append(progress);
-      const sl=document.createElement('label');sl.textContent='Strength ';const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(selected.scale);scale.disabled=checked.disabled;
-      checked.onchange=()=>{selected.enabled=checked.checked;dirty=true;updateSave()};
-      scale.oninput=()=>{selected.scale=scale.valueAsNumber;dirty=true;updateSave()};sl.append(scale);row.append(sl);rows.append(row);
+      const sl=document.createElement('label');sl.textContent='Strength ';const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(selected.scale);scale.disabled=checked.disabled;importedInputs.set(item.id,scale);
+      checked.onchange=()=>{selected.enabled=checked.checked;syncStack();dirty=true;drawStack();updateSave()};
+      scale.oninput=()=>{selected.scale=scale.valueAsNumber;syncStack();dirty=true;drawStack();updateSave()};sl.append(scale);row.append(sl);rows.append(row);
     }
-    updateSave();
+    syncStack();drawStack();updateSave();
   }
   async function refresh(){
     if(loading)return loading;
     loading=(async()=>{try{
       const [items,settings]=await Promise.all([get('/api/lora'),get('/api/lora/settings')]);
-      catalog=items;modelOptions=settings.defaultModelOptions||modelOptions;if(!dirty&&!saving){model=settings.defaultModel??"auto";drawModels();const old=JSON.stringify([...selection].filter(([,v])=>v.enabled));const chosen=(settings.importedLoras||[]).map(v=>[v.id,{enabled:true,scale:v.scale}]);const savedWeight=settings.trainedAdapterWeight??1;const changed=old!==JSON.stringify(chosen)||!loaded;if(changed)selection=new Map(chosen);if(savedWeight!==weight||!loaded){weight=savedWeight;trainedWeight.value=String(weight)}loaded=true;draw(changed);updateSave()}else{drawModels();draw();}
+      catalog=items;modelOptions=settings.defaultModelOptions||modelOptions;if(!dirty&&!saving){model=settings.defaultModel??"auto";drawModels();const old=JSON.stringify([...selection].filter(([,v])=>v.enabled));const chosen=(settings.importedLoras||[]).map(v=>[v.id,{enabled:true,scale:v.scale}]);const savedWeight=settings.trainedAdapterWeight??1;const changed=old!==JSON.stringify(chosen)||!loaded;if(changed)selection=new Map(chosen);if(savedWeight!==weight||!loaded){weight=savedWeight;trainedWeight.value=String(weight)}if(stackRows){const fresh=settings.adapterStack||legacyStack();if(JSON.stringify(stack)!==JSON.stringify(fresh)||!loaded){stack=structuredClone(fresh);loaded=true;draw(true)}else{loaded=true;draw(changed)}}else{loaded=true;draw(changed)}updateSave()}else{drawModels();draw();}
     }catch(e){status.textContent='Could not load LoRA library: '+e.message}})();
     try{await loading}finally{loading=null}
   }
-  trainedWeight.oninput=()=>{weight=trainedWeight.valueAsNumber;dirty=true;updateSave()};
-  if(defaultModel)defaultModel.onchange=()=>{model=defaultModel.value;dirty=true;updateSave()};
+  trainedWeight.oninput=()=>{weight=trainedWeight.valueAsNumber;syncStack();dirty=true;drawStack();updateSave()};
+  if(stackModel)stackModel.onchange=()=>{if(stackAdd)stackAdd.disabled=!loaded||saving||!stackModel.value};
+  if(stackAdd)stackAdd.onclick=()=>{if(!stackModel.value)return;stack.push({kind:'trained',model:stackModel.value,scale:1,enabled:true});dirty=true;drawStack();updateSave()};
+  if(defaultModel)defaultModel.onchange=()=>{model=defaultModel.value;dirty=true;drawStack();updateSave()};
   filter.oninput=listFiles;
   browse.onclick=async()=>{browse.disabled=true;status.textContent='Finding available adapters…';try{const r=await post('/api/lora/browse',{url:url.value});choices=r.files||[];filter.value='';listFiles();status.textContent='Found '+choices.length+' files in '+r.repo+'. Select one to download.'}catch(e){status.textContent='Lookup failed: '+e.message}finally{browse.disabled=false}};
   download.onclick=async()=>{if(!files.value)return;download.disabled=true;status.textContent='Queueing selected adapter…';try{const r=await post('/api/lora/import',{url:files.value});status.textContent=r.stage+': '+r.filename;await refresh()}catch(e){status.textContent='Download not confirmed: '+e.message}finally{download.disabled=!files.value}};
   save.onclick=async()=>{if(!loaded||!dirty||saving)return;const importedLoras=[...selection].filter(([,v])=>v.enabled).map(([id,v])=>({id,scale:v.scale}));
     if(!Number.isFinite(weight)){receipt.textContent='Enter a numeric trained adapter weight.';return}
-    if(importedLoras.some(x=>!Number.isFinite(x.scale))){receipt.textContent='Enter a numeric strength for each selected adapter.';return}
+    if((stackRows&&stack.some(x=>!Number.isFinite(x.scale)))||importedLoras.some(x=>!Number.isFinite(x.scale))){receipt.textContent='Enter a numeric strength for each selected adapter.';return}
     saving=true;draw(true);
-    try{const r=await post('/api/lora/settings',{importedLoras,trainedAdapterWeight:weight,defaultModel:model});selection=new Map(r.importedLoras.map(v=>[v.id,{enabled:true,scale:v.scale}]));weight=r.trainedAdapterWeight??1;trainedWeight.value=String(weight);model=r.defaultModel??model;drawModels();dirty=false}
+    try{const r=await post('/api/lora/settings',{importedLoras,trainedAdapterWeight:weight,defaultModel:model,...(stackRows?{adapterStack:stack}:{})});if(stackRows)stack=r.adapterStack||stack;selection=new Map(r.importedLoras.map(v=>[v.id,{enabled:true,scale:v.scale}]));weight=r.trainedAdapterWeight??1;trainedWeight.value=String(weight);model=r.defaultModel??model;drawModels();dirty=false}
     catch(e){saving=false;draw(true);receipt.textContent='Settings not saved: '+e.message;return}
-    saving=false;draw(true);receipt.textContent='Saved default photo/video model, trained weight '+weight+' and imported LoRAs.'};
+    saving=false;draw(true);receipt.textContent=stackRows?'Saved ordered adapter stack for new photo and video jobs.':'Saved default photo/video model, trained weight '+weight+' and imported LoRAs.'};
   return {refresh,setActive(value){active=value;clearInterval(poll);if(active){refresh();poll=setInterval(refresh,4000)}}};
 }
 

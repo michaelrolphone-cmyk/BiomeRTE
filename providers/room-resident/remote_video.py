@@ -26,6 +26,8 @@ def build_bundle(path,job,adapter,archive,check):
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
+    if is_cuda and job.get("adapterStack") is not None:
+        manifest["adapterStack"]=[{k:v[k] for k in ("kind","scale","id","file") if k in v} for v in job["adapterStack"]]
     if job.get("raySourceJob"):manifest["rayTraceFirst"]=False
     entries=[]
     if job.get("rayTraceFirst") and not job.get("raySourceJob"):
@@ -43,6 +45,11 @@ def build_bundle(path,job,adapter,archive,check):
         count=min(valid_frames(path/"generated",job),int(job.get("remoteFramesCompleted",0)))
         entries.extend((path/"generated"/f"{i:06d}.png",f"generated/{i:06d}.png") for i in range(count))
         if adapter:entries.append((Path(adapter),"primary.safetensors"))
+        for v in manifest.get("adapterStack",[]):
+            if v["kind"]=="trained":
+                name=v["file"]
+                if not re.fullmatch(r"\d+\.safetensors",name):raise ValueError("Invalid queued trained adapter filename")
+                entries.append((path/"trained-loras"/name,"trained-loras/"+name))
         for v in manifest["importedLoras"]:
             from mflux_jobs import check_id
             name=check_id(v["id"])+".safetensors";entries.append((path/"imported-loras"/name,"imported-loras/"+name))

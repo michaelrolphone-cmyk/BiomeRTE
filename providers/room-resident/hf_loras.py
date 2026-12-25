@@ -106,6 +106,82 @@ class Library:
             if j["status"]!="ready" or not (self.folder(j["id"])/"adapter.safetensors").is_file():raise ValueError("Selected adapter download is not complete")
             out.append(dict(id=j["id"],scale=scale,repo=j["repo"],revision=j["revision"],filename=j["filename"],sha256=j["sha256"]))
         return out
+    def normalize_stack(self,rows):
+        if not isinstance(rows,list):raise ValueError("Choose ordered LoRA layers")
+        out=[]
+        for row in rows:
+            if not isinstance(row,dict):raise ValueError("Choose an adapter layer")
+            kind=row.get("kind");scale=adapter_weight(row.get("scale",1.));enabled=row.get("enabled",True)
+            if type(enabled)!=bool:raise ValueError("Choose whether the layer is enabled")
+            v=dict(kind=kind,scale=scale,enabled=enabled)
+            if kind=="primary":
+                # A primary slot represents the default model or explicit checkpoint test.
+                pass
+            elif kind=="trained":
+                model=row.get("model")
+                if not isinstance(model,str) or ":" not in model:raise ValueError("Choose a trained adapter")
+                if enabled:
+                    from auto_media_pipeline import adapter_spec
+                    if not adapter_spec(self.root.parent,model):raise ValueError("Choose an available trained adapter")
+                v["model"]=model
+            elif kind=="imported":
+                v["id"]=check_id(row.get("id"))
+                if enabled:self.selection([dict(id=v["id"],scale=scale)])
+            else:raise ValueError("Choose a recognized adapter layer")
+            out.append(v)
+        if sum(v["kind"]=="primary" for v in out)>1:raise ValueError("The default-model slot may appear once")
+        return out
+
+    def reconcile_stack(self,rows,selection,weight):
+        # Older API clients may still update their legacy imported selection;
+        # preserve the positions of unchanged rows and append newly selected imports.
+        imported={v["id"]:v["scale"] for v in selection};seen=set();out=[]
+        for row in rows:
+            row=dict(row)
+            if row["kind"]=="primary":row["scale"]=weight
+            elif row["kind"]=="imported":
+                uid=row["id"]
+                if uid in imported:row.update(scale=imported[uid],enabled=True);seen.add(uid)
+                else:row["enabled"]=False
+            out.append(row)
+        out.extend(dict(kind="imported",id=uid,scale=scale,enabled=True) for uid,scale in imported.items() if uid not in seen)
+        return out
+
+    def resolve_stack(self,selection,weight):
+        settings=self.settings()
+        if "adapterStack" not in settings:return None
+        rows=self.reconcile_stack(settings["adapterStack"],selection,weight)
+        from auto_media_pipeline import adapter_spec
+        from mflux_jobs import Jobs,checkpoints
+        trainer=Jobs(self.root.parent);resolved=[]
+        for row in rows:
+            if not row.get("enabled",True):continue
+            kind=row["kind"];out=dict(kind=kind,scale=row["scale"])
+            if kind=="imported":out["id"]=row["id"]
+            elif kind=="trained":
+                spec=adapter_spec(self.root.parent,row["model"])
+                run=spec.get("lora") or spec.get("checkpointTrain")
+                if not run:raise ValueError("Trained adapter not available")
+                out.update(model=row["model"],runId=run,checkpointStep=spec.get("checkpointStep"),trigger=trainer.read(run).get("trigger",""),file=f"{len(resolved):06d}.safetensors")
+                if out["checkpointStep"] is not None and not any(x[0]==out["checkpointStep"] for x in checkpoints(trainer.folder(run))):raise ValueError("Saved adapter checkpoint unavailable")
+            resolved.append(out)
+        return resolved
+
+    def snapshot_stack(self,stack,path):
+        if stack is None:return
+        from mflux_jobs import Jobs,checkpoints,extract_checkpoint_adapter
+        trainer=Jobs(self.root.parent);folder=path/"trained-loras"
+        for row in stack:
+            if row["kind"]!="trained":continue
+            folder.mkdir(exist_ok=True)
+            dst=folder/row["file"]
+            if dst.exists():continue
+            if row["checkpointStep"] is None:os.link(trainer.adapter(row["runId"]),dst)
+            else:
+                saved=next((x for x in checkpoints(trainer.folder(row["runId"])) if x[0]==row["checkpointStep"]),None)
+                if saved is None:raise ValueError("Saved adapter checkpoint unavailable")
+                extract_checkpoint_adapter(saved,dst)
+
     def settings(self):
         path=self.root/"transform-settings.json"
         if not path.is_file():return dict(importedLoras=[],trainedAdapterWeight=1.,defaultModel="auto")
@@ -127,6 +203,14 @@ class Library:
                 from auto_media_pipeline import adapter_spec
                 value=spec["defaultModel"];adapter_spec(self.root.parent,value)
                 result["defaultModel"]=value
+            if "adapterStack" in spec:
+                rows=self.normalize_stack(spec["adapterStack"])
+                result["adapterStack"]=rows
+                result["importedLoras"]=[dict(id=v["id"],scale=v["scale"]) for v in rows if v["kind"]=="imported" and v["enabled"]]
+                primary=next((v for v in rows if v["kind"]=="primary"),None)
+                if primary:result["trainedAdapterWeight"]=primary["scale"]
+            elif "adapterStack" in result and ("importedLoras" in spec or "trainedAdapterWeight" in spec):
+                result["adapterStack"]=self.reconcile_stack(result["adapterStack"],result["importedLoras"],result["trainedAdapterWeight"])
             atomic_json(self.root/"transform-settings.json",result)
         return result
     def snapshot(self,selection,path):
@@ -140,7 +224,32 @@ def adapter_weight(value):
     if type(value) not in (int,float) or not math.isfinite(value):raise ValueError("Trained adapter weight must be a finite number")
     return value
 
+def combined_trigger(primary,stack):
+    if stack is None:return primary
+    tokens=[]
+    for row in stack:
+        token=primary if row["kind"]=="primary" else row.get("trigger","")
+        if token and token not in tokens:tokens.append(token)
+    return ", ".join(tokens)
+
 def layers(folder,job,primary=None):
+    stack=job.get("adapterStack")
+    if stack is not None:
+        rows=[]
+        for v in stack:
+            kind=v["kind"]
+            if kind=="primary":
+                if primary:rows.append((str(primary),adapter_weight(v["scale"])))
+                continue
+            if kind=="imported":f=folder/"imported-loras"/(check_id(v["id"])+".safetensors")
+            elif kind=="trained":
+                name=v["file"]
+                if not re.fullmatch(r"\d+\.safetensors",name):raise ValueError("Invalid queued trained adapter filename")
+                f=folder/"trained-loras"/name
+            else:raise ValueError("Invalid queued adapter layer")
+            if not f.is_file():raise ValueError("Queued LoRA snapshot is missing")
+            rows.append((str(f),adapter_weight(v["scale"])))
+        return rows
     rows=[(str(primary),adapter_weight(job.get("trainedAdapterWeight",1.)))] if primary else []
     for v in job.get("importedLoras",[]):
         f=folder/"imported-loras"/(check_id(v["id"])+".safetensors")
