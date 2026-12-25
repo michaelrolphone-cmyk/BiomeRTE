@@ -5,8 +5,8 @@ export function mountTraining(api,resourceBudget=()=>null){
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null;
   const sources=new Map(),edits=new Set(),errors=new Map();
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
-  const post=async(path,obj)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
-  const get=async path=>(await api(path)).json();
+  const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
+  const get=async path=>(await api(path,{signal:undefined})).json();
   const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api);
   const note=text=>{status.textContent=text};
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -141,14 +141,10 @@ export function mountTraining(api,resourceBudget=()=>null){
       if(v.describing)return;v.describing=true;describe.disabled=true;feedback('Saving edits and updating caption queue…');
       try{
         if(v.contextDirty||context.value!==v.contextSaved)await saveContext();await flush();
-        const data=await get('/api/training');const source=data.sources.find(x=>x.id===s.id);
-        if(!source)throw Error('Video no longer available');
-        const existing=source.captionJob||{},active=['queued','running','paused'].includes(existing.status);
-        const job=active?await post('/api/training/caption-control/'+s.id,{paused:false}):await post('/api/training/describe/'+s.id,{});
-        const kept=source.frames.filter(f=>f.selected&&f.caption.trim()).length;
-        feedback((active?'Caption queue updated':'Caption batch started')+': '+job.pending.length+' selected blanks remaining (including current); '+kept+' existing captions kept. '+(job.status==='complete'?'Nothing else to describe.':'The current inference is not restarted.'));
-        applyJob(job,source);await refresh();
-      }catch(e){feedback('Caption queue not updated: '+e.message,true)}
+        const job=await post('/api/training/describe/'+s.id,{});
+        feedback('Caption queue saved: '+job.pending.length+' selected blanks remaining (including current). Existing captions are kept. '+(job.status==='complete'?'Nothing else to describe.':'The current inference is not restarted.'));
+        applyJob(job,v.source);refresh().catch(()=>{});
+      }catch(e){feedback('Caption queue receipt not confirmed: '+e.message+'. Retry safely; the existing batch and captions are kept.',true)}
       finally{v.describing=false;describe.disabled=false}
     };
     pause.onclick=async()=>{feedback('Requesting pause after the current inference…');try{await flush();pause.disabled=true;const job=await post('/api/training/caption-control/'+s.id,{paused:true});feedback(job.current!==undefined?'Pause requested. Current frame '+(job.current+1)+' will finish; no next frame will start.':'Paused. No new captions will start until you resume.');applyJob(job);await refresh()}catch(e){feedback('Pause not saved: '+e.message,true)}finally{pause.disabled=false}};

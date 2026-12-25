@@ -275,7 +275,8 @@ class TrainingLibrary:
             if r['status']!='ready':raise ValueError('Sampling not complete')
             job=r.get('captionJob') or {}
             if job.get('status') in ('queued','running','paused'):
-                return job
+                # Start/update is one atomic operation, safe to retry after an uncertain receipt.
+                return self.caption_control(key,dict(paused=False))
             # A deliberate owner click snapshots the selected empty captions.
             # Later deselection, manual editing or rotation invalidates only
             # that frame's stale result, never unrelated frames.

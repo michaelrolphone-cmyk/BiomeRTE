@@ -57,7 +57,7 @@ class CaptionSelection(unittest.TestCase):
             self.assertEqual(record['captionJob']['status'],'paused');self.assertEqual(record['captionJob']['skipped'],2);self.assertFalse(lib.priority.is_set())
             self.assertEqual(record['frames'][0]['caption'],'');self.assertEqual(len(calls),1)
             lib.context(key,{'context':'Updated scene'});lib.edit(key,3,dict(caption=''))
-            job=lib.caption_control(key,{'paused':False});self.assertEqual([x['index'] for x in job['pending']],[2,3])
+            job=lib.describe(key);self.assertEqual([x['index'] for x in job['pending']],[2,3])
             for _ in range(100):
                 record=lib._read(path)
                 if record['captionJob']['status']=='complete':break
