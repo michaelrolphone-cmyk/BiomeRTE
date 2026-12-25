@@ -241,6 +241,43 @@ class PhotoJobs(Jobs):
         result["workProgress"]=metrics
         return result
 
+    def resume_rented_video(self, key, source_id):
+        """Explicitly resume the same immutable rental test; retain all work."""
+        with self.lock():
+            path=self.folder(check_id(key));job=self._read(path)
+            if job.get("sourceCaptureId")!=check_id(source_id) or job.get("transformKind")!="video" or job.get("videoBackend") not in ("rented-cuda","rented-wan"):
+                raise ValueError("Choose an existing rented video test")
+            if job["status"] in ACTIVE:return job
+            if job["status"] not in ("failed","stopped"):raise ValueError("Choose a stopped or failed rented video test")
+            from vast_compute import Lease,Settings
+            lease=Lease(Settings(self.data),path);row=lease.read()
+            if row and row.get("state")!="released":raise ValueError("Previous rental must be reconciled before retry")
+            attempt=len(job.get("remoteAttempts",[]))+1
+            history=path/"remote-attempts"/str(attempt)
+            history.mkdir(parents=True,exist_ok=True)
+            # Preserve locally produced fallback outputs, not as native/CUDA inference results.
+            # The verified CUDA prefix is safe for temporal continuation.
+            count=int(job.get("remoteFramesCompleted",0)) if job["videoBackend"]=="rented-cuda" else 0
+            generated=path/"generated"
+            for f in generated.glob("*"):
+                if f.is_file() and (not f.stem.isdecimal() or int(f.stem)>=count):
+                    dest=history/"generated"/f.name;dest.parent.mkdir(exist_ok=True)
+                    if not dest.exists():f.replace(dest)
+            if job["videoBackend"]=="rented-wan":
+                native=path/"native-remote-frames"
+                if native.is_dir():
+                    dest=history/"native-remote-frames"
+                    if not dest.exists():native.replace(dest)
+            record={k:job.get(k) for k in ("status","error","remoteFailure","actualVideoBackend","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteFramesCompleted")}
+            if row:record["leaseId"]=row.get("id")
+            job.setdefault("remoteAttempts",[]).append(record)
+            for k in ("actualVideoBackend","remoteFailure","remoteComputeCostEstimate","remoteDurationSeconds","remoteLeaseSeconds","remoteLeaseReleased","transport"):
+                job.pop(k,None)
+            job.update(status="queued",executionBackend="rented",error="",stopRequested=False,remoteFramesCompleted=count,stage="Resuming the same rented video test",updated=time.time())
+            atomic_json(path/"manifest.json",job)
+        self.ensure_worker()
+        return job
+
     def queue_video(self,db,source_id,spec):
         import video_transform as video
         key=check_id(spec.get("requestId"));source_id=check_id(source_id)

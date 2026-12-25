@@ -53,6 +53,10 @@ def main(folder):
         image.color_mode='RGB'
         image.color_depth='8'
         image.compression=20
+    resume_until=max(plan['resume'],plan.get('skipFrames',0))
+    if (folder/'ray-resume.json').is_file():
+        import remote_cycles
+        resume_until=max(resume_until,remote_cycles.verify_ray_resume(folder,plan))
     for i in range(frames):
         source=folder/f'{i}.bin'
         # The parent supervises producer failure, process exit and cancellation.
@@ -60,7 +64,7 @@ def main(folder):
         while not source.exists():
             time.sleep(.12)
         dest=folder/f'{i:06d}{ext}'
-        if i < max(plan['resume'],plan.get('skipFrames',0)):
+        if i < resume_until:
             scene.apply_frame(source,i)
         else:
             tmp=folder/('frame'+ext)

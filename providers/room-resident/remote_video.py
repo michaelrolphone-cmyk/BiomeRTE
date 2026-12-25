@@ -31,6 +31,7 @@ def build_bundle(path,job,adapter,archive,check):
     if job.get("rayTraceFirst") and not job.get("raySourceJob"):
         import remote_cycles
         entries.extend(remote_cycles.bundle_entries(path))
+        entries.extend(remote_cycles.partial_bundle_entries(path,job))
     else:
         for i in range(job["frames"]):
             entries.append((src/f"{i:06d}.png",f"source/{i:06d}.png"))
@@ -38,6 +39,9 @@ def build_bundle(path,job,adapter,archive,check):
                 for name in ("depth","pose"):
                     entries.append((src/f"{i:06d}.{name}.png",f"source/{i:06d}.{name}.png"))
     if is_cuda:
+        # Restored CUDA outputs seed the same temporal continuation.
+        count=min(valid_frames(path/"generated",job),int(job.get("remoteFramesCompleted",0)))
+        entries.extend((path/"generated"/f"{i:06d}.png",f"generated/{i:06d}.png") for i in range(count))
         if adapter:entries.append((Path(adapter),"primary.safetensors"))
         for v in manifest["importedLoras"]:
             from mflux_jobs import check_id
@@ -228,7 +232,14 @@ def execute(jobs,job):
             profile=dict(purpose="video",allowConcurrent=job.get("concurrentRental",False),networkGB=(model_bytes+total+output_bytes)/1e9,
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
-            if row and row["state"]=="released":raise vast.CloudUnavailable("Previous rental already ended")
+            if row and row["state"]=="released":
+                history=path/"released-rentals";history.mkdir(exist_ok=True)
+                receipt=history/(str(row.get("id") or row["label"])+".json")
+                if receipt.exists():
+                    if json.loads(receipt.read_text())!=row:raise ValueError("Released rental receipt conflict")
+                    lease.receipt.unlink()
+                else:lease.receipt.replace(receipt)
+                row=None
             while row is None:
                 check()
                 try:

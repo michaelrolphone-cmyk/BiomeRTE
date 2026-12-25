@@ -158,6 +158,48 @@ def bundle_entries(path):
         entries.append((HERE/name,name))
     return entries
 
+def partial_bundle_entries(path,job):
+    """Carry previously received exact RGB ray frames into a replacement rental."""
+    from PIL import Image
+    base=Path(path);folder=base/"ray-packets";frozen=validate_packets(folder)
+    plan=json.loads((folder/"plan.json").read_text())
+    # Each selected frame with ControlNet requires its original aligned controls.
+    # An RGB-only receipt cannot substitute for those datasets.
+    if plan.get("controlData"):return []
+    start,count=plan["selectStart"],plan["selectFrames"]
+    rows=[];entries=[]
+    for i in range(start,start+count):
+        src=base/"ray-partial"/f"{i:06d}.png"
+        if not src.is_file():break
+        with Image.open(src) as im:
+            if im.mode!="RGB" or im.size!=(job["rayWidth"],job["rayHeight"]):raise ValueError("Partial ray frame dimensions differ")
+            im.verify()
+        rows.append(dict(index=i,bytes=src.stat().st_size,sha256=digest(src)))
+        entries.append((src,"ray-packets/"+src.name))
+    if rows:
+        meta=base/"ray-resume.json"
+        save_json(meta,dict(planDigest=frozen["planDigest"],recordingDigest=frozen["recordingDigest"],frames=rows))
+        entries.append((meta,"ray-packets/ray-resume.json"))
+    return entries
+
+
+def verify_ray_resume(folder,plan):
+    """Validate the resumed frame evidence without changing the frozen plan."""
+    folder=Path(folder);meta=folder/"ray-resume.json"
+    if not meta.is_file():return 0
+    record=json.loads(meta.read_text());frozen=validate_packets(folder)
+    if plan.get("controlData") or record["planDigest"]!=frozen["planDigest"] or record["recordingDigest"]!=frozen["recordingDigest"]:
+        raise ValueError("Partial ray receipt belongs to different settings")
+    start,count=plan["selectStart"],plan["selectFrames"]
+    frames=record["frames"]
+    if len(frames)>count:raise ValueError("Partial ray receipt extends beyond requested clip")
+    for index,row in enumerate(frames,start):
+        f=folder/f"{index:06d}.png"
+        if row["index"]!=index or not f.is_file() or f.stat().st_size!=row["bytes"] or digest(f)!=row["sha256"]:
+            raise ValueError("Partial ray frame failed verification")
+    return start+len(frames)
+
+
 def materialize_sources(path,render_dir,*,expected_device=None):
     """Verify all ray-pass outputs, then expose a complete ordered ML source."""
     from PIL import Image
