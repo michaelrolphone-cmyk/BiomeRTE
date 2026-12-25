@@ -2986,11 +2986,16 @@ def loop(service):
             # A rejected action, occupied hand or stale view cannot erase them.
             memory_only=decision.get('action')=='memory'
             review_only=decision.get('action') in ('review_experience','review_progress')
+            media_query=decision.get('action')=='media_status'
             note_decision={k:decision.pop(k) for k in ('note','remember') if k in decision}
             if memory_only:
                 note_decision.update(action='memory',target=decision.get('target',''))
             try:
-                if review_only:
+                if media_query:
+                    receipt=world.query_media_status(decision.get('target'))
+                    thought.update(result='media status observed',feedback=receipt)
+                    purpose.resident_event(world.s,dict(kind='media status result',eventId=ticket,thoughtId=ticket,operation=receipt['sourceCaptureId'],action='media_status',observation='Capture '+receipt['receiptStatus']+'; '+receipt['processingStage'],confidence='observed',at=now,mediaReceipt=receipt))
+                elif review_only:
                     thought.update(result='progress assessed' if decision.get('action')=='review_progress' else 'experience reviewed',feedback='Cognitive review completed; no physical action needed.')
                 elif memory_only:
                     result=world.vault.apply(note_decision,now)
@@ -3003,14 +3008,14 @@ def loop(service):
                     decision=world.resolve_media_decision(decision)
                     current=world.device.current(now) if world.device.live_observation() and (world.device.ui or {}).get('blocked')!='unavailable' else device
                     decision['view']=android.decision_view(device,current,decision,resident=True)
-                if not memory_only and not review_only and decision['action'] in ('text','read'):
+                if not memory_only and not review_only and not media_query and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.
                     action=uuid.uuid4().hex
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
                     thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
-                elif not memory_only and not review_only:
+                elif not memory_only and not review_only and not media_query:
                     action=world.begin(decision,now,resident=True,observed_android=device)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')

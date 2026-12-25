@@ -46,8 +46,9 @@ ROOM_EFFECTS={
     'practice':('Perform and practice the selected pose.','Pose and practice result.'),
     'routine':('Perform the selected sequence of movements.','Motion sequence and completion result.'),
     'explore':('Explore a new pose or movement sequence and retain successful named explorations.','Repertoire entry and motion result.'),
-    'photo':('Request a photograph with the selected camera. Native Room camera switches Android to the Room app.','New capture when rendering completes; prior app may no longer be in the foreground.'),
-    'video':('Start a timed recording of the actual room scene with the selected camera. Continue moving or perform another action while recording. Android apps are not switched.','Recording progress, followed by a queued render of the actual sampled movements.'),
+    'photo':('Request a photograph with the selected camera. Native Room camera switches Android to the Room app.','Shutter capture ID and processing receipt; usable final media follows ray render, any configured conversion and phone sync.'),
+    'video':('Start a timed recording of the actual room scene with the selected camera. Continue moving or perform another action while recording. Android apps are not switched.','Recording completion creates a processing receipt; usable final media follows ray render, any configured conversion and phone sync.'),
+    'media_status':('Inspect current readiness of an exact existing source or final capture ID. No recording, rerender, app launch or physical action.','Actual ray render, final inference, and phone delivery status and progress for that ID.'),
     'room_read':('Read private Room correspondence.','Read position and incoming messages.'),
     'room_message':('Send a conversational reply or new message directly to the private Room participants. No Android action needed.','Actual Room message receipt; not an external app action.'),
 }
@@ -127,6 +128,8 @@ def schema(available,observation):
             phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed file in mediaCatalog.syncedFiles (table rows follow columns if compacted). Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
+        elif action=='media_status':
+            add(action,(),dynamic_target=True)
         elif action=='room_message':
             fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
             if (observation.get('roomAttachment') or {}).get('id'):

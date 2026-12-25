@@ -1482,7 +1482,9 @@ def apply(s,p,condition,now,book=None):
 def resident_event(s,event):
     mind=s.setdefault('residentMind',{})
     events=mind.setdefault('observations',[])
-    if event.get('operation') and any(e.get('operation')==event['operation'] and e.get('kind')==event.get('kind') for e in events):return
+    if event.get('eventId'):
+        if any(e.get('eventId')==event['eventId'] for e in events):return
+    elif event.get('operation') and any(e.get('operation')==event['operation'] and e.get('kind')==event.get('kind') for e in events):return
     import resident_working_memory
     resident_working_memory.record_outcome(mind,event)
     events.append(deepcopy(event))

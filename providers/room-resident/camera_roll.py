@@ -74,6 +74,7 @@ def init(db):
         id TEXT PRIMARY KEY REFERENCES photos(id), created REAL, recipe TEXT NOT NULL,
         status TEXT NOT NULL, completed INTEGER DEFAULT 0, attempt INTEGER DEFAULT 0,
         error TEXT DEFAULT '', phone INTEGER DEFAULT 0, next_copy REAL DEFAULT 0)""")
+    db.execute("CREATE TABLE IF NOT EXISTS resident_media_receipts(source TEXT PRIMARY KEY,state TEXT NOT NULL)")
     if "priority" not in {x[1] for x in db.execute("PRAGMA table_info(renders)")}:
         db.execute("ALTER TABLE renders ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
 
@@ -91,8 +92,89 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
+
+
+def _pipeline_progress(data,source_id,job_id):
+    """Read only the matching durable worker receipt, not prompts or media."""
+    if data is None or not re.fullmatch(r'[a-f0-9]{32}',job_id):return {}
+    root=Path(data)/'Gallery'/'.mflux-transforms'/'jobs'/job_id
+    try:
+        if any(x.is_symlink() for x in (root,root.parent,root.parent.parent)):return {}
+        job=json.loads((root/'manifest.json').read_text())
+        if job.get('id')!=job_id or job.get('sourceCaptureId')!=source_id:return {}
+    except (OSError,ValueError):return {}
+    result={k:job[k] for k in ('status','stepsCompleted','totalSteps') if k in job}
+    if job.get('transformKind')=='video':
+        generated=root/'generated'
+        count=sum(1 for f in generated.glob('??????.png') if f.stem.isdigit()) if not generated.is_symlink() else 0
+        result['stepsCompleted']=max(count,int(job.get('remoteFramesCompleted') or 0),int(job.get('stepsCompleted') or 0))
+        result['totalSteps']=job.get('frames',result.get('totalSteps'))
+    return result
+
+
+def media_readiness(db,selection,data=None):
+    """A shutter receipt is distinct from downstream render/inference/delivery."""
+    if not isinstance(selection,str):return None
+    match=re.fullmatch(r'([a-f0-9]{32})(?:\.(jpg|mp4))?',selection)
+    if not match:return None
+    row=db.execute("SELECT * FROM renders WHERE id=?",(match[1],)).fetchone()
+    if not row:row=db.execute("SELECT * FROM renders WHERE json_extract(recipe,'$.autoPipelineJob')=?",(match[1],)).fetchone()
+    if not row:return None
+    source=describe(row)
+    if source.get('pipelineFinal') and source.get('sourceCaptureId'):
+        upstream=db.execute("SELECT * FROM renders WHERE id=?",(source['sourceCaptureId'],)).fetchone()
+        if upstream and json.loads(upstream['recipe']).get('autoPipelineJob')==source['id']:source=describe(upstream)
+    final_id=source.get('autoPipelineJob') or source['id']
+    final_row=db.execute("SELECT * FROM renders WHERE id=?",(final_id,)).fetchone()
+    final=describe(final_row) if final_row else None
+    result=dict(sourceCaptureId=source['id'],finalCaptureId=final_id,kind=source['kind'],lens=source['lens'],
+                capturedAt=source['created'],receiptStatus='processing',processingStage='ray render',
+                recorded=True,rayRender=dict(status=source['status'],framesCompleted=source['completed'],framesTotal=source['frames']),
+                finalInference=dict(status='not started' if final_id!=source['id'] else 'not required'),
+                phoneSync=dict(status='not ready'),syncedToPhone=False)
+    if source['status']=='cancelled' or (source.get('renderedDeleted') and (not final or final_id==source['id'])):
+        result.update(receiptStatus='cancelled',processingStage='capture removed')
+    elif source['status']=='failed':
+        result.update(receiptStatus='failed',failure=source.get('error') or 'Ray render failed')
+    elif source['status']!='ready':
+        pass
+    elif final_id!=source['id'] and (not final or final['status']!='ready'):
+        inference=_pipeline_progress(data,source['id'],final_id)
+        if not inference:inference=dict(status='queued' if source.get('autoPipelineQueued') else 'awaiting queue')
+        result.update(processingStage='final inference',finalInference=inference)
+        if source.get('autoPipelineError') or inference.get('status') in ('failed','stopped') or (final and final['status']=='failed'):
+            result.update(receiptStatus='failed',failure=source.get('autoPipelineError') or (final or {}).get('error') or 'Final inference failed')
+            result['finalInference']['status']='failed'
+    elif final and final.get('renderedDeleted'):
+        result.update(receiptStatus='cancelled',processingStage='capture removed')
+    elif final:
+        if final_id!=source['id']:result['finalInference']=dict(status='complete',framesCompleted=final['completed'],framesTotal=final['frames'])
+        result['processingStage']='phone sync'
+        result['phoneSync']=dict(status='delivered' if final['phone'] else 'pending')
+        if final['phone']:
+            result.update(receiptStatus='ready',processingStage='complete',syncedToPhone=True,
+                          file=final_id+('.mp4' if final['kind']=='video' else '.jpg'))
+    return result
+
+
+def tracked_media(db,source_id):
+    db.execute("INSERT OR IGNORE INTO resident_media_receipts(source,state) VALUES(?,?)",(source_id,''))
+
+
+def media_changes(db,data=None):
+    """Persist stage transitions once; progress comes directly from live receipts."""
+    changes=[]
+    for row in db.execute("SELECT source,state FROM resident_media_receipts").fetchall():
+        status=media_readiness(db,row[0],data)
+        if not status:continue
+        identity=json.dumps([status['receiptStatus'],status['processingStage'],status['finalCaptureId'],
+                             status['rayRender']['status'],status['finalInference']['status'],status['phoneSync']['status']])
+        if row[1]==identity:continue
+        db.execute("UPDATE resident_media_receipts SET state=? WHERE source=?",(identity,row[0]))
+        changes.append(status)
+    return changes
 
 
 def synced_filename(db,selection):
@@ -188,11 +270,11 @@ def progress(db,data,items):
     return items
 
 
-def resident_pending(db):
+def resident_pending(db,data=None):
     """All unfinished captures, including rendered items awaiting phone delivery."""
     rows=db.execute("""SELECT r.* FROM renders r WHERE r.status!='cancelled' AND (r.status!='ready' OR r.phone=0)
                           AND NOT coalesce(json_extract(r.recipe,'$.renderedDeleted'),0)
-                          AND NOT EXISTS (SELECT 1 FROM renders f WHERE f.id=json_extract(r.recipe,'$.autoPipelineJob') AND f.status='ready')
+                          AND NOT EXISTS (SELECT 1 FROM renders f WHERE f.id=json_extract(r.recipe,'$.autoPipelineJob') AND f.status='ready' AND f.phone=1)
                        ORDER BY r.created,r.rowid""")
     items=_queue_positions(db,[describe(row) for row in rows])
     result=[]
@@ -202,6 +284,10 @@ def resident_pending(db):
         if item.get('autoPipelineJob') and item['status']=='ready':
             fact.update(status='final inference failed' if item.get('autoPipelineError') else 'final inference pending',finalCaptureId=item['autoPipelineJob'])
         if item['kind']=='video':fact['durationSeconds']=item['frames']/item['fps']
+        readiness=media_readiness(db,item['id'],data)
+        if readiness:
+            fact.update({k:readiness[k] for k in ('sourceCaptureId','finalCaptureId','receiptStatus','processingStage','rayRender','finalInference','phoneSync','syncedToPhone')})
+            if readiness.get('failure'):fact['failure']=readiness['failure']
         result.append(fact)
     return result
 

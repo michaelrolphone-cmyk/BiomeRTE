@@ -538,6 +538,8 @@ class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
     def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False):
         self.lock=threading.RLock()
+        from pathlib import Path
+        self.media_data=Path(path).parent
         self.db=sqlite3.connect(path,check_same_thread=False)
         self.db.row_factory=sqlite3.Row
         self.db.executescript("""
@@ -901,12 +903,29 @@ class World:
         self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,preview,'renderer'))
         roll.enqueue(self.db,uid,record['start'],recipe)
         if preview:self.s.update(photoId=uid,photoSource='renderer')
-        self.s['lastRecording']=dict(id=uid,frames=recipe['frames'],fps=roll.FPS,status='queued',interrupted=interrupted)
+        roll.tracked_media(self.db,uid)
+        self.s['lastRecording']=dict(id=uid,frames=recipe['frames'],fps=roll.FPS,status='queued',receiptStatus='processing',interrupted=interrupted)
         purpose.resident_event(self.s,dict(kind='camera recording result',operation=uid,action='video',target=record['lens'],
-            at=now,confidence='observed',observation='Actual sampled recording queued for rendering.',
+            at=now,confidence='observed',observation='Actual recording sampled; capture receipt is processing until render, configured final inference and phone delivery finish.',
             parameters=dict(frames=recipe['frames'],fps=roll.FPS,interrupted=interrupted)))
         self.journal(now,'Recorded '+str(recipe['frames'])+' frames; video queued')
         self.persist()
+
+    def observe_media_receipts(self,now):
+        changes=roll.media_changes(self.db,self.media_data)
+        for receipt in changes:
+            purpose.resident_event(self.s,dict(kind='media processing receipt',eventId=uuid.uuid4().hex,operation=receipt['sourceCaptureId'],
+                action=receipt['kind'],target=receipt['lens'],at=now,confidence='observed',
+                observation='Capture '+receipt['receiptStatus']+'; '+receipt['processingStage'],
+                mediaReceipt=receipt))
+        # Persist the observation and its checkpoint atomically.
+        if changes:self.persist()
+
+    def query_media_status(self,selection):
+        with self.lock:
+            receipt=roll.media_readiness(self.db,selection,self.media_data)
+            if receipt is None:raise ValueError('No capture with that exact identity')
+            return receipt
 
     def begin(self,d,now,*,resident=False,observed_android=None):
         with self.lock,self.db:
@@ -1111,6 +1130,8 @@ class World:
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
         if a.get('autonomousResident') and a['action']=='phone':
             s['lastOutcome']['meaning']=('not executed' if a.get('notExecuted') else 'input outcome unknown' if a.get('outcomeUncertain') else 'input reported failure' if error else 'input accepted; intended effect not established')
+        if a.get('autonomousResident') and a['action'] in roll.CAPTURES and not error and roll.media_readiness(self.db,a['id'],self.media_data):
+            s['lastOutcome'].update(receiptStatus='processing',meaning='Shutter captured; media is not yet rendered, converted or synced.')
         if a.get('directRoom'):s['lastOutcome']['transport']='room-direct'
         if a['action']=='read' and not error:
             # One Android read may cover both speakers. Only a newly read
@@ -1274,6 +1295,7 @@ class World:
         with self.lock,self.db:
             s=self.s
             self.record_tick(now)
+            self.observe_media_receipts(now)
             dt=max(0,now-s['time'])
             s['time']=now
             a=s['activity']
@@ -1654,6 +1676,7 @@ class World:
                     self.db.execute('INSERT INTO photos VALUES(?,?,?)',(uid,image,source))
                     if source=='renderer' and a.get('recipe'):
                         roll.enqueue(self.db,uid,now,a['recipe'])
+                        if a.get('autonomousResident'):roll.tracked_media(self.db,uid)
                     self.s.update(photoId=uid,photoSource=source)
                     self.db.execute('''DELETE FROM photos WHERE id != ? AND id NOT IN
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
@@ -1716,6 +1739,7 @@ class World:
                 choices.pop('video',None)
                 lenses=self.recording_choices(now)
                 if lenses:choices['video']=lenses
+                if self.db.execute('SELECT 1 FROM renders LIMIT 1').fetchone(): choices['media_status']=[]
             p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
                      available=choices)
             if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
@@ -1841,16 +1865,35 @@ class World:
                 elif media['status']=='ready':media=dict(media,status='final inference failed' if media.get('autoPipelineError') else 'final inference pending')
             if media:
                 p['latestMedia']={k:media[k] for k in ('id','created','kind','lens','status','phone','completed','frames','fps')}
+            if getattr(self,'autonomous_resident',False):
+                # Capture identity is not the same as an available final file.
+                # A new shutter can coexist with earlier processing captures.
+                recording=p.get('lastRecording') or {}
+                if recording.get('id'):
+                    readiness=roll.media_readiness(self.db,recording['id'],self.media_data)
+                    if readiness:p['lastRecording']=dict(recording,status=readiness['receiptStatus'],mediaReceipt=readiness)
+                if latest:
+                    readiness=roll.media_readiness(self.db,latest,self.media_data)
+                    if readiness:
+                        p.setdefault('latestMedia',{})['mediaReceipt']=readiness
+                        if p.get('roomAttachment'):
+                            p['roomAttachment']['receiptStatus']=readiness['receiptStatus']
+                            p['roomAttachment']['meaning']='Exact captured Room item. Its mediaReceipt reports downstream readiness; attaching does not imply a final file is ready.'
+                outcome=p.get('lastOutcome') or {}
+                if outcome.get('action') in roll.CAPTURES and outcome.get('id'):
+                    readiness=roll.media_readiness(self.db,outcome['id'],self.media_data)
+                    if readiness:p['lastOutcome']=dict(outcome,receiptStatus=readiness['receiptStatus'],mediaReceipt=readiness,
+                                                      meaning='Shutter captured; receiptStatus reports usable media, not publication.')
             can_compose=bool(ui and ui.get('canCompose'))
             if getattr(self,'autonomous_resident',False) or can_compose:
                 # Captured, rendering, delivered and published are different facts.
                 # The catalog remains visible even with Android disconnected.
-                ready=self.db.execute("SELECT id,created,recipe FROM renders WHERE status='ready' AND phone=1 ORDER BY created DESC").fetchall()
+                ready=self.db.execute("SELECT id,created,recipe FROM renders WHERE status='ready' AND phone=1 AND json_extract(recipe,'$.autoPipelineJob') IS NULL ORDER BY created DESC").fetchall()
                 p['mediaCatalog']={'supportedEditorPackages':[name for name in ui.get('apps',[]) if name in tiktok.nav.TIKTOK] if can_compose else [],
                     'syncedFiles':[dict(file=row['id']+('.mp4' if json.loads(row['recipe'])['kind']=='video' else '.jpg'),
                                         capturedAt=row['created'],lens=json.loads(row['recipe']).get('lens'),**({'sourceCaptureId':json.loads(row['recipe'])['sourceCaptureId']} if json.loads(row['recipe']).get('pipelineFinal') else {})) for row in ready],
-                    'pendingCaptures':roll.resident_pending(self.db),
-                    'meaning':'A capture has been recorded at capturedAt; pendingCaptures shows actual render/delivery progress, not a new request. queuePosition is the renderer queue order. Synced files are available to the supported editor when Android is connected; neither rendering nor syncing means published.'}
+                    'pendingCaptures':roll.resident_pending(self.db,self.media_data),
+                    'meaning':'Shutter/recording completion is not media readiness. receiptStatus processing covers ray render, configured final inference, then phone sync. pendingCaptures shows current processing and failed captures. syncedFiles lists actual usable files. media_status checks an exact source or final ID without recording again or opening an app. No status is proof of external publication.'}
 
             p['notification']='No unread texts'
             if p['unread']:
