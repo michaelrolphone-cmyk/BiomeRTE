@@ -79,6 +79,9 @@ class RentedVideo(unittest.TestCase):
         with self.assertRaises(vast.CloudUnavailable):lease.create({"id":self.key},profile)
         self.assertEqual(fake.calls,[])
         fake.c=10
+        # A replenished account must not silently clear the shared floor stop.
+        with self.assertRaisesRegex(vast.CloudUnavailable,"latched"):lease.create({"id":self.key},profile)
+        with patch("vast_compute.Client",return_value=fake):self.assertEqual(settings.select("rented")["target"],"rented")
         with patch.object(lease,"start_guard"):row=lease.create({"id":self.key},profile)
         self.assertEqual(row["state"],"active");self.assertTrue(row["label"].startswith("room-video-"))
         self.assertEqual(len(fake.calls),1)

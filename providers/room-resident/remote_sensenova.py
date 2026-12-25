@@ -1,0 +1,146 @@
+"""Explicit, read-only SenseNova rental qualification. No resident action routing."""
+import argparse,contextlib,fcntl,hashlib,io,json,os,shlex,signal,subprocess,tarfile,time,uuid
+from pathlib import Path
+import vast_compute as vast
+from mflux_jobs import atomic_json,check_id
+
+IMAGE="nvidia/cuda:12.8.1-devel-ubuntu24.04"
+REMOTE="/workspace/sensenova-decision"
+MODEL_REV="24011ff4d5b20d55bdca65e3febbade836070d24"
+RUNTIME_REV="6320962c3725325120cf174a84d2b77f2eb7ddbe"
+WEIGHT_BYTES=5174340224
+PORT=18777
+
+def sessions(data):return Path(data)/"sensenova-decision"/"runs"
+
+def offer_policy(offer_id=None,rate=None):
+    result=dict(minGpuRam=8000,minCuda=12.8,minCpuRam=8000)
+    if offer_id is not None:result.update(quoteId=int(offer_id),maxRate=float(rate))
+    return result
+
+def session_profile(offer_id,rate,seconds,disk=20,network=10):
+    if seconds<=0:raise ValueError("Provide the approved session duration")
+    return dict(purpose="decision",networkGB=network,diskGB=disk,quotePolicy=offer_policy(offer_id,rate),
+                image=IMAGE,sessionSeconds=seconds,allowConcurrent=True,independentTarget=True)
+
+def local_ssh(inst,settings):
+    return vast.ssh_args(inst,settings)
+
+def send(ssh,command,data=None,timeout=30):
+    r=subprocess.run(ssh+[command],input=data,capture_output=True,timeout=timeout)
+    if r.returncode:raise vast.CloudUnavailable("Authenticated SenseNova SSH command failed")
+    return r.stdout
+
+def bootstrap_bundle():
+    b=io.BytesIO()
+    with tarfile.open(fileobj=b,mode="w") as tar:
+        for name in ("sensenova_remote_bootstrap.sh","sensenova_split_server.py"):
+            tar.add(Path(__file__).with_name(name),arcname=name,recursive=False)
+    return b.getvalue()
+
+def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
+    """Explicit CLI only; no automatic jobs or automatic rebids."""
+    data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
+    path=sessions(data)/key;path.mkdir(mode=0o700,parents=True)
+    profile=session_profile(offer_id,rate,seconds,disk,network)
+    state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time())
+    atomic_json(path/"session.json",state)
+    lease=vast.Lease(settings,path)
+    def check():
+        if lease.stop.is_set() or (path/"stop").exists() or vast.shared_stop_fact(settings):raise vast.CloudUnavailable("SenseNova session stopped")
+        row=lease.read()
+        if row and time.time()>=row["deadline"]:raise vast.CloudUnavailable("Approved SenseNova session ended")
+    def save(**fields):
+        state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
+    try:
+        lease.create(dict(id=key),profile)
+        instance=lease.wait_ready(independent=True);ssh=local_ssh(instance,settings)
+        save(status="installing",gpu=lease.read()["gpu"],rate=lease.read()["rate"],instanceId=instance["id"],
+             connection=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"]))
+        remote=REMOTE+"/"+key
+        check();send(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",bootstrap_bundle())
+        config=json.dumps(dict(contextTokens=context_tokens)).encode()
+        send(ssh,"cd "+remote+" && cat > session-config.json",config)
+        send(ssh,"cd "+remote+" && nohup bash sensenova_remote_bootstrap.sh > bootstrap.log 2>&1 </dev/null &")
+        while True:
+            check()
+            output=send(ssh,"cd "+remote+" && if [ -f ready.json ]; then cat ready.json; elif [ -f done ]; then printf 'failed '; cat done; fi").strip()
+            if output.startswith(b"failed"):raise vast.CloudUnavailable("SenseNova setup failed; see setup receipt")
+            if output:
+                receipt=json.loads(output)
+                if receipt.get("event")!="ready" or receipt.get("mode")!="official-split-one-shot":raise ValueError("Unexpected SenseNova readiness receipt")
+                save(status="ready",readiness=receipt);break
+            lease.stop.wait(2)
+        while True:
+            check();lease.stop.wait(1)
+    except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
+        save(status="stopping",reason=str(exc) or "Owner stopped session")
+    except BaseException:
+        save(status="failed",reason="SenseNova qualification failed")
+        raise
+    finally:
+        released=lease.finish()
+        save(status="released" if released else "release-pending",released=released)
+    return key
+
+class RemoteDecisionProvider:
+    """The same predict(payload) contract as LocalDecisionProvider, through SSH only."""
+    def __init__(self,data,session_id):
+        self.data=Path(data);self.id=check_id(session_id);self.path=sessions(data)/self.id
+    def state(self):
+        return json.loads((self.path/"session.json").read_text())
+    def predict(self,payload):
+        settings=vast.Settings(self.data);state=self.state();lease=json.loads((self.path/"vast-lease.json").read_text())
+        if state.get("status")!="ready" or lease.get("state")!="active" or time.time()>=lease["deadline"] or vast.shared_stop_fact(settings) or (self.path/"stop").exists():
+            raise vast.CloudUnavailable("No active authorized SenseNova shadow session")
+        ssh=local_ssh(state["connection"],settings)
+        # The payload enters curl on stdin and never appears in a command line,
+        # environment, remote file or public HTTP route.
+        data=json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
+        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' --data-binary @- http://127.0.0.1:18777/v1/decisions"
+        start=time.monotonic()
+        result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
+        result.setdefault("transportMetrics",{})["wallSeconds"]=time.monotonic()-start
+        if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
+        return result
+
+def shadow_from_service(service,spec):
+    """Owner explicitly chooses observations. This function cannot execute actions."""
+    from sensenova_provider import capture_shadow_snapshot,build_request,interpret_response
+    session=RemoteDecisionProvider(service.data,spec["sessionId"])
+    if session.state().get("status")!="ready":raise vast.CloudUnavailable("SenseNova shadow session is not ready")
+    observation,images=capture_shadow_snapshot(service)
+    views=spec.get("views",[])
+    if not isinstance(views,list) or not views or any(v not in ("room","android") for v in views):raise ValueError("Choose the observed viewport(s) for this shadow test")
+    selected={v:images[v] for v in views if v in images}
+    if set(selected)!=set(views):raise ValueError("Requested viewport is unavailable")
+    kind=spec.get("kind","choice");question=spec["question"]
+    payload,candidates=build_request(observation,question,kind=kind,images=selected)
+    result=session.predict(payload);advisory=interpret_response(result,kind,candidates)
+    local=spec.get("localAdvice")
+    chosen=(advisory.get("selected") or {}).get("operation") if kind=="choice" else None
+    local_operation=(local.get("operation") or (local.get("selected") or {}).get("operation")) if isinstance(local,dict) else None
+    comparison=dict(available=chosen is not None and local_operation is not None)
+    if comparison["available"]:comparison["sameOperation"]=chosen==local_operation
+    row=dict(at=time.time(),kind=kind,views=views,requestSha256=hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest(),
+             advisory=advisory,localAdvice=local,comparison=comparison,providerMetrics=result.get("providerMetrics"),transportMetrics=result.get("transportMetrics"),executed=False)
+    # Owner-local typed observation only; no media or original payload is logged.
+    with (session.path/"shadow-results.jsonl").open("a") as file:
+        fcntl.flock(file,fcntl.LOCK_EX);file.write(json.dumps(row,ensure_ascii=False)+"\n")
+    return row
+
+def status(data):
+    rows=[]
+    for f in sessions(data).glob("*/session.json"):
+        try:
+            j=json.loads(f.read_text())
+            rows.append({k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released") if k in j})
+        except (OSError,ValueError):continue
+    return sorted(rows,key=lambda x:x.get("created",0),reverse=True)
+
+def main():
+    parser=argparse.ArgumentParser();parser.add_argument("data",type=Path);parser.add_argument("--offer-id",type=int,required=True);parser.add_argument("--rate",type=float,required=True);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,required=True)
+    args=parser.parse_args()
+    signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
+    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens))
+if __name__=="__main__":main()

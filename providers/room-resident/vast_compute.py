@@ -4,7 +4,8 @@ import contextlib, datetime, fcntl, hashlib, json, math, os, pathlib, shutil, si
 from pathlib import Path
 from mflux_jobs import atomic_json,check_id,checkpoints,latest_checkpoint,resume_checkpoint_valid,MODEL,SNAPSHOT,Stopped,export_adapter
 FLOOR=1.0
-MONTHLY_BUDGET=30.0
+MONTHLY_TARGET=30.0
+MONTHLY_BUDGET=MONTHLY_TARGET # legacy display field, not an admission cap
 API="https://console.vast.ai/api/"
 IMAGE="nvidia/cuda:13.0.0-runtime-ubuntu24.04"
 MODEL_ID="filipstrand/Z-Image-Turbo-mflux-4bit"
@@ -21,7 +22,7 @@ class RentalBusy(CloudUnavailable):pass
 
 def lease_paths(data):
     data=Path(data)
-    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs"):
+    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs",data/"sensenova-decision"/"runs"):
         yield from root.glob("*/vast-lease.json")
 
 
@@ -35,27 +36,35 @@ class Settings:
             fcntl.flock(f,fcntl.LOCK_EX);yield
     def read(self):
         d=json.loads(self.path.read_text()) if self.path.exists() else {}
-        return {"target":"local","credit":None,"monthlySpend":None,"reason":"","updated":0,**d,"configured":(self.root/"api-key").is_file(),"balanceFloor":FLOOR,"monthlyBudget":MONTHLY_BUDGET}
+        return {"target":"local","credit":None,"monthlySpend":None,"reason":"","updated":0,**d,"configured":(self.root/"api-key").is_file(),"balanceFloor":FLOOR,"monthlyBudget":MONTHLY_BUDGET,"monthlyTarget":MONTHLY_TARGET}
     def update(self,**values):
         with self.lock():
             d=self.read();d.update(values,updated=time.time())
-            for name in ("configured","balanceFloor","monthlyBudget"):d.pop(name,None)
+            for name in ("configured","balanceFloor","monthlyBudget","monthlyTarget"):d.pop(name,None)
             atomic_json(self.path,d)
         return self.read()
     def select(self,target):
         if target not in ("local","rented"):raise ValueError("Choose Mac or rented GPU")
         if target=="local":return self.update(target="local",reason="Mac selected")
         client=Client(self)
-        try:account=client.account();monthly=client.month_spend()
+        try:account=client.account()
         except (OSError,ValueError) as error:return self.update(target="local",reason="Vast unavailable: "+str(error))
-        if account["credit"]<=FLOOR or monthly>=MONTHLY_BUDGET or not account["canPay"]:
-            return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason="Vast budget exhausted; Mac selected")
+        if account["credit"]<=FLOOR:
+            stop_all_rentals(self,client,"Vast balance at or below $1; all rentals stopped",balance=account["credit"])
+            return self.update(target="local",credit=account["credit"],reason="Vast balance at or below $1; Mac selected")
+        monthly,month_meta=monthly_report(client,self)
+        if not account["canPay"]:return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason="Vast funding unavailable; Mac selected")
+        if shared_stop_fact(self):
+            if any(json.loads(p.read_text()).get("state")!="released" for p in lease_paths(self.data)):
+                return self.update(target="local",reason="Previous budget stop still releasing rentals")
+            # A deliberate owner selection after funding is the only restart.
+            (self.root/"budget-stop.json").unlink(missing_ok=True)
         # Selection is an explicit owner retry. Reconcile only completed
         # unconfirmed creates, against the provider's complete fresh list and
         # independent billing receipt; do not repeat the original PUT.
         try:reconcile_unconfirmed(self,client,account)
         except CloudUnavailable as error:return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason=str(error))
-        return self.update(target="rented",credit=account["credit"],monthlySpend=monthly,reason="Rented GPU selected for next training checkpoint")
+        return self.update(target="rented",credit=account["credit"],monthlySpend=monthly,reason="Rented GPU selected for next training checkpoint",**month_meta)
 
 class Client:
     # Vast documents an endpoint-specific minimum interval, without Retry-After.
@@ -185,10 +194,25 @@ class Client:
         if not rows:raise CloudUnavailable("No compatible verified CUDA GPU available")
         return sorted(rows,key=lambda r:r["dlperf_per_dphtotal"],reverse=True)
     def quote(self,disk):return self.quotes(disk)[0]
+    def profile_quotes(self,disk,policy):
+        q=dict(num_gpus={"eq":1},gpu_ram={"gte":policy["minGpuRam"]},cuda_max_good={"gte":policy["minCuda"]},verified={"eq":True},rentable={"eq":True},rented={"eq":False},direct_port_count={"gte":1},disk_space={"gte":disk},cpu_ram={"gte":policy["minCpuRam"]},type="on-demand",order=[["dph_total","asc"]],limit=30,allocated_storage=disk)
+        if policy.get("quoteId") is not None:q["id"]={"eq":policy["quoteId"]}
+        rows=self.request("v0/bundles/","POST",q).get("offers",[])
+        return [r for r in rows if r.get("dph_total",0)>0 and r.get("duration",0)>0
+                and (policy.get("quoteId") is None or r["id"]==policy["quoteId"])
+                and (policy.get("maxRate") is None or float(r["dph_total"])<=float(policy["maxRate"])+1e-9)]
     def destroy(self,instance,instance_key=None):
         try:self.request("v0/instances/"+str(instance)+"/","DELETE",key=instance_key)
         except CloudUnavailable:pass
         return not any(x.get("id")==instance for x in self.instances(fresh=True))
+
+def monthly_report(client,settings):
+    try:
+        month=client.month_spend()
+        return month,dict(monthlySpendVerifiedAt=time.time(),monthlySpendStale=False,monthlySpendKnown=True)
+    except (OSError,ValueError):
+        prior=settings.read()
+        return float(prior.get("monthlySpend") or 0.),dict(monthlySpendVerifiedAt=prior.get("monthlySpendVerifiedAt"),monthlySpendStale=True,monthlySpendKnown=prior.get("monthlySpend") is not None)
 
 def reconcile_unconfirmed(settings,client,account):
     pending=[]
@@ -241,7 +265,7 @@ def transfer_bytes(path):
     p=Path(path);return sum(f.stat().st_size for f in p.iterdir() if f.is_file() and f.suffix in (".jpg",".txt"))
 
 def budget_seconds(account,monthly,quote,transfer_gb,*,other_rate=0.,other_network=0.):
-    allowance=min(account["credit"]-FLOOR,MONTHLY_BUDGET-monthly)
+    allowance=account["credit"]-FLOOR
     network=transfer_gb*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0))
     # Reserve transfer expense and the complete billing-check retry window.
     rate=float(quote["dph_total"])+other_rate
@@ -259,11 +283,17 @@ class Lease:
     def create(self,job,profile=None):
         # Serialize budget admission even when the owner explicitly permits
         # concurrent jobs. A second allocation uses the combined spend rate.
-        with (self.settings.root/"rental-admission.lock").open("a+") as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX)
-            return self._create(job,profile)
+        try:
+            with (self.settings.root/"rental-admission.lock").open("a+") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                return self._create(job,profile)
+        except CloudUnavailable:
+            fact=shared_stop_fact(self.settings)
+            if fact:stop_all_rentals(self.settings,self.client,fact["reason"],balance=fact.get("balance"))
+            raise
     def _create(self,job,profile=None):
         if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
+        if shared_stop_fact(self.settings):raise CloudUnavailable("Vast budget stop is latched; owner must explicitly re-enable rentals after funding")
         peers=[]
         for p in lease_paths(self.settings.data):
             if p==self.receipt:continue
@@ -276,8 +306,14 @@ class Lease:
         other_rate=sum(float(peer["rate"]) for _,peer in peers)
         other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
         if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
-        acct=self.client.account();month=self.client.month_spend()
-        if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not acct["canPay"]:raise CloudUnavailable("Vast budget or funding unavailable")
+        acct=self.client.account()
+        if acct["credit"]<=FLOOR:
+            # Admission already serializes with all other creates. Latch the
+            # shared stop first; guardians independently sweep the whole cohort.
+            latch_stop(self.settings,"Vast balance at or below $1; all rentals stopped",balance=acct["credit"])
+            raise CloudUnavailable("Vast balance at or below $1; all rentals stopped")
+        if not acct["canPay"]:raise CloudUnavailable("Vast funding unavailable")
+        month,month_meta=monthly_report(self.client,self.settings)
         if profile is None:
             data_bytes=transfer_bytes(self.path/"dataset")
             existing=latest_checkpoint(self.path);parent=self.path/"parent-adapter.safetensors"
@@ -290,7 +326,8 @@ class Lease:
             purpose="lora"
         else:
             network,disk,purpose=profile["networkGB"],profile["diskGB"],profile["purpose"]
-        quotes=self.client.quotes(disk)
+        quotes=self.client.profile_quotes(disk,profile["quotePolicy"]) if profile and profile.get("quotePolicy") else self.client.quotes(disk)
+        if not quotes:raise CloudUnavailable("Approved GPU offer is no longer available at its quoted rate; no substitute rented")
         label="room-"+purpose+"-"+job["id"]+"-"+uuid.uuid4().hex[:10]
         row=None
         failed=[]
@@ -298,21 +335,29 @@ class Lease:
             seconds=budget_seconds(acct,month,quote,network,other_rate=other_rate,other_network=other_network)
             if seconds<=0:continue
             if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
-            now=time.time()
-            row=dict(label=label,state="creating",id=None,created=now,deadline=now+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:])
-            if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+            now=time.time();financial_deadline=now+seconds
+            session_seconds=(profile or {}).get("sessionSeconds")
+            deadline=min(financial_deadline,now+session_seconds) if session_seconds is not None else financial_deadline
+            row=dict(label=label,state="creating",id=None,created=now,deadline=deadline,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
+            if profile and profile.get("sessionSeconds") is not None:
+                row["sessionDeadline"]=now+profile["sessionSeconds"]
+                row["independentTarget"]=bool(profile.get("independentTarget"))
+            if self.stop.is_set() or shared_stop_fact(self.settings):raise CloudUnavailable("Budget guard stopped rental creation")
             if peers:
                 # Tighten peer fail-safe timers before spending on a new
                 # contract. Existing jobs keep running; only budget deadline
                 # is reconciled so the aggregate worst-case stays within cap.
-                protect_peers(self.settings,self.client,peers,row["deadline"])
+                protect_peers(self.settings,self.client,peers,financial_deadline)
             self.write(row)
             if self.guardian is None:self.start_guard()
 
             # A scoped instance-local timer survives disconnection from the Mac.
             onstart='( delay=$(('+str(int(row["deadline"]))+' - $(date +%s))); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done ) </dev/null >/dev/null 2>&1 &'
             try:
-                response=self.client.request("v0/asks/"+str(quote["id"])+"/","PUT",dict(image=IMAGE,disk=disk,label=label,runtype="ssh_direct",cancel_unavail=True,onstart=onstart))
+                if shared_stop_fact(self.settings):
+                    row.update(state="released",creationOutcome="not-sent");self.write(row)
+                    raise CloudUnavailable("Vast floor stop was recorded; no rental purchase sent")
+                response=self.client.request("v0/asks/"+str(quote["id"])+"/","PUT",dict(image=(profile or {}).get("image",IMAGE),disk=disk,label=label,runtype="ssh_direct",cancel_unavail=True,onstart=onstart))
                 if response.get("new_contract"):
                     row.update(id=response["new_contract"],state="active",creationOutcome="confirmed")
                 elif response.get("success") is False:
@@ -334,14 +379,19 @@ class Lease:
                     continue
                 row["state"]="rejected";self.write(row);raise
             except CloudUnavailable as error:
+                if row.get("creationOutcome")=="not-sent":raise
                 row["creationError"]=str(error)
-            if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+            # Keep the exact confirmed identity before observing a stop that
+            # may have arrived while the provider PUT was in flight.
+            if row.get("id"):self.write(row)
             if not row["id"]:
                 row.update(state="uncertain",creationOutcome="unconfirmed",requestCompletedAt=time.time());self.write(row)
                 found=self.match(row)
                 if len(found)==1:row.update(id=found[0]["id"],state="active",creationOutcome="reconciled")
                 else:raise CloudUnavailable("Rental creation unconfirmed: "+row.get("creationError","no receipt")+"; no second rental requested")
-            self.write(row);return row
+            self.write(row)
+            if self.stop.is_set() or shared_stop_fact(self.settings):raise CloudUnavailable("Budget guard stopped rental creation; confirmed contract will be released")
+            return row
         if row:
             row["state"]="rejected";row["previousRejected"]=failed;self.write(row)
             raise CloudUnavailable("All eligible offers rejected: "+(failed[-1]["error"] if failed else "no budget-qualified offer"))
@@ -622,6 +672,45 @@ def guarded_remote(jobs,job):
     finally:
         if not lease.finish():settings.update(target="local",reason="Rental teardown pending; no new rental will start")
 
+def shared_stop_fact(settings):
+    file=settings.root/"budget-stop.json"
+    return json.loads(file.read_text()) if file.is_file() else None
+
+def latch_stop(settings,reason,*,balance=None):
+    with (settings.root/"budget-stop.lock").open("a+") as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        fact=shared_stop_fact(settings)
+        if not fact:
+            fact=dict(eventId=uuid.uuid4().hex,reason=reason,at=time.time(),balance=balance,releaseStatus="pending")
+            atomic_json(settings.root/"budget-stop.json",fact)
+            settings.update(target="local",reason=reason,budgetStoppedAt=fact["at"],budgetStopReason=reason)
+        for receipt in lease_paths(settings.data):
+            row=json.loads(receipt.read_text())
+            if row.get("state")!="released":
+                atomic_json(receipt.parent/"vast-budget-stop.json",fact)
+        return fact
+
+def stop_all_rentals(settings,client,reason,*,balance=None):
+    fact=latch_stop(settings,reason,balance=balance)
+    # Serialize whole-cohort destruction with admission; the latch already
+    # prevents another purchase while release is in progress.
+    with (settings.root/"rental-admission.lock").open("a+") as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        states=[]
+        for receipt in lease_paths(settings.data):
+            row=json.loads(receipt.read_text())
+            if row.get("state")!="released":
+                Lease(settings,receipt.parent,client).release()
+            current=json.loads(receipt.read_text())
+            states.append(dict(label=current["label"],state=current.get("state")))
+        with (settings.root/"budget-stop.lock").open("a+") as guard:
+            fcntl.flock(guard,fcntl.LOCK_EX)
+            current=shared_stop_fact(settings)
+            if current and current["eventId"]==fact["eventId"]:
+                current.update(releaseStatus="released" if all(x["state"]=="released" for x in states) else "pending",leases=states,lastSweepAt=time.time())
+                atomic_json(settings.root/"budget-stop.json",current);fact=current
+    return fact
+
 def combined_budget(settings,row,verified):
     peers=[row];label=row["label"]
     for path in lease_paths(settings.data):
@@ -643,50 +732,63 @@ def estimated_budget(row,verified,now):
     reserve=network+rate*VAST_BILLING_RESERVE_SECONDS/3600
     return dict(credit=verified["credit"]-compute,monthlySpend=verified["monthly"]+compute,
                 estimatedCompute=compute,reserved=reserve,
-                safe=(verified["credit"]-compute-reserve>FLOOR and verified["monthly"]+compute+reserve<MONTHLY_BUDGET and now<row["deadline"]))
+                safe=(verified["credit"]-compute-reserve>FLOOR and now<row["deadline"]))
 
 def guardian(data,path,label):
     settings=Settings(data);lease=Lease(settings,path);row=lease.read()
     if not row or row["label"]!=label:return
     verified=dict(at=row.get("created",time.time()),credit=float(row.get("creditStart",settings.read().get("credit") or FLOOR)),monthly=float(row["monthlyStart"]))
-    reason=None;delayed=False
+    reason=None;delayed=False;shared=False;planned=False
     while not reason:
         row=lease.read()
         if not row or row["label"]!=label or row.get("state")=="released":return
+        stop_fact=shared_stop_fact(settings)
+        if stop_fact:
+            reason=stop_fact["reason"];shared=True;break
         try:os.kill(int(row["controllerPid"]),0)
         except OSError:
             reason="Vast controller no longer running; releasing rental";break
         now=time.time()
         if now>=row["deadline"]:
-            reason="Vast reserved rental cost exhausted; continuing on Mac";break
+            planned=bool(row.get("sessionDeadline") and row["sessionDeadline"]<=row["deadline"]+1e-6)
+            reason="Approved rented session ended" if planned else "Vast reserved rental cost exhausted; stopping rented activity"
+            shared=not planned;break
         # Use the last verified balance as the anchor for a conservative local
         # clock/rate estimate. During a temporary billing outage, it is the
         # budget forecast, not the network error, that governs teardown.
         budget_row=combined_budget(settings,row,verified)
         estimate=estimated_budget(budget_row,verified,now)
         if delayed and not estimate["safe"]:
-            reason="Estimated Vast spend approaching reserved budget; continuing on Mac";break
+            reason="Estimated Vast spend approaching balance floor; stopping rented activity";shared=True;break
         lease.client.deadline=row["deadline"]
         rate=max(0.,float(budget_row.get("rate",0) or 0))
         if rate>0:
-            available=min(verified["credit"]-FLOOR,MONTHLY_BUDGET-verified["monthly"])-estimate["reserved"]
+            available=verified["credit"]-FLOOR-estimate["reserved"]
             lease.client.deadline=min(row["deadline"],verified["at"]+max(0.,available)*3600/rate)
         try:
             acct=lease.client.account()
+            if acct["credit"]<=FLOOR:
+                verified.update(at=time.time(),credit=acct["credit"])
+                reason="Vast balance at or below $1; all rentals stopped";shared=True
+                latch_stop(settings,reason,balance=acct["credit"])
+                settings.update(credit=acct["credit"],billingVerifiedAt=verified["at"])
+                break
             month=row["monthlyStart"]+max(0.,acct["spent"]-row["spendStart"])
-            if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")!=row["month"]:month=lease.client.month_spend()
+            month_meta=dict(monthlySpendVerifiedAt=row.get("monthlySpendVerifiedAt"),monthlySpendStale=row.get("monthlySpendStale",False),monthlySpendKnown=row.get("monthlySpendKnown",True))
+            if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")!=row["month"]:
+                month,month_meta=monthly_report(lease.client,settings)
             verified=dict(at=time.time(),credit=acct["credit"],monthly=month)
             estimate=estimated_budget(combined_budget(settings,row,verified),verified,verified["at"])
             patch=dict(credit=acct["credit"],monthlySpend=month,billingVerifiedAt=verified["at"],
-                       estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingDelayed=False)
+                       estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingDelayed=False,**month_meta)
             if delayed and settings.read()["target"]=="rented":patch["reason"]="Vast billing connection recovered; rented GPU continues"
             settings.update(**patch);delayed=False
-            if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not estimate["safe"]:
-                reason="Vast budget floor or reserved cost exhausted; continuing on Mac"
+            if acct["credit"]<=FLOOR or not estimate["safe"]:
+                reason="Vast balance floor or reserved transfer cost exhausted; stopping rented activity";shared=True
         except TransientCloudUnavailable as error:
             now=time.time();estimate=estimated_budget(combined_budget(settings,row,verified),verified,now)
             if not estimate["safe"]:
-                reason="Estimated Vast spend approaching reserved budget during billing outage; continuing on Mac"
+                reason="Estimated Vast spend approaching balance floor during billing outage; stopping rented activity";shared=True
             else:
                 delayed=True
                 patch=dict(estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingVerifiedAt=verified["at"],billingDelayed=True)
@@ -696,12 +798,17 @@ def guardian(data,path,label):
         except Exception as error:
             reason="Vast controller or billing receipt unavailable; continuing on Mac: "+str(error)
         if not reason:time.sleep(VAST_STATUS_INTERVAL)
-    settings.update(target="local",reason=reason)
+    if shared:stop_all_rentals(settings,lease.client,reason,balance=verified.get("credit"))
+    elif not planned and not row.get("independentTarget"):settings.update(target="local",reason=reason)
     atomic_json(lease.marker,dict(label=label,reason=reason))
     while True:
-        row=lease.read()
-        if not row or row["label"]!=label or row.get("state")=="released":return
-        if lease.release():return
+        if shared:
+            fact=stop_all_rentals(settings,lease.client,reason,balance=verified.get("credit"))
+            if fact.get("releaseStatus")=="released" and lease.release():return
+        else:
+            row=lease.read()
+            if not row or row["label"]!=label or row.get("state")=="released":return
+            if lease.release():return
         time.sleep(5)
 
 

@@ -25,7 +25,8 @@ class VastTests(unittest.TestCase):
                 self.assertEqual(s.read()["balanceFloor"],1)
             q=f.quote(40)
             self.assertLess(budget_seconds({"credit":1},0,q,1),0)
-            self.assertLess(budget_seconds({"credit":10},30,q,1),0)
+            self.assertEqual(budget_seconds({"credit":10},30,q,1),budget_seconds({"credit":10},0,q,1))
+            self.assertEqual(budget_seconds({"credit":10},90,q,1),budget_seconds({"credit":10},0,q,1))
             self.assertLess(budget_seconds({"credit":10},0,q,8),9*3600/.47)
     def test_compute_route_owner_only(self):
         import lan

@@ -1,0 +1,71 @@
+import json,os,tempfile,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+import remote_sensenova as remote
+import vast_compute as vast
+from mflux_jobs import atomic_json
+class RemoteSenseNova(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.data=Path(self.tmp.name);self.key="a"*32
+        self.path=remote.sessions(self.data)/self.key;self.path.mkdir(parents=True)
+        atomic_json(self.path/"session.json",dict(id=self.key,status="ready",connection=dict(ssh_host="fixture",ssh_port=22)))
+        atomic_json(self.path/"vast-lease.json",dict(label="fixture",state="active",id=10,deadline=time.time()+1000))
+    def test_predict_uses_authenticated_loopback_only_and_no_action(self):
+        p=remote.RemoteDecisionProvider(self.data,self.key)
+        payload={"state":"neutral","questions":{"result":{"type":"choice","criteria":{"x":"test"}}}}
+        with patch("remote_sensenova.local_ssh",return_value=["ssh-fixture"]),patch("remote_sensenova.send",return_value=b'{"answers":{"result":{"choice":"x","probabilities":{"x":1}}}}') as send:
+            result=p.predict(payload)
+        args=send.call_args
+        self.assertEqual(args.args[0],["ssh-fixture"])
+        self.assertIn("127.0.0.1:18777/v1/decisions",args.args[1])
+        self.assertNotIn("neutral",args.args[1])
+        self.assertEqual(json.loads(args.args[2]),payload)
+        self.assertEqual(result["answers"]["result"]["choice"],"x")
+    def test_floor_prevents_independent_shadow_without_connection(self):
+        vast.latch_stop(vast.Settings(self.data),"floor",balance=1)
+        with patch("remote_sensenova.send") as send:
+            with self.assertRaises(vast.CloudUnavailable):remote.RemoteDecisionProvider(self.data,self.key).predict({})
+            send.assert_not_called()
+    def test_shadow_reuses_observed_views_and_compares_typed_local_result(self):
+        from types import SimpleNamespace
+        from test_sensenova_provider import observation,image_bytes
+        import sensenova_provider
+        obs=observation();img=image_bytes();images={"room":img,"android":img}
+        def predict(payload):
+            self.assertEqual(set(payload["state"]["observedViews"]),{"room","android"})
+            ident=next(iter(payload["questions"]["choice_0"]["criteria"]))
+            return dict(model=sensenova_provider.MODEL,answers={"choice_0":dict(choice=ident,probabilities={ident:1})})
+        _,candidates=sensenova_provider.build_request(obs,"Choose next action",images=images)
+        local=dict(operation=next(iter(candidates.values()))["operation"])
+        with patch("sensenova_provider.capture_shadow_snapshot",return_value=(obs,images)),patch.object(remote.RemoteDecisionProvider,"predict",side_effect=predict):
+            row=remote.shadow_from_service(SimpleNamespace(data=self.data),dict(sessionId=self.key,kind="choice",question="Choose next action",views=["room","android"],localAdvice=local))
+        self.assertFalse(row["executed"]);self.assertTrue(row["comparison"]["sameOperation"])
+        log=(self.path/"shadow-results.jsonl").read_text();self.assertNotIn("data_base64",log)
+    def test_owner_routes_only(self):
+        import lan
+        self.assertEqual(lan.owner_route("POST","/api/sensenova/shadow"),"owner")
+        self.assertIsNone(lan.owner_route("GET","/api/sensenova/shadow"))
+        self.assertEqual(lan.owner_route("GET","/api/sensenova/rented"),"owner")
+        self.assertIsNone(lan.owner_route("POST","/api/sensenova/rented"))
+class RemoteSenseNovaOwnerBoundary(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from test_lan import ProxyTests
+        for name in ("setUpClass", "call", "local_request"):
+            if name!="setUpClass":setattr(cls,name,getattr(ProxyTests,name))
+        ProxyTests.setUpClass.__func__(cls)
+    def test_shadow_owner_only_end_to_end(self):
+        for verb,route in (("GET","/api/sensenova/rented"),("POST","/api/sensenova/shadow")):
+            body='{}' if verb=="POST" else None
+            for role in (None,"phone","renderer"):
+                self.assertEqual(self.call(route,role,body,verb)[0],401)
+            for role in ("phone","renderer"):
+                self.assertEqual(self.local_request(verb,route,role,body)[0],403)
+        with patch("remote_sensenova.shadow_from_service",return_value={"executed":False}) as shadow:
+            self.assertEqual(self.call("/api/sensenova/shadow",body='{}')[0],200)
+            shadow.assert_called_once()
+        self.assertEqual(self.call("/api/sensenova/rented")[0],200)
+        self.assertEqual(self.call("/api/sensenova/shadow",body='{}',Origin="https://foreign.invalid")[0],403)
+
+if __name__=="__main__":unittest.main()
