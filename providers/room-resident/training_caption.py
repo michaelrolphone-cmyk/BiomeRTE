@@ -5,12 +5,8 @@ import json
 from contextlib import nullcontext
 from urllib.request import Request
 
-def _describe(service,images,instruction,request_text,on_admitted=None,*,priority=False,on_wait=None):
+def image_parts(images,request_text):
     from PIL import Image
-    import brain
-    import thought_budget
-    cfg=dict(brain.read_config(service.data),shared_resident_inference=True,inference_priority=priority,admission_progress=on_wait)
-    slot,headers=brain.model_access(cfg)
     parts=[dict(type='text',text=request_text)]
     for image in images:
         with Image.open(io.BytesIO(image)) as picture:
@@ -19,6 +15,20 @@ def _describe(service,images,instruction,request_text,on_admitted=None,*,priorit
             picture.convert('RGB').save(out,format='JPEG',quality=90)
         uri='data:image/jpeg;base64,'+base64.b64encode(out.getvalue()).decode('ascii')
         parts.append(dict(type='image_url',image_url={'url':uri}))
+    return parts
+
+def caption_request(image,context,prompt):
+    instruction=DEFAULT_CAPTION_PROMPT if prompt is None else prompt
+    request_text=('Owner-provided general source context (may not apply to this frame):\n'+context+'\n\n' if context else '')+'Describe this individual frame.'
+    return dict(messages=[dict(role='system',content=instruction),dict(role='user',content=image_parts([image],request_text))],
+                reasoning_effort='none',thinking_budget_tokens=0,stream=False)
+
+def _describe(service,images,instruction,request_text,on_admitted=None,*,priority=False,on_wait=None):
+    import brain
+    import thought_budget
+    cfg=dict(brain.read_config(service.data),shared_resident_inference=True,inference_priority=priority,admission_progress=on_wait)
+    slot,headers=brain.model_access(cfg)
+    parts=image_parts(images,request_text)
     with slot as instance:
         if on_admitted:on_admitted()
         body=dict(model=instance,messages=[

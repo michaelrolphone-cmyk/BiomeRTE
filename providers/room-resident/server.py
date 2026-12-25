@@ -348,6 +348,8 @@ class Resident(LiveView):
         self.training.caption_stop=self.stop
         self.training.owner_caption_priority=lambda:self.model_priority.snapshot()['enabled']
         self.training.captioner=lambda image,context,prompt: training_caption.describe(self,image,context,prompt,priority=self.training.active_caption_priority)
+        from rented_caption import Captions
+        self.rented_captions=Captions(self)
         self.training._start_caption_worker()
         self.sensing=False
         self.rig='waiting'
@@ -1129,7 +1131,9 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and match:
                 key,action=match.groups()
                 return self.reply(200,service.training.edit_group(key,self.data()) if action else service.training.rename_group(key,self.data()))
-            if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings()))
+            if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings(),rentedCaptions=service.rented_captions.status()))
+            if get and p=='/api/training/rented-captions':return self.reply(200,service.rented_captions.status())
+            if verb=='POST' and p=='/api/training/rented-captions':return self.reply(200,service.rented_captions.control(self.data()))
             if get and p=='/api/training/caption-prompt':return self.reply(200,service.training.caption_settings())
             if verb=='POST' and p=='/api/training/caption-prompt':return self.reply(200,service.training.save_caption_prompt(self.data()))
             if verb=='POST' and p=='/api/training/recaption-all':return self.reply(200,service.training.recaption_all(self.data()))

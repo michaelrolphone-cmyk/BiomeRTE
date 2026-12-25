@@ -41,7 +41,29 @@ export function mountTraining(api,resourceBudget=()=>null){
       finally{recaptionSending=false;recaptionAll.disabled=false}
     };
   }
+  const rentedCaptionButton=$('#training-rented-captions'),rentedCaptionStatus=$('#training-rented-captions-status');
+  let rentedCaptionState={},rentedCaptionSending=false;
+  function renderRentedCaptions(data){
+    if(!rentedCaptionButton||!rentedCaptionStatus)return;
+    rentedCaptionState=data.rentedCaptions||{};
+    const phase=rentedCaptionState.phase||'idle';
+    const running=['preparing','renting','loading','captioning','stopping','releasing'].includes(phase);
+    const pending=(data.sources||[]).some(s=>['queued','running'].includes(s.captionJob?.status)&&(s.captionJob?.pending||[]).length);
+    rentedCaptionButton.textContent=running?'Stop rented caption assistance':'Assist pending captions with rented GPU';
+    rentedCaptionButton.disabled=rentedCaptionSending||(!running&&(!pending||!data.compute?.configured))||['stopping','releasing'].includes(phase);
+    rentedCaptionStatus.textContent='Rented captions: '+phase+' · '+(rentedCaptionState.completed||0)+' saved'+(rentedCaptionState.queued!=null?' / '+rentedCaptionState.queued+' initial pending':'')+(rentedCaptionState.gpu?' · '+rentedCaptionState.gpu:'')+(rentedCaptionState.error?' · '+rentedCaptionState.error:'');
+  }
+  if(rentedCaptionButton)rentedCaptionButton.onclick=async()=>{
+    if(rentedCaptionSending)return;rentedCaptionSending=true;rentedCaptionButton.disabled=true;
+    try{
+      await flush();
+      const enabled=!['preparing','renting','loading','captioning','stopping','releasing'].includes(rentedCaptionState.phase);
+      await post('/api/training/rented-captions',{enabled});await refresh();
+    }catch(e){rentedCaptionStatus.textContent='Rented caption request not confirmed: '+e.message}
+    finally{rentedCaptionSending=false;if(latestInventory)renderRentedCaptions(latestInventory)}
+  };
   function renderCaptionSettings(data){
+    renderRentedCaptions(data);
     if(!captionPrompt)return;
     const cfg=data.captionSettings;
     if(cfg&&!captionPromptDirty&&!captionPromptSaving&&document.activeElement!==captionPrompt){savedCaptionPrompt=cfg.prompt;captionPrompt.value=cfg.prompt;captionSaveStatus.textContent='Caption prompt saved on Mac';}

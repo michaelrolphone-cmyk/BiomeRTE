@@ -1,0 +1,274 @@
+"""One separately authorized parallel caption rental; Mac owns all claims."""
+from __future__ import annotations
+import hashlib,io,json,math,os,shlex,subprocess,threading,time,uuid
+from pathlib import Path
+import brain,training_caption
+import vast_compute as vast
+from mflux_jobs import atomic_json
+
+MODEL='huihui-qwen3.5-9b-abliterated'
+REPO='mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF'
+FILES=('Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf','mmproj-Huihui-Qwen3.5-9B-abliterated-f16.gguf')
+REVISION='419ca34f424adbd9276c09e0271cb6b718e8da1d'
+PUBLISHED={
+ FILES[0]: (FILES[0],'ea1858ef4dc4b648b8dbb44612962a0333e945060dd0545ac0f28d7c4416e4b3',5627045248),
+ FILES[1]: ('Huihui-Qwen3.5-9B-abliterated.mmproj-f16.gguf','56f07ff42fc9ab24fc06a93dce5a48fb2dbe08bff1a1c6e519d50af450820148',918166016)}
+TAG='b13713'
+ASSETS=(
+ ('llama-b13713-bin-ubuntu-cuda-12.8-x64.tar.gz','5993197f497e3e9d9ad878c87122f26076702385a8a057ae8c6ca8647018a285',244413483),
+ ('cudart-llama-b13713-bin-ubuntu-cuda-12.8-x64.tar.gz','b71332c237b55e3993bf1dab460db14f578b638fdfdc81f4b70162d5a09c91bd',594379777))
+def model_files(data):
+    if brain.read_config(data)['model']!=MODEL:raise ValueError('Configured caption model has no verified CUDA artifact mapping')
+    root=Path.home()/'.lmstudio/models'/REPO
+    result=[]
+    for name in FILES:
+        f=root/name
+        with f.open('rb') as stream:digest=hashlib.file_digest(stream,'sha256').hexdigest()
+        if (digest,f.stat().st_size)!=PUBLISHED[name][1:]:raise ValueError('Local caption model artifact differs from pinned public weights')
+        result.append((name,digest,f.stat().st_size))
+    return result
+
+def bootstrap(files):
+    """Pin official CUDA binary and verify exact GGUF/projector before launch."""
+    commands=['set -eu','umask 077','command -v curl >/dev/null && command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates python3)','mkdir -p runtime']
+    for name,sha,_ in ASSETS:
+        url=f'https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/{name}'
+        commands.extend([f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
+                         f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -',f'tar -xzf {shlex.quote(name)} -C runtime'])
+    commands.extend(['server=$(find runtime -type f -name llama-server -print -quit); test -n "$server"',
+                     'export LD_LIBRARY_PATH="$(find "$(pwd)/runtime" -type f -name "*.so*" -exec dirname {} \\; | sort -u | paste -sd: -):${LD_LIBRARY_PATH:-}"',
+                     '"$server" --list-devices > devices.log 2>&1; grep -q CUDA devices.log' ])
+    commands.extend(['"$server" --version > version.log 2>&1','"$server" --help > help.log 2>&1'])
+    for flag in ('--mmproj','--reasoning','--reasoning-budget','--gpu-layers','--ctx-size','--parallel','--alias','--no-webui'):
+        commands.append('grep -q -- '+shlex.quote(flag)+' help.log')
+    for name,sha,_ in files:
+        url=f'https://huggingface.co/{REPO}/resolve/{REVISION}/{PUBLISHED[name][0]}'
+        commands.extend([f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
+                         f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -'])
+    commands.extend(['exec "$server" --model '+shlex.quote(FILES[0])+' --mmproj '+shlex.quote(FILES[1])+
+                     ' --host 127.0.0.1 --port 18790 --alias '+MODEL+' --gpu-layers 999 --ctx-size 32768 --parallel 1 --reasoning off --reasoning-budget 0 --no-webui'])
+    return '\n'.join(commands)+'\n'
+
+def parse_caption(raw):
+    result=json.loads(raw);c=result['choices'][0]
+    if c.get('finish_reason')!='stop':raise ValueError('Incomplete rented caption')
+    value=c['message']['content'].strip()
+    if not value:raise ValueError('Empty rented caption')
+    return value
+
+# Standalone remote helper, transferred through the existing authenticated SSH
+# route. One exact body produces at most one inference. A receipt survives
+# interruption of the SSH session; user images are removed once complete.
+RECEIPT_WORKER = r'''import fcntl,hashlib,json,os,pathlib,subprocess,sys,urllib.request
+mode,base,key,sha=sys.argv[1:5]
+if any(len(v)!=64 or any(c not in '0123456789abcdef' for c in v) for v in (key,sha)):raise SystemExit(2)
+root=pathlib.Path(base)/'requests'/key
+root.mkdir(parents=True,exist_ok=True,mode=0o700)
+os.umask(0o077)
+receipt=root/'receipt.json';request=root/'request.json';started=root/'started'
+def atomic(path,data):
+    tmp=path.with_name(path.name+'.'+str(os.getpid())+'.tmp')
+    try:
+        with tmp.open('wb') as f:
+            f.write(data);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:tmp.unlink(missing_ok=True)
+def record(status,**extra):
+    atomic(receipt,json.dumps(dict(requestKey=key,requestSha=sha,status=status,**extra)).encode())
+if mode=='status':
+    if started.exists() and not receipt.is_file():
+        # If no process still holds the inference lock, the original call
+        # was interrupted. Do not waste compute by guessing it never ran.
+        with (root/'lock').open('a') as lock:
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:pass
+            else:
+                if not receipt.is_file():
+                    record('error',error='Original inference process ended without a response')
+                    request.unlink(missing_ok=True)
+    if receipt.is_file():sys.stdout.buffer.write(receipt.read_bytes())
+    else:print(json.dumps(dict(requestKey=key,requestSha=sha,status='running' if started.exists() else 'unsubmitted')))
+elif mode=='submit':
+    data=sys.stdin.buffer.read()
+    if hashlib.sha256(data).hexdigest()!=sha:raise SystemExit(3)
+    if not receipt.is_file():
+        atomic(request,data)
+        # If submit dies before spawning, status remains unsubmitted and the
+        # Mac safely retries. Duplicate helpers serialize on this frame lock.
+        subprocess.Popen([sys.executable,__file__,'work',base,key,sha],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    print(json.dumps(dict(requestKey=key,requestSha=sha,status='submitted')))
+elif mode=='work':
+    with (root/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        if receipt.is_file():request.unlink(missing_ok=True);sys.exit(0)
+        if started.exists():
+            record('error',error='Original inference process ended without a response')
+            request.unlink(missing_ok=True);sys.exit(0)
+        try:
+            data=request.read_bytes()
+            if hashlib.sha256(data).hexdigest()!=sha:raise ValueError('Request integrity mismatch')
+            atomic(started,b'1')
+            req=urllib.request.Request('http://127.0.0.1:18790/v1/chat/completions',data=data,headers={'Content-Type':'application/json'})
+            with urllib.request.urlopen(req,timeout=None) as response:
+                result=json.load(response)
+            record('complete',response=result)
+        except Exception as error:
+            record('error',error=type(error).__name__)
+        finally:request.unlink(missing_ok=True)
+else:raise SystemExit(4)
+'''
+
+class RemoteCaptionFailed(ValueError):pass
+
+def request(ssh,image,context,prompt,timeout,*,remote,identity,check=None):
+    body=training_caption.caption_request(image,context,prompt)
+    # llama.cpp implements reasoning off at the server; omit LM Studio extension.
+    body.pop('thinking_budget_tokens',None);body.pop('reasoning_effort',None);body['model']=MODEL
+    wire=json.dumps(body,sort_keys=True,separators=(',',':')).encode()
+    sha=hashlib.sha256(wire).hexdigest();key=hashlib.sha256((identity+':'+sha).encode()).hexdigest();deadline=time.monotonic()+timeout
+    cmd='python3 '+shlex.quote(remote+'/receipt-worker.py')
+    address=' '+shlex.quote(remote)+' '+key+' '+sha
+    def remaining():
+        # The only inference deadline is the existing rental budget. Poll
+        # transport timeouts are recoverable, not generation time limits.
+        value=deadline-time.monotonic()
+        if check is not None:value=min(value,check())
+        if value<=0:raise vast.CloudUnavailable('Rented caption budget exhausted')
+        return max(0.01,min(30.,value))
+    failure=(vast.CloudUnavailable,subprocess.TimeoutExpired,OSError)
+    read_failure=failure+(json.JSONDecodeError,)
+    while True:
+        limit=remaining()
+        try:
+            receipt=json.loads(vast.run_ssh(ssh,cmd+' status'+address,timeout=limit))
+        except read_failure:
+            time.sleep(min(1.,remaining()));continue
+        if receipt.get('requestSha')!=sha or receipt.get('requestKey')!=key:raise RemoteCaptionFailed('Rented caption response identity mismatch')
+        status=receipt.get('status')
+        if status=='complete':return parse_caption(json.dumps(receipt['response']).encode())
+        if status=='error':raise RemoteCaptionFailed('Rented inference failed: '+str(receipt.get('error','unknown')))
+        if status=='unsubmitted':
+            try:vast.run_ssh(ssh,cmd+' submit'+address,data=wire,timeout=remaining())
+            except failure:pass # A lost submit receipt is resolved by status; never blindly regenerate.
+        elif status!='running':raise RemoteCaptionFailed('Unknown rented caption receipt state')
+        time.sleep(min(1.,remaining()))
+
+class Captions:
+    def __init__(self,service):
+        self.service=service;self.training=service.training;self.root=self.training.root/'rented-caption-runs'
+        self.root.mkdir(mode=0o700,exist_ok=True);self.lock=threading.RLock();self.thread=None;self.stop=threading.Event()
+        self.state={'phase':'idle','completed':0};self.lease=None
+        prior=sorted(self.root.glob('*/status.json'),key=lambda x:x.stat().st_mtime)
+        if prior:
+            self.state=json.loads(prior[-1].read_text())
+            if self.state['phase'] not in ('complete','stopped','failed'):
+                self.state.update(phase='interrupted',current=None)
+    def status(self):
+        with self.lock:
+            state=dict(self.state)
+            if state.get('phase') in ('releasing','interrupted') and state.get('id'):
+                receipt=self.root/state['id']/'vast-lease.json'
+                if receipt.is_file() and json.loads(receipt.read_text()).get('state')=='released':
+                    state.update(phase='stopped',released=True)
+            return state
+    def update(self,**values):
+        with self.lock:
+            self.state.update(values)
+            if self.state.get('id'):atomic_json(self.root/self.state['id']/'status.json',self.state)
+    def control(self,spec):
+        enabled=spec.get('enabled')
+        if type(enabled)!=bool:raise ValueError('Specify rented caption worker enabled')
+        with self.lock:
+            if not enabled:
+                self.stop.set()
+                if self.lease:self.lease.stop.set()
+                if self.thread and self.thread.is_alive():self.update(phase='stopping')
+                return self.status()
+            if self.thread and self.thread.is_alive():return self.status()
+            if not self.training.caption_pending():raise ValueError('No pending selected captions')
+            for receipt in self.root.glob('*/vast-lease.json'):
+                if json.loads(receipt.read_text()).get('state')!='released':raise ValueError('Previous caption rental is still awaiting confirmed release')
+            if not vast.Settings(self.service.data).read()['configured']:raise ValueError('Rented GPU is not configured')
+            key=uuid.uuid4().hex;folder=self.root/key;folder.mkdir(mode=0o700)
+            self.stop.clear();self.state=dict(id=key,phase='preparing',completed=0);self.update()
+            self.thread=threading.Thread(target=self.run,args=(key,folder),daemon=True,name='rented-captions')
+            self.thread.start();return self.status()
+    def check(self,lease):
+        if self.stop.is_set() or self.service.stop.is_set():raise vast.Handoff()
+        if lease.stop.is_set() or time.time()>=lease.read()['deadline']:raise vast.CloudUnavailable('Rented caption budget exhausted')
+        return max(1,math.floor(lease.read()['deadline']-time.time()))
+    def run(self,key,folder):
+        lease=None;claim=None
+        try:
+            files=model_files(self.service.data)
+            if self.stop.is_set() or not self.training.caption_pending():raise vast.Handoff()
+            # Reserve exact queue snapshot before spending. Newly queued work
+            # remains local until the owner starts another rental.
+            with self.training.lock:
+                allowed={}
+                image_bytes=0
+                for path,r in self.training._records():
+                    job=r.get('captionJob') or {}
+                    if job.get('status') not in ('running','queued'):continue
+                    for i in job['pending']:
+                        k=(path.name,job['id'],i['index']);f=path/'frames'/f"{i['index']}.jpg"
+                        if k not in self.training._caption_claims and f.is_file():
+                            allowed[k]=dict(i);image_bytes+=f.stat().st_size
+            count=len(allowed);self.update(queued=count)
+            if not count:raise vast.Handoff()
+            public_bytes=sum(x[2] for x in files)+sum(x[2] for x in ASSETS)
+            net=(public_bytes+image_bytes*2+count*(768*768*3*2))/1e9
+            lease=vast.Lease(vast.Settings(self.service.data),folder);self.lease=lease
+            profile=dict(networkGB=net,diskGB=math.ceil(public_bytes/1e9+12),purpose='caption',allowConcurrent=True,independentTarget=True)
+            self.update(phase='renting');lease.create({'id':key},profile)
+            self.check(lease);inst=lease.wait_ready(independent=True);ssh=vast.ssh_args(inst,lease.settings)
+            remote='/workspace/room-caption-'+key
+            self.update(phase='loading',gpu=lease.read()['gpu'])
+            # SSH availability may lag provider readiness; no duplicate rentals.
+            while True:
+                self.check(lease)
+                try:vast.run_ssh(ssh,'mkdir -p '+remote);break
+                except vast.CloudUnavailable:time.sleep(2)
+            vast.run_ssh(ssh,'cd '+remote+' && cat > receipt-worker.py',data=RECEIPT_WORKER.encode())
+            script=bootstrap(files).encode()
+            vast.run_ssh(ssh,'cd '+remote+' && cat > bootstrap.sh && (nohup sh -c \'bash bootstrap.sh; echo $? > done\' > bootstrap.log 2>&1 </dev/null &)',data=script)
+            while True:
+                self.check(lease)
+                if not self.training.caption_pending():raise vast.Handoff()
+                status=vast.run_ssh(ssh,'cd '+remote+'; if [ -f done ]; then echo failed; elif curl -fsS http://127.0.0.1:18790/health >/dev/null 2>&1; then echo ready; else echo loading; fi').strip()
+                if status==b'failed':raise vast.CloudUnavailable('CUDA model or projector bootstrap failed')
+                if status==b'ready':
+                    # Confirm layers actually offloaded rather than silently
+                    # running a CPU-only model on a paid GPU.
+                    if vast.run_ssh(ssh,'cd '+remote+'; grep -E "offloaded [1-9][0-9]*/[1-9][0-9]* layers to GPU" bootstrap.log >/dev/null && echo gpu || true').strip()!=b'gpu':
+                        raise vast.CloudUnavailable('CUDA model layer offload was not confirmed')
+                    break
+                time.sleep(2)
+            # Prove multimodal endpoint with two generated color fixtures, not user media.
+            from PIL import Image
+            for color in ('red','blue'):
+                image=io.BytesIO();Image.new('RGB',(128,128),color).save(image,'JPEG')
+                caption=request(ssh,image.getvalue(),'','Name only the dominant visible color.',self.check(lease),remote=remote,identity='fixture:'+color,check=lambda:self.check(lease))
+                if color not in caption.lower():raise vast.CloudUnavailable('Rented vision fixture did not recognize '+color)
+            self.update(phase='captioning')
+            # Same single in-process claim registry as Mac, no remote manifest.
+            while True:
+                self.check(lease);claim=self.training.claim_caption('rented',allowed)
+                if claim is None:break
+                self.update(current=dict(source=claim['key'][0],index=claim['key'][2]))
+                if not claim['eligible'] or claim['error']:
+                    self.training.finish_caption(claim,error=claim['error']);claim=None;continue
+                label=request(ssh,claim['image'],claim['context'],claim['prompt'],self.check(lease),remote=remote,identity=claim['token'],check=lambda:self.check(lease))
+                if self.training.finish_caption(claim,label):self.update(completed=self.state['completed']+1)
+                claim=None
+            self.update(phase='complete',current=None)
+        except vast.Handoff:self.update(phase='stopped',current=None)
+        except Exception as e:
+            self.update(phase='stopped' if self.stop.is_set() or self.service.stop.is_set() else 'failed',error=type(e).__name__,failedDuring=self.state.get('phase'),current=None)
+        finally:
+            if claim:self.training.finish_caption(claim,retry=True)
+            if lease:
+                released=lease.finish()
+                self.update(released=released)
+                if not released:self.update(phase='releasing')
+            self.lease=None

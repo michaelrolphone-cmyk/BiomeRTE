@@ -273,6 +273,9 @@
      <p id="training-caption-save-status" role="status"></p>
      <p class="training-help">New caption batches use the saved prompt and each source's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
      <button id="training-recaption-all" type="button">Recaption all selected frames</button>
+     <button id="training-rented-captions" type="button">Assist pending captions with rented GPU</button>
+     <p class="muted">The Mac keeps captioning. Selected pending frame images and their caption context go only to the rented worker. Rental stops after this pending queue is processed or the existing budget guard stops it.</p>
+     <p id="training-rented-captions-status" aria-live="polite"></p>
      <p id="training-recaption-status" role="status"></p>
      <p id="training-recaption-progress" aria-live="polite"></p>
    </section>

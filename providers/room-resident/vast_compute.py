@@ -21,7 +21,7 @@ class RentalBusy(CloudUnavailable):pass
 
 def lease_paths(data):
     data=Path(data)
-    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs"):
+    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs"):
         yield from root.glob("*/vast-lease.json")
 
 
@@ -275,7 +275,7 @@ class Lease:
             peers.append((p,other))
         other_rate=sum(float(peer["rate"]) for _,peer in peers)
         other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
-        if self.settings.read()["target"]!="rented":raise Handoff()
+        if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account();month=self.client.month_spend()
         if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not acct["canPay"]:raise CloudUnavailable("Vast budget or funding unavailable")
         if profile is None:
@@ -297,7 +297,7 @@ class Lease:
         for quote in quotes:
             seconds=budget_seconds(acct,month,quote,network,other_rate=other_rate,other_network=other_network)
             if seconds<=0:continue
-            if self.settings.read()["target"]!="rented":raise Handoff()
+            if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
             now=time.time()
             row=dict(label=label,state="creating",id=None,created=now,deadline=now+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:])
             if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
@@ -374,10 +374,10 @@ class Lease:
             if self.release():return True
             time.sleep(2)
         return False
-    def wait_ready(self):
+    def wait_ready(self,independent=False):
         first=True
         while not self.stop.is_set():
-            if self.settings.read()["target"]=="local":raise Handoff()
+            if not independent and self.settings.read()["target"]=="local":raise Handoff()
             row=self.read();self.client.deadline=row["deadline"]
             found=self.match(row,fresh=first);first=False
             if len(found)!=1:raise CloudUnavailable("Rented instance not available")

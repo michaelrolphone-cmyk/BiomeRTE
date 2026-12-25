@@ -90,6 +90,11 @@ class TrainingTransport(unittest.TestCase):
         def lan_call(method,path,data=None,role='owner'):
             return self.call(path,role=role,verb=method,body=data)
         self.assertEqual(lan_call('GET','/api/training',role='coach')[0],401)
+        for route in (lan_call,signed):
+            status,out=route('GET','/api/training/rented-captions');self.assertEqual(status,200);self.assertEqual(json.loads(out)['phase'],'idle')
+            status,out=route('POST','/api/training/rented-captions',json.dumps({'enabled':False}).encode());self.assertEqual(status,200)
+        self.assertEqual(lan_call('POST','/api/training/rented-captions',b'{"enabled":true}',role='coach')[0],401)
+        self.assertEqual(signed('POST','/api/training/rented-captions',b'{"enabled":true}',tamper=True)[0],403)
         self.assertEqual(signed('GET','/api/training',tamper=True)[0],403)
         self.assertEqual(signed('GET','/api/training/preview/../1')[0],403)
         def post(route,path,record):
