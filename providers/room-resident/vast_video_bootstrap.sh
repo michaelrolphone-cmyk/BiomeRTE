@@ -34,7 +34,10 @@ PYTHON
   env/bin/python mflux_video_transform.py "$PWD" "$PWD/model" "${args[@]}"
 elif [ "$engine" = "rented-wan" ]; then
   uv pip install --python env/bin/python 'torch==2.13.0' 'torchvision==0.28.0' --index-url https://download.pytorch.org/whl/cu130
-  uv pip install --python env/bin/python 'diffusers==0.43.0' transformers accelerate sentencepiece protobuf pillow
+  uv pip install --python env/bin/python 'diffusers==0.43.0' transformers accelerate sentencepiece protobuf pillow ftfy
+  # Wan prompt cleaning uses an optional dependency that diffusers does not
+  # declare automatically. Exercise the exact pipeline helper before weights or ray work.
+  env/bin/python -c 'from diffusers.pipelines.wan.pipeline_wan_video2video import prompt_clean; assert prompt_clean("  preflight &amp; test  ") == "preflight & test"'
   run_ray
   env/bin/python native_video_test.py "$PWD"
 else
