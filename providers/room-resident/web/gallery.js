@@ -377,7 +377,7 @@ export function mountGallery(api){
       }
       $('media-meta').textContent=meta.join(' · ');
       retry.hidden=item.status!=='failed'&&item.pipelineStage!=='failed'&&item.pipelineStage!=='stopped';
-      retry.disabled=false;
+      retry.disabled=false;retry.textContent=['failed','stopped'].includes(item.pipelineStage)?'Retry final inference with current settings':'Retry render';
       notice.textContent=renderDetail(item)+(item.autoPipelineError?' · '+item.autoPipelineError:'');
       progress.hidden=!pending(item);
       if(item.status==='rendering'&&item.frames>1){
@@ -396,7 +396,7 @@ export function mountGallery(api){
         view.status=item.status;
         showAsset(view,item);
       }
-      if(pending(item)||(item.transformJobs||[]).some(transforming)||(item.checkpointOptions||[]).some(x=>x.active))delay=2500;
+      if(pending(item)||['queued','waiting','running'].includes(item.pipelineStage)||(item.transformJobs||[]).some(transforming)||(item.checkpointOptions||[]).some(x=>x.active))delay=2500;
     }catch{
       if(view!==session||ticket!==view.ticket)return;
       notice.textContent='Couldn’t load capture details.';
@@ -454,7 +454,9 @@ export function mountGallery(api){
     transformResult.hidden=!latest?.resultId&&!item.finalCaptureId;
     transformResult.onclick=()=>{if(latest?.resultId||item.finalCaptureId)open(latest?.resultId||item.finalCaptureId)};
     if(view.requesting)return;
-    if(latest){
+    if(item.pipelineStage==='queued'&&!jobs.some(j=>j.id===item.autoPipelineJob)){
+      transformStatus.textContent='Final inference queued with current saved settings.';
+    }else if(latest){
       transformStatus.textContent=transformDetail(latest);
     }else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
     else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original captures stay unchanged.':'Test only: fixed model, seed and strength. Original captures stay unchanged.';

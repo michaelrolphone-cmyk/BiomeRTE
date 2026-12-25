@@ -82,14 +82,20 @@ def retry(db,data,uid):
     jobs=PhotoJobs(data)
     try:j=jobs.read(key)
     except (OSError,ValueError):j=None
-    if j and j["status"] in ("failed","stopped"):
-        jobs.change(key,status="queued",error="",stopRequested=False,stage="Retrying final media conversion");jobs.ensure_worker()
-        plan.pop("autoPipelineError",None)
-        db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))
-    elif plan.get("autoPipelineError"):
+    failed=bool(j and j["status"] in ("failed","stopped"))
+    if failed or (j is None and plan.get("autoPipelineError")):
+        # The failed execution is immutable evidence. A user-directed retry
+        # creates a new inference receipt on the same completed lighting pass.
+        # Queue admission reads the current owner prompt and shared LoRA stack.
+        attempts=plan.setdefault("autoPipelineAttempts",[])
+        attempts.append(dict(id=key,status=j["status"] if j else "not queued",
+                             error=(j or {}).get("error") or plan.get("autoPipelineError","")))
+        plan["autoPipelineJob"]=hashlib.sha256(("automatic-retry:"+key).encode()).hexdigest()[:32]
         plan.pop("autoPipelineError",None);plan.pop("autoPipelineQueued",None)
+        plan["autoPipelineControls"]=settings(db)["useControls"]
         db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))
-    else:return False
+    # A replay while this new receipt is pending or finished must not
+    # recreate Blender work or launch a second independent conversion.
     return True
 
 def stop_source(db,data,uid):
