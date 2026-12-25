@@ -1,7 +1,7 @@
 // Owner-only local MFLUX dataset workflow. No training is launched here.
 export function mountTraining(api,resourceBudget=()=>null){
   const $=s=>document.querySelector(s), list=$('#training-sources'), status=$('#training-status');
-  const form=$('#training-upload'), files=$('#training-files'), count=$('#training-count'), trigger=$('#training-trigger');
+  const form=$('#training-upload'), files=$('#training-files'), photoFiles=$('#training-photo-files'),photoName=$('#training-photo-name'), count=$('#training-count'), trigger=$('#training-trigger');
   let active=false,busy=false,poll,chunkBytes=32768,epoch=0,refreshing=null,inventoryLoaded=false;
   const openOnArrival=new Set();
   const sources=new Map(),edits=new Set(),errors=new Map();
@@ -31,7 +31,7 @@ export function mountTraining(api,resourceBudget=()=>null){
         if(captionPromptPending)await captionPromptPending;while(captionPromptDirty||captionPrompt.value!==savedCaptionPrompt)await saveCaptionPrompt();
         await flush();if(!recaptionRequest)recaptionRequest=crypto.randomUUID().replaceAll('-','');
         const receipt=await post('/api/training/recaption-all',{requestId:recaptionRequest});recaptionRequest=null;
-        recaptionStatus.textContent=receipt.frameCount+' selected frames across '+receipt.videoCount+' videos queued for recaption. Existing captions remain until replacements succeed.';
+        recaptionStatus.textContent=receipt.frameCount+' selected frames across '+(receipt.sourceCount??receipt.videoCount)+' sources queued for recaption. Existing captions remain until replacements succeed.';
         await refresh();
       }catch(e){recaptionStatus.textContent='Recaption receipt not confirmed: '+e.message+'. Retry safely; the same request is retained.'}
       finally{recaptionSending=false;recaptionAll.disabled=false}
@@ -62,7 +62,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   }
   function node(tag,text){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n}
   const normalize=angle=>(angle%360+360)%360;
-  const uploadProgress=s=>s.status==='uploading'?'Uploaded '+Math.round(s.received/s.size*100)+'% — reselect the same file to resume':s.status==='sampling'?'Sampling '+s.progress+'/'+(s.total||s.samples):s.status==='error'?'Sampling failed: '+s.error:s.status==='ready'?s.frames.length+' sampled frames':s.status;
+  const uploadProgress=s=>s.status==='uploading'?'Uploaded '+Math.round(s.received/s.size*100)+'% — reselect the same file to resume':s.status==='sampling'?(s.kind==='photos'?'Processing photos ':'Sampling ')+s.progress+'/'+(s.total||s.samples):s.status==='error'?'Processing failed: '+s.error:s.status==='ready'?s.frames.length+(s.kind==='photos'?' photos':' sampled frames')+(s.photoErrors?.length?' · '+s.photoErrors.length+' failed':''):s.status;
   async function flush(){
     while(edits.size)await Promise.all([...edits]);
     if(errors.size)throw errors.values().next().value;
@@ -130,10 +130,10 @@ export function mountTraining(api,resourceBudget=()=>null){
   function makeFrame(source,f,grid){
     const card=node('div');card.className='training-frame';
     const picture=node('div');picture.className='training-preview';
-    const img=node('img');img.alt='Frame at '+f.seconds+' seconds';img.loading='lazy';picture.append(img);card.append(picture);
+    const img=node('img');img.alt=f.name||'Frame at '+f.seconds+' seconds';img.loading='lazy';picture.append(img);card.append(picture);
     const label=node('label'),box=node('input');box.type='checkbox';box.checked=f.selected;
-    const time=node('span',' '+f.seconds+'s');label.append(box,time);card.append(label);
-    const caption=node('textarea');caption.rows=2;caption.value=f.caption||'';caption.placeholder='Describe the image';caption.setAttribute('aria-label','Caption for frame '+f.seconds+' seconds');card.append(caption);
+    const time=node('span',' '+(f.name||f.seconds+'s'));label.append(box,time);card.append(label);
+    const caption=node('textarea');caption.rows=2;caption.value=f.caption||'';caption.placeholder='Describe the image';caption.setAttribute('aria-label','Caption for '+(f.name||'frame '+f.seconds+' seconds'));card.append(caption);
     const controls=node('div');controls.className='training-rotation';
     const saved=node('span');saved.className='training-save-state';saved.setAttribute('role','status');const frameStatus=node('span');frameStatus.className='training-frame-state';
     const v={source,index:f.index,card,img,box,time,caption,saved,frameStatus,receipt:'',rotation:normalize(f.rotation||0),previewRotation:normalize(f.rotation||0),server:f,unsent:{},localEpoch:0,stamp:f.seconds+':'+f.sharpness};
@@ -151,13 +151,13 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(v.drain||v.failed||v.localEpoch>requestEpoch)return;
     v.server=f;v.box.checked=f.selected;
     if(document.activeElement!==v.caption)v.caption.value=f.caption||'';
-    v.rotation=normalize(f.rotation||0);v.stamp=f.seconds+':'+f.sharpness;v.time.textContent=' '+f.seconds+'s';draw(v);
+    v.rotation=normalize(f.rotation||0);v.stamp=f.seconds+':'+f.sharpness;v.time.textContent=' '+(f.name||f.seconds+'s');draw(v);
     if(v.previewRotation!==v.rotation||v.previewStamp!==v.stamp)preview(v,v.rotation,v.stamp);
   }
   function updateOverview(v){
     const s=v.source,selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>(f.caption||'').trim()).length;
-    v.summaryCount.textContent=selected.length+' selected · '+filled+' captioned · '+(s.frames||[]).length+' total frames';
-    v.summaryContext.textContent=v.contextSaved||'No saved video context';v.summaryContext.classList.toggle('training-context-empty',!v.contextSaved);
+    v.summaryCount.textContent=selected.length+' selected · '+filled+' captioned · '+(s.frames||[]).length+(s.kind==='photos'?' total photos':' total frames');
+    v.summaryContext.textContent=v.contextSaved||'No saved source context';v.summaryContext.classList.toggle('training-context-empty',!v.contextSaved);
     const j=s.captionJob;v.summaryStatus.textContent=s.status==='ready'?(j?.recaption?'Recaption: '+j.completed+'/'+j.total+' saved'+(j.status==='paused'?' (paused)':j.status==='complete'?' (finished)':''):v.jobStatus==='running'||v.jobStatus==='queued'?'Captioning in progress':v.jobStatus==='paused'?'Captioning paused':''):uploadProgress(s);
     const first=selected[0],key=first?s.id+':'+first.index+':'+normalize(first.rotation||0)+':'+first.seconds+':'+first.sharpness:null;
     if(v.thumbWanted===key)return;
@@ -185,25 +185,26 @@ export function mountTraining(api,resourceBudget=()=>null){
     const meta=node('div');meta.className='training-source-meta';const title=node('span',s.name);title.className='training-source-name';const summaryCount=node('span');summaryCount.className='training-source-count';const summaryContext=node('span');summaryContext.className='training-source-context';const summaryStatus=node('span');summaryStatus.className='training-source-status';meta.append(title,summaryCount,summaryContext,summaryStatus);
     const arrow=node('span',expanded?'▾':'▸');arrow.className='training-source-arrow';summary.append(icon,meta,arrow);
     const editor=node('div');editor.className='training-source-editor';editor.hidden=!expanded;
-    const state=node('p'),contextLabel=node('label','Video context (optional)'),context=node('textarea'),contextState=node('span'),saveContextButton=node('button','Save video context'),describe=node('button','Start captions for selected blanks'),pause=node('button','Pause after current caption'),priority=node('button','Prioritize captions'),progress=node('p'),actionState=node('p'),retry=node('button','Replace sampled frames (re-extract video)'),grid=node('div');
+    const state=node('p'),contextLabel=node('label',s.kind==='photos'?'Photo set context (optional)':'Video context (optional)'),context=node('textarea'),contextState=node('span'),saveContextButton=node('button',s.kind==='photos'?'Save photo set context':'Save video context'),describe=node('button','Start captions for selected blanks'),pause=node('button','Pause after current caption'),priority=node('button','Prioritize captions'),progress=node('p'),actionState=node('p'),retry=node('button',s.kind==='photos'?'Retry failed photos (keep existing captions)':'Replace sampled frames (re-extract video)'),grid=node('div');
     describe.type=retry.type=pause.type=priority.type=saveContextButton.type='button';grid.className='training-grid';actionState.className='training-action-state';actionState.setAttribute('role','status');progress.className='training-progress';progress.setAttribute('aria-live','polite');
-    context.rows=3;context.className='training-context';context.placeholder='Optional facts about the scene; captions describe only visible details';context.setAttribute('aria-label','Optional context for '+s.name);context.value=s.captionContext||'';contextLabel.append(context);contextState.className='training-save-state';contextState.setAttribute('role','status');contextState.textContent=context.value?'Saved on Mac ('+context.value.length+' characters)':'No video context saved';
+    context.rows=3;context.className='training-context';context.placeholder='Optional facts about the scene; captions describe only visible details';context.setAttribute('aria-label','Optional context for '+s.name);context.value=s.captionContext||'';contextLabel.append(context);contextState.className='training-save-state';contextState.setAttribute('role','status');contextState.textContent=context.value?'Saved on Mac ('+context.value.length+' characters)':'No source context saved';
     const v={section,summary,editor,expanded,thumb,thumbEmpty,thumbWanted:undefined,thumbUrl:null,summaryCount,summaryContext,summaryStatus,arrow,title,state,context,contextState,saveContextButton,contextEpoch:0,contextSaved:context.value,contextPending:null,contextDirty:false,describe,pause,priority,progress,actionState,retry,grid,frames:new Map(),describing:false,jobPaused:false,jobPriority:false,jobStatus:null,jobEpoch:0,source:s};
+    const contextKind=s.kind==='photos'?'photo set context':'video context';
     const feedback=(text,error=false)=>{actionState.textContent=text;actionState.classList.toggle('training-error',error)};
     const applyJob=(job,source=v.source)=>{v.jobEpoch=++epoch;syncSource(v,{...source,captionJob:job},epoch)};
     function saveContext(){
       if(v.contextPending)return v.contextPending;
       const task=(async()=>{
         while(v.contextDirty||context.value!==v.contextSaved){
-          const value=context.value;v.contextDirty=false;v.contextEpoch=++epoch;contextState.textContent='Saving video context…';
-          try{const saved=await post('/api/training/context/'+s.id,{context:value});v.contextSaved=saved.context;v.contextEpoch=++epoch;errors.delete(v);updateOverview(v);contextState.textContent=saved.context?'Saved on Mac ('+saved.context.length+' characters)':'Empty video context saved'}
-          catch(e){v.contextDirty=true;errors.set(v,e);contextState.textContent='Not saved — '+e.message;feedback('Video context not saved. Try Save video context again.',true);break}
+          const value=context.value;v.contextDirty=false;v.contextEpoch=++epoch;contextState.textContent='Saving '+contextKind+'…';
+          try{const saved=await post('/api/training/context/'+s.id,{context:value});v.contextSaved=saved.context;v.contextEpoch=++epoch;errors.delete(v);updateOverview(v);contextState.textContent=saved.context?'Saved on Mac ('+saved.context.length+' characters)':'Empty '+contextKind+' saved'}
+          catch(e){v.contextDirty=true;errors.set(v,e);contextState.textContent='Not saved — '+e.message;feedback('Context not saved. Try Save '+contextKind+' again.',true);break}
         }
-        if(!v.contextDirty)feedback('Video context saved. New captions will use it; existing captions remain unchanged.');
+        if(!v.contextDirty)feedback('Context saved. New captions will use it; existing captions remain unchanged.');
       })();
       v.contextPending=task;edits.add(task);task.finally(()=>{edits.delete(task);v.contextPending=null;v.contextEpoch=++epoch});return task;
     }
-    context.oninput=()=>{v.contextDirty=true;v.contextEpoch=++epoch;contextState.textContent='Unsaved changes — press Save video context'};
+    context.oninput=()=>{v.contextDirty=true;v.contextEpoch=++epoch;contextState.textContent='Unsaved changes — press Save '+contextKind};
     // Keep the explicit button distinct from starting or changing the queue.
     context.onchange=()=>{};
     saveContextButton.onclick=saveContext;
@@ -220,8 +221,8 @@ export function mountTraining(api,resourceBudget=()=>null){
     };
     pause.onclick=async()=>{feedback('Requesting pause after the current inference…');try{await flush();pause.disabled=true;const job=await post('/api/training/caption-control/'+s.id,{paused:true});feedback(job.current!==undefined?'Pause requested. Current frame '+(job.current+1)+' will finish; no next frame will start.':'Paused. No new captions will start until you resume.');applyJob(job);await refresh()}catch(e){feedback('Pause not saved: '+e.message,true)}finally{pause.disabled=false}};
     priority.onclick=async()=>{feedback('Saving inference priority…');try{priority.disabled=true;const job=await post('/api/training/caption-priority/'+s.id,{enabled:!v.jobPriority});v.jobPriority=!!job.priority;feedback(job.priority?'Caption priority enabled. Existing resident inferences can finish; new resident inferences wait.':'Caption priority disabled. Resident and captions share the model normally.');applyJob(job);await refresh()}catch(e){feedback('Priority not saved: '+e.message,true)}finally{priority.disabled=false}};
-    retry.onclick=async()=>{if(!globalThis.confirm('Replace this video’s sampled frames? This discards its existing frame selections, rotations and captions. To regenerate text only, use the caption queue button instead.')){feedback('Frame extraction cancelled. Existing frames kept.');return}feedback('Re-extracting video frames…');try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});feedback('Frame extraction requested; new sample previews will appear as it completes.');await refresh()}catch(e){feedback('Frame extraction not started: '+e.message,true)}};
-    const guidance=node('p','Caption controls do not change the sampled images. Replace sampled frames is a separate operation and discards this video’s captions and selections.');guidance.className='training-help';
+    retry.onclick=async()=>{if(s.kind==='photos'){feedback('Retrying failed photos…');try{await flush();await post('/api/training/retry/'+s.id,{});await refresh()}catch(e){feedback('Photo retry not saved: '+e.message,true)}return}if(!globalThis.confirm('Replace this video’s sampled frames? This discards its existing frame selections, rotations and captions. To regenerate text only, use the caption queue button instead.')){feedback('Frame extraction cancelled. Existing frames kept.');return}feedback('Re-extracting video frames…');try{await flush();await post('/api/training/retry/'+s.id,{samples:Number(count.value)});feedback('Frame extraction requested; new sample previews will appear as it completes.');await refresh()}catch(e){feedback('Frame extraction not started: '+e.message,true)}};
+    const guidance=node('p',s.kind==='photos'?'Each original photo is one selectable image. Retrying failed photos keeps existing selections, rotations and captions.':'Caption controls do not change the sampled images. Replace sampled frames is a separate operation and discards this video’s captions and selections.');guidance.className='training-help';
     editor.append(state,contextLabel,saveContextButton,contextState,describe,pause,priority,progress,actionState,guidance,retry,grid);section.append(summary,editor);summary.onclick=()=>setExpanded(v,!v.expanded);list.append(section);return v;
   }
   function removeFrame(v){
@@ -230,8 +231,8 @@ export function mountTraining(api,resourceBudget=()=>null){
   function syncSource(v,s,requestEpoch){
     if(v.jobEpoch>requestEpoch)s={...s,captionJob:v.source.captionJob};
     if(v.frames.size)s={...s,frames:(s.frames||[]).map(f=>{const card=v.frames.get(f.index);return card&&(card.drain||card.failed||card.localEpoch>requestEpoch)&&card.server?.seconds===f.seconds&&card.server?.sharpness===f.sharpness?card.server:f})};
-    v.source=s;v.title.textContent=s.name;v.state.textContent='Frame extraction: '+uploadProgress(s);
-    if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved;v.contextState.textContent=v.contextSaved?'Saved on Mac ('+v.contextSaved.length+' characters)':'No video context saved'}
+    v.source=s;v.title.textContent=s.name;v.state.textContent=(s.kind==='photos'?'Photo processing: ':'Frame extraction: ')+uploadProgress(s);
+    if(!v.contextPending&&!v.contextDirty&&v.contextEpoch<=requestEpoch&&document.activeElement!==v.context){v.contextSaved=s.captionContext||'';v.context.value=v.contextSaved;v.contextState.textContent=v.contextSaved?'Saved on Mac ('+v.contextSaved.length+' characters)':'No source context saved'}
     const job=s.captionJob,describing=job&&['queued','running'].includes(job.status),paused=job&&job.status==='paused';
     v.jobStatus=job?.status;v.jobPriority=!!job?.priority&&!!(describing||paused);
     const selected=(s.frames||[]).filter(f=>f.selected),filled=selected.filter(f=>f.caption.trim()).length,blank=selected.length-filled;
@@ -241,7 +242,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     v.describe.textContent=replacement&&(paused||describing)?(paused?'Resume recaptioning '+pending.size+' selected frames':'Update recaption queue'):paused?'Resume captioning '+blank+' selected blanks':describing?'Update caption queue from '+blank+' selected blanks':'Start captioning '+blank+' selected blanks';
     v.jobPaused=!!paused;v.pause.hidden=!describing;v.pause.disabled=false;
     v.priority.hidden=!(describing||paused);v.priority.textContent=v.jobPriority?'Restore normal resident inference':'Prioritize caption inference';
-    v.retry.hidden=!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
+    v.retry.hidden=s.kind==='photos'?!(s.status==='error'||(s.status==='ready'&&s.photoErrors?.length)):!['error','ready'].includes(s.status);v.retry.disabled=!!describing||(paused&&job.current!==undefined);
     const budget=resourceBudget()||{},active=budget.active||{},waiting=budget.waiting||{};
     const captionActive=!!active['training-caption'],residentActive=Object.keys(active).filter(k=>k!=='training-caption').length;
     const draining=v.jobPriority&&residentActive>0&&!captionActive;
@@ -263,7 +264,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     }
     for(const [index,f] of v.frames)if(!present.has(index)&&!f.drain){removeFrame(f);v.frames.delete(index)}
   }
-  const empty=node('p','Upload a video to begin.');list.append(empty);
+  const empty=node('p','Upload a video or photo set to begin.');list.append(empty);
   function refresh(){
     if(refreshing)return refreshing;
     const requestEpoch=epoch;
@@ -350,24 +351,34 @@ export function mountTraining(api,resourceBudget=()=>null){
   form.onsubmit=async e=>{
     e.preventDefault();if(busy)return;busy=true;form.querySelector('button').disabled=true;
     try{
-      for(const file of files.files){
-        note('Opening '+file.name+'…');
-        const key=await fingerprint(file);
-        let source=await post('/api/training/start',{name:file.name,size:file.size,fingerprint:key,samples:Number(count.value)});
+      const videos=Array.from(files.files||[]),photos=Array.from(photoFiles?.files||[]);
+      if(!videos.length&&!photos.length)throw new Error('Select at least one video or photo');
+      const uploads=[];
+      for(const file of videos)uploads.push({file,spec:{name:file.name,size:file.size,fingerprint:await fingerprint(file),samples:Number(count.value),kind:'video'}});
+      if(photos.length){
+        const parts=[];
+        for(const photo of photos)parts.push({name:photo.name,size:photo.size,fingerprint:await fingerprint(photo)});
+        const name=photoName?.value.trim()||('Photos: '+photos[0].name+(photos.length>1?' + '+(photos.length-1)+' more':''));
+        const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(parts))))].map(n=>n.toString(16).padStart(2,'0')).join('');
+        const file=new Blob(photos);uploads.push({file,spec:{name,size:file.size,fingerprint:hash,kind:'photos',files:parts.map(({name,size})=>({name,size}))}});
+      }
+      for(const {file,spec} of uploads){
+        note('Opening '+spec.name+'…');
+        let source=await post('/api/training/start',spec);
         openOnArrival.add(source.id);if(sources.has(source.id))setExpanded(sources.get(source.id),true);
         while(source.received<file.size){
-          const start=source.received, end=Math.min(file.size,start+chunkBytes), bytes=encode(await file.slice(start,end).arrayBuffer());
+          const start=source.received,end=Math.min(file.size,start+chunkBytes),bytes=encode(await file.slice(start,end).arrayBuffer());
           let failures=0;
           for(;;){
             try{source=await post('/api/training/chunk/'+source.id+'/'+start,{bytes});break}
             catch(err){if(++failures>=3)throw err;await sleep(failures*750)}
           }
-          note(file.name+' — '+Math.round(source.received/file.size*100)+'% uploaded');
+          note(spec.name+' — '+Math.round(source.received/file.size*100)+'% uploaded');
         }
-        note(file.name+' uploaded; sampling on the Mac.');
+        note(spec.name+' uploaded; '+(spec.kind==='photos'?'preparing photos':'sampling')+' on the Mac.');
         await refresh();
       }
-    }catch(e){note('Upload paused: '+e.message+'. Select the same file to resume.')}
+    }catch(e){note('Upload paused: '+e.message+'. Select the same files to resume.')}
     finally{busy=false;form.querySelector('button').disabled=false;await refresh().catch(()=>{})}
   };
   $('#training-refresh').onclick=()=>{imagePrompt.refresh();refresh().catch(e=>note(e.message))};

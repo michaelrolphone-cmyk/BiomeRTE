@@ -265,11 +265,13 @@
     <button id="training-image-prompt-save" type="button" disabled>Save global image prompt</button>
     <p id="training-image-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
   </details>
-  <p>Upload videos to the Mac, select sharp frames and edit captions. Preparing a dataset does not start model training.</p>
+  <p>Upload videos or sets of photos to the Mac, select images and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
-    <label>Videos <input id="training-files" type="file" accept="video/*" multiple required></label>
-    <label>Frames per video <input id="training-count" type="number" min="1" value="24" required></label>
-    <button type="submit">Upload and sample</button>
+    <label>Videos <input id="training-files" type="file" accept="video/*" multiple></label>
+    <label>Frames per video <input id="training-count" type="number" min="1" value="24"></label>
+    <label>Photos <input id="training-photo-files" type="file" accept="image/*" multiple></label>
+    <label>Photo set name (optional) <input id="training-photo-name" placeholder="Photo set"></label>
+    <button type="submit">Upload photos or videos</button>
   </form>
   <p id="training-status" role="status"></p>
   <section class="training-run-panel" id="training-caption-settings">
@@ -277,7 +279,7 @@
      <label>Caption prompt <textarea id="training-caption-prompt" rows="6" placeholder="Instructions for the local vision model"></textarea></label>
      <button id="training-caption-save" type="button">Save caption prompt</button>
      <p id="training-caption-save-status" role="status"></p>
-     <p class="training-help">New caption batches use the saved prompt and each video's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
+     <p class="training-help">New caption batches use the saved prompt and each source's saved context. Recaption replaces selected captions only after a new result succeeds; excluded frames and failed captions stay unchanged. Prepare the dataset again to include newly saved captions.</p>
      <button id="training-recaption-all" type="button">Recaption all selected frames</button>
      <p id="training-recaption-status" role="status"></p>
      <p id="training-recaption-progress" aria-live="polite"></p>
@@ -303,7 +305,7 @@
     <label id="training-history-row" hidden><input type="checkbox" id="training-history"> Include earlier training samples too</label>
     <p id="training-lineage-help" role="status"></p>
     <label>Training epochs <input id="training-epochs" type="number" min="1" value="10" autocomplete="off"></label>
-    <label>Training batch size (images per optimizer update) <input id="training-batch-size" type="number" min="1" value="2" autocomplete="off"></label>
+    <label>Training batch size (images per optimizer update) <input id="training-batch-size" type="number" min="1" value="1" autocomplete="off"></label>
     <label>LoRA rank <input id="training-rank" type="number" min="1" value="16"></label>
     <label>Maximum image dimension (pixels) <input id="training-resolution" type="number" min="16" value="768" autocomplete="off"></label>
     <button id="training-defaults-reset" type="button">Restore default epochs and resolution (10 / 768)</button>

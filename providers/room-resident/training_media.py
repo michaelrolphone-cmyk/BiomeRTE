@@ -88,27 +88,43 @@ class TrainingLibrary:
             return dict(sources=[r for _,r in self._records()],chunkBytes=CHUNK,captionSettings=self.caption_settings(),
                         datasets=[dict(json.loads(p.read_text()),preparedAt=p.stat().st_mtime) for p in sorted(self.datasets.glob('*/manifest.json'),key=lambda v:v.stat().st_mtime)])
 
+    @staticmethod
+    def _upload_file(path,record):return path/('photos' if record.get('kind')=='photos' else 'video')
+
     def start(self,spec):
         name=spec.get('name'); fingerprint=spec.get('fingerprint')
-        size=spec.get('size'); count=spec.get('samples',24)
+        size=spec.get('size'); kind=spec.get('kind','video'); count=spec.get('samples',24); parts=[]
+        if kind not in ('video','photos'):raise ValueError('Choose a video or set of photos')
+        if kind=='photos':
+            parts=spec.get('files')
+            if not isinstance(parts,list) or not parts:raise ValueError('Choose photos to upload')
+            normalized=[]
+            for part in parts:
+                if not isinstance(part,dict) or not isinstance(part.get('name'),str) or not part['name'] or type(part.get('size'))!=int or part['size']<=0:
+                    raise ValueError('Invalid photo upload metadata')
+                normalized.append(dict(name=Path(part['name']).name,size=part['size']))
+            parts=normalized
+            if size!=sum(x['size'] for x in parts):raise ValueError('Photo set byte count does not match its files')
+            count=len(parts)
         if not isinstance(name,str) or not name or type(size)!=int or size<=0 or type(count)!=int or count<=0:
-            raise ValueError('A nonempty video and positive sample count are required')
+            raise ValueError('A nonempty training source and positive sample count are required')
         if not isinstance(fingerprint,str) or not re.fullmatch('[a-f0-9]{64}',fingerprint):
             raise ValueError('File fingerprint required')
         with self.lock:
             for path,rec in self._records():
-                if rec['fingerprint']==fingerprint and rec['size']==size:
-                    actual=(path/'video').stat().st_size
+                if rec['fingerprint']==fingerprint and rec['size']==size and rec.get('kind','video')==kind and (kind!='photos' or rec.get('files')==parts):
+                    actual=self._upload_file(path,rec).stat().st_size
                     if rec['status']=='uploading' and actual!=rec['received']:
                         rec['received']=actual
                         if actual==size: rec['status']='queued'
                         self._write(path,rec); self._start_worker()
                     return rec
-            if size>shutil.disk_usage(self.root).free: raise ValueError('Not enough local disk space for the video')
+            if size>shutil.disk_usage(self.root).free: raise ValueError('Not enough local disk space for the training source')
             key=uuid.uuid4().hex; path=self.sources/key; path.mkdir(mode=0o700)
-            (path/'video').touch(mode=0o600)
             rec=dict(id=key,name=Path(name).name,size=size,fingerprint=fingerprint,samples=count,
-                     received=0,status='uploading',frames=[])
+                     received=0,status='uploading',frames=[],kind=kind)
+            if kind=='photos':rec['files']=parts
+            self._upload_file(path,rec).touch(mode=0o600)
             self._write(path,rec)
             return rec
 
@@ -117,7 +133,7 @@ class TrainingLibrary:
         except (TypeError,ValueError): raise ValueError('Invalid upload bytes')
         if not 0<len(raw)<=CHUNK: raise ValueError('Invalid chunk length')
         with self.lock:
-            p=self._folder(key); rec=self._read(p); video=p/'video'
+            p=self._folder(key); rec=self._read(p); video=self._upload_file(p,rec)
             actual=video.stat().st_size
             if offset<0 or offset+len(raw)>rec['size']: raise ValueError('Invalid upload offset')
             if offset<actual:
@@ -141,13 +157,16 @@ class TrainingLibrary:
 
     def retry(self,key,spec):
         count=spec.get('samples')
-        if type(count)!=int or count<=0: raise ValueError('Positive sample count required')
         with self.lock:
             p=self._folder(key); rec=self._read(p)
-            if rec['status'] not in ('error','ready'): raise ValueError('Wait for upload or sampling to complete')
+            if rec['status'] not in ('error','ready'): raise ValueError('Wait for upload or processing to complete')
+            if rec.get('kind')=='photos':
+                count=len(rec['files'])
+                if not rec.get('photoErrors') and rec['status']=='ready':return rec
+            elif type(count)!=int or count<=0: raise ValueError('Positive sample count required')
             if (rec.get('captionJob') or {}).get('status') in ('queued','running') or (rec.get('captionJob') or {}).get('current') is not None:
                 raise ValueError('Captioning is using these sampled frames')
-            rec.pop('captionJob',None)
+            if rec.get('kind')!='photos':rec.pop('captionJob',None)
             rec.update(samples=count,status='queued',error=None)
             self._write(p,rec); self._start_worker()
             return rec
@@ -163,12 +182,59 @@ class TrainingLibrary:
                 path,rec=item
                 rec.update(status='sampling',progress=0,error=None)
                 self._write(path,rec)
-            try: self._sample(path,rec)
+            try:
+                if rec.get('kind')=='photos':self._sample_photos(path,rec)
+                else:self._sample(path,rec)
             except Exception as error:
                 with self.lock:
                     current=self._read(path)
                     current.update(status='error',error=str(error))
                     self._write(path,current)
+
+    def _sample_photos(self,p,r):
+        """Each uploaded photo becomes one selectable frame; retain all original bytes."""
+        from PIL import Image,ImageOps,ImageFilter,ImageStat
+        import tempfile
+        frame_dir=p/'frames';frame_dir.mkdir(mode=0o700,exist_ok=True)
+        current={f['index']:f for f in r.get('frames',[])}
+        frames=[];errors=[];count=len(r['files'])
+        with self._upload_file(p,r).open('rb') as data:
+            offset=0
+            for i,part in enumerate(r['files']):
+                data.seek(offset);offset+=part['size']
+                if i in current and (frame_dir/f'{i}.jpg').is_file() and (frame_dir/f'{i}-preview.jpg').is_file():
+                    frames.append(current[i])
+                else:
+                    try:
+                        # Spool one original photo at a time; no whole-set RAM copy.
+                        with tempfile.TemporaryDirectory(dir=p) as t:
+                            t=Path(t);source=t/'photo';remaining=part['size']
+                            with source.open('wb') as out:
+                                while remaining:
+                                    chunk=data.read(min(1024*1024,remaining))
+                                    if not chunk:raise ValueError('Incomplete photo bytes')
+                                    out.write(chunk);remaining-=len(chunk)
+                            try:
+                                with Image.open(source) as original:
+                                    im=ImageOps.exif_transpose(original).convert('RGB')
+                            except (OSError,ValueError):
+                                # macOS supports additional still formats such as HEIF.
+                                converted=t/'decoded.jpg'
+                                subprocess.run(['/usr/bin/sips','-s','format','jpeg',str(source),'--out',str(converted)],check=True,capture_output=True)
+                                with Image.open(converted) as original: im=ImageOps.exif_transpose(original).convert('RGB')
+                            im.save(t/'frame.jpg',quality=95)
+                            preview=im.copy();preview.thumbnail((360,360));preview.save(t/'preview.jpg',quality=82)
+                            score=ImageStat.Stat(preview.convert('L').filter(ImageFilter.FIND_EDGES)).var[0]
+                            os.replace(t/'frame.jpg',frame_dir/f'{i}.jpg');os.replace(t/'preview.jpg',frame_dir/f'{i}-preview.jpg')
+                            frames.append(dict(index=i,seconds=0.0,name=part['name'],sharpness=round(score,2),selected=True,caption='',rotation=0))
+                    except (OSError,ValueError,subprocess.SubprocessError) as error:
+                        errors.append(dict(index=i,name=part['name'],error='Could not decode this photo: '+type(error).__name__))
+                with self.lock:
+                    r.update(status='sampling',progress=i+1,total=count,frames=frames+[f for index,f in current.items() if index>i],photoErrors=errors)
+                    self._write(p,r)
+        with self.lock:
+            r.update(status='ready' if frames else 'error',frames=frames,progress=count,total=count,photoErrors=errors,error=None if frames else 'No decodable photos')
+            self._write(p,r)
 
     def _sample(self,p,r):
         from PIL import Image,ImageFilter,ImageStat
@@ -302,7 +368,7 @@ class TrainingLibrary:
                     items=[dict(index=f["index"],rotation=f.get("rotation",0),expectedCaption=f.get("caption","")) for f in r["frames"] if f["selected"]]
                     if not items:continue
                     plan.append(dict(source=r["id"],job=hashlib.sha256((request+":"+r["id"]).encode()).hexdigest()[:32],items=items))
-                receipt=dict(id=request,status="queuing",prompt=prompt,plan=plan,accepted=[],videoCount=len(plan),frameCount=sum(len(x["items"]) for x in plan))
+                receipt=dict(id=request,status="queuing",prompt=prompt,plan=plan,accepted=[],sourceCount=len(plan),videoCount=len(plan),frameCount=sum(len(x["items"]) for x in plan))
                 write_json(receipt_path,receipt)
             for entry in receipt["plan"]:
                 if entry["source"] in receipt["accepted"]:continue

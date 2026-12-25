@@ -151,3 +151,51 @@ class TrainingTransport(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+class DirectPhotoSet(unittest.TestCase):
+    def test_grouped_photo_upload_retry_caption_rotation_and_dataset(self):
+        import tempfile,io
+        from PIL import Image
+        from training_media import TrainingLibrary
+        def jpeg(color,orientation=None):
+            b=io.BytesIO();im=Image.new("RGB",(48,24),color)
+            if orientation:
+                exif=im.getexif();exif[274]=orientation;im.save(b,"JPEG",exif=exif)
+            else:im.save(b,"JPEG")
+            return b.getvalue()
+        first=jpeg("red",6);second=jpeg("blue");bad=b"not a decodable photograph"
+        parts=[dict(name="one.jpg",size=len(first)),dict(name="two.jpg",size=len(second)),dict(name="bad.jpg",size=len(bad))]
+        joined=first+second+bad
+        with tempfile.TemporaryDirectory() as tmp:
+            data=Path(tmp);lib=TrainingLibrary(data)
+            spec=dict(kind="photos",name="Synthetic test photos",files=parts,size=len(joined),fingerprint=hashlib.sha256(joined).hexdigest())
+            source=lib.start(spec);key=source["id"]
+            self.assertEqual(source["samples"],3);self.assertEqual(source["kind"],"photos")
+            halfway=len(joined)//2
+            lib.chunk(key,0,base64.b64encode(joined[:halfway]).decode())
+            self.assertEqual(lib.start(spec)["received"],halfway)
+            lib.chunk(key,0,base64.b64encode(joined[:halfway]).decode())
+            lib.chunk(key,halfway,base64.b64encode(joined[halfway:]).decode())
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                rec=next(r for r in lib.listing()["sources"] if r["id"]==key)
+                if rec["status"] in ("ready","error"):break
+                time.sleep(.05)
+            self.assertEqual(rec["status"],"ready");self.assertEqual(rec["total"],3);self.assertEqual(len(rec["frames"]),2);self.assertEqual(len(rec["photoErrors"]),1)
+            self.assertEqual([f["name"] for f in rec["frames"]],["one.jpg","two.jpg"])
+            self.assertEqual((lib.sources/key/"photos").read_bytes(),joined)
+            with Image.open(io.BytesIO(lib.preview(key,0))) as im:self.assertEqual(im.size,(24,48))
+            lib.edit(key,0,{"caption":"synthetic red portrait","rotation":90})
+            lib.edit(key,1,{"selected":False})
+            lib.retry(key,{})
+            deadline=time.monotonic()+20
+            while time.monotonic()<deadline:
+                rec=next(r for r in lib.listing()["sources"] if r["id"]==key)
+                if rec["status"] in ("ready","error"):break
+                time.sleep(.05)
+            self.assertEqual(rec["frames"][0]["caption"],"synthetic red portrait")
+            self.assertEqual(rec["frames"][0]["rotation"],90);self.assertFalse(rec["frames"][1]["selected"])
+            record=lib.prepare({"trigger":"test_subject"});self.assertEqual(record["count"],1)
+            self.assertEqual(record["frames"][0]["caption"],"test_subject, synthetic red portrait")
+            img=Path(record["path"])/record["frames"][0]["image"]
+            with Image.open(img) as im:self.assertEqual(im.size,(48,24))
