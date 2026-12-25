@@ -225,6 +225,11 @@ class PhotoJobs(Jobs):
         requested=spec.get("checkpointStep")
         if requested is not None and not checkpoint_train:raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
+        # A repeated request keeps its original implicit global prompt even
+        # if the owner saved different defaults while the receipt was pending.
+        if (self.jobs/key/"manifest.json").is_file():
+            prior=self.read(key)
+            settings=dict(text=prior.get("promptText",DEFAULT_PROMPT),includeTrigger=prior.get("includeTrigger",True))
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         depth=spec.get("depthStrength",.8);pose=spec.get("poseStrength",.8);temporal=spec.get("temporalStrength",.35)
@@ -278,6 +283,11 @@ class PhotoJobs(Jobs):
         requested=spec.get("checkpointStep")
         if requested is not None and not checkpoint_train:raise ValueError("Choose an exact saved checkpoint")
         settings=self.prompt_settings()
+        # A repeated request keeps its original implicit global prompt even
+        # if the owner saved different defaults while the receipt was pending.
+        if (self.jobs/key/"manifest.json").is_file():
+            prior=self.read(key)
+            settings=dict(text=prior.get("promptText",DEFAULT_PROMPT),includeTrigger=prior.get("includeTrigger",True))
         prompt_text=spec.get("promptText",settings["text"]);include_trigger=spec.get("includeTrigger",settings["includeTrigger"])
         if not isinstance(prompt_text,str) or type(include_trigger)!=bool:raise ValueError("Provide prompt text and trigger preference")
         selection=self.imported_selection(key,spec)

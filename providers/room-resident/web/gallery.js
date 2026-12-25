@@ -6,6 +6,9 @@ const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'n
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
 const lens=item=>item.lens==='front'?'Front':'Rear';
+export function promptOverride(baseline,text,includeTrigger){
+  return baseline&&text===baseline.text&&includeTrigger===baseline.includeTrigger?{}:{promptText:text,includeTrigger};
+}
 const pending=item=>item.status==='queued'||item.status==='rendering';
 export const mediaVariants=item=>item.variants||{raw:!!(item.preRender||item.rawOnly),rendered:!item.rawOnly&&item.variant!=='photorealistic',result:item.variant==='photorealistic'};
 export const mainVariant=item=>{const v=mediaVariants(item);return v.result?'result':v.rendered?'rendered':'raw'};
@@ -435,9 +438,15 @@ export function mountGallery(api){
     }
     if(mediaWork){const active=(item.transformJobs||[]).filter(transforming);mediaWork.hidden=!active.length;mediaWork.replaceChildren(...active.map(job=>workRow(transformTitle(job),transformDetail(job),transformFraction(job))));}
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
-    if(promptText&&!view.promptInitialized){
-      view.promptInitialized=true;promptText.value=item.imagePrompt?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
-      promptTrigger.checked=item.imagePrompt?.includeTrigger??true;promptStatus.textContent='';
+    if(promptText){
+      const current=item.imagePrompt;
+      const edited=view.promptBaseline&&(promptText.value!==view.promptBaseline.text||promptTrigger.checked!==view.promptBaseline.includeTrigger);
+      if(!view.promptInitialized||!edited&&current){
+        view.promptInitialized=true;promptText.value=current?.text??'Natural photograph of the same scene and visible subjects. Preserve existing clothing, pose, hair, composition and framing. Realistic diffuse lighting, natural colors, photographic detail.';
+        promptTrigger.checked=current?.includeTrigger??true;
+        view.promptBaseline={text:promptText.value,includeTrigger:promptTrigger.checked};
+        if(!view.promptStatusInitialized){view.promptStatusInitialized=true;promptStatus.textContent=''}
+      }
     }
     if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?'Prompt used to create this photo: '+item.generationPrompt:''}
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
@@ -469,7 +478,7 @@ export function mountGallery(api){
   }
   if(promptText){promptText.oninput=updatePromptPreview;promptTrigger.onchange=updatePromptPreview;lora.onchange=updatePromptPreview;
     promptSave.onclick=async()=>{const view=session;if(!view)return;const sent={text:promptText.value,includeTrigger:promptTrigger.checked};promptSave.disabled=true;
-      try{const result=await (await api(mediaPath(view.id)+'/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sent)})).json();if(session===view){promptStatus.textContent='Saved as default for future tests.';if(promptText.value===sent.text&&promptTrigger.checked===sent.includeTrigger){promptText.value=result.text;promptTrigger.checked=result.includeTrigger;updatePromptPreview()}}}
+      try{const result=await (await api(mediaPath(view.id)+'/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sent)})).json();if(session===view){view.promptBaseline=result;promptStatus.textContent='Saved as global default for future photos and videos.';if(promptText.value===sent.text&&promptTrigger.checked===sent.includeTrigger){promptText.value=result.text;promptTrigger.checked=result.includeTrigger;updatePromptPreview()}}}
       catch(e){if(session===view)promptStatus.textContent='Save not confirmed: '+e.message}
       finally{promptSave.disabled=false}
     }
@@ -485,7 +494,7 @@ export function mountGallery(api){
     view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain?null:lora.value;
-    const custom=promptText?{promptText:promptText.value,includeTrigger:promptTrigger.checked}:{};
+    const custom=promptText?promptOverride(view.promptBaseline,promptText.value,promptTrigger.checked):{};
 
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;

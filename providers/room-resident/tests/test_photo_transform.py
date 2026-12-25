@@ -187,12 +187,22 @@ class PhotoTransport(unittest.TestCase):
             self.assertEqual(self.call('/api/lora/browse',body=browse)[0],200)
             self.assertEqual(signed('POST','/api/lora/browse',browse)[0],200)
 
+        # Edit the global image prompt before choosing any capture.
+        global_default=dict(text="Neutral global photo and video prompt",includeTrigger=False)
+        body=json.dumps(global_default).encode()
+        for role in ('phone','coach'):
+            self.assertEqual(self.call('/api/image-prompt',role=role)[0],401)
+            self.assertEqual(self.call('/api/image-prompt',body=body,role=role)[0],401)
+        self.assertEqual(signed('POST','/api/image-prompt',body)[0],200)
+        self.assertEqual(json.loads(self.call('/api/image-prompt')[1]),global_default)
+        self.assertEqual(json.loads(signed('GET','/api/image-prompt')[1]),global_default)
         with patch('photo_transform.PhotoJobs.ensure_worker'):
             for i,variant in enumerate(['raw','rendered']):
                 data=json.dumps(dict(requestId=('b' if i==0 else 'c')*32,variant=variant)).encode()
                 path='/api/roll/'+uid+'/transform'
                 result=self.call(path,body=data) if i==0 else signed('POST',path,data)
                 self.assertEqual(result[0],200,result[1]);job=json.loads(result[1]);self.assertEqual(job['sourceVariant'],variant)
+                self.assertEqual(job['promptText'],global_default['text']);self.assertFalse(job['includeTrigger'])
                 self.assertEqual(self.call(path,role='coach',body=data)[0],401)
             detail=json.loads(self.call('/api/roll/'+uid)[1]);self.assertTrue(detail['preRender']);self.assertEqual(len(detail['transformJobs']),2)
             trainer=Jobs(self.data);train="d"*32;folder=trainer.jobs/train;folder.mkdir()
@@ -223,6 +233,14 @@ class PhotoTransport(unittest.TestCase):
             self.assertEqual(res[0],200);self.assertEqual(json.loads(res[1])["text"],"Custom neutral prompt")
             self.assertEqual(self.call('/api/roll/'+uid+'/prompt',role='coach',body=prompt)[0],401)
             self.assertEqual(json.loads(self.call('/api/roll/'+uid)[1])["imagePrompt"]["text"],"Custom neutral prompt")
+            self.assertEqual(json.loads(signed('GET','/api/image-prompt')[1])["text"],"Custom neutral prompt")
+            retry=json.dumps(dict(requestId="b"*32,variant="raw")).encode()
+            result=signed('POST','/api/roll/'+uid+'/transform',retry)
+            self.assertEqual(result[0],200,result[1])
+            self.assertEqual(json.loads(result[1])['promptText'],global_default['text'])
+            fresh=json.dumps(dict(requestId="f"*32,variant="raw")).encode()
+            result=signed('POST','/api/roll/'+uid+'/transform',fresh)
+            self.assertEqual(result[0],200,result[1]);self.assertEqual(json.loads(result[1])['promptText'],"Custom neutral prompt")
             self.assertEqual(self.call('/api/roll/'+uid+'/delete',role='coach',body=b'{}')[0],401)
             result=signed('POST','/api/roll/'+uid+'/delete',b'{}')
             self.assertEqual(result[0],200);self.assertEqual(json.loads(result[1])["status"],"deleted")

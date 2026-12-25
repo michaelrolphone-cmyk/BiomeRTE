@@ -253,6 +253,15 @@
         <button id="training-hf-save" type="button" disabled>Save shared LoRA settings</button>
         <p id="training-hf-receipt" role="status" aria-live="polite"></p>
       </details>
+  <details id="training-image-prompt-panel" class="training-run-panel" open>
+    <summary>Default image generation prompt</summary>
+    <p>Used by all newly queued automatic photo/video transformations and manual tests unless you choose a per-test override. Existing jobs retain the prompt they were queued with.</p>
+    <label for="training-image-prompt">Base prompt</label>
+    <textarea id="training-image-prompt" rows="5" spellcheck="false"></textarea>
+    <label><input id="training-image-trigger" type="checkbox"> Include the selected model's trigger word</label>
+    <button id="training-image-prompt-save" type="button" disabled>Save global image prompt</button>
+    <p id="training-image-prompt-status" role="status" aria-live="polite">Loading saved prompt…</p>
+  </details>
   <p>Upload videos to the Mac, select sharp frames and edit captions. Preparing a dataset does not start model training.</p>
   <form id="training-upload">
     <label>Videos <input id="training-files" type="file" accept="video/*" multiple required></label>

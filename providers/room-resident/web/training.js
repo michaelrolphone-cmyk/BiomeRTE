@@ -7,7 +7,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path)).json();
-  const imported=mountImportedLoras(api);
+  const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api);
   const note=text=>{status.textContent=text};
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const encode=buf=>{let s='';for(const b of new Uint8Array(buf))s+=String.fromCharCode(b);return btoa(s)};
@@ -291,7 +291,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     }catch(e){note('Upload paused: '+e.message+'. Select the same file to resume.')}
     finally{busy=false;form.querySelector('button').disabled=false;await refresh().catch(()=>{})}
   };
-  $('#training-refresh').onclick=()=>{refresh().catch(e=>note(e.message))};
+  $('#training-refresh').onclick=()=>{imagePrompt.refresh();refresh().catch(e=>note(e.message))};
   $('#training-prepare').onclick=async()=>{try{
     // Save visible edits before creating a stable selected dataset.
     await flush();
@@ -299,7 +299,49 @@ export function mountTraining(api,resourceBudget=()=>null){
     $('#training-dataset').textContent=result.count+' images and matching captions saved locally: '+result.path;
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
-  return {setActive(value){imported.setActive(value);active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+  return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+}
+
+// One owner setting shared by every newly admitted image/video transform.
+export function mountGlobalImagePrompt(api){
+  const $=id=>document.getElementById(id);
+  const panel=$('training-image-prompt-panel');if(!panel)return {setActive(){},refresh(){}};
+  const field=$('training-image-prompt'),trigger=$('training-image-trigger'),save=$('training-image-prompt-save'),status=$('training-image-prompt-status');
+  let baseline=null,saving=false,loading=null,revision=0;
+  const value=()=>({text:field.value,includeTrigger:trigger.checked});
+  const equal=(a,b)=>!!a&&!!b&&a.text===b.text&&a.includeTrigger===b.includeTrigger;
+  const dirty=()=>!!baseline&&!equal(value(),baseline);
+  function feedback(message){
+    field.disabled=trigger.disabled=!baseline&&!saving;
+    save.disabled=!baseline||!dirty()||saving;
+    status.textContent=message||(saving?'Saving global prompt…':dirty()?'Unsaved changes — tap Save global image prompt.':baseline?'Saved for future photo and video transformations.':'Loading saved prompt…');
+  }
+  function apply(item){field.value=item.text;trigger.checked=item.includeTrigger}
+  async function refresh(){
+    if(loading)return loading;
+    const start=revision;
+    loading=(async()=>{try{
+      const r=await (await api('/api/image-prompt')).json();
+      if(typeof r.text!=='string'||typeof r.includeTrigger!=='boolean')throw Error('Invalid prompt receipt');
+      if(!saving&&revision===start&&!dirty()){baseline=r;apply(r);feedback()}
+    }catch(e){feedback('Could not load global prompt: '+e.message)}})();
+    try{await loading}finally{loading=null}
+  }
+  function changed(){revision++;feedback()}
+  field.oninput=changed;trigger.onchange=changed;
+  save.onclick=async()=>{
+    if(!baseline||saving||!dirty())return;
+    const sent=value();saving=true;revision++;feedback();
+    try{
+      const r=await (await api('/api/image-prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sent)})).json();
+      if(!equal(r,sent))throw Error('Saved prompt differs from submitted text');
+      const unchanged=equal(value(),sent);baseline=r;
+      if(unchanged)apply(r);
+      saving=false;feedback();
+    }catch(e){saving=false;feedback('Save not confirmed: '+e.message)}
+  };
+  feedback();
+  return {setActive(active){if(active)refresh()},refresh};
 }
 
 // Shared imported LoRA selection, persisted by the owner on the Mac.

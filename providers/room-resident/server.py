@@ -1103,6 +1103,8 @@ class Handler(BaseHTTPRequestHandler):
                 result=service.model_priority.set(self.data().get('enabled'),local_image_work_pending(service.data),service.training.caption_pending())
                 service.brain['modelWorkPriority']=result
                 return self.reply(200,result)
+            if get and p=='/api/image-prompt': return self.reply(200,service.photo_jobs.prompt_settings())
+            if verb=='POST' and p=='/api/image-prompt': return self.reply(200,service.photo_jobs.save_prompt(self.data()))
             if get and p=='/api/lora': return self.reply(200,service.photo_jobs.external_loras.listing())
             if get and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.settings())
             if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))

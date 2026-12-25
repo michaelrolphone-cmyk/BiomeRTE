@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {phase,renderDetail,mediaVariants,mainVariant,variantLabel} from '../web/gallery.js';
+import {phase,renderDetail,mediaVariants,mainVariant,variantLabel,promptOverride} from '../web/gallery.js';
 
 const photo={kind:'photo',status:'rendering',frames:1,completed:0};
 test('distinguish a waiting selfie from a running render',()=>{
@@ -41,4 +41,11 @@ test('each visible variant has its own exact deletion target and label',()=>{
   assert.equal(mainVariant({...source,variants:{raw:true,rendered:false,result:false}}),'raw');
   assert.equal(mainVariant({kind:'video',variants:{raw:false,rendered:false,result:true}}),'result');
   assert.equal(variantLabel({kind:'video'},'raw'),'unrendered recording');
+});
+
+test('only deliberate per-image prompt changes override the shared default',()=>{
+  const baseline={text:'neutral global',includeTrigger:true};
+  assert.deepEqual(promptOverride(baseline,'neutral global',true),{});
+  assert.deepEqual(promptOverride(baseline,'explicit override',true),{promptText:'explicit override',includeTrigger:true});
+  assert.deepEqual(promptOverride(baseline,'neutral global',false),{promptText:'neutral global',includeTrigger:false});
 });
