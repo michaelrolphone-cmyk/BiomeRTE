@@ -278,7 +278,10 @@
   <p id="training-dataset" role="status"></p>
   <section class="training-run-panel">
     <h3>Train a LoRA adapter</h3>
-    <p>Training uses cached Z-Image Turbo 4-bit on the Mac. A required training adapter may download on first use. The resident's running inferences finish first; the model then yields memory for training and resumes afterward.</p>
+    <p>Training uses the same Z-Image Turbo 4-bit model on either backend.</p>
+    <label><input id="training-rented-gpu" type="checkbox" disabled> Train on rented Vast GPU (uncheck for Mac)</label>
+    <p>Changes take effect at the next saved checkpoint. Selecting Vast authorizes uploading this run's selected dataset and checkpoint to the rented host; the Mac retains verified checkpoints. Paid work ends at $1 remaining.</p>
+    <p id="training-compute-status" role="status" aria-live="polite">Loading compute preference…</p>
     <label>Prepared dataset <select id="training-dataset-select"></select></label>
     <label>Training operation <select id="training-mode">
       <option value="new">New model (start from base)</option>

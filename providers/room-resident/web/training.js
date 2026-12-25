@@ -7,7 +7,7 @@ export function mountTraining(api,resourceBudget=()=>null){
   const datasetSelect=$('#training-dataset-select'),runStart=$('#training-run-start'),runFeedback=$('#training-run-feedback'),runsNode=$('#training-runs');let datasets=[],datasetSignature='',runSignature='',trainRequest=null,startingRun=false,parents=[],parentSignature='';const modeSelect=$('#training-mode'),parentSelect=$('#training-parent'),modelName=$('#training-model-name'),historySelect=$('#training-history');
   const post=async(path,obj)=>(await api(path,{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)})).json();
   const get=async path=>(await api(path,{signal:undefined})).json();
-  const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api);
+  const imported=mountImportedLoras(api),imagePrompt=mountGlobalImagePrompt(api),compute=mountTrainingCompute(api);
   const note=text=>{status.textContent=text};
   const sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const encode=buf=>{let s='';for(const b of new Uint8Array(buf))s+=String.fromCharCode(b);return btoa(s)};
@@ -199,7 +199,7 @@ export function mountTraining(api,resourceBudget=()=>null){
       for(const s of data.sources){present.add(s.id);if(!sources.has(s.id))sources.set(s.id,makeSource(s));syncSource(sources.get(s.id),s,requestEpoch)}
       for(const [key,s] of sources)if(!present.has(key)){for(const f of s.frames.values())removeFrame(f);s.section.remove();sources.delete(key)}
       const latest=data.datasets[data.datasets.length-1];if(latest)$('#training-dataset').textContent=latest.count+' selected images and captions ready at '+latest.path;
-      if(datasetSelect)renderRuns(data);
+      compute.render(data.compute||{});if(datasetSelect)renderRuns(data);
       return data;
     })();
     refreshing=task;task.finally(()=>{if(refreshing===task)refreshing=null}).catch(()=>{});return task;
@@ -245,7 +245,7 @@ export function mountTraining(api,resourceBudget=()=>null){
     if(next===runSignature)return;runSignature=next;runsNode.replaceChildren();
     for(const job of runs){
       const box=node('article');box.className='training-source';const phase=job.checkpointTest?'Checkpoint test (training will resume)':{queued:'Queued',waiting:'Waiting for exclusive model memory',running:'Training',complete:'Adapter saved',failed:'Failed',stopped:'Stopped'}[job.status]||job.status;
-      box.append(node('h4',(job.modelName||('Model '+job.id.slice(0,8)))+' · v'+(job.modelVersion||1)+' · '+phase),node('p',job.images+' images · '+job.settings.epochs+' epochs'+(job.parentRun?' · '+(job.trainingMode==='fork'?'Fork':'Continuation')+' from '+job.parentRun.slice(0,8)+(job.parentCheckpoint?' checkpoint '+job.parentCheckpoint:' final adapter'):'')),node('p',job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
+      box.append(node('h4',(job.modelName||('Model '+job.id.slice(0,8)))+' · v'+(job.modelVersion||1)+' · '+phase),node('p',job.images+' images · '+job.settings.epochs+' epochs'+(job.parentRun?' · '+(job.trainingMode==='fork'?'Fork':'Continuation')+' from '+job.parentRun.slice(0,8)+(job.parentCheckpoint?' checkpoint '+job.parentCheckpoint:' final adapter'):'')),node('p',(job.executionBackend==='rented'?'Rented GPU':job.executionBackend==='local'?'Mac GPU':'')+(job.executionBackend?' · ':'')+job.stage),node('p',(job.stepsCompleted||0)+' / '+job.totalSteps+' updates'+(job.checkpointSteps?' · checkpoint '+job.checkpointSteps:'')+(job.error?' · '+job.error:'')));
       if(job.checkpointTest||['queued','waiting','running'].includes(job.status)){const stop=node('button','Stop this training run');stop.type='button';stop.onclick=async()=>{try{await post('/api/training/run/'+job.id+'/stop',{});runFeedback.textContent='Stop requested. Existing checkpoints retained.';await refresh()}catch(e){runFeedback.textContent='Stop not confirmed: '+e.message}};box.append(stop)}
       if(job.adapterReady){const save=node('button','Download trained LoRA adapter');save.type='button';save.onclick=async()=>{try{save.disabled=true;const resp=await api('/api/training/run/'+job.id+'/adapter'),blob=await resp.blob(),url=URL.createObjectURL(blob),a=node('a');a.href=url;a.download='Room-LoRA-'+job.id+'.safetensors';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){runFeedback.textContent='Download failed: '+e.message}finally{save.disabled=false}};box.append(save)}
       runsNode.append(box)
@@ -296,6 +296,24 @@ export function mountTraining(api,resourceBudget=()=>null){
     note('Dataset ready. No training has been started.');await refresh();if(datasetSelect){datasetSelect.value=result.id;trainingEstimate()}
   }catch(e){note(e.message)}};
   return {setActive(value){imported.setActive(value);imagePrompt.setActive(value);active=value;clearInterval(poll);if(active){refresh().catch(e=>note(e.message));poll=setInterval(()=>refresh().catch(()=>{}),4000)}}}
+}
+
+// One owner-controlled training backend preference; actual run status is separate.
+export function mountTrainingCompute(api){
+  const toggle=document.getElementById('training-rented-gpu'),status=document.getElementById('training-compute-status');
+  if(!toggle||!status)return {render(){}};
+  let saving=false,current=null;
+  function render(data){
+    if(saving)return;current=data;toggle.checked=data.target==='rented';toggle.disabled=!data.configured;
+    const money=data.credit==null?'':' · Vast credit $'+Number(data.credit).toFixed(2);
+    status.textContent=(data.target==='rented'?'Rented GPU selected':'Mac selected')+money+(data.reason?' · '+data.reason:'');
+  }
+  toggle.onchange=async()=>{
+    if(saving)return;saving=true;toggle.disabled=true;status.textContent='Saving compute preference…';
+    try{const result=await(await api('/api/training/compute',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify({target:toggle.checked?'rented':'local'})})).json();saving=false;render(result)}
+    catch(e){saving=false;if(current)render(current);status.textContent='Selection not saved: '+e.message}
+  };
+  return {render};
 }
 
 // One owner setting shared by every newly admitted image/video transform.

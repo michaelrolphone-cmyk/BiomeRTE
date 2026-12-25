@@ -134,7 +134,7 @@ def pending_handoff(world,data,handoff,*,include_captures=True):
 def coordinate(world,data,*,manual_pause=False):
     """Single capture-to-transform handoff, with restart-safe ownership in trainer manifest."""
     from mflux_jobs import Jobs,ACTIVE
-    trainer=Jobs(data);records=trainer._records()
+    trainer=Jobs(data);trainer.coordinate_compute();records=trainer._records()
     for j in records:
         h=j.get("mediaHandoff")
         if not h:continue
@@ -148,7 +148,7 @@ def coordinate(world,data,*,manual_pause=False):
         return dict(h,train=j["id"])
     # Queued training jobs have not yet acquired the model; only interrupt a
     # running trainer, and let explicit checkpoint tests finish their handoff.
-    active=next((j for j in records if j["status"]=="running" and not j.get("checkpointTest") and not j.get("stopRequested")),None)
+    active=next((j for j in records if j["status"]=="running" and j.get("executionBackend")!="rented" and not j.get("checkpointTest") and not j.get("stopRequested") and not j.get("computeHandoff")),None)
     if active:trainer.request_media_handoff(active["id"],{} if manual_pause else upstream_media(world),prioritized_caption_batches(data))
     return None
 

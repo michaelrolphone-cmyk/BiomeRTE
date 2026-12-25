@@ -1,0 +1,357 @@
+"""Owner-selected Vast training execution; local checkpoints are authoritative."""
+from __future__ import annotations
+import contextlib, datetime, fcntl, hashlib, json, math, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
+from pathlib import Path
+from mflux_jobs import atomic_json,check_id,checkpoints,latest_checkpoint,resume_checkpoint_valid,MODEL,SNAPSHOT,Stopped,export_adapter
+FLOOR=1.0
+MONTHLY_BUDGET=30.0
+API="https://console.vast.ai/api/"
+IMAGE="nvidia/cuda:13.0.0-runtime-ubuntu24.04"
+MODEL_ID="filipstrand/Z-Image-Turbo-mflux-4bit"
+REMOTE="/workspace/room-lora"
+class CloudUnavailable(ValueError):pass
+class Handoff(Exception):pass
+
+class Settings:
+    def __init__(self,data):
+        self.data=Path(data);self.root=self.data/"vast-compute";self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        self.path=self.root/"settings.json"
+    @contextlib.contextmanager
+    def lock(self):
+        with (self.root/"settings.lock").open("a") as f:
+            fcntl.flock(f,fcntl.LOCK_EX);yield
+    def read(self):
+        d=json.loads(self.path.read_text()) if self.path.exists() else {}
+        return {"target":"local","credit":None,"monthlySpend":None,"reason":"","updated":0,**d,"configured":(self.root/"api-key").is_file(),"balanceFloor":FLOOR,"monthlyBudget":MONTHLY_BUDGET}
+    def update(self,**values):
+        with self.lock():
+            d=self.read();d.update(values,updated=time.time())
+            for name in ("configured","balanceFloor","monthlyBudget"):d.pop(name,None)
+            atomic_json(self.path,d)
+        return self.read()
+    def select(self,target):
+        if target not in ("local","rented"):raise ValueError("Choose Mac or rented GPU")
+        if target=="local":return self.update(target="local",reason="Mac selected")
+        client=Client(self)
+        try:account=client.account();monthly=client.month_spend()
+        except (OSError,ValueError) as error:return self.update(target="local",reason="Vast unavailable: "+str(error))
+        if account["credit"]<=FLOOR or monthly>=MONTHLY_BUDGET or not account["canPay"]:
+            return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason="Vast budget exhausted; Mac selected")
+        return self.update(target="rented",credit=account["credit"],monthlySpend=monthly,reason="Rented GPU selected for next training checkpoint")
+
+class Client:
+    def __init__(self,settings):
+        self.settings=settings
+    def request(self,path,method="GET",data=None,key=None):
+        import ssl,certifi
+        secret=key if key else (self.settings.root/"api-key").read_text().strip()
+        req=urllib.request.Request(API+path,headers={"Authorization":"Bearer "+secret,"Content-Type":"application/json"},data=json.dumps(data).encode() if data is not None else None,method=method)
+        try:
+            with urllib.request.urlopen(req,context=ssl.create_default_context(cafile=certifi.where()),timeout=20) as r:return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise CloudUnavailable("Vast API HTTP "+str(e.code)) from None
+        except (OSError,ValueError):
+            raise CloudUnavailable("Vast API connection or response failed") from None
+    def account(self):
+        d=self.request("v0/users/current/")
+        credit=float(d["credit"])+min(0.,float(d.get("balance") or 0))
+        spent=abs(float(d.get("total_spend") or 0))
+        if not math.isfinite(credit) or not math.isfinite(spent):raise CloudUnavailable("Invalid provider billing data")
+        return dict(credit=credit,spent=spent,canPay=bool(d.get("can_pay")))
+    def month_spend(self):
+        now=datetime.datetime.now(datetime.timezone.utc);start=now.replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+        qs=urllib.parse.urlencode(dict(owner="me",sdate=int(start.timestamp()),edate=int(now.timestamp()),inc_charges="true"))
+        d=self.request("v0/users/me/invoices?"+qs)
+        if not isinstance(d.get("invoices"),list):raise CloudUnavailable("Monthly billing history unavailable")
+        # Credits are funding, not compute expenses. Charge rows include storage and transfer.
+        rows=sum(max(0.,float(r["amount"])) for r in d["invoices"] if not r.get("is_credit") and r.get("instance_id") is not None)
+        return max(rows,float((d.get("current") or {}).get("charges",0) or 0))
+    def instances(self):
+        rows=[];cursor=None
+        while True:
+            d=self.request("v1/instances/"+("?" + urllib.parse.urlencode({"after_token":cursor}) if cursor else ""))
+            if not isinstance(d.get("instances"),list):raise CloudUnavailable("Cannot reconcile rental instances")
+            rows+=d["instances"];cursor=d.get("next_token")
+            if not cursor:return rows
+    def quote(self,disk):
+        # CUDA 13 and at least the Mac's training memory class; rank by measured provider price/performance.
+        q=dict(num_gpus={"eq":1},gpu_ram={"gte":24000},cuda_max_good={"gte":13.0},verified={"eq":True},rentable={"eq":True},rented={"eq":False},direct_port_count={"gte":1},disk_space={"gte":disk},cpu_ram={"gte":16000},type="on-demand",order=[["dlperf_per_dphtotal","desc"]],limit=20,allocated_storage=disk)
+        rows=self.request("v0/bundles/","POST",q).get("offers",[])
+        rows=[r for r in rows if r.get("dph_total",0)>0 and r.get("dlperf_per_dphtotal",0)>0 and r.get("duration",0)>0]
+        if not rows:raise CloudUnavailable("No compatible verified CUDA GPU available")
+        return max(rows,key=lambda r:r["dlperf_per_dphtotal"])
+    def destroy(self,instance,instance_key=None):
+        try:self.request("v0/instances/"+str(instance)+"/","DELETE",key=instance_key)
+        except CloudUnavailable:pass
+        return not any(x.get("id")==instance for x in self.instances())
+
+def rebase_checkpoint(source,dest,*,dataset,model,output):
+    """Change only machine-specific paths; preserve native weights, iterator, optimizer and metadata."""
+    source=Path(source);dest=Path(dest);dest.parent.mkdir(parents=True,exist_ok=True)
+    tmp=dest.with_name(dest.name+".stage")
+    try:
+        with zipfile.ZipFile(source) as old:
+            metadata=json.loads(old.read("checkpoint.json"));members=metadata["files"]
+            if any(members.get(k) not in old.namelist() for k in ("config","optimizer","iterator","loss","lora_adapter")):raise ValueError("Incomplete native checkpoint")
+            if old.testzip() is not None:raise ValueError("Checkpoint CRC failed")
+            cfg=json.loads(old.read(members["config"]));manifest=json.loads(old.read("run.json"))
+            cfg["data"]=str(dataset);cfg["model_path"]=str(model);cfg["checkpoint"]["output_path"]=str(output)
+            manifest["data_root"]=str(dataset);manifest["data_root_relative"]=os.path.relpath(str(dataset),str(dest.parent))
+            with zipfile.ZipFile(tmp,"w",zipfile.ZIP_DEFLATED) as new:
+                for info in old.infolist():
+                    if info.filename==members["config"]:new.writestr(info,json.dumps(cfg,indent=2))
+                    elif info.filename=="run.json":new.writestr(info,json.dumps(manifest,indent=2))
+                    else:
+                        copy=zipfile.ZipInfo(info.filename,info.date_time);copy.compress_type=zipfile.ZIP_STORED
+                        with old.open(info) as src,new.open(copy,"w") as dst:shutil.copyfileobj(src,dst,1024*1024)
+        os.replace(tmp,dest)
+    finally:tmp.unlink(missing_ok=True)
+
+def transfer_bytes(path):
+    p=Path(path);return sum(f.stat().st_size for f in p.iterdir() if f.is_file() and f.suffix in (".jpg",".txt"))
+
+def budget_seconds(account,monthly,quote,transfer_gb):
+    allowance=min(account["credit"]-FLOOR,MONTHLY_BUDGET-monthly)
+    network=transfer_gb*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0))
+    # Reserve actual expected transfer expense and one billing-poll interval.
+    rate=float(quote["dph_total"])
+    seconds=math.floor((allowance-network)*3600/rate)-20
+    return min(seconds,int(quote["duration"]))
+
+class Lease:
+    def __init__(self,settings,path,client=None):
+        self.settings=settings;self.path=Path(path);self.client=client or Client(settings)
+        self.receipt=self.path/"vast-lease.json";self.stop=threading.Event();self.guardian=None;self.marker=self.path/"vast-budget-stop.json"
+    def read(self):
+        return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
+    def write(self,row):atomic_json(self.receipt,row)
+    def match(self,row):return [i for i in self.client.instances() if i.get("label")==row["label"]]
+    def create(self,job):
+        if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
+        for p in (self.path.parent).glob("*/vast-lease.json"):
+            other=json.loads(p.read_text())
+            if other.get("state") not in ("released",):raise CloudUnavailable("Previous rental is not released")
+        if self.settings.read()["target"]!="rented":raise Handoff()
+        acct=self.client.account();month=self.client.month_spend()
+        if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or not acct["canPay"]:raise CloudUnavailable("Vast budget or funding unavailable")
+        data_bytes=transfer_bytes(self.path/"dataset")
+        existing=latest_checkpoint(self.path);parent=self.path/"parent-adapter.safetensors"
+        incoming=(existing[1].stat().st_size if existing else parent.stat().st_size if parent.exists() else 0)
+        # The tested base/model environment uses ~8 GB downloads; estimate native checkpoint size from measured rank.
+        checkpoint_bytes=int(393041548*job["settings"]["rank"]/16)
+        remaining=max(1,math.ceil((job["totalSteps"]-(existing[0] if existing else 0))/job["settings"]["checkpointEvery"]))
+        network=(8e9+data_bytes+incoming+remaining*checkpoint_bytes)/1e9
+        disk=math.ceil((data_bytes+incoming+remaining*checkpoint_bytes)/1e9+35)
+        quote=self.client.quote(disk);seconds=budget_seconds(acct,month,quote,network)
+        if seconds<=0:raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
+        label="room-lora-"+job["id"]+"-"+uuid.uuid4().hex[:10]
+        row=dict(label=label,state="creating",id=None,created=time.time(),deadline=time.time()+seconds,rate=quote["dph_total"],gpu=quote["gpu_name"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid())
+        if self.settings.read()["target"]!="rented":raise Handoff()
+        self.write(row)
+        self.start_guard()
+        # A scoped instance-local timer survives disconnection from the Mac and never receives the account key.
+        onstart='( delay=$(('+str(int(row["deadline"]))+' - $(date +%s))); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done ) </dev/null >/dev/null 2>&1 &'
+        try:
+            response=self.client.request("v0/asks/"+str(quote["id"])+"/","PUT",dict(image=IMAGE,disk=disk,label=label,runtype="ssh_direct",cancel_unavail=True,onstart=onstart))
+            if response.get("new_contract"):row.update(id=response["new_contract"],state="active")
+        except CloudUnavailable:pass
+        if self.stop.is_set():raise CloudUnavailable("Budget guard stopped rental creation")
+        if not row["id"]:
+            found=self.match(row)
+            if len(found)==1:row.update(id=found[0]["id"],state="active")
+            else:
+                row["state"]="uncertain";self.write(row);raise CloudUnavailable("Rental creation receipt uncertain; no second rental requested")
+        self.write(row);return row
+    def start_guard(self):
+        row=self.read();row["controllerPid"]=os.getpid();self.write(row)
+        self.marker.unlink(missing_ok=True)
+        # Independent process survives worker/service failure; no credential in argv.
+        with (self.path/"vast-guardian.log").open("ab") as log:
+            self.guardian=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),"guardian",str(self.settings.data),str(self.path),row["label"]],stdout=log,stderr=log,start_new_session=True)
+        def follow():
+            while not self.stop.wait(.5):
+                if self.marker.exists() or self.guardian.poll() is not None:self.stop.set();return
+        threading.Thread(target=follow,daemon=True).start()
+    def release(self):
+        row=self.read()
+        if not row or row.get("state")=="released":return True
+        try:
+            found=self.match(row)
+            if not found and row.get("state") in ("creating","uncertain") and not row.get("id") and time.time()<row["deadline"]:
+                return False
+            for i in found:
+                if not self.client.destroy(i["id"]):return False
+            row["state"]="released";self.write(row);return True
+        except Exception:return False
+    def finish(self):
+        self.stop.set()
+        for _ in range(3):
+            if self.release():return True
+            time.sleep(2)
+        return False
+    def wait_ready(self):
+        while not self.stop.is_set():
+            if self.settings.read()["target"]=="local":raise Handoff()
+            row=self.read();found=self.match(row)
+            if len(found)!=1:raise CloudUnavailable("Rented instance not available")
+            inst=found[0];state=inst.get("actual_status")
+            if state in ("exited","unknown","offline"):raise CloudUnavailable("Rented instance "+state)
+            if state=="running" and inst.get("ssh_host") and inst.get("ssh_port"):
+                return inst
+            if time.time()>=row["deadline"]:raise CloudUnavailable("Rental time budget exhausted")
+            self.stop.wait(2)
+        raise CloudUnavailable("Rented instance returned to local compute")
+
+def ssh_args(inst,settings):
+    key=Path.home()/".ssh/id_ed25519_vast_room";hosts=Path.home()/".ssh/known_hosts_vast_room"
+    return ["/usr/bin/ssh","-i",str(key),"-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","StrictHostKeyChecking=accept-new","-o","UserKnownHostsFile="+str(hosts),"-o","ConnectTimeout=12","-p",str(inst["ssh_port"]),"root@"+inst["ssh_host"]]
+
+def run_ssh(ssh,command,*,data=None,timeout=30):
+    r=subprocess.run(ssh+[command],input=data,capture_output=True,timeout=timeout)
+    if r.returncode:raise CloudUnavailable("Rented GPU SSH command failed: "+r.stderr.decode(errors="replace")[-300:])
+    return r.stdout
+
+def upload(ssh,local,target,lease):
+    # Stream the exact job-owned file, not the enclosing filesystem.
+    with Path(local).open("rb") as f:
+        child=subprocess.Popen(ssh+["cat > "+target+".part && mv "+target+".part "+target],stdin=f,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        while child.poll() is None:
+            if lease.stop.wait(.5):child.terminate();child.wait();raise CloudUnavailable("Rental ended during upload")
+        if child.returncode:raise CloudUnavailable("Rented GPU upload failed")
+
+def fetch_checkpoint(ssh,remote,dest,lease):
+    dest=Path(dest);dest.parent.mkdir(exist_ok=True,parents=True);tmp=dest.with_suffix(".partial")
+    try:
+        with tmp.open("wb") as f:
+            child=subprocess.Popen(ssh+["cat "+remote],stdout=f,stderr=subprocess.DEVNULL)
+            while child.poll() is None:
+                if lease.stop.wait(.5):child.terminate();child.wait();raise CloudUnavailable("Rental ended during checkpoint transfer")
+            if child.returncode:raise CloudUnavailable("Checkpoint transfer interrupted")
+        with zipfile.ZipFile(tmp) as z:
+            if z.testzip() is not None:raise ValueError("Transferred checkpoint CRC failed")
+        os.replace(tmp,dest)
+    finally:tmp.unlink(missing_ok=True)
+
+def guarded_remote(jobs,job):
+    """Execute the exact frozen training job on a rentable GPU; return at a native boundary."""
+    settings=Settings(jobs.data);path=jobs.folder(job["id"]);lease=Lease(settings,path);key=job["id"];inst=None
+    try:
+        row=lease.read()
+        if row and row.get("state")=="released":lease.receipt.unlink();row=None
+        if row:
+            # Reconcile a surviving rental, never create a second paid instance.
+            if not row.get("id") or len(lease.match(row))!=1:raise CloudUnavailable("Previous rental receipt cannot be reconciled")
+        else:
+            jobs.change(key,status="waiting",executionBackend="rented",stage="Selecting budget-qualified rented GPU")
+            row=lease.create(job)
+        if lease.guardian is None:lease.start_guard()
+        inst=lease.wait_ready();ssh=ssh_args(inst,settings)
+        jobs.change(key,status="running",executionBackend="rented",stage="Rented GPU: "+row["gpu"]+" · preparing training")
+        remote=REMOTE+"/"+key
+        while not lease.stop.is_set():
+            if settings.read()["target"]=="local":raise Handoff()
+            if jobs.read(key).get("stopRequested"):raise Stopped()
+            try:run_ssh(ssh,"mkdir -p "+remote+"/dataset "+remote+"/output");break
+            except (CloudUnavailable,subprocess.TimeoutExpired):lease.stop.wait(2)
+        else:raise CloudUnavailable("Rented GPU ended before SSH became ready")
+        started=run_ssh(ssh,"test -f "+remote+"/launch.lock && echo yes || true").strip()==b"yes"
+        if not started:
+            for f in sorted((path/"dataset").iterdir()):
+                if f.is_file() and f.suffix in (".jpg",".txt"):
+                    if not __import__("re").fullmatch(r"[a-f0-9]{32}_\d+\.(jpg|txt)",f.name):raise ValueError("Invalid dataset file")
+                    if settings.read()["target"]=="local":raise Handoff()
+                    if jobs.read(key).get("stopRequested"):raise Stopped()
+                    upload(ssh,f,remote+"/dataset/"+f.name,lease)
+            if (path/"parent-adapter.safetensors").is_file():upload(ssh,path/"parent-adapter.safetensors",remote+"/parent-adapter.safetensors",lease)
+            checkpoint=latest_checkpoint(path)
+            model=remote+"/model"
+            cfg=json.loads((path/"train.json").read_text());cfg.update(data=remote+"/dataset",model_path=model);cfg["checkpoint"]["output_path"]=remote+"/output"
+            with tempfile.TemporaryDirectory(dir=path) as tmp:
+                tmp=Path(tmp);(tmp/"train.json").write_text(json.dumps(cfg))
+                upload(ssh,tmp/"train.json",remote+"/train.json",lease)
+                if checkpoint:
+                    f=tmp/"resume.zip";rebase_checkpoint(checkpoint[1],f,dataset=remote+"/dataset",model=model,output=remote+"/output");upload(ssh,f,remote+"/resume.zip",lease)
+            for name in ("mflux_checkpoint_runner.py","mflux_warm_start.py","mflux_jobs.py"):
+                upload(ssh,Path(__file__).with_name(name),remote+"/"+name,lease)
+            script=Path(__file__).with_name("vast_bootstrap.sh")
+            upload(ssh,script,remote+"/bootstrap.sh",lease)
+            if settings.read()["target"]=="local":raise Handoff()
+            if jobs.read(key).get("stopRequested"):raise Stopped()
+            run_ssh(ssh,"cd "+remote+" && (set -C; : > launch.lock) && (nohup bash bootstrap.sh > run.log 2>&1 </dev/null &); echo started")
+        def request_boundary():
+            while not lease.stop.wait(.5):
+                if jobs.read(key).get("stopRequested") or settings.read()["target"]=="local":
+                    try:run_ssh(ssh,"touch "+remote+"/yield");return
+                    except Exception:pass
+        threading.Thread(target=request_boundary,daemon=True).start()
+        last_step=latest_checkpoint(path)[0] if latest_checkpoint(path) else 0
+        requested=False
+        while not lease.stop.is_set():
+            live=jobs.read(key)
+            want_stop=live.get("stopRequested") or settings.read()["target"]=="local"
+            if want_stop and not requested:
+                run_ssh(ssh,"touch "+remote+"/yield");requested=True
+                jobs.change(key,stage="Rented GPU yielding at next saved checkpoint")
+            raw=run_ssh(ssh,"cd "+remote+" && (tail -c 50000 run.log 2>/dev/null || true); printf '\\nROOM_RECEIPTS\\n'; (cat receipts.jsonl 2>/dev/null || true); printf '\\nROOM_EXIT\\n'; (cat done 2>/dev/null || true)")
+            log,receipts=raw.rsplit(b"\nROOM_RECEIPTS\n",1);receipts,exit_code=receipts.rsplit(b"\nROOM_EXIT\n",1)
+            # Show actual native progress without treating it as a saved checkpoint.
+            (path/"remote-run.log").write_bytes(log)
+            import re
+            progress=[int(n) for n,t in re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log) if int(t)==job["totalSteps"]]
+            if progress:jobs.change(key,remoteStepsCompleted=max(progress))
+            for line in receipts.splitlines():
+                r=json.loads(line);step=int(r["step"])
+                if step<=last_step:continue
+                rp=r["file"]
+                if not rp.startswith(remote+"/") or not re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/\d+_checkpoint.zip",rp):raise ValueError("Unexpected remote checkpoint path")
+                original=path/"remote-checkpoint.zip";fetch_checkpoint(ssh,rp,original,lease)
+                target=path/"output-cloud"/"checkpoints"/f"{step:07d}_checkpoint.zip"
+                local=json.loads((path/"train.json").read_text())
+                with zipfile.ZipFile(original) as z:
+                    checkpoint_meta=json.loads(z.read("checkpoint.json"));actual=json.loads(z.read(checkpoint_meta["files"]["config"]))
+                    for k in ("model","quantize","max_resolution","training_loop","optimizer","lora_layers"):
+                        if actual.get(k)!=local.get(k):raise ValueError("Remote checkpoint differs from frozen training configuration: "+k)
+                rebase_checkpoint(original,target,dataset=local["data"],model=local["model_path"],output=local["checkpoint"]["output_path"])
+                original.unlink(missing_ok=True)
+                if not resume_checkpoint_valid((step,target,None),path):target.unlink(missing_ok=True);raise ValueError("Mac cannot validate transferred checkpoint")
+                last_step=step;jobs.change(key,stepsCompleted=step)
+            if exit_code.strip():
+                code=int(exit_code.strip())
+                if last_step>=job["totalSteps"]:
+                    steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="Final rented-GPU adapter saved on Mac",stepsCompleted=steps);return
+                if code==75 or requested:
+                    if live.get("stopRequested"):raise Stopped()
+                    raise Handoff()
+                raise CloudUnavailable("Rented GPU trainer exited with code "+str(code))
+            lease.stop.wait(2)
+        raise CloudUnavailable("Rented training stopped at budget guard")
+    finally:
+        if not lease.finish():settings.update(target="local",reason="Rental teardown pending; no new rental will start")
+
+def guardian(data,path,label):
+    settings=Settings(data);lease=Lease(settings,path);row=lease.read()
+    if not row or row["label"]!=label:return
+    reason=None
+    while not reason:
+        row=lease.read()
+        if not row or row["label"]!=label or row.get("state")=="released":return
+        try:
+            os.kill(int(row["controllerPid"]),0)
+            acct=lease.client.account()
+            month=row["monthlyStart"]+max(0.,acct["spent"]-row["spendStart"])
+            if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")!=row["month"]:month=lease.client.month_spend()
+            settings.update(credit=acct["credit"],monthlySpend=month)
+            if acct["credit"]<=FLOOR or month>=MONTHLY_BUDGET or time.time()>=row["deadline"]:
+                reason="Vast budget floor or reserved cost exhausted; continuing on Mac"
+        except Exception:reason="Vast controller or billing receipt unavailable; continuing on Mac"
+        if not reason:time.sleep(8)
+    settings.update(target="local",reason=reason)
+    atomic_json(lease.marker,dict(label=label,reason=reason))
+    while True:
+        row=lease.read()
+        if not row or row["label"]!=label or row.get("state")=="released":return
+        if lease.release():return
+        time.sleep(5)
+
+if __name__=="__main__" and len(sys.argv)==5 and sys.argv[1]=="guardian":
+    guardian(Path(sys.argv[2]),Path(sys.argv[3]),sys.argv[4])

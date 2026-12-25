@@ -1110,7 +1110,9 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST' and p=='/api/lora/settings': return self.reply(200,service.photo_jobs.external_loras.save_settings(self.data()))
             if verb=='POST' and p=='/api/lora/browse': return self.reply(200,service.photo_jobs.external_loras.discover(self.data().get('url')))
             if verb=='POST' and p=='/api/lora/import': return self.reply(200,service.photo_jobs.external_loras.queue(self.data().get('url')))
-            if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train')))
+            if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings()))
+            if get and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.compute_settings())
+            if verb=='POST' and p=='/api/training/compute':return self.reply(200,service.mflux_jobs.select_compute(self.data().get('target')))
             if verb=='POST' and p=='/api/training/train':
                 return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.queue_training(self.data())))
             match=re.fullmatch(r'/api/training/run/([a-f0-9]{32})/(stop|adapter)',p)

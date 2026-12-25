@@ -29,7 +29,7 @@ def local_image_work_pending(data):
             if not ID.fullmatch(manifest.parent.name) or manifest.parent.is_symlink():continue
             try:job=json.loads(manifest.read_text())
             except (OSError,ValueError):continue
-            if job.get("status") in ACTIVE or job.get("checkpointTest") or job.get("mediaHandoff"):return True
+            if (job.get("status") in ACTIVE and job.get("executionBackend")!="rented") or job.get("checkpointTest") or job.get("mediaHandoff"):return True
     return False
 
 
@@ -110,12 +110,14 @@ class Jobs:
 
     def completed_steps(self,job):
         done=job.get("stepsCompleted",0)
+        if job.get("executionBackend")=="rented" and job["status"]=="running":
+            return max(done,job.get("remoteStepsCompleted",0))
         if job["status"]=="running":
             try:
                 with (self.folder(job["id"])/"run.log").open("rb") as f:
                     f.seek(max(0,os.fstat(f.fileno()).st_size-32000));log=f.read()
                 for n,total in reversed(re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log)):
-                    if int(total)==job.get("totalSteps"):return int(n)
+                    if int(total)==job.get("totalSteps"):return max(done,int(n))
             except OSError:pass
         return done
 
@@ -142,6 +144,8 @@ class Jobs:
                 h=job["mediaHandoff"]
                 label="labeling and media" if h.get("captionBatches") and h.get("captures") else "dataset labeling" if h.get("captionBatches") else "queued media"
                 job["stage"]=("Serving "+label+" at saved checkpoint "+str(h["step"])+"; training will resume automatically" if h.get("step") else "Waiting for training checkpoint "+str(h["target"])+" for "+label)
+        if job.get("computeHandoff"):
+            job["stage"]="Switching training compute at saved checkpoint "+str(job["computeHandoff"]["target"])
         return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
 
     @staticmethod
@@ -257,10 +261,11 @@ class Jobs:
     def stop_job(self,key):
         with self.lock():
             path=self.folder(key);j=self._read(path)
-            if j["status"] not in ACTIVE and not j.get("checkpointTest") and not j.get("mediaHandoff"):return j
+            if j["status"] not in ACTIVE and not j.get("checkpointTest") and not j.get("mediaHandoff") and not j.get("computeHandoff"):return j
             # A deliberate owner stop supersedes automatic test resumption.
             j.pop("checkpointTest",None)
             j.pop("mediaHandoff",None)
+            j.pop("computeHandoff",None)
             j["stopRequested"]=True
             if j["status"]=="queued":j.update(status="stopped",stage="Stopped before starting")
             else:j["stage"]="Stop requested; preserving saved checkpoints"
@@ -342,6 +347,52 @@ class Jobs:
             j["updated"]=time.time();atomic_json(path/"manifest.json",j)
         if j["status"]=="queued":self.ensure_worker()
         return True
+
+    def compute_settings(self):
+        from vast_compute import Settings
+        return Settings(self.data).read()
+
+    def select_compute(self,target):
+        from vast_compute import Settings
+        result=Settings(self.data).select(target)
+        # Coordination happens at real native checkpoints, not on a browser timer.
+        return result
+
+    def coordinate_compute(self):
+        settings=self.compute_settings()
+        if settings["target"]=="local" and not any(j.get("computeHandoff") for j in self._records()):return
+        # Requeue only after the old detached worker has released its ownership.
+        with (self.root/"worker.lock").open("a+") as guard:
+            free=True
+            try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:free=False
+            requeue=False
+            with self.lock():
+                for j in self._records():
+                    path=self.folder(j["id"]);h=j.get("computeHandoff")
+                    if j["status"]=="stopped" and h and free and not j.get("checkpointTest") and not j.get("mediaHandoff"):
+                        j.pop("computeHandoff")
+                        j.update(status="queued",stopRequested=False,error="",stage="Resuming from saved checkpoint on "+settings["target"],executionBackend=None,remoteStepsCompleted=0,updated=time.time())
+                        atomic_json(path/"manifest.json",j);requeue=True;continue
+                    if j["status"] in ("complete","failed") and h:
+                        j.pop("computeHandoff");atomic_json(path/"manifest.json",j);continue
+                    if j["status"] not in ACTIVE or j.get("executionBackend")=="rented" or j.get("checkpointTest") or j.get("mediaHandoff"):continue
+                    if settings["target"]=="local":
+                        if h and not j.get("stopRequested"):
+                            j.pop("computeHandoff");atomic_json(path/"manifest.json",j)
+                        continue
+                    if j.get("stopRequested"):continue
+                    if j["status"]=="queued":continue
+                    saved=latest_checkpoint(path);step=saved[0] if saved else 0
+                    done=self.completed_steps(j)
+                    target=step if step and done<=step else min(j["totalSteps"],step+j["settings"]["checkpointEvery"])
+                    h=dict(target=target)
+                    if j["status"]=="waiting" or (saved and step>=target and step<j["totalSteps"] and done<=step and resume_checkpoint_valid(saved,path) and self.completed_steps(j)<=step):
+                        j.update(stopRequested=True,stepsCompleted=step,stage="Yielding to rented GPU at saved checkpoint")
+                    if j.get("computeHandoff")!=h or j.get("stopRequested"):
+                        j.update(computeHandoff=h,updated=time.time());atomic_json(path/"manifest.json",j)
+            if free:fcntl.flock(guard,fcntl.LOCK_UN)
+        if requeue:self.ensure_worker()
 
     def adapter(self,key):
         job=self.read(key);p=self.folder(key)/"adapter.safetensors"
@@ -426,7 +477,26 @@ def run_child(jobs,job,args,path):
         if child.returncode:raise ValueError("MFLUX exited with code "+str(child.returncode)+"; saved checkpoints retained")
 
 def execute_training(jobs,job):
+    from vast_compute import Settings,guarded_remote,CloudUnavailable,Handoff
     key=job["id"];path=jobs.folder(key);cmd=executable("mflux-train")
+    # An owner-selected rented backend is optional; the same immutable job always has a Mac path.
+    settings=Settings(jobs.data)
+    if settings.read()["target"]=="rented":
+        try:
+            guarded_remote(jobs,job)
+            return
+        except Stopped:raise
+        except Handoff:
+            jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stage="Continuing saved checkpoint on Mac",error="")
+            return
+        except Exception as error:
+            settings.update(target="local",reason="Rented GPU unavailable; continuing on Mac: "+str(error))
+            if jobs.read(key).get("stopRequested"):raise Stopped()
+            saved=latest_checkpoint(path)
+            jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=saved[0] if saved else 0,stage="Rented GPU fallback; resuming local training",error="")
+            return
+    jobs.change(key,executionBackend="local",remoteStepsCompleted=0)
+
     checkpoint=latest_checkpoint(path)
     if checkpoint and checkpoint[0]>=job["totalSteps"]:
         steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="LoRA adapter saved",stepsCompleted=steps);return

@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {mountTrainingCompute} from '../web/training.js';
+const toggle={checked:false,disabled:false},label={textContent:''};
+globalThis.document={getElementById:id=>id==='training-rented-gpu'?toggle:id==='training-compute-status'?label:null};
+let calls=[],response={configured:true,target:'rented',credit:9.9,reason:'Rented GPU selected'};
+const ui=mountTrainingCompute(async(path,opts)=>{calls.push({path,opts});return {json:async()=>response}});
+ui.render({configured:true,target:'local',credit:9.9});
+assert.equal(toggle.checked,false);assert.equal(toggle.disabled,false);
+toggle.checked=true;await toggle.onchange();assert.equal(calls[0].path,'/api/training/compute');assert.equal(JSON.parse(calls[0].opts.body).target,'rented');assert.equal(toggle.checked,true);
+response={configured:true,target:'local',credit:1,reason:'Vast budget floor reached'};
+ui.render(response);assert.equal(toggle.checked,false);assert(label.textContent.includes('budget floor'));
+toggle.checked=false;await toggle.onchange();assert.equal(JSON.parse(calls[1].opts.body).target,'local');
+console.log('PASS owner training compute switch and budget fallback receipt');

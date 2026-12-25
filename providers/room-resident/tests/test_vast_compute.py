@@ -1,0 +1,116 @@
+import json, pathlib, tempfile, unittest, zipfile, os, time
+from unittest.mock import patch
+from vast_compute import Settings,Client,Lease,budget_seconds,rebase_checkpoint,FLOOR,MONTHLY_BUDGET,CloudUnavailable
+from mflux_jobs import Jobs,atomic_json,execute_training,checkpoints
+from pathlib import Path
+class FakeClient:
+    def __init__(self):self.c=10.;self.releases=[];self.rows=[];self.calls=[]
+    def account(self):return dict(credit=self.c,spent=10-self.c,canPay=True)
+    def month_spend(self):return 10-self.c
+    def instances(self):return list(self.rows)
+    def quote(self,disk):return dict(id=4,dph_total=.47,gpu_name="RTX 5090",inet_up_cost=.005,inet_down_cost=.005,duration=999999)
+    def request(self,path,method="GET",data=None):
+        self.calls.append((path,method,data))
+        if method=="PUT":self.rows=[dict(id=99,label=data["label"])];return dict(new_contract=99)
+    def destroy(self,i):self.releases.append(i);self.rows=[];return True
+class VastTests(unittest.TestCase):
+    def test_budget_and_local_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));self.assertEqual(s.read()["target"],"local")
+            f=FakeClient()
+            with patch("vast_compute.Client",return_value=f):
+                self.assertEqual(s.select("rented")["target"],"rented")
+                f.c=1;self.assertEqual(s.select("rented")["target"],"local")
+                self.assertEqual(s.read()["balanceFloor"],1)
+            q=f.quote(40)
+            self.assertLess(budget_seconds({"credit":1},0,q,1),0)
+            self.assertLess(budget_seconds({"credit":10},30,q,1),0)
+            self.assertLess(budget_seconds({"credit":10},0,q,8),9*3600/.47)
+    def test_compute_route_owner_only(self):
+        import lan
+        for method in ("GET","POST"):
+            self.assertEqual(lan.owner_route(method,"/api/training/compute"),"owner")
+        self.assertIsNone(lan.owner_route("POST","/api/training/compute/extra"))
+    def test_guard_releases_at_exact_floor(self):
+        from vast_compute import guardian
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);p=data/"mflux-jobs"/"jobs"/("a"*32);p.mkdir(parents=True);l=Lease(s,p);fake=FakeClient()
+            fake.c=1;fake.rows=[dict(id=99,label="exact")]
+            l.write(dict(label="exact",id=99,state="active",controllerPid=os.getpid(),monthlyStart=0,spendStart=0,deadline=time.time()+99,month=__import__('datetime').datetime.now(__import__('datetime').timezone.utc).strftime("%Y-%m")))
+            with patch("vast_compute.Client",return_value=fake):guardian(data,p,"exact")
+            self.assertEqual(fake.releases,[99]);self.assertEqual(s.read()["target"],"local");self.assertEqual(l.read()["state"],"released")
+    def test_checkpoint_rebase_preserves_native_members(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);src=p/"a.zip";dst=p/"output-cloud/checkpoints/0000002_checkpoint.zip"
+            files=dict(config="c.json",optimizer="o",iterator="i",loss="l",lora_adapter="a.safetensors")
+            cfg=dict(data="/remote/dataset",model_path="/remote/model",model="z-image-turbo",checkpoint=dict(output_path="/remote/output",save_frequency=2),training_loop={"num_epochs":4})
+            with zipfile.ZipFile(src,"w") as z:
+                z.writestr("checkpoint.json",json.dumps({"files":files}));z.writestr("run.json",json.dumps({"data_root":"/remote/dataset","data_fingerprint":{"count":2}}));z.writestr("c.json",json.dumps(cfg))
+                for n in ["o","i","l","a.safetensors"]:z.writestr(n,b"exact-"+n.encode())
+            rebase_checkpoint(src,dst,dataset=p/"dataset",model=p/"model",output=p/"output")
+            with zipfile.ZipFile(dst) as z:
+                self.assertIsNone(z.testzip());c=json.loads(z.read("c.json"));self.assertEqual(c["data"],str(p/"dataset"))
+                self.assertEqual(c["training_loop"],cfg["training_loop"])
+                self.assertEqual(json.loads(z.read("run.json"))["data_fingerprint"],{"count":2})
+                for n in ["o","i","l","a.safetensors"]:self.assertEqual(z.read(n),b"exact-"+n.encode())
+    def test_fallback_does_not_start_second_rental(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("b"*32);p.mkdir();j=dict(id=p.name,kind="train",status="queued",settings={"rank":16},totalSteps=20,stepsCompleted=0,created=1)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            with patch("vast_compute.guarded_remote",side_effect=CloudUnavailable("budget")) as rp:
+                execute_training(jobs,j)
+            self.assertEqual(Settings(data).read()["target"],"local");self.assertEqual(jobs.read(j["id"])["status"],"queued");rp.assert_called_once()
+    def test_old_local_worker_handoff_preserves_checkpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("c"*32);p.mkdir();j=dict(id=p.name,kind="train",status="running",settings={"rank":16,"checkpointEvery":5},totalSteps=10,stepsCompleted=5,created=1)
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            with patch("mflux_jobs.latest_checkpoint",return_value=(5,p/"saved.zip","a")),patch("mflux_jobs.resume_checkpoint_valid",return_value=True):
+                jobs.coordinate_compute()
+            result=jobs.read(j["id"]);self.assertTrue(result["stopRequested"]);self.assertEqual(result["computeHandoff"]["target"],5)
+            jobs.change(j["id"],status="stopped")
+            with patch.object(jobs,"ensure_worker"):
+                jobs.coordinate_compute()
+            self.assertEqual(jobs.read(j["id"])["status"],"queued");self.assertFalse(jobs.read(j["id"])["stopRequested"])
+
+    def test_remote_checkpoint_handoff_and_final_receipt(self):
+        import threading, struct, shutil
+        from vast_compute import guarded_remote,Handoff,REMOTE
+        from mflux_jobs import config_for
+        for finished in (False,True):
+            with self.subTest(finished=finished), tempfile.TemporaryDirectory() as d:
+                data=Path(d);jobs=Jobs(data);key="d"*32;path=jobs.jobs/key;path.mkdir();(path/"dataset").mkdir()
+                j=dict(id=key,kind="train",status="queued",settings={"rank":1,"checkpointEvery":1,"epochs":2,"resolution":768,"learningRate":.0001},totalSteps=2,stepsCompleted=0,created=1)
+                atomic_json(path/"manifest.json",j)
+                cfg=config_for(path/"dataset",path/"output",j["settings"],path/"model");atomic_json(path/"train.json",cfg)
+                Settings(data).update(target="rented")
+                source=data/"remote.zip";remote=REMOTE+"/"+key;step=2 if finished else 1
+                meta={"files":{"config":"cfg","optimizer":"opt","iterator":"it","loss":"loss","lora_adapter":"adapter.safetensors"}}
+                tensor={"diffusion_model.x.lora_A.weight":{"dtype":"F32","shape":[1,1],"data_offsets":[0,4]}}
+                header=json.dumps(tensor).encode()
+                with zipfile.ZipFile(source,"w") as z:
+                    z.writestr("checkpoint.json",json.dumps(meta));z.writestr("run.json",json.dumps({"data_root":remote+"/dataset","data_fingerprint":{"images":[]}}));z.writestr("cfg",json.dumps(cfg))
+                    for n in ("opt","it","loss"):z.writestr(n,b"native")
+                    z.writestr("adapter.safetensors",struct.pack("<Q",len(header))+header+b"\x00"*4)
+                class MockLease:
+                    def __init__(self,*args):self.stop=threading.Event();self.guardian=None;self.receipt=path/"lease";self.released=False
+                    def read(self):return {"label":"fixture","gpu":"RTX 5090","id":22,"state":"active"}
+                    def match(self,row):return [{"id":22}]
+                    def start_guard(self):self.guardian=True
+                    def wait_ready(self):return {"ssh_host":"fixture","ssh_port":22}
+                    def finish(self):self.stop.set();self.released=True;released.append(self.released);return True
+                released=[]
+                def ssh(ssh,cmd,**kwargs):
+                    if "test -f" in cmd:
+                        if not finished:Settings(data).update(target="local")
+                        return b"yes"
+                    if "ROOM_RECEIPTS" in cmd:
+                        return b"1/2 [0:02]\nROOM_RECEIPTS\n"+json.dumps({"step":step,"file":remote+"/output/checkpoints/"+f"{step:07d}_checkpoint.zip"}).encode()+b"\nROOM_EXIT\n"+(b"0" if finished else b"75")
+                    return b""
+                def fetch(ssh,r,dest,lease):shutil.copyfile(source,dest)
+                with patch("vast_compute.Lease",MockLease),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.fetch_checkpoint",side_effect=fetch),patch("vast_compute.resume_checkpoint_valid",return_value=True):
+                    if finished:
+                        guarded_remote(jobs,j);self.assertEqual(jobs.read(key)["status"],"complete");self.assertTrue((path/"adapter.safetensors").exists())
+                    else:
+                        with self.assertRaises(Handoff):guarded_remote(jobs,j)
+                        self.assertEqual(checkpoints(path)[-1][0],1)
+                self.assertEqual(released,[True])
