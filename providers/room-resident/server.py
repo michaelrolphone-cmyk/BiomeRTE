@@ -1150,7 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
                 if parse_qs(urlsplit(self.path).query).get("work")==["1"]:
                     from mflux_jobs import Jobs,ACTIVE
                     trainer=Jobs(service.data)
-                    training=[trainer.describe(j) for j in trainer._records() if j["kind"]=="train" and (j["status"] in ACTIVE or j.get("checkpointTest"))]
+                    training=[trainer.describe(j) for j in trainer._records() if j["kind"]=="train" and (j["status"] in ACTIVE or j.get("checkpointTest") or j.get("mediaHandoff"))]
                     return self.reply(200,dict(items=items,transforms=[j for j in jobs if j["status"] in ACTIVE],training=training,blenderPaused=studio.owner_render_paused(service.data),capturePipeline=__import__('auto_media_pipeline').settings(w.db)))
                 return self.reply(200,items)
             match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|retry|cancel|delete|prompt|prioritize))?',p)

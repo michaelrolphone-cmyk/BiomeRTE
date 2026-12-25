@@ -29,7 +29,7 @@ def local_image_work_pending(data):
             if not ID.fullmatch(manifest.parent.name) or manifest.parent.is_symlink():continue
             try:job=json.loads(manifest.read_text())
             except (OSError,ValueError):continue
-            if job.get("status") in ACTIVE or job.get("checkpointTest"):return True
+            if job.get("status") in ACTIVE or job.get("checkpointTest") or job.get("mediaHandoff"):return True
     return False
 
 
@@ -108,19 +108,21 @@ class Jobs:
         if any(j["status"] in ACTIVE for j in jobs):self.ensure_worker()
         return result
 
+    def completed_steps(self,job):
+        done=job.get("stepsCompleted",0)
+        if job["status"]=="running":
+            try:
+                with (self.folder(job["id"])/"run.log").open("rb") as f:
+                    f.seek(max(0,os.fstat(f.fileno()).st_size-32000));log=f.read()
+                for n,total in reversed(re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log)):
+                    if int(total)==job.get("totalSteps"):return int(n)
+            except OSError:pass
+        return done
+
     def describe(self,job):
         job=dict(job)
         path=self.folder(job["id"])
-        if job["status"]=="running":
-            try:
-                with (path/"run.log").open("rb") as f:
-                    f.seek(max(0,os.fstat(f.fileno()).st_size-32000));log=f.read()
-                counts=re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log)
-                total=job.get("totalSteps")
-                for done,n in reversed(counts):
-                    if total and int(n)==total:
-                        job["stepsCompleted"]=int(done);break
-            except OSError:pass
+        job["stepsCompleted"]=self.completed_steps(job)
         if job["kind"]=="train":
             job.update(self.lineage(job))
             job["savedCheckpoints"]=[x[0] for x in checkpoints(path)]
@@ -136,6 +138,8 @@ class Jobs:
             job["adapterReady"]=(path/"adapter.safetensors").is_file() and job["status"]=="complete"
             if job.get("checkpointTest"):
                 job["stage"]="Camera-roll checkpoint test; training will resume automatically"
+            elif job.get("mediaHandoff"):
+                h=job["mediaHandoff"];job["stage"]=("Media work at saved checkpoint "+str(h["step"])+"; training will resume automatically" if h.get("step") else "Waiting for training checkpoint "+str(h["target"])+" for queued media")
         return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
 
     @staticmethod
@@ -251,9 +255,10 @@ class Jobs:
     def stop_job(self,key):
         with self.lock():
             path=self.folder(key);j=self._read(path)
-            if j["status"] not in ACTIVE and not j.get("checkpointTest"):return j
+            if j["status"] not in ACTIVE and not j.get("checkpointTest") and not j.get("mediaHandoff"):return j
             # A deliberate owner stop supersedes automatic test resumption.
             j.pop("checkpointTest",None)
+            j.pop("mediaHandoff",None)
             j["stopRequested"]=True
             if j["status"]=="queued":j.update(status="stopped",stage="Stopped before starting")
             else:j["stage"]="Stop requested; preserving saved checkpoints"
@@ -264,7 +269,8 @@ class Jobs:
         with self.lock():
             path=self.folder(key);j=self._read(path)
             if j.get("checkpointTest")==test:return True
-            if j["status"] not in ACTIVE or j.get("stopRequested"):return False
+            if j["status"] not in ACTIVE or j.get("stopRequested") or (j.get("mediaHandoff") or {}).get("step"):return False
+            j.pop("mediaHandoff",None)
             checkpoint=latest_checkpoint(path)
             if not checkpoint or checkpoint[0]<step:raise ValueError("Checkpoint is not saved")
             j.update(checkpointTest=test,stopRequested=True,stage="Yielding at a saved checkpoint for camera-roll test",stepsCompleted=checkpoint[0],updated=time.time())
@@ -282,6 +288,54 @@ class Jobs:
             j.pop("checkpointTest",None)
             if j["status"]!="complete":
                 j.update(status="queued",stopRequested=False,error="",stage="Resuming from saved training checkpoint")
+            j["updated"]=time.time();atomic_json(path/"manifest.json",j)
+        if j["status"]=="queued":self.ensure_worker()
+        return True
+
+    def request_media_handoff(self,key,captures):
+        """Reserve the next durable boundary for upstream media; no source data is altered."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("checkpointTest") or j.get("stopRequested") or j["status"]!="running":return None
+            h=j.get("mediaHandoff")
+            if h and h.get("step"):return h
+            if not captures:
+                if h:
+                    j.pop("mediaHandoff");atomic_json(path/"manifest.json",j)
+                return None
+            saved=latest_checkpoint(path);step=saved[0] if saved else 0
+            done=self.completed_steps(j)
+            target=(h or {}).get("target")
+            if target is None or (step>=target and done>step):
+                target=step if step and done<=step else min(j["totalSteps"],step+j["settings"]["checkpointEvery"])
+            h=dict(target=target,captures=captures)
+            if saved and step>=target and done<=step and step<j["totalSteps"]:
+                if not resume_checkpoint_valid(saved,path):return None
+                # Validation can take time. Never discard an already completed
+                # optimizer update merely to meet an earlier handoff boundary.
+                if self.completed_steps(j)>step:
+                    h["target"]=min(j["totalSteps"],step+j["settings"]["checkpointEvery"])
+                else:
+                    h["step"]=step
+                    j.update(stopRequested=True,stepsCompleted=step,stage="Yielding at saved checkpoint for queued media")
+            if j.get("mediaHandoff")!=h:
+                j.update(mediaHandoff=h,updated=time.time());atomic_json(path/"manifest.json",j)
+            return h
+
+    def clear_unadmitted_media(self,key):
+        with self.lock():
+            path=self.folder(key);j=self._read(path);h=j.get("mediaHandoff")
+            if h and not h.get("step") and j["status"] not in ACTIVE:
+                j.pop("mediaHandoff");j["updated"]=time.time();atomic_json(path/"manifest.json",j)
+
+    def finish_media_handoff(self,key,step):
+        """Release only the matching durable handoff; deliberate Stop wins."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path);h=j.get("mediaHandoff")
+            if not h or h.get("step")!=step or j["status"] in ACTIVE:return False
+            j.pop("mediaHandoff")
+            if j["status"]=="stopped":
+                j.update(status="queued",stopRequested=False,error="",stage="Resuming after media checkpoint handoff")
             j["updated"]=time.time();atomic_json(path/"manifest.json",j)
         if j["status"]=="queued":self.ensure_worker()
         return True
@@ -316,6 +370,16 @@ def checkpoints(path):
 def latest_checkpoint(path):
     matches=checkpoints(path)
     return matches[-1] if matches else None
+
+def resume_checkpoint_valid(saved,path):
+    """Check complete native resume state without loading the training model."""
+    try:
+        with zipfile.ZipFile(saved[1]) as z:
+            meta=json.loads(z.read("checkpoint.json"))
+            if any(meta["files"].get(k) not in z.namelist() for k in ("config","optimizer","iterator","loss","lora_adapter")):return False
+        result=subprocess.run([executable("mflux-train"),"--resume",str(saved[1]),"--dry-run"],cwd=path,capture_output=True)
+        return result.returncode==0
+    except (OSError,ValueError,KeyError,zipfile.BadZipFile):return False
 
 def validate_adapter(path,rank=None):
     with path.open("rb") as fp:
@@ -393,7 +457,9 @@ def worker(data):
         fcntl.flock(guard,fcntl.LOCK_EX)
         while True:
             with jobs.lock():
-                unfinished=sorted([j for j in jobs._records() if j["status"] in ACTIVE],key=lambda j:j["created"])
+                records=jobs._records()
+                if any((j.get("mediaHandoff") or {}).get("step") and j["status"] not in ACTIVE for j in records):return
+                unfinished=sorted([j for j in records if j["status"] in ACTIVE],key=lambda j:j["created"])
                 job=unfinished[0] if unfinished else None
             if job is None:return
             key=job["id"]

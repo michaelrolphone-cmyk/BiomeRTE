@@ -312,9 +312,10 @@ def render(data,plan,work,stop,progress):
             return done==plan['frames']
 
 
-def claim(world):
-    row=world.db.execute("""SELECT * FROM renders WHERE status='queued'
-                 ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid LIMIT 1""").fetchone()
+def claim(world,capture_ids=None):
+    rows=world.db.execute("""SELECT * FROM renders WHERE status='queued'
+                 ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid""")
+    row=next((row for row in rows if capture_ids is None or row["id"] in capture_ids),None)
     if row:
         world.db.execute("UPDATE renders SET status='rendering' WHERE id=?",(row['id'],))
     return row
@@ -408,10 +409,33 @@ class RenderStop:
         return self.stop.is_set()
 
 
-def owner_render_paused(data):
+def explicit_render_pause(data):
+    marker=roll.gallery(data)/".owner-render-pause.json"
+    if not marker.is_file():return False
+    try:return not bool(json.loads(marker.read_text()).get("untilTrainingJob"))
+    except (OSError,ValueError):return True
+
+def owner_render_paused(data,handoff=None):
     """Yield to the owner's active image jobs and honor an explicit manual pause."""
     from mflux_jobs import local_image_work_pending
-    if local_image_work_pending(data):return True
+    if handoff is None:
+        from mflux_jobs import Jobs
+        for j in Jobs(data)._records():
+            h=j.get("mediaHandoff") or {}
+            if h.get("step") and j["status"]=="stopped":
+                handoff=dict(h,train=j["id"]);break
+    if handoff is None:
+        if local_image_work_pending(data):return True
+    else:
+        # Training has released its slot; let only the admitted captures light
+        # while no competing transform owns or awaits local image resources.
+        from mflux_jobs import Jobs,ACTIVE
+        from photo_transform import PhotoJobs
+        trainer=Jobs(data)
+        current=trainer.read(handoff["train"])
+        if current["status"]!="stopped" or (current.get("mediaHandoff") or {}).get("step")!=handoff["step"]:return True
+        if any(j["status"]=="running" for j in trainer._records()):return True
+        if any(j["status"] in ACTIVE for j in PhotoJobs(data)._records()):return True
     marker=roll.gallery(data)/".owner-render-pause.json"
     if not marker.is_file():return False
     try:
@@ -419,6 +443,7 @@ def owner_render_paused(data):
         if not key:return True
         from mflux_jobs import Jobs
         state=Jobs(data).read(key)
+        if handoff is not None and key==handoff["train"]:return False
         # A checkpoint preview is a temporary training handoff, not completion.
         return state["status"] in ("queued","waiting","running") or bool(state.get("checkpointTest"))
     except (OSError,ValueError,KeyError):return True
@@ -427,8 +452,9 @@ def owner_render_paused(data):
 def worker(world,data,stop,busy=None):
     folder=roll.gallery(data)
     folder.mkdir(mode=0o700,exist_ok=True)
+    handoff=None
     def defer(*,running=False):
-        return owner_render_paused(data) or bool(busy and busy(running=running))
+        return owner_render_paused(data,handoff) or bool(busy and busy(running=running))
     with (folder/'.worker').open('a') as lock:
         while not stop.is_set():
             try:
@@ -440,14 +466,15 @@ def worker(world,data,stop,busy=None):
             world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
         render_stop=RenderStop(stop,defer)
         while not stop.is_set():
+            import auto_media_pipeline
+            handoff=auto_media_pipeline.coordinate(world,data,manual_pause=explicit_render_pause(data))
             if defer():
                 stop.wait(1)
                 continue
-            import auto_media_pipeline
-            if auto_media_pipeline.queue_ready(world,data):
+            if auto_media_pipeline.queue_ready(world,data,handoff=handoff):
                 continue
             with world.lock,world.db:
-                row=claim(world)
+                row=claim(world,handoff["captures"] if handoff else None)
                 if row:world.active_render_id=row["id"]
             if row:
                 try:develop(world,data,row,render_stop)

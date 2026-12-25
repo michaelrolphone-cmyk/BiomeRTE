@@ -43,7 +43,7 @@ def adapter_spec(data):
         if saved:return dict(checkpointTrain=j["id"],checkpointStep=saved[0],checkpointNow=True)
     return {}
 
-def queue_ready(world,data):
+def queue_ready(world,data,*,handoff=None):
     """Called by the renderer's existing worker after the ray pass (including recovery)."""
     from photo_transform import PhotoJobs
     jobs=PhotoJobs(data)
@@ -55,6 +55,7 @@ def queue_ready(world,data):
             ORDER BY created,rowid""").fetchall()
         for uid,text in rows:
             plan=json.loads(text);key=plan["autoPipelineJob"]
+            if handoff is not None and handoff["captures"].get(uid)!=key:continue
             try:
                 from mflux_jobs import check_id
                 if (jobs.jobs/check_id(key)/"manifest.json").is_file():
@@ -62,7 +63,8 @@ def queue_ready(world,data):
                     if job["sourceCaptureId"]!=uid or not job.get("autoPipeline"):raise ValueError("Pipeline receipt conflict")
                     if job["status"] in ("queued","waiting","running"):jobs.ensure_worker()
                 else:
-                    spec=dict(requestId=key,variant="rendered",autoPipeline=True,useControls=bool(plan.get("autoPipelineControls")),**adapter_spec(data))
+                    adapter=(dict(checkpointTrain=handoff["train"],checkpointStep=handoff["step"],checkpointNow=True) if handoff is not None else adapter_spec(data))
+                    spec=dict(requestId=key,variant="rendered",autoPipeline=True,useControls=bool(plan.get("autoPipelineControls")),**adapter)
                     job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec)
                     if job["id"]!=key:raise ValueError("Pipeline receipt conflict")
                 plan["autoPipelineQueued"]=True
@@ -72,6 +74,58 @@ def queue_ready(world,data):
                 plan["autoPipelineError"]=str(exc)
                 world.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))
     return False
+
+def upstream_media(world):
+    """Capture identities and their eventual immutable transform receipts."""
+    with world.lock:
+        rows=world.db.execute("SELECT id,status,recipe FROM renders WHERE status IN ('queued','rendering','ready')").fetchall()
+    result={}
+    for uid,status,text in rows:
+        plan=json.loads(text);key=plan.get("autoPipelineJob")
+        if status in ("queued","rendering") or (key and not plan.get("autoPipelineQueued") and not plan.get("autoPipelineError") and not plan.get("renderedDeleted")):
+            result[uid]=key
+    return result
+
+def pending_handoff(world,data,handoff):
+    """Resolve both stages after a crash, including before transform creation."""
+    from photo_transform import PhotoJobs
+    from mflux_jobs import ACTIVE
+    jobs=PhotoJobs(data)
+    with world.lock:
+        for uid,key in handoff["captures"].items():
+            row=world.db.execute("SELECT status,recipe FROM renders WHERE id=?",(uid,)).fetchone()
+            if key:
+                try:
+                    job=jobs.read(key)
+                    if job["status"] in ACTIVE:return True
+                    continue
+                except (OSError,ValueError):pass
+            if not row or row[0] in ("cancelled","failed"):continue
+            plan=json.loads(row[1])
+            if row[0] in ("queued","rendering"):return True
+            if key and plan.get("autoPipelineJob")==key and not (plan.get("autoPipelineError") or plan.get("renderedDeleted")):return True
+    return False
+
+def coordinate(world,data,*,manual_pause=False):
+    """Single capture-to-transform handoff, with restart-safe ownership in trainer manifest."""
+    from mflux_jobs import Jobs,ACTIVE
+    trainer=Jobs(data);records=trainer._records()
+    for j in records:
+        h=j.get("mediaHandoff")
+        if not h:continue
+        if not h.get("step"):
+            if j["status"] not in ACTIVE:trainer.clear_unadmitted_media(j["id"])
+            continue
+        if j["status"] in ACTIVE:return None
+        if j["status"]!="stopped" or manual_pause or not pending_handoff(world,data,h):
+            trainer.finish_media_handoff(j["id"],h["step"])
+            return None
+        return dict(h,train=j["id"])
+    # Queued training jobs have not yet acquired the model; only interrupt a
+    # running trainer, and let explicit checkpoint tests finish their handoff.
+    active=next((j for j in records if j["status"]=="running" and not j.get("checkpointTest") and not j.get("stopRequested")),None)
+    if active:trainer.request_media_handoff(active["id"],{} if manual_pause else upstream_media(world))
+    return None
 
 def retry(db,data,uid):
     from photo_transform import PhotoJobs
