@@ -86,8 +86,33 @@ def upstream_media(world):
             result[uid]=key
     return result
 
-def pending_handoff(world,data,handoff):
+def caption_batches(data):
+    """Read durable batch IDs and priority; never read captions or samples."""
+    from mflux_jobs import ID
+    records={}
+    for p in (Path(data)/"mflux-training"/"sources").glob("*/manifest.json"):
+        if not ID.fullmatch(p.parent.name) or p.parent.is_symlink():continue
+        try:
+            j=json.loads(p.read_text()).get("captionJob") or {}
+            if j.get("id") and (j.get("status") in ("queued","running") or j.get("current") is not None):
+                records[p.parent.name]=j
+        except (OSError,ValueError):continue
+    return records
+
+def prioritized_caption_batches(data):
+    """Priority is resource allocation for the caption queue, not a resident-only pause."""
+    records=caption_batches(data)
+    if not any(j.get("priority") and j.get("status") in ("queued","running") for j in records.values()):return {}
+    return {uid:j["id"] for uid,j in records.items() if j.get("status") in ("queued","running")}
+
+def pending_caption_batches(data,cohort):
+    records=caption_batches(data)
+    return any(records.get(uid,{}).get("id")==key for uid,key in cohort.items())
+
+def pending_handoff(world,data,handoff,*,include_captures=True):
     """Resolve both stages after a crash, including before transform creation."""
+    if pending_caption_batches(data,handoff.get("captionBatches",{})):return True
+    if not include_captures:return False
     from photo_transform import PhotoJobs
     from mflux_jobs import ACTIVE
     jobs=PhotoJobs(data)
@@ -117,14 +142,14 @@ def coordinate(world,data,*,manual_pause=False):
             if j["status"] not in ACTIVE:trainer.clear_unadmitted_media(j["id"])
             continue
         if j["status"] in ACTIVE:return None
-        if j["status"]!="stopped" or manual_pause or not pending_handoff(world,data,h):
+        if j["status"]!="stopped" or not pending_handoff(world,data,h,include_captures=not manual_pause):
             trainer.finish_media_handoff(j["id"],h["step"])
             return None
         return dict(h,train=j["id"])
     # Queued training jobs have not yet acquired the model; only interrupt a
     # running trainer, and let explicit checkpoint tests finish their handoff.
     active=next((j for j in records if j["status"]=="running" and not j.get("checkpointTest") and not j.get("stopRequested")),None)
-    if active:trainer.request_media_handoff(active["id"],{} if manual_pause else upstream_media(world))
+    if active:trainer.request_media_handoff(active["id"],{} if manual_pause else upstream_media(world),prioritized_caption_batches(data))
     return None
 
 def retry(db,data,uid):

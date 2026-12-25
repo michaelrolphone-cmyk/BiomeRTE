@@ -139,7 +139,9 @@ class Jobs:
             if job.get("checkpointTest"):
                 job["stage"]="Camera-roll checkpoint test; training will resume automatically"
             elif job.get("mediaHandoff"):
-                h=job["mediaHandoff"];job["stage"]=("Media work at saved checkpoint "+str(h["step"])+"; training will resume automatically" if h.get("step") else "Waiting for training checkpoint "+str(h["target"])+" for queued media")
+                h=job["mediaHandoff"]
+                label="labeling and media" if h.get("captionBatches") and h.get("captures") else "dataset labeling" if h.get("captionBatches") else "queued media"
+                job["stage"]=("Serving "+label+" at saved checkpoint "+str(h["step"])+"; training will resume automatically" if h.get("step") else "Waiting for training checkpoint "+str(h["target"])+" for "+label)
         return {k:v for k,v in job.items() if k not in ("settingsInternal","sourcePath")}
 
     @staticmethod
@@ -292,14 +294,14 @@ class Jobs:
         if j["status"]=="queued":self.ensure_worker()
         return True
 
-    def request_media_handoff(self,key,captures):
+    def request_media_handoff(self,key,captures,caption_batches=None):
         """Reserve the next durable boundary for upstream media; no source data is altered."""
         with self.lock():
             path=self.folder(key);j=self._read(path)
             if j.get("checkpointTest") or j.get("stopRequested") or j["status"]!="running":return None
             h=j.get("mediaHandoff")
             if h and h.get("step"):return h
-            if not captures:
+            if not captures and not caption_batches:
                 if h:
                     j.pop("mediaHandoff");atomic_json(path/"manifest.json",j)
                 return None
@@ -309,6 +311,7 @@ class Jobs:
             if target is None or (step>=target and done>step):
                 target=step if step and done<=step else min(j["totalSteps"],step+j["settings"]["checkpointEvery"])
             h=dict(target=target,captures=captures)
+            if caption_batches:h["captionBatches"]=caption_batches
             if saved and step>=target and done<=step and step<j["totalSteps"]:
                 if not resume_checkpoint_valid(saved,path):return None
                 # Validation can take time. Never discard an already completed

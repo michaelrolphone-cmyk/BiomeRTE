@@ -436,6 +436,10 @@ def owner_render_paused(data,handoff=None):
         if current["status"]!="stopped" or (current.get("mediaHandoff") or {}).get("step")!=handoff["step"]:return True
         if any(j["status"]=="running" for j in trainer._records()):return True
         if any(j["status"] in ACTIVE for j in PhotoJobs(data)._records()):return True
+        # A prioritized dataset-caption batch uses the released model resources
+        # before lighting and conversion. A renderer-only pause cannot strand it.
+        from auto_media_pipeline import pending_caption_batches
+        if pending_caption_batches(data,handoff.get("captionBatches",{})):return True
     marker=roll.gallery(data)/".owner-render-pause.json"
     if not marker.is_file():return False
     try:

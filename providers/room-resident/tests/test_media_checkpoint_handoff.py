@@ -112,6 +112,52 @@ class MediaCheckpointHandoff(unittest.TestCase):
         self.assertEqual(self.trainer.read(self.train)["status"],"queued")
         self.assertEqual(self.jobs.read(job["id"])["status"],"failed")
 
+    def test_prioritized_caption_queue_yields_at_boundary_and_resumes(self):
+        # No capture is necessary to request a checkpoint handoff.
+        self.db.execute("UPDATE renders SET status='cancelled'");self.db.commit()
+        root=self.data/"mflux-training"/"sources";root.mkdir(parents=True)
+        def batch(uid,key,status,priority=False,current=None):
+            p=root/uid;p.mkdir(exist_ok=True)
+            atomic_json(p/"manifest.json",dict(id=uid,captionJob=dict(id=key,status=status,priority=priority,current=current)))
+        first,second,paused="1"*32,"2"*32,"3"*32
+        batch(first,"4"*32,"running",True,0)
+        batch(second,"5"*32,"queued")
+        batch(paused,"6"*32,"paused",True)
+        # A deliberate renderer pause must not prevent caption priority.
+        pipeline.coordinate(self.world,self.data,manual_pause=True)
+        h=self.trainer.read(self.train)["mediaHandoff"]
+        self.assertEqual(h["target"],2);self.assertEqual(h["captures"],{})
+        self.assertEqual(h["captionBatches"],{first:"4"*32,second:"5"*32})
+        self.assertFalse(self.trainer.read(self.train)["stopRequested"])
+        self.save(2)
+        pipeline.coordinate(self.world,self.data,manual_pause=True)
+        self.assertTrue(self.trainer.read(self.train)["stopRequested"])
+        self.trainer.change(self.train,status="stopped")
+        h=pipeline.coordinate(self.world,self.data)
+        self.assertTrue(studio.owner_render_paused(self.data,h))
+        # First batch finishes; its priority flag is no longer active, but
+        # all admitted work remains durable across a process restart.
+        batch(first,"4"*32,"complete",True)
+        self.trainer=Jobs(self.data)
+        self.assertEqual(pipeline.coordinate(self.world,self.data,manual_pause=True),h)
+        self.assertEqual(self.trainer.read(self.train)["status"],"stopped")
+        batch(second,"5"*32,"complete")
+        self.assertIsNone(pipeline.coordinate(self.world,self.data,manual_pause=True))
+        self.assertEqual(self.trainer.read(self.train)["status"],"queued")
+        self.assertNotIn("mediaHandoff",self.trainer.read(self.train))
+
+    def test_disable_caption_priority_before_boundary_releases_reservation(self):
+        self.db.execute("UPDATE renders SET status='cancelled'");self.db.commit()
+        p=self.data/"mflux-training"/"sources"/("1"*32);p.mkdir(parents=True)
+        j=dict(id="2"*32,status="queued",priority=True)
+        atomic_json(p/"manifest.json",dict(captionJob=j))
+        pipeline.coordinate(self.world,self.data)
+        self.assertIn("mediaHandoff",self.trainer.read(self.train))
+        j["priority"]=False;atomic_json(p/"manifest.json",dict(captionJob=j))
+        pipeline.coordinate(self.world,self.data)
+        self.assertNotIn("mediaHandoff",self.trainer.read(self.train))
+        self.assertFalse(self.trainer.read(self.train)["stopRequested"])
+
     def test_manual_stop_does_not_resume(self):
         h=self.admit()
         self.trainer.stop_job(self.train)
