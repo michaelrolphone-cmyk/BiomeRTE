@@ -28,15 +28,34 @@ def model_files(data):
         result.append((name,digest,f.stat().st_size))
     return result
 
+# Ubuntu Noble packages from a checksum-verified DT_NEEDED audit of both
+# b13713 archives: glibc (loader/libc/libdl/libm/libpthread/librt), OpenSSL
+# (libssl/libcrypto), GCC (libgcc_s/libgomp/libstdc++). The release also
+# requires libcuda.so.1 from the host driver, not an Ubuntu apt package.
+# The NVIDIA host injects libcuda/driver libraries; do not install a driver
+# into the container. The CUDA toolkit libraries arrive in pinned ASSETS.
+RUNTIME_PACKAGES=('curl','ca-certificates','python3','libc6','libssl3t64','libgomp1','libstdc++6','libgcc-s1')
+SETUP_TRAP=r"""trap 'rc=$?; printf "exit=%s command=%s\n" "$rc" "$BASH_COMMAND" > setup-failure; exit "$rc"' ERR"""
+def dependency_commands():
+    """Check the actual package set independent of utility binaries."""
+    packages=' '.join(shlex.quote(x) for x in RUNTIME_PACKAGES)
+    return ["printf 'ROOM_SETUP dependencies\n'",'missing=()',
+            "for pkg in "+packages+"; do if ! dpkg-query -W -f='${Status}' \"$pkg\" 2>/dev/null | grep -qx 'install ok installed'; then missing+=(\"$pkg\"); fi; done",
+            'if [ -n "${missing[0]:-}" ]; then apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"; fi']
+
 def bootstrap(files):
     """Pin official CUDA binary and verify exact GGUF/projector before launch."""
-    commands=['set -eu','umask 077',"trap 'rc=$?; printf \\\"exit=%s command=%s\\\\n\\\" \\\"$rc\\\" \\\"$BASH_COMMAND\\\" > setup-failure; exit \\\"$rc\\\"' ERR","printf 'ROOM_SETUP dependencies\\n'",'command -v curl >/dev/null && command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq curl ca-certificates python3)','mkdir -p runtime']
+    commands=['set -Eeuo pipefail','umask 077',SETUP_TRAP,*dependency_commands(),'mkdir -p runtime']
     for name,sha,_ in ASSETS:
         url=f'https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/{name}'
         commands.extend([f'printf "ROOM_SETUP download %s\\n" {shlex.quote(name)}',f'curl -fL --retry 2 -o {shlex.quote(name)} {shlex.quote(url)}',
                          f'printf "%s  %s\\n" {sha} {shlex.quote(name)} | sha256sum -c -',f'tar -xzf {shlex.quote(name)} -C runtime'])
     commands.extend(["printf 'ROOM_SETUP CUDA discovery and CLI verification\\n'",'server=$(find runtime -type f -name llama-server -print -quit); test -n "$server"',
                      'export LD_LIBRARY_PATH="$(find "$(pwd)/runtime" -type f -name "*.so*" -exec dirname {} \\; | sort -u | paste -sd: -):${LD_LIBRARY_PATH:-}"',
+                     "printf 'ROOM_SETUP linked runtime libraries\\n'",
+                     'ldd "$server" > linkage.log 2>&1',
+                     'while IFS= read -r library; do printf "\\nROOM_LINKAGE %s\\n" "$library" >> linkage.log; ldd "$library" >> linkage.log 2>&1; done < <(find runtime -type f \\( -name "libggml-cuda.so*" -o -name "libmtmd.so*" \\))',
+                     'if grep -q "not found" linkage.log; then cat linkage.log >&2; false; fi',
                      '"$server" --list-devices > devices.log 2>&1; grep -q CUDA devices.log' ])
     commands.extend(['"$server" --version > version.log 2>&1','"$server" --help > help.log 2>&1'])
     for flag in ('--mmproj','--reasoning','--reasoning-budget','--gpu-layers','--ctx-size','--parallel','--alias','--no-webui'):
@@ -169,7 +188,7 @@ def capture_setup_diagnostic(folder,ssh,remote,lease,phase,error):
         try:
             remaining=lease.read()['deadline']-time.time() if lease and lease.read() else 0
             if remaining<=0:raise ValueError('Rental budget expired before diagnostic retrieval')
-            command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log devices.log version.log help.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
+            command='cd '+shlex.quote(remote)+'; for f in done setup-failure bootstrap.log linkage.log devices.log version.log help.log; do printf "\\nROOM_FILE %s\\n" "$f"; if [ -f "$f" ]; then tail -c 24000 "$f"; else printf "(not present)\\n"; fi; done'
             raw=vast.run_ssh(ssh,command,timeout=min(30,remaining))
             receipt['hostSetupLogs']=sanitize_diagnostic(raw.decode(errors='replace'))
         except Exception as exc:

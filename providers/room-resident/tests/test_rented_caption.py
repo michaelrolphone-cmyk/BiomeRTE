@@ -188,3 +188,60 @@ class RequestReceipt(unittest.TestCase):
                 self.assertEqual(sum(hits.values()),2)
             self.assertEqual(len(list(root.glob('requests/*/receipt.json'))),2)
             self.assertFalse(list(root.glob('requests/*/request.json')))
+
+
+class BootstrapDependencies(unittest.TestCase):
+    def test_existing_utilities_do_not_skip_missing_runtime_package_and_exit_127_is_preserved(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);tools=root/'bin';tools.mkdir()
+            def tool(name,body):
+                path=tools/name;path.write_text('#!/bin/bash\n'+body+'\n');path.chmod(0o755)
+            tool('dpkg-query','if [ "${!#}" = libgomp1 ]; then exit 1; fi; printf "install ok installed"')
+            tool('apt-get','printf "%s\n" "$*" >> "$CAPTION_APT_CALLS"')
+            # Existing curl and python do not imply runtime libs.
+            tool('curl','exit 0');tool('python3','exit 0')
+            env={**os.environ,'PATH':str(tools)+':'+os.environ['PATH'],'CAPTION_APT_CALLS':str(root/'apt.log')}
+            script='\n'.join(['set -Eeuo pipefail',rc.SETUP_TRAP,*rc.dependency_commands(),"bash -c 'exit 127'","printf unexpected"])
+            result=subprocess.run(['bash','-c',script],cwd=root,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,127,result.stderr)
+            self.assertEqual((root/'apt.log').read_text().splitlines(),['update -qq','install -y -qq --no-install-recommends libgomp1'])
+            failure=(root/'setup-failure').read_text()
+            self.assertIn('exit=127',failure);self.assertIn("bash -c 'exit 127'",failure)
+    def test_linker_failure_blocks_weight_download_but_success_reaches_server(self):
+        import os
+        for missing in (True,False):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                root=pathlib.Path(tmp);tools=root/'bin';tools.mkdir()
+                def tool(name,body):
+                    path=tools/name;path.write_text('#!/bin/bash\n'+body+'\n');path.chmod(0o755)
+                tool('dpkg-query','printf "install ok installed"')
+                tool('apt-get','exit 9') # installed packages must not invoke apt
+                tool('curl','printf "%s\n" "$*" >> "$CAPTION_DOWNLOADS"; while [ "$#" -gt 1 ]; do if [ "$1" = -o ]; then : > "$2"; fi; shift; done')
+                tool('sha256sum','cat >/dev/null; exit 0')
+                tool('tar',"""mkdir -p runtime/fake
+cat > runtime/fake/llama-server <<'EOF'
+#!/bin/bash
+case "$1" in
+--list-devices) echo CUDA0;;
+--version) echo fixture;;
+--help) echo '--mmproj --reasoning --reasoning-budget --gpu-layers --ctx-size --parallel --alias --no-webui';;
+*) printf '%s\n' "$*" > "$CAPTION_SERVER";;
+esac
+EOF
+chmod +x runtime/fake/llama-server
+: > runtime/fake/libggml-cuda.so
+""")
+                tool('ldd','if [ "$CAPTION_LINK_MISSING" = yes ]; then echo "libgomp.so.1 => not found"; else echo "libgomp.so.1 => /usr/lib/libgomp.so.1"; fi')
+                env={**os.environ,'PATH':str(tools)+':'+os.environ['PATH'],'CAPTION_DOWNLOADS':str(root/'downloads.log'),'CAPTION_SERVER':str(root/'server.log'),'CAPTION_LINK_MISSING':'yes' if missing else 'no'}
+                script=rc.bootstrap([(f,'a'*64,1) for f in rc.FILES])
+                result=subprocess.run(['bash'],input=script,cwd=root,env=env,capture_output=True,text=True)
+                downloads=(root/'downloads.log').read_text()
+                if missing:
+                    self.assertNotEqual(result.returncode,0)
+                    self.assertNotIn('huggingface.co',downloads)
+                    self.assertIn('libgomp.so.1 => not found',(root/'linkage.log').read_text())
+                else:
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertIn('huggingface.co',downloads)
+                    self.assertIn('--mmproj',(root/'server.log').read_text())
