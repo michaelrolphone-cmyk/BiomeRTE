@@ -3,6 +3,7 @@ import tempfile
 import argparse,contextlib,fcntl,hashlib,io,json,os,shlex,signal,subprocess,tarfile,time,uuid
 from pathlib import Path
 import vast_compute as vast
+import vast_watchdog as watchdog
 from mflux_jobs import atomic_json,check_id
 import sensenova_repair as repair
 
@@ -338,9 +339,18 @@ def change_compute(lease,path,request,inst,check):
                 raise vast.CloudUnavailable("Vast balance at or below $1; all rentals stopped")
             if not acct["canPay"]:
                 atomic_json(file,dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="rejected",reason="Vast funding unavailable"));return
+            receipt=lease.read()
+            if receipt.get("watchdogVersion")==watchdog.VERSION and receipt["watchdogDeadline"]<=time.time():
+                atomic_json(file,dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="rejected",reason="Installed remote watchdog expired while stopped; no destructive startup attempted"));return
             # Reserve as an active compute allocation before a start PUT so
             # all concurrent guardians/admissions include its full rate.
-            row=lease.read();row["computeState"]="starting";lease.write(row)
+            row=lease.read();row["computeState"]="starting"
+            if row.get("watchdogVersion")==watchdog.VERSION:
+                raw,target=vast.renewable_forecast(lease.settings,row,acct["credit"],time.time())
+                if target<=time.time():
+                    atomic_json(file,dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="rejected",reason="Current aggregate financial reserve cannot authorize compute"));return
+                row.update(deadline=target,financialDeadline=raw)
+            lease.write(row)
         check()
         row=dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="unconfirmed")
         atomic_json(file,row)
@@ -435,6 +445,26 @@ def wait_retained_compute(lease,path,check,wait,save,*,drained=lambda:None):
             wait(vast.Client.STATUS_INTERVAL)
 
 
+def ensure_renewable_watchdog(lease,instance,ssh,check,wait,progress):
+    row=lease.read()
+    if row.get("watchdogVersion")!=watchdog.VERSION:return False
+    # Owner's startup command is idempotent (process lock). Existing expired
+    # terminal state is never overwritten, and no new provider contract.
+    public_setup(ssh,"command -v flock >/dev/null && command -v awk >/dev/null && command -v nohup >/dev/null",check,wait,"renewable watchdog prerequisites",progress)
+    public_setup(ssh,watchdog.onstart(row,authenticated=True),check,wait,"renewable watchdog launch",progress)
+    while True:
+        check();row=lease.read()
+        actual=watchdog.parse_status(public_setup(ssh,watchdog.status_command(row),check,wait,"renewable watchdog receipt",progress),row)
+        if actual=="terminal":raise vast.CloudUnavailable("Financial watchdog already terminal")
+        if isinstance(actual,dict):
+            with (lease.settings.root/"rental-admission.lock").open("a+") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                check();row=lease.read()
+                vast.renewable_watchdog_update(lease,instance,row["deadline"])
+            return True
+        wait(2)
+
+
 def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None):
     ssh=transport["ssh"]
     def progress(value):
@@ -463,7 +493,8 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
                     authenticated_shell(ssh,base_check,lease.stop.wait,setup_progress)
                     # Re-arm the current shared financial deadline, which may
                     # have tightened while this disk was paused.
-                    vast.arm_instance_cutoff(settings,instance,lease.read()["deadline"])
+                    if not ensure_renewable_watchdog(lease,instance,ssh,base_check,lease.stop.wait,setup_progress):
+                        vast.arm_instance_cutoff(settings,instance,lease.read()["deadline"])
                     checks="\n".join(state["sourceManifest"]["files"][name]+"  "+name for name in PUBLIC_BUNDLE)+"\n"
                     checks+=state["sessionConfigSHA256"]+"  session-config.json\n"
                     verified=public_setup(ssh,"cd "+shlex.quote(remote)+" && sha256sum -c -",base_check,lease.stop.wait,"retained source/config verification",setup_progress,checks.encode())
@@ -526,6 +557,7 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         def setup_progress(phase,error):save(setupPhase=phase,setupTransportDelay=error)
         save(setupPhase="authenticated shell readiness")
         authenticated_shell(ssh,check,lease.stop.wait,setup_progress)
+        ensure_renewable_watchdog(lease,instance,ssh,check,lease.stop.wait,setup_progress)
         save(setupPhase="public bootstrap bundle")
         public_setup(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",check,lease.stop.wait,
                      "public bootstrap bundle",setup_progress,bundle)
@@ -846,7 +878,7 @@ def status(data):
             receipt=f.parent/"vast-lease.json"
             if receipt.exists():
                 live=json.loads(receipt.read_text())
-                for k in ("deadline","sessionDeadline","computeState","storageHourly","storageEstimate","computeVerifiedAt"):
+                for k in ("deadline","sessionDeadline","computeState","storageHourly","storageEstimate","computeVerifiedAt","providerDeadline","financialDeadline","watchdogDeadline","watchdogVerifiedAt"):
                     if k in live:row[k]=live[k]
             rows.append(row)
         except (OSError,ValueError):continue

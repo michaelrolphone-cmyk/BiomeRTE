@@ -11,7 +11,7 @@ from mflux_jobs import atomic_json,check_id
 GOLD_REF="refs/heads/feature/room-resident-v2"
 PREFIX="providers/room-resident/"
 RELEASE_RECEIPT="sensenova-source-release.json"
-CONTROLLER_FILES=("remote_sensenova.py","sensenova_repair.py")
+CONTROLLER_FILES=("remote_sensenova.py","sensenova_repair.py","vast_compute.py","vast_watchdog.py")
 ATTEMPT=re.compile(r"[a-f0-9]{32}\Z")
 STAGE=re.compile(r"[a-z][a-z0-9-]*\Z")
 
