@@ -139,10 +139,11 @@ class PhotoJobs(Jobs):
         check_id(source)
         with self.lock():
             path=self.folder(key);j=self._read(path)
-            if j.get("sourceCaptureId")!=source or j.get("transformKind")=="video" or j.get("status") not in ("queued","waiting","awaiting-worker") or j.get("executionBackend")=="rented" or j.get("stopRequested") or (path/"result.png").exists():
+            interrupted=bool(j.get("status")=="stopped" and j.get("stopRequested") and j.get("ownerBackendChoicePending"))
+            if j.get("sourceCaptureId")!=source or j.get("transformKind")=="video" or (not interrupted and j.get("status") not in ("queued","waiting","awaiting-worker")) or j.get("executionBackend")=="rented" or (j.get("stopRequested") and not interrupted) or (path/"result.png").exists():
                 raise ValueError("Only waiting local photos can await owner selection")
             j.update(status="owner-backend-choice",ownerBackendChoicePending=True,localPhotoClaim=None,imageAdmission=None,
-                     stage="Waiting for your choice: rented GPU or Mac",updated=time.time())
+                     stopRequested=False,stage="Waiting for your choice: rented GPU or Mac",updated=time.time())
             atomic_json(path/"manifest.json",j)
         return self.visible(j)
 
