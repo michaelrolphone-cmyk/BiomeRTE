@@ -2,6 +2,7 @@
 from contextlib import contextmanager,ExitStack
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 import tarfile
@@ -163,6 +164,101 @@ class Session(unittest.TestCase):
         self.assertEqual(self.events,["image","released"])
         self.assertFalse((self.root/"keyframes/000000.json").exists())
         with self.assertRaises(ProcessLookupError):os.kill(self.log()[0]["pid"],0)
+
+    def continuity_job(self,model=MODEL):
+        import auto_media_pipeline as auto
+        from test_adaptive_keyframes import recording
+        from test_appearance_continuity import pose,texture
+        db=sqlite3.connect(":memory:");self.addCleanup(db.close)
+        auto.init(db)
+        auto.set_settings(db,dict(enabled=True,raySamples=8))
+        shutter=auto.prepare(db,"a"*32,recording(lambda i:dict(grip=dict(id="brush",contact=20<=i<64))))
+        indices=shutter["rayKeyframes"]
+        self.assertEqual(indices,[0,20,48,64,95])
+        root=self.root
+        (root/"mflux/models/z_image.py").write_text(model)
+        preview=root/"original.mp4";preview.write_bytes(b"preview")
+        adapter=root/"checkpoint-adapter.safetensors";adapter.write_bytes(b"fixture adapter")
+        meta=dict(width=400,height=320,frames=96,fps=24,wanWindowPolicy=shutter["wanWindowPolicy"],
+                  sourceCaptureId="recording",sourceSha256=production.digest(preview),rayKeyframes=[])
+        with zipfile.ZipFile(root/"original.controls.zip","w") as z:
+            for i in indices:
+                source=root/f"{i}.png"
+                texture(i%4).resize((400,320)).save(source)
+                meta["rayKeyframes"].append(dict(index=i,sha256=production.digest(source)))
+                z.write(source,f"appearance/{i:06d}.png")
+            z.writestr("manifest.json",json.dumps(meta))
+            for i in range(96):
+                joints=pose(span=60 if i==48 else 38)
+                z.writestr(f"pose/{i:06d}.json",json.dumps(dict(frame=i,width=400,height=320,joints=joints)))
+                with z.open(f"depth/{i:06d}.png","w") as fh:Image.new("L",(400,320),i).save(fh,format="PNG")
+                if i in indices:
+                    with z.open(f"depth-mm/{i:06d}.png","w") as fh:Image.new("I;16",(400,320),1000).save(fh,format="PNG")
+        job=dict(self.job,sourceCaptureId="recording",sourceWidth=400,sourceHeight=320,width=200,height=160,
+                 startFrame=0,frames=96,fps=24,appearanceKeyframes=True,rayKeyframes=indices,describeScene=False,
+                 referenceMotion="depth",videoBackend="rented-wan",productionVideo=True,promptText="fixture",
+                 wanWindowPolicy=meta["wanWindowPolicy"],checkpointTrain="run",checkpointSteps=54,
+                 checkpointTarget=54,requestedCheckpointStep=54)
+        def change(key,**update):
+            job.update(update)
+            return job
+        self.jobs.change=change
+        self.jobs.read=lambda key:job
+        remote_video.prepare_reference_motion(self.jobs,job,lambda:None)
+        def prepare(scale=.8):
+            with patch("mflux_jobs.model_snapshot",return_value=Path("/cached/turbo")), \
+                 patch("hf_loras.layers",return_value=[(str(adapter),scale)]):
+                return production.prepare(self.jobs,job,lambda:None,adapter)
+        return job,prepare
+
+    def test_adaptive_reference_retry_resume_and_upload(self):
+        model=MODEL.replace("return SimpleNamespace(image=im.copy())", """
+            name=Path(kwargs['image_path']).name
+            if name.startswith('000020') and kwargs['seed']==12:
+                return SimpleNamespace(image=im.point(lambda p:min(p+100,255)))
+            if name.startswith('000048'):
+                return SimpleNamespace(image=im.point(lambda p:min(255,max(0,p*2-115))))
+            return SimpleNamespace(image=im.copy())""")
+        job,prepare=self.continuity_job(model)
+        result=prepare()
+        receipt=result["keyframeReceipt"]
+        self.assertEqual(receipt["identityIndex"],48)
+        self.assertEqual(job["referenceReceipt"]["sourceFrame"],48)
+        self.assertEqual([row["index"] for row in receipt["keyframes"]],job["rayKeyframes"])
+        self.assertEqual([row["index"] for row in receipt["keyframes"] if row["retried"]],[20])
+        self.assertFalse(any(row["appearanceWarning"] for row in receipt["keyframes"]))
+        self.assertNotEqual(receipt["keyframes"][0]["sourceImageSha256"],receipt["keyframes"][0]["generationInputSha256"])
+        calls=self.log()
+        self.assertEqual(sum("load" in row for row in calls),1)
+        self.assertEqual([int(Path(r["call"]["image_path"]).name[:6]) for r in calls[1:]],[48,0,20,20,64,95])
+        self.assertEqual(receipt["keyframes"][1]["seedUsed"],33)
+        self.assertEqual(prepare(),result)
+        self.assertEqual(calls,self.log())
+        remote_video.build_bundle(self.root,result,None,self.root/"upload.tar",lambda:None)
+        with tarfile.open(self.root/"upload.tar") as archive:
+            self.assertIn("keyframes/000000.png",archive.getnames())
+            self.assertNotIn("keyframes/000048.png",archive.getnames())
+            self.assertEqual(archive.extractfile("reference.png").read(),(self.root/"keyframes/000048.png").read_bytes())
+
+    def test_continuity_pins_checkpoint_and_weight_across_yield(self):
+        job,prepare=self.continuity_job()
+        job["checkpointSteps"]=90
+        with self.assertRaisesRegex(RuntimeError,"checkpoint"):prepare()
+        job["checkpointSteps"]=54
+        self.queue.append(dict(kind="llm",phase="queued",priority=True))
+        with self.assertRaises(ModelSlotYield):prepare()
+        self.queue.clear()
+        with self.assertRaisesRegex(RuntimeError,"Appearance plan"):prepare(.7)
+        self.assertEqual(len(self.log()),2)
+        prepare()
+        self.assertEqual(sum("call" in row for row in self.log()),5)
+
+    def test_blank_reference_rejected_before_rental(self):
+        job,prepare=self.continuity_job(MODEL.replace("image=im.copy()","image=im.point(lambda p:0)"))
+        with self.assertRaisesRegex(RuntimeError,"failed both"):prepare()
+        self.assertNotIn("keyframeReceipt",job)
+        self.assertEqual(sum("call" in row for row in self.log()),2)
+        self.assertFalse((self.root/"keyframes/000048.json").exists())
 
     def test_caption_priority_releases_slot_at_saved_boundary(self):
         first=self.root/"keyframes/000000.json"

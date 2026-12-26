@@ -19,7 +19,14 @@ const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
 const videoBackendLabel=value=>({'local':'Mac Z-Image','rented-cuda':'Rented CUDA Z-Image','rented-wan':'Rented native Wan'}[value]||'');
 const renderLabel=item=>item.rayKeyframes?'Video preview · '+item.rayKeyframes.length+' ray-traced keyframes':item.autoPipelineJob?'Lighting pass':'Ray-traced';
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':item.rayKeyframes?'From '+item.rayKeyframes.length+' ray-traced keyframes':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+(item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'');
+function appearanceLabel(item){
+  const receipt=item.keyframeReceipt;
+  if(!Number.isInteger(receipt?.identityIndex))return item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'';
+  const rows=receipt.keyframes||[], retried=rows.filter(r=>r.retried).length, warnings=rows.filter(r=>r.appearanceWarning).length;
+  const reference=receipt.configuration?.identityFaceVisible?'reference frame '+(receipt.identityIndex+1):'first-frame reference (no clear face)';
+  return ' · '+reference+(retried?' · keyframes retried '+retried:'')+(warnings?' · appearance warnings '+warnings:'');
+}
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':item.rayKeyframes?'From '+item.rayKeyframes.length+' ray-traced keyframes':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+appearanceLabel(item);
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -67,7 +74,9 @@ export function transformDetail(job,now=Date.now()/1000){
   const video=job.transformKind==='video';
   if(job.checkpointSteps||job.checkpointTarget)parts.push('Checkpoint '+(job.checkpointSteps||job.checkpointTarget));
   if(video&&job.videoBackend){parts.push(videoBackendLabel(job.actualVideoBackend||job.videoBackend));if(job.remoteFailure&&job.actualVideoBackend==='local')parts.push('Mac fallback');}
-  parts.push((job.actualVideoBackend||job.videoBackend)==='rented-wan'?'Native RGB video (no Z-Image adapter)':job.useControls?'Depth + pose':'RGB-only');
+  if((job.actualVideoBackend||job.videoBackend)==='rented-wan'){
+    parts.push(job.appearanceKeyframes?'Depth + Z-Image keyframes'+appearanceLabel(job):job.productionVideo?'Depth + Z-Image reference':'Native RGB video (no Z-Image adapter)');
+  }else parts.push(job.useControls?'Depth + pose':'RGB-only');
   if(video)parts.push((p.framesCompleted??job.stepsCompleted??0)+'/'+(p.framesTotal??job.totalSteps??0)+' frames');
   if(Number.isFinite(p.denoiseTotal))parts.push((video?'Current frame: ':'')+'step '+p.denoiseCompleted+'/'+p.denoiseTotal);
   else if(!video&&job.status==='running'&&Number.isFinite(job.totalSteps))parts.push((job.stepsCompleted||0)+'/'+job.totalSteps+' steps');

@@ -8,6 +8,8 @@ REFERENCE_MODEL="Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 REFERENCE_REVISION="72ff8bd56b6b08396fcab29d552845c6db9bfb57"
 WINDOW=81 # Wan's documented 81-frame native generation window.
 BALANCED_WINDOW_POLICY="balanced-v1"
+CONTINUITY_WINDOW_POLICY="continuity-v2"
+HISTORY=4 # Generated samples before the shared appearance endpoint.
 STEPS=30
 GUIDANCE_SCALE=5.
 CONDITIONING_SCALE=1.
@@ -15,7 +17,7 @@ STRENGTH=.45
 
 def clip_windows(count,policy=None):
     """Yield (start, exclusive end, overlap to skip, padded frame count)."""
-    if policy not in (None,BALANCED_WINDOW_POLICY):
+    if policy not in (None,BALANCED_WINDOW_POLICY,CONTINUITY_WINDOW_POLICY):
         raise ValueError("Unknown Wan window policy")
     if count<1:return
     # Each window has a first frame and up to 20 four-frame VAE blocks.
@@ -23,25 +25,47 @@ def clip_windows(count,policy=None):
     # keeping the minimum call count and all padding at the end of the clip.
     capacity=(WINDOW-1)//4
     blocks=(count-1+3)//4
-    calls=max(1,(blocks+capacity-1)//capacity)
-    base,extra=divmod(blocks,calls)
+    # A continuity window after the first spends one block on the
+    # preceding output. Balance *total* sizes, counting that extra block.
+    history=HISTORY if policy==CONTINUITY_WINDOW_POLICY else 0
+    advance=capacity-history//4
+    calls=1+max(0,(blocks-capacity+advance-1)//advance)
+    base,extra=divmod(blocks+(calls-1)*(history//4),calls)
     start=0
     for i in range(calls):
         # Unversioned jobs retain their original full windows and short tail.
-        size=min(capacity,blocks-i*capacity) if policy is None else base+int(i<extra)
+        if policy is None:size=min(capacity,blocks-i*capacity)
+        elif history:size=base+int(i>=calls-extra)
+        else:size=base+int(i<extra)
         padded=1+4*size
         end=min(count,start+padded)
-        yield start,end,int(i>0),padded
-        start=end-1
+        yield start,end,(1+history if i else 0),padded
+        start=end-1-history
 
 def keyframe_indices(count,policy=None):
     """Each native window owns two endpoints; shared boundaries occur once."""
-    return sorted({i for start,end,skip,padded in clip_windows(count,policy) for i in (start,end-1)})
+    ends=[end-1 for _,end,_,_ in clip_windows(count,policy)]
+    return [0]+ends if count>1 else ends
 
-def keyframe_window_offsets(start,end,padded):
+def validate_ray_keyframes(count,policy,indices):
+    """Only continuity jobs can include additional shutter-selected images."""
+    required=keyframe_indices(count,policy)
+    if (not isinstance(indices,list) or not indices or any(type(i)!=int or not 0<=i<count for i in indices)
+            or indices!=sorted(set(indices)) or not set(required).issubset(indices)
+            or (policy!=CONTINUITY_WINDOW_POLICY and indices!=required)):
+        raise ValueError("Ray keyframe indices do not match the Wan schedule")
+    return indices
+
+def keyframe_window_offsets(start,end,padded,*,skip=0,indices=()):
+    # Leave the history prefix to the preceding generated frames. An adaptive
+    # anchor there already conditioned the window that produced those frames.
+    boundary=start+max(0,skip-1)
+    offsets={boundary-start:boundary}
+    offsets.update({i-start:i for i in indices if boundary<i<end-1})
     # A short final window is padded to 4n+1 samples for Wan's temporal VAE.
     # Hold the same final still over synthetic tail samples; none are published.
-    return {0:start,**{i:end-1 for i in range(end-start-1,padded)}}
+    offsets.update({i:end-1 for i in range(end-start-1,padded)})
+    return offsets
 
 def native_shape(width,height):
     scale=480/min(width,height)
@@ -65,11 +89,22 @@ def motion_digest(receipt):
 
 def verified_keyframes(folder,job):
     """Check exact appearance inputs, timeline and shared generation receipt."""
+    policy=job.get("wanWindowPolicy")
+    if policy==CONTINUITY_WINDOW_POLICY and not (job.get("appearanceKeyframes") and job.get("referenceMotion")=="depth"):
+        raise ValueError("Wan continuity requires appearance keyframes and saved depth")
     if not job.get("appearanceKeyframes"):return {}
-    if not job.get("referenceReceipt"):raise ValueError("Missing first appearance keyframe receipt")
+    if not job.get("referenceReceipt"):raise ValueError("Missing appearance reference receipt")
     from PIL import Image
     receipt=job.get("keyframeReceipt") or {}
-    indices=keyframe_indices(job["frames"],job.get("wanWindowPolicy"))
+    identity=0
+    if policy==CONTINUITY_WINDOW_POLICY:
+        indices=validate_ray_keyframes(job["frames"],policy,job.get("rayKeyframes"))
+        identity=receipt.get("identityIndex")
+        if (type(identity)!=int or identity not in indices or type(job["referenceReceipt"].get("index"))!=int
+                or job["referenceReceipt"]["index"]!=identity):
+            raise ValueError("Identity reference must match a selected keyframe")
+    else:
+        indices=keyframe_indices(job["frames"],policy)
     config=receipt.get("configuration") or {}
     rows=receipt.get("keyframes") or []
     expected=dict(sourceCaptureId=job["sourceCaptureId"],startFrame=job["startFrame"],frameCount=job["frames"],fps=job["fps"])
@@ -80,7 +115,8 @@ def verified_keyframes(folder,job):
     result={}
     for row in rows:
         i=row["index"]
-        file=folder/"reference.png" if i==0 else folder/"keyframes"/f"{i:06d}.png"
+        if type(i)!=int:raise ValueError("Invalid appearance keyframe index")
+        file=folder/"reference.png" if i==identity else folder/"keyframes"/f"{i:06d}.png"
         if (row.get("sourceFrame")!=job["startFrame"]+i or not row.get("sourceImageSha256") or
             not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest()!=row.get("sha256")):
             raise ValueError("Appearance keyframe is missing or differs from its verified receipt")
@@ -88,12 +124,12 @@ def verified_keyframes(folder,job):
             if list(im.size)!=config["resolution"]:raise ValueError("Appearance keyframe resolution changed")
             im.verify()
         result[i]=file
-    first=rows[0]
-    if any(first.get(k)!=job["referenceReceipt"].get(k) for k in ("sha256","sourceFrame","sourceImageSha256")):
-        raise ValueError("First appearance keyframe differs from the identity reference")
+    chosen=rows[indices.index(identity)]
+    if any(chosen.get(k)!=job["referenceReceipt"].get(k) for k in ("sha256","sourceFrame","sourceImageSha256")):
+        raise ValueError("Appearance keyframe differs from the identity reference")
     return result
 
-def verified_keyframe_proof(folder,job,proof):
+def verified_keyframe_proof(folder,job,proof,*,generated=None):
     """Independently recreate expected pixel digests for actual call receipts."""
     from PIL import Image
     paths=verified_keyframes(folder,job)
@@ -105,18 +141,50 @@ def verified_keyframe_proof(folder,job,proof):
     if proof.get("wanWindowPolicy")!=job.get("wanWindowPolicy"):raise ValueError("Wan window policy differs")
     rows=proof.get("windows",[]);windows=list(clip_windows(job["frames"],job.get("wanWindowPolicy")))
     if len(rows)!=len(windows):raise ValueError("Wan keyframe window count differs")
+    continuity=job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY
+    identity=job["keyframeReceipt"]["identityIndex"] if continuity else 0
+    if continuity and proof.get("identityIndex")!=identity:
+        raise ValueError("Wan identity reference index differs")
+    history=[]
     for row,(start,end,skip,padded) in zip(rows,windows):
-        expected=[dict(offset=offset,sourceIndex=index,mask=[0,0],pixelsSha256=hashes[index]) for offset,index in sorted(keyframe_window_offsets(start,end,padded).items())]
-        if row.get("keyframeAnchors")!=expected or not row.get("otherMasksWhite") or row.get("referencePixelsSha256")!=hashes[0]:
+        offsets=keyframe_window_offsets(start,end,padded,skip=skip,indices=paths)
+        expected=[dict(offset=offset,sourceIndex=index,mask=[0,0],pixelsSha256=hashes[index]) for offset,index in sorted(offsets.items())]
+        if row.get("keyframeAnchors")!=expected or not row.get("otherMasksWhite") or row.get("referencePixelsSha256")!=hashes[identity]:
             raise ValueError("Wan call appearance endpoint or mask differs from pinned keyframe")
+        if not continuity:continue
+        expected=[dict(offset=i,sourceIndex=start+i,mask=[0,0],pixelsSha256=h) for i,h in enumerate(history)]
+        if (row.get("start"),row.get("end"),row.get("skip"),row.get("historyAnchors"))!=(start,end,skip,expected):
+            raise ValueError("Wan history does not match the preceding generated frames")
+        # The inference pixels are native size. The returned PNG is resized,
+        # so check the two digests separately rather than rounding a second time.
+        tail=row.get("generatedHistory")
+        required=list(range(end-1-HISTORY,end-1)) if end<job["frames"] else []
+        if not isinstance(tail,list) or [v.get("sourceIndex") for v in tail]!=required:
+            raise ValueError("Wan generated history indices differ")
+        history=[]
+        for item in tail:
+            h=item.get("pixelsSha256")
+            if not isinstance(h,str) or len(h)!=64:raise ValueError("Missing generated history pixels")
+            history.append(h)
+            if generated is not None:
+                path=generated/f"{item['sourceIndex']:06d}.png"
+                if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()!=item.get("pngSha256"):
+                    raise ValueError("Saved Wan history frame differs from its generated output")
     return True
 
 def verified_motion(folder,job,source=None):
     """Validate all transferred motion frames before weights or generation."""
     kind=job.get("referenceMotion")
+    continuity=job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY
+    if continuity and (kind!="depth" or not job.get("appearanceKeyframes")):
+        raise ValueError("Wan continuity requires appearance keyframes and saved depth")
     if not kind:return None
     from PIL import Image
     receipt=job.get("motionReceipt") or {};source=source or folder/"source"
+    if continuity:
+        indices=validate_ray_keyframes(job["frames"],CONTINUITY_WINDOW_POLICY,job.get("rayKeyframes"))
+        if receipt.get("wanWindowPolicy")!=CONTINUITY_WINDOW_POLICY or receipt.get("rayKeyframes")!=indices:
+            raise ValueError("Saved motion keyframe schedule differs from recording")
     if (kind not in ("depth","pose") or receipt.get("kind")!=kind or receipt.get("sourceCaptureId")!=job["sourceCaptureId"]
         or receipt.get("startFrame")!=job["startFrame"] or receipt.get("fps")!=job["fps"]
         or receipt.get("digest")!=motion_digest(receipt) or len(receipt.get("frames",[]))!=job["frames"]):
@@ -147,6 +215,11 @@ def conditioning(inputs,reference,padded,shape,*,motion=None,anchor_index=None,a
         masks[anchor_index]=Image.new("L",shape,0)
     return dict(video=video,reference_images=[reference],mask=masks,
                 num_frames=padded,conditioning_scale=CONDITIONING_SCALE)
+
+def anchor_proof(kwargs,offsets):
+    return [dict(offset=o,sourceIndex=i,mask=list(kwargs["mask"][o].getextrema()),
+                 pixelsSha256=hashlib.sha256(kwargs["video"][o].tobytes()).hexdigest())
+            for o,i in sorted(offsets.items())]
 
 def can_reside(torch,pipe,shape):
     """Use actual loaded dtypes and free VRAM, including the text encoder and VAE."""
@@ -231,11 +304,13 @@ def main(folder):
         pipe=cls.from_pretrained(model,revision=revision,vae=vae,torch_dtype=torch.bfloat16,use_safetensors=True,**options)
         pipe.scheduler=UniPCMultistepScheduler.from_config(pipe.scheduler.config,flow_shift=3.0)
         return pipe
-    runner=WanRunner(torch,load,native,job.get("wanWindowPolicy")==BALANCED_WINDOW_POLICY)
+    continuity=job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY
+    runner=WanRunner(torch,load,native,continuity or job.get("wanWindowPolicy")==BALANCED_WINDOW_POLICY)
     prompt=job["promptText"]
     if job.get("sceneDescription"):prompt+=", "+job["sceneDescription"]
     receipts=[]
     previous=None
+    history={}
     start_time=time.monotonic()
     for start,end,skip,padded in windows:
         inputs=[]
@@ -250,15 +325,18 @@ def main(folder):
         if motion:
             absolute=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
             if start<=absolute<end:anchor_index=absolute-start
-        anchor=None;anchors={};keyframe_offsets={}
+        anchor=None;anchors={};keyframe_offsets={};history_offsets={}
         if keyfiles:
-            keyframe_offsets=keyframe_window_offsets(start,end,padded)
-            # Open one image for each unique endpoint, then share it at every
-            # padded offset. The first image remains the independent identity guide.
+            keyframe_offsets=keyframe_window_offsets(start,end,padded,skip=skip,indices=keyfiles)
+            # Open each actual appearance anchor once, including a held tail.
             current={}
             for i in set(keyframe_offsets.values()):
                 with Image.open(keyfiles[i]) as im:current[i]=im.convert("RGB").resize(native,Image.Resampling.LANCZOS)
             anchors={offset:current[i] for offset,i in keyframe_offsets.items()}
+            if continuity and skip:
+                history_offsets={o:start+o for o in range(HISTORY)}
+                if set(history)!=set(history_offsets.values()):raise ValueError("Missing Wan motion history")
+                anchors.update({o:history[i] for o,i in history_offsets.items()})
             anchor_index=None
         elif job.get("productionVideo") and start>0:
             if previous is None:raise ValueError("Missing generated overlap frame")
@@ -275,18 +353,27 @@ def main(folder):
         if reference is not None:
             row=dict(start=start,end=end,conditioningFrames=len(kwargs["video"]),referenceImages=len(kwargs["reference_images"]),masks=len(kwargs["mask"]),outputFrames=len(result),wanMemoryMode=runner.mode)
             if keyframe_offsets:
-                row.update(keyframeAnchors=[dict(offset=offset,sourceIndex=i,mask=list(kwargs["mask"][offset].getextrema()),pixelsSha256=hashlib.sha256(kwargs["video"][offset].tobytes()).hexdigest()) for offset,i in sorted(keyframe_offsets.items())],
-                           otherMasksWhite=all(mask.getextrema()==(255,255) for i,mask in enumerate(kwargs["mask"]) if i not in keyframe_offsets),
+                row.update(keyframeAnchors=anchor_proof(kwargs,keyframe_offsets),
+                           otherMasksWhite=all(mask.getextrema()==(255,255) for i,mask in enumerate(kwargs["mask"]) if i not in anchors),
                            referencePixelsSha256=hashlib.sha256(kwargs["reference_images"][0].tobytes()).hexdigest())
+                if continuity:
+                    row.update(skip=skip,historyAnchors=anchor_proof(kwargs,history_offsets),generatedHistory=[])
             elif motion:
                 row.update(anchorIndex=anchor_index,otherMasksWhite=all(mask.getextrema()==(255,255) for i,mask in enumerate(kwargs["mask"]) if i!=anchor_index))
                 if anchor_index is not None:
                     row.update(anchorMask=list(kwargs["mask"][anchor_index].getextrema()),anchorPixelsSha256=hashlib.sha256(kwargs["video"][anchor_index].tobytes()).hexdigest(),referencePixelsSha256=hashlib.sha256(kwargs["reference_images"][0].tobytes()).hexdigest())
             row["lastPixelsSha256"]=hashlib.sha256(previous.tobytes()).hexdigest()
             receipts.append(row)
+        history={}
         for offset in range(skip,end-start):
             i=start+offset
-            tmp=out/f"{i:06d}.tmp";result[offset].convert("RGB").resize(full,Image.Resampling.LANCZOS).save(tmp,format="PNG")
+            rgb=result[offset].convert("RGB")
+            tmp=out/f"{i:06d}.tmp";rgb.resize(full,Image.Resampling.LANCZOS).save(tmp,format="PNG")
+            if continuity and end<job["frames"] and end-1-HISTORY<=i<end-1:
+                if rgb.size!=native:raise ValueError("Wan history frame dimensions differ")
+                history[i]=rgb
+                row["generatedHistory"].append(dict(sourceIndex=i,pixelsSha256=hashlib.sha256(rgb.tobytes()).hexdigest(),
+                                                    pngSha256=hashlib.sha256(tmp.read_bytes()).hexdigest()))
             tmp.replace(out/f"{i:06d}.png")
             print(f"FRAME {i+1}/{job['frames']}",flush=True)
     if reference is not None:
@@ -295,6 +382,7 @@ def main(folder):
         if job.get("wanWindowPolicy") is not None:receipt["wanWindowPolicy"]=job["wanWindowPolicy"]
         if motion:receipt.update(motionMode=motion["kind"],motionReceiptDigest=motion["digest"])
         if keyfiles:receipt["keyframeReceiptDigest"]=job["keyframeReceipt"]["digest"]
+        if continuity:receipt["identityIndex"]=job["keyframeReceipt"]["identityIndex"]
         temp=folder/"reference-inference-receipt.tmp"
         temp.write_text(json.dumps(receipt));temp.replace(folder/"reference-inference-receipt.json")
 if __name__=="__main__":main(Path(sys.argv[1]))

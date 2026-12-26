@@ -17,11 +17,12 @@ def main():
                  lora_paths=[path for path,_ in layers] or None,lora_scales=[scale for _,scale in layers] or None)
     ready=Path(config["ready"])
     partial=ready.with_suffix(".partial.png")
-    # The supervisor sends another source only after it has verified and
-    # committed this frame. Never feed an earlier result into a later anchor.
+    # The supervisor prepares each input and chooses the seed, including
+    # any alternate candidate. The worker keeps no previous frame state.
     for line in sys.stdin:
-        frame=model.generate_image(seed=config["seed"],prompt=config["prompt"],num_inference_steps=config["steps"],
-                                   height=config["height"],width=config["width"],image_path=Path(json.loads(line)),
+        request=json.loads(line)
+        frame=model.generate_image(seed=request["seed"],prompt=config["prompt"],num_inference_steps=config["steps"],
+                                   height=config["height"],width=config["width"],image_path=Path(request["source"]),
                                    image_strength=config["strength"])
         # Keep the still-photo CLI's --no-exif behavior for the transfer.
         frame.image.save(partial,format="PNG")

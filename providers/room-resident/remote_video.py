@@ -57,7 +57,7 @@ def prepare_reference_motion(jobs,job,check):
     """Use renderer-owned, aligned control data without reconstructing lighting or encoding CGI RGB."""
     import zipfile,io
     from PIL import Image
-    from native_video_test import verified_motion,motion_digest
+    from native_video_test import CONTINUITY_WINDOW_POLICY,verified_motion,motion_digest,validate_ray_keyframes
     path=jobs.folder(job["id"]);folder=path/"motion-source";folder.mkdir(exist_ok=True)
     archive=path/"original.controls.zip";kind=job["referenceMotion"]
     if kind not in ("depth","pose") or not archive.is_file():raise ValueError("Saved motion control archive unavailable")
@@ -67,6 +67,12 @@ def prepare_reference_motion(jobs,job,check):
     rows=[];start=job["startFrame"];end=start+job["frames"];resolution=[job["sourceWidth"],job["sourceHeight"]]
     with zipfile.ZipFile(archive) as z:
         meta=json.loads(z.read("manifest.json"))
+        if job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY:
+            indices=validate_ray_keyframes(job["frames"],CONTINUITY_WINDOW_POLICY,job.get("rayKeyframes"))
+            if (start!=0 or meta.get("frames")!=end or meta.get("sourceCaptureId")!=job["sourceCaptureId"]
+                    or meta.get("wanWindowPolicy")!=CONTINUITY_WINDOW_POLICY
+                    or [v.get("index") for v in meta.get("rayKeyframes",[])]!=indices):
+                raise ValueError("Saved depth does not match the frozen Wan keyframe timeline")
         if meta.get("frames",0)<end or [meta.get("width"),meta.get("height")]!=resolution or meta.get("fps",job["fps"])!=job["fps"]:
             raise ValueError("Saved motion control dimensions or timeline do not match the recording")
         for i in range(start,end):
@@ -85,6 +91,8 @@ def prepare_reference_motion(jobs,job,check):
                 temp=dest.with_suffix(".tmp");temp.write_bytes(content);temp.replace(dest)
             rows.append(dict(index=index,sourceFrame=i,sha256=digest))
     receipt=dict(kind=kind,sourceCaptureId=job["sourceCaptureId"],startFrame=start,frames=rows,resolution=resolution,fps=job["fps"])
+    if job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY:
+        receipt.update(wanWindowPolicy=CONTINUITY_WINDOW_POLICY,rayKeyframes=list(indices))
     receipt["digest"]=motion_digest(receipt)
     verified_motion(path,dict(job,motionReceipt=receipt),source=folder)
     atomic_json(folder/"prepared.json",receipt)
@@ -94,7 +102,7 @@ def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt","wanWindowPolicy")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt","wanWindowPolicy","rayKeyframes")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -102,8 +110,8 @@ def build_bundle(path,job,adapter,archive,check):
         manifest["adapterStack"]=[{k:v[k] for k in ("kind","scale","id","file") if k in v} for v in job["adapterStack"]]
     if job.get("raySourceJob"):manifest["rayTraceFirst"]=False
     entries=[]
-    if job.get("referenceMotion"):
-        from native_video_test import verified_motion
+    from native_video_test import CONTINUITY_WINDOW_POLICY,verified_motion
+    if job.get("referenceMotion") or job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY:
         verified_motion(path,job,source=src)
     if job.get("rayTraceFirst") and not job.get("raySourceJob"):
         import remote_cycles
@@ -123,7 +131,7 @@ def build_bundle(path,job,adapter,archive,check):
         from native_video_test import verified_keyframes
         if is_cuda:raise ValueError("Native Wan keyframes cannot be supplied to CUDA Z-Image")
         for i,file in verified_keyframes(path,job).items():
-            if i:entries.append((file,f"keyframes/{i:06d}.png"))
+            if file!=path/"reference.png":entries.append((file,f"keyframes/{i:06d}.png"))
     if is_cuda:
         # Restored CUDA outputs seed the same temporal continuation.
         count=min(valid_frames(path/"generated",job),int(job.get("remoteFramesCompleted",0)))
@@ -158,7 +166,7 @@ def verify_reference_proof(path,job,proof):
             raise ValueError("The inferred motion input did not match the pinned control sequence")
         if job.get("appearanceKeyframes"):
             from native_video_test import verified_keyframe_proof
-            verified_keyframe_proof(path,job,proof)
+            verified_keyframe_proof(path,job,proof,generated=path/"native-remote-frames")
         else:
             reference_index=job["referenceReceipt"]["sourceFrame"]-job["startFrame"]
             last_pixels=None
@@ -355,7 +363,7 @@ def reuse_ray_source(jobs,job):
 
 def verified_reference_windows(job,proof):
     """Recreate the schedule locally before accepting the remote inference proof."""
-    from native_video_test import REFERENCE_MODEL,REFERENCE_REVISION,STEPS,GUIDANCE_SCALE,CONDITIONING_SCALE,clip_windows
+    from native_video_test import CONTINUITY_WINDOW_POLICY,REFERENCE_MODEL,REFERENCE_REVISION,STEPS,GUIDANCE_SCALE,CONDITIONING_SCALE,clip_windows
     policy=job.get("wanWindowPolicy")
     windows=list(clip_windows(job["frames"],policy))
     rows=proof.get("windows",[])
@@ -365,7 +373,8 @@ def verified_reference_windows(job,proof):
         raise ValueError("Wan reference conditioning receipt did not match the requested video")
     for row,(a,b,skip,n) in zip(rows,windows):
         actual=(row.get("start"),row.get("end"),row.get("conditioningFrames"),row.get("referenceImages"),row.get("masks"))
-        if actual!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a:
+        if (actual!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a
+                or policy==CONTINUITY_WINDOW_POLICY and row.get("skip")!=skip):
             raise ValueError("Wan reference conditioning receipt did not match the requested video")
     if policy is not None:
         if (proof.get("numInferenceSteps"),proof.get("guidanceScale"),proof.get("conditioningScale"))!=(STEPS,GUIDANCE_SCALE,CONDITIONING_SCALE):

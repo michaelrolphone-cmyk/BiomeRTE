@@ -381,11 +381,11 @@ class PhotoJobs(Jobs):
             # Derive boundaries from the frozen shutter, never a caller override.
             recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
             if "rayKeyframes" in recording:
-                from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
+                from native_video_test import validate_ray_keyframes
                 policy=recording.get("wanWindowPolicy")
-                if (policy!=BALANCED_WINDOW_POLICY or recording["rayKeyframes"]!=keyframe_indices(count,policy)
-                        or spec.get("referenceMotion")!="depth" or not options.get("renderedControls")):
+                if not policy or spec.get("referenceMotion")!="depth" or not options.get("renderedControls"):
                     raise ValueError("Automatic video requires matching saved ray keyframes and depth")
+                validate_ray_keyframes(count,policy,recording["rayKeyframes"])
                 reference_fields.update(wanWindowPolicy=policy,rayKeyframes=recording["rayKeyframes"])
         if reference_job is not None:
             reference_job=check_id(reference_job)
@@ -715,7 +715,7 @@ def render_rgb_image(jobs,job,source,result,adapter):
     run_child(jobs,job,args,path)
 
 @contextlib.contextmanager
-def keyframe_session(jobs,job,adapter,check):
+def keyframe_session(jobs,job,adapter,check,*,pinned=None):
     """Own one MFLUX process for exactly the lifetime of this job's image slot."""
     from tempfile import TemporaryDirectory
     path=jobs.folder(job["id"])
@@ -723,6 +723,11 @@ def keyframe_session(jobs,job,adapter,check):
     worker=Path(__file__).with_name("mflux_keyframes.py")
     config={k:job[k] for k in ("prompt","seed","steps","strength","width","height")}
     config.update(model=str(model_snapshot()),layers=hf_loras.layers(path,job,adapter))
+    if pinned is not None:
+        from production_video import digest
+        loaded=[dict(sha256=digest(file),scale=scale) for file,scale in config["layers"]]
+        if loaded!=pinned["adapterLayers"] or Path(config["model"]).name!=pinned["modelSnapshot"]:
+            raise RuntimeError("Appearance model or adapter changed while waiting for image memory")
     with TemporaryDirectory(dir=path) as work,(path/"run.log").open("ab",buffering=0) as log:
         # A private output path prevents a stale result from an interrupted
         # process being mistaken for a response after resumption.
@@ -731,9 +736,9 @@ def keyframe_session(jobs,job,adapter,check):
         def send(value):
             child.stdin.write((json.dumps(value)+"\n").encode("ascii"))
             child.stdin.flush()
-        def render(source,result):
+        def render(source,result,*,seed=None):
             check()
-            send(str(source.resolve()))
+            send(dict(source=str(source.resolve()),seed=job["seed"] if seed is None else seed))
             while not ready.is_file():
                 check()
                 if child.poll() is not None:

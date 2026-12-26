@@ -85,7 +85,7 @@ class ProductionVideo(unittest.TestCase):
             Image.new("RGB",(job["width"],job["height"]),"green").save(dest)
         # Frozen adapter order/strength and actual input seed CLI arguments.
         a=path/"fixture.safetensors";a.write_bytes(b"neutral adapter")
-        with patch.dict(sys.modules,{"model_runtime":types.SimpleNamespace(ModelRuntime=Runtime)}),patch("production_video.caption_priority",return_value=False),patch("photo_transform.prepare_scene_description",side_effect=caption),patch("photo_transform.run_child",side_effect=child),patch("photo_transform.executable",return_value="mflux-generate-z-image-turbo"),patch("photo_transform.model_snapshot",return_value=Path("/model/verified")),patch("mflux_jobs.model_snapshot",return_value=Path("/model/verified")),patch("remote_video.adapter_path",return_value=a),patch("hf_loras.layers",return_value=[(str(a),.65)]),patch("remote_video.vast.Lease",Lease),patch("remote_video.vast.Settings",return_value=types.SimpleNamespace(read=lambda:{"target":"rented"})),patch.object(PhotoJobs,"ensure_worker"):
+        with patch.dict(sys.modules,{"model_runtime":types.SimpleNamespace(ModelRuntime=Runtime)}),patch("production_video.caption_priority",return_value=False),patch("photo_transform.prepare_scene_description",side_effect=caption),patch("photo_transform.run_child",side_effect=child),patch("photo_transform.executable",return_value="mflux-generate-z-image-turbo"),patch("photo_transform.model_snapshot",return_value=Path("/model/verified")),patch("mflux_jobs.model_snapshot",return_value=Path("/model/verified")),patch("remote_video.adapter_path",return_value=a),patch("hf_loras.layers",return_value=[(str(a),.65)]),patch("remote_video.vast.Lease",Lease),patch("remote_video.vast.Settings",return_value=types.SimpleNamespace(root=self.data,read=lambda:{"target":"rented"})),patch.object(PhotoJobs,"ensure_worker"):
             worker(self.data,"remote")
         result=self.jobs.read(self.key)
         self.assertEqual(len(rent),1);self.assertEqual(len(calls),1)
@@ -102,7 +102,7 @@ class ProductionVideo(unittest.TestCase):
         class Released(Lease):
             def read(self):return {"state":"released","id":123}
             def create(self,*a,**k):raise AssertionError("must not silently rent again")
-        with patch("remote_video.vast.Lease",Released),patch("remote_video.vast.Settings",return_value=types.SimpleNamespace(read=lambda:{"target":"rented"})),patch("remote_video.adapter_path",return_value=a):
+        with patch("remote_video.vast.Lease",Released),patch("remote_video.vast.Settings",return_value=types.SimpleNamespace(root=self.data,read=lambda:{"target":"rented"})),patch("remote_video.adapter_path",return_value=a):
             with self.assertRaisesRegex(vast.CloudUnavailable,"without another rental"):remote.execute(self.jobs,result)
         # Existing seed can become the first Mac frame only if its exact RGB,
         # prompt, model and ordered adapter settings still match.

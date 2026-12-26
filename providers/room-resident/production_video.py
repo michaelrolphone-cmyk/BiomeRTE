@@ -94,7 +94,71 @@ def appearance_settings(path,job,adapter,source_sha,first_sha):
                 adapterLayers=selected,seed=job["seed"],steps=job["steps"],strength=job["strength"],
                 resolution=[job["width"],job["height"]])
 
-def _render_keyframes(jobs,job,check,adapter,config,inputs,relative):
+class _IdentitySession:
+    """Guide comparable views from one fixed image without accumulating drift."""
+    def __init__(self,path,job,indices):
+        import appearance_continuity as appearance
+        self.views=appearance.read_views(path/"original.controls.zip",indices,(job["width"],job["height"]))
+        self.index=appearance.choose_reference(self.views)
+        self.reference=None
+        self.reference_sha=None
+
+    def pin(self,folder,config,indices):
+        from mflux_jobs import atomic_json
+        # A pause before the first success must not allow a change of weights.
+        config.update(identityIndex=self.index,identityMethod="depth-aligned-v1",
+                      identityFaceVisible=self.views[self.index] is not None)
+        path=folder/"appearance-plan.json"
+        pin=dict(configuration=config,indices=indices)
+        if path.exists():
+            if json.loads(path.read_text())!=pin:
+                raise RuntimeError("Appearance plan no longer matches this recording")
+        else:atomic_json(path,pin)
+
+    def remember(self,src,dest,saved):
+        from PIL import Image
+        with Image.open(src) as a,Image.open(dest) as b:
+            self.reference=(a.convert("RGB"),b.convert("RGB"))
+        self.reference_sha=saved["sha256"]
+
+    def generate(self,i,src,temp,render,job,check,before_retry):
+        """Try one different candidate on drift. Keep the best valid result."""
+        from PIL import Image
+        import appearance_continuity as appearance
+        with Image.open(src) as image:source=image.convert("RGB")
+        args=(*self.reference,self.views[i],self.views[self.index]) if self.reference else ()
+        attempts=[]
+        winner=None
+        for attempt in range(2):
+            if attempt:before_retry()
+            check()
+            seed=job["seed"] if not attempt else (job["seed"]+1+i)%2**32
+            initial=src
+            if args:
+                initial=src.with_suffix(".retry.png" if attempt else ".guide.png")
+                appearance.guide(source,*args,strong=bool(attempt)).save(initial)
+            candidate=temp.with_suffix(".candidate.png")
+            candidate.unlink(missing_ok=True)
+            render(initial,candidate,seed=seed)
+            check()
+            try:
+                with Image.open(candidate) as im:output=im.copy()
+            except (ValueError,OSError):
+                output=None
+            metrics=appearance.compare(source,output,*args) if args else appearance.quality(source,output)
+            record=dict(seedUsed=seed,generationInputSha256=digest(initial),**metrics)
+            attempts.append(record)
+            if not metrics["invalid"] and (winner is None or metrics["score"]>attempts[winner]["score"]):
+                candidate.replace(temp)
+                winner=attempt
+            else:candidate.unlink(missing_ok=True)
+            if not metrics["retry"]:break
+        if winner is None:
+            raise RuntimeError(f"Appearance frame {i} failed both local image checks. No rental started.")
+        return dict(attempts=attempts,selected=winner)
+
+
+def _render_keyframes(jobs,job,check,adapter,config,inputs,relative,review=None):
     """Save each verified output before starting the next model call."""
     from contextlib import ExitStack
     from PIL import Image
@@ -105,16 +169,19 @@ def _render_keyframes(jobs,job,check,adapter,config,inputs,relative):
     folder=jobs.folder(key)/"keyframes";folder.mkdir(exist_ok=True)
     # Already queued, unversioned captures retain the original CLI on resume.
     reuse=bool(job.get("wanWindowPolicy"))
-    rows=[];first=None;render=None
+    identity=review.index if review else 0
+    if review:review.pin(folder,config,relative)
+    rows=[];reference=None;render=None
     def waiting(event):
         check();jobs.change(key,status="waiting",stage=f"Waiting for Mac image memory: {len(rows)}/{len(relative)} appearance keyframes saved; no rental active")
     with ExitStack() as session:
-        for i in relative:
+        for i in [identity]+[n for n in relative if n!=identity]:
             check()
             src=folder/f"{i:06d}.initial.png"
             with Image.open(inputs[job["startFrame"]+i]) as im:
                 im.convert("RGB").resize((job["width"],job["height"]),Image.Resampling.LANCZOS).save(src)
             expected=dict(config,index=i,sourceFrame=job["startFrame"]+i,sourceImageSha256=digest(src))
+            if review and i!=identity:expected["identitySha256"]=review.reference_sha
             dest=folder/f"{i:06d}.png";marker=folder/f"{i:06d}.json"
             if marker.is_file():
                 saved=json.loads(marker.read_text())
@@ -141,9 +208,19 @@ def _render_keyframes(jobs,job,check,adapter,config,inputs,relative):
                         return None
                     jobs.change(key,status="running",stage=f"Generating LoRA appearance keyframe {len(rows)+1}/{len(relative)} on Mac; no rental active")
                     temp=folder/f"{i:06d}.partial.png"
+                    assessment=None
                     if reuse:
-                        if render is None:render=session.enter_context(keyframe_session(jobs,job,adapter,check))
-                        render(src,temp)
+                        if render is None:
+                            render=session.enter_context(keyframe_session(jobs,job,adapter,check,pinned=config if review else None))
+                        if review:
+                            def before_retry():
+                                if prioritized_caption_batches(jobs.data) or any(
+                                        r["kind"]=="llm" and r["phase"]=="queued" and r.get("priority")
+                                        for r in runtime.state()):
+                                    raise ModelSlotYield()
+                                jobs.change(key,stage=f"Checking alternate appearance for frame {i} on Mac")
+                            assessment=review.generate(i,src,temp,render,job,check,before_retry)
+                        else:render(src,temp)
                     else:render_rgb_image(jobs,job,src,temp,adapter)
                     check()
                     with Image.open(temp) as im:
@@ -151,26 +228,51 @@ def _render_keyframes(jobs,job,check,adapter,config,inputs,relative):
                         im.verify()
                     temp.replace(dest)
                     saved=dict(expected,sha256=digest(dest),jobId=key)
+                    if assessment:saved["appearanceCheck"]=assessment
                     atomic_json(marker,saved)
-            if i==0:first=saved
-            rows.append({k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")})
+            if i==identity:
+                reference=saved
+                if review:review.remember(src,dest,saved)
+            row={k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")}
+            if review:
+                assessment=saved["appearanceCheck"]
+                choice=assessment["attempts"][assessment["selected"]]
+                row.update(generationInputSha256=choice["generationInputSha256"],seedUsed=choice["seedUsed"],
+                           appearanceScore=choice["score"],retried=len(assessment["attempts"])>1,
+                           appearanceWarning=choice["reason"] if choice["retry"] else None)
+            rows.append(row)
             jobs.change(key,keyframesPrepared=len(rows),keyframesTotal=len(relative),stage=f"Verified {len(rows)}/{len(relative)} appearance keyframes on Mac; no rental active")
-    return rows,first
+    return sorted(rows,key=lambda row:row["index"]),reference
 
 def prepare_keyframes(jobs,job,check,adapter):
     from photo_transform import prepare_scene_description
-    from native_video_test import verified_keyframes,keyframe_indices,motion_digest
+    from native_video_test import (verified_keyframes,keyframe_indices,motion_digest,
+                                   validate_ray_keyframes,CONTINUITY_WINDOW_POLICY)
     path=jobs.folder(job["id"]);key=job["id"]
     check()
     if job.get("keyframeReceipt"):
         verified_keyframes(path,job)
         return job
-    relative=keyframe_indices(job["frames"],job.get("wanWindowPolicy"))
+    policy=job.get("wanWindowPolicy")
+    if policy==CONTINUITY_WINDOW_POLICY:
+        if job.get("checkpointTrain"):
+            step=job.get("checkpointSteps")
+            requested=job.get("requestedCheckpointStep")
+            if not step or step!=job.get("checkpointTarget") or (requested is not None and requested!=step):
+                raise RuntimeError("Appearance checkpoint differs from the selected step")
+        if (job.get("checkpointTrain") or job.get("lora")) and not (adapter and Path(adapter).is_file()):
+            raise RuntimeError("Selected appearance adapter is missing")
+    relative=(validate_ray_keyframes(job["frames"],policy,job.get("rayKeyframes"))
+              if policy==CONTINUITY_WINDOW_POLICY else keyframe_indices(job["frames"],policy))
+    review=None
     absolute=[job["startFrame"]+i for i in relative]
     if job.get("wanWindowPolicy"):
         needed=absolute
         captions=sorted({min(absolute,key=lambda i:abs(i-target)) for target in scene_indices(job)})
         files,source_sha=ray_inputs(path,job,needed,check)
+        if policy==CONTINUITY_WINDOW_POLICY:
+            review=_IdentitySession(path,job,relative)
+            if review.index not in captions:captions=[absolute[0],review.index,absolute[-1]]
     else:
         captions=scene_indices(job)
         needed=sorted(set(absolute+captions))
@@ -182,18 +284,19 @@ def prepare_keyframes(jobs,job,check,adapter):
     folder=path/"keyframes"
     config=appearance_settings(path,job,adapter,source_sha,None)
     config.pop("sourceFrame");config.pop("sourceImageSha256")
-    result=_render_keyframes(jobs,job,check,adapter,config,inputs,relative)
+    result=_render_keyframes(jobs,job,check,adapter,config,inputs,relative,review)
     if result is None:return None
-    rows,first=result
+    rows,reference=result
     ref=path/"reference.png"
     if ref.exists():
-        if digest(ref)!=first["sha256"]:raise ValueError("Existing identity reference differs from first keyframe")
-    else:os.link(folder/"000000.png",ref)
+        if digest(ref)!=reference["sha256"]:raise ValueError("Saved identity reference differs from chosen keyframe")
+    else:os.link(folder/f"{reference['index']:06d}.png",ref)
     receipt=dict(sourceCaptureId=job["sourceCaptureId"],startFrame=job["startFrame"],frameCount=job["frames"],fps=job["fps"],configuration=config,keyframes=rows)
     if job.get("wanWindowPolicy"):receipt["wanWindowPolicy"]=job["wanWindowPolicy"]
+    if review:receipt["identityIndex"]=review.index
     receipt["digest"]=motion_digest(receipt)
-    verified_keyframes(path,dict(job,referenceReceipt=first,keyframeReceipt=receipt))
-    return jobs.change(key,referenceReceipt=first,keyframeReceipt=receipt,stage=f"Verified {len(relative)} appearance keyframes and aligned depth; ready for video rental")
+    verified_keyframes(path,dict(job,referenceReceipt=reference,keyframeReceipt=receipt))
+    return jobs.change(key,referenceReceipt=reference,keyframeReceipt=receipt,stage=f"Verified {len(relative)} appearance keyframes and aligned depth; ready for video rental")
 
 def prepare(jobs,job,check,adapter):
     from PIL import Image
@@ -251,7 +354,8 @@ def reuse_seed_for_fallback(jobs,job,adapter):
     """Keep the existing local transform only when its RGB inputs are identical."""
     if not job.get("productionVideo") or not job.get("referenceReceipt") or job.get("useControls"):return False
     from PIL import Image
-    from native_video_test import verified_reference
+    from native_video_test import verified_reference,CONTINUITY_WINDOW_POLICY
+    if job.get("wanWindowPolicy")==CONTINUITY_WINDOW_POLICY:return False
     path=jobs.folder(job["id"]);out=path/"generated";out.mkdir(exist_ok=True)
     dest=out/"000000.png"
     if dest.exists():return False

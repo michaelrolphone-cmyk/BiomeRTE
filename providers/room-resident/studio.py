@@ -256,12 +256,14 @@ def sparse_progress(work,plan):
 def render_keyframes(data,plan,work,stop,progress,blender):
     """Solve one continuous timeline, then trace only the compact Cycles stream."""
     import video_transform
-    from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
+    from native_video_test import validate_ray_keyframes
     indices=plan['rayKeyframes']
     n=plan['frames']
-    if (not plan.get('controlData') or plan.get('wanWindowPolicy')!=BALANCED_WINDOW_POLICY
-            or indices!=keyframe_indices(n,BALANCED_WINDOW_POLICY)):
-        raise CameraError('Invalid camera keyframe schedule.')
+    try:
+        if not plan.get('controlData') or not plan.get('wanWindowPolicy'):raise ValueError()
+        validate_ray_keyframes(n,plan['wanWindowPolicy'],indices)
+    except ValueError as exc:
+        raise CameraError('Invalid camera keyframe schedule.') from exc
     rays=work/'rays';rays.mkdir(exist_ok=True)
     done=progress_count(rays,ext='.png')
     if progress_count(work,ext='.png')!=n or not all((rays/f'{i}.bin').exists() for i in range(len(indices))):

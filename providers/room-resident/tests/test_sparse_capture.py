@@ -45,7 +45,7 @@ class SparseCapture(unittest.TestCase):
         if '--background' in cmd:
             folder=Path(cmd[-1]);settings=json.loads((folder/'plan.json').read_text())
             self.runs.append((settings['resume'],settings['frames']))
-            self.assertEqual(settings['rayKeyframes'],[0,48,95])
+            self.assertEqual(settings['rayKeyframes'],self.plan['rayKeyframes'])
             self.assertIsNone(settings['controlData'])
             if os.environ.get('ROOM_TEST_SPARSE_CYCLES')=='1':
                 with self.real_child(cmd,log) as child:yield child
@@ -58,7 +58,7 @@ class SparseCapture(unittest.TestCase):
             headers={'Authorization':'Bearer '+url.fragment}
             conn=http.client.HTTPConnection(url.hostname,url.port,timeout=5)
             conn.request('GET','/job',headers=headers);job=json.loads(conn.getresponse().read())
-            self.assertEqual(job['traceIndices'],[0,48,95])
+            self.assertEqual(job['traceIndices'],self.plan['rayKeyframes'])
             rgb=encoded((8,9,10),'JPEG')
             for i in range(job['frames']):
                 geometry=dict(camera=dict(far=35),pose={'Nose':dict(pixel=[10,10],inFrame=True)})
@@ -111,7 +111,7 @@ class SparseCapture(unittest.TestCase):
         with patch('photo_transform.executable'),patch('photo_transform.model_snapshot'),patch.object(PhotoJobs,'ensure_worker'):
             self.assertTrue(auto.queue_ready(world,self.data))
         jobs=PhotoJobs(self.data);job=jobs.read(self.plan['autoPipelineJob'])
-        self.assertEqual(job['wanWindowPolicy'],'balanced-v1')
+        self.assertEqual(job['wanWindowPolicy'],'continuity-v2')
         self.assertEqual(job['rayKeyframes'],[0,48,95])
         path=jobs.folder(job['id'])
         files,_=production_video.ray_inputs(path,job,job['rayKeyframes'],lambda:None)
@@ -121,6 +121,16 @@ class SparseCapture(unittest.TestCase):
         files[1].write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError,'changed'):
             production_video.ray_inputs(path,job,job['rayKeyframes'],lambda:None)
+
+    def test_extra_contact_exposures_reach_cycles(self):
+        from test_adaptive_keyframes import recording
+        recipe=recording(lambda i:dict(grip=dict(id='brush',contact=20<=i<64)))
+        self.plan=auto.prepare(self.db,self.uid,dict(recipe,width=64,height=48))
+        self.assertEqual(self.plan['rayKeyframes'],[0,20,48,64,95])
+        self.assertTrue(self.render())
+        self.assertEqual(self.runs,['replay',(0,5)])
+        self.assertEqual(studio.sparse_progress(self.work,self.plan),96)
+        self.assertEqual(len(list((self.work/'rays').glob('*.png'))),5)
 
     def test_invalid_packet_stops_before_blender(self):
         self.bad=True

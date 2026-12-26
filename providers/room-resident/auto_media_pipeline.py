@@ -26,9 +26,15 @@ def prepare(db,uid,recipe,*,preserve_samples=False,new_capture=True):
         # Imported movies and metadata-only records lack a replayable shutter.
         if (recipe.get("frames",0)>1 and not recipe.get("ownerViewPacket")
                 and isinstance((recipe.get("state") or {}).get("clock"),(int,float))):
-            from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
-            result.update(wanWindowPolicy=BALANCED_WINDOW_POLICY,
-                          rayKeyframes=keyframe_indices(recipe["frames"],BALANCED_WINDOW_POLICY),
+            from native_video_test import CONTINUITY_WINDOW_POLICY,keyframe_indices,validate_ray_keyframes
+            from adaptive_keyframes import select_keyframes
+            # Resolve once at the shutter. Retries keep the same indices,
+            # even if the motion detector is subsequently updated.
+            policy=CONTINUITY_WINDOW_POLICY
+            mandatory=keyframe_indices(recipe["frames"],policy)
+            indices=select_keyframes(recipe,mandatory)
+            result.update(autoVideoPipeline="wan-depth-v2",wanWindowPolicy=policy,
+                          rayKeyframes=validate_ray_keyframes(recipe["frames"],policy,indices),
                           controlData="union-v1",depthSource="Raster camera true depth")
     return result
 
