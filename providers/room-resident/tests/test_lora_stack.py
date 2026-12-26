@@ -138,6 +138,37 @@ class OrderedAdapterStack(unittest.TestCase):
             db.close()
 
 
+    def test_manual_job_stack_is_independent_and_retries_original_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data=Path(tmp);db=sqlite3.connect(data/"room.sqlite");db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
+            uid="a"*32;capture(db,data,uid);db.commit()
+            trainer=Jobs(data);models=["b"*32,"c"*32]
+            for i,key in enumerate(models):
+                f=trainer.jobs/key;f.mkdir(parents=True)
+                atomic_json(f/"manifest.json",dict(id=key,kind="train",status="complete",trigger=["form","face"][i],created=i))
+                (f/"adapter.safetensors").write_bytes(bytes([i+1]))
+            jobs=PhotoJobs(data);imported="e"*32;f=jobs.external_loras.folder(imported);f.mkdir()
+            atomic_json(f/"manifest.json",dict(id=imported,repo="owner/test",revision="abc",filename="style.safetensors",sha256="fixture",status="ready"))
+            (f/"adapter.safetensors").write_bytes(b"style")
+            settings=jobs.external_loras.save_settings(dict(defaultModel=models[1]+":final",adapterStack=[dict(kind="primary",scale=.8)]))
+            with patch.object(jobs,"ensure_worker"):
+                default=jobs.manual_transform(db,uid,dict(requestId="1"*32,variant="rendered",stackMode="global"))
+                self.assertEqual(default["lora"],models[1]);self.assertEqual(default["triggerPrefix"],"face")
+                rows=[dict(kind="trained",model=models[0]+":final",scale=.5,enabled=True),dict(kind="imported",id=imported,scale=0,trigger="style",enabled=True),dict(kind="primary",scale=1,enabled=False)]
+                spec=dict(requestId="2"*32,variant="rendered",stackMode="override",adapterStack=rows)
+                j=jobs.manual_transform(db,uid,spec);folder=jobs.folder(j["id"])
+                self.assertEqual(j["triggerPrefix"],"form, style");self.assertIsNone(j["lora"])
+                self.assertEqual([(Path(f).read_bytes(),w) for f,w in hf_loras.layers(folder,j)],[(b"\x01",.5),(b"style",0)])
+                self.assertEqual(jobs.external_loras.settings(),settings)
+                jobs.external_loras.save_settings(dict(defaultModel=models[0]+":final"))
+                self.assertEqual(jobs.manual_transform(db,uid,spec)["adapterStack"],j["adapterStack"])
+                with self.assertRaisesRegex(ValueError,"receipt conflict"):jobs.manual_transform(db,uid,dict(spec,adapterStack=[]))
+                self.assertEqual(jobs.manual_transform(db,uid,dict(requestId="1"*32,variant="rendered",stackMode="global"))["lora"],models[1])
+                fresh=jobs.manual_transform(db,uid,dict(requestId="3"*32,variant="raw",stackMode="override",adapterStack=[]))
+                self.assertEqual(fresh["adapterStack"],[]);self.assertEqual(fresh["triggerPrefix"],"")
+            db.close()
+
     def test_ordered_trigger_prefix_is_exact_deduplicated_and_opt_out_unchanged(self):
         from photo_transform import effective_prompt
         stack=[dict(kind="trained",scale=.5,trigger="form"),

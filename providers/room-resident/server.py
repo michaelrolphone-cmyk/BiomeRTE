@@ -649,7 +649,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,jobs.describe(jobs.resume_rented_video(spec['jobId'],uid)))
             if verb=='POST' and part=='transform':
                 jobs=self.server.resident.photo_jobs
-                return self.reply(200,jobs.describe((jobs.queue_video if item['kind']=='video' else jobs.queue_photo)(w.db,uid,self.data())))
+                return self.reply(200,jobs.describe(jobs.manual_transform(w.db,uid,self.data(),video=item["kind"]=="video")))
             if verb=='GET' and part=='controls' and parse_qs(urlsplit(self.path).query).get('variant')==['raw']:
                 if item.get('variant')!='view-capture' or not item['variants']['raw']:return self.reply(404)
                 raw=roll.gallery(self.server.resident.data)/(uid+('.controls.zip' if item.get('rawOnly') else '.raw.controls.zip'))

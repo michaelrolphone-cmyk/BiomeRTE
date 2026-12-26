@@ -28,6 +28,8 @@ async function api(path,opts={}){
  requests.push({path,opts});
  if(path==='/api/roll?work=1')return {json:async()=>({items:[structuredClone(item)],transforms:item.transformJobs.filter(j=>['queued','waiting','running'].includes(j.status)),training:[]})};
  if(path==='/api/roll/'+id)return {json:async()=>structuredClone(item)};
+ if(path==='/api/lora/settings')return {json:async()=>({defaultModel:'base',defaultModelOptions:[{value:'base',label:'Base'},{value:'b'.repeat(32)+':final',label:'Face final',trigger:'face'}],adapterStack:[{kind:'primary',enabled:true,scale:1},{kind:'imported',id:'e'.repeat(32),scale:.6,enabled:true,trigger:'style'}]})};
+ if(path==='/api/lora')return {json:async()=>[{id:'e'.repeat(32),status:'ready',filename:'Style'}]};
  if(path==='/api/lora/browse')return {json:async()=>({repo:'owner/model',files:[{filename:'a.safetensors',url:'https://huggingface.co/owner/model/resolve/abc/a.safetensors',bytes:30}]})};
  if(path==='/api/lora/import'){const a={id:'e'.repeat(32),filename:'a.safetensors',repo:'owner/model',status:'ready',stage:'Downloaded',bytes:30};item.importedLoraOptions=[a];return {json:async()=>a}};
  if(path.endsWith('/prompt')){const x=JSON.parse(opts.body);item.imagePrompt=x;return {json:async()=>x}}
@@ -98,3 +100,19 @@ item.variant='photorealistic';item.preRender=false;item.sceneDescription='A blue
 assert.equal(ids['media-used-prompt'].hidden,false);assert(ids['media-used-prompt'].textContent.includes('Scene description: A blue panel'));
 assert(ids['media-used-prompt'].textContent.includes('Base prompt, A blue panel'));
 console.log('PASS generated scene caption and effective prompt visible');
+
+for(const name of ['media-adapter-panel','media-adapter-override','media-adapter-editor','media-adapter-rows','media-adapter-model','media-adapter-add','media-adapter-status'])ids[name]=new Element(name);
+item.variant='view-capture';item.preRender=true;item.transformJobs=[];
+const manual=mountGallery(api);await manual.setActive(true);manual.open(id,'raw');await wait(15);
+assert.equal(ids['media-adapter-panel'].hidden,false);assert.equal(ids['media-adapter-override'].checked,false);assert.equal(ids['media-adapter-editor'].hidden,true);
+await ids['media-transform'].onclick();
+let sent=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sent.stackMode,'global');assert.equal(sent.adapterStack,undefined);
+item.transformJobs=[];manual.open(id);await wait(15);
+ids['media-adapter-override'].checked=true;ids['media-adapter-override'].onchange();
+const rows=ids['media-adapter-rows'];assert.equal(rows.children.length,2);
+const weight=rows.children[1].children.find(x=>x.tagName==='label'&&x.textContent==='Strength ').children[0];weight.valueAsNumber=.25;weight.oninput();
+ids['media-adapter-model'].value='b'.repeat(32)+':final';ids['media-adapter-add'].onclick();
+rows.children[2].children.find(x=>x.tagName==='button'&&x.textContent==='Move up').onclick();
+await ids['media-transform'].onclick();
+sent=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sent.stackMode,'override');assert.deepEqual(sent.adapterStack.map(v=>v.kind),['primary','trained','imported']);assert.equal(sent.adapterStack[2].scale,.25);assert.equal(sent.adapterStack[2].trigger,'style');assert.equal(requests.filter(x=>x.path==='/api/lora/settings'&&x.opts.method==='POST').length,0);
+console.log('PASS this-job override rows, global default, order, strength and no global save');

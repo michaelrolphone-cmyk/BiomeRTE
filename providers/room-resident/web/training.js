@@ -734,6 +734,29 @@ export function mountSceneDescriptionPrompt(api){
 }
 
 // Shared imported LoRA selection, persisted by the owner on the Mac.
+// Shared ordered stack editor used by saved production defaults and a single manual transform.
+export function drawAdapterRows(node,stack,{catalog,modelOptions,model,disabled=false,change,redraw}){
+  node.replaceChildren();
+  const labelFor=value=>modelOptions.find(v=>v.value===value)?.label||value;
+  stack.forEach((layer,index)=>{
+    const row=document.createElement('div');row.className='media-hf-row';
+    const title=document.createElement('strong');title.textContent=(index+1)+'. '+(layer.kind==='primary'?'Default model — '+labelFor(model):layer.kind==='trained'?labelFor(layer.model):catalog.find(v=>v.id===layer.id)?.filename||layer.id);row.append(title);
+    const label=document.createElement('label'),enabled=document.createElement('input');enabled.type='checkbox';enabled.checked=layer.enabled!==false;enabled.disabled=disabled;label.append(enabled,document.createTextNode(' Enabled'));row.append(label);
+    enabled.onchange=()=>{layer.enabled=enabled.checked;change(layer);redraw()};
+    const sl=document.createElement('label');sl.textContent='Strength ';const scale=document.createElement('input');scale.type='number';scale.step='any';scale.value=String(layer.scale);scale.disabled=disabled;sl.append(scale);row.append(sl);
+    scale.oninput=()=>{layer.scale=scale.valueAsNumber;change(layer)};
+    if(layer.kind==='imported'){
+      const tokenLabel=document.createElement('label'),token=document.createElement('input');tokenLabel.textContent='Trigger word(s), optional ';token.type='text';token.value=layer.trigger||'';token.placeholder='Only if known';token.disabled=disabled;tokenLabel.append(token);row.append(tokenLabel);token.oninput=()=>{layer.trigger=token.value;change(layer)};
+    }else{
+      const exact=modelOptions.find(v=>v.value===(layer.kind==='primary'?model:layer.model))?.trigger;
+      if(exact){const token=document.createElement('p');token.textContent='Trained trigger: '+exact;row.append(token)}
+    }
+    for(const [text,delta] of [['Move up',-1],['Move down',1]]){const b=document.createElement('button');b.type='button';b.textContent=text;b.disabled=disabled||index+delta<0||index+delta>=stack.length;b.onclick=()=>{[stack[index],stack[index+delta]]=[stack[index+delta],stack[index]];change();redraw()};row.append(b)}
+    if(layer.kind!=='primary'){const remove=document.createElement('button');remove.type='button';remove.textContent='Remove layer';remove.disabled=disabled;remove.onclick=()=>{stack.splice(index,1);change();redraw()};row.append(remove)}
+    node.append(row);
+  });
+}
+
 export function mountImportedLoras(api){
   const $=id=>document.getElementById(id);
   const panel=$('training-hf-panel');if(!panel)return {setActive(){},refresh(){}};
@@ -753,6 +776,7 @@ export function mountImportedLoras(api){
   }
   function drawStack(){
     if(!stackRows)return;
+    if(unified){drawAdapterRows(stackRows,stack,{catalog,modelOptions,model,disabled:!loaded||saving,change(layer){if(layer?.kind==='primary'){weight=layer.scale;trainedWeight.value=String(weight)}dirty=true;updateSave()},redraw:drawStack});if(stackAdd)stackAdd.disabled=!loaded||saving||!stackModel?.value;return}
     stackRows.replaceChildren();
     const labelFor=model=>modelOptions.find(v=>v.value===model)?.label||model;
     stack.forEach((layer,index)=>{

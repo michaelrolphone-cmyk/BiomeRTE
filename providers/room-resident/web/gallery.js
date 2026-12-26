@@ -1,3 +1,4 @@
+import {drawAdapterRows} from './training.js';
 // Media stays in authenticated requests. Neither access keys nor private URLs
 // appear in the DOM, and leaving a view releases its images and video.
 const $=id=>document.getElementById(id);
@@ -109,6 +110,28 @@ export function mountGallery(api){
 
 
   const sharedLoras=$('media-shared-loras');
+  const adapterPanel=$('media-adapter-panel'),adapterOverride=$('media-adapter-override'),adapterEditor=$('media-adapter-editor'),adapterRows=$('media-adapter-rows'),adapterModel=$('media-adapter-model'),adapterAdd=$('media-adapter-add'),adapterStatus=$('media-adapter-status');
+  function drawManualStack(view){
+    if(!adapterPanel||session!==view||!view.manualStack)return;
+    const {settings,catalog,rows}=view.manualStack,modelOptions=settings.defaultModelOptions||[];
+    adapterOverride.checked=!!view.overrideStack;adapterEditor.hidden=!view.overrideStack;
+    adapterStatus.textContent=view.overrideStack?'This job only — edits are frozen when queued.':'Uses current saved Training LoRA stack.';
+    drawAdapterRows(adapterRows,rows,{catalog,modelOptions,model:settings.defaultModel||'auto',change:updatePromptPreview,redraw:()=>drawManualStack(view)});
+    const options=[...modelOptions.filter(x=>!['auto','base'].includes(x.value)),...catalog.filter(x=>x.status==='ready').map(x=>({value:'imported:'+x.id,label:'Imported — '+x.filename}))];
+    const old=adapterModel.value;adapterModel.replaceChildren(...options.map(x=>{const o=document.createElement('option');o.value=x.value;o.textContent=x.label;return o}));if(options.some(x=>x.value===old))adapterModel.value=old;adapterAdd.disabled=!options.length;
+    updatePromptPreview();
+  }
+  async function loadManualStack(view){
+    if(view.manualStack||view.stackLoading)return;
+    view.stackLoading=true;adapterOverride.checked=false;adapterEditor.hidden=true;adapterOverride.disabled=true;adapterStatus.textContent='Loading saved Training stack…';
+    try{const [settings,catalog]=await Promise.all(['/api/lora/settings','/api/lora'].map(async p=>(await api(p)).json()));if(session!==view)return;
+      const rows=settings.adapterStack||[{kind:'primary',scale:settings.trainedAdapterWeight??1,enabled:true},...(settings.importedLoras||[]).map(v=>({kind:'imported',id:v.id,scale:v.scale,enabled:true}))];
+      view.manualStack={settings,catalog,rows:structuredClone(rows)};adapterOverride.disabled=false;drawManualStack(view);
+    }catch(e){if(session===view)adapterStatus.textContent='Could not load stack; uses saved Training settings. '+e.message}
+    finally{view.stackLoading=false}
+  }
+  if(adapterOverride){adapterOverride.onchange=()=>{if(session?.manualStack){session.overrideStack=adapterOverride.checked;drawManualStack(session)}};adapterAdd.onclick=()=>{if(!session?.manualStack||!adapterModel.value)return;const value=adapterModel.value;session.manualStack.rows.push(value.startsWith('imported:')?{kind:'imported',id:value.slice(9),enabled:true,scale:1}:{kind:'trained',model:value,enabled:true,scale:1});drawManualStack(session)};}
+
 
   // Each object URL belongs to one tile or viewer. Abort covers downloads
   // still in flight, including large files on a slow private Wi-Fi network.
@@ -439,7 +462,7 @@ export function mountGallery(api){
       }
     }
     const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?mediaVariants(item).raw:item.status==='ready'&&(mediaVariants(item).rendered||mediaVariants(item).result));
-    transform.hidden=loraLabel.hidden=!eligible;
+    transform.hidden=!eligible;loraLabel.hidden=!eligible||!!adapterPanel;if(adapterPanel){adapterPanel.hidden=!eligible;if(eligible&&!view.manualStack)loadManualStack(view)}
     transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':item.rayKeyframes?'Test first second (preview)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':item.rayKeyframes?'Transform video preview':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(sharedLoras){sharedLoras.hidden=!eligible;const count=item.sharedImportedLoras?.length||0;sharedLoras.textContent=count+' shared imported LoRA layers · edit in Training.';}
@@ -497,7 +520,8 @@ export function mountGallery(api){
   function updatePromptPreview(){
     if(!promptPreview||!session)return;
     const text=promptText.value,include=promptTrigger.checked;
-    const trigger=session.transformOptions?.find(x=>x.id===lora.value)?.trigger||'';
+    let trigger=session.transformOptions?.find(x=>x.id===lora.value)?.trigger||'';
+    if(adapterPanel&&session.manualStack){const {settings,rows}=session.manualStack;const options=settings.defaultModelOptions||[];const chosen=session.overrideStack?rows:settings.adapterStack||rows;trigger=[...new Set(chosen.filter(v=>v.enabled!==false).map(v=>v.kind==='imported'?(v.trigger||''):(options.find(o=>o.value===(v.kind==='primary'?settings.defaultModel:v.model))?.trigger||'')).filter(Boolean))].join(', ')}
     const checkpoint=session.checkpointOption?.trigger||'';
     const full=t=>include&&t?t+(text?', '+text:''):text;
     promptPreview.textContent='Actual normal-transform prompt: '+full(trigger)+(session.checkpointOption&&full(checkpoint)!==full(trigger)?'\nCheckpoint-test prompt: '+full(checkpoint):'');
@@ -519,8 +543,10 @@ export function mountGallery(api){
     const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?(now?checkpointNow.disabled:checkpointTest.disabled):transform.disabled))return;
     view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
-    const selected=checkpointTrain?null:lora.value;
+    const selected=checkpointTrain||adapterPanel?null:lora.value;
     const custom=promptText?promptOverride(view.promptBaseline,promptText.value,promptTrigger.checked):{};
+    if(adapterPanel){custom.stackMode=view.overrideStack?'override':'global';if(view.overrideStack){if(view.manualStack.rows.some(v=>!Number.isFinite(v.scale))){view.requesting=false;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false;transformStatus.textContent='Enter numeric strength for every layer.';return}custom.adapterStack=structuredClone(view.manualStack.rows)}}
+
 
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
     const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
