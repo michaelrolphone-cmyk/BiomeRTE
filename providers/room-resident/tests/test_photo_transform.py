@@ -322,6 +322,15 @@ class PhotoTransport(unittest.TestCase):
             fresh=json.dumps(dict(requestId="f"*32,variant="raw")).encode()
             result=signed('POST','/api/roll/'+uid+'/transform',fresh)
             self.assertEqual(result[0],200,result[1]);self.assertEqual(json.loads(result[1])['promptText'],"Custom neutral prompt")
+            # The opened result's frozen settings cross the actual signed relay,
+            # not the list view, and use no later global prompt defaults.
+            finished=json.loads(result[1]);jobs=self.resident.photo_jobs
+            Image.new("RGB",(finished["width"],finished["height"]),"green").save(jobs.folder(finished["id"])/"result.png")
+            publish(jobs,jobs.read(finished["id"]))
+            code,proof=signed("GET","/api/roll/"+finished["id"])
+            self.assertEqual(code,200);proof=json.loads(proof)["inferenceProvenance"]
+            self.assertEqual(proof,json.loads(self.call("/api/roll/"+finished["id"])[1])["inferenceProvenance"])
+            self.assertEqual(proof["stages"][0]["prompt"],"Custom neutral prompt")
             self.assertEqual(self.call('/api/roll/'+uid+'/delete',role='coach',body=b'{}')[0],401)
             result=signed('POST','/api/roll/'+uid+'/delete',b'{}')
             self.assertEqual(result[0],200);self.assertEqual(json.loads(result[1])["status"],"deleted")
