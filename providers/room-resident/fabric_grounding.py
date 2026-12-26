@@ -3,7 +3,7 @@ from io import BytesIO
 from PIL import ImageDraw
 import room_fabric
 import sensenova_spatial as sp
-def select(snapshot,goal,action,ground):
+def select(snapshot,goal,action,ground,target=None,field=None):
     s=snapshot['geometryState'];q=s.get('quiltSurface')
     origin='measured material' if q else 'authored starting pose (not yet measured)'
     # The material view remains invertible even if an edge is folded behind itself.
@@ -28,6 +28,26 @@ def select(snapshot,goal,action,ground):
         return u,v
     uv=[[0,0],[1,0],[.5,.5],[0,1],[1,1]]
     names=['left/head edge','right/head edge','middle','left/foot fringe','right/foot fringe']
+    if target:
+        import textiles,math
+        stock=s['textiles']
+        if field=='point':
+            m=textiles.lookup(stock['pieces'],target)
+            marks=[(m['uv'][i],','.join(f'{x:.3f}' for x in p)) for i,p in enumerate(m['p'])]
+            u,v=panel('Material coordinates of '+target,'XYZ labels show measured vertices. Select inside the remaining material.',lambda a:(a[0]/m['width'],a[1]/m['length']),marks)
+            return [u*m['width'],v*m['length']]
+        if field=='pressure':
+            return panel('Grip closure','Left = open, right = fully squeezed',lambda p:p,[])[0]
+        if field=='yaw':
+            u,v=panel('Tool direction from centre','Right = +X, down = +Z',lambda p:p,[((.5,.5),'pivot')])
+            return math.atan2(.5-v,u-.5)
+        if field=='destination':
+            hold=next(h for h in stock['holds'].values() if h['id']==target)
+            x,y,z=hold['at']
+            marks=[(t['p'],t['id']) for t in stock['tools']]+[(p,m['id']) for m in stock['pieces'] for p in m['p']]
+            u,v=panel('Hand movement in plan','Current grip at centre. +/- 0.5 m. Right +X, down +Z.',lambda a:(.5+a[0]-x,.5+a[2]-z),marks)
+            _,h=panel('Hand elevation','Current grip at centre. +/- 0.5 m. Up +Y.',lambda a:(.5+a[0]-x,.5+y-a[1]),marks)
+            return [x+u-.5,y+.5-h,z+v-.5]
     if action=='grasp_fabric':
         marks=[(p,n+': '+','.join(f'{v:.2f}' for v in room_fabric.surface_point(s,p))) for p,n in zip(uv,names)]
         current=room_fabric.observe(s).get('armGeometry') or {}

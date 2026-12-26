@@ -1,0 +1,168 @@
+// Triangles carry reference coordinates in metres. A seam or a held point is
+// located in those coordinates, so it can be rebound after a local subdivision.
+import * as T from 'three';
+export const V=(...a)=>new T.Vector3(...a);
+export const edge=(a,b)=>a<b?a+':'+b:b+':'+a;
+const eps=1e-8, cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+export const area=(m,f)=>Math.abs(cross(...f.map(i=>m.uv[i])))/2;
+export const mass=m=>m.faces.reduce((sum,f)=>sum+area(m,f),0)*m.material.density;
+export function weights(m,f,q){
+ const [a,b,c]=f.map(i=>m.uv[i]),d=cross(a,b,c);
+ if(Math.abs(d)<1e-15)return null;
+ const w=[cross(q,b,c)/d,cross(a,q,c)/d,cross(a,b,q)/d];
+ return Math.min(...w)>=-eps?w:null;
+}
+export function blend(m,f,w,key='p'){
+ const v=V();f.forEach((i,j)=>v.addScaledVector(m[key][i],w[j]));return v;
+}
+export function locate(m,q,near){
+ let best,dist=Infinity;
+ for(const f of m.faces){
+   const w=weights(m,f,q);if(!w)continue;
+   const p=blend(m,f,w),d=near?p.distanceToSquared(near):0;
+   if(d<dist){best={m,f,w,p};dist=d;if(!near)break;}
+ }
+ return best;
+}
+export function edgesOf(faces){
+ const edges=new Map();
+ for(const f of faces)for(let i=0;i<3;i++){
+   const a=f[i],b=f[(i+1)%3],id=edge(a,b);
+   if(!edges.has(id))edges.set(id,{a,b,faces:[],opposite:[]});
+   const e=edges.get(id);e.faces.push(f);e.opposite.push(f[(i+2)%3]);
+ }
+ return edges;
+}
+export function panel({id,width,length,material,center,form='panel',pitch=.055}){
+ const nx=Math.max(2,Math.ceil(width/pitch)),ny=Math.max(2,Math.ceil(length/pitch));
+ const uv=[],p=[],faces=[];
+ for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
+   const x=i*width/nx,z=j*length/ny,k=p.length;uv.push([x,z]);
+   const v=V(x-width/2,0,z-length/2);
+   if(form==='roll'){
+     const r=.04,theta=z/r,R=r+theta*(material.thickness+.002)/(2*Math.PI);
+     v.set(x-width/2,R*Math.cos(theta)+R,R*Math.sin(theta));
+   }
+   p.push(v.add(V(...center)));
+   if(i&&j)faces.push([k-nx-2,k-1,k],[k-nx-2,k,k-nx-1]);
+ }
+ return {id,root:id,parent:null,material,width,length,form,uv,p,prev:p.map(v=>v.clone()),faces,revision:0};
+}
+export const pack=m=>({...m,p:m.p.map(v=>v.toArray()),prev:m.prev.map(v=>v.toArray())});
+export const unpack=m=>({...m,p:m.p.map(a=>V(...a)),prev:m.prev.map(a=>V(...a))});
+
+// Clip the intersection of a deformed triangle and the blade plane against
+// both the closing interval along the blades and their finite throat depth.
+function intersect(p,f,start,axis,normal,up,length,depth){
+ const rel=f.map(i=>p[i].clone().sub(start)),d=rel.map(v=>v.dot(normal));
+ if(d.every(x=>Math.abs(x)<eps))return;
+ const ends=[];
+ for(let i=0;i<3;i++){
+   const j=(i+1)%3;
+   if(Math.abs(d[i])<eps)ends.push(rel[i]);
+   else if(Math.abs(d[j])>=eps&&d[i]*d[j]<0)ends.push(rel[i].clone().lerp(rel[j],d[i]/(d[i]-d[j])));
+ }
+ if(ends.length!==2)return;
+ let lo=0,hi=1;
+ for(const [dir,min,max] of [[axis,0,length],[up,-depth,depth]]){
+   const a=ends[0].dot(dir),b=ends[1].dot(dir)-a;
+   if(Math.abs(b)<eps){if(a<min-eps||a>max+eps)return;continue;}
+   const s=(min-a)/b,t=(max-a)/b;
+   lo=Math.max(lo,Math.min(s,t));hi=Math.min(hi,Math.max(s,t));
+ }
+ if(hi-lo<eps)return;
+ const tri=new T.Triangle(...f.map(i=>p[i]));
+ const segment=[lo,hi].map(t=>tri.getBarycoord(ends[0].clone().lerp(ends[1],t).add(start),V())?.toArray());
+ if(segment.every(Boolean))return segment;
+}
+
+// Split only edges and faces pierced by the stroke. Interior endpoints form
+// crack tips. An extra midpoint opens even a slit wholly inside one face.
+export function cut(mesh,start,end,up,depth,newId){
+ const axis=end.clone().sub(start),length=axis.length();if(length<eps)return [mesh];
+ axis.normalize();const normal=V().crossVectors(axis,up).normalize();
+ if(!normal.lengthSq())return [mesh];
+ up=V().crossVectors(normal,axis);
+ const m={...mesh,p:mesh.p.slice(),prev:mesh.prev.slice(),uv:mesh.uv.slice()};
+ const faces=[],breaks=new Set(),splits=new Map(),pieces=new Map();
+ const edges=edgesOf(mesh.faces);
+ function insert(f,w){
+   const corner=w.findIndex(k=>k>1-eps);if(corner>=0)return f[corner];
+   const on=w.findIndex(k=>Math.abs(k)<eps);
+   const key=on<0?null:edge(f[(on+1)%3],f[(on+2)%3]);
+   const q=[0,1].map(c=>f.reduce((s,i,j)=>s+w[j]*mesh.uv[i][c],0));
+   if(key){
+     if(!splits.has(key))splits.set(key,[]);
+     for(const i of splits.get(key))if(Math.hypot(q[0]-m.uv[i][0],q[1]-m.uv[i][1])<eps)return i;
+   }
+   const id=m.p.length;
+   m.p.push(blend(mesh,f,w));m.prev.push(blend(mesh,f,w,'prev'));m.uv.push(q);
+   if(key)splits.get(key).push(id);
+   return id;
+ }
+ for(const f of mesh.faces){
+   const hit=intersect(mesh.p,f,start,axis,normal,up,length,depth);if(!hit)continue;
+   const [a,b]=hit.map(w=>insert(f,w));if(a===b)continue;
+   const side=hit[0].findIndex((w,i)=>Math.abs(w)<eps&&Math.abs(hit[1][i])<eps);
+   if(side>=0&&edges.get(edge(f[(side+1)%3],f[(side+2)%3])).faces.length===1)continue;
+   const ids=[a,b];
+   if(hit.every(w=>Math.min(...w)>eps))ids.splice(1,0,insert(f,hit[0].map((w,i)=>(w+hit[1][i])/2)));
+   pieces.set(f,ids);
+   for(let i=1;i<ids.length;i++)breaks.add(edge(ids[i-1],ids[i]));
+ }
+ if(!breaks.size)return [mesh];
+ // Insert a point into all containing triangles, including the opposite
+ // side of a split edge. Endpoint order creates the constrained edge.
+ for(const f of mesh.faces){
+   let sub=[f];
+   const ids=new Set(pieces.get(f));
+   for(let j=0;j<3;j++)for(const k of splits.get(edge(f[j],f[(j+1)%3]))||[])ids.add(k);
+   for(const k of ids){
+     if(f.includes(k))continue;
+     const next=[];
+     for(const t of sub){
+       const w=weights(m,t,m.uv[k]);
+       if(!w||t.includes(k)){next.push(t);continue;}
+       for(let i=0;i<3;i++){
+         const tr=[t[i],t[(i+1)%3],k];
+         if(area(m,tr)>1e-14)next.push(tr);
+       }
+     }
+     sub=next;
+   }
+   faces.push(...sub);
+ }
+ const adj=edgesOf(faces);
+ if([...breaks].some(key=>!adj.has(key)))throw Error('Unresolved blade intersection');
+ // Connected components of each one-ring split its vertices even when
+ // the two lips remain connected around the far tip of a partial cut.
+ const parent=new Map(),component=new Map();
+ function root(map,x){let k=x;while(map.has(k))k=map.get(k);return k;}
+ function join(map,x,y){x=root(map,x);y=root(map,y);if(x!==y)map.set(Math.max(x,y),Math.min(x,y));}
+ const index=new Map(faces.map((f,i)=>[f,i]));
+ for(const [key,e] of adj){
+   if(e.faces.length!==2||breaks.has(key))continue;
+   const [a,b]=e.faces.map(f=>index.get(f));join(component,a,b);
+   for(const i of [e.a,e.b])join(parent,3*a+faces[a].indexOf(i),3*b+faces[b].indexOf(i));
+ }
+ const groups=new Map();
+ faces.forEach((f,i)=>{
+   const id=root(component,i);
+   if(!groups.has(id))groups.set(id,{p:[],prev:[],uv:[],faces:[],indices:new Map(),size:0});
+   const g=groups.get(id);
+   g.faces.push(f.map((k,j)=>{
+     const fan=root(parent,3*i+j);
+     if(!g.indices.has(fan)){
+       g.indices.set(fan,g.p.length);g.uv.push(m.uv[k].slice());
+       g.p.push(m.p[k].clone());g.prev.push(m.prev[k].clone());
+     }
+     return g.indices.get(fan);
+   }));
+   g.size+=area(m,f);
+ });
+ const result=[...groups.values()].sort((a,b)=>b.size-a.size).map(({indices,size,...g},i)=>({
+   ...mesh,...g,id:i?newId():mesh.id,parent:i?mesh.id:mesh.parent,revision:mesh.revision+1,form:'panel'
+ }));
+ if(Math.abs(result.reduce((s,p)=>s+mass(p),0)-mass(mesh))>1e-9)throw Error('Cut would change reference mass');
+ return result;
+}

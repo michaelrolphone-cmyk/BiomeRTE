@@ -1,0 +1,235 @@
+import * as T from 'three';
+import {V,panel,cut,locate,blend,mass,pack,unpack} from './textile_mesh.js';
+import {constraints,binding,stepCloth} from './textile_physics.js';
+import {box,capsule,H} from './room_fabric.js';
+
+const up=V(0,1,0);
+export const local=(t,x,y,z)=>V(x,y,z).applyAxisAngle(up,t.yaw).add(V(...t.p));
+const ref=(m,f,w,p)=>({id:m.id,uv:[0,1].map(j=>w.reduce((a,k,i)=>a+k*m.uv[f[i]][j],0)),near:p.toArray()});
+export function nearLayers(meshes,point,radius){
+ const hits=[],q=V(),w=V();
+ for(const m of meshes)for(const f of m.faces){
+   const tri=new T.Triangle(...f.map(i=>m.p[i]));
+   tri.closestPointToPoint(point,q);const d=q.distanceTo(point);
+   if(d>radius||!tri.getBarycoord(q,w))continue;
+   hits.push({...ref(m,f,w.toArray(),q),distance:d});
+ }
+ hits.sort((a,b)=>a.distance-b.distance);
+ // Reject neighbours of the same patch but retain a fold of the same piece.
+ return hits.filter((a,i)=>!hits.slice(0,i).some(b=>a.id===b.id&&Math.hypot(a.uv[0]-b.uv[0],a.uv[1]-b.uv[1])<2*radius));
+}
+export function toolShapes(t){
+ const block=(x,y,z,w,h,d)=>box(t.id,local(t,x,y,z).toArray(),[w,h,d],t.yaw);
+ switch(t.kind){
+ case 'table':return [block(0,-.022,0,1.22,.044,.7),...[-.56,.56].flatMap(x=>[-.30,.30].map(z=>block(x,-.39,z,.04,.70,.04)))];
+ case 'machine':return [block(.105,-.014,0,.36,.028,.19),block(.235,.105,0,.075,.21,.16),block(.112,.201,0,.314,.052,.115)];
+ case 'scissors':return [capsule(t.id,local(t,-.05,0,0),local(t,.025,0,0),.007)];
+ default:return [block(0,0,0,...t.size)];
+ }
+}
+function padReading(pads){
+ if(!pads?.thumb||!pads.index)return;
+ const a=V(...pads.thumb),b=V(...pads.index),gap=a.distanceTo(b);
+ return {a,b,gap,at:a.clone().lerp(b,.5)};
+}
+function opposed(reading,point,radius){
+ if(!reading||!point)return false;
+ const {a,b,gap}=reading;
+ return gap>.0001&&gap<=.052+2*radius&&a.distanceTo(point)<=.025+radius&&b.distanceTo(point)<=.025+radius;
+}
+export class Workshop{
+ constructor(saved){
+   this.epoch=saved.epoch;this.seq=saved.seq;this.serial=saved.serial;
+   this.meshes=saved.pieces.map(m=>m.faces?unpack(m):panel(m));
+   this.tools=structuredClone(saved.tools);this.seams=structuredClone(saved.seams);
+   this.holds=structuredClone(saved.holds);this.events=structuredClone(saved.events);
+   this.observation={};this.viewer=null;
+ }
+ id(prefix){return prefix+'-'+(++this.serial);}
+ record(kind,data){this.events.push({kind,seq:this.seq,source:this.source,...data});this.events=this.events.slice(-48);}
+ snapshot(){
+   return structuredClone({epoch:this.epoch,seq:this.seq,serial:this.serial,pieces:this.meshes.map(m=>({...pack(m),mass:mass(m)})),
+     tools:this.tools,seams:this.seams,holds:this.holds,events:this.events,observation:this.observation});
+ }
+ tool(id){return this.tools.find(t=>t.id===id);}
+ piece(id){return this.meshes.find(m=>m.id===id);}
+ point(r){const t=this.tool(r.id);return t?V(...t.p):binding(this.meshes,r)?.p;}
+ slice(start,end,depth){
+   const links=[...this.seams.flatMap(s=>[s.a,s.b]),...Object.values(this.holds),this.viewer].filter(Boolean);
+   const before=this.meshes,updates=[];
+   const after=before.flatMap(m=>{
+     const fragments=cut(m,start,end,up,depth,()=>this.id('cloth'));
+     if(fragments[0]===m)return [m];
+     for(const r of links.filter(r=>r.id===m.id)){
+       const p=locate(m,r.uv)?.p;
+       const choices=fragments.map(x=>locate(x,r.uv,p)).filter(Boolean).sort((a,b)=>a.p.distanceTo(p)-b.p.distanceTo(p));
+       if(!choices.length)throw Error('Cut would orphan a material contact');
+       updates.push(()=>{r.id=choices[0].m.id;r.near=p.toArray();});
+     }
+     for(const x of fragments)if(x.anchor&&!locate(x,x.anchor.uv))delete x.anchor;
+     return fragments;
+   });
+   const changed=after.filter(m=>!before.includes(m));if(!changed.length)return false;
+   updates.forEach(fn=>fn());this.meshes=after;
+   this.record('cut',{start:start.toArray(),end:end.toArray(),pieces:changed.map(m=>m.id)});
+   return true;
+ }
+ stitch(t,tip,clip=false){
+   const [a,b]=nearLayers(this.meshes,tip,clip?.012:.009);if(!a||!b)return false;
+   const length=V(...a.near).distanceTo(V(...b.near))+.004;
+   if(!clip&&!(t.thread>=length))return false;
+   if(!clip)t.thread-=length;
+   const seam={id:this.id('join'),a,b,kind:clip?'clip':'stitch',tool:t.id,slack:clip?.002:.001,color:t.threadColor||'#e7d6c3'};
+   this.seams.push(seam);this.record(seam.kind,{id:seam.id,pieces:[a.id,b.id]});
+   return true;
+ }
+ act(t,amount,handles){
+   const old=t.press||0;t.press=amount;
+   const engaged=amount>.55&&old<=.55;
+   const at=(x,y,z)=>local(t,x,y,z);
+   if(t.kind==='scissors'&&amount>old){
+     // Intersection travels from pivot to tip during closing. The open
+     // stroke has no cutting edge. Sample only the part that passed cloth.
+     return this.slice(at(.03+.108*old,0,0),at(.03+.108*amount,0,0),.007);
+   }
+   if(t.kind==='machine'){
+     const was=t.phase||0;t.phase=was+H*amount*7;
+     const tip=at(0,.009,0);
+     if(Math.floor(t.phase)>Math.floor(was)){
+       if(!this.stitch(t,tip))return false;
+       t.feedLeft=t.pitch;
+       return true;
+     }
+     return false;
+   }
+   if(!engaged)return false;
+   if(t.kind==='thread'){
+     const receiver=this.tools.find(x=>['needle','machine'].includes(x.kind)&&V(...x.p).distanceTo(at(0,0,0))<.055);
+     if(!receiver||t.thread<=0)return false;
+     receiver.thread=(receiver.thread||0)+t.thread;receiver.threadColor=t.threadColor;t.thread=0;
+     this.record('threaded',{id:receiver.id});return true;
+   }
+   if(t.kind==='needle'||t.kind==='clip'){
+     const tip=at(.032,-.008,0);
+     if(t.kind==='clip'&&this.seams.some(s=>s.tool===t.id)){
+       this.seams=this.seams.filter(s=>s.tool!==t.id);this.record('unclipped',{id:t.id});return true;
+     }
+     return this.stitch(t,tip,t.kind==='clip');
+   }
+   if(t.kind==='ripper'){
+     const tip=at(.047,0,0);
+     const hit=this.seams.find(s=>s.kind==='stitch'&&[s.a,s.b].some(r=>this.point(r)?.distanceTo(tip)<.012));
+     if(!hit)return false;
+     this.seams.splice(this.seams.indexOf(hit),1);this.record('unpicked',{id:hit.id});return true;
+   }
+   if(t.kind==='tape'){
+     const q=at(0,0,0);if(!t.zero){t.zero=q.toArray();this.record('tape-start',{id:t.id});}
+     else {t.reading=q.distanceTo(V(...t.zero));this.record('length',{id:t.id,metres:t.reading});delete t.zero;}
+     return true;
+   }
+   return false;
+ }
+ step(pose,environment,command,progress,op){
+   this.seq++;
+   if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.done=false;}
+   const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
+   const handles=[],touches={},held=new Set(),shapes=[...environment];
+   for(const side of ['left','right']){
+     const pads=padReading(pose.pads?.[side]);
+     if(active&&hand===side&&cmd.action==='take_textile'&&!this.holds[side]){
+       const target=this.point(cmd);
+       const ok=opposed(pads,target,this.tool(cmd.id)?.grip||.002);
+       this.lastReading={hand:side,padGap:pads?.gap??null,distance:pads&&target?pads.at.distanceTo(target):null,opposed:ok};
+       if(ok&&progress>=.72){
+         this.holds[side]={id:cmd.id,uv:cmd.uv,at:pads.at.toArray(),offset:target.sub(pads.at).toArray(),gap:pads.gap};this.changed=true;
+       }
+     }
+     const r=this.holds[side];if(!r)continue;
+     const tool=this.tool(r.id),release=active&&cmd.hand===side&&cmd.action==='release_textile'&&progress>=.6;
+     const last=this.point(r);
+     const lost=!pads||!last||pads.gap>.061||pads.at.distanceTo(last)>.075;
+     const opened=release&&pads&&pads.gap>r.gap+.002;
+     if(lost||opened){
+       if(tool)tool.press=0;
+       delete this.holds[side];this.record(opened?'released':'lost contact',{id:r.id,hand:side});
+       if(opened)this.changed=true;
+       continue;
+     }
+     const goal=pads.at.clone().add(V(...r.offset));
+     r.at=pads.at.toArray();held.add(r.id);touches[side]={id:r.id,at:r.at,gap:pads.gap,uv:r.uv};
+     if(tool){
+       tool.p=goal.toArray();tool.vy=0;
+       if(active&&cmd.id===tool.id&&hand===side){
+         if(cmd.action==='move_textile'){
+           const axis=pads.a.clone().sub(pads.b);
+           if(axis.x*axis.x+axis.z*axis.z>1e-7){
+             const angle=Math.atan2(-axis.z,axis.x);
+             if(this.initialYaw==null){this.initialYaw=tool.yaw;this.padAngle=angle;}
+             tool.yaw=this.initialYaw+Math.atan2(Math.sin(angle-this.padAngle),Math.cos(angle-this.padAngle));
+           }
+         }
+         if(cmd.action==='operate_tool'){
+           const pressure=T.MathUtils.clamp((r.gap-pads.gap)/.009,0,1);
+           this.source=tool.id;
+           if(this.act(tool,Math.min(pressure,cmd.pressure),handles))this.changed=true;
+           this.source=null;
+           this.lastReading={hand:side,padGap:pads.gap,pressure,tool:tool.id};
+         }
+       }
+     }else handles.push({...r,goal});
+   }
+   if(this.viewer){
+     const t=this.tool(this.viewer.id);
+     if(t){t.p=this.viewer.goal.toArray();held.add(t.id);}
+     else handles.push(this.viewer);
+   }
+   for(const t of this.tools){
+     const clip=this.seams.find(s=>s.tool===t.id&&s.kind==='clip');
+     if(clip&&!held.has(t.id)){
+       t.p=this.point(clip.a).sub(local({...t,p:[0,0,0]},.032,-.008,0)).toArray();
+     }else if(!held.has(t.id)){
+       const old=V(...t.p);old.y-=t.bottom;
+       t.vy=(t.vy||0)-9.81*H;
+       const next=old.clone();next.y+=t.vy*H;
+       for(const s of shapes)if(s.project(next,old))t.vy=0;
+       if(next.y<0){t.vy=0;next.y=0;}
+       t.p=next.add(V(0,t.bottom,0)).toArray();
+     }
+     if(t.kind==='machine'&&t.feedLeft>0){
+       const advance=Math.min(t.feedLeft,t.pitch*.35),dir=V(0,0,-advance).applyAxisAngle(up,t.yaw);
+       for(const a of nearLayers(this.meshes,local(t,0,.01,0),.016))handles.push({...a,goal:V(...a.near).add(dir)});
+       t.feedLeft-=advance;
+     }
+     shapes.push(...toolShapes(t));
+   }
+   for(const pad of Object.values(pose.pads||{}))for(const point of [pad.thumb,pad.index]){
+     const v=V(...point);shapes.push(capsule('finger',v,v,.001));
+   }
+   if(active&&progress>=.65&&['wear_textile','remove_textile'].includes(cmd.action)){
+     const r=this.holds[hand],m=this.piece(cmd.id),joint=pose.joints?.[cmd.joint];
+     if(r&&r.id===cmd.id&&m){
+       const point=this.point(r);
+       if(cmd.action==='remove_textile'&&m.anchor){delete m.anchor;this.changed=true;}
+       else if(cmd.action==='wear_textile'&&joint&&point.distanceTo(V(...joint))<.19){
+         m.anchor={uv:r.uv,joint:cmd.joint,offset:point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw).toArray()};
+         m.article=true;this.changed=true;
+       }
+     }
+   }
+   for(const m of this.meshes){
+     const a=m.anchor,xyz=pose.joints?.[a?.joint];
+     if(a&&xyz&&m.fit?.anchoring!==false){
+       const offset=V(...a.offset);offset.z*=m.fit?.depth??1;
+       handles.push({id:m.id,uv:a.uv,goal:offset.applyAxisAngle(up,pose.yaw).add(V(...xyz))});
+     }
+   }
+   stepCloth(this.meshes,shapes,this.seams,handles);
+   for(const r of Object.values(this.holds))if(r.uv)r.near=this.point(r)?.toArray();
+   if(active&&cmd.action==='move_textile'&&this.holds[hand]?.id===cmd.id){
+     this.changed=this.point(this.holds[hand]).distanceTo(V(...cmd.goal))<.04;
+   }
+   if(cmd&&progress>=.997)this.done=true;
+   this.observation={op,touches,reading:this.lastReading,complete:!!this.done,effect:!!this.changed,
+     shoulders:Object.fromEntries(Object.entries(pose.joints||{}).filter(([k])=>k.startsWith('UpperArm')))};
+ }
+}

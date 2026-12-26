@@ -75,7 +75,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/optics.js','/bedroom.js','/room_fabric.js','/room_fabric_rest.json','/tool_contact.js','/college_inventory.js','/body.js','/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/view_capture.js'):
+            if p in ('/film.js','/optics.js','/bedroom.js','/textile_mesh.js','/textile_physics.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/tool_contact.js','/college_inventory.js','/body.js','/articulation.js','/body_tactile.js','/compute_contact.js','/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/view_capture.js'):
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])

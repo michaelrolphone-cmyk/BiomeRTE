@@ -36,6 +36,9 @@ def facts(world,now,measured=None):
     if 'quilt' in placement:
         import room_fabric
         placement['quilt']['fabric']=room_fabric.observe(s)
+    if s.get('textiles'):
+        import textiles
+        placement['textiles']=textiles.observe(s)
     return {"body":body,"objects":placement,"appearance":deepcopy(world.appearance(now))}
 
 def geometry(f):
@@ -244,6 +247,10 @@ def select(provider,snapshot,goal,arguments=None):
             operation[field]=values
             continue
         values=description.get("enum")
+        if action in ('take_textile','move_textile','operate_tool') and field in ('point','destination','yaw','pressure'):
+            import fabric_grounding
+            operation[field]=fabric_grounding.select(snapshot,goal,action,lambda question,image,meta:_ground(provider,snapshot,question,image,meta,stages),operation['target'],field)
+            continue
         if (field=='point' and action=='grasp_fabric') or (field=='destination' and action=='move_fabric'):
             import fabric_grounding
             operation[field]=fabric_grounding.select(snapshot,goal,action,lambda question,image,meta:_ground(provider,snapshot,question,image,meta,stages))

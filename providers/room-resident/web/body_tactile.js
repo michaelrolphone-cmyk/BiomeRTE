@@ -263,18 +263,19 @@ function classify(entry,o){
  return entry?.cloth?'clothing':/^Hair/i.test(entry?.k??o.name)?'hair':
     /^(Surface|Arms|Foundation|Skin|Covered)/.test(entry?.k??o.userData?.system??o.name)?'body':'body-surface';
 }
-function collect(sim){
+function collect(sim,external){
  const surfaces=[],entries=new Map((sim.list??[]).map(item=>[item.o,item]));
  // Meshes supplied by the enrolled model outside its original part list
  // (including its actual refined face) are included if currently visible.
  const meshes=new Set(entries.keys());sim.root?.traverseVisible(o=>{if(o.isMesh)meshes.add(o)});
+ external?.traverseVisible(o=>{if(o.isMesh)meshes.add(o)});
  const seen=new Set();
  for(const o of meshes){
    if(!visible(o))continue;
    const g=o.geometry,count=Math.floor((g.index?.count??g.attributes.position.count)/3);
    if(!count||g.drawRange.count===0)continue;
    const entry=entries.get(o),s=surface(o);
-   s.entry=entry;s.count=count;s.id=entry?.id||(o.name||o.uuid);s.kind=classify(entry,o);
+   s.entry=entry;s.count=count;s.id=entry?.id||(o.name||o.uuid);s.kind=o.userData?.workshop?o.userData.system:classify(entry,o);
    s.from=Math.max(0,Math.ceil(g.drawRange.start/3));
    s.to=Math.min(count,Math.floor((g.drawRange.start+g.drawRange.count)/3));
    s.palette=paletteFor(o,seen);
@@ -363,13 +364,13 @@ function frameFor(joints,surface){
  const p=chest.worldToLocal(v().fromArray(surface.point));
  return p.toArray();
 }
-export function measureTactile(sim,joints=sim?.joints,modelParent=sim?.root?.parent){
+export function measureTactile(sim,joints=sim?.joints,modelParent=sim?.root?.parent,external){
  if(!sim?.root||!modelParent||!sim.contact15)return {status:'unavailable',reason:'no enrolled solved contact probes'};
  modelParent.updateWorldMatrix(true,true);
  const probes={L:probeList(sim,modelParent,'L'),R:probeList(sim,modelParent,'R')};
  if(!probes.L.length&&!probes.R.length)return {status:'unavailable',reason:'no measured hand probes'};
  matrix.copy(modelParent.matrixWorld).multiply(units);
- const surfaces=collect(sim),hands={},contacts=[];
+ const surfaces=collect(sim,external),hands={},contacts=[];
  if(!surfaces.length)return {status:'unavailable',reason:'no visible deformed receiver geometry'};
  for(const side of ['L','R']){
    const regions={},all=[];

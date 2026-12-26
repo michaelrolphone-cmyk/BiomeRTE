@@ -1,0 +1,85 @@
+import json, os, subprocess, tempfile, unittest
+from copy import deepcopy
+from pathlib import Path
+
+import camera_roll, resident_interface, sensenova_manual, textiles, world
+
+ROOT=Path(__file__).resolve().parents[1]
+class Textiles(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory();self.addCleanup(d.cleanup)
+        self.path=os.path.join(d.name,'room.db')
+        self.w=world.World(self.path,now=100,silk=True)
+        self.addCleanup(self.w.db.close)
+        self.s=self.w.s
+        self.s.update(x=1.24,z=1.04,yaw=0.,paused=False)
+        textiles.supply(self.s,{'kind':'kit','material':'satin','pattern':'dots'})
+        self.render()
+    def render(self,damage=False):
+        script="""
+import fs from 'node:fs';
+import {Workshop} from './web/textile_shop.js';
+import {V} from './web/textile_mesh.js';
+const stock=JSON.parse(fs.readFileSync(0,'utf8')),w=new Workshop(stock);
+for(let i=0;i<24;i++)w.step({},[],null,0,'');
+if(process.argv.at(-1)==='cut')w.slice(V(.98,.771,1.48),V(1.57,.771,1.48),.006);
+console.log(JSON.stringify(w.snapshot()));
+"""
+        output=subprocess.run(['node','--input-type=module','-e',script,'cut' if damage else 'drop'],
+                            cwd=ROOT,input=json.dumps(self.s['textiles']),capture_output=True,text=True,check=True)
+        packet=dict(revision=self.s['roomRevision'],state=json.loads(output.stdout))
+        self.assertTrue(textiles.receive(self.w,packet))
+        return packet
+    def test_restart_cut_and_capture(self):
+        prior=self.s['outfit'];packet=self.render(True);stock=self.s['textiles']
+        self.assertEqual(len(stock['pieces']),2)
+        self.assertFalse(textiles.receive(self.w,packet))
+        self.assertEqual(stock['pieces'][1]['parent'],stock['pieces'][0]['id'])
+        with self.w.db:self.w.persist()
+        other=world.World(self.path,now=105,silk=True)
+        try:
+            self.assertEqual(other.s['textiles'],stock)
+            self.assertEqual(other.s['outfit'],prior)
+            snap=other.snapshot(105,room_only=True)
+            self.assertEqual(camera_roll.recording_frame(snap)['textiles'],stock)
+            self.assertIn('edges',other.observe(105)['textiles']['pieces'][0])
+            self.assertIn('textiles',sensenova_manual.facts(other,105)['objects'])
+        finally:other.db.close()
+    def test_reject_stale_missing_and_invalid_evidence(self):
+        for mutation in ('epoch','revision','mass','face','nonfinite','op','missing'):
+            packet=deepcopy(dict(state=self.s['textiles'],revision=self.s['roomRevision']))
+            q=packet['state'];q['seq']+=1;m=q['pieces'][0]
+            if mutation=='epoch':q['epoch']='old'
+            if mutation=='revision':packet['revision']='old'
+            if mutation=='mass':m['mass']+=.01
+            if mutation=='face':m['faces'][0][0]=len(m['p'])
+            if mutation=='nonfinite':m['prev'][0][1]=float('nan')
+            if mutation=='op':q['observation']['op']='old'
+            if mutation=='missing':q['pieces'].clear()
+            self.assertFalse(textiles.receive(self.w,packet),mutation)
+    def test_native_no_success_without_contact(self):
+        dec=dict(action='take_textile',target='cloth-9',point=[.2,.15],hand='right')
+        snap=self.w.snapshot(100,room_only=True)
+        variant,defs=sensenova_manual._variant(snap['available'],snap,dec)
+        sensenova_manual._validate(dec,variant,defs)
+        a=world.motion(self.s,resident_interface.decode({'operation':dec}),100)
+        self.s['activity']=a
+        final=100+a['duration']+.001
+        pose=world.sample(self.s,final)
+        self.assertEqual(pose['grip']['hands'][0]['side'],-1)
+        self.w.tick(final)
+        self.assertEqual(self.s['activity']['id'],a['id'])
+        q=deepcopy(self.s['textiles']);q['seq']+=1
+        q['observation'].update(op=a['id'],complete=True,effect=True,reading={'opposed':False})
+        self.assertTrue(textiles.receive(self.w,dict(revision=self.s['roomRevision'],state=q)))
+        self.assertFalse(a['fabricReceipt']['ok'])
+        self.w.tick(final+.1)
+        self.assertFalse(self.s['lastOutcome']['ok'])
+    def test_custom_material_and_per_axis_fit(self):
+        textile=self.s['textiles']['pieces'][0]
+        textiles.supply(self.s,dict(kind='fit',id=textile['id'],width=1.12,length=.96,depth=1.2,anchoring=False))
+        props=dict(textiles.MATERIALS['knit'],density=.305)
+        textiles.supply(self.s,dict(kind='roll',material='wool mix',properties=props,quantity=2))
+        self.assertEqual(self.s['textiles']['pieces'][-1]['material']['density'],.305)
+        self.assertFalse(self.s['textiles']['pieces'][0]['fit']['anchoring'])
+        self.render()

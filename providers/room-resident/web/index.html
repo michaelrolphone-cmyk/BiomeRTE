@@ -73,6 +73,34 @@
       <p id="dressing-status" role="status"></p>
       <label class="style-row">Owner assist <select id="instant-outfit"></select></label>
       <button id="assist-outfit">Put outfit on instantly</button>
+      <details id="workshop">
+        <summary>Fabric &amp; sewing supplies</summary>
+        <p>Supply a starter table, loaded machine, hand tools and cotton, or add items individually. Fabric Grab moves loose pieces and tools.</p>
+        <label>Supply <select id="tx-kind">
+          <option value="kit">Complete worktable</option><option value="panel">Loose panel</option><option value="roll">Fabric roll</option>
+          <option>table</option><option>machine</option><option>scissors</option><option>needle</option><option>thread</option><option>clip</option><option>ripper</option><option>tape</option>
+        </select></label>
+        <label>Quantity <input id="tx-count" type="number" min="1" value="1"></label>
+        <label>Material <select id="tx-mat"><option>cotton</option><option>denim</option><option>silk</option><option>satin</option><option>jersey</option><option>elastane</option><option>knit</option></select></label>
+        <label>Pattern <select id="tx-pattern"><option>solid</option><option>stripe</option><option>check</option><option>dots</option></select></label>
+        <label>Colour <input type="color" id="tx-color" value="#428b96"></label>
+        <label>Width (cm) <input id="tx-width" type="number" value="42" step="any"></label>
+        <label>Length (cm) <input id="tx-length" type="number" value="32" step="any"></label>
+        <button type="button" id="tx-add">Supply items</button>
+        <p id="tx-status" role="status"></p>
+        <label>Inspect <select id="tx-inspect"></select></label>
+        <output id="tx-detail"></output>
+        <details><summary>Piece fitting</summary>
+          <p>Scale the original material directions and the depth of any attachment. Loose fabric stays free.</p>
+          <label>Uniform <input id="tx-scale" type="number" step="any" value="1"></label>
+          <label>Width <input id="tx-fit-width" type="number" step="any" value="1"></label>
+          <label>Length <input id="tx-fit-length" type="number" step="any" value="1"></label>
+          <label>Depth <input id="tx-fit-depth" type="number" step="any" value="1"></label>
+          <label>Use fitted anchor <input type="checkbox" checked id="tx-anchor"></label>
+          <button type="button" id="tx-fit">Apply to selected piece</button>
+        </details>
+        <h3>Seams and activity</h3><output id="tx-log"></output>
+      </details>
       <h3>Individual clothing</h3>
       <label class="style-row">Top <select id="wardrobe-top"></select></label>
       <label class="style-row">Bottom <select id="wardrobe-bottom"></select></label>

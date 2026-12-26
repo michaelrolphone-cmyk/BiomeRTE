@@ -493,3 +493,10 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
   .inference-provenance dl {grid-template-columns:minmax(0,1fr);gap:.12rem}
   .inference-provenance dd {margin-bottom:.38rem}
 }
+
+#workshop { padding: .75rem; margin: .85rem 0; border: 1px solid #93989f66; border-radius: .75rem; }
+#workshop summary { cursor: pointer; padding: .5rem 0; font-weight: 600; }
+#workshop label { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:.45rem 0; }
+#workshop input, #workshop select { min-width:0; width:55%; min-height:2.6rem; }
+#workshop input[type=checkbox] { width:1.35rem; }
+#workshop output { display:block; margin:.8rem 0; white-space:pre-line; overflow-wrap:anywhere; line-height:1.55; font-size:.94rem; }

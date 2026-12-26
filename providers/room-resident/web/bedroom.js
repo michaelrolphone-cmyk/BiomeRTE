@@ -221,6 +221,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
+import {textileController} from './textile_view.js';
 import {quiltController,authoredCollider,collisionShapes} from './room_fabric.js';
 export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
@@ -1245,10 +1246,12 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     sunLight.color.copy(moon).lerp(sunshine,day);
     fill.intensity=(.17+day*.35)*transmission+.57*indirect;
   }
+  const textiles=textileController(root,catalog,items);
   const quiltPhysics=quiltController(items.get('quilt').pivot,catalog,items);
   function update(state,clock,body=null,authoritative=false) {
     placeObjects(state.objects);
     quiltPhysics.update(state,body,authoritative,typeof clock==='object'?clock.wall:undefined);
+    textiles.update(state,body,authoritative,typeof clock==='object'?clock.wall:undefined);
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
@@ -1310,7 +1313,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     sunLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,
+  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

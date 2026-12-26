@@ -681,7 +681,7 @@ export function buildBody(scene,{preview=false}={}) {
     const all=posePoints(false), joints={};
     for(const key of ['Pelvis','Spine','Neck','Head','Nose',...['L','R'].flatMap(s=>['Thigh','Shin','Foot','UpperArm','Forearm','Hand'].map(k=>k+s))])if(all[key])joints[key]=all[key];
     if(!joints.Neck&&joints.UpperArmL&&joints.UpperArmR)joints.Neck=V(...joints.UpperArmL).lerp(V(...joints.UpperArmR),.5).toArray();
-    const pads={};if(lastState.grip?.id==='quilt'&&rig?.quiltPads)for(const side of ['left','right']){
+    const pads={};if((lastState.grip?.id==='quilt'||lastState.textiles)&&rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
     return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing};
@@ -696,7 +696,7 @@ export function buildBody(scene,{preview=false}={}) {
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
     toolSense(state){return rig?.toolSense?.(state)??null},
-    articulationSense(state,shapes){return rig?.articulationSense?.(state,shapes)??null},
+    articulationSense(state,shapes,external){return rig?.articulationSense?.(state,shapes,external)??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1335,7 +1335,7 @@ async function bindPortrait(gltf,physics,kit){
   }
   return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
-     articulationSense:(state,shapes)=>{
+     articulationSense:(state,shapes,external)=>{
        if(!articulationReading)return null;
        const {measuredSupport,look,...reading}=articulationReading,geometry=direct.geometry(joints,skin.poseJoints);
        const support=measuredSupport||direct.supportGeometry(joints,new T.Matrix4(),state);
@@ -1351,7 +1351,7 @@ async function bindPortrait(gltf,physics,kit){
        }
        return {...reading,...geometry,...direct.mechanicsReading(sim),face:kit.sampleRoomFace?.(look)?.values||{},localPelvis:joints.Pelvis.position.toArray(),
          faceLandmarks:landmarks,objectPoses:state.objects||{},support:direct.supportReceipt(support),
-         environment:shapes?direct.environmentReading(geometry.positions,shapes):null,tactile:measureTactile(sim,joints,model.parent)};
+         environment:shapes?direct.environmentReading(geometry.positions,shapes):null,tactile:measureTactile(sim,joints,model.parent,external)};
      }};
 
 

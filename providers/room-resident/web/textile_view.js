@@ -1,0 +1,175 @@
+import * as T from 'three';
+import {H,collisionShapes,garmentSurface} from './room_fabric.js';
+import {Workshop} from './textile_shop.js';
+import {V} from './textile_mesh.js';
+
+function weave(material,width,length){
+ const {color,pattern,roughness}=material;
+ const surface=new T.MeshStandardMaterial({color,roughness,side:T.DoubleSide});
+ if(typeof document==='undefined')return surface;
+ const canvas=document.createElement('canvas');canvas.width=canvas.height=256;
+ const c=canvas.getContext('2d');if(!c?.fillRect)return surface;
+ c.fillStyle='#ffffff';c.fillRect(0,0,256,256);
+ c.fillStyle='rgba(30,30,35,.09)';
+ for(let i=0;i<256;i+=4){c.fillRect(i,0,1,256);c.fillRect(0,i,256,1);}
+ c.fillStyle='rgba(35,28,40,.46)';
+ if(pattern==='stripe'||pattern==='check')c.fillRect(12,0,42,256);
+ if(pattern==='check')c.fillRect(0,12,256,42);
+ if(pattern==='dots')for(const x of [64,192])for(const y of [64,192]){c.beginPath();c.arc(x,y,19,0,Math.PI*2);c.fill();}
+ const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;
+ map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(width/.08,length/.08);
+ surface.map=map;surface.bumpMap=map;surface.bumpScale=material.thickness*.35;
+ return surface;
+}
+function toolVisual(t){
+ const group=new T.Group(),steel=0xc1cbd1,enamel=0xece5d8,ink=0x24404b,rose=0xbb4862;
+ const part=(geometry,color,x,y,z)=>{
+   const o=new T.Mesh(geometry,new T.MeshStandardMaterial({color,roughness:color===steel?.29:.62,metalness:color===steel?.78:.03}));
+   o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;group.add(o);return o;
+ };
+ const block=(x,y,z,w,h,d,c)=>part(new T.BoxGeometry(w,h,d),c,x,y,z);
+ const spindle=(x,y,z,r,h,c)=>part(new T.CylinderGeometry(r,r,h,20),c,x,y,z);
+ switch(t.kind){
+ case 'table':
+   block(0,-.022,0,1.22,.044,.7,0xc38c61);
+   for(const x of [-.56,.56])for(const z of [-.30,.30])block(x,-.39,z,.04,.70,.04,ink);
+   for(let i=0;i<=100;i++)block(-.5+i*.01,.0006,.32,.001,.001,i%10?.009:.022,ink);
+   break;
+ case 'machine':{
+   block(.105,-.014,0,.36,.028,.19,enamel);block(.235,.105,0,.075,.21,.16,enamel);
+   block(.112,.201,0,.314,.052,.115,enamel);block(-.003,.145,0,.061,.08,.085,ink);
+   block(.105,.195,.059,.14,.01,.004,rose);block(0,.002,0,.06,.003,.075,steel);
+   block(.008,.014,0,.015,.005,.026,steel);spindle(.193,.251,0,.016,.046,rose);
+   spindle(.277,.175,0,.044,.025,ink).rotation.z=Math.PI/2;
+   const needle=spindle(0,.056,0,.0016,.106,steel);
+   group.userData.animate=t=>{needle.position.y=.058+.018*(1-Math.cos(2*Math.PI*(t.phase||0)));};
+   break;
+ }
+ case 'scissors':{
+   const blades=[];
+   for(const sign of [-1,1]){
+     const pivot=new T.Group();pivot.position.x=.03;group.add(pivot);
+     const blade=block(.052,0,0,.112,.004,.009,steel),ring=part(new T.TorusGeometry(.018,.004,8,24),sign<0?ink:rose,-.054,0,0),arm=block(-.022,0,0,.055,.006,.009,steel);
+     pivot.add(blade,ring,arm);blades.push([sign,pivot]);
+   }
+   spindle(.03,0,0,.006,.012,ink).rotation.x=Math.PI/2;
+   group.userData.animate=t=>{for(const [sign,b] of blades)b.rotation.z=sign*(.055+.29*(1-t.press));};
+   break;
+ }
+ case 'thread':
+   spindle(0,0,0,.02,.058,t.threadColor);for(const y of [-.03,.03])spindle(0,y,0,.024,.005,enamel);break;
+ case 'needle':case 'ripper':
+   block(0,0,0,t.size[0],.002,.002,steel).rotation.z=-.19;
+   if(t.kind==='ripper')block(-.02,0,0,.06,.012,.012,rose);break;
+ case 'clip':for(const sign of [-1,1])block(0,sign*.004,0,.066,.005,.02,rose).rotation.z=-sign*.12;break;
+ case 'tape':spindle(0,0,0,.034,.021,0xfac856);spindle(0,.011,0,.011,.003,ink);break;
+ }
+ return group;
+}
+function release(o){
+ o.removeFromParent();o.traverse(n=>{n.geometry?.dispose();n.material?.map?.dispose();n.material?.dispose();});
+}
+export function textileController(root,catalog,items){
+ const layer=new T.Group();layer.name='Workroom';const views=new Map();
+ let shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
+ function render(){
+   const present=new Set();
+   function item(row,create,stamp=''){
+     present.add(row.id);
+     let view=views.get(row.id);
+     if(view&&view.userData.stamp!==stamp){release(view);views.delete(row.id);view=null;}
+     if(!view){
+       view=create();view.name=row.id;view.userData.stamp=stamp;
+       let i=0;
+       view.traverse(n=>{if(n.isMesh){
+         n.name=row.id+(n===view?'':'/'+i++);n.userData.workshop=row.id;
+         n.userData.system=row.material?'textile':'sewing-tool';
+       }});
+       views.set(row.id,view);layer.add(view);
+     }
+     return view;
+   }
+   for(const m of shop.meshes){
+     const obj=item(m,()=>{
+       const geo=new T.BufferGeometry();
+       geo.setIndex(m.faces.flat());
+       geo.setAttribute('position',new T.BufferAttribute(new Float32Array(m.p.length*3),3).setUsage(T.DynamicDrawUsage));
+       geo.setAttribute('uv',new T.Float32BufferAttribute(m.uv.flatMap(([x,y])=>[x/m.width,y/m.length]),2));
+       const o=new T.Mesh(geo,weave(m.material,m.width,m.length));o.castShadow=o.receiveShadow=true;return o;
+     },m.revision);
+     const g=obj.geometry,a=g.attributes.position;m.p.forEach((v,i)=>v.toArray(a.array,i*3));a.needsUpdate=true;
+     g.computeVertexNormals();g.computeBoundingSphere();g.computeBoundingBox();
+   }
+   for(const t of shop.tools){
+     const o=item(t,()=>toolVisual(t));o.position.fromArray(t.p);o.rotation.y=t.yaw;o.userData.animate?.(t);
+   }
+   for(const seam of shop.seams){
+     const a=shop.point(seam.a),b=shop.point(seam.b);if(!a||!b)continue;
+     const dot=item(seam,()=>new T.Mesh(new T.SphereGeometry(.0024,8,6),new T.MeshStandardMaterial({color:seam.color})));
+     dot.position.copy(a).lerp(b,.5);dot.scale.y=1+a.distanceTo(b)/.0048;
+     if(a.distanceToSquared(b)>1e-12)dot.quaternion.setFromUnitVectors(V(0,1,0),b.sub(a).normalize());
+   }
+   for(const [id,o] of views)if(!present.has(id)){release(o);views.delete(id);}
+   layer.updateWorldMatrix(true,true);
+ }
+ return {
+   layer,awake:()=>!!shop&&(rest<10||!!pointer||!!Object.keys(shop.holds).length),
+   get shop(){return shop;},
+   input(command,camera,scene){
+     if(!shop)return false;
+     const {phase,x,y,id}=command;
+     if(phase==='end'&&pointer?.id===id){pointer=null;shop.viewer=null;rest=0;return true;}
+     if(!Number.isFinite(x)||!Number.isFinite(y))return false;
+     const ray=new T.Raycaster();ray.setFromCamera({x,y},camera);
+     if(phase==='start'){
+       const meshes=[];scene.traverseVisible(o=>{if(o.isMesh&&o.material?.visible!==false&&o.material?.opacity!==0)meshes.push(o);});
+       const hit=ray.intersectObjects(meshes,false)[0],key=hit?.object.userData.workshop;
+       if(!key)return false;
+       const m=shop.piece(key),tool=shop.tool(key);if(!m&&!tool)return false;
+       const plane=new T.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(V()),hit.point);
+       const offset=tool?V(...tool.p).sub(hit.point):V();pointer={plane,offset,id};
+       shop.viewer={id:key,goal:hit.point.clone().add(offset),uv:m?[hit.uv.x*m.width,hit.uv.y*m.length]:undefined};
+     }else if(phase==='move'&&pointer?.id===id){
+       const q=ray.ray.intersectPlane(pointer.plane,V());if(q)shop.viewer.goal.copy(q).add(pointer.offset);
+     }else return false;
+     rest=0;return true;
+   },
+   update(state,rig,authority,wall=performance.now()/1000){
+     const begin=performance.now();
+     this.elapsedMs=0;
+     const saved=state.textiles;
+     if(!saved){if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
+     if(!layer.parent)root.add(layer);
+     if(!shop||shop.epoch!==saved.epoch||!authority&&saved.seq!==shop.seq||authority&&saved.seq>shop.seq){
+       shop=new Workshop(saved);pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
+     }
+     if(!authority)return;
+     const cmd=state.textileOperation,pose=rig?.()||{};pose.yaw=state.yaw||0;
+     const sig=JSON.stringify([pose.joints,state.objects,state.outfit,state.quiltSurface?.seq]);
+     if(sig!==signature||cmd||pointer||Object.keys(shop.holds).length)rest=0;signature=sig;
+     carry+=Math.max(0,Math.min(.18,wall-last));last=wall;
+     if(rest>=10){carry=0;return;}
+     if(carry<H)return;
+     const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items);
+     if(pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
+     const quilt=state.quiltSurface?.positions;
+     if(quilt){
+       const cover=garmentSurface(add=>{for(let i=0;i<quilt.length;i+=3)add(quilt[i]/1000,quilt[i+1]/1000,quilt[i+2]/1000);});
+       cover.id='quilt';shapes.push(cover);
+     }
+     while(carry>=H){
+       shop.step(pose,shapes,cmd,state.textileProgress??state.progress,state.actionId||'');
+       carry-=H;
+     }
+     const moving=shop.meshes.some(m=>m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>4e-8))||shop.tools.some(t=>Math.abs(t.vy)>.001);
+     rest=moving||cmd||pointer?0:rest+1;dirty=true;render();this.elapsedMs=performance.now()-begin;
+   },
+   pending(state,now=performance.now()){
+     if(!shop||!dirty||shop.epoch!==state.textiles?.epoch)return;
+     if(now-lastSent<250&&!shop.done&&rest<10)return;
+     lastSent=now;
+     return {revision:state.roomRevision,state:shop.snapshot(),settled:rest>=10};
+   },
+   ack(epoch,seq){if(shop?.epoch===epoch&&shop.seq===seq)dirty=false;}
+ };
+}

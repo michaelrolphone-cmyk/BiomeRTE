@@ -1115,18 +1115,27 @@ class Studio:
             if doc['index'] != index or index != self.number + 1:
                 raise ValueError("Out-of-order scene frame")
             data = memoryview(frame.read())
-        if index == 0:
+        replacing = bool(index and doc.get('replaceTextiles'))
+        if replacing:
+            for key in list(self.objects):
+                if isinstance(key,str) and key.startswith('workshop-'):
+                    ob = self.objects.pop(key)
+                    mesh = ob.data
+                    bpy.data.objects.remove(ob, do_unlink=True)
+                    bpy.data.meshes.remove(mesh)
+        if index == 0 or replacing:
             images = _textures(doc['textures'], data, path.parent)
             pixel_angle = None if self.legacy else (
                 2 * math.tan(math.radians(doc['camera']['fov']) / 2) / self.scene.render.resolution_y)
-            for spec in doc['lights']:
-                self._light(spec)
+            if index == 0:
+                for spec in doc['lights']:
+                    self._light(spec)
         self._view(doc['camera'])
         receivers=[]
         for spec in doc['meshes']:
             key = spec['id']
             xyz, normals = _frame_geometry(spec, data, self.patterns, index)
-            if index == 0:
+            if index == 0 or (replacing and isinstance(key,str) and key.startswith('workshop-')):
                 if key in self.objects or xyz is None:
                     raise ValueError("Missing or duplicated mesh")
                 pigment_calibration=_pigment_calibration(spec,data,self.hair_optics_profile)

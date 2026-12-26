@@ -1011,7 +1011,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
         if get and p in ('/app.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
+                         '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -1029,6 +1029,24 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/textiles':
+            import textiles
+            if role=='owner' and verb=='POST':
+                spec=self.data()
+                with w.lock,w.db:
+                    textiles.supply(w.s,spec)
+                    w.persist()
+                return self.reply(200,{'ok':True})
+            if role!='renderer' or verb!='PUT':return self.reply(403,{'error':'renderer only'})
+            packet=self.data(32*1024*1024,renderer_gzip=True)
+            with w.lock,w.db:
+                accepted=textiles.receive(w,packet)
+                if accepted:
+                    stamp=time.monotonic()
+                    if packet.get('settled') or (w.s.get('activity') or {}).get('fabricReceipt') or stamp-getattr(w,'textiles_checkpoint',0)>=2:
+                        w.persist()
+                        w.textiles_checkpoint=stamp
+            return self.reply(200,{'accepted':accepted})
         if p=='/api/room-fabric':
             if role!='renderer' or verb!='PUT':return self.reply(403,{'error':'renderer only'})
             import room_fabric

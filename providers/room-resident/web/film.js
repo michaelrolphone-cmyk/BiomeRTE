@@ -183,7 +183,7 @@ export function inventory(scene,body,room){
       grooms.delete(part.system);
     }
   }
-  return {parts,lights};
+  return {parts,lights,workshop:room.textiles?.layer};
 }
 
 // Mechanics can write directly into plain mesh buffers on Portrait systems.
@@ -298,6 +298,20 @@ export function fibreOptics(part,positions){
 
 export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
+  // Only rebuild the workshop inventory on a topology/material change.
+  // Keep stable IDs and delta compression for the enrolled body and room.
+  const layer=cast.workshop;
+  let replaceTextiles=false;
+  if(layer){
+    const members=[];layer.traverseVisible(o=>{if(o.isMesh)members.push(o)});
+    const signature=members.map(o=>o.uuid).join('/');
+    replaceTextiles=!!index&&signature!==cast.workshopKey;
+    if(!index||replaceTextiles){
+      cast.parts=cast.parts.filter(p=>!p.mesh.userData.workshop);
+      members.forEach((mesh,i)=>cast.parts.push({id:'workshop-'+i,mesh,mat:mesh.material,name:'Workroom/'+mesh.name,system:'',group:null,character:false}));
+      cast.workshopKey=signature;
+    }
+  }
   const lights=cast.lights.map(lightInfo);
   let bakedMesh,baked;
   for(const part of cast.parts){
@@ -334,9 +348,12 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
           variation:packet.put(variation24.array),pigment:packet.put(pigment24.array)};
       }
     }
-    if(index)continue;
+    if(index&&!(replaceTextiles&&mesh.userData.workshop))continue;
     const g=mesh.geometry,{uv,color}=g.attributes;
-    if(uv)item.uv=packet.put(garmentCorners(g,vector(uv,2),2));
+    if(uv){
+      const values=garmentCorners(g,vector(uv,2),2);
+      item.uv=packet.put(mesh.userData.workshop&&mat.map?values.map((v,i)=>v*(i%2?mat.map.repeat.y:mat.map.repeat.x)):values);
+    }
     if(mat.vertexColors && color)item.color=packet.put(garmentCorners(g,vector(g.attributes.roomEnamel??color,3),3));
     if(!g.userData.garmentPattern && (group || g.index)){
       const start=group?.start??0,count=group?.count??g.index.count;
@@ -361,7 +378,7 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
       side:mat.side===T.BackSide?'back':mat.side===T.DoubleSide?'double':'front'};
   }
   return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
-    near:camera.near,far:camera.far,focus},lights,meshes,textures,...(pose?{pose}:{}),...(reflectedPoses?.length?{reflectedPoses}:{})});
+    near:camera.near,far:camera.far,focus},lights,meshes,textures,...(replaceTextiles?{replaceTextiles:true}:{}),...(pose?{pose}:{}),...(reflectedPoses?.length?{reflectedPoses}:{})});
 }
 
 export function projectPose(points,camera,width,height){

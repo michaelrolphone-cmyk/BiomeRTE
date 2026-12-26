@@ -1,0 +1,265 @@
+"""Textile supplies, native motion and persistence. The source renderer owns contact."""
+import math
+import re
+import uuid
+from collections import defaultdict
+from copy import deepcopy
+import room_fabric
+
+# Reference area density (kg/m²), thickness (m), dimensionless solver response.
+FIELDS = ('density','thickness','warp','weft','shear','bend','friction','damping','roughness')
+MATERIALS = {name:dict(zip(FIELDS,values)) for name,values in {
+    'cotton':(.16,.00052,.92,.83,.49,.064,.48,.032,.83),
+    'denim':(.42,.0012,.99,.95,.76,.24,.71,.043,.93),
+    'silk':(.06,.00021,.84,.78,.29,.009,.18,.016,.34),
+    'satin':(.12,.00038,.91,.76,.31,.028,.22,.021,.22),
+    'jersey':(.18,.0007,.64,.34,.21,.025,.58,.048,.78),
+    'elastane':(.21,.0006,.32,.22,.16,.016,.5,.057,.52),
+    'knit':(.27,.0018,.55,.29,.18,.038,.64,.052,.89),
+}.items()}
+# Tool frame at the grip, relative to a tabletop origin, metres.
+TOOLS = {
+ 'table':((0,-.09,0),(1.22,.044,.70),.762),
+ 'machine':((.18,.025,-.12),(.36,.256,.19),.028),
+ 'scissors':((.22,0,.17),(.19,.014,.052),.008),
+ 'clip':((.41,0,.16),(.06,.014,.024),.007),
+ 'needle':((.43,0,.07),(.07,.003,.003),.002),
+ 'thread':((.50,0,.16),(.04,.068,.04),.034),
+ 'ripper':((.23,0,.26),(.10,.012,.015),.007),
+ 'tape':((.41,0,.26),(.08,.021,.06),.011),
+}
+ACTIONS=('take_textile','move_textile','release_textile','operate_tool','wear_textile','remove_textile')
+JOINTS=['Neck','Spine','Pelvis','Head','ForearmL','ForearmR','HandL','HandR','ShinL','ShinR']
+def number(x):
+    return type(x) in (float,int) and math.isfinite(x)
+def vector(v,n=3):
+    return isinstance(v,list) and len(v)==n and all(number(x) for x in v)
+def lookup(rows,key):
+    return next((m for m in rows if m['id']==key),None)
+def material(opts):
+    name=opts.get('material','cotton')
+    if not isinstance(name,str) or not name.strip():raise ValueError('Material needs a name')
+    props={**MATERIALS.get(name,{}),**opts.get('properties',{})}
+    if set(props)!=set(FIELDS) or any(not number(v) or v<0 or k!='density' and v>1 for k,v in props.items()) or not props['density'] or not props['thickness']:
+        raise ValueError('Specify positive density, thickness in metres and responses between zero and one')
+    color=opts.get('color','#609ead');pattern=opts.get('pattern','solid')
+    if not re.fullmatch('#[0-9a-fA-F]{6}',color) or pattern not in ('solid','stripe','check','dots'):raise ValueError('Choose fabric colour and pattern')
+    return dict(props,name=name,color=color,pattern=pattern)
+def supply(s,opts):
+    if (s.get('activity') or {}).get('textileOperation'):raise ValueError('A hand motion is still in progress')
+    stock=deepcopy(s.get('textiles',dict(seq=0,serial=0,pieces=[],tools=[],seams=[],holds={},events=[])))
+    kind=opts.get('kind','kit')
+    n=opts.get('quantity',1)
+    if type(n)!=int or n<1:raise ValueError('Quantity must be a positive integer')
+    if kind=='fit':
+        item=lookup(stock['pieces'],opts.get('id'))
+        fit={k:opts.get(k,1) for k in ('width','length','depth','scale')}
+        if not item or not all(number(x) and x>0 for x in fit.values()):raise ValueError('Choose a piece and positive dimensions')
+        item['fit']=dict(fit,anchoring=opts.get('anchoring',True) is True)
+        keys=[]
+    elif kind=='kit':keys=[*TOOLS,'panel']
+    elif kind in (*TOOLS,'roll','panel'):keys=[kind]
+    else:raise ValueError('Unknown supply')
+    for i in range(n):
+        for k in keys:
+            stock['serial']+=1
+            at=opts.get('center')
+            if at is not None and not vector(at):raise ValueError('Expected room coordinates')
+            if k in TOOLS:
+                (x,y,z),size,bottom=TOOLS[k]
+                point=at or [1.47+x,.85+y+bottom*(k!='table'),1.48+z]
+                stock['tools'].append(dict(kind=k,id=k+'-'+str(stock['serial']),size=list(size),bottom=bottom,
+                    grip=.012 if k in ('machine','table','scissors') else .004,p=[point[0],point[1]+i*(size[1]+.025),point[2]],
+                    yaw=0,press=0,pitch=.004,thread=12 if k=='thread' else 2 if k in ('machine','needle') else 0,
+                    threadColor=opts.get('threadColor','#b73558')))
+            else:
+                width,length=opts.get('width',.42),opts.get('length',.32)
+                if not all(number(x) and x>0 for x in (width,length)):raise ValueError('Positive metre dimensions required')
+                point=at or [1.26,.89,1.48]
+                stock['pieces'].append(dict(id='cloth-'+str(stock['serial']),width=width,length=length,
+                    material=material(opts),form=k,center=[point[0],point[1]+i*.035,point[2]]))
+    stock['epoch']=uuid.uuid4().hex
+    s['textiles']=stock
+    s['roomRevision']=uuid.uuid4().hex
+
+def point(m,uv):
+    if 'faces' not in m:return None
+    def cross(a,b,c):return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+    for f in m['faces']:
+        a,b,c=[m['uv'][j] for j in f];d=cross(a,b,c)
+        if abs(d)<1e-15:continue
+        w=[x/d for x in (cross(uv,b,c),cross(a,uv,c),cross(a,b,uv))]
+        if min(w)>=-1e-8:return [sum(m['p'][j][axis]*k for j,k in zip(f,w)) for axis in range(3)]
+def choices(s):
+    q=s.get('textiles')
+    if not q or not s.get('silk') or not q.get('observation'):return {}
+    held=[v['id'] for v in q['holds'].values()]
+    take=[x['id'] for x in q['pieces']+q['tools'] if x['id'] not in held]
+    tools=[x['id'] for x in q['tools'] if x['id'] in held and x['kind']!='table']
+    cloth=[x for x in q['pieces'] if x['id'] in held]
+    actions=dict(take_textile=take,move_textile=held,release_textile=held,operate_tool=tools,
+                 wear_textile=[x['id'] for x in cloth],remove_textile=[x['id'] for x in cloth if x.get('anchor')])
+    return {k:v for k,v in actions.items() if v}
+def plan(s,d):
+    q=s['textiles'];key=d['target'];kind=d['action']
+    hand=next((h for h,v in q['holds'].items() if v['id']==key),d.get('hand','right'))
+    if hand not in ('left','right') or hand=='left' and s.get('phoneHeld') or (s.get('fabricHold') or {}).get('hand')==hand:
+        raise ValueError('Choose an available hand')
+    m=lookup(q['pieces'],key);tool=lookup(q['tools'],key)
+    if kind=='take_textile':
+        if hand in q['holds']:raise ValueError('Hand already gripping a piece or tool')
+        uv=d.get('point')
+        if m and not vector(uv,2):raise ValueError('Select a material point in metres')
+        start=point(m,uv) if m else tool['p']
+        if start is None:raise ValueError('Point lies outside the remaining fabric')
+    else:
+        held=q['holds'].get(hand)
+        if not held or held['id']!=key:raise ValueError('No measured grip')
+        start=held['at'];uv=held.get('uv')
+    goal=d.get('destination') if kind=='move_textile' else start
+    yaw=d.get('yaw',(tool or {}).get('yaw',0));pressure=d.get('pressure',1)
+    joint=d.get('joint','Spine')
+    if not vector(goal) or not number(yaw) or not number(pressure) or not 0<=pressure<=1 or joint not in JOINTS:
+        raise ValueError('Invalid grip target, angle, joint or pressure')
+    cmd=dict(action=kind,id=key,hand=hand,start=start,goal=goal,pressure=pressure,joint=joint,yaw=yaw)
+    if m:cmd['uv']=uv
+    if tool:cmd['fromYaw']=tool['yaw']
+    return 1.2+math.dist(start,goal)/.36,cmd
+
+def apply_sample(p,a=None):
+    q=p.get('textiles');cmd=(a or {}).get('textileOperation')
+    if not q:return
+    if cmd:p['textileOperation']=cmd
+    hands=[]
+    for side in ('left','right'):
+        if cmd and cmd['hand']==side:
+            op=cmd;u=p['progress']
+            if op.get('approachSeconds'):
+                u=max(0,(u*op['duration']-op['approachSeconds'])/(op['duration']-op['approachSeconds']))
+            p['textileProgress']=u
+        elif side in q['holds']:
+            held=q['holds'][side];op=dict(action='held',start=held['at'],goal=held['at'],hand=side);u=1
+        else:continue
+        if p.get('grip') and any(h['side']==(1 if side=='left' else -1) for h in p['grip']['hands']):continue
+        pose={'yaw':p['yaw']}
+        mode={'take_textile':'grasp_fabric','release_textile':'release_fabric'}.get(op['action'],'move_fabric')
+        room_fabric.sample(pose,dict(op,action=mode,approachSeconds=0),u)
+        row=pose['grip']['hands'][0]
+        # Use the calibrated 20–49 mm finger opposition range. A tool is
+        # held with the handles apart, leaving mechanical travel to squeeze.
+        target=op.get('id') or q['holds'].get(side,{}).get('id')
+        if lookup(q['tools'],target):
+            if op['action']=='move_textile':
+                theta=math.remainder(op['yaw']-op['fromYaw'],math.tau)*min(1,max(0,(u-.35)/.6))
+                c,d=math.cos(theta),math.sin(theta)
+                for pt in [row['thumb'],*row['fingers']]:
+                    x,z=pt[0]-row['center'][0],pt[2]-row['center'][2]
+                    pt[0]=row['center'][0]+x*c+z*d
+                    pt[2]=row['center'][2]+z*c-x*d
+                x,_,z=row['axis'];row['axis']=[x*c+z*d,0,z*c-x*d]
+            squeeze=0
+            if op['action']=='operate_tool':
+                squeeze=min(1,max(0,(u-.25)/.38),max(0,(1-u)/.24))*op['pressure']
+            half=.017-.007*squeeze
+            if op['action']=='release_textile':half+=.008*min(1,2*u)
+            elif op['action']=='take_textile':half+=.007*(1-row['close'])
+            for i,d in enumerate(row['axis']):
+                change=row['center'][i]+d*half-row['thumb'][i]
+                row['thumb'][i]+=change
+                for finger in row['fingers']:finger[i]-=change
+        hands.append(row)
+    if hands:
+        grip=p.setdefault('grip',dict(id='textiles',held=1,pitch=0,hands=[]))
+        grip['hands'].extend(hands)
+
+def observe(s):
+    q=s.get('textiles')
+    if not q:return {}
+    entries=[]
+    for m in q['pieces']:
+        if not m.get('faces'):continue
+        count=defaultdict(int)
+        for f in m['faces']:
+            for i,j in zip(f,f[1:]+f[:1]):count[tuple(sorted((i,j)))]+=1
+        boundary=sorted({k for edge,n in count.items() if n==1 for k in edge})
+        arms=q.get('observation',{}).get('shoulders',{})
+        landmarks=boundary[::max(1,len(boundary)//6)]
+        for origin in arms.values():landmarks.append(min(boundary,key=lambda i:math.dist(m['p'][i],origin)))
+        entries.append(dict(id=m['id'],parent=m.get('parent'),material=m['material']['name'],color=m['material']['color'],
+            massKg=m['mass'],tension=m.get('tension'),contacts=list(m.get('contacts',{})),anchor=m.get('anchor'),
+            edges=[dict(point=m['uv'][i],xyz=m['p'][i],shoulderMetres={k:round(math.dist(v,m['p'][i]),3) for k,v in arms.items()}) for i in dict.fromkeys(landmarks)]))
+    return dict(units='Room XYZ and original material UV in metres. Only boundary samples shown. Shoulder distance is not proof of reach.',
+        pieces=entries,tools=q['tools'],holds=q['holds'],measured=q.get('observation'),events=q['events'][-5:],
+        joins=[{k:row[k] for k in ('id','kind','a','b','strain') if k in row} for row in q['seams']])
+
+def validate(old,q):
+    if q['epoch']!=old['epoch'] or type(q['seq'])!=int or q['seq']<=old['seq']:return False
+    if type(q['serial'])!=int or q['serial']<old['serial']:return False
+    if not all(isinstance(q.get(k),list) for k in ('pieces','tools','seams','events')):return False
+    if not isinstance(q.get('holds'),dict) or not isinstance(q.get('observation'),dict):return False
+    original={m.get('root',m['id']):m for m in old['pieces']}
+    before={m['id']:m for m in old['pieces']}
+    by_id={m['id']:m for m in q['pieces']}
+    old_tools={t['id']:t for t in old['tools']}
+    tools={t['id']:t for t in q['tools']}
+    ids=[v['id'] for v in q['tools']+q['pieces']+q['seams']]
+    if len(ids)!=len(set(ids)) or not all(re.fullmatch('[a-z]+-[0-9]+',k) for k in ids):return False
+    if tools.keys()!=old_tools.keys() or not before.keys()<=by_id.keys():return False
+    for k,t in tools.items():
+        if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch')):return False
+        if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vy','phase','feedLeft','thread')):return False
+    totals=defaultdict(float)
+    for m in q['pieces']:
+        src=original[m['root']];n=len(m['p'])
+        if any(m[k]!=src[k] for k in ('material','width','length')):return False
+        if m['id']!=m['root'] and (m['parent'] not in by_id or by_id[m['parent']]['root']!=m['root']):return False
+        if not (n==len(m['prev'])==len(m['uv']) and m['faces']):return False
+        if not all(vector(v) for field in ['p','prev'] for v in m[field]):return False
+        if not all(vector(v,2) and -1e-7<=v[0]<=src['width']+1e-7 and -1e-7<=v[1]<=src['length']+1e-7 for v in m['uv']):return False
+        area=0
+        for f in m['faces']:
+            if len(f)!=3 or not all(type(i)==int and 0<=i<n for i in f):return False
+            a,b,c=(m['uv'][i] for i in f)
+            tri=abs((a[0]-b[0])*(a[1]-c[1])-(a[1]-b[1])*(a[0]-c[0]))/2
+            if tri<=1e-15:return False
+            area+=tri
+        if not math.isclose(m['mass'],area*m['material']['density'],abs_tol=1e-10):return False
+        totals[m['root']]+=area
+        if m.get('anchor') and (m['anchor']['joint'] not in JOINTS or not vector(m['anchor']['offset']) or not vector(m['anchor']['uv'],2)):return False
+    if any(not math.isclose(totals[k],m['width']*m['length'],abs_tol=1e-9) for k,m in original.items()):return False
+    for seam in q['seams']:
+        if seam['kind'] not in ('clip','stitch') or seam['tool'] not in tools:return False
+        for ref in (seam['a'],seam['b']):
+            if not vector(ref['uv'],2) or point(by_id[ref['id']],ref['uv']) is None:return False
+    for hand,r in q['holds'].items():
+        if hand not in ('left','right') or not vector(r['at']) or not vector(r['offset']) or not number(r['gap']):return False
+        if r['id'] not in tools and (not vector(r['uv'],2) or point(by_id[r['id']],r['uv']) is None):return False
+    return True
+
+def receive(world,packet):
+    s=world.s;old=s.get('textiles');a=s.get('activity') or {}
+    if not old or not isinstance(packet,dict) or packet.get('revision')!=s['roomRevision']:return False
+    try:
+        q=packet['state'];obs=q['observation']
+        if obs['op']!=a.get('id','') or not validate(old,q):return False
+        cmd=a.get('textileOperation')
+        if cmd and obs.get('complete') is True and not a.get('fabricReceipt'):
+            hand=cmd['hand'];key=cmd['id'];grip=q['holds'].get(hand);op=cmd['action']
+            held=grip and grip['id']==key
+            events=[e for e in q['events'] if e['seq']>cmd['after']]
+            ok=obs.get('effect') is True
+            if op=='release_textile':
+                ok=ok and not grip and any(e['kind']=='released' and e['id']==key for e in events)
+            elif op=='operate_tool':
+                ok=ok and any(row['kind'] in ('cut','stitch','clip','unclipped','unpicked','length','threaded','tape-start') and row.get('source')==key for row in events)
+            elif op=='move_textile':
+                ok=ok and held and math.dist(grip['at'],cmd['goal'])<.06
+            elif op in ('wear_textile','remove_textile'):
+                anchor=lookup(q['pieces'],key).get('anchor')
+                ok=ok and held and (bool(anchor) if op=='wear_textile' else not anchor)
+            else:ok=ok and held and bool(obs['reading']['opposed'])
+            a['fabricReceipt']=dict(ok=bool(ok),outcome=(events[-1]['kind'] if events else op) if ok else 'no measured effect',
+                                      contactDiagnostic=dict(reading=obs.get('reading'),events=events))
+        s['textiles']={k:q[k] for k in ('epoch','serial','seq','pieces','seams','events','observation','holds','tools')}
+        return True
+    except (TypeError,KeyError,IndexError,ValueError,AttributeError,OverflowError):return False

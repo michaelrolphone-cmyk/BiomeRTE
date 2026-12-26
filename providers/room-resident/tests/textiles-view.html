@@ -1,0 +1,33 @@
+<!doctype html><meta charset="utf-8"><canvas id="canvas" data-lite="1"></canvas>
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js","three/addons/":"/three/examples/jsm/"}}</script>
+<script type="module">
+const send=(route,body)=>fetch('/'+route,{method:'POST',body});
+try{
+ const T=await import('three'),{buildBedroom}=await import('/web/bedroom.js'),{inventory,encode}=await import('/web/film.js');
+ const s={textiles:await (await fetch('/stock')).json(),objects:{},actionId:'',progress:0};
+ const scene=new T.Scene(),gl=new T.WebGLRenderer({canvas:document.querySelector('#canvas'),preserveDrawingBuffer:true});
+ gl.setSize(320,240,false);
+ const room=buildBedroom(scene,gl),camera=new T.PerspectiveCamera(44,4/3,.01,10);
+ camera.position.set(1.48,1.55,2.34);camera.lookAt(1.47,.77,1.48);camera.updateMatrixWorld();
+ for(let i=0;i<35;i++)room.update(s,{wall:1+i/45},()=>({joints:{}}),true);
+ const shop=room.textiles.shop,ctx=gl.getContext();
+ const draw=()=>{
+   scene.updateMatrixWorld(true);gl.render(scene,camera);const a=new Uint8Array(320*240*4);
+   ctx.readPixels(0,0,320,240,ctx.RGBA,ctx.UNSIGNED_BYTE,a);return a;
+ };
+ const a=draw(),parts=inventory(scene,{},room);
+ // Isolate the actual workshop geometry for a small CPU-only Cycles test.
+ parts.parts=parts.parts.filter(p=>p.mesh.userData.workshop);
+ const capture=async i=>send(i,await encode(i,camera,1,parts,'rear'));
+ await capture(0);
+ const p=shop.meshes[0].p[0],start=p.clone().add(new T.Vector3(-.05,0,.16));
+ shop.slice(start,start.clone().add(new T.Vector3(.54,0,0)),.01);
+ const scrap=shop.meshes[1];if(!scrap)throw Error('blade missed the draped test panel');
+ for(const v of [...scrap.p,...scrap.prev])v.z+=.115;
+ s.textiles={...shop.snapshot(),seq:shop.seq+1};room.update(s,{wall:2},null,false);
+ const b=draw();await capture(1);
+ let changed=0;
+ for(let i=0;i<a.length;i+=4)if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>30)changed++;
+ await send('done',JSON.stringify({ok:changed>100,changed,triangles:gl.info.render.triangles,version:ctx.getParameter(ctx.VERSION)}));
+}catch(error){await send('done',JSON.stringify({ok:false,message:error.message,stack:error.stack.slice(0,800)}));}
+</script>

@@ -17,6 +17,7 @@ import appearance
 import comfort
 import grasp
 import room_fabric
+import textiles
 import repertoire
 import motor
 import imitation
@@ -125,6 +126,7 @@ def _physical(s,online=True,render=True):
             a.update(photo=['front','rear'],video=['front','rear'])
     if s.get('priorStyle'): a['style_room'].append('previous')
     a.update(room_fabric.choices(s))
+    a.update(textiles.choices(s))
     if s.get('silk'):
         a['pose']=['custom']
         labels=articulation.learned_names(s)
@@ -352,7 +354,15 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         style['lookTarget']=appearance_patch(s,patch)
         if k=='express' and arg=='custom' and decision.get('faceChannels'):
             style['facePlan']=deepcopy(decision['faceChannels'])
-    if k in room_fabric.ACTIONS or cloth_carry:
+    if k in textiles.ACTIONS:
+        dur,cmd=textiles.plan(s,decision)
+        if k=='take_textile':
+            poses=room_fabric.approach(s,cmd)
+            cmd['approachSeconds']=sum(step[3] for step in poses)
+            dur+=cmd['approachSeconds']
+        cmd.update(duration=dur,after=s['textiles']['seq'])
+        style['textileOperation']=cmd
+    elif k in room_fabric.ACTIONS or cloth_carry:
         dur,cmd=room_fabric.plan(s,decision)
         poses=room_fabric.approach(s,cmd)
         travel=sum(step[3] for step in poses)
@@ -505,6 +515,7 @@ def sample(s,now):
         if result.get('silk'):
             result['platform']=grasp.platform(result,result['x'],result['z'])
         room_fabric.apply_sample(result)
+        textiles.apply_sample(result)
         return result
     if 'motionTrack' in a:
         result['motionTrack']=deepcopy(a['motionTrack'])
@@ -567,6 +578,7 @@ def sample(s,now):
     if result.get('silk'):
         result['platform']=grasp.platform(result,result['x'],result['z'])
     room_fabric.apply_sample(result,a)
+    textiles.apply_sample(result,a)
     return result
 
 def reduce_motion(s,now):
@@ -594,7 +606,7 @@ def reduce_motion(s,now):
     if k=='prefer_fit':
         s.setdefault('fitPreferences',{}).setdefault(s['outfit'],{})[t]=a['fitGoal']
         return 'Preferred fit saved for '+t
-    if 'fabricOperation' in a:return k+' '+str((a.get('fabricReceipt') or {}).get('outcome','unconfirmed'))
+    if 'fabricOperation' in a or 'textileOperation' in a:return k+' '+str((a.get('fabricReceipt') or {}).get('outcome','unconfirmed'))
     if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
@@ -1455,7 +1467,7 @@ class World:
                 # drape with the new revision before reporting placement.
                 self.hair_sample=None
             if ('groom' in a or a['action'] in ('style_room', 'switch_lamp','ring_light')
-                    or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS))):
+                    or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS,*textiles.ACTIONS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
         if a.get('manualRoomCommand') or a.get('novaOrigin'):
@@ -1768,7 +1780,7 @@ class World:
                 elif a.get('facePlan'):
                     if not a.get('faceReceipt'):return
                     self.finish(now)
-                elif a.get('fabricOperation'):
+                elif a.get('fabricOperation') or a.get('textileOperation'):
                     # The renderer owns garment and bedding contact. Never mark
                     # a move complete solely because the reach animation ended.
                     receipt=a.get('fabricReceipt')
@@ -2238,6 +2250,8 @@ class World:
                 if s['silk']:
                     import wardrobe_fit
                     p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
+                    if s.get('textiles'):
+                        p['constructedWardrobe']={m['id']:dict(material=m['material'],fit=m.get('fit',{}),worn=bool(m.get('anchor'))) for m in s['textiles']['pieces'] if m.get('article')}
                     p['wardrobeFit']=wardrobe_fit.current(p['outfit'],p.get('wardrobeFitScales'))
             if s['silk']:
                 p['repertoire']=repertoire.summary(s)
@@ -2312,6 +2326,8 @@ class World:
                     if key not in self.s.get('objects',{}) and not entry.get('support'):continue
                     base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
                     p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
+            if 'textiles' in p:
+                p['textiles']=textiles.observe(self.s)
             if 'quiltSurface' in p:
                 p.pop('quiltSurface');p['quilt']=room_fabric.observe(s=self.s)
             p.update(self.appearance(now))
