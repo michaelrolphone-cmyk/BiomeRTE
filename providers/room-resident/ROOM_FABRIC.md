@@ -14,3 +14,5 @@ Owner Fabric Grab uses the same pointer controls as clothing. The source ray-pic
 - `node --test tests/room-fabric.test.mjs`
 - With the project's enrolled rig pointed to by `PORTRAIT_PACK`, use `PYTHONPATH=. python3 tests/qualify_room_fabric.py` and `PYTHONPATH=. python3 tests/qualify_room_fabric_drape.py`. These use temporary native Worlds, not an operational resident. One exercises manual commands while the reasoning brain stays paused; the other isolates cloth landing on her actual clothes and body.
 - `python3 tests/qualify_room_fabric_raster.py` renders the original mesh in a temporary local-only headless WebGL session and compares rest, lift and release pixels. `CHROME` can select the local executable.
+
+See [Fabric and sewing](TEXTILES.md) for new material, tool, fitting and qualification details.
