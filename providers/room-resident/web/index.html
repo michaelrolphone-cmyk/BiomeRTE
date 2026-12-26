@@ -313,7 +313,7 @@
         <label>Add trained model, saved checkpoint or downloaded adapter <select id="training-hf-stack-model"></select></label>
         <button id="training-hf-stack-add" type="button" disabled>Add layer</button>
         <div id="training-hf-stack-rows" aria-label="Ordered LoRA layers"></div>
-        <p>Strength 1 is the original weight, 0 removes influence. Disable a layer to retain it without using it. When prompt triggers are enabled, trained trigger words and any supplied imported trigger words are prefixed in this order before the generation prompt.</p>
+        <p>Strength 1 is the original weight, 0 removes its numeric adapter effect. An enabled layer still contributes its trigger; disable a layer to omit both its adapter and trigger. When prompt triggers are enabled, trained trigger words and any supplied imported trigger words are prefixed in this order before the generation prompt.</p>
         <button id="training-hf-save" type="button" disabled>Save shared LoRA stack</button>
         <p id="training-hf-receipt" role="status" aria-live="polite"></p>
         <h3>Hugging Face LoRAs</h3>

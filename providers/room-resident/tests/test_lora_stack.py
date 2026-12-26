@@ -146,8 +146,9 @@ class OrderedAdapterStack(unittest.TestCase):
                dict(kind="trained",scale=.4,trigger="form"),
                dict(kind="trained",scale=0,trigger="zero")]
         prefix=hf_loras.combined_trigger("face",stack)
-        self.assertEqual(prefix,"form, face, style")
+        self.assertEqual(prefix,"form, face, style, zero")
         body="Original wording.\n\nObserved neutral scene."
-        self.assertEqual(effective_prompt(body,prefix,True),"form, face, style, "+body)
+        self.assertEqual(effective_prompt(body,prefix,True),"form, face, style, zero, "+body)
         self.assertEqual(effective_prompt(body,prefix,False),body)
         self.assertEqual(hf_loras.combined_trigger("unused",[]),"")
+        self.assertTrue(hf_loras.primary_enabled(dict(adapterStack=[dict(kind="primary",enabled=True,scale=0)])))

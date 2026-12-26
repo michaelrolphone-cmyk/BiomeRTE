@@ -234,14 +234,13 @@ def adapter_weight(value):
 
 def primary_enabled(settings):
     stack=settings.get("adapterStack")
-    return stack is None or any(r["kind"]=="primary" and r.get("enabled",True) and r["scale"]!=0 for r in stack)
+    return stack is None or any(r["kind"]=="primary" and r.get("enabled",True) for r in stack)
 
 
 def combined_trigger(primary,stack):
     if stack is None:return primary
     tokens=[]
     for row in stack:
-        if row["scale"]==0:continue
         token=primary if row["kind"]=="primary" else row.get("trigger","")
         if token and token not in tokens:tokens.append(token)
     return ", ".join(tokens)
