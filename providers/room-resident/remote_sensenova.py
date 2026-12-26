@@ -39,6 +39,59 @@ def bootstrap_bundle():
             tar.add(Path(__file__).with_name(name),arcname=name,recursive=False)
     return b.getvalue()
 
+def bootstrap_launch_command(remote):
+    # Do not background "cd && nohup" as a compound command: that shell
+    # retains the SSH channel's descriptors. Redirect the entire child.
+    worker='if mkdir bootstrap-started 2>/dev/null; then printf "%s\n" "$$" > bootstrap.pid; exec bash sensenova_remote_bootstrap.sh > bootstrap.log 2>&1; fi'
+    return "cd "+shlex.quote(remote)+" && { nohup bash -c "+shlex.quote(worker)+" >/dev/null 2>&1 </dev/null & }"
+
+def bootstrap_status_command(remote):
+    return ("cd "+shlex.quote(remote)+" && if [ -f ready.json ]; then cat ready.json; "
+            "elif [ -f done ]; then printf 'failed '; cat done; "
+            'elif [ -s bootstrap.pid ]; then if kill -0 "$(cat bootstrap.pid)" 2>/dev/null; then printf running; else printf exited; fi; '
+            "elif [ -d bootstrap-started ]; then printf launching; else printf not-started; fi")
+
+def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
+    """One idempotent public setup job; lost SSH acknowledgement is not build failure."""
+    transient=(subprocess.TimeoutExpired,OSError,vast.CloudUnavailable)
+    def launch():
+        check()
+        try:send(ssh,bootstrap_launch_command(remote))
+        except transient:pass # inspect durable launch/exit/ready evidence
+    def public_log():
+        check()
+        try:log=send(ssh,"cd "+shlex.quote(remote)+" && cat bootstrap.log",timeout=12).decode(errors="replace")
+        except transient:return ""
+        import re
+        return re.sub(r"https?://[^\s]+?\?[^\s]+","[redacted public download query]",log)
+    launch()
+    last=None
+    while True:
+        check()
+        try:output=send(ssh,bootstrap_status_command(remote)).strip()
+        except transient:
+            if last!="connection-delayed":progress("connection-delayed");last="connection-delayed"
+            wait(2);continue
+        if output.startswith(b"{"):
+            receipt=json.loads(output)
+            if receipt.get("event")!="ready" or receipt.get("mode")!="official-split-one-shot":raise ValueError("Unexpected SenseNova readiness receipt")
+            progress(dict(state="complete",publicBootstrapLog=public_log()))
+            return receipt
+        if output.startswith(b"failed ") or output==b"exited":
+            # Only public installation/build logs, never inference input. Do
+            # not delay an actual account-floor stop to collect diagnostics.
+            progress(dict(state="failed",exit=output.decode(errors="replace"),publicBootstrapLog=public_log()))
+            raise vast.CloudUnavailable("SenseNova setup process failed; public bootstrap receipt saved")
+        state=output.decode(errors="replace")
+        if state not in ("running","launching","not-started"):raise ValueError("Unexpected SenseNova bootstrap state")
+        if state!=last:progress(state);last=state
+        if state=="not-started":
+            # A successful read proves the worker has not acquired its
+            # launch marker. The worker's mkdir is atomic even if two SSH
+            # requests overlap, so no duplicate build or model download.
+            launch()
+        wait(2)
+
 def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
@@ -63,16 +116,13 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
         check();send(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",bootstrap_bundle())
         config=json.dumps(dict(contextTokens=context_tokens)).encode()
         send(ssh,"cd "+remote+" && cat > session-config.json",config)
-        send(ssh,"cd "+remote+" && nohup bash sensenova_remote_bootstrap.sh > bootstrap.log 2>&1 </dev/null &")
-        while True:
-            check()
-            output=send(ssh,"cd "+remote+" && if [ -f ready.json ]; then cat ready.json; elif [ -f done ]; then printf 'failed '; cat done; fi").strip()
-            if output.startswith(b"failed"):raise vast.CloudUnavailable("SenseNova setup failed; see setup receipt")
-            if output:
-                receipt=json.loads(output)
-                if receipt.get("event")!="ready" or receipt.get("mode")!="official-split-one-shot":raise ValueError("Unexpected SenseNova readiness receipt")
-                save(status="ready",readiness=receipt);break
-            lease.stop.wait(2)
+        def progress(value):
+            if isinstance(value,dict):
+                if value["state"]=="failed":save(bootstrapFailure=value)
+                else:save(bootstrapLog=value)
+            else:save(bootstrapState=value)
+        receipt=await_bootstrap(ssh,remote,check,lease.stop.wait,progress)
+        save(status="ready",readiness=receipt)
         while True:
             check();lease.stop.wait(1)
     except (KeyboardInterrupt,vast.CloudUnavailable) as exc:

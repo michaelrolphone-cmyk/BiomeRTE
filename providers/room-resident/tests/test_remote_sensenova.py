@@ -48,6 +48,35 @@ class RemoteSenseNova(unittest.TestCase):
         self.assertIsNone(lan.owner_route("GET","/api/sensenova/shadow"))
         self.assertEqual(lan.owner_route("GET","/api/sensenova/rented"),"owner")
         self.assertIsNone(lan.owner_route("POST","/api/sensenova/rented"))
+class BootstrapTransport(unittest.TestCase):
+    def test_actual_background_shell_returns_promptly_and_launches_once(self):
+        import subprocess,time
+        with tempfile.TemporaryDirectory() as directory:
+            p=Path(directory);(p/"sensenova_remote_bootstrap.sh").write_text("echo started >> runs\nsleep 3\necho 0 > done\n")
+            command=remote.bootstrap_launch_command(str(p))
+            subprocess.run(["bash","-c",command],capture_output=True,check=True,timeout=1)
+            subprocess.run(["bash","-c",command],capture_output=True,check=True,timeout=1)
+            end=time.monotonic()+8
+            while not (p/"done").exists() and time.monotonic()<end:time.sleep(.1)
+            self.assertTrue((p/"done").exists());self.assertEqual((p/"runs").read_text().splitlines(),["started"])
+    def test_lost_launch_ack_and_status_read_do_not_abort_work(self):
+        import subprocess
+        ready=b'{"event":"ready","mode":"official-split-one-shot"}'
+        values=[subprocess.TimeoutExpired("launch",30),subprocess.TimeoutExpired("read",30),b"running",ready,b"public setup completed"]
+        progress=[]
+        with patch("remote_sensenova.send",side_effect=values) as send:
+            result=remote.await_bootstrap(["ssh"],"/workspace/test",lambda:None,lambda _:None,progress.append)
+        self.assertEqual(result["event"],"ready");self.assertEqual(send.call_count,5);self.assertEqual(progress[-1]["publicBootstrapLog"],"public setup completed")
+        self.assertIn("connection-delayed",progress);self.assertIn("running",progress)
+        self.assertEqual(sum("nohup" in c.args[1] for c in send.call_args_list),1)
+    def test_actual_exit_collects_public_log_before_failure(self):
+        progress=[]
+        with patch("remote_sensenova.send",side_effect=[b"",b"failed 2",b"ninja stopped: compiler failure"]) as send:
+            with self.assertRaisesRegex(vast.CloudUnavailable,"public bootstrap receipt"):
+                remote.await_bootstrap(["ssh"],"/workspace/test",lambda:None,lambda _:None,progress.append)
+        self.assertEqual(progress[-1]["exit"],"failed 2");self.assertIn("compiler failure",progress[-1]["publicBootstrapLog"])
+        self.assertEqual(send.call_count,3)
+
 class RemoteSenseNovaOwnerBoundary(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
