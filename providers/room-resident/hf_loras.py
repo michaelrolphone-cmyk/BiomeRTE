@@ -126,6 +126,9 @@ class Library:
                 v["model"]=model
             elif kind=="imported":
                 v["id"]=check_id(row.get("id"))
+                token=row.get("trigger","")
+                if not isinstance(token,str):raise ValueError("Imported adapter trigger must be text")
+                if token.strip():v["trigger"]=token.strip()
                 if enabled:self.selection([dict(id=v["id"],scale=scale)])
             else:raise ValueError("Choose a recognized adapter layer")
             out.append(v)
@@ -147,17 +150,19 @@ class Library:
         out.extend(dict(kind="imported",id=uid,scale=scale,enabled=True) for uid,scale in imported.items() if uid not in seen)
         return out
 
-    def resolve_stack(self,selection,weight):
-        settings=self.settings()
+    def resolve_stack(self,selection,weight,*,settings=None,imported_override=True):
+        settings=self.settings() if settings is None else settings
         if "adapterStack" not in settings:return None
-        rows=self.reconcile_stack(settings["adapterStack"],selection,weight)
+        rows=self.reconcile_stack(settings["adapterStack"],selection,weight) if imported_override else settings["adapterStack"]
         from auto_media_pipeline import adapter_spec
         from mflux_jobs import Jobs,checkpoints
         trainer=Jobs(self.root.parent);resolved=[]
         for row in rows:
             if not row.get("enabled",True):continue
             kind=row["kind"];out=dict(kind=kind,scale=row["scale"])
-            if kind=="imported":out["id"]=row["id"]
+            if kind=="imported":
+                out["id"]=row["id"]
+                if row.get("trigger"):out["trigger"]=row["trigger"]
             elif kind=="trained":
                 spec=adapter_spec(self.root.parent,row["model"])
                 run=spec.get("lora") or spec.get("checkpointTrain")
@@ -200,8 +205,8 @@ class Library:
             if "trainedAdapterWeight" in spec:
                 result["trainedAdapterWeight"]=adapter_weight(spec["trainedAdapterWeight"])
             if "defaultModel" in spec:
-                from auto_media_pipeline import adapter_spec
-                value=spec["defaultModel"];adapter_spec(self.root.parent,value)
+                value=spec["defaultModel"]
+                if not isinstance(value,str):raise ValueError("Choose a default model")
                 result["defaultModel"]=value
             if "adapterStack" in spec:
                 rows=self.normalize_stack(spec["adapterStack"])
@@ -211,6 +216,9 @@ class Library:
                 if primary:result["trainedAdapterWeight"]=primary["scale"]
             elif "adapterStack" in result and ("importedLoras" in spec or "trainedAdapterWeight" in spec):
                 result["adapterStack"]=self.reconcile_stack(result["adapterStack"],result["importedLoras"],result["trainedAdapterWeight"])
+            if ("defaultModel" in spec or "adapterStack" in spec) and primary_enabled(result):
+                from auto_media_pipeline import adapter_spec
+                adapter_spec(self.root.parent,result["defaultModel"])
             atomic_json(self.root/"transform-settings.json",result)
         return result
     def snapshot(self,selection,path):
@@ -224,10 +232,16 @@ def adapter_weight(value):
     if type(value) not in (int,float) or not math.isfinite(value):raise ValueError("Trained adapter weight must be a finite number")
     return value
 
+def primary_enabled(settings):
+    stack=settings.get("adapterStack")
+    return stack is None or any(r["kind"]=="primary" and r.get("enabled",True) and r["scale"]!=0 for r in stack)
+
+
 def combined_trigger(primary,stack):
     if stack is None:return primary
     tokens=[]
     for row in stack:
+        if row["scale"]==0:continue
         token=primary if row["kind"]=="primary" else row.get("trigger","")
         if token and token not in tokens:tokens.append(token)
     return ", ".join(tokens)

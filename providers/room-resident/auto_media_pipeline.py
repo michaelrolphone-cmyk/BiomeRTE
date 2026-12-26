@@ -100,14 +100,15 @@ def model_choices(data):
         try:trainer.adapter(key);final=True
         except (OSError,ValueError):pass
         if final or saved:
-            result.append(dict(value=key+":latest",label=label+" · follow latest usable weights"))
-        if final:result.append(dict(value=key+":final",label=label+" · final adapter"))
-        result.extend(dict(value=key+":"+str(step),label=label+" · checkpoint "+str(step)) for step,_,_ in reversed(saved))
+            result.append(dict(value=key+":latest",label=label+" · follow latest usable weights",trigger=j.get("trigger","")))
+        if final:result.append(dict(value=key+":final",label=label+" · final adapter",trigger=j.get("trigger","")))
+        result.extend(dict(value=key+":"+str(step),label=label+" · checkpoint "+str(step),trigger=j.get("trigger","")) for step,_,_ in reversed(saved))
     actual=adapter_spec(data)
     current=(actual.get("lora","")+":final" if actual.get("lora") else
              actual.get("checkpointTrain","")+":"+str(actual["checkpointStep"]) if actual.get("checkpointTrain") else "base")
-    label=next((row["label"] for row in result if row["value"]==current),"base model")
-    return [dict(value="auto",label="Automatic — newest usable model ("+label+")"),
+    resolved=next((row for row in result if row["value"]==current),dict(label="base model",trigger=""))
+    label=resolved["label"]
+    return [dict(value="auto",label="Automatic — newest usable model ("+label+")",trigger=resolved.get("trigger","")),
             dict(value="base",label="Base model (no trained adapter)"),*result]
 
 def queue_ready(world,data,*,handoff=None):
@@ -130,15 +131,16 @@ def queue_ready(world,data,*,handoff=None):
                     if job["sourceCaptureId"]!=uid or not job.get("autoPipeline"):raise ValueError("Pipeline receipt conflict")
                     if job["status"] in ("queued","waiting","running"):jobs.ensure_worker()
                 else:
-                    selection=jobs.external_loras.settings()["defaultModel"]
-                    adapter=adapter_spec(data,selection)
+                    from hf_loras import primary_enabled
+                    owner_settings=jobs.external_loras.settings()
+                    adapter=adapter_spec(data,owner_settings["defaultModel"]) if primary_enabled(owner_settings) else {}
                     spec=dict(requestId=key,variant="rendered",autoPipeline=True,useControls=bool(plan.get("autoPipelineControls")),**adapter)
                     # The source has no transform receipt yet. Adopt the
                     # current production backend at admission without altering
                     # the existing immutable capture or previously queued jobs.
                     if plan["kind"]=="video":
                         spec.update(videoBackend="rented-wan",productionVideo=True,referenceMotion="depth",appearanceKeyframes=True)
-                    job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec)
+                    job=(jobs.queue_video if plan["kind"]=="video" else jobs.queue_photo)(world.db,uid,spec,owner_settings=owner_settings)
                     if job["id"]!=key:raise ValueError("Pipeline receipt conflict")
                 plan["autoPipelineQueued"]=True
                 world.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(",",":")),uid))

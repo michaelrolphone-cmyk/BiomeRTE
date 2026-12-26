@@ -302,17 +302,20 @@
      <p id="training-recaption-progress" aria-live="polite"></p>
    </section>
   </section>
-      <details id="training-hf-panel" class="media-hf-panel training-run-panel">
-        <summary>LoRAs — shared transform settings</summary>
-        <label>Default photo and video model <select id="training-hf-default-model" disabled><option value="auto">Automatic — newest usable model</option></select></label>
-        <p>Applies to both your captures and the resident's captures when final conversion is queued. Choose a model to follow its latest weights, or pin an exact final adapter or checkpoint. Existing conversion jobs keep their original model.</p>
+      <details id="training-hf-panel" class="media-hf-panel training-run-panel" open>
+        <summary>LoRA stack — all photo and video generation</summary>
+        <p id="training-hf-unified">Build one saved stack of trained or imported adapters. Each layer has its own enable switch, strength and order. This applies to both your and Sophia’s future captures when conversion is queued.</p>
+        <label>Default model slot <select id="training-hf-default-model" disabled><option value="auto">Automatic — newest usable model</option></select></label>
+        <p>The default slot can follow the latest weights or pin a checkpoint. Disable it in the stack below to use only the additional layers. Existing queued jobs keep their original settings.</p>
         <label>Default model weight <input id="training-hf-trained-weight" type="number" step="any" value="1" disabled></label>
         <h4>Ordered LoRA layers</h4>
-        <p>Applied top to bottom to new photo and Z-Image video transformations. Choose Base model above to omit the default trained adapter. An explicit checkpoint test replaces that default slot. Native Wan uses its own model, not these adapters.</p>
-        <label>Add trained adapter <select id="training-hf-stack-model"></select></label>
-        <button id="training-hf-stack-add" type="button" disabled>Add to ordered layers</button>
+        <p>Layers load top to bottom. Standard LoRA updates are additive, so changing their order may not visibly change the result. Wan uses the combined Z-Image appearance anchors, not incompatible Z-Image weights in its video model.</p>
+        <label>Add trained model, saved checkpoint or downloaded adapter <select id="training-hf-stack-model"></select></label>
+        <button id="training-hf-stack-add" type="button" disabled>Add layer</button>
         <div id="training-hf-stack-rows" aria-label="Ordered LoRA layers"></div>
-        <p>Applies to the selected trained model or checkpoint in future photo and video transformations. 1 is the original weight; 0 removes its influence.</p>
+        <p>Strength 1 is the original weight, 0 removes influence. Disable a layer to retain it without using it. When prompt triggers are enabled, trained trigger words and any supplied imported trigger words are prefixed in this order before the generation prompt.</p>
+        <button id="training-hf-save" type="button" disabled>Save shared LoRA stack</button>
+        <p id="training-hf-receipt" role="status" aria-live="polite"></p>
         <h3>Hugging Face LoRAs</h3>
         <label>Hugging Face repository, folder or .safetensors URL <input id="training-hf-url" type="url" value="https://huggingface.co/Alex995647/loras-z-image-turbo/tree/main" placeholder="https://huggingface.co/owner/model/tree/main"></label>
         <button id="training-hf-browse" type="button">List adapter files</button>
@@ -320,10 +323,9 @@
         <label>Adapter file <select id="training-hf-files" disabled></select></label>
         <button id="training-hf-import" type="button" disabled>Download selected LoRA</button>
         <p id="training-hf-status" role="status"></p>
-        <p>Choose downloaded adapters and strengths once for all future manual and automatic photo/video transformations. Already queued jobs retain their original settings.</p>
+        <p>Downloaded adapters appear in the Add layer picker above. Downloading does not enable any adapter. Native Z-Image compatibility is checked when applied.</p>
         <div id="training-hf-rows"></div>
-        <button id="training-hf-save" type="button" disabled>Save shared LoRA settings</button>
-        <p id="training-hf-receipt" role="status" aria-live="polite"></p>
+
       </details>
 
   <section id="training-groups" class="training-run-panel" aria-labelledby="training-groups-title">
@@ -554,7 +556,7 @@
           <option value="rented-wan">Rented GPU — native Wan video-to-video (RGB, no Z-Image LoRA)</option>
         </select></label>
         <p class="muted">One rented video renderer at a time. Training and decision rentals can run independently.</p>
-        <p>Rented tests otherwise wait for the active rental to finish. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Native Wan does not use Z-Image LoRAs; the selected LoRA and controls apply on Mac fallback.</p>
+        <p>Rented tests otherwise wait for the active rental to finish. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Production Wan uses the Z-Image stack on generated appearance anchors and its own model for motion. The direct RGB Wan comparison does not generate those anchors. The same LoRA stack applies on Mac fallback.</p>
         <div id="media-ray-test" hidden>
           <label><input type="checkbox" id="media-video-ray-first"> Ray trace the captured scene before inference</label>
           <label>Ray quality <select id="media-video-ray-quality"><option value="photo">Photo quality</option><option value="video">Existing video quality</option></select></label>

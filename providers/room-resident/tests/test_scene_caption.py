@@ -32,15 +32,15 @@ class SceneDescription(unittest.TestCase):
         self.assertEqual(j["scenePrompt"],custom)
         self.jobs.save_scene_prompt(dict(prompt="Changed scene instruction while queued"))
         self.assertEqual(self.photo()["scenePrompt"],custom)
-        j=self.jobs.change(j["id"],trigger="fixture")
+        j=self.jobs.change(j["id"],trigger="form, face, imported",triggerPrefix="form, face, imported")
         self.jobs.save_prompt(dict(text="Changed default while queued",includeTrigger=False))
-        def describe(service,images,on_admitted,prompt):
+        def describe(service,images,on_admitted,prompt,*,priority,on_wait):
             self.assertEqual(prompt,custom);self.assertEqual(images,[self.ray]);on_admitted()
             self.assertEqual(self.jobs.read(j["id"])["stage"],"Qwen describing ray-traced source")
             return "A blue rectangular panel against a plain background."
         with patch.object(training_caption,"describe_scene",side_effect=describe) as call:
             result=prepare_scene_description(self.jobs,j)
-            self.assertEqual(result["prompt"],"fixture, Original base prompt\n\nA blue rectangular panel against a plain background.")
+            self.assertEqual(result["prompt"],"form, face, imported, Original base prompt\n\nA blue rectangular panel against a plain background.")
             self.assertEqual(result["sceneDescription"],"A blue rectangular panel against a plain background.")
             self.assertEqual(call.call_count,1)
             # Simulate restart after description, before MFLUX.
@@ -54,6 +54,7 @@ class SceneDescription(unittest.TestCase):
         publish(self.jobs,result)
         item=roll.items(self.db,j["id"])
         self.assertEqual(item["sceneDescription"],result["sceneDescription"]);self.assertEqual(item["generationPrompt"],result["prompt"])
+        self.assertEqual(item["triggerPrefix"],"form, face, imported")
 
     def test_raw_comparison_and_existing_receipts_unmodified(self):
         j=self.photo(variant="raw")
@@ -65,7 +66,7 @@ class SceneDescription(unittest.TestCase):
 
     def test_cancel_and_empty_caption_do_not_start_conversion(self):
         j=self.photo()
-        def cancel(service,images,on_admitted,prompt):
+        def cancel(service,images,on_admitted,prompt,*,priority,on_wait):
             on_admitted();self.jobs.stop_job(j["id"]);return "A blue panel"
         with patch.object(training_caption,"describe_scene",side_effect=cancel),self.assertRaises(Stopped):
             prepare_scene_description(self.jobs,j)
@@ -89,7 +90,7 @@ class SceneDescription(unittest.TestCase):
         self.jobs.save_scene_prompt(dict(prompt="New video instruction"))
         self.assertEqual(self.jobs.queue_video(self.db,source,dict(requestId=key,variant="rendered"))["scenePrompt"],"Describe the moving panel")
         self.assertEqual(self.jobs.queue_video(self.db,source,dict(requestId="9"*32,variant="rendered"))["scenePrompt"],"New video instruction")
-        def describe(service,images,on_admitted,prompt):
+        def describe(service,images,on_admitted,prompt,*,priority,on_wait):
             self.assertEqual(prompt,"Describe the moving panel")
             path=self.jobs.folder(key)/"source"
             self.assertEqual(images,[(path/f"{i:06d}.png").read_bytes() for i in (0,2,4)])

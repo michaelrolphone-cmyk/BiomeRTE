@@ -16,7 +16,7 @@ def backend(value):
 
 def adapter_path(jobs,job):
     if job.get("checkpointTrain"):return jobs.folder(job["id"])/"checkpoint-adapter.safetensors"
-    if job.get("productionVideo") and (jobs.folder(job["id"])/"production-primary.safetensors").is_file():
+    if (jobs.folder(job["id"])/"production-primary.safetensors").is_file():
         return jobs.folder(job["id"])/"production-primary.safetensors"
     if job.get("lora"):return Jobs(jobs.data).adapter(job["lora"])
     return None
@@ -101,7 +101,7 @@ def prepare_reference_motion(jobs,job,check):
 def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
-    fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
+    fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText","triggerPrefix",
             "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt","wanWindowPolicy","rayKeyframes")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"

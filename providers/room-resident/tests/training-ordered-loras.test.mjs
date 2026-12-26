@@ -50,3 +50,30 @@ $('stack-rows').children[0].children[1].children[0].checked=false;
 $('stack-rows').children[0].children[1].children[0].onchange();await $('save').onclick();
 assert.equal(settings.adapterStack[0].enabled,false);
 console.log('PASS trained adapter stack, ordered move, strength, disabling, persisted reopening');
+
+// Production unified stack: a single picker covers both trained and imported,
+// including independent enable/strength and no duplicate catalogue switches.
+ids['training-hf-unified']=new Element('p');
+settings={importedLoras:[],trainedAdapterWeight:1,defaultModel:'auto'};
+const unified=mountImportedLoras(api);await unified.refresh();
+assert.equal($('stack-rows').children.length,1);
+$('stack-rows').children[0].children[1].children[0].checked=false;
+$('stack-rows').children[0].children[1].children[0].onchange();
+$('stack-model').value=savedModel;$('stack-add').onclick();
+$('stack-model').value='imported:'+id;$('stack-add').onclick();
+$('stack-rows').children[1].children[2].children[0].valueAsNumber=.5;
+$('stack-rows').children[1].children[2].children[0].oninput();
+$('stack-rows').children[2].children[2].children[0].valueAsNumber=.75;
+$('stack-rows').children[2].children[2].children[0].oninput();
+$('stack-rows').children[2].children[3].children[0].value='style_word';
+$('stack-rows').children[2].children[3].children[0].oninput();
+await $('save').onclick();
+assert.deepEqual(settings.adapterStack.map(x=>[x.kind,x.enabled,x.scale]),[['primary',false,1],['trained',true,.5],['imported',true,.75]]);
+assert.deepEqual(settings.importedLoras,[{id,scale:.75}]);
+assert.equal(settings.adapterStack[2].trigger,'style_word');
+const unifiedRestored=mountImportedLoras(api);await unifiedRestored.refresh();
+assert.equal($('stack-rows').children[0].children[1].children[0].checked,false);
+assert.equal($('stack-rows').children[2].children[2].children[0].value,'0.75');
+assert.equal($('stack-rows').children[2].children[3].children[0].value,'style_word');
+assert.equal($('rows').children[0].children.length,2);
+console.log('PASS unified trained/imported picker, disabled default, independent strengths and persistence');
