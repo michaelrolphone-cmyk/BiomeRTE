@@ -134,7 +134,11 @@ class CaptureTests(unittest.TestCase):
             phone.capture_stream.take.return_value=(name,720,1280,b"invalid",b"\xff\xd8pixels\xff\xd9")
             phone.poll()
             payload=call.call_args.args[3]
-            self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"\xff\xd8pixels\xff\xd9" if name.startswith(bridge.handset.APP) else b"")
+            self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"")
+        phone.capture_stream.take.return_value=(bridge.handset.APP+"/.Activity",720,1280,b"<hierarchy></hierarchy>",b"\xff\xd8pixels\xff\xd9")
+        phone.poll()
+        payload=call.call_args.args[3]
+        self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"\xff\xd8pixels\xff\xd9")
 
     def test_window_focus_matches_stream_component(self):
         for activity in (".Home", "com.example.Home", "com.other.Home"):

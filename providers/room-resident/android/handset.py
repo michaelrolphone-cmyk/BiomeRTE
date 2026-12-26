@@ -17,11 +17,19 @@ PLAY = "com.android.vending"
 TIKTOK = ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
 PACKAGE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 KEYS = {"back": "BACK", "home": "HOME", "enter": "ENTER", "recent": "APP_SWITCH", "delete": "DEL"}
-SECRET = re.compile(r"\bpassword\b|\bpasscode\b|one.time.(?:code|pin|password)|"
-                    r"(?:verification|security|authenticator).?code|"
-                    r"\b(?:pin|otp|cvv|cvc|2fa)\b|credit.card|card.number|recovery.phrase", re.I)
-AUTH = re.compile(r"accounts\.google\.com|email or phone|choose an account|"
-                  r"sign in (?:to|with) google|verify (?:it.s|that it.s) you", re.I)
+SECRET_FIELD = re.compile(r"\bpassword\b|\bpasscode\b|one.time.(?:code|pin|password)|"
+                          r"(?:verification|security|authenticator).?code|"
+                          r"\b(?:pin|otp|cvv|cvc|2fa)\b|credit.card|card.number|recovery.phrase", re.I)
+AUTH_PROMPT = re.compile(r"email or phone|choose an account|"
+                         r"verify (?:it.s|that it.s) you|verify your identity|"
+                         r"enter (?:your |the )?(?:password|passcode|verification code|security code|one.time code|pin|otp)",re.I)
+AUTH_ACTIVITY = re.compile(r"ChooseAccount|AccountPicker|AddAccount|SignInActivity|"
+                           r"CredentialManager|ConfirmDeviceCredential|GrantCredentials|"
+                           r"(?:^|[.$/])Login(?:Activity)?(?:$|[.$/])",re.I)
+SECRET_VALUE = re.compile(r"\b(?:verification|security|authentication|authenticator|login|sign.in|one.time|recovery)\s+(?:code|pin|password|phrase)\s*(?:is|:|=)\s*\S{4,}|"
+                           r"\b(?:your\s+)?(?:otp|pin|passcode|password)\s*(?:is|:|=)\s*\S{4,}|"
+                           r"\b\d{4,12}\s+(?:is\s+)?(?:your|the)\s+[^\n]{0,30}(?:verification|security|authentication|login|sign.in|one.time)\s+code\b",re.I)
+ACCOUNT_IDENTITY = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 STATUS = re.compile(r"clock|status_bar|battery|mobile_signal|wifi_signal|system_icons|"
                     r"statusIcons|network_speed|notification_icon|signal_cluster", re.I)
 
@@ -46,26 +54,27 @@ def packages(adb):
 def focus(adb):
     windows = adb("shell", "dumpsys", "window", "displays").decode(errors="replace")
     for key in ("mCurrentFocus", "mFocusedApp"):
-        match = re.search(r"\b" + key + r"=[^\n]*?\bu\d+\s+([\w.]+/[\w.$]+)", windows)
-        if match and PACKAGE.fullmatch(match[1].partition("/")[0]):
-            # Match ComponentName.flattenToShortString from the Play stream.
-            package, _, activity = match[1].partition("/")
-            if activity.startswith(package + "."):
-                return package + "/" + activity[len(package):]
-            return match[1]
+        line=re.search(r"\b"+key+r"=([^\n]*)",windows)
+        if not line:continue
+        match=re.search(r"\bu\d+\s+([\w.]+/[\w.$]+)",line[1])
+        if not match or not PACKAGE.fullmatch(match[1].partition("/")[0]):
+            # The actual focus can be a system window with no Activity
+            # component. Do not call the underlying resumed app foreground.
+            return ""
+        package, _, activity = match[1].partition("/")
+        if activity.startswith(package + "."):
+            return package + "/" + activity[len(package):]
+        return match[1]
     return ""
 
 
 def authentication(component):
-    package, _, activity = component.partition("/")
-    return (package in ("com.google.android.gsf.login", "com.google.android.setupwizard",
-                        "com.google.android.gms", "com.android.managedprovisioning")
-            or bool(re.search(r"ChooseAccount|AccountPicker|AddAccount|SignInActivity|"
-                              r"CredentialManager|ConfirmDeviceCredential|GrantCredentials", activity, re.I)))
+    _, _, activity=component.partition("/")
+    return bool(AUTH_ACTIVITY.search(activity))
 
 
-def hierarchy(xml, width, height):
-    """Only labels and visible hit points leave the bridge, never the raw hierarchy."""
+def hierarchy_root(xml):
+    """Parse the validated native hierarchy; never publish its raw contents."""
     if not xml or len(xml) > 4_000_000 or b"<!DOCTYPE" in xml:
         raise Declined("Android UI hierarchy unavailable")
     # Android writes a status line after the hierarchy and may prepend
@@ -73,8 +82,14 @@ def hierarchy(xml, width, height):
     start, end = xml.find(b"<hierarchy"), xml.rfind(b"</hierarchy>")
     if start < 0 or end <= start:
         raise Declined("Android UI hierarchy unavailable")
-    root = ET.fromstring(xml[start:end+len(b"</hierarchy>")])
+    return ET.fromstring(xml[start:end+len(b"</hierarchy>")])
+
+
+def hierarchy(xml, width, height, *, root=None):
+    """Only labels and visible hit points leave the bridge, never the raw hierarchy."""
+    root=hierarchy_root(xml) if root is None else root
     rows = {}
+    auth_prompt=editable_visible=account_choice=account_identity=False
     for node in root.iter("node"):
         a = node.attrib
         ident = a.get("resource-id", "").split("/")[-1]
@@ -88,12 +103,21 @@ def hierarchy(xml, width, height):
         text = raw.strip() or description or hint
         detail = ' '.join([ident.replace('_', ' '), description, a.get("hint", ""),
                            a.get("hint-text", ""), raw])
-        if (a.get("password") == "true" or SECRET.search(detail) or AUTH.search(detail)
-                or authentication(a.get("package", ""))):
-            return [], True
-        if a.get("enabled") == "false" or a.get("visible-to-user") == "false":
-            continue
         edit = a.get("editable") == "true" or a.get("class", "").endswith("EditText")
+        # Actual password fields remain private even in hidden controls. An
+        # ordinary label such as "Pin" or an app named "Password manager"
+        # does not alone make the unrelated focused display private.
+        visible=a.get("visible-to-user")!="false"
+        if a.get("password")=="true" or visible and (
+                authentication(a.get("package","")+"/"+a.get("class",""))
+                or edit and SECRET_FIELD.search(detail) or SECRET_VALUE.search(detail)):
+            return [],True
+        if visible:
+            auth_prompt|=bool(AUTH_PROMPT.search(detail))
+            editable_visible|=edit
+            account_choice|="choose an account" in detail.lower()
+            account_identity|=bool(ACCOUNT_IDENTITY.search(detail))
+        if a.get("enabled") == "false" or not visible:continue
         clickable = a.get("clickable") == "true"
         focused = a.get("focused") == "true"
         # TikTok sometimes renders just a counter on the actual action button.
@@ -150,6 +174,7 @@ def hierarchy(xml, width, height):
         key = (x, y, label)
         if key not in rows or rank < rows[key][0]:
             rows[key] = (rank, row)
+    if auth_prompt and editable_visible or account_choice and account_identity:return [],True
     ordered = sorted(rows.values(), key=lambda p:(p[0], p[1]["y"], p[1]["x"], p[1]["label"]))
     return [row for _,row in ordered[:48]], False
 
@@ -168,6 +193,36 @@ def supports_replace(adb):
     return phone._can_replace
 
 
+def window_evidence(root,component):
+    if root is None:return None
+    kind=root.get("focus-kind")
+    if kind is None:
+        if "/@window-" in component:raise Declined("Focused overlay identity unavailable")
+        return None
+    package=component.partition("/")[0]
+    resumed=root.get("resumed-component","")
+    resumed_package=resumed.partition("/")[0]
+    window=root.get("focused-window","")
+    window_type=root.get("window-type","unknown")
+    protection=root.get("protected","")
+    def valid_package(p):return p=="android" or bool(PACKAGE.fullmatch(p))
+    if (kind not in ("accessibility-window","resumed-activity") or
+            not valid_package(package) or root.get("focused-package")!=package or
+            not valid_package(resumed_package) or not re.fullmatch(r"[\w.]+/[\w.$]+",resumed) or
+            not re.fullmatch(r"-?\d+",window) or
+            window_type!="unknown" and not re.fullmatch(r"\d+",window_type) or
+            protection not in ("","authentication","private-visible-window","unverified-visible-window","credential-field","credential-content","unverified-focused-window")):
+        raise Declined("Focused window identity unavailable")
+    ident=int(window)
+    if kind=="accessibility-window":
+        if ident<0 or package==resumed_package or component!=package+"/@window-"+window:
+            raise Declined("Focused overlay identity changed")
+    elif component!=resumed or package!=resumed_package:
+        raise Declined("Resumed activity identity changed")
+    return dict(kind=kind,package=package,resumedPackage=resumed_package,windowId=ident,
+                windowType=None if window_type=="unknown" else int(window_type),protection=protection)
+
+
 def observation(adb, component, png, *, capture=None):
     package = component.partition("/")[0]
     if authentication(component) or not package:
@@ -177,23 +232,34 @@ def observation(adb, component, png, *, capture=None):
     width, height = capture[1:3] if capture else struct.unpack(">II", png[16:24])
     if not (0 < width <= 16384 and 0 < height <= 16384):
         raise Declined("Invalid display size")
-    nodes, sensitive, blocked = [], False, ""
-    if package != APP or (capture and b'password="true"' in capture[3]):
+    nodes, sensitive, blocked, focus_window = [], False, "", None
+    if package != APP or (capture and b'password="true"' in capture[3]) or capture:
         try:
             xml = capture[3] if capture else adb("exec-out", "uiautomator", "dump", "--compressed", "/dev/tty", timeout=8)
-            nodes, sensitive = hierarchy(xml, width, height)
-            if sensitive:
-                blocked = "private"
+            root=hierarchy_root(xml)
+            if capture:focus_window=window_evidence(root,component)
+            if package != APP or b'password="true"' in xml:
+                nodes,sensitive=hierarchy(xml,width,height,root=root)
+            protection=(focus_window or {}).get("protection")
+            if protection:
+                sensitive=True;nodes=[]
+                blocked={"authentication":"authentication","unverified-visible-window":"unavailable","unverified-focused-window":"unavailable"}.get(protection,"private")
+            elif sensitive:blocked="private"
         except (ValueError, ET.ParseError, RuntimeError, OSError, subprocess.TimeoutExpired):
-            # Do not disclose a raw screen if we couldn't check for password fields.
-            sensitive = True
-            blocked = "unavailable"
-    surface = hashlib.sha256(json.dumps([component, width, height]).encode()).hexdigest()
-    stamp = json.dumps([surface, nodes, sensitive, blocked], separators=(",", ":"))
-    return dict(package=package, width=width, height=height, nodes=nodes, sensitive=sensitive,
+            # Do not disclose a raw screen whose privacy/focus cannot be verified.
+            sensitive=True;blocked="unavailable";nodes=[]
+    surface_fields=[component,width,height]
+    if focus_window:
+        surface_fields.extend([focus_window["windowId"],focus_window["windowType"],focus_window["kind"]])
+    surface=hashlib.sha256(json.dumps(surface_fields).encode()).hexdigest()
+    stamp=json.dumps([surface,nodes,sensitive,blocked],separators=(",",":"))
+    result=dict(package=package,width=width,height=height,nodes=nodes,sensitive=sensitive,
                 canReplace=not sensitive and package != APP and supports_replace(adb),
-                surface=surface, blocked=blocked,
-                view=hashlib.sha256(stamp.encode()).hexdigest())
+                surface=surface,blocked=blocked,view=hashlib.sha256(stamp.encode()).hexdigest())
+    if focus_window:
+        result["focusWindow"]=focus_window
+        result["nativeComponent"]=component
+    return result
 
 
 def public_url(value):
@@ -230,7 +296,24 @@ def validate(cmd, state):
         raise Declined("Private or unavailable screen, owner input needed")
 
 
+def verify_window(adb,state,component):
+    """Recheck a real accessibility window and exact public/private view.
+    The caller must separately enforce owner/model input permissions."""
+    stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
+    if not stream or not state.get("focusWindow"):raise Declined("Focused Android window unavailable")
+    try:capture=stream.take(__import__("time").monotonic())
+    except (EOFError,OSError,RuntimeError,ValueError) as exc:raise Declined("Focused Android window unavailable") from exc
+    if capture[0]!=component or not capture[4]:raise Declined("Android focused window changed")
+    fresh=observation(adb,component,None,capture=capture)
+    for field in ("surface","view","focusWindow","sensitive","blocked"):
+        if fresh.get(field)!=state.get(field):raise Declined("Android focused window changed")
+    return component
+
+
 def same_foreground(adb, state):
+    if state.get("focusWindow"):
+        if state.get("sensitive"):raise Declined("Private Android window")
+        return verify_window(adb,state,state["nativeComponent"])
     component = focus(adb)
     if (component.partition("/")[0] != state["package"] or authentication(component)
             or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()

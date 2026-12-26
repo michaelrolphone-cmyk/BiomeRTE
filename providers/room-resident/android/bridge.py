@@ -423,7 +423,9 @@ class Handset:
         input_started=False
         try:
             handset.validate(cmd, state)
-            if component != handset.focus(self.adb):
+            if state.get("focusWindow"):
+                handset.verify_window(self.adb,state,component)
+            elif component != handset.focus(self.adb):
                 raise handset.Declined("Android foreground changed")
             if cmd.get("target") == "install":
                 package = cmd["input"].get("package")
@@ -459,7 +461,11 @@ class Handset:
         # No arbitrary keys, text or shell fragments. Never route to model tasks.
         if (self.physical or self.mode!="play" or not state["sensitive"] or not component
                 or g.get("view")!=state["view"] or g.get("target") not in ("tap","swipe","hold")
-                or self.locked() or handset.focus(self.adb)!=component):
+                or self.locked()):
+            raise handset.Declined("Android screen changed")
+        if state.get("focusWindow"):
+            handset.verify_window(self.adb,state,component)
+        elif handset.focus(self.adb)!=component:
             raise handset.Declined("Android screen changed")
         dims=dict(width=capture[1],height=capture[2])
         start=handset.position(g["input"],"",dims)

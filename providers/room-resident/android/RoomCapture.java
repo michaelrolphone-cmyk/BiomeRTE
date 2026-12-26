@@ -165,63 +165,63 @@ public final class RoomCapture {
         return true;
     }
 
-    // The live Python bridge already protects active-tree password,
-    // authentication and secret fields. For composed overlay images a
-    // second window can remain visible under the focus; screen-wide privacy
-    // must be checked without returning its actionable nodes.
-    static final Pattern SECRET=Pattern.compile("\\bpassword\\b|\\bpasscode\\b|one.time.(?:code|pin|password)|(?:verification|security|authenticator).?code|\\b(?:pin|otp|cvv|cvc|2fa)\\b|credit.card|card.number|recovery.phrase",Pattern.CASE_INSENSITIVE);
-    static final Pattern AUTH=Pattern.compile("accounts\\.google\\.com|email or phone|choose an account|sign in (?:to|with) google|verify (?:it.s|that it.s) you",Pattern.CASE_INSENSITIVE);
-    static final Pattern AUTH_ACTIVITY=Pattern.compile("ChooseAccount|AccountPicker|AddAccount|SignInActivity|CredentialManager|ConfirmDeviceCredential|GrantCredentials",Pattern.CASE_INSENSITIVE);
+    // Protect evidence from the actual focused window, not a package
+    // reputation and not unrelated roots behind that window. UIAutomation
+    // screenshot retains Android's native secure-layer redaction.
+    static final Pattern SECRET_FIELD=Pattern.compile("\\bpassword\\b|\\bpasscode\\b|one.time.(?:code|pin|password)|(?:verification|security|authenticator).?code|\\b(?:pin|otp|cvv|cvc|2fa)\\b|credit.card|card.number|recovery.phrase",Pattern.CASE_INSENSITIVE);
+    static final Pattern AUTH_PROMPT=Pattern.compile("email or phone|choose an account|verify (?:it.s|that it.s) you|verify your identity|enter (?:your |the )?(?:password|passcode|verification code|security code|one.time code|pin|otp)",Pattern.CASE_INSENSITIVE);
+    static final Pattern AUTH_ACTIVITY=Pattern.compile("ChooseAccount|AccountPicker|AddAccount|SignInActivity|CredentialManager|ConfirmDeviceCredential|GrantCredentials|(?:^|[.$/])Login(?:Activity)?(?:$|[.$/])",Pattern.CASE_INSENSITIVE);
+    static final Pattern SECRET_VALUE=Pattern.compile("\\b(?:verification|security|authentication|authenticator|login|sign.in|one.time|recovery)\\s+(?:code|pin|password|phrase)\\s*(?:is|:|=)\\s*\\S{4,}|\\b(?:your\\s+)?(?:otp|pin|passcode|password)\\s*(?:is|:|=)\\s*\\S{4,}|\\b\\d{4,12}\\s+(?:is\\s+)?(?:your|the)\\s+[^\\n]{0,30}(?:verification|security|authentication|login|sign.in|one.time)\\s+code\\b",Pattern.CASE_INSENSITIVE);
     static final Pattern STATUS=Pattern.compile("clock|status_bar|battery|mobile_signal|wifi_signal|system_icons|statusIcons|network_speed|notification_icon|signal_cluster",Pattern.CASE_INSENSITIVE);
 
     static boolean authenticationWindow(String component) {
         int slash=component.indexOf('/');
-        String pkg=slash<0?component:component.substring(0,slash);
         String activity=slash<0?"":component.substring(slash+1);
-        return Arrays.asList("com.google.android.gsf.login","com.google.android.setupwizard",
-            "com.google.android.gms","com.android.managedprovisioning").contains(pkg)
-            ||AUTH_ACTIVITY.matcher(activity).find();
+        return AUTH_ACTIVITY.matcher(activity).find();
     }
 
-    static boolean privateNode(Object node,int depth) throws Exception {
-        if(depth>80||++count>1600)throw new IOException("overlay privacy tree unavailable");
-        if(Boolean.TRUE.equals(call(node,"isPassword")))return true;
+    static boolean focusAuthPrompt,focusEditable,focusAccountChoice,focusAccountIdentity;
+    static final Pattern ACCOUNT_IDENTITY=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    static String privateNode(Object node,int depth) throws Exception {
+        if(depth>80||++count>1600)throw new IOException("focused privacy tree unavailable");
+        if(Boolean.TRUE.equals(call(node,"isPassword")))return "credential-field";
         String pkg=value(node,"getPackageName");
-        if(pkg.isEmpty())return true;
         String id=value(node,"getViewIdResourceName");
         int slash=id.lastIndexOf('/');
         if(slash>=0)id=id.substring(slash+1);
-        // Same status-decoration exception as the established bridge; do
-        // not suppress password state or application authentication identity.
-        if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return true;
-        if(!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
+        boolean visible=Boolean.TRUE.equals(call(node,"isVisibleToUser"));
+        boolean editable=Boolean.TRUE.equals(call(node,"isEditable"))||value(node,"getClassName").endsWith("EditText");
+        if(visible&&!Boolean.TRUE.equals(call(node,"isPassword"))
+                &&!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
             String detail=id.replace('_',' ')+" "+value(node,"getContentDescription")+" "+value(node,"getHintText")+" "+value(node,"getText");
-            if(SECRET.matcher(detail).find()||AUTH.matcher(detail).find())return true;
+            if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return "authentication";
+            focusAuthPrompt|=AUTH_PROMPT.matcher(detail).find();
+            focusEditable|=editable;
+            focusAccountChoice|=detail.toLowerCase(Locale.ROOT).contains("choose an account");
+            focusAccountIdentity|=ACCOUNT_IDENTITY.matcher(detail).find();
+            if(editable&&SECRET_FIELD.matcher(detail).find())return "credential-field";
+            if(SECRET_VALUE.matcher(detail).find())return "credential-content";
         }
         int size=((Number)call(node,"getChildCount")).intValue();
         for(int i=0;i<size;i++){
             Object child=call(node,"getChild",i);
-            if(child!=null&&privateNode(child,depth+1))return true;
+            if(child!=null){String result=privateNode(child,depth+1);if(!result.isEmpty())return result;}
         }
-        return false;
+        return "";
     }
 
-    static String overlayProtection(Map<String,Object> focus) {
-        if(!Boolean.TRUE.equals(focus.get("overlay")))return "";
-        if(authenticationWindow((String)focus.get("resumed"))||authenticationWindow((String)focus.get("component")))
-            return "authentication";
+    static String focusedProtection(Map<String,Object> focus) {
+        if(authenticationWindow((String)focus.get("component")))return "authentication";
         try {
-            int checked=0;
-            for(Object w:(List<?>)focus.get("windows")){
-                Object root=call(w,"getRoot");
-                if(root==null)return "unverified-visible-window";
-                count=0;
-                if(privateNode(root,0))return "private-visible-window";
-                checked++;
-            }
-            return checked>0?"":"unverified-visible-window";
+            Object root=focus.get("root");
+            if(root==null)return "unverified-focused-window";
+            count=0;focusAuthPrompt=false;focusEditable=false;focusAccountChoice=false;focusAccountIdentity=false;
+            String reason=privateNode(root,0);
+            if(!reason.isEmpty())return reason;
+            if((focusAuthPrompt&&focusEditable)||(focusAccountChoice&&focusAccountIdentity))return "authentication";
+            return "";
         } catch(Exception unavailable) {
-            return "unverified-visible-window";
+            return "unverified-focused-window";
         }
     }
 
@@ -245,9 +245,10 @@ public final class RoomCapture {
     static boolean setText(String[] cmd,Object ui,Object atm,Object wm,Object rect) throws Exception {
         if(cmd.length!=8||!cmd[0].equals("edit"))return false;
         String component=decoded(cmd[3]),before=decoded(cmd[6]),after=decoded(cmd[7]);
-        if(after.isEmpty()||!component.equals(foreground(atm))
-                ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
-        Object root=call(ui,"getRootInActiveWindow");
+        if(after.isEmpty()||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
+        Map<String,Object> focus=focusedWindow(ui,atm);
+        if(!component.equals(focus.get("component"))||authenticationWindow(component)||!focusedProtection(focus).isEmpty())return false;
+        Object root=focus.get("root");
         if(root==null||!component.startsWith(value(root,"getPackageName")+"/"))return false;
         List<Object> found=new ArrayList<>();count=0;password=false;
         editors(root,found,0);
@@ -258,7 +259,8 @@ public final class RoomCapture {
         int x=Integer.parseInt(cmd[4]),y=Integer.parseInt(cmd[5]);
         if(!Boolean.TRUE.equals(call(rect,"contains",x,y)))return false;
         String current=Boolean.TRUE.equals(call(field,"isShowingHintText"))?"":value(field,"getText");
-        if(!current.equals(before)||!component.equals(foreground(atm))
+        Map<String,Object> checked=focusedWindow(ui,atm);
+        if(!current.equals(before)||!sameFocusedWindow(focus,checked)||!focusedProtection(checked).isEmpty()
                 ||Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))return false;
         Object bundle=Class.forName("android.os.Bundle").getConstructor().newInstance();
         call(bundle,"putCharSequence","ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE",after);
@@ -284,7 +286,7 @@ public final class RoomCapture {
             ByteArrayOutputStream bytes=new ByteArrayOutputStream(200000);
             BufferedReader input=new BufferedReader(new InputStreamReader(System.in,"UTF-8"));
             int failures=0;
-            String lastEmpty="";
+            String lastEmpty="",lastProtection="";
             for(;;){
                 long start=System.nanoTime();
                 if(input.ready()){
@@ -303,7 +305,7 @@ public final class RoomCapture {
                 try {
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked");
                     Map<String,Object> before=focusedWindow(ui,atm);
-                    String beforeProtection=overlayProtection(before);
+                    String beforeProtection=focusedProtection(before);
                     bitmap=call(ui,"takeScreenshot");
                     if(bitmap==null)throw new IOException("screenshot unavailable"); // OS secure-layer rules remain authoritative
                     Map<String,Object> focus=focusedWindow(ui,atm);
@@ -317,7 +319,7 @@ public final class RoomCapture {
                     attr(xml,"focused-window",String.valueOf(focus.get("id")));
                     attr(xml,"window-type",(String)focus.get("type"));
                     attr(xml,"focus-kind",Boolean.TRUE.equals(focus.get("overlay"))?"accessibility-window":"resumed-activity");
-                    String protectedReason=beforeProtection.isEmpty()?overlayProtection(focus):beforeProtection;
+                    String protectedReason=beforeProtection.isEmpty()?focusedProtection(focus):beforeProtection;
                     if(!protectedReason.isEmpty())attr(xml,"protected",protectedReason);
                     xml.append('>');
                     count=0;password=false;
@@ -333,6 +335,11 @@ public final class RoomCapture {
                     if(!sameFocusedWindow(focus,focusedWindow(ui,atm)))throw new IOException("focused window changed before publication");
                     if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException("screenshot compression failed");
                     meta=xml.append("</hierarchy>").toString().getBytes("UTF-8");
+                    String protection=password?"password-field":protectedReason;
+                    if(!protection.equals(lastProtection)){
+                        System.err.println(protection.isEmpty()?"Room capture public":"Room capture protected: "+protection);
+                        lastProtection=protection;
+                    }
                     failures=0;
                     if(!lastEmpty.isEmpty()){System.err.println("Room capture recovered");lastEmpty="";}
                 } catch(IOException e){

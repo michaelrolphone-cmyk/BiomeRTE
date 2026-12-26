@@ -500,13 +500,28 @@ def observation(data):
     if device not in ('play','physical','redroid','kvm','tcg'): device='unknown'
     blocked=data.get('blocked')
     if blocked not in ('authentication','private','unavailable') or not sensitive: blocked=''
-    return dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
+    result=dict(package=name, view=view, surface=surface, device=device, blocked=blocked,
                 canCompose=data.get('canCompose') is True and device=='play' and not data.get('physical') and not sensitive,
                 canReplace=data.get('canReplace') is True and device=='play' and not data.get('physical'),
                 rawTouch=data.get('rawTouch') is True and device=='play' and not data.get('physical'),
                 apps=packages(data.get('apps', [])),
                 catalog=packages(data.get('catalog', [])), nodes=nodes, sensitive=sensitive,
                 internet=data.get('internet') is True, physical=data.get('physical') is True)
+    focus=data.get('focusWindow')
+    if focus is not None:
+        if not isinstance(focus,dict):raise ValueError('Invalid Android focused-window evidence')
+        kind=focus.get('kind');resumed=focus.get('resumedPackage');ident=focus.get('windowId');typ=focus.get('windowType')
+        protection=focus.get('protection','')
+        if not (kind in ('accessibility-window','resumed-activity') and focus.get('package')==name
+                and isinstance(resumed,str) and len(resumed)<=180 and re.fullmatch('[A-Za-z0-9_.]+',resumed)
+                and (kind=='accessibility-window')==(name!=resumed)
+                and type(ident) is int and (kind!='accessibility-window' or ident>=0)
+                and (typ is None or type(typ) is int)
+                and protection in ('','authentication','private-visible-window','unverified-visible-window','credential-field','credential-content','unverified-focused-window')
+                and (not protection or sensitive)):
+            raise ValueError('Invalid Android focused-window evidence')
+        result['focusWindow']=dict(kind=kind,package=name,resumedPackage=resumed,windowId=ident,windowType=typ,protection=protection)
+    return result
 
 
 def targets(ui):
@@ -858,22 +873,26 @@ def resident_effect_safe(ui,target,data):
     if ui.get('physical') or ui.get('sensitive'):
         return target in ('back','home')
     package=ui.get('package','')
-    if package in ('com.android.settings','com.android.permissioncontroller',
-                   'com.google.android.permissioncontroller','com.android.packageinstaller',
-                   'com.google.android.packageinstaller'):
-        return target in ('back','home','recent','open')
+    # Settings, permission and installer applications contain ordinary
+    # navigation as well as sensitive effects. The actual selected control,
+    # not the package name, determines whether it is protected.
     hit=control(ui,target,data)
     label=(hit or {}).get('label','')
     # Actual financial, identity/account, destructive and privileged effects
     # remain separate from free social, content and navigation choices.
     protected=re.compile(r"\b(?:buy|purchase|pay|checkout|order|transfer|subscribe|start trial|free trial|"
-                         r"redeem|factory reset|uninstall|delete account|erase|grant|allow|permission|"
+                         r"redeem|factory reset|uninstall|delete account|erase all data|clear app data|"
+                         r"grant access|grant permission|allow access|allow all the time|enable device admin|install unknown apps|"
                          r"sign[ -]?up|sign[ -]?in|log[ -]?in|create account|password|payment|call)\b|[$£€¥₹]\s*\d",re.I)
+    permission=package in ('com.android.permissioncontroller','com.google.android.permissioncontroller')
+    def actual_protected(text):
+        return bool(protected.search(text) or permission and re.fullmatch(
+            r"allow|only this time|while using the app|while using this app|select photos|select photos and videos|grant",text.strip(),re.I))
     if target in ('tap','hold','enter'):
-        if protected.search(label):return False
+        if actual_protected(label):return False
         if not hit and target in ('tap','hold'):
             nearby=[n for n in ui.get('nodes',[]) if abs(n['x']-data['x'])<=145 and abs(n['y']-data['y'])<=48]
-            if any(protected.search(n.get('label','')) for n in nearby):return False
+            if any(actual_protected(n.get('label','')) for n in nearby):return False
     return True
 
 
