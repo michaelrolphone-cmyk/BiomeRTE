@@ -555,6 +555,16 @@ class Lease:
             self.stop.wait(Client.STATUS_INTERVAL)
         raise CloudUnavailable("Rented instance returned to local compute")
 
+def retained_compute_stopped(instance):
+    """Vast reports a completed, retained stop as exited/stopped/stopped.
+    Never interpret an exited failure or an intended restart as a paused disk."""
+    actual=instance.get("actual_status")
+    intended=instance.get("intended_status")
+    current=instance.get("cur_state")
+    if actual=="exited":return intended=="stopped" and current=="stopped"
+    return actual=="stopped" and intended in (None,"stopped") and current in (None,"stopped")
+
+
 def protect_peers(settings,client,peers,deadline):
     instances={r["id"]:r for r in client.instances(fresh=True)}
     # Validate the entire priced cohort before modifying any fail-safe timer.
@@ -573,7 +583,7 @@ def protect_peers(settings,client,peers,deadline):
         if limit>=float(current["deadline"]):continue
         instance=instances.get(current["id"])
         if not instance:raise RentalBusy("Cannot confirm peer rental")
-        if current.get("computeState")=="stopped" and instance and instance.get("actual_status")=="stopped":
+        if current.get("computeState")=="stopped" and instance and retained_compute_stopped(instance):
             # A retained disk has no live SSH endpoint. Its local guardian
             # remains responsible for the storage bill; arm the revised
             # remote fail-safe when that same contract resumes.

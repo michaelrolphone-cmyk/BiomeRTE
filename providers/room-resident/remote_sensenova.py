@@ -431,7 +431,7 @@ def wait_retained_compute(lease,path,check,wait,save,*,drained=lambda:None):
             except vast.TransientCloudUnavailable as error:
                 save(status="connection-delayed",serviceNotice=str(error));wait(vast.Client.STATUS_INTERVAL);continue
             actual=inst.get("actual_status");desired=request["desired"]
-            stopped=actual=="stopped" and inst.get("intended_status")!="running" and inst.get("cur_state")!="scheduling"
+            stopped=vast.retained_compute_stopped(inst)
             if stopped:
                 # A sent but unconfirmed start can become billable at any
                 # moment. Keep the full-rate forecast until settled.
@@ -459,7 +459,7 @@ def wait_retained_compute(lease,path,check,wait,save,*,drained=lambda:None):
             if desired=="running":
                 if not paused:raise ValueError("Resume requires verified stopped contract")
                 save(status="resuming",providerState=actual,serviceState="waiting-for-same-gpu",serviceNotice=None)
-            if actual in ("offline","unknown","exited") and desired=="running":
+            if actual in ("offline","unknown","exited") and not stopped and desired=="running":
                 save(status="resume-blocked",providerState=actual,serviceNotice="Same contract host is unavailable; disk not replaced")
                 wait(vast.Client.STATUS_INTERVAL);continue
             try:change_compute(lease,path,request,inst,check)
@@ -493,8 +493,9 @@ def ensure_renewable_watchdog(lease,instance,ssh,check,wait,progress):
         wait(2)
 
 
-def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None,on_ready=None):
-    ssh=transport["ssh"]
+def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None,on_ready=None,initially_paused=False):
+    ssh=transport.get("ssh")
+    if ssh is None and not initially_paused:raise ValueError("Live transport missing")
     def progress(value):
         if isinstance(value,dict):
             local_attempt=path/"attempts"/state["currentAttempt"];local_attempt.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -504,12 +505,16 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
         else:save(bootstrapState=value)
     while True:
         try:
+            if initially_paused:
+                initially_paused=False
+                raise ComputePause()
             initial=ready;ready=None
             supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress,ready=initial,**({"on_ready":on_ready} if on_ready is not None else {}))
         except ComputePause:
             # Drain existing requests before closing their shared transport.
             def drained():
-                current=transport["ssh"]
+                current=transport.get("ssh")
+                if current is None:return
                 with contextlib.suppress(OSError,subprocess.SubprocessError):
                     subprocess.run(current[:-1]+["-O","exit",current[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
             while True:
@@ -755,12 +760,16 @@ def freeze_legacy(record,check,inspect=process_record,send_signal=os.kill):
         check();time.sleep(.05)
 
 
-def takeover_legacy(lease,path,state,controller,guardian,check,*,inspect=process_record,send_signal=os.kill,expected=None):
+def takeover_legacy(lease,path,state,controller,guardian,check,*,inspect=process_record,send_signal=os.kill,expected=None,retained_instance=None):
     """One-time migration from the pre-lifecycle code, whose finally always
     destroys the rental. Old guardian remains live until new guard has proven
     fresh account/contract ownership. No remote worker signals are sent."""
     row=lease.read()
-    if row.get("retainDisk") or state.get("retainDiskControl"):raise ValueError("Not a pre-lifecycle session")
+    if retained_instance is None:
+        if row.get("retainDisk") or state.get("retainDiskControl"):raise ValueError("Not a pre-lifecycle session")
+    elif not (row.get("retainDisk") and state.get("retainDiskControl") and retained_instance.get("id")==row["id"]
+              and vast.retained_compute_stopped(retained_instance)):
+        raise ValueError("Retained controller replacement requires verified stopped contract")
     c=inspect(controller);g=inspect(guardian)
     if expected and (not same_process(expected[0],c) or not same_process(expected[1],g)):raise ValueError("Legacy preflight process changed")
     if controller==guardian or controller==os.getpid() or guardian==os.getpid():raise ValueError("Invalid distinct legacy process identities")
@@ -783,8 +792,10 @@ def takeover_legacy(lease,path,state,controller,guardian,check,*,inspect=process
                 check();current=lease.read()
                 if current["id"]!=row["id"] or current["controllerPid"]!=controller or current["state"]!="active":
                     raise ValueError("Legacy lease ownership changed")
-                current.update(controllerPid=os.getpid(),retainDisk=True,diskGB=state["profile"]["diskGB"],computeState="running",
-                               quotedStorageCost=(current.get("quoteDetails") or {}).get("storage_cost"))
+                current["controllerPid"]=os.getpid()
+                if retained_instance is None:
+                    current.update(retainDisk=True,diskGB=state["profile"]["diskGB"],computeState="running",
+                                   quotedStorageCost=(current.get("quoteDetails") or {}).get("storage_cost"))
                 lease.write(current);changed=True
             # Old guardian reads the now-new controller PID each iteration;
             # it continues checking real balance during this overlap.
@@ -917,6 +928,72 @@ def adopt(data,key,controller,guardian):
     return key
 
 
+def recover_stopped_controller(data,key,controller,guardian):
+    """Replace an obsolete local controller only after provider-confirmed stop.
+    Keep exact existing disk, watchdog, and schedule; do not send a start/stop."""
+    data=Path(data);settings=vast.Settings(data);key=check_id(key);path=sessions(data)/key
+    source,_=repair.source_bundle(__file__,PUBLIC_BUNDLE)
+    state=json.loads((path/"session.json").read_text());lease=vast.Lease(settings,path);row=lease.read()
+    request=control_request(path)
+    operation=json.loads((path/"compute-operation.json").read_text())
+    if (not row or row.get("state")!="active" or not row.get("retainDisk") or not state.get("retainDiskControl")
+        or row.get("id")!=state.get("instanceId") or state.get("status") not in ("pausing","connection-delayed","paused")
+        or not state.get("readiness") or not request or request.get("desired")!="stopped"
+        or operation.get("id")!=request.get("id") or operation.get("instanceId")!=row["id"]
+        or operation.get("desired")!="stopped" or operation.get("outcome") not in ("accepted","unconfirmed")):
+        raise ValueError("No exact retained stopped-session custody proof")
+    if state.get("sourceManifest",{}).get("files")!={k:source["files"][k] for k in PUBLIC_BUNDLE}:
+        raise ValueError("Installed public source differs; do not replace a retained controller blindly")
+    control=tempfile.TemporaryDirectory(prefix="biome-sn-",dir="/tmp")
+    transport={};owned=False
+    def base_check():
+        current=lease.read()
+        if (lease.stop.is_set() or lease.marker.exists() or (path/"stop").exists() or vast.shared_stop_fact(settings)
+                or not current or current.get("state")!="active" or current.get("id")!=row["id"] or time.time()>=current["deadline"]):
+            raise vast.CloudUnavailable("Existing retained contract no longer authorized")
+    def check():
+        base_check()
+        r=control_request(path)
+        if r and r["desired"]=="stopped" and state.get("readiness") and not state.get("repairableFailure"):raise ComputePause()
+    def custody_check():
+        base_check()
+        if control_request(path)!=request:raise ValueError("Compute request changed during controller custody")
+    def save(**fields):
+        state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
+    def progress(phase,error):
+        save(setupPhase=phase,setupTransportDelay=error)
+    try:
+        custody_check()
+        expected=(process_record(controller),process_record(guardian))
+        previous=verified_legacy_scripts(*expected,source)
+        inst=exact_instance(lease)
+        if not vast.retained_compute_stopped(inst):raise ValueError("Provider has not verified retained disk stop")
+        # The old controller may hold inference.lock for its entire paused wait.
+        # No new inference is admitted while the durable stop request exists.
+        # The existing guarded PID custody protocol freezes it before takeover.
+        custody=takeover_legacy(lease,path,state,controller,guardian,custody_check,
+                                expected=expected,retained_instance=inst)
+        owned=True
+        save_compute_state(lease,inst,"stopped")
+        save(status="paused",serviceState="storage-only",connection=None,providerState=inst["actual_status"],
+             controllerSourceManifest=source,previousControllerSource=previous,adopted=custody)
+        run_lifecycle(lease,settings,path,state,state["currentAttempt"],REMOTE+"/"+key,control,transport,
+                      base_check,check,save,progress,initially_paused=True)
+    except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
+        if not owned:raise
+        save(status="stopping",reason=str(exc) or "Owner stopped session")
+    finally:
+        if transport.get("ssh"):
+            ssh=transport["ssh"]
+            with contextlib.suppress(OSError,subprocess.SubprocessError):
+                subprocess.run(ssh[:-1]+["-O","exit",ssh[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
+        control.cleanup()
+        if owned:
+            released=lease.finish()
+            save(status="released" if released else "release-pending",released=released)
+    return key
+
+
 class RemoteDecisionProvider:
     """The same predict(payload) contract as LocalDecisionProvider, through SSH only."""
     def __init__(self,data,session_id):
@@ -1029,11 +1106,15 @@ def status(data):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
+    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");selection.add_argument("--recover-stopped-controller",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float);parser.add_argument("--migration-direct-weights",action="store_true",help="Reuse only verified public native build; fetch pinned official weights on destination")
     args=parser.parse_args()
+    if args.recover_stopped_controller:
+        if args.legacy_controller is None or args.legacy_guardian is None:parser.error("Recovery requires exact controller and guardian PIDs")
+        signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
+        print(recover_stopped_controller(args.data,args.recover_stopped_controller,args.legacy_controller,args.legacy_guardian));return
     if args.adopt:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
         signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))

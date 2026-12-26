@@ -20,6 +20,46 @@ class RetainedCompute(unittest.TestCase):
         self.lease=vast.Lease(self.settings,self.path,self.client)
         self.lease.write(dict(id=42,label="exact",state="active",retainDisk=True,computeState="running",rate=.05,deadline=time.time()+3600,networkReserve=.01,diskGB=20,quotedStorageCost=.1))
         atomic_json(self.path/"session.json",dict(id=self.key,instanceId=42,status="ready",retainDiskControl=True,readiness={"event":"ready"}))
+    def test_replaced_controller_enters_paused_wait_without_ssh_or_provision(self):
+        with patch.object(remote,"wait_retained_compute",side_effect=vast.CloudUnavailable("fixture stop")) as wait, patch.object(remote,"supervise") as supervise:
+            with self.assertRaisesRegex(vast.CloudUnavailable,"fixture stop"):
+                remote.run_lifecycle(self.lease,self.settings,self.path,{},"a"*32,"/neutral",None,{},
+                                     lambda:None,lambda:None,lambda **_:None,lambda *_:None,initially_paused=True)
+            wait.assert_called_once()
+            supervise.assert_not_called()
+        self.client.request.assert_not_called();self.client.destroy.assert_not_called()
+    def test_actual_vast_exited_stop_retains_disk_and_resumes_same_contract(self):
+        request=remote.request_compute(self.data,self.key,"stopped")
+        actual=dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped",storage_total_cost=.003)
+        self.assertTrue(vast.retained_compute_stopped(actual))
+        for other in (dict(actual_status="exited"),dict(actual,cur_state="scheduling"),dict(actual,intended_status="running"),
+                      dict(actual,actual_status="offline"),dict(actual,cur_state="running")):
+            self.assertFalse(vast.retained_compute_stopped(other))
+        # The prior stop request already succeeded; reconciliation must send
+        # no stop again and later send just one start on the same exact ID.
+        atomic_json(self.path/"compute-operation.json",dict(id=request["id"],instanceId=42,desired="stopped",outcome="accepted"))
+        states=[]
+        def save(**fields):
+            states.append(fields);st=json.loads((self.path/"session.json").read_text());st.update(fields)
+            atomic_json(self.path/"session.json",st)
+        def wait(_):
+            if states[-1].get("status")=="paused":remote.request_compute(self.data,self.key,"running")
+        receipts=[actual,actual,dict(actual,intended_status="running",cur_state="scheduling"),
+                  dict(id=42,actual_status="running",ssh_host="fixture",ssh_port=22)]
+        with patch.object(remote,"exact_instance",side_effect=receipts):
+            inst=remote.wait_retained_compute(self.lease,self.path,lambda:None,wait,save)
+        self.assertEqual(inst["id"],42)
+        self.assertTrue(any(s.get("status")=="paused" and s.get("providerState")=="exited" for s in states))
+        self.client.request.assert_called_once_with("v0/instances/42/","PUT",{"state":"running"})
+        self.client.destroy.assert_not_called()
+    def test_exited_stopped_peer_does_not_need_ssh(self):
+        row=remote.save_compute_state(self.lease,dict(id=42,storage_total_cost=.003),"stopped")
+        self.client.instances.return_value=[dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped")]
+        with patch.object(vast,"arm_instance_cutoff") as arm:
+            deadline=time.time()+60
+            vast.protect_peers(self.settings,self.client,[(self.lease.receipt,row)],deadline)
+            arm.assert_not_called()
+        self.assertEqual(self.lease.read()["deadline"],deadline)
     def test_explicit_stop_drains_predict_and_does_not_release(self):
         a=remote.request_compute(self.data,self.key,"stopped")
         self.assertEqual(a,remote.request_compute(self.data,self.key,"stopped"))
@@ -163,6 +203,19 @@ class LegacyAdoption(unittest.TestCase):
         self.lease.guardian.poll.return_value=1 if fail else None
         if not fail:atomic_json(self.path/"guardian-ready.json",dict(guardianPid=76543,controllerPid=os.getpid(),instanceId=42,label="legacy",credit=4,
                                                               deadline=self.lease.read()["deadline"],verifiedAt=time.time()))
+    def test_replace_stopped_controller_preserves_contract_watchdog_and_guard(self):
+        self.state.update(retainDiskControl=True,status="pausing")
+        row=self.lease.read();row.update(retainDisk=True,computeState="running",watchdogVersion=2,watchdogDeadline=12345,diskGB=20)
+        self.lease.write(row)
+        inst=dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped",storage_total_cost=.003)
+        with patch.object(self.lease,"start_guard",side_effect=lambda **_:self.fake_guard()):
+            result=remote.takeover_legacy(self.lease,self.path,self.state,self.children[0].pid,self.children[1].pid,lambda:None,retained_instance=inst)
+        self.assertEqual(result["status"],"committed")
+        remote.save_compute_state(self.lease,inst,"stopped")
+        self.assertEqual(self.lease.read()["watchdogDeadline"],12345)
+        self.assertEqual(self.lease.read()["computeState"],"stopped")
+        for q in self.children:self.assertEqual(q.wait(timeout=2),-9)
+        self.lease.client.request.assert_not_called();self.lease.client.destroy.assert_not_called()
     def test_real_local_handover_retains_exact_contract_and_proves_new_guard_first(self):
         with patch.object(self.lease,"start_guard",side_effect=lambda **_:self.fake_guard()):
             row=remote.takeover_legacy(self.lease,self.path,self.state,self.children[0].pid,self.children[1].pid,lambda:None)
