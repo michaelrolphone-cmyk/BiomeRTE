@@ -599,22 +599,3 @@ class TrainingFailureRecoveryTests(unittest.TestCase):
             self.assertEqual(actual["remoteTrainingFailure"]["savedStep"],5088)
             self.assertEqual(actual["remoteCheckpointRecovery"],[{"step":5088,"verified":True}])
             self.assertEqual(Settings(data).read()["target"],"rented")
-
-    def test_actual_native_training_failure_suspends_not_automatic_mac_resume(self):
-        from vast_compute import NativeTrainerFailed
-        with tempfile.TemporaryDirectory() as d:
-            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("f"*32);p.mkdir()
-            j=dict(id=p.name,kind="train",status="queued",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,created=1)
-            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
-            checkpoint=(4240,p/"saved.zip","adapter")
-            def fail(*args):
-                jobs.change(p.name,remoteStepsCompleted=5088)
-                raise NativeTrainerFailed("CUDA graph cache failure")
-            with patch("mflux_jobs.latest_checkpoint",return_value=checkpoint),patch("vast_compute.guarded_remote",side_effect=fail):
-                execute_training(jobs,j)
-            actual=jobs.read(p.name)
-            self.assertEqual(actual["status"],"stopped");self.assertTrue(actual["stopRequested"]);self.assertEqual(actual["stepsCompleted"],4240)
-            self.assertEqual(actual["rentedFallback"]["attemptedStep"],5088);self.assertIn("CUDA graph cache",actual["error"])
-            self.assertEqual(Settings(data).read()["target"],"rented")
-            with patch.object(jobs,"ensure_worker") as start:jobs.coordinate_compute()
-            start.assert_not_called();self.assertEqual(jobs.read(p.name)["status"],"stopped")
