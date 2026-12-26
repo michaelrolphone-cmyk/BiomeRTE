@@ -21,6 +21,13 @@ def obstacles(s):
     if light and light['support']=='floor':
         x,z=light['x'],light['z']
         yield x-.37,x+.37,z-.37,z+.37
+    for t in s.get('textiles',{}).get('tools',[]):
+        if t['kind']!='table':continue
+        x,_,z=t['p']
+        w,_,d=t['size']
+        a,b=abs(math.sin(t['yaw'])),abs(math.cos(t['yaw']))
+        dx,dz=(w*b+d*a)/2+.20,(d*b+w*a)/2+.20
+        yield x-dx,x+dx,z-dz,z+dz
     for key in grasp.OBJECTS:
         if key not in grasp.OBJECTS or key=='rug':
             continue

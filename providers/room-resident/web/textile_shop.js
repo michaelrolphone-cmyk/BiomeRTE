@@ -131,7 +131,7 @@ export class Workshop{
  }
  step(pose,environment,command,progress,op){
    this.seq++;
-   if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.done=false;}
+   if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
    const handles=[],touches={},held=new Set(),shapes=[...environment];
    for(const side of ['left','right']){
@@ -141,7 +141,7 @@ export class Workshop{
        const ok=opposed(pads,target,this.tool(cmd.id)?.grip||.002);
        this.lastReading={hand:side,padGap:pads?.gap??null,distance:pads&&target?pads.at.distanceTo(target):null,opposed:ok};
        if(ok&&progress>=.72){
-         this.holds[side]={id:cmd.id,uv:cmd.uv,at:pads.at.toArray(),offset:target.sub(pads.at).toArray(),gap:pads.gap};this.changed=true;
+         this.holds[side]={id:cmd.id,uv:cmd.uv,intent:cmd.goal,at:pads.at.toArray(),offset:target.sub(pads.at).toArray(),gap:pads.gap};this.changed=true;
        }
      }
      const r=this.holds[side];if(!r)continue;
@@ -173,7 +173,8 @@ export class Workshop{
            this.source=tool.id;
            if(this.act(tool,Math.min(pressure,cmd.pressure),handles))this.changed=true;
            this.source=null;
-           this.lastReading={hand:side,padGap:pads.gap,pressure,tool:tool.id};
+           this.peak=Math.max(this.peak,pressure);
+           this.lastReading={hand:side,padGap:pads.gap,pressure,peakPressure:this.peak,tool:tool.id};
          }
        }
      }else handles.push({...r,goal});
@@ -226,7 +227,9 @@ export class Workshop{
    stepCloth(this.meshes,shapes,this.seams,handles);
    for(const r of Object.values(this.holds))if(r.uv)r.near=this.point(r)?.toArray();
    if(active&&cmd.action==='move_textile'&&this.holds[hand]?.id===cmd.id){
-     this.changed=this.point(this.holds[hand]).distanceTo(V(...cmd.goal))<.04;
+     const r=this.holds[hand];
+     this.changed=this.point(r).distanceTo(V(...cmd.goal))<.04;
+     if(progress>=.997)r.intent=this.changed?cmd.goal:r.at;
    }
    if(cmd&&progress>=.997)this.done=true;
    this.observation={op,touches,reading:this.lastReading,complete:!!this.done,effect:!!this.changed,

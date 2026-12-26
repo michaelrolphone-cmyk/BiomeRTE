@@ -93,8 +93,10 @@ def point(m,uv):
 def choices(s):
     q=s.get('textiles')
     if not q or not s.get('silk') or not q.get('observation'):return {}
-    held=[v['id'] for v in q['holds'].values()]
-    take=[x['id'] for x in q['pieces']+q['tools'] if x['id'] not in held]
+    held=list(dict.fromkeys(v['id'] for v in q['holds'].values()))
+    free=any(h not in q['holds'] and (s.get('fabricHold') or {}).get('hand')!=h and
+             not (h=='left' and s.get('phoneHeld')) for h in ('left','right'))
+    take=([x['id'] for x in q['pieces']]+[x['id'] for x in q['tools'] if x['id'] not in held]) if free else []
     tools=[x['id'] for x in q['tools'] if x['id'] in held and x['kind']!='table']
     cloth=[x for x in q['pieces'] if x['id'] in held]
     actions=dict(take_textile=take,move_textile=held,release_textile=held,operate_tool=tools,
@@ -102,11 +104,14 @@ def choices(s):
     return {k:v for k,v in actions.items() if v}
 def plan(s,d):
     q=s['textiles'];key=d['target'];kind=d['action']
-    hand=next((h for h,v in q['holds'].items() if v['id']==key),d.get('hand','right'))
+    existing=[h for h,v in q['holds'].items() if v['id']==key]
+    if kind!='take_textile' and len(existing)>1 and not d.get('hand'):raise ValueError('Select which hand to move')
+    hand=d.get('hand',existing[0] if existing and kind!='take_textile' else 'right')
     if hand not in ('left','right') or hand=='left' and s.get('phoneHeld') or (s.get('fabricHold') or {}).get('hand')==hand:
         raise ValueError('Choose an available hand')
     m=lookup(q['pieces'],key);tool=lookup(q['tools'],key)
     if kind=='take_textile':
+        if tool and existing:raise ValueError('Tool is already held')
         if hand in q['holds']:raise ValueError('Hand already gripping a piece or tool')
         uv=d.get('point')
         if m and not vector(uv,2):raise ValueError('Select a material point in metres')
@@ -115,7 +120,7 @@ def plan(s,d):
     else:
         held=q['holds'].get(hand)
         if not held or held['id']!=key:raise ValueError('No measured grip')
-        start=held['at'];uv=held.get('uv')
+        start=held.get('intent',held['at']);uv=held.get('uv')
     goal=d.get('destination') if kind=='move_textile' else start
     yaw=d.get('yaw',(tool or {}).get('yaw',0));pressure=d.get('pressure',1)
     joint=d.get('joint','Spine')
@@ -138,7 +143,8 @@ def apply_sample(p,a=None):
                 u=max(0,(u*op['duration']-op['approachSeconds'])/(op['duration']-op['approachSeconds']))
             p['textileProgress']=u
         elif side in q['holds']:
-            held=q['holds'][side];op=dict(action='held',start=held['at'],goal=held['at'],hand=side);u=1
+            held=q['holds'][side];goal=held.get('intent',held['at'])
+            op=dict(action='held',start=goal,goal=goal,hand=side);u=1
         else:continue
         if p.get('grip') and any(h['side']==(1 if side=='left' else -1) for h in p['grip']['hands']):continue
         pose={'yaw':p['yaw']}
@@ -171,6 +177,35 @@ def apply_sample(p,a=None):
     if hands:
         grip=p.setdefault('grip',dict(id='textiles',held=1,pitch=0,hands=[]))
         grip['hands'].extend(hands)
+
+def wardrobe(stock):
+    """Group attached panels by permanent joins, preserving every source ID."""
+    pieces={m['id']:m for m in stock['pieces']}
+    neighbours=defaultdict(set)
+    for join in stock['seams']:
+        if join['kind']!='stitch':continue
+        a,b=join['a']['id'],join['b']['id']
+        neighbours[a].add(b);neighbours[b].add(a)
+    articles={};seen=set()
+    for key,m in pieces.items():
+        if key in seen or not m.get('article'):continue
+        members=set();pending=[key]
+        while pending:
+            cur=pending.pop()
+            if cur in members:continue
+            members.add(cur);pending.extend(neighbours[cur]-members)
+        seen.update(members)
+        articles[key]=dict(material=m['material'],fit=m.get('fit',{}),pieces=sorted(members),
+            massKg=sum(pieces[k].get('mass',0) for k in members),
+            worn=any(pieces[k].get('anchor') and pieces[k].get('fit',{}).get('anchoring',True) for k in members))
+    return articles
+
+def feedback(q):
+    """Latest confirmed solver sample. Never substitute the intended grip or destination."""
+    obs=q['observation']
+    return dict(sequence=q['seq'],touches=obs.get('touches',{}),reading=obs.get('reading'),
+                panels={m['id']:dict(tension=m.get('tension'),contacts=m.get('contacts',{})) for m in q['pieces']},
+                joins={j['id']:j.get('strain') for j in q['seams']})
 
 def observe(s):
     q=s.get('textiles')
@@ -232,6 +267,7 @@ def validate(old,q):
         for ref in (seam['a'],seam['b']):
             if not vector(ref['uv'],2) or point(by_id[ref['id']],ref['uv']) is None:return False
     for hand,r in q['holds'].items():
+        if 'intent' in r and not vector(r['intent']):return False
         if hand not in ('left','right') or not vector(r['at']) or not vector(r['offset']) or not number(r['gap']):return False
         if r['id'] not in tools and (not vector(r['uv'],2) or point(by_id[r['id']],r['uv']) is None):return False
     return True

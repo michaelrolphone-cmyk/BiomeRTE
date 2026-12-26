@@ -1250,8 +1250,12 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
   const quiltPhysics=quiltController(items.get('quilt').pivot,catalog,items);
   function update(state,clock,body=null,authoritative=false) {
     placeObjects(state.objects);
-    quiltPhysics.update(state,body,authoritative,typeof clock==='object'?clock.wall:undefined);
-    textiles.update(state,body,authoritative,typeof clock==='object'?clock.wall:undefined);
+    const wall=typeof clock==='object'?clock.wall:undefined;
+    // Both cloth consumers need the same solved pose within this tick.
+    let pose;
+    const sample=state.textiles&&body?()=>pose??=body():body;
+    quiltPhysics.update(state,sample,authoritative,wall);
+    textiles.update(state,sample,authoritative,wall);
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);

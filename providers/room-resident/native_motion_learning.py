@@ -36,9 +36,10 @@ def _sensors(sample):
     # Only achieved geometry and measured sensory fields, never requested
     # commands, predicted effects, or fabricated physical forces.
     for key in ('positions','localRotations','localPelvis','nativeControls',
-                'face','support','tactile','environment','objects','phoneHeld','tissue','nativeContact'):
+                'face','support','tactile','environment','objects','phoneHeld','tissue','nativeContact','textileContact'):
         if key in sample:
             value=sample[key]
+            if key=='textileContact':value={k:v for k,v in value.items() if k!='sequence'}
             if key=='localRotations' and isinstance(value,dict):
                 # q and -q encode the same sensory state; use a stable lift
                 # for input features independently of the trajectory targets.

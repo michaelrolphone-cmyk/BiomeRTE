@@ -136,7 +136,7 @@ export function textileController(root,catalog,items){
    },
    update(state,rig,authority,wall=performance.now()/1000){
      const begin=performance.now();
-     this.elapsedMs=0;
+     this.elapsedMs=0;this.profile=null;
      const saved=state.textiles;
      if(!saved){if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
      if(!layer.parent)root.add(layer);
@@ -150,6 +150,7 @@ export function textileController(root,catalog,items){
      carry+=Math.max(0,Math.min(.18,wall-last));last=wall;
      if(rest>=10){carry=0;return;}
      if(carry<H)return;
+     const shapeStart=performance.now();
      const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items);
      if(pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
      const quilt=state.quiltSurface?.positions;
@@ -157,12 +158,16 @@ export function textileController(root,catalog,items){
        const cover=garmentSurface(add=>{for(let i=0;i<quilt.length;i+=3)add(quilt[i]/1000,quilt[i+1]/1000,quilt[i+2]/1000);});
        cover.id='quilt';shapes.push(cover);
      }
+     const solveStart=performance.now();let steps=0;
      while(carry>=H){
+       steps++;
        shop.step(pose,shapes,cmd,state.textileProgress??state.progress,state.actionId||'');
        carry-=H;
      }
+     const syncStart=performance.now();
      const moving=shop.meshes.some(m=>m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>4e-8))||shop.tools.some(t=>Math.abs(t.vy)>.001);
-     rest=moving||cmd||pointer?0:rest+1;dirty=true;render();this.elapsedMs=performance.now()-begin;
+     rest=moving||cmd||pointer?0:rest+1;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
+     this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps};
    },
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch)return;

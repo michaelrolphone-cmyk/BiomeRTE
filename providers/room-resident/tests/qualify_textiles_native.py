@@ -1,18 +1,24 @@
 """Drive a separate native World with the enrolled contact rig and no autonomous brain."""
-import json, os, statistics, subprocess, tempfile, time, uuid
+import json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
-def qualify():
+def qualify(fabricate=False):
     if not os.getenv('PORTRAIT_PACK'):raise RuntimeError('Set PORTRAIT_PACK to the enrolled local portrait.gz')
     root=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as tmp:
         w=world.World(str(Path(tmp)/'room.db'),now=100,silk=True)
         s=w.s
-        s.update(x=1.235,z=1.00,yaw=0.,outfit='Ivory',paused=True,pauseTime=100)
-        textiles.supply(s,dict(kind='kit'))
+        s.update(x=1.235,z=.92,yaw=0.,outfit='Ivory',paused=True,pauseTime=100)
+        if fabricate:
+            s.update(x=1.715,z=2.04,yaw=math.pi)
+            textiles.supply(s,dict(kind='table'))
+            textiles.supply(s,dict(kind='scissors'))
+            textiles.supply(s,dict(kind='needle',center=[1.71,.82,1.744]))
+            textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=2))
+        else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-        now=100.;costs=[];readings=[]
+        now=100.;costs=[];readings=[];profiles=[]
         def step():
             nonlocal now
             now+=.072
@@ -21,6 +27,7 @@ def qualify():
             driver.stdin.write(json.dumps(dict(wall=now,state=state))+'\n');driver.stdin.flush()
             row=json.loads(driver.stdout.readline())
             costs.append(row['textileMs'])
+            if row['profile']:profiles.append(row['profile'])
             if row['q']:import room_fabric;room_fabric.receive(w,row['q'])
             if row['tx']:
                 assert textiles.receive(w,row['tx'])
@@ -39,18 +46,45 @@ def qualify():
             return receipt.get('ok',False)
         try:
             for _ in range(10):step()
+            if fabricate:
+                # Qualification fixture only. Every manipulation passes through
+                # command validation, native IK, the solver and effect receipts.
+                y=s['textiles']['tools'][0]['p'][1]
+                assert issue('take_textile','needle-3',hand='right')
+                assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
+                assert issue('operate_tool','needle-3',pressure=1.)
+                assert issue('release_textile','needle-3')
+                assert issue('take_textile','scissors-2',hand='right')
+                assert issue('move_textile','scissors-2',destination=[1.53,y+.09,1.56])
+                pts=s['textiles']['pieces'][0]['p']
+                aim=[min(p[0] for p in pts)-.047,y+.011,sum(p[2] for p in pts)/len(pts)-.009]
+                assert issue('move_textile','scissors-2',destination=aim)
+                assert issue('operate_tool','scissors-2',pressure=1.)
+                assert issue('release_textile','scissors-2')
+                stock=s['textiles']
+                assert stock['seams'] and any(e['kind']=='cut' for e in stock['events'])
+                with w.db:w.persist()
+                other=world.World(str(Path(tmp)/'room.db'),now=now+1,silk=True)
+                try:assert other.s['textiles']==stock
+                finally:other.db.close()
+                print('Restored',len(stock['pieces']),'pieces,',len(stock['seams']),'joins,',
+                      sum(len(m['faces']) for m in stock['pieces']),'triangles')
+                return
             p=s['textiles']['pieces'][0]
             taken=issue('take_textile',p['id'],point=[.06,.04],hand='right')
             if taken:
                 x,y,z=s['textiles']['holds']['right']['at']
-                issue('move_textile',p['id'],destination=[x,y+.045,z-.02])
-                issue('release_textile',p['id'])
+                assert issue('move_textile',p['id'],destination=[x,y+.045,z-.02])
+                assert issue('release_textile',p['id'])
             if not s['textiles']['holds']:
-                if issue('take_textile','scissors-3',hand='right'):
-                    issue('operate_tool','scissors-3',pressure=1.)
-                    issue('release_textile','scissors-3')
+                assert issue('take_textile','scissors-3',hand='right')
+                assert not issue('operate_tool','scissors-3',pressure=1.)
+                assert issue('release_textile','scissors-3')
             print('Measured frames',len(costs),'textile wall ms median/p95',round(statistics.median(costs),2),round(sorted(costs)[int(.95*len(costs))],2),flush=True)
+            for metric in profiles[0]:
+                series=sorted(v[metric] for v in profiles)
+                print(metric,round(statistics.median(series),3),round(series[int(.95*len(series))],3))
             assert taken,'No enrolled material grip, inspect the measured gaps above'
         finally:
             driver.stdin.close();driver.wait(timeout=20);w.db.close()
-if __name__=='__main__':qualify()
+if __name__=='__main__':qualify('--fabricate' in sys.argv)

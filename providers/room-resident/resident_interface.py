@@ -19,7 +19,7 @@ def obj(props,required=()):
 # It is descriptive data, not a plan, a restriction, or a claim that an action succeeded.
 ROOM_EFFECTS={
     'take_textile':('Reach for a tool handle or pinch a cloth point in original material metres with a free hand.','Measured thumb and index contact, grip or miss.'),
-    'move_textile':('Translate a held tool or material point to XYZ metres. Tool yaw in radians turns +X toward -Z.','Measured position and tension, including loss of contact.'),
+    'move_textile':('Translate a held tool or material point to XYZ metres. Specify hand for a two-handed fold. Tool yaw in radians turns +X toward -Z.','Measured position and tension, including loss of contact.'),
     'release_textile':('Open fingers holding this item.','The released piece or tool settles under gravity.'),
     'operate_tool':('Squeeze a held tool, pressure 0 to 1. Scissors close along local +X from 30 to 138 mm. Needle and clip contact at +32 mm. Ripper tip at +47 mm. Machine feeds toward local -Z under the needle at its origin. Thread transfers on contact. Tape measures between clicks.','Measured tool travel and contacts. Inspect cut IDs, stitches, clips, thread remaining or measured length. No effect on a miss.'),
     'wear_textile':('Fasten the held material point near an actual body joint as a wardrobe article.','A local attachment or a miss. All other fabric remains free.'),
@@ -194,12 +194,14 @@ def schema(available,observation):
                 if target.startswith('cloth-'):fields['point']={'type':'array','items':{'type':'number'},'minItems':2,'maxItems':2}
                 add(action,[target],fields,list(fields))
         elif action=='move_textile':
-            add(action,targets,{'destination':{'type':'array','items':{'type':'number'},'minItems':3,'maxItems':3},'yaw':{'type':'number'}},['destination'])
+            add(action,targets,{'hand':enum(['left','right']),'destination':{'type':'array','items':{'type':'number'},'minItems':3,'maxItems':3},'yaw':{'type':'number'}},['destination'])
         elif action=='operate_tool':
             add(action,targets,{'pressure':{'type':'number','minimum':0,'maximum':1}},['pressure'])
         elif action=='wear_textile':
             import textiles
-            add(action,targets,{'joint':enum(textiles.JOINTS)},['joint'])
+            add(action,targets,{'hand':enum(['left','right']),'joint':enum(textiles.JOINTS)},['joint'])
+        elif action in ('release_textile','remove_textile'):
+            add(action,targets,{'hand':enum(['left','right'])})
         elif action=='grasp_fabric':
             point={'type':'array','items':{'type':'number','minimum':0,'maximum':1},'minItems':2,'maxItems':2}
             add(action,targets,{'point':point,'hand':enum(['left','right'])},['point'])

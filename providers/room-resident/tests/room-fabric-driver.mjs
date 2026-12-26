@@ -13,5 +13,5 @@ for await(const line of createInterface({input:process.stdin})){
  room.update(state,{wall},body.fabricBody,true);
  const {hands,pads,joints}=body.fabricBody();
  const tx=state.textiles?{revision:state.roomRevision,state:room.textiles.shop.snapshot()}:null;
- console.log(JSON.stringify({tx,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
+ console.log(JSON.stringify({tx,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
 }

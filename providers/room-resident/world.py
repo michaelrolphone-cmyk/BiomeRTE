@@ -2251,7 +2251,7 @@ class World:
                     import wardrobe_fit
                     p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
                     if s.get('textiles'):
-                        p['constructedWardrobe']={m['id']:dict(material=m['material'],fit=m.get('fit',{}),worn=bool(m.get('anchor'))) for m in s['textiles']['pieces'] if m.get('article')}
+                        p['constructedWardrobe']=textiles.wardrobe(s['textiles'])
                     p['wardrobeFit']=wardrobe_fit.current(p['outfit'],p.get('wardrobeFitScales'))
             if s['silk']:
                 p['repertoire']=repertoire.summary(s)

@@ -133,7 +133,7 @@ export function publisher(){
     channel?.postMessage({stop:true});channel?.close();
     channel=null;ready=waiting=painted=false;nodes=null;
   };
-  function publish(body,state,identity,immediate=false){
+  function publish(body,state,identity,immediate=false,workshop){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
     if(!state.observer){
@@ -167,6 +167,10 @@ export function publisher(){
         nodes=modelNodes(body.root);lastNodeCount=body.root.children.length;
       }
       const {brain,appearance,motionLearning,playSetup,portraitVersions,...snapshot}=state;
+      // Observer demand is backpressured. Sample the same live topology
+      // as the body pose, independently of the slower persistence cadence.
+      if(workshop&&workshop.epoch===state.textiles?.epoch&&workshop.seq>state.textiles.seq)
+        snapshot.textiles=workshop.snapshot();
       channel.postMessage({...readPose(nodes),state:snapshot,identity,immediate});
       waiting=true;
     }

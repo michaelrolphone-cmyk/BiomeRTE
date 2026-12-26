@@ -83,3 +83,45 @@ console.log(JSON.stringify(w.snapshot()));
         self.assertEqual(self.s['textiles']['pieces'][-1]['material']['density'],.305)
         self.assertFalse(self.s['textiles']['pieces'][0]['fit']['anchoring'])
         self.render()
+
+    def test_two_hands_one_piece_and_stable_grip_target(self):
+        s=self.s;stock=s['textiles'];m=stock['pieces'][0]
+        uv=[.11,.2];goal=textiles.point(m,uv)
+        right=stock['holds']['right']=dict(id=m['id'],uv=uv,at=[goal[0]+.002,*goal[1:]],intent=goal)
+        self.assertIn(m['id'],textiles.choices(s)['take_textile'])
+        decision=dict(action='take_textile',hand='left',target=m['id'],point=[.28,.17])
+        _,cmd=textiles.plan(s,decision)
+        sample={'textiles':stock,'progress':1,'yaw':0}
+        textiles.apply_sample(sample,{'textileOperation':cmd})
+        self.assertEqual([row['center'] for row in sample['grip']['hands']],[cmd['goal'],goal])
+        stock['holds']['left']=dict(right,uv=cmd['uv'],at=cmd['goal'],intent=cmd['goal'])
+        self.assertNotIn('take_textile',textiles.choices(s))
+        move=dict(action='move_textile',target=m['id'],destination=goal)
+        with self.assertRaises(ValueError):textiles.plan(s,move)
+        self.assertEqual(textiles.plan(s,dict(move,hand='left'))[1]['start'],cmd['goal'])
+
+    def test_stitches_group_wardrobe_and_clips_do_not(self):
+        self.render(True)
+        stock=self.s['textiles'];a,b=stock['pieces']
+        a.update(article=True,anchor={'joint':'Spine'})
+        stock['seams']=[dict(kind='stitch',a={'id':a['id']},b={'id':b['id']})]
+        item=textiles.wardrobe(stock)[a['id']]
+        self.assertEqual(set(item['pieces']),{a['id'],b['id']})
+        self.assertAlmostEqual(item['massKg'],a['mass']+b['mass'])
+        self.assertTrue(item['worn'])
+        stock['seams'][0]['kind']='clip'
+        a['fit']={'anchoring':False}
+        item=textiles.wardrobe(stock)[a['id']]
+        self.assertFalse(item['worn'])
+        self.assertEqual(item['pieces'],[a['id']])
+
+    def test_measured_learning_features_and_floor_clearance(self):
+        import native_motion_learning as learning,room_paths
+        stock=self.s['textiles']
+        feedback=textiles.feedback(stock)
+        inputs=learning._sensors(dict(textileContact=feedback))
+        self.assertIn(('textileContact','panels','cloth-9','tension'),inputs)
+        self.assertNotIn(('textileContact','sequence'),inputs)
+        t=stock['tools'][0]
+        self.assertFalse(room_paths.free(self.s,t['p'][0],t['p'][2]))
+        self.assertTrue(room_paths.free(self.s,1.22,.92))

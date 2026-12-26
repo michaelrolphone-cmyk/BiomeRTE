@@ -1825,7 +1825,7 @@ function refreshTextiles(force=false){
   const panel=$('#workshop');if(!panel?.open)return;
   const stock=s?.textiles,select=$('#tx-inspect');
   if(!stock){$('#tx-detail').textContent='No materials supplied yet.';return;}
-  const entries=[...stock.pieces,...stock.tools,...stock.seams],ids=entries.map(m=>m.id).join(',');
+  const entries=[...stock.pieces,...stock.tools,...stock.seams],ids=entries.map(m=>m.id+(m.article?'*':'')).join(',');
   if(select.dataset.ids!==ids){
     const old=select.value;
     select.replaceChildren(...entries.map(m=>new Option(m.id+(m.article?' · wardrobe':''),m.id)));
@@ -1840,11 +1840,13 @@ function refreshTextiles(force=false){
   }
   const xyz=p=>p?.map(x=>x.toFixed(3)).join(', ')||'awaiting measurement';
   const seams=stock.seams.filter(t=>[t.a.id,t.b.id].includes(m.id));
+  const article=Object.values(s.constructedWardrobe||{}).find(a=>a.pieces.includes(m.id));
   $('#tx-detail').textContent=m.material?
     [m.material.name+' · '+m.material.color+' · '+m.material.pattern,
      m.p?m.faces.length+' triangles · '+(1000*m.mass).toFixed(2)+' g · '+seams.length+' joins':'Awaiting renderer',
      'Parent '+(m.parent||'original stock')+' · '+(m.anchor?.joint||'free'),
      'Peak stretch '+(100*(m.tension||0)).toFixed(1)+'% · contact '+(Object.keys(m.contacts||{}).join(', ')||'none'),
+     ...(article?[(article.worn?'Wearing ':'Wardrobe ')+article.pieces.join(' + ')+' · '+(article.massKg*1000).toFixed(2)+' g']:[]),
      'First vertex (m) '+xyz(m.p?.[0])].join('\n'):
     m.a?[m.kind+' · '+m.a.id+' to '+m.b.id,'UV (m) '+xyz(m.a.uv)+' to '+xyz(m.b.uv),'Extension '+(1000*(m.strain||0)).toFixed(2)+' mm'].join('\n'):
     [m.kind+' · XYZ (m) '+xyz(m.p),'Thread '+m.thread.toFixed(3)+' m',m.reading==null?'':'Tape '+(m.reading*100).toFixed(1)+' cm'].join('\n');
@@ -2396,7 +2398,7 @@ async function mount(){
       }
       let independent=false;
       if(s.portraitDigest)try{
-        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!s.fabric);
+        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!s.fabric,room.textiles.shop);
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);

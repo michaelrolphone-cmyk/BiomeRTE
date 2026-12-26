@@ -239,6 +239,10 @@ def receive(world,data,now,clock):
 
         generation=data.get('policyGeneration')
         if type(generation) is int and generation>=0:record['policyGeneration']=generation
+        stock=s.get('textiles')
+        if stock and a.get('id') and stock.get('observation',{}).get('op')==a['id']:
+            import textiles
+            record['textileContact']=textiles.feedback(stock)
         world.articulation_observation=record
         import native_motion_evidence
         if a:

@@ -98,7 +98,8 @@ export class Sheet {
 export function capsule(id,a,b,r){
  const axis=b.clone().sub(a),len=axis.lengthSq(),q=V(),delta=V(),R=r+SKIN,vel=V(),probe=V();
  const near=(p)=>{q.copy(axis).multiplyScalar(len?clamp(delta.subVectors(p,a).dot(axis)/len):0).add(a);return delta.subVectors(p,q).length();};
- return {id,project(p,prev){
+ const bounds=new T.Box3().setFromPoints([a,b]).expandByScalar(R+.00003);
+ return {id,bounds,project(p,prev){
    const length=vel.subVectors(p,prev).length(),oldDist=near(prev);
    // Start-side is authoritative even if a fast pull ends *inside* the
    // opposite half rather than entirely beyond it.
@@ -151,10 +152,10 @@ export function box(id,center,size,yaw=0){
 // Only a patch approaching from above is supported: a resident can still
 // slide above a quilt already lying under her.
 export function garmentSurface(take){
- const pitch=.035,cells=new Map(),key=(i,j)=>i*32768+j;let samples=0;
- take((x,y,z)=>{if(!Number.isFinite(x+y+z))return;const i=Math.floor(x/pitch),j=Math.floor(z/pitch),k=key(i,j),p=cells.get(k);
+ const pitch=.035,cells=new Map(),bounds=new T.Box3(),v=V(),key=(i,j)=>i*32768+j;let samples=0;
+ take((x,y,z)=>{if(!Number.isFinite(x+y+z))return;bounds.expandByPoint(v.set(x,y,z));const i=Math.floor(x/pitch),j=Math.floor(z/pitch),k=key(i,j),p=cells.get(k);
    if(!p||p[1]<y)cells.set(k,[x,y,z]);samples++;});
- return {id:'clothing',samples,project(p,prev){
+ return {id:'clothing',samples,bounds:bounds.expandByScalar(pitch),project(p,prev){
    const i=Math.floor(p.x/pitch),j=Math.floor(p.z/pitch);let best=-Infinity;
    for(let a=i-1;a<=i+1;a++)for(let b=j-1;b<=j+1;b++){const s=cells.get(key(a,b));if(!s)continue;
      const d=(s[0]-p.x)**2+(s[2]-p.z)**2;if(d>pitch*pitch*.67)continue;

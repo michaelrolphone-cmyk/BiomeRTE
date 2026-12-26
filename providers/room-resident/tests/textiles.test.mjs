@@ -133,3 +133,18 @@ test('observer and film packet reflect a new topology in the middle of a shot',a
  const after=await frame(1);assert.ok(after.replaceTextiles);assert.equal(after.meshes.length,2);
  assert.ok(after.meshes.every(x=>x.index&&x.uv&&x.position));
 });
+test('two separate grips survive a split and move with their own fragment',()=>{
+ const s=new Workshop(state([original('cloth-1',.009)])),id='cloth-1';
+ const a=[-.1,.009,-.06],b=[.1,.009,.06],pose={pads:{left:pad(a,.021),right:pad(b,.021)}};
+ for(const [hand,uv,goal] of [['left',[.1,.09],a],['right',[.3,.21],b]]){
+   s.step(pose,[table],{action:'take_textile',id,hand,uv,goal},1,hand);
+   assert.equal(s.holds[hand].id,id);
+ }
+ assert.ok(s.slice(V(-.3,.01,0),V(.3,.01,0),.012));
+ assert.notEqual(s.holds.left.id,s.holds.right.id);
+ const restarted=new Workshop(s.snapshot());
+ for(const hand of ['left','right']){
+   const hold=restarted.holds[hand];
+   assert.ok(restarted.point(hold).distanceTo(V(...hold.intent))<.025);
+ }
+});

@@ -166,11 +166,16 @@ def approach(s,cmd):
     x,y,z=cmd['start'] if cmd['action'] in ('grasp_fabric','carry_fabric') else cmd['goal']
     if math.hypot(x-s['x'],z-s['z'])<.45:return []
     options=[]
-    for i in range(24):
-        yaw=math.tau*i/24
-        X,Z=x-.32*math.sin(yaw),z-.32*math.cos(yaw)
-        if not room_paths.free(s,X,Z) and not(abs(X)<=2.76 and abs(Z)<=2.26 and grasp.platform(s,X,Z)>.12):continue
-        try:steps=room_paths.walk(s,(X,Z,yaw))
-        except ValueError:continue
-        options.append((sum(v[3] for v in steps)+2*grasp.platform(s,X,Z),steps))
+    # A tabletop may prevent the usual close stance. Choose another
+    # clear radius, leaving the actual reach decision to the solved hand.
+    for reach in ((.32,.44,.56,.64) if cmd['action']=='take_textile' else (.32,)):
+        for i in range(24):
+            yaw=math.tau*i/24
+            X,Z=x-reach*math.sin(yaw),z-reach*math.cos(yaw)
+            if not room_paths.free(s,X,Z) and (cmd['action']=='take_textile' or
+                  not(abs(X)<=2.76 and abs(Z)<=2.26 and grasp.platform(s,X,Z)>.12)):continue
+            try:steps=room_paths.walk(s,(X,Z,yaw))
+            except ValueError:continue
+            options.append((sum(v[3] for v in steps)+2*grasp.platform(s,X,Z),steps))
+        if options:break
     return min(options,key=lambda v:v[0])[1] if options else []
