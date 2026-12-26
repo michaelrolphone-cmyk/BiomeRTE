@@ -1,5 +1,5 @@
 """Owner-owned native checkpoint synchronization, without class monkeypatches."""
-import argparse,json,os
+import argparse,json,os,time
 from pathlib import Path
 
 def receipt_state_class(native_state,root):
@@ -7,11 +7,18 @@ def receipt_state_class(native_state,root):
     root=Path(root)
     class ReceiptState(native_state):
         last_saved=None
+        def should_save(self,training_spec):
+            telemetry=getattr(self,"room_telemetry",None)
+            if telemetry is not None:telemetry.update(self.iterator.num_iterations)
+            return super().should_save(training_spec)
         def save(self,adapter,training_spec):
             step=self.iterator.num_iterations
             file=Path(training_spec.checkpoint.output_path)/"checkpoints"/f"{step:07d}_checkpoint.zip"
             if step==self.last_saved and file.is_file():return
+            started=time.monotonic()
             super().save(adapter,training_spec)
+            telemetry=getattr(self,"room_telemetry",None)
+            if telemetry is not None:telemetry.checkpoint(time.monotonic()-started)
             if not file.is_file():raise RuntimeError("Native checkpoint not saved")
             self.last_saved=step
             with (root/"receipts.jsonl").open("a") as f:

@@ -625,6 +625,7 @@ def guarded_remote(jobs,job):
             runtime_receipt=run_ssh(ssh,"cd "+remote+" && if [ -f mflux_training_runtime.py ]; then cat runtime-policy.json; else echo legacy; fi").strip()
             runtime_supported=runtime_receipt!=b"legacy"
             applied_policy=json.loads(runtime_receipt) if runtime_supported else {}
+        release_applied=(jobs.read(key).get("trainingTelemetry") or {}).get("runtimeRelease") if started else None
         jobs.change(key,cudaRuntimeApplied=applied_policy)
         def request_boundary():
             while not lease.stop.wait(.5):
@@ -640,7 +641,9 @@ def guarded_remote(jobs,job):
             if want_stop and not requested:
                 run_ssh(ssh,"touch "+remote+"/yield");requested=True
                 jobs.change(key,stage="Rented GPU yielding at next saved checkpoint")
-            if runtime_supported and not want_stop and dict(live.get("cudaRuntime") or {})!=applied_policy and not runtime_yield:
+            release_request=live.get("cudaRuntimeRelease") or {}
+            release_pending=release_request.get("leaseId")==row.get("id") and release_request.get("release")!=release_applied
+            if runtime_supported and not want_stop and (dict(live.get("cudaRuntime") or {})!=applied_policy or release_pending) and not runtime_yield:
                 run_ssh(ssh,"touch "+remote+"/yield");runtime_yield=True
                 jobs.change(key,stage="Applying CUDA runtime policy at next saved checkpoint")
             raw=run_ssh(ssh,"cd "+remote+" && (tail -c 50000 run.log 2>/dev/null || true); printf '\\nROOM_RECEIPTS\\n'; (cat receipts.jsonl 2>/dev/null || true); printf '\\nROOM_EXIT\\n'; (cat done 2>/dev/null || true)")
@@ -648,6 +651,10 @@ def guarded_remote(jobs,job):
             # Show actual native progress without treating it as a saved checkpoint.
             (path/"remote-run.log").write_bytes(log)
             import re
+            telemetry=re.findall(rb"ROOM_TRAINING_TELEMETRY ([^\r\n]+)",log)
+            if telemetry:
+                try:jobs.change(key,trainingTelemetry=json.loads(telemetry[-1]))
+                except (ValueError,TypeError):pass
             progress=[int(n) for n,t in re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log) if int(t)==job["totalSteps"]]
             if progress:jobs.change(key,remoteStepsCompleted=max(progress))
             for line in receipts.splitlines():
@@ -685,6 +692,8 @@ def guarded_remote(jobs,job):
                     desired_policy=dict(live.get("cudaRuntime") or {})
                     restart_training_runtime(ssh,remote,last_remote_checkpoint,desired_policy)
                     applied_policy=desired_policy;runtime_yield=False
+                    applied_release=live.get("cudaRuntimeRelease") or {}
+                    if applied_release.get("leaseId")==row.get("id"):release_applied=applied_release.get("release")
                     jobs.change(key,cudaRuntimeApplied=applied_policy,stage="Resumed same rented GPU at verified checkpoint")
                     continue
                 if code==75 or requested:

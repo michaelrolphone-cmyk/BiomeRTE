@@ -9,7 +9,7 @@ import fcntl,hashlib,importlib.metadata as metadata,json,math,os,platform,shutil
 from pathlib import Path
 
 SCHEMA=1
-RUNTIME_FIELDS=('low_ram','cache_limit_gb','gradient_checkpointing')
+RUNTIME_FIELDS=('low_ram','cache_limit_gb','gradient_checkpointing','release_frozen_components')
 
 def digest_file(path):
     with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -39,7 +39,7 @@ def policy_from(value):
 
 def validate_policy(value):
     if not isinstance(value,dict) or set(value)-set(RUNTIME_FIELDS):
-        raise ValueError('Only native runtime fields low_ram, cache_limit_gb, gradient_checkpointing may change')
+        raise ValueError('Only runtime fields low_ram, cache_limit_gb, gradient_checkpointing, release_frozen_components may change')
     return policy_from(value)
 
 def model_digest(path):
@@ -174,3 +174,68 @@ def apply_runtime_policy(spec,root,policy_path):
         atomic_json(Path(root)/'effective-runtime-policy.json',policy)
         print('Native training runtime policy: '+json.dumps(policy,sort_keys=True),flush=True)
     return spec
+
+
+def training_adapter_class(native_adapter,attention_class):
+    """Release only frozen components not needed by this native run."""
+    class RoomTrainingAdapter(native_adapter):
+        def release_text_encoder(self,training_spec):
+            if training_spec.monitoring is not None or not getattr(training_spec,'release_frozen_components',False):
+                # Native previews need both components. Baseline policy also
+                # retains them unless the owner explicitly enables release.
+                return super().release_text_encoder(training_spec)
+            # All latents and prompt embeddings are materialized before this
+            # hook; native predict_noise, save/load LoRA use only transformer.
+            self._z.prompt_cache.clear()
+            self._z.text_encoder=None
+            self._z.vae=None
+            return True
+        def freeze_base(self):
+            if self._z.text_encoder is not None and self._z.vae is not None:
+                return super().freeze_base()
+            # Native ZImage freezes the three components and disables the
+            # inference-only QK/RoPE kernel (no gradient).
+            if self._z.vae is not None:self._z.vae.freeze()
+            if self._z.text_encoder is not None:self._z.text_encoder.freeze()
+            self._z.transformer.freeze()
+            attention_class.set_fused(self._z.transformer,False)
+    return RoomTrainingAdapter
+
+class TrainingTelemetry:
+    """Native memory counters and actual update timing; never alters training."""
+    def __init__(self,root,mx,clock=time.monotonic):
+        self.path=Path(root)/'training-telemetry.json';self.mx=mx;self.clock=clock
+        self.stats={'timedUpdates':0,'updateSeconds':0.,'checkpointSeconds':0.,'runtimeRelease':os.environ.get('ROOM_TRAINING_RUNTIME_RELEASE')}
+        self.previous=None;self.window_updates=0;self.window_seconds=0.
+    def memory(self):
+        result={}
+        for name,method in (('activeBytes','get_active_memory'),('peakBytes','get_peak_memory'),('cacheBytes','get_cache_memory')):
+            try:result[name]=int(getattr(self.mx,method)())
+            except (AttributeError,RuntimeError,TypeError):result[name]=None
+        return result
+    def phase(self,name,**values):
+        self.stats[name]=dict(self.memory(),**values);self.report()
+    def begin(self):
+        try:self.mx.reset_peak_memory()
+        except (AttributeError,RuntimeError):pass
+        self.previous=self.clock();self.phase('trainingStart')
+    def update(self,step):
+        now=self.clock()
+        if self.previous is not None:
+            elapsed=max(0.,now-self.previous)
+            self.stats['timedUpdates']+=1;self.stats['updateSeconds']+=elapsed
+            self.window_updates+=1;self.window_seconds+=elapsed
+        self.previous=now;self.stats['nativeStep']=int(step)
+        if self.window_updates>=25 or self.stats['timedUpdates']==1:
+            self.stats['lastWindow']={'updates':self.window_updates,'meanSecondsPerUpdate':self.window_seconds/max(1,self.window_updates),**self.memory()}
+            self.window_updates=0;self.window_seconds=0.;self.report()
+    def checkpoint(self,seconds):
+        self.stats['checkpointSeconds']+=max(0.,seconds)
+        self.previous=self.clock();self.report()
+    def report(self):
+        if self.stats['timedUpdates']:
+            self.stats['meanSecondsPerUpdate']=self.stats['updateSeconds']/self.stats['timedUpdates']
+        self.stats['memory']=self.memory()
+        try:atomic_json(self.path,self.stats)
+        except OSError:pass
+        print('ROOM_TRAINING_TELEMETRY '+json.dumps(self.stats,sort_keys=True),flush=True)

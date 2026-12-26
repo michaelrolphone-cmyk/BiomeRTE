@@ -396,13 +396,34 @@ class Jobs:
 
     def set_cuda_runtime(self,key,spec):
         from mflux_training_runtime import validate_policy
+        spec=dict(spec);rollback=spec.pop("rollbackRelease",False)
+        if type(rollback)!=bool:raise ValueError("rollbackRelease must be boolean")
         update=validate_policy(spec)
+        j=self.read(key)
+        if j.get("kind")!="train":raise ValueError("CUDA runtime settings apply to training jobs")
+        prior=dict(j.get("cudaRuntime") or {})
+        policy=dict(prior);policy.update(update)
+        release=None
+        if j.get("status")=="running" and j.get("executionBackend")=="rented":
+            from training_runtime_release import stage_training_release
+            if rollback:
+                saved=j.get("cudaRuntimeRelease") or {}
+                if "previousPolicy" not in saved:raise ValueError("No prior CUDA runtime policy")
+                policy=dict(saved["previousPolicy"]);policy.update(update)
+            if policy!=prior or rollback:
+                release=stage_training_release(self,j,rollback=rollback)
+        elif rollback:raise ValueError("Runtime release rollback requires an active rental")
         with self.lock():
-            path=self.folder(key);j=self.read(key)
-            if j.get("kind")!="train":raise ValueError("CUDA runtime settings apply to training jobs")
-            policy=dict(j.get("cudaRuntime") or {});policy.update(update)
-            j.update(cudaRuntime=policy,updated=time.time());atomic_json(path/"manifest.json",j)
-        return j
+            path=self.folder(key);current=self.read(key)
+            if dict(current.get("cudaRuntime") or {})!=prior:raise ValueError("CUDA runtime policy changed while staging")
+            if release and (current.get("status")!="running" or current.get("executionBackend")!="rented"):raise ValueError("Training rental changed while staging")
+            current.update(cudaRuntime=policy,updated=time.time())
+            if release:
+                previous=current.get("cudaRuntimeRelease") or {}
+                rollback_policy=previous.get("previousPolicy",prior) if previous.get("release")==release.get("release") else prior
+                current["cudaRuntimeRelease"]=dict(release,previousPolicy=rollback_policy)
+            atomic_json(path/"manifest.json",current)
+        return current
 
     def select_compute(self,target):
         from vast_compute import Settings

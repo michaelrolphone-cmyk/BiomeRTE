@@ -31,8 +31,12 @@ def run_training(*,config=None,resume=None,parent_adapter=None,root=None,cache_r
         if dry_run:
             print("Warm-start configuration and parent adapter validated.",flush=True);return
         root=Path(root) if root is not None else Path(config).parent
+        # The original native configuration decides where dataset tensors live.
+        # The runtime low_ram knob independently controls allocation-cache
+        # clearing during training (and optional preview tiling).
+        disk_backed=bool(spec.low_ram)
         apply_runtime_policy(spec,root,policy_path)
-        train(spec,parent,root=root,cache_root=cache_root,state_type=state_type)
+        train(spec,parent,root=root,cache_root=cache_root,state_type=state_type,disk_backed=disk_backed)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -40,7 +44,7 @@ def main():
     args=parser.parse_args()
     run_training(config=args.config,parent_adapter=args.adapter,dry_run=args.dry_run)
 
-def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
+def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None,disk_backed=None):
     import mlx.core as mx
     from mflux.models.common.config.model_config import ModelConfig
     from mflux.models.common.training.runner import TrainingRunner
@@ -57,7 +61,8 @@ def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
     from mflux.models.common.training.trainer import TrainingTrainer
     from mflux.models.z_image.training_adapter.z_image_training_adapter import ZImageTrainingAdapter
     from mflux.utils.exceptions import StopTrainingException
-    from mflux_training_runtime import CachedEncoder
+    from mflux_training_runtime import CachedEncoder,TrainingTelemetry,training_adapter_class
+    from mflux.models.z_image.model.z_image_transformer.attention import ZImageAttention
     model_config=ModelConfig.from_name(spec.model)
     is_turbo=model_config.model_name==ModelConfig.z_image_turbo().model_name
     # The Room currently trains Z-Image; other native model implementations
@@ -67,7 +72,7 @@ def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
     if spec.cache_limit_gb:mx.set_cache_limit(int(spec.cache_limit_gb*1e9))
     mx.random.seed(spec.seed)
     TrainingRunner._check_timestep_options(ZImageTrainingAdapter,spec)
-    adapter=ZImageTrainingAdapter(model_config=model_config,quantize=spec.quantize,model_path=spec.model_path)
+    adapter=training_adapter_class(ZImageTrainingAdapter,ZImageAttention)(model_config=model_config,quantize=spec.quantize,model_path=spec.model_path)
     if spec.low_ram:TrainingRunner._apply_low_ram_tiling(adapter.model())
     if is_turbo:adapter.load_training_adapter(path=TrainingRunner.ZIMAGE_TURBO_TRAINING_ADAPTER,scale=1.0)
     if spec.lora_layers.state_path is not None:
@@ -78,9 +83,12 @@ def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
     else:inject_lora_targets(adapter.transformer(),spec.lora_layers.targets)
     dataset=state=None
     cache=CachedEncoder(spec=spec,root=root,cache_root=cache_root)
+    telemetry=TrainingTelemetry(root,mx)
+    disk_backed=bool(spec.low_ram) if disk_backed is None else bool(disk_backed)
+    telemetry.phase("beforeEncoding",diskBackedData=disk_backed,lowRamTraining=spec.low_ram,gradientCheckpointing=spec.gradient_checkpointing,cacheLimitGB=spec.cache_limit_gb,releaseFrozenComponents=bool(getattr(spec,"release_frozen_components",False)))
     try:
-        if spec.low_ram and spec.data_root is None:raise ValueError("low_ram requires TrainingSpec.data_root")
-        paths=TrainingDataCache.wipe_and_init(data_root=Path(spec.data_root)) if spec.low_ram else None
+        if disk_backed and spec.data_root is None:raise ValueError("Disk-backed training requires TrainingSpec.data_root")
+        paths=TrainingDataCache.wipe_and_init(data_root=Path(spec.data_root)) if disk_backed else None
         encoded=[]
         for i,item in enumerate(spec.data):
             width,height=TrainingRunner._resolve_data_dimensions(training_spec=spec,image_path=item.image)
@@ -91,8 +99,13 @@ def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
                 gc.collect();mx.clear_cache()
             else:encoded.append(DataItem(data_id=i,prompt=item.prompt,image_path=item.image,clean_latents=latents,cond=cond,width=width,height=height))
         dataset=Dataset(DiskBackedData(data_specs=spec.data,cache_paths=paths) if paths is not None else encoded)
-        if adapter.release_text_encoder(spec):gc.collect();mx.clear_cache()
+        telemetry.phase("afterEncoding")
+        released=adapter.release_text_encoder(spec)
+        if released:gc.collect();mx.clear_cache()
+        telemetry.phase("afterFrozenRelease",released=bool(released),previewComponentsRetained=spec.monitoring is not None)
         state=(state_type or TrainingState)(iterator=Iterator.from_spec(training_spec=spec,dataset=dataset),optimizer=Optimizer.from_spec(spec),statistics=Statistics.from_spec(spec))
+        state.room_telemetry=telemetry
+        telemetry.begin()
         try:
             TrainingTrainer.train(adapter=adapter,training_spec=spec,training_state=state)
             if is_turbo:TrainingRunner._disable_assistant_loras(adapter.transformer())
@@ -101,6 +114,7 @@ def train(spec,adapter_path=None,*,root,cache_root=None,state_type=None):
             raise
     finally:
         cache.report()
+        telemetry.report()
         del state,dataset,adapter
         gc.collect();mx.clear_cache()
 
