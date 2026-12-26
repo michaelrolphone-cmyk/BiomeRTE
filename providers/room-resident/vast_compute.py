@@ -370,9 +370,10 @@ class Lease:
             if live_selection:
                 row["quoteDetails"]={k:quote[k] for k in ("gpu_name","gpu_ram","compute_cap","cuda_max_good","cpu_ram","dph_total","inet_up_cost","inet_down_cost","duration","storage_cost","machine_id") if k in quote}
                 row["quoteSelection"]="lowest-rate"
-            if profile and profile.get("sessionSeconds") is not None:
-                row["sessionDeadline"]=now+profile["sessionSeconds"]
+            if profile:
                 row["independentTarget"]=bool(profile.get("independentTarget"))
+                if profile.get("sessionSeconds") is not None:
+                    row["sessionDeadline"]=now+profile["sessionSeconds"]
             if self.stop.is_set() or shared_stop_fact(self.settings):raise CloudUnavailable("Budget guard stopped rental creation")
             if peers:
                 # Tighten peer fail-safe timers before spending on a new

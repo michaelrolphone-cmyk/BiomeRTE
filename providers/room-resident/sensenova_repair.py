@@ -141,8 +141,9 @@ def verify_request(directory,state,files):
 
 # This owned transaction is deliberately independent of the bootstrap
 # implementation: archive only attempt markers, never native build/weights/stages.
-REMOTE_APPLY=r"""import hashlib,io,json,os,pathlib,re,sys,tarfile
+REMOTE_APPLY=r"""import fcntl,hashlib,io,json,os,pathlib,re,sys,tarfile
 root=pathlib.Path.cwd().resolve();rid=sys.argv[1];expected=sys.argv[2]
+lock=(root/".repair-apply.lock").open("a+");fcntl.flock(lock,fcntl.LOCK_EX)
 def require(condition,message):
     if not condition:raise ValueError(message)
 require(re.fullmatch(r"[a-f0-9]{32}",rid),"invalid repair ID")

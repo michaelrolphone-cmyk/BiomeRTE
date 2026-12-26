@@ -34,10 +34,12 @@ def offer_policy(offer_id=None,rate=None):
     else:result.update(selection="lowest-rate")
     return result
 
-def session_profile(offer_id,rate,seconds,disk=20,network=10):
-    if seconds<=0:raise ValueError("Provide the approved session duration")
-    return dict(purpose="decision",networkGB=network,diskGB=disk,quotePolicy=offer_policy(offer_id,rate),
-                image=IMAGE,sessionSeconds=seconds,allowConcurrent=True,independentTarget=True)
+def session_profile(offer_id,rate,seconds=None,disk=20,network=10):
+    if seconds is not None and seconds<=0:raise ValueError("Explicit session duration must be positive")
+    profile=dict(purpose="decision",networkGB=network,diskGB=disk,quotePolicy=offer_policy(offer_id,rate),
+                 image=IMAGE,allowConcurrent=True,independentTarget=True)
+    if seconds is not None:profile["sessionSeconds"]=seconds
+    return profile
 
 def local_ssh(inst,settings):
     args=vast.ssh_args(inst,settings)
@@ -178,13 +180,19 @@ def monitor_serving(ssh,remote,check,wait,progress,*,attempt=None):
         last=status
         wait(10)
 
+def repair_upload_command(directory,name,digest):
+    if name not in ("owned-repair.tar","manifest.json") or not __import__("re").fullmatch(r"[a-f0-9]{64}",digest):raise ValueError("Invalid owned repair upload target")
+    target=shlex.quote(directory+"/"+name)
+    return ("mkdir -p "+shlex.quote(directory)+" && { p="+target+'; t="$p.$$.part"; '
+            'umask 077; cat > "$t" && printf "%s  %s\n" '+digest+' "$t" | sha256sum -c - && mv "$t" "$p"; }')
+
 def apply_explicit_repair(ssh,remote,request,payload,check,wait,progress):
     """Apply one immutable, attested repair transaction on this same rental."""
     rid=request["requestId"];directory=remote+"/repairs/"+rid
     manifest=repair.canon(repair.remote_manifest(request))
-    public_setup(ssh,"mkdir -p "+shlex.quote(directory)+" && cat > "+shlex.quote(directory+"/owned-repair.tar.part")+" && mv "+shlex.quote(directory+"/owned-repair.tar.part")+" "+shlex.quote(directory+"/owned-repair.tar"),
+    public_setup(ssh,repair_upload_command(directory,"owned-repair.tar",request["archiveSha256"]),
                  check,wait,"verified repair archive",progress,payload)
-    public_setup(ssh,"cat > "+shlex.quote(directory+"/manifest.json.part")+" && mv "+shlex.quote(directory+"/manifest.json.part")+" "+shlex.quote(directory+"/manifest.json"),
+    public_setup(ssh,repair_upload_command(directory,"manifest.json",repair.sha(manifest)),
                  check,wait,"verified repair manifest",progress,manifest)
     raw=public_setup(ssh,"cd "+shlex.quote(remote)+" && python3 -c "+shlex.quote(repair.REMOTE_APPLY)+" "+shlex.quote(rid)+" "+repair.sha(manifest),
                      check,wait,"verified owned repair application",progress)
@@ -242,7 +250,7 @@ def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress):
                  repairHistory=history,repairNotice="Existing rented instance retained; awaiting explicit verified committed repair.")
             attempt=await_explicit_repair(ssh,remote,path,check,wait,save,setup_progress)
 
-def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
+def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
@@ -257,7 +265,9 @@ def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qu
         if lease.stop.is_set() or (path/"stop").exists() or vast.shared_stop_fact(settings):raise vast.CloudUnavailable("SenseNova session stopped")
         row=lease.read()
         if row and state.get("instanceId") is not None and (row.get("state")!="active" or row.get("id")!=state["instanceId"]):raise vast.CloudUnavailable("SenseNova rental no longer active")
-        if row and time.time()>=row["deadline"]:raise vast.CloudUnavailable("Approved SenseNova session ended")
+        if row and time.time()>=row["deadline"]:
+            planned=row.get("sessionDeadline") is not None and row["sessionDeadline"]<=row["deadline"]
+            raise vast.CloudUnavailable("Explicit SenseNova session duration ended" if planned else "Verified provider/financial rental deadline reached")
     def save(**fields):
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
     control=ssh=None
@@ -359,7 +369,13 @@ def status(data):
     for f in sessions(data).glob("*/session.json"):
         try:
             j=json.loads(f.read_text())
-            rows.append({k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase") if k in j})
+            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase") if k in j}
+            receipt=f.parent/"vast-lease.json"
+            if receipt.exists():
+                live=json.loads(receipt.read_text())
+                for k in ("deadline","sessionDeadline"):
+                    if k in live:row[k]=live[k]
+            rows.append(row)
         except (OSError,ValueError):continue
     return sorted(rows,key=lambda x:x.get("created",0),reverse=True)
 
@@ -367,7 +383,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true")
-    parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
+    parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     args=parser.parse_args()
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")

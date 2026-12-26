@@ -92,7 +92,13 @@ class RepairFixture(unittest.TestCase):
         (d/"manifest.json").write_bytes(manifest);(d/"owned-repair.tar").write_bytes(payload)
         args=["python3","-c",repair.REMOTE_APPLY,request["requestId"],repair.sha(manifest)]
         def apply():return json.loads(subprocess.check_output(args,cwd=root,text=True))
-        first=apply();second=apply();self.assertEqual(first,second);self.assertTrue(first["sourceVerified"])
+        # Two SSH acknowledgements may be lost concurrently: the remote
+        # transaction lock must make duplicate delivery converge on one receipt.
+        a=subprocess.Popen(args,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        b=subprocess.Popen(args,cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        ao,ae=a.communicate(timeout=10);bo,be=b.communicate(timeout=10)
+        self.assertEqual(a.returncode,0,ae);self.assertEqual(b.returncode,0,be)
+        first=json.loads(ao);second=json.loads(bo);self.assertEqual(first,second);self.assertEqual(first,apply());self.assertTrue(first["sourceVerified"])
         self.assertEqual((root/"owned.py").read_text(),"fixed committed source")
         self.assertEqual((root/"helper.sh").read_text(),"unchanged helper")
         self.assertEqual((root/"weights"/"packed.gguf").read_bytes(),b"expensive fixture")
@@ -160,6 +166,43 @@ class Supervisor(unittest.TestCase):
                 with self.assertRaisesRegex(vast.CloudUnavailable,"balance floor"):
                     remote.await_explicit_repair([], "/fixture",path,check,lambda _:None,lambda **kwargs:None,lambda *args:None)
                 apply.assert_not_called()
+    def test_partial_upload_never_promotes_corrupt_repair_archive(self):
+        import shutil
+        if not shutil.which("sha256sum"):self.skipTest("sha256sum not available in fixture environment")
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td);content=b"complete owned public repair"
+            command=remote.repair_upload_command(str(p),"owned-repair.tar",repair.sha(content))
+            bad=subprocess.run(["bash","-c",command],input=b"truncated",capture_output=True)
+            self.assertNotEqual(bad.returncode,0);self.assertFalse((p/"owned-repair.tar").exists())
+            subprocess.run(["bash","-c",command],input=content,capture_output=True,check=True)
+            self.assertEqual((p/"owned-repair.tar").read_bytes(),content)
+    def test_independent_production_and_explicit_duration_receipts(self):
+        from test_vast_compute import FakeClient
+        for seconds in (None,300):
+            with self.subTest(seconds=seconds),tempfile.TemporaryDirectory() as td:
+                data=Path(td);settings=vast.Settings(data);fake=FakeClient()
+                # An independently admitted SenseNova worker may coexist with
+                # an actual training lease without changing its target.
+                peer=data/"mflux-jobs/jobs"/("d"*32);peer.mkdir(parents=True)
+                original=dict(id=77,state="active",label="training",rate=.47,deadline=time.time()+1000)
+                atomic_json(peer/"vast-lease.json",original);fake.rows=[dict(id=77,label="training")]
+                path=data/"sensenova-decision/runs"/("e"*32);path.mkdir(parents=True)
+                lease=vast.Lease(settings,path,fake)
+                quote=dict(id=4,gpu_name="GTX 1080",gpu_ram=8192,compute_cap=610,cuda_max_good=13,cpu_ram=8000,
+                    disk_space=30,num_gpus=1,direct_port_count=1,rentable=True,rented=False,dph_total=.045,
+                    inet_up_cost=.004,inet_down_cost=.004,duration=999999)
+                profile=remote.session_profile(None,None,seconds)
+                with patch.object(fake,"profile_quotes",return_value=[quote],create=True),patch.object(lease,"start_guard"):
+                    row=lease.create(dict(id="e"*32),profile)
+                self.assertTrue(row["independentTarget"])
+                if seconds is None:
+                    self.assertNotIn("sessionSeconds",profile);self.assertNotIn("sessionDeadline",row)
+                    self.assertGreater(row["deadline"]-row["created"],300)
+                else:
+                    self.assertEqual(profile["sessionSeconds"],seconds);self.assertEqual(row["sessionDeadline"]-row["created"],seconds)
+                    self.assertLessEqual(row["deadline"]-row["created"],seconds)
+                self.assertEqual(json.loads((peer/"vast-lease.json").read_text()),original)
+                self.assertEqual(settings.read()["target"],"local")
     def test_unverified_source_prevents_rental_admission(self):
         with tempfile.TemporaryDirectory() as td,patch.object(remote.repair,"source_bundle",side_effect=repair.RepairRejected("unpushed")),patch.object(remote.vast,"Lease") as lease:
             with self.assertRaisesRegex(repair.RepairRejected,"unpushed"):remote.start(Path(td),None,None,60)
