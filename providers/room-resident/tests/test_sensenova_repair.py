@@ -108,6 +108,38 @@ class RepairFixture(unittest.TestCase):
         for name in ("repairable.json","done","ready.json","bootstrap.log","bootstrap.pid","bootstrap-started"):
             self.assertTrue((archived/name).exists());self.assertFalse((root/name).exists())
         self.assertEqual(first["newAttempt"],request["newAttempt"])
+    def test_deployed_overlay_receipt_attests_running_bytes_not_old_git_head(self):
+        # Both controller modules and public bundle are real pushed Git blobs.
+        for name in repair.CONTROLLER_FILES:(self.src/name).write_text("controller fixture "+name)
+        self.git("add",".");self.git("commit","-qm","controller modules")
+        deployed_commit=self.git("rev-parse","HEAD")
+        self.git("push","-q","origin","HEAD:"+repair.GOLD_REF)
+        deployed=self.root/"deployed-overlay";deployed.mkdir()
+        expected=(*FILES,*repair.CONTROLLER_FILES)
+        for name in expected:(deployed/name).write_bytes((self.src/name).read_bytes())
+        atomic_json(deployed/repair.RELEASE_RECEIPT,dict(schema=1,repo=str(self.repo.resolve()),commit=deployed_commit))
+        # Simulate existing deployment overlay without resetting/updating it.
+        self.git("checkout","--detach",self.old_commit)
+        manifest,bundle=repair.source_bundle(deployed/"remote_sensenova.py",FILES)
+        self.assertEqual(manifest["commit"],deployed_commit)
+        self.assertEqual(set(manifest["controllerFiles"]),set(repair.CONTROLLER_FILES))
+        with tarfile.open(fileobj=io.BytesIO(bundle)) as tar:self.assertEqual(set(tar.getnames()),set(FILES))
+        (deployed/"owned.py").write_text("drift")
+        with self.assertRaisesRegex(repair.RepairRejected,"differs from verified pushed release"):
+            repair.source_bundle(deployed/"remote_sensenova.py",FILES)
+        (deployed/"owned.py").write_bytes(repair.git(self.repo,"show",deployed_commit+":"+repair.PREFIX+"owned.py",binary=True))
+        (deployed/"remote_sensenova.py").write_text("controller drift")
+        with self.assertRaisesRegex(repair.RepairRejected,"remote_sensenova.py"):
+            repair.source_bundle(deployed/"remote_sensenova.py",FILES)
+    def test_clean_immutable_cli_still_attests_exact_source(self):
+        for name in repair.CONTROLLER_FILES:(self.src/name).write_text("controller fixture "+name)
+        self.git("add",".");self.git("commit","-qm","controller modules")
+        commit=self.git("rev-parse","HEAD");self.git("push","-q","origin","HEAD:"+repair.GOLD_REF)
+        manifest,_=repair.source_bundle(self.src/"remote_sensenova.py",FILES)
+        self.assertEqual(manifest["commit"],commit)
+        atomic_json(self.src/repair.RELEASE_RECEIPT,dict(schema=1,repo="relative",commit=commit))
+        with self.assertRaisesRegex(repair.RepairRejected,"Invalid SenseNova source deployment receipt"):
+            repair.source_bundle(self.src/"remote_sensenova.py",FILES)
     def test_empty_repair_is_explicit_same_source_resume(self):
         self.state["repairableFailure"]=failure("pinned-model-fetch","transfer-interruption");atomic_json(self.session/"session.json",self.state)
         request=repair.request_repair(self.data,SESSION,self.repo,self.old_commit,FILES)

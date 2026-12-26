@@ -10,6 +10,8 @@ from mflux_jobs import atomic_json,check_id
 
 GOLD_REF="refs/heads/feature/room-resident-v2"
 PREFIX="providers/room-resident/"
+RELEASE_RECEIPT="sensenova-source-release.json"
+CONTROLLER_FILES=("remote_sensenova.py","sensenova_repair.py")
 ATTEMPT=re.compile(r"[a-f0-9]{32}\Z")
 STAGE=re.compile(r"[a-z][a-z0-9-]*\Z")
 
@@ -55,10 +57,29 @@ def verified_source(repo,commit,files,*,remote_tip=None,verify_worktree=False):
     return manifest,data
 
 def source_bundle(module_path,files):
-    repo=Path(module_path).resolve().parents[2]
-    commit=git(repo,"rev-parse","HEAD")
-    manifest,contents=verified_source(repo,commit,files,verify_worktree=True)
-    return manifest,archive(contents)
+    # Live Room can deploy committed file overlays without checking out the
+    # entire repository. An explicit owner deployment receipt attests that
+    # release; its claims are never trusted without comparing running bytes.
+    directory=Path(module_path).resolve().parent
+    receipt=directory/RELEASE_RECEIPT
+    if receipt.exists():
+        try:release=json.loads(receipt.read_text())
+        except (OSError,ValueError) as error:raise RepairRejected("Invalid SenseNova source deployment receipt") from error
+        if (not isinstance(release,dict) or release.get("schema")!=1 or not isinstance(release.get("repo"),str)
+                or not Path(release["repo"]).is_absolute() or not isinstance(release.get("commit"),str)):
+            raise RepairRejected("Invalid SenseNova source deployment receipt")
+        repo=Path(release["repo"]);commit=release["commit"]
+    else:
+        repo=directory.parents[1];commit=git(repo,"rev-parse","HEAD")
+    expected=tuple(dict.fromkeys([*files,*CONTROLLER_FILES]))
+    manifest,contents=verified_source(repo,commit,expected)
+    for name,content in contents.items():
+        try:running=(directory/name).read_bytes()
+        except OSError as error:raise RepairRejected("Missing deployed owned source: "+name) from error
+        if running!=content:raise RepairRejected("Running SenseNova source differs from verified pushed release: "+name)
+    manifest["controllerFiles"]={name:manifest["files"][name] for name in CONTROLLER_FILES}
+    manifest["files"]={name:manifest["files"][name] for name in files}
+    return manifest,archive({name:contents[name] for name in files})
 
 def archive(contents):
     stream=io.BytesIO()
