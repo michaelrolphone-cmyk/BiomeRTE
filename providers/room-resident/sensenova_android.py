@@ -7,6 +7,7 @@ from copy import deepcopy
 import phone_control as pc
 import remote_sensenova as remote
 import sensenova_provider as sp
+import sensenova_episode as episode
 
 TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","protected-observation","outcome-unknown","error"}
 ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending"}
@@ -161,7 +162,7 @@ def payload(snapshot,question,kind="bbox"):
     ui=snapshot["ui"];body,_=sp.build_request({"android":ui},question,"bbox" if kind=="bbox" else "verify",images={"android":snapshot["frame"]})
     controls=[{k:n[k] for k in ("label","hint","bounds","x","y","clickable","editable","focused","selected","checked") if k in n} for n in ui.get("nodes",[])]
     body["state"]={"observedViews":body["state"]["observedViews"],"android":{"package":ui.get("package"),"view":ui["view"],"controls":controls},
-                   "previousEffect":snapshot.get("previousEffect")}
+                   "goalEpisode":snapshot.get("goalEpisode")}
     return body
 
 
@@ -265,10 +266,12 @@ def run(service,key,provider):
     world=service.world
     try:
         row=status(service,key);snapshot=capture(service)
-        if row.get("continueFrom"):
-            prior=read(world,row["continueFrom"])
-            snapshot["previousEffect"]={k:prior.get(k) for k in ("selected","actualResult","outcome","observedChange","meaning")}
-        update(world,key,status="evaluating",before=snapshot["meta"])
+        with world.lock,world.db:
+            past,integrity=episode.ancestry(lambda ident:read(world,ident),row.get("continueFrom"))
+        snapshot["goalEpisode"]=episode.project(past,snapshot["meta"],row["command"],integrity,episode.history_target(provider))
+        # Single compact projection per decision; canonical prior receipts
+        # are left untouched and retrievable regardless of context budget.
+        update(world,key,status="evaluating",before=snapshot["meta"],episodeContext=snapshot["goalEpisode"])
         operation,stages=select(provider,snapshot,row["command"])
         if operation["target"] in ("none","done"):
             return update(world,key,status="goal-reported-complete" if operation["target"]=="done" else "no-action-selected",
@@ -342,7 +345,8 @@ def native_receipt(world,action,now,error,data=None):
     if not row:return
     evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted") if isinstance(data,dict) and k in data}
     outcome=dict(id=action["id"],action="phone",target=action["target"],ok=not bool(error),inputStarted=evidence.get("inputStarted"),
-                 uncertain=bool(action.get("outcomeUncertain")),notExecuted=bool(action.get("notExecuted") or not action.get("issued")),bridge=evidence)
+                 uncertain=bool(action.get("outcomeUncertain")),notExecuted=bool(action.get("notExecuted") or not action.get("issued")),bridge=evidence,
+                 manualIntervened=bool(action.get("manualIntervened")))
     row.update(status="awaiting-observation",receiptAt=now,outcome=outcome,updatedAt=now,
                actualResult=str(error) if error else "Android bridge accepted "+action["target"],
                executed=bool(action.get("issued") and not outcome["notExecuted"] and not outcome["uncertain"]),
