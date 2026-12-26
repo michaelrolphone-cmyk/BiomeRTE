@@ -69,6 +69,10 @@ class RoomAwayTests(unittest.TestCase):
             spec.loader.exec_module(relay)
             command='/api/sensenova/android/command'
             with self.subTest(src=src),patch.object(away,'lan',relay):
+                sleep=b'{"start":"00:00"}'
+                self.assertEqual(away.unpack(self.packet('POST','/api/sleep',sleep),self.key,self.now),('/api/sleep','POST','owner',sleep))
+                with self.assertRaises(PermissionError):
+                    away.unpack(self.packet('GET','/api/sleep'),self.key,self.now)
                 for method,path,body in (('GET','/api/sensenova/android',b''),('GET',command+'/'+('a'*32),b''),('POST',command,b'{}')):
                     self.assertEqual(away.unpack(self.packet(method,path,body),self.key,self.now),(path,method,'owner',body))
                 for path in ('/room_fabric.js','/room_fabric_rest.json','/college_inventory.js','/tool_contact.js','/portrait_hair.js'):

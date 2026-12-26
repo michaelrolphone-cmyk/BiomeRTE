@@ -5,6 +5,7 @@ import hashlib,io,json,re,threading,time,uuid
 from PIL import Image
 from copy import deepcopy
 import phone_control as pc
+import resident_sleep
 import remote_sensenova as remote
 import sensenova_provider as sp
 import sensenova_episode as episode
@@ -98,6 +99,7 @@ def readiness(service,now=None):
 def capture(service,now=None):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
+        resident_sleep.require_awake(world,now)
         if not world.s.get("paused"):raise ValueError("Pause Qwen before explicit SenseNova Android test")
         if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:raise ValueError("An existing Android input has not settled")
         activity=world.s.get("activity") or {}
@@ -230,6 +232,7 @@ def select(provider,snapshot,goal):
 
 
 def admit(service,key,operation,snapshot,now):
+    resident_sleep.require_awake(service.world,now)
     world=service.world;ui,frame,meta=_meta(service,now)
     before=snapshot["meta"]
     if (not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next
@@ -265,6 +268,7 @@ def admit(service,key,operation,snapshot,now):
 def run(service,key,provider):
     world=service.world
     try:
+        provider=resident_sleep.ManualProvider(service,provider)
         row=status(service,key);snapshot=capture(service)
         with world.lock,world.db:
             past,integrity=episode.ancestry(lambda ident:read(world,ident),row.get("continueFrom"))
@@ -279,6 +283,7 @@ def run(service,key,provider):
         update(world,key,selected=operation,decisions=stages)
         while True:
             with world.lock,world.db:
+                provider.check()
                 _,_,meta=_meta(service,time.time())
                 if meta["matched"] or meta["protected"] or not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:
                     admit(service,key,operation,snapshot,time.time())

@@ -130,7 +130,8 @@ class ProxyTests(unittest.TestCase):
         for bad in ({},{'lens':'room'},dict(controls,id='forged'),dict(controls,lens='private'),
                     dict(controls,yaw=True),dict(controls,pitch='1'),dict(controls,aspect=None),
                     dict(controls,zoom=float('nan')),dict(controls,yaw=float('inf')),
-                    dict(controls,yaw=-3.143),dict(controls,pitch=1.501),dict(controls,zoom=3.01),
+                    dict(controls,yaw=-3.143),dict(controls,pitch=3.143),dict(controls,zoom=3.01),
+                    dict(controls,panX=-4.01),dict(controls,panY=4.01),
                     dict(controls,aspect=.44),dict(controls,aspect=2.51)):
             self.assertEqual(self.call(route,body=json.dumps(bad))[0],409)
 
@@ -163,10 +164,10 @@ class ProxyTests(unittest.TestCase):
             connection=conn.sock
             first=demand()
             key=first.pop('id')
-            self.assertEqual(first,controls)
+            self.assertEqual(first,dict(controls,panX=0,panY=0))
             self.assertNotIn('observer',json.loads(self.call('/api/state')[1]))
             self.assertNotIn('observer',resident.world.s)
-            controls.update(yaw=-3.142,pitch=1.5,zoom=.4,aspect=2.5)
+            controls.update(yaw=-3.142,pitch=3.142,zoom=.4,aspect=2.5,panX=-4,panY=4)
             poll()
             self.assertEqual(demand(),dict(controls,id=key))
             self.assertEqual(upload(key,jpeg=b'bad'),409)

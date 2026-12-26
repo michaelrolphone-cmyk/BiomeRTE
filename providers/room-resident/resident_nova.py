@@ -10,6 +10,7 @@ import time
 import uuid
 
 import resident_experience as history
+import resident_sleep
 
 # Reporting cadence only. Neither value limits work or requires a response.
 REVIEW_EVERY = 4
@@ -183,7 +184,7 @@ class Superseded(Exception):
 def _current(service, stamp):
     w = service.world
     g = _goal(w)
-    return (not service.stop.is_set() and not w.s["paused"] and not w.s.get("activity")
+    return (not service.stop.is_set() and not resident_sleep.asleep(w) and not w.s["paused"] and not w.s.get("activity")
             and g.get("state") == "active"
             and stamp == (service.epoch, g["id"], g["revision"], w.s["roomRevision"]))
 
@@ -217,6 +218,8 @@ def step(service, provider=None):
     w = service.world
     with w.lock:
         g = _goal(w)
+        if resident_sleep.asleep(w):
+            return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
         if w.s.get("activity"):
@@ -306,7 +309,7 @@ def _run(service):
             w = service.world
             with w.lock, w.db:
                 g = _goal(w)
-                if (g.get("state") == "active" and not service.stop.is_set() and not w.s["paused"]
+                if (g.get("state") == "active" and not service.stop.is_set() and not w.s["paused"] and not resident_sleep.asleep(w)
                         and at_start == (g["id"], g["revision"], service.epoch)
                         and previous_fault != (at_start, status)):
                     _notice(w, g, dict(goalId=g["id"], goalRevision=g["revision"],

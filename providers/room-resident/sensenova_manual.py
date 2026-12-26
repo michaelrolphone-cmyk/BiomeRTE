@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib,json,math,threading,time,uuid
 import resident_interface as interface
+import resident_sleep
 import sensenova_provider as sp
 import remote_sensenova as remote
 import sensenova_spatial as spatial
@@ -56,6 +57,7 @@ def readiness(service,now=None):
 def capture(service,now=None):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
+        resident_sleep.require_awake(world,now)
         if world.s.get("activity"):raise ValueError("Body is currently performing another action; no movement started")
         eye=getattr(service,"eye",None);rev=getattr(service,"eye_revision",None);current=world.s.get("roomRevision")
         if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
@@ -267,6 +269,7 @@ def validate_dispatch(world,key,operation):
 def run(service,key,provider):
     world=service.world
     try:
+        provider=resident_sleep.ManualProvider(service,provider)
         row=status(world,key);snapshot=capture(service)
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
@@ -277,6 +280,7 @@ def run(service,key,provider):
             return update(world,key,status="no-action-selected",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova chose no physical action; command completion is not independently established.")
         with world.lock,world.db:
             # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
+            provider.check()
             current=facts(world,time.time())
             if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
@@ -333,6 +337,7 @@ def submit(service,spec):
             if (existing["command"]!=command or existing.get("arguments")!=(spec.get("arguments") or {}) or
                     existing.get("sessionId")!=spec["sessionId"]):raise ValueError("Command ID already used")
             return existing
+        resident_sleep.require_awake(world)
         session=remote.RemoteDecisionProvider(service.data,spec["sessionId"])
         if session.state().get("status")!="ready":raise ValueError("SenseNova rental is not ready")
         row=dict(id=key,sessionId=session.id,command=command,status="queued",executed=False,createdAt=time.time(),

@@ -333,6 +333,16 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 }
 
 #open-log{width:100%;margin:8px 0;color:var(--peach);border:1px solid var(--line)}
+#sleep-panel{margin:6px 0 14px;padding:12px 12px 0;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+#sleep-compute{font-size:14px;color:var(--quiet);margin-top:4px}
+#sleep-panel summary{cursor:pointer;color:var(--peach);padding:12px 0}
+#sleep-hours{display:inline-block;color:var(--quiet);font-variant-numeric:tabular-nums;margin-left:4px}
+#sleep-form{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding-bottom:12px}
+#sleep-form label,#sleep-form small,#sleep-feedback{flex-basis:100%}
+#sleep-start{flex:1 1 145px;min-width:0;max-width:100%;font-size:16px}
+#sleep-save{min-height:44px;color:var(--peach)}
+#sleep-save:disabled{opacity:.55;cursor:default}
+#sleep-feedback:empty{display:none}
 #llm-log{width:min(1020px,96vw);height:94dvh;max-height:96dvh;max-width:98vw;box-sizing:border-box;background:#282326;color:inherit;border:1px solid var(--line);border-radius:16px;padding:clamp(10px,2vw,22px);overscroll-behavior:contain}
 #llm-log[open]{display:flex;flex-direction:column;gap:9px}
 #llm-log::backdrop{background:#120e10cf}

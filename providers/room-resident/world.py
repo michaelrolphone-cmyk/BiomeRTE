@@ -4,6 +4,7 @@ import json
 import math
 import re
 import sqlite3
+import resident_sleep
 import threading
 import time
 import uuid
@@ -36,7 +37,8 @@ from room_style import (COSMETIC_FIELDS, EXPRESSION_FIELDS, EXPRESSIONS, ORIGINA
 PI = math.pi
 PLACES = {
     'vanity': (.12, -1.54, PI), 'closet': (1.92, -1.40, PI),
-    'mirror': (1.54, .48, PI/2), 'bed': (-.70, -.95, PI/2),
+    # Keep standing clearance beside the bed with the bedside table in place.
+    'mirror': (1.54, .48, PI/2), 'bed': (-.70, -1.15, PI/2),
     'window': (-1.90, 1.22, -PI/2), 'rug': (0, .76, -.5),
     'door': (2.03, 1.85, -2.40), 'foot': (-1.72, .40, PI)
 }
@@ -452,6 +454,8 @@ def sample(s,now):
     for key in ('faceChannels','makeupLayers','makeupStrokes'):
         if key in s: result[key]=deepcopy(s[key])
     result.pop('priorStyle', None)
+    result.pop('sleepBeganAt', None)
+    result.pop('sleepStart', None)
     dt=datetime.fromtimestamp(now).astimezone()
     result.update(hour=dt.hour+dt.minute/60,clock=s['clock']+(max(0,now-s['time']) if not s['paused'] else 0),
                   action='wait',target='',progress=0.,actionId='',moving=False)
@@ -755,6 +759,7 @@ class World:
                 if (names:=tool_contact.eligible_sites(k,sites))}
 
     def choices(self,now,*,room_only=False):
+        if resident_sleep.asleep(self,now):return {}
         a=affordances(self.s,False if room_only else self.online(now),self.fresh(now))
         if 'tool_contact' in a:
             offered=list(self.tool_surfaces())
@@ -911,7 +916,7 @@ class World:
         return d
 
     def recording_choices(self,now):
-        if self.s.get('paused') or self.s.get('residentRecording'):return []
+        if self.s.get('paused') or self.s.get('residentRecording') or resident_sleep.asleep(self,now):return []
         frame=sample(self.s,now)
         return ['front','rear'] if frame.get('phoneHeld') or ring_light.mounted(frame) else []
 
@@ -1021,6 +1026,8 @@ class World:
 
     def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None):
         with self.lock,self.db:
+            resident_sleep.require_awake(self,now)
+            if hasattr(self,'sleep_service'):resident_sleep.sync(self,now)
             s=self.s
             if manual_room_command is not None:
                 import sensenova_manual
@@ -1181,6 +1188,7 @@ class World:
         # The foreground keeps its BPMN choice, receipt, duration and intent.
         # A small reflex only borrows the free hand of the live rig.
         with self.lock:
+            if resident_sleep.asleep(self,now):return False
             s=self.s
             plan=self.fit.plan(s,now)
             if (not plan or self.device.manual or
@@ -1351,6 +1359,7 @@ class World:
         # Autonomous correspondence has its own database transaction and outcome.
         # It never borrows the body slot, calls finish(), or mutates Android.
         with self.lock,self.db:
+            resident_sleep.require_awake(self,now)
             s=self.s
             if s['paused']:raise ValueError('busy')
             action=d.get('action')
@@ -1447,6 +1456,14 @@ class World:
     def tick(self,now):
         with self.lock,self.db:
             s=self.s
+            if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
+                elapsed=max(0,now-s['time'])
+                s['time']=max(now,s['time'])
+                s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
+                if now-self.last_save>=5:
+                    self.persist()
+                    self.last_save=now
+                return
             self.record_tick(now)
             self.observe_media_receipts(now)
             dt=max(0,now-s['time'])
@@ -1555,7 +1572,7 @@ class World:
                 return row['id']
             i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES(?,?,?,?)",
                               (sender,text,now,key)).lastrowid
-            if getattr(self,'autonomous_resident',False):
+            if getattr(self,'autonomous_resident',False) or resident_sleep.asleep(self,now):
                 self.persist()
                 return i
             a=self.s['activity']
@@ -1662,6 +1679,7 @@ class World:
 
     def recovered_android(self,now):
         """Resume an undispatched operation only when its original target remains valid."""
+        if resident_sleep.asleep(self,now):return None
         s=self.s;dev=self.device;a=s.get('residentPendingAndroid')
         if not a or not dev.live_observation():return None
         ui=dev.ui;manual_nova=bool(a.get('manualAndroidCommand'))
@@ -1728,6 +1746,9 @@ class World:
             manual_record=sensenova_android.pending_row(self)
             manual_nova=bool((self.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand') or (manual_record and manual_record.get('status') in ('pending-input','recovery-pending','awaiting-observation','dispatching')))
             event=dev.update(data,now)
+            sleeping=resident_sleep.asleep(self,now)
+            if sleeping and not (self.s['paused'] and dev.manual):
+                return dict(command=None)
             if getattr(self,'autonomous_resident',False) and not manual_nova:
                 import resident_experience
                 change=resident_experience.foreground_transition(previous_ui,dev.ui,self.s.get('activity'),now)
@@ -1744,7 +1765,7 @@ class World:
                 self.s['residentPendingAndroid']=self.s['activity']
                 self.s['activity']=None
                 self.persist()
-            if self.s.get('residentPendingAndroid') and (not self.s['paused'] or (self.s['residentPendingAndroid'].get('manualAndroidCommand'))):
+            if not sleeping and self.s.get('residentPendingAndroid') and (not self.s['paused'] or (self.s['residentPendingAndroid'].get('manualAndroidCommand'))):
                 command=self.recovered_android(now)
                 return dict(command=command)
             a=self.s['activity']
@@ -1824,6 +1845,7 @@ class World:
         with self.lock:
             self.phone_seen=now
             self.tick(now)
+            if resident_sleep.asleep(self,now):return dict(messages=self.thread(),command=None)
             a=self.s['activity']
             cmd={k:a[k] for k in ('id','action','text','attach')} if a and a['issued'] and a['action'] in NATIVE and not a.get('directRoom') else None
             # Android owns the shutter and confirms the recorded interval's
@@ -1874,7 +1896,7 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
-                if (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
+                if not a.get('sleepInterrupted') and (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
                     # A proven pre-input transport failure is not a terminal receipt.
                     a['issued']=False
                     a['recoveryPending']=True
@@ -1885,7 +1907,7 @@ class World:
                     if not pending_android:self.s['activity']=None
                     self.persist()
                     return
-                if (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('transportInterrupted') is True and data.get('uncertain') is True:
+                if not a.get('sleepInterrupted') and (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('transportInterrupted') is True and data.get('uncertain') is True:
                     # Receive the transport receipt durably but wait for recovered observation.
                     a['transportReceipt']=True
                     a['recoveryPending']=True

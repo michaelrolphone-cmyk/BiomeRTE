@@ -89,9 +89,10 @@ async function start(){
     else setTimeout(()=>location.reload(),5000);
   }
 }
-let modelPriority;
+let modelPriority,renderSleep;
 function controls(){
   modelPriority=mountModelPriority(api,()=>s?.brain?.modelWorkPriority,result=>{if(s?.brain)s.brain.modelWorkPriority=result});
+  renderSleep=mountSleep(api);
   const senseNovaRoom=mountSenseNovaRoom(api);
   gallery=mountGallery(api);
   training=mountTraining(api,()=>s?.brain?.resourceBudget);
@@ -1067,6 +1068,49 @@ function portraitControls(){
   };
   refreshPortraitPicker();
 }
+function mountSleep(api){
+  const panel=$('#sleep-panel'),input=$('#sleep-start'),save=$('#sleep-save'),feedback=$('#sleep-feedback');
+  let bedtime,editing=false;
+  function render(sleep){
+    panel.hidden=!sleep;
+    if(!sleep)return;
+    const at=new Date(sleep.nextTransition*1000).toLocaleTimeString('en-US',{
+      timeZone:sleep.timezone,hour:'numeric',minute:'2-digit'
+    });
+    $('#sleep-state').textContent=(sleep.asleep?'Asleep until ':'Awake · sleeps at ')+at+' Boise time';
+    $('#sleep-hours').textContent=sleep.start+'–'+sleep.end;
+    $('#sleep-compute').textContent=sleep.compute?.summary||'';
+    // State polling must not replace a draft or interrupt the native time picker.
+    if(!editing && bedtime!==sleep.start)input.value=sleep.start;
+    bedtime=sleep.start;
+    save.disabled=input.disabled||!input.value||input.value===bedtime;
+  }
+  input.oninput=()=>{
+    editing=input.value!==bedtime;
+    save.disabled=!editing||!input.value;
+    feedback.textContent='';
+  };
+  $('#sleep-form').onsubmit=async event=>{
+    event.preventDefault();
+    if(save.disabled)return;
+    save.disabled=input.disabled=true;
+    feedback.textContent='Saving…';
+    try{
+      const response=await api('/api/sleep',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({start:input.value})});
+      const sleep=await response.json();
+      editing=false;
+      render(sleep);
+      feedback.textContent='Sleep schedule saved.';
+    }catch(error){
+      feedback.textContent=error.message==='HTTP 400'?'Enter a valid bedtime.':'Could not confirm the schedule. Try again.';
+    }finally{
+      input.disabled=false;
+      save.disabled=!input.value||input.value===bedtime;
+    }
+  };
+  return render;
+}
 function renderThoughtStreams(brain,paused){
   const root=$('#thought-streams');if(!root)return;
   const threads=Array.isArray(brain.threads)?brain.threads:[];
@@ -1089,7 +1133,8 @@ function info(){
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';
   modelPriority?.render(s.brain?.modelWorkPriority);
-  $('#action').textContent=s.paused?'Manual control':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
+  renderSleep(s.sleep);
+  $('#action').textContent=s.paused?'Manual control':s.sleep?.asleep?'Asleep':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
   $('#receipt').textContent=s.unread?'Room message · unread':!s.online?'Room chat available · Android offline':'Room chat available · Android connected';
   $('#receipt').classList.toggle('off',!s.online);

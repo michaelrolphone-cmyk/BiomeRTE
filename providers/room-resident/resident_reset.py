@@ -57,6 +57,7 @@ def clear_history(data, selected=None):
         if 'notes' in chosen or 'thoughts' in chosen:
             mind=state.get('residentMind') or {}
             mind.pop('experienceCursor',None);mind.pop('experiencePending',None)
+            mind.pop('sleepReview',None)
         if 'conversation' in chosen:
             state['readThrough']=0
             state.pop('lastRoomOutcome',None)

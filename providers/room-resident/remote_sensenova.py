@@ -260,31 +260,53 @@ def control_request(path):
     return json.loads(file.read_text()) if file.exists() else None
 
 
-def request_compute(data,key,desired):
-    """Explicit owner-local request; never creates or destroys a rental."""
-    if desired not in ("stopped","running"):raise ValueError("Choose stopped or running")
+@contextlib.contextmanager
+def compute_control(data,key,*,blocking=True):
+    """Inspect and publish one retained-disk request in the owner CLI's lock.
+
+    The optional sleep receipt travels atomically with the command. An owner
+    reaffirming a scheduled pause takes custody of the existing operation ID
+    so wake cannot undo it or cause a second provider mutation.
+    """
     path=sessions(data)/check_id(key);settings=vast.Settings(data)
     with (path/"compute-control.lock").open("a+") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
+        fcntl.flock(lock,fcntl.LOCK_EX if blocking else fcntl.LOCK_EX|fcntl.LOCK_NB)
         state=json.loads((path/"session.json").read_text());row=vast.Lease(settings,path).read()
-        if not state.get("retainDiskControl") or not row or not row.get("retainDisk") or row.get("state")!="active":
-            raise ValueError("Session is not supervised by the retained-disk controller")
-        if state.get("instanceId")!=row.get("id") or vast.shared_stop_fact(settings) or (path/"stop").exists():
-            raise ValueError("Session contract is no longer authorized")
-        if not state.get("readiness") or state.get("repairableFailure"):
-            raise ValueError("Finish initial qualification or explicit repair first")
         prior=control_request(path)
-        if desired=="running" and state.get("status") not in ("paused","resume-blocked","resuming","ready"):
-            raise ValueError("Wait for the current provider stop transition to settle before resuming")
-        if desired=="running" and state.get("status")=="ready" and (not prior or prior.get("desired")!="stopped"):
-            return prior or dict(schema=1,desired="running",instanceId=row["id"],alreadyRunning=True)
-        if desired=="running" and state.get("status")=="ready" and prior and prior.get("desired")=="stopped":
-            raise ValueError("Provider stop transition has not settled yet")
-        if prior and prior.get("desired")==desired and state.get("status") not in ("resume-blocked","pause-blocked"):
-            return prior
-        result=dict(schema=1,id=uuid.uuid4().hex,desired=desired,instanceId=row["id"],requestedAt=time.time())
-        atomic_json(path/"compute-control.json",result)
-        return result
+        def submit(desired,*,sleep_window=None,now=None):
+            if desired not in ("stopped","running"):raise ValueError("Choose stopped or running")
+            if not state.get("retainDiskControl") or not row or not row.get("retainDisk") or row.get("state")!="active":
+                raise ValueError("Session is not supervised by the retained-disk controller")
+            if state.get("instanceId")!=row.get("id") or vast.shared_stop_fact(settings) or (path/"stop").exists():
+                raise ValueError("Session contract is no longer authorized")
+            if not state.get("readiness") or state.get("repairableFailure"):
+                raise ValueError("Finish initial qualification or explicit repair first")
+            if desired=="running" and state.get("status") not in ("paused","resume-blocked","resuming","ready"):
+                raise ValueError("Wait for the current provider stop transition to settle before resuming")
+            if desired=="running" and state.get("status")=="ready" and (not prior or prior.get("desired")!="stopped"):
+                return prior or dict(schema=1,desired="running",instanceId=row["id"],alreadyRunning=True)
+            if desired=="running" and state.get("status")=="ready" and prior and prior.get("desired")=="stopped":
+                raise ValueError("Provider stop transition has not settled yet")
+            if prior and prior.get("desired")==desired and state.get("status") not in ("resume-blocked","pause-blocked"):
+                if desired=="stopped" and prior.get("sleepWindow") and sleep_window is None:
+                    prior.pop("sleepWindow")
+                    atomic_json(path/"compute-control.json",prior)
+                return prior
+            result=dict(schema=1,id=uuid.uuid4().hex,desired=desired,instanceId=row["id"],requestedAt=time.time() if now is None else now)
+            if sleep_window is not None:
+                result.update(sleepWindow=sleep_window,sessionId=key)
+                if desired=="running":result["sleepPauseId"]=prior["id"]
+            elif desired=="running" and prior and prior.get("sleepWindow"):
+                result["ownerResumedWindow"]=prior["sleepWindow"]
+            atomic_json(path/"compute-control.json",result)
+            return result
+        yield state,row,prior,submit
+
+
+def request_compute(data,key,desired):
+    """Explicit owner-local request; never creates or destroys a rental."""
+    with compute_control(data,key) as (_,_,_,submit):
+        return submit(desired)
 
 
 def save_compute_state(lease,inst,compute_state):
@@ -332,8 +354,12 @@ def change_compute(lease,path,request,inst,check):
     with (lease.settings.root/"rental-admission.lock").open("a+") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         check()
+        # An owner may supersede a scheduled operation while the controller
+        # is querying the provider or waiting for the admission lock.
+        if request.get("sleepWindow") and control_request(path)!=request:return
         if desired=="running":
             acct=lease.client.account()
+            if request.get("sleepWindow") and control_request(path)!=request:return
             if acct["credit"]<=vast.FLOOR:
                 vast.latch_stop(lease.settings,"Vast balance at or below $1; all rentals stopped",balance=acct["credit"])
                 raise vast.CloudUnavailable("Vast balance at or below $1; all rentals stopped")

@@ -405,7 +405,25 @@
   </div>
   <div id="notes"></div>
 </section>
-<section id="info" hidden><button id="open-log" type="button">Open LLM log</button><div id="thought-streams" aria-live="off"></div><dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small></section>
+<section id="info" hidden>
+  <button id="open-log" type="button">Open LLM log</button>
+  <section id="sleep-panel" aria-label="Daily sleep" hidden>
+    <strong id="sleep-state"></strong>
+    <p id="sleep-compute"></p>
+    <details>
+      <summary>Daily sleep <span id="sleep-hours"></span></summary>
+      <form id="sleep-form">
+        <label for="sleep-start">Bedtime in Boise</label>
+        <input id="sleep-start" type="time" required>
+        <button id="sleep-save" type="submit" disabled>Save</button>
+        <p id="sleep-feedback" role="status"></p>
+        <small>During these eight hours, physical actions stop and the local model can review the day.</small>
+      </form>
+    </details>
+  </section>
+  <div id="thought-streams" aria-live="off"></div>
+  <dl></dl><p id="intent"></p><small>Activity comes from the simulation. Messages appear after a send is confirmed by the Android app.</small>
+</section>
 </aside>
 </div>
 </main>

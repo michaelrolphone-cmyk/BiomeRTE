@@ -10,7 +10,17 @@ This optional provider runs a second local assistant in a persistent bedroom. It
 4. The world saves the accepted action and a unique ID. The **effect** wait prevents another choice until an outcome exists. At restart, the controller reconciles the saved action with the process cursor. Only the action identity and success status enter the workflow record.
 5. When holding the phone, the resident can read, take a photo, record a video or send a message. The app scrolls, types, presses Send and acknowledges the result. Capturing media and sending it are separate choices. A fresh frame from the settled pose is required. The receipt and database effect commit together. Exact retries reuse the result. Stale actions and changed retries fail.
 
-A text from the owner interrupts waiting or sleeping. It becomes a notification immediately. The model receives its contents after a read acknowledgement. A pending model response is discarded if the owner pauses or another message arrives during inference. An unanswered outbound message starts a configurable interval before another spontaneous text. The next incoming message opens a new turn.
+A text from the owner can interrupt a voluntary wait or nap. During scheduled sleep it stays unread for the waking resident.
+
+## Daily sleep
+
+The Room follows midnight to 8 AM in America/Boise by default. **Activity → Daily sleep** lets the owner change bedtime. The end stays eight local clock hours later. On daylight saving transitions the default window is seven or nine elapsed hours. The server saves the setting with the world and checks the clock on startup and during each tick. The owner can also post `{"start":"00:00"}` to `/api/sleep`. The owner state exposes `sleep` with the next transition and the SenseNova supervisor's status.
+
+Sleep leaves the room, inbox, owner controls and existing goals in place. It does not choose a pose or send Sophia to bed. A recording keeps the frames already sampled. Incomplete motion is recorded as interrupted. Outstanding Android input can return a receipt but cannot replay. Unconfirmed input remains uncertain. A fresh eye view is needed when physical work resumes. Manual pause and `--no-brain` remain in effect across wake-up.
+
+While asleep, the enabled local Qwen engine can use one deep reasoning thread to review the preceding waking interval, including actions, observed outcomes, thoughts and related notes. Sophia can choose what to revisit, save or revise, leave herself a continuity note or finish for the night. The review uses a separate durable cursor and does not mark messages read. It has no live imagery or path to send messages, act in the room or control a phone. Day and night model results that cross the boundary are discarded.
+
+Keep the Mac awake, the Room service running and the retained-disk SenseNova supervisor available. The schedule requests a compute stop on qualified SenseNova decision workers. **Stop requested** means provider confirmation is still pending. Only a verified scheduled stop on the same lease can trigger wake-up. An explicit owner stop takes precedence. Expired leases, financial stops and watchdog limits still apply. The schedule never rents replacement hardware, releases a disk or controls training, caption or video jobs. Disk storage can still incur charges during sleep. A missing, unqualified or unsupported worker cannot be powered off by this service.
 
 ## Routine Coach in the Room chat
 
