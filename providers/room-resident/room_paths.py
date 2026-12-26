@@ -21,8 +21,14 @@ def obstacles(s):
     if light and light['support']=='floor':
         x,z=light['x'],light['z']
         yield x-.37,x+.37,z-.37,z+.37
-    for key in {'bed','bench','vanity','closet','ladder'} | set(s.get('objects',{})):
+    for key in grasp.OBJECTS:
         if key not in grasp.OBJECTS or key=='rug':
+            continue
+        # A prop actually resting on furniture is already covered by its
+        # support footprint. If moved to the floor it becomes an obstacle,
+        # regardless of whether its pose is an override or authored default.
+        support=grasp.OBJECTS[key].get('support')
+        if support and support!='rug' and grasp._supports(s,support,key):
             continue
         x, y, z, h = grasp.pose(s,key)
         w, height, d = grasp.OBJECTS[key]['size']
@@ -130,7 +136,6 @@ def clear_practice_spot(s, preferred):
     """Find open floor near the rug after the resident rearranges the room."""
     boxes = list(obstacles(s))
     x,z,yaw = preferred
-    if not s.get('objects') and not s.get('ringLight'): return preferred
     # A held pose can extend well beyond the body footprint. Favour a full
     # arm's clearance before falling back to a narrower space.
     for extra in (.54, .30, .12):

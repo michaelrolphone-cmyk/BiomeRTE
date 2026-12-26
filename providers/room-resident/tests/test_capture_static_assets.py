@@ -4,7 +4,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 class CaptureStaticAssets(unittest.TestCase):
     def test_every_owner_route_serves_capture_module_dependencies(self):
-        expected={'/film.js','/view_capture.js'}
+        expected={'/film.js','/view_capture.js','/tool_contact.js','/college_inventory.js'}
         for filename in ('server.py','lan.py','mac-away-support/lan.py'):
             tree=ast.parse((ROOT/filename).read_text())
             lists=[{n.value for n in ast.walk(node) if isinstance(n,ast.Constant) and isinstance(n.value,str)}

@@ -376,7 +376,7 @@ export async function createStudio(job,load){
   // drawers. Recreate their recorded room even after a live upgrade.
   const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
   if(renderer)scene.background=new T.Color(0x35292a);
-  const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects});
+  const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects,inventory:job.state.roomInventoryVersion==='college-v1'});
   const body=buildBody(scene);
   await loadCast(body,room,job,load);
   if(job.timeline && job.timeline.length!==job.frames)throw Error('Incomplete recorded timeline');

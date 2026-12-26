@@ -1,7 +1,7 @@
 {
   "phone": {"name":"Android phone","center":[-0.1,0.786,-2.04],"size":[0.075,0.012,0.153],"mass":0.192,"support":"vanity","grip":0.075},
   "brush": {"name":"Makeup brush","center":[0.225,0.88,-1.962],"size":[0.035,0.2,0.035],"mass":0.022,"support":"vanity","grip":0.016},
-  "hairbrush": {"name":"Paddle hairbrush","center":[-0.19,0.803,-2.24],"size":[0.078,0.046,0.236],"mass":0.082,"support":"vanity","grip":0.023,"friction":0.76,"tool":{"handle":[0,-0.008,-0.066],"shaft":[0,0,1],"contact":{"kind":"bristle","surface":"hair","center":[0,0.011,0.044],"halfExtent":[0.032,0.012,0.056],"friction":0.38}}},
+  "hairbrush": {"name":"Paddle hairbrush","center":[-0.19,0.803,-2.24],"size":[0.078,0.046,0.236],"mass":0.082,"support":"vanity","grip":0.023,"friction":0.76,"tool":{"handle":[0,-0.008,-0.066],"shaft":[0,0,1],"contact":{"kind":"bristle","surface":"hair","center":[0,0.011,0.044],"halfExtent":[0.032,0.012,0.056],"friction":0.38}},"inventoryVersion":"college-v1"},
   "lipstick": {"name":"Lipstick","center":[0.32,0.84,-1.97],"size":[0.028,0.12,0.028],"mass":0.026,"support":"vanity","grip":0.028},
   "pad": {"name":"Cotton pad","center":[0.424,0.818,-1.972],"size":[0.066,0.013,0.066],"mass":0.003,"support":"pads","grip":0.013},
   "pads": {"name":"Cotton pad stack","center":[0.424,0.795,-1.972],"size":[0.07,0.03,0.07],"mass":0.012,"support":"vanity","grip":0.07},
@@ -75,5 +75,360 @@
   "bench_drawer_3": {"name":"Right bench drawer","center":[-2.642,0.218,0.549],"size":[0.556,0.31,0.63],"mass":1.45,"support":"bench","grip":0.032},
   "closet_drawer_1": {"name":"Left wardrobe drawer","center":[1.525,0.28,-2.09],"size":[0.849,0.247,0.611],"mass":1.9,"support":"closet","grip":0.026},
   "closet_drawer_2": {"name":"Right wardrobe drawer","center":[2.395,0.28,-2.09],"size":[0.849,0.247,0.611],"mass":1.9,"support":"closet","grip":0.026},
-  "ladder": {"name":"Folding stepladder","center":[2.38,0.5,-1.485],"size":[0.38,1,0.42],"mass":3.4,"grip":0.032}
+  "ladder": {"name":"Folding stepladder","center":[2.38,0.5,-1.485],"size":[0.38,1,0.42],"mass":3.4,"grip":0.032},
+  "study_desk": {
+    "name": "Study desk",
+    "center": [
+      -0.82,
+      0.37,
+      2.19
+    ],
+    "size": [
+      1.22,
+      0.74,
+      0.58
+    ],
+    "mass": 21,
+    "grip": 0.035,
+    "model": "desk",
+    "inventoryVersion": "college-v1"
+  },
+  "desk_chair": {
+    "name": "Study chair",
+    "center": [
+      0.18,
+      0.44,
+      1.61
+    ],
+    "size": [
+      0.43,
+      0.88,
+      0.47
+    ],
+    "mass": 5.8,
+    "grip": 0.034,
+    "model": "chair",
+    "inventoryVersion": "college-v1"
+  },
+  "laptop": {
+    "name": "Closed laptop",
+    "center": [
+      -0.85,
+      0.754,
+      2.33
+    ],
+    "size": [
+      0.32,
+      0.028,
+      0.23
+    ],
+    "mass": 1.28,
+    "grip": 0.028,
+    "support": "study_desk",
+    "model": "laptop",
+    "inventoryVersion": "college-v1"
+  },
+  "study_textbook": {
+    "name": "Course textbook",
+    "center": [
+      -1.245,
+      0.766,
+      2.3
+    ],
+    "size": [
+      0.22,
+      0.052,
+      0.25
+    ],
+    "mass": 0.73,
+    "grip": 0.043,
+    "support": "study_desk",
+    "model": "book",
+    "inventoryVersion": "college-v1"
+  },
+  "notebook": {
+    "name": "Spiral notebook",
+    "center": [
+      -0.88,
+      0.755,
+      2.06
+    ],
+    "size": [
+      0.2,
+      0.03,
+      0.25
+    ],
+    "mass": 0.28,
+    "grip": 0.03,
+    "support": "study_desk",
+    "model": "notebook",
+    "inventoryVersion": "college-v1"
+  },
+  "pen": {
+    "name": "Ballpoint pen",
+    "center": [
+      -0.74,
+      0.746,
+      2.06
+    ],
+    "size": [
+      0.012,
+      0.012,
+      0.145
+    ],
+    "mass": 0.009,
+    "grip": 0.012,
+    "support": "study_desk",
+    "model": "pen",
+    "inventoryVersion": "college-v1"
+  },
+  "headphones": {
+    "name": "Over-ear headphones",
+    "center": [
+      -1.245,
+      0.78,
+      2.02
+    ],
+    "size": [
+      0.205,
+      0.08,
+      0.18
+    ],
+    "mass": 0.25,
+    "grip": 0.035,
+    "support": "study_desk",
+    "model": "headphones",
+    "inventoryVersion": "college-v1"
+  },
+  "charger": {
+    "name": "Charger with coiled cord",
+    "center": [
+      -0.55,
+      0.755,
+      2.31
+    ],
+    "size": [
+      0.085,
+      0.03,
+      0.095
+    ],
+    "mass": 0.11,
+    "grip": 0.03,
+    "support": "study_desk",
+    "model": "charger",
+    "inventoryVersion": "college-v1"
+  },
+  "mug": {
+    "name": "Ceramic mug",
+    "center": [
+      -0.42,
+      0.795,
+      2.04
+    ],
+    "size": [
+      0.125,
+      0.11,
+      0.09
+    ],
+    "mass": 0.31,
+    "grip": 0.024,
+    "support": "study_desk",
+    "model": "mug",
+    "inventoryVersion": "college-v1"
+  },
+  "postcard_frame": {
+    "name": "Framed illustrated postcard",
+    "center": [
+      -0.38,
+      0.815,
+      2.38
+    ],
+    "size": [
+      0.115,
+      0.15,
+      0.055
+    ],
+    "mass": 0.12,
+    "grip": 0.025,
+    "support": "study_desk",
+    "model": "postcard",
+    "inventoryVersion": "college-v1"
+  },
+  "backpack": {
+    "name": "Canvas backpack",
+    "center": [
+      -1.72,
+      0.22,
+      1.85
+    ],
+    "size": [
+      0.35,
+      0.44,
+      0.24
+    ],
+    "mass": 0.65,
+    "grip": 0.036,
+    "model": "backpack",
+    "inventoryVersion": "college-v1"
+  },
+  "laundry_hamper": {
+    "name": "Lidded laundry hamper",
+    "center": [
+      2.59,
+      0.28,
+      -0.36
+    ],
+    "size": [
+      0.41,
+      0.56,
+      0.38
+    ],
+    "mass": 2.2,
+    "grip": 0.032,
+    "model": "hamper",
+    "inventoryVersion": "college-v1"
+  },
+  "bedside_table": {
+    "name": "Bedside table",
+    "center": [
+      -0.64,
+      0.25,
+      -0.62
+    ],
+    "size": [
+      0.45,
+      0.5,
+      0.45
+    ],
+    "mass": 6.3,
+    "grip": 0.035,
+    "model": "side_table",
+    "inventoryVersion": "college-v1"
+  },
+  "water_bottle": {
+    "name": "Reusable water bottle",
+    "center": [
+      -0.78,
+      0.62,
+      -0.72
+    ],
+    "size": [
+      0.075,
+      0.24,
+      0.075
+    ],
+    "mass": 0.35,
+    "grip": 0.035,
+    "support": "bedside_table",
+    "model": "bottle",
+    "inventoryVersion": "college-v1"
+  },
+  "toiletry_pouch": {
+    "name": "Zipped toiletry pouch",
+    "center": [
+      -0.56,
+      0.54,
+      -0.72
+    ],
+    "size": [
+      0.16,
+      0.08,
+      0.11
+    ],
+    "mass": 0.18,
+    "grip": 0.038,
+    "support": "bedside_table",
+    "model": "pouch",
+    "inventoryVersion": "college-v1"
+  },
+  "comb": {
+    "name": "Wide-tooth comb",
+    "center": [
+      -0.72,
+      0.506,
+      -0.48
+    ],
+    "size": [
+      0.038,
+      0.012,
+      0.15
+    ],
+    "mass": 0.016,
+    "grip": 0.016,
+    "support": "bedside_table",
+    "model": "comb",
+    "inventoryVersion": "college-v1"
+  },
+  "hair_tie": {
+    "name": "Elastic hair tie",
+    "center": [
+      -0.61,
+      0.506,
+      -0.48
+    ],
+    "size": [
+      0.056,
+      0.012,
+      0.056
+    ],
+    "mass": 0.004,
+    "grip": 0.012,
+    "support": "bedside_table",
+    "model": "hair_tie",
+    "inventoryVersion": "college-v1"
+  },
+  "hair_clip": {
+    "name": "Claw hair clip",
+    "center": [
+      -0.52,
+      0.518,
+      -0.5
+    ],
+    "size": [
+      0.058,
+      0.036,
+      0.04
+    ],
+    "mass": 0.014,
+    "grip": 0.024,
+    "support": "bedside_table",
+    "model": "clip",
+    "inventoryVersion": "college-v1"
+  },
+  "lotion": {
+    "name": "Hand lotion bottle",
+    "center": [
+      -0.46,
+      0.565,
+      -0.58
+    ],
+    "size": [
+      0.052,
+      0.13,
+      0.047
+    ],
+    "mass": 0.1,
+    "grip": 0.029,
+    "support": "bedside_table",
+    "model": "lotion",
+    "inventoryVersion": "college-v1"
+  },
+  "bath_towel": {
+    "name": "Folded bath towel",
+    "center": [
+      -2.678,
+      0.548,
+      1.2
+    ],
+    "size": [
+      0.34,
+      0.078,
+      0.25
+    ],
+    "mass": 0.43,
+    "grip": 0.032,
+    "support": "cushion",
+    "model": "towel",
+    "inventoryVersion": "college-v1"
+  }
 }

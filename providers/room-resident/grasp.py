@@ -273,6 +273,42 @@ def destination(s, key, support=None):
             trial = [x+i*span_x, y+h/2, z+j*span_z, p[3]]
             if math.dist(p[:3], trial[:3]) > .04 and _fits(s, key, trial, exclude):
                 return trial
+    if support=='floor':
+        # Use the entire physically valid floor when the convenient nearby
+        # spots are occupied. Partition the center domain by actual obstacle
+        # faces, not an arbitrary sampled room grid.
+        return _clear_floor(s,key,p,exclude,x,z)
+    raise ValueError('No clear supported placement there')
+
+
+def _clear_floor(s,key,p,exclude,preferred_x,preferred_z):
+    w,h,d=_size(key,p[3]);xmin,xmax=-ROOM_HALF_X+w/2,ROOM_HALF_X-w/2
+    zmin,zmax=-ROOM_HALF_Z+d/2,ROOM_HALF_Z-d/2
+    if xmin>xmax or zmin>zmax:raise ValueError('Object does not fit within the room')
+    xs={xmin,xmax,_clamp(preferred_x,xmin,xmax)}
+    zs={zmin,zmax,_clamp(preferred_z,zmin,zmax)}
+    for other in OBJECTS:
+        if other in exclude or other=='rug' or key=='rug' or (other=='phone' and s.get('phoneHeld')):continue
+        q=pose(s,other);ow,oh,od=_size(other,q[3])
+        # Only solid overlap with the placed body's actual height matters.
+        if _top(other,q)<=.005 or h<=q[1]-oh/2+.005:continue
+        xs.update(_clamp(q[0]+sign*(ow+w)/2,xmin,xmax) for sign in (-1,1))
+        zs.update(_clamp(q[2]+sign*(od+d)/2,zmin,zmax) for sign in (-1,1))
+    def points(values):
+        ordered=sorted(values)
+        return set(ordered)|{(a+b)/2 for a,b in zip(ordered,ordered[1:])}
+    positions=sorted(((x,z) for x in points(xs) for z in points(zs)),
+                     key=lambda q:(math.dist(q,(preferred_x,preferred_z)),q))
+    for u,v in positions:
+        target=[u,h/2,v,p[3]]
+        if math.dist(p[:3],target[:3])<=.04 or not _fits(s,key,target,exclude):continue
+        # A placement with no physically reachable approach cannot be an
+        # automatic carry destination. Keep the actual native collision test.
+        if all(k in s for k in ('x','z','yaw')) and not heavy(key):
+            import room_paths
+            try:room_paths.route(s,room_paths.approach(s,key,target))
+            except ValueError:continue
+        return target
     raise ValueError('No clear supported placement there')
 
 

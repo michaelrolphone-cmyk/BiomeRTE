@@ -433,6 +433,7 @@ def sample(s,now):
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
     result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
+    result['roomInventoryVersion']='college-v1'
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
     if 'ringLight' in s: result['ringLight']=s['ringLight'].copy()

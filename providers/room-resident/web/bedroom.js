@@ -2,6 +2,7 @@
 // in sync with the resident rig and navigation model when moving interaction props.
 import * as THREE from 'three';
 import catalog from './objects.json' with {type:'json'};
+import {buildCollegeInventory} from './college_inventory.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -214,7 +215,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
-export function buildBedroom(scene, renderer, {legacy=false}={}) {
+export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
   renderer.shadowMap.enabled=!lite;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -790,7 +791,7 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
   }
   // A separate, metrically registered paddle hairbrush, not a cosmetic
   // brush. Its back rests on the table and the teeth face local +Y.
-  if(!legacy){
+  if(!legacy&&inventory){
     const paddle=item('hairbrush',root,...catalog.hairbrush.center);
     const shell=0x51313a,cushion=0x2a2933,pin=0x2b2530,tip=0xe0bdad;
     box(paddle,0,-.015,.043,.078,.016,.150,shell,.007);
@@ -1033,6 +1034,7 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
     oval(lights,x,y-.064,z,.049,.061,.049,cream,stringGlow);
   }
   line(lights,strand,.005,walnut);
+  if(!legacy&&inventory)buildCollegeInventory(catalog,root,{item,box,oval,cylinder,rod,line,part});
   // Extract all descendants before packing their supports. Accessories retain
   // their independent animation (hands, lights, door, switch, reflected view).
   for(const [id,node] of source) movable(id,root).attach(node);

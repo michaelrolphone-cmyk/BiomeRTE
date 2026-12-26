@@ -123,6 +123,12 @@ test('older shutter recipes replay without new props and new recipes keep the ca
   state.objects={brush:[...center('brush').add(delta).toArray(),0]};
   const fresh=await render();
   assert.ok(fresh.some(m=>m.name.includes('Folding stepladder')));
+  assert.ok(!fresh.some(m=>/Paddle hairbrush|Study desk|Course textbook/.test(m.name)));
+  state.roomInventoryVersion='college-v1';
+  const modern=await render();
+  for(const name of ['Paddle hairbrush','Study desk','Course textbook'])
+    assert.ok(modern.some(m=>m.name.includes(name)),name+' frozen in new capture');
+
   const brush=fresh.find(m=>m.name.includes('Makeup brush'));
   near(vector(...brush.matrix.slice(12,15)),delta,'frozen brush');
 });
