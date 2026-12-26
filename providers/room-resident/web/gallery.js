@@ -12,13 +12,14 @@ export function promptOverride(baseline,text,includeTrigger){
 const pending=item=>item.status==='queued'||item.status==='rendering';
 export const mediaVariants=item=>item.variants||{raw:!!(item.preRender||item.rawOnly),rendered:!item.rawOnly&&item.variant!=='photorealistic',result:item.variant==='photorealistic'};
 export const mainVariant=item=>{const v=mediaVariants(item);return v.result?'result':v.rendered?'rendered':'raw'};
-export const variantLabel=(item,variant)=>variant==='result'?'inference result':variant==='raw'?(item.kind==='video'?'unrendered recording':'raw photo'):(item.kind==='video'?'ray-traced video':'lighting-pass photo');
+export const variantLabel=(item,variant)=>variant==='result'?'inference result':variant==='raw'?(item.kind==='video'?'unrendered recording':'raw photo'):(item.kind==='video'?(item.rayKeyframes?'video preview with ray-traced keyframes':'ray-traced video'):'lighting-pass photo');
 const paired=item=>mediaVariants(item).raw&&mediaVariants(item).rendered;
 
 const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
 const videoBackendLabel=value=>({'local':'Mac Z-Image','rented-cuda':'Rented CUDA Z-Image','rented-wan':'Rented native Wan'}[value]||'');
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+(item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'');
+const renderLabel=item=>item.rayKeyframes?'Video preview · '+item.rayKeyframes.length+' ray-traced keyframes':item.autoPipelineJob?'Lighting pass':'Ray-traced';
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':item.rayKeyframes?'From '+item.rayKeyframes.length+' ray-traced keyframes':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+(item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -80,7 +81,7 @@ export function transformDetail(job,now=Date.now()/1000){
 
 function transformTitle(job){
   const media=job.transformKind==='video'?(job.sampleOneSecond?'Video sample':'Video'):'Photo';
-  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':'Ray-traced');
+  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':job.rayKeyframes?'Ray-traced keyframes':'Ray-traced');
 }
 
 export function mountGallery(api){
@@ -178,7 +179,7 @@ export function mountGallery(api){
     state.className='roll-state';caption.className='roll-caption';
     if(item.kind==='video')badge.textContent='▶ '+duration(item);
     frame.append(image,badge,state);
-    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
+    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?renderLabel(item)+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
     const rawDelete=document.createElement('button');
     rawDelete.className='roll-cancel';rawDelete.type='button';rawDelete.textContent='×';
@@ -256,7 +257,7 @@ export function mountGallery(api){
       tile.item=item;
       tile.button.dataset.status=item.status;
       tile.state.textContent=item.kind==='video'&&mainVariant(item)==='raw'?'Recorded scene':phase(item);tile.rawWrap.hidden=!paired(item);tile.entry.classList.toggle('roll-paired',paired(item));
-      tile.button.lastChild.textContent=mainVariant(item)==='raw'?(item.kind==='video'?'Unrendered recording':'Raw photo')+' · '+clock.format(item.created*1000):item.variant==='photorealistic'?transformLabel(item):(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000);
+      tile.button.lastChild.textContent=mainVariant(item)==='raw'?(item.kind==='video'?'Unrendered recording':'Raw photo')+' · '+clock.format(item.created*1000):item.variant==='photorealistic'?transformLabel(item):renderLabel(item)+sampleLabel(item)+' · '+clock.format(item.created*1000);
       const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?transformDetail(current):'';
       const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title='Delete '+variantLabel(item,mainVariant(item));tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
@@ -336,9 +337,9 @@ export function mountGallery(api){
     if(raw&&item.kind==='video'){placeholder.textContent='Unrendered recording retained. Use Transform unrendered video to process the recording.';quality.textContent='Original recorded scene';return}
     const request=view.download=new AbortController();
     placeholder.textContent=master?'Loading full resolution…':raw?'Loading raw shutter preview…':'Waiting for ray-traced output';
-    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original'+sampleLabel(item):'Camera preview';
+    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?(item.rayKeyframes?renderLabel(item):'Ray-traced original')+sampleLabel(item):'Camera preview';
     try{
-      if(!raw&&item.preRender&&!master){placeholder.textContent='Ray-traced photo not ready';return}
+      if(!raw&&item.preRender&&!master){placeholder.textContent=item.kind==='video'?'Video preview not ready':'Ray-traced photo not ready';return}
       const url=await asset(item.id,raw?'raw':master?'master':'preview',movie?'video/mp4':'image/jpeg',request);
       if(view!==session||request!==view.download)return;
       const el=movie?video:photo;
@@ -418,6 +419,7 @@ export function mountGallery(api){
     if(videoTest){
       videoTest.hidden=!hasVideo;
       if(hasVideo){
+        videoSource.options[1].textContent=item.rayKeyframes?'Raster video preview':'Ray-traced video';
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
         if(!view.videoInitialized){view.videoInitialized=true;if(videoBackend)videoBackend.value='rented-cuda';videoSource.value=view.variant==='raw'&&vopt.raw?'raw':vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
@@ -429,7 +431,7 @@ export function mountGallery(api){
     }
     const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?mediaVariants(item).raw:item.status==='ready'&&(mediaVariants(item).rendered||mediaVariants(item).result));
     transform.hidden=loraLabel.hidden=!eligible;
-    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
+    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':item.rayKeyframes?'Test first second (preview)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':item.rayKeyframes?'Transform video preview':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(sharedLoras){sharedLoras.hidden=!eligible;const count=item.sharedImportedLoras?.length||0;sharedLoras.textContent=count+' shared imported LoRA layers · edit in Training.';}
     if(inferenceControls){

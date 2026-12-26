@@ -1,4 +1,4 @@
-"""Prepare a single genuine appearance seed before any billed native-video work."""
+"""Prepare verified appearance inputs before any billed native-video work."""
 import hashlib,json,os,subprocess,sys,time
 from pathlib import Path
 import io
@@ -46,6 +46,43 @@ def decode_inputs(jobs,job,check,indices,folder_name):
         atomic_json(marker,dict(sourceSha256=source_sha,indices=indices,hashes=[digest(f) for f in files]))
     return files,source_sha
 
+def ray_inputs(path,job,indices,check):
+    """Consume lossless camera exposures. The raster preview is never an appearance seed."""
+    import zipfile
+    from PIL import Image
+    from mflux_jobs import atomic_json
+    folder=path/"keyframe-inputs";folder.mkdir(exist_ok=True)
+    source_sha=digest(path/"original.mp4")
+    files=[]
+    with zipfile.ZipFile(path/"original.controls.zip") as archive:
+        meta=json.loads(archive.read("manifest.json"))
+        expected=dict(sourceSha256=source_sha,sourceCaptureId=job["sourceCaptureId"],frames=job["frames"],
+                      fps=job["fps"],width=job["sourceWidth"],height=job["sourceHeight"],wanWindowPolicy=job["wanWindowPolicy"])
+        rows=meta.get("rayKeyframes",[])
+        if (job["startFrame"]!=0 or indices!=job.get("rayKeyframes") or [r["index"] for r in rows]!=indices
+                or any(meta.get(k)!=v for k,v in expected.items())):
+            raise ValueError("Ray keyframes do not match the frozen recording or Wan windows")
+        marker=folder/"prepared.json"
+        receipt=dict(expected,rayKeyframes=rows)
+        if marker.exists() and json.loads(marker.read_text())!=receipt:
+            raise ValueError("Ray keyframe receipt changed")
+        for row in rows:
+            check()
+            name=f"{row['index']:06d}.png"
+            data=archive.read("appearance/"+name)
+            if hashlib.sha256(data).hexdigest()!=row["sha256"]:raise ValueError("Ray keyframe digest mismatch")
+            with Image.open(io.BytesIO(data)) as im:
+                if im.format!="PNG" or im.size!=(expected["width"],expected["height"]):raise ValueError("Ray keyframe dimensions differ")
+                im.verify()
+            dest=folder/name
+            if dest.exists():
+                if digest(dest)!=row["sha256"]:raise ValueError("Stored ray keyframe changed")
+            else:
+                tmp=dest.with_suffix(".tmp");tmp.write_bytes(data);tmp.replace(dest)
+            files.append(dest)
+        atomic_json(marker,receipt)
+    return files,source_sha
+
 def appearance_settings(path,job,adapter,source_sha,first_sha):
     from hf_loras import layers
     from mflux_jobs import model_snapshot
@@ -57,75 +94,103 @@ def appearance_settings(path,job,adapter,source_sha,first_sha):
                 adapterLayers=selected,seed=job["seed"],steps=job["steps"],strength=job["strength"],
                 resolution=[job["width"],job["height"]])
 
-def prepare_keyframes(jobs,job,check,adapter):
+def _render_keyframes(jobs,job,check,adapter,config,inputs,relative):
+    """Save each verified output before starting the next model call."""
+    from contextlib import ExitStack
     from PIL import Image
-    from mflux_jobs import atomic_json
-    from photo_transform import prepare_scene_description,render_rgb_image
+    from auto_media_pipeline import prioritized_caption_batches
+    from mflux_jobs import ModelSlotYield,atomic_json
+    from photo_transform import keyframe_session,render_rgb_image
+    key=job["id"]
+    folder=jobs.folder(key)/"keyframes";folder.mkdir(exist_ok=True)
+    # Already queued, unversioned captures retain the original CLI on resume.
+    reuse=bool(job.get("wanWindowPolicy"))
+    rows=[];first=None;render=None
+    def waiting(event):
+        check();jobs.change(key,status="waiting",stage=f"Waiting for Mac image memory: {len(rows)}/{len(relative)} appearance keyframes saved; no rental active")
+    with ExitStack() as session:
+        for i in relative:
+            check()
+            src=folder/f"{i:06d}.initial.png"
+            with Image.open(inputs[job["startFrame"]+i]) as im:
+                im.convert("RGB").resize((job["width"],job["height"]),Image.Resampling.LANCZOS).save(src)
+            expected=dict(config,index=i,sourceFrame=job["startFrame"]+i,sourceImageSha256=digest(src))
+            dest=folder/f"{i:06d}.png";marker=folder/f"{i:06d}.json"
+            if marker.is_file():
+                saved=json.loads(marker.read_text())
+                if any(saved.get(k)!=v for k,v in expected.items()) or not dest.is_file() or digest(dest)!=saved.get("sha256"):
+                    raise ValueError("Saved appearance keyframe differs from its queued settings")
+                with Image.open(dest) as im:
+                    if list(im.size)!=config["resolution"]:raise ValueError("Saved appearance keyframe dimensions changed")
+                    im.verify()
+            else:
+                with ExitStack() as frame:
+                    if render is None:
+                        if caption_priority(jobs,job):return None
+                        sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
+                        from model_runtime import ModelRuntime
+                        waiting({})
+                        os.environ["HF_HUB_OFFLINE"]="1"
+                        runtime=ModelRuntime()
+                        (session if reuse else frame).enter_context(runtime.slot("image",progress=waiting))
+                    elif any(r["kind"]=="llm" and r["phase"]=="queued" and r.get("priority") for r in runtime.state()):
+                        raise ModelSlotYield()
+                    check()
+                    if prioritized_caption_batches(jobs.data):
+                        jobs.change(key,status="waiting",stage="Owner prioritized training captions; no video rental started")
+                        return None
+                    jobs.change(key,status="running",stage=f"Generating LoRA appearance keyframe {len(rows)+1}/{len(relative)} on Mac; no rental active")
+                    temp=folder/f"{i:06d}.partial.png"
+                    if reuse:
+                        if render is None:render=session.enter_context(keyframe_session(jobs,job,adapter,check))
+                        render(src,temp)
+                    else:render_rgb_image(jobs,job,src,temp,adapter)
+                    check()
+                    with Image.open(temp) as im:
+                        if list(im.size)!=config["resolution"]:raise ValueError("Appearance keyframe output resolution differs")
+                        im.verify()
+                    temp.replace(dest)
+                    saved=dict(expected,sha256=digest(dest),jobId=key)
+                    atomic_json(marker,saved)
+            if i==0:first=saved
+            rows.append({k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")})
+            jobs.change(key,keyframesPrepared=len(rows),keyframesTotal=len(relative),stage=f"Verified {len(rows)}/{len(relative)} appearance keyframes on Mac; no rental active")
+    return rows,first
+
+def prepare_keyframes(jobs,job,check,adapter):
+    from photo_transform import prepare_scene_description
     from native_video_test import verified_keyframes,keyframe_indices,motion_digest
     path=jobs.folder(job["id"]);key=job["id"]
     check()
     if job.get("keyframeReceipt"):
         verified_keyframes(path,job)
         return job
-    relative=keyframe_indices(job["frames"])
+    relative=keyframe_indices(job["frames"],job.get("wanWindowPolicy"))
     absolute=[job["startFrame"]+i for i in relative]
-    captions=scene_indices(job)
-    needed=sorted(set(absolute+captions))
-    files,source_sha=decode_inputs(jobs,job,check,needed,"keyframe-inputs")
+    if job.get("wanWindowPolicy"):
+        needed=absolute
+        captions=sorted({min(absolute,key=lambda i:abs(i-target)) for target in scene_indices(job)})
+        files,source_sha=ray_inputs(path,job,needed,check)
+    else:
+        captions=scene_indices(job)
+        needed=sorted(set(absolute+captions))
+        files,source_sha=decode_inputs(jobs,job,check,needed,"keyframe-inputs")
     inputs=dict(zip(needed,files))
     if caption_priority(jobs,job):return None
     job=prepare_scene_description(jobs,job,priority=False,scene_images=[inputs[i] for i in captions])
     if caption_priority(jobs,job):return None
-    folder=path/"keyframes";folder.mkdir(exist_ok=True)
+    folder=path/"keyframes"
     config=appearance_settings(path,job,adapter,source_sha,None)
     config.pop("sourceFrame");config.pop("sourceImageSha256")
-    rows=[];first=None
-    for i in relative:
-        check()
-        src=folder/f"{i:06d}.initial.png"
-        with Image.open(inputs[job["startFrame"]+i]) as im:
-            im.convert("RGB").resize((job["width"],job["height"]),Image.Resampling.LANCZOS).save(src)
-        expected=dict(config,index=i,sourceFrame=job["startFrame"]+i,sourceImageSha256=digest(src))
-        dest=folder/f"{i:06d}.png";marker=folder/f"{i:06d}.json"
-        if marker.is_file():
-            saved=json.loads(marker.read_text())
-            if any(saved.get(k)!=v for k,v in expected.items()) or not dest.is_file() or digest(dest)!=saved.get("sha256"):
-                raise ValueError("Saved appearance keyframe differs from its queued settings")
-            with Image.open(dest) as im:
-                if list(im.size)!=config["resolution"]:raise ValueError("Saved appearance keyframe dimensions changed")
-                im.verify()
-        else:
-            if caption_priority(jobs,job):return None
-            sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
-            from model_runtime import ModelRuntime
-            def waiting(event):
-                check();jobs.change(key,status="waiting",stage=f"Waiting for Mac image memory: {len(rows)}/{len(relative)} appearance keyframes saved; no rental active")
-            waiting({})
-            os.environ["HF_HUB_OFFLINE"]="1"
-            with ModelRuntime().slot("image",progress=waiting):
-                check()
-                from auto_media_pipeline import prioritized_caption_batches
-                if prioritized_caption_batches(jobs.data):
-                    jobs.change(key,status="waiting",stage="Owner prioritized training captions; no video rental started")
-                    return None
-                jobs.change(key,status="running",stage=f"Generating LoRA appearance keyframe {len(rows)+1}/{len(relative)} on Mac; no rental active")
-                temp=folder/f"{i:06d}.partial.png"
-                render_rgb_image(jobs,job,src,temp,adapter)
-                check()
-                with Image.open(temp) as im:
-                    if list(im.size)!=config["resolution"]:raise ValueError("Appearance keyframe output resolution differs")
-                    im.verify()
-                temp.replace(dest)
-                saved=dict(expected,sha256=digest(dest),jobId=key)
-                atomic_json(marker,saved)
-        if i==0:first=saved
-        rows.append({k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")})
-        jobs.change(key,keyframesPrepared=len(rows),keyframesTotal=len(relative),stage=f"Verified {len(rows)}/{len(relative)} appearance keyframes on Mac; no rental active")
+    result=_render_keyframes(jobs,job,check,adapter,config,inputs,relative)
+    if result is None:return None
+    rows,first=result
     ref=path/"reference.png"
     if ref.exists():
         if digest(ref)!=first["sha256"]:raise ValueError("Existing identity reference differs from first keyframe")
     else:os.link(folder/"000000.png",ref)
     receipt=dict(sourceCaptureId=job["sourceCaptureId"],startFrame=job["startFrame"],frameCount=job["frames"],fps=job["fps"],configuration=config,keyframes=rows)
+    if job.get("wanWindowPolicy"):receipt["wanWindowPolicy"]=job["wanWindowPolicy"]
     receipt["digest"]=motion_digest(receipt)
     verified_keyframes(path,dict(job,referenceReceipt=first,keyframeReceipt=receipt))
     return jobs.change(key,referenceReceipt=first,keyframeReceipt=receipt,stage=f"Verified {len(relative)} appearance keyframes and aligned depth; ready for video rental")

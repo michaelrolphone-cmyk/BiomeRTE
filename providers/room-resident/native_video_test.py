@@ -1,5 +1,5 @@
 """Native video comparison, with optional verified appearance reference."""
-import hashlib,json,math,sys,time
+import hashlib,json,sys,time
 from pathlib import Path
 
 MODEL="Wan-AI/Wan2.1-T2V-1.3B-Diffusers"
@@ -7,21 +7,36 @@ REVISION="0fad780a534b6463e45facd96134c9f345acfa5b"
 REFERENCE_MODEL="Wan-AI/Wan2.1-VACE-1.3B-diffusers"
 REFERENCE_REVISION="72ff8bd56b6b08396fcab29d552845c6db9bfb57"
 WINDOW=81 # Wan's documented 81-frame native generation window.
+BALANCED_WINDOW_POLICY="balanced-v1"
 STEPS=30
+GUIDANCE_SCALE=5.
+CONDITIONING_SCALE=1.
 STRENGTH=.45
 
-def clip_windows(count):
+def clip_windows(count,policy=None):
+    """Yield (start, exclusive end, overlap to skip, padded frame count)."""
+    if policy not in (None,BALANCED_WINDOW_POLICY):
+        raise ValueError("Unknown Wan window policy")
+    if count<1:return
+    # Each window has a first frame and up to 20 four-frame VAE blocks.
+    # Distribute whole blocks to minimize quadratic attention work while
+    # keeping the minimum call count and all padding at the end of the clip.
+    capacity=(WINDOW-1)//4
+    blocks=(count-1+3)//4
+    calls=max(1,(blocks+capacity-1)//capacity)
+    base,extra=divmod(blocks,calls)
     start=0
-    while start<count:
-        end=min(count,start+WINDOW)
-        skip=0 if start==0 else 1
-        yield start,end,skip,1+4*math.ceil((end-start-1)/4)
-        if end==count:return
+    for i in range(calls):
+        # Unversioned jobs retain their original full windows and short tail.
+        size=min(capacity,blocks-i*capacity) if policy is None else base+int(i<extra)
+        padded=1+4*size
+        end=min(count,start+padded)
+        yield start,end,int(i>0),padded
         start=end-1
 
-def keyframe_indices(count):
+def keyframe_indices(count,policy=None):
     """Each native window owns two endpoints; shared boundaries occur once."""
-    return sorted({i for start,end,skip,padded in clip_windows(count) for i in (start,end-1)})
+    return sorted({i for start,end,skip,padded in clip_windows(count,policy) for i in (start,end-1)})
 
 def keyframe_window_offsets(start,end,padded):
     # A short final window is padded to 4n+1 samples for Wan's temporal VAE.
@@ -54,11 +69,12 @@ def verified_keyframes(folder,job):
     if not job.get("referenceReceipt"):raise ValueError("Missing first appearance keyframe receipt")
     from PIL import Image
     receipt=job.get("keyframeReceipt") or {}
-    indices=keyframe_indices(job["frames"])
+    indices=keyframe_indices(job["frames"],job.get("wanWindowPolicy"))
     config=receipt.get("configuration") or {}
     rows=receipt.get("keyframes") or []
     expected=dict(sourceCaptureId=job["sourceCaptureId"],startFrame=job["startFrame"],frameCount=job["frames"],fps=job["fps"])
-    if (any(receipt.get(k)!=v for k,v in expected.items()) or receipt.get("digest")!=motion_digest(receipt)
+    if (receipt.get("wanWindowPolicy")!=job.get("wanWindowPolicy")
+        or any(receipt.get(k)!=v for k,v in expected.items()) or receipt.get("digest")!=motion_digest(receipt)
         or [r.get("index") for r in rows]!=indices or not config or any(job["referenceReceipt"].get(k)!=v for k,v in config.items())):
         raise ValueError("Appearance keyframe receipt does not match the frozen recording and settings")
     result={}
@@ -86,7 +102,8 @@ def verified_keyframe_proof(folder,job,proof):
     for i,path in paths.items():
         with Image.open(path) as im:hashes[i]=hashlib.sha256(im.convert("RGB").resize(shape,Image.Resampling.LANCZOS).tobytes()).hexdigest()
     if proof.get("keyframeReceiptDigest")!=job["keyframeReceipt"]["digest"]:raise ValueError("Wan keyframe receipt digest differs")
-    rows=proof.get("windows",[]);windows=list(clip_windows(job["frames"]))
+    if proof.get("wanWindowPolicy")!=job.get("wanWindowPolicy"):raise ValueError("Wan window policy differs")
+    rows=proof.get("windows",[]);windows=list(clip_windows(job["frames"],job.get("wanWindowPolicy")))
     if len(rows)!=len(windows):raise ValueError("Wan keyframe window count differs")
     for row,(start,end,skip,padded) in zip(rows,windows):
         expected=[dict(offset=offset,sourceIndex=index,mask=[0,0],pixelsSha256=hashes[index]) for offset,index in sorted(keyframe_window_offsets(start,end,padded).items())]
@@ -129,7 +146,65 @@ def conditioning(inputs,reference,padded,shape,*,motion=None,anchor_index=None,a
         video[anchor_index]=anchor if anchor is not None else reference
         masks[anchor_index]=Image.new("L",shape,0)
     return dict(video=video,reference_images=[reference],mask=masks,
-                num_frames=padded,conditioning_scale=1.)
+                num_frames=padded,conditioning_scale=CONDITIONING_SCALE)
+
+def can_reside(torch,pipe,shape):
+    """Use actual loaded dtypes and free VRAM, including the text encoder and VAE."""
+    from itertools import chain
+    try:
+        free,_=torch.cuda.mem_get_info()
+        weights=sum(t.numel()*t.element_size() for component in pipe.components.values()
+                    if isinstance(component,torch.nn.Module)
+                    for t in chain(component.parameters(),component.buffers()))
+    except (AttributeError,RuntimeError,TypeError,ValueError):
+        return False
+    # Conservative heuristic for activations, VAE decoding and allocator slack
+    # at the maximum 81-frame window. Scale up for wider aspect ratios.
+    reserve=12*(1<<30)*max(1,shape[0]*shape[1]/(480*864))
+    return weights>0 and free>=weights+reserve
+
+class WanRunner:
+    """One worker-local pipeline. Fall back once, without replaying saved windows."""
+    def __init__(self,torch,load,shape,allow_resident):
+        self.torch=torch
+        self.load=load
+        self.pipe=load()
+        self.mode="cpu-offload"
+        self.oom_fallback=False
+        if allow_resident and can_reside(torch,self.pipe,shape):
+            try:
+                self.pipe.to("cuda")
+                self.mode="cuda-resident"
+            except torch.cuda.OutOfMemoryError:
+                pass
+            else:
+                return
+            self._recover()
+        else:
+            self.pipe.enable_model_cpu_offload()
+
+    def _recover(self):
+        # Run outside the exception handler so its traceback releases tensors.
+        # A fresh scheduler and pipeline avoid partially transferred weights
+        # and stale inference state after a mid-window allocation failure.
+        import gc
+        self.pipe=None
+        gc.collect()
+        self.torch.cuda.empty_cache()
+        self.mode="cpu-offload"
+        self.oom_fallback=True
+        print("WAN CUDA memory exhausted, retrying with model CPU offload",flush=True)
+        self.pipe=self.load(local_files_only=True)
+        self.pipe.enable_model_cpu_offload()
+
+    def __call__(self,seed,**kwargs):
+        while True:
+            generator=self.torch.Generator(device="cpu").manual_seed(seed)
+            try:
+                return self.pipe(generator=generator,**kwargs)
+            except self.torch.cuda.OutOfMemoryError:
+                if self.mode!="cuda-resident":raise
+            self._recover()
 
 def main(folder):
     import torch
@@ -138,6 +213,7 @@ def main(folder):
     from diffusers.schedulers.scheduling_unipc_multistep import UniPCMultistepScheduler
     if not torch.cuda.is_available():raise RuntimeError("CUDA unavailable")
     job=json.loads((folder/"manifest.json").read_text())
+    windows=list(clip_windows(job["frames"],job.get("wanWindowPolicy")))
     ref_file=verified_reference(folder,job)
     motion=verified_motion(folder,job)
     keyfiles=verified_keyframes(folder,job)
@@ -150,16 +226,18 @@ def main(folder):
         model,revision,cls=REFERENCE_MODEL,REFERENCE_REVISION,WanVACEPipeline
         print("WAN_REFERENCE "+job["referenceReceipt"]["sha256"]+" MOTION "+(motion["kind"] if motion else "rgb"),flush=True)
     else:model,revision,cls=MODEL,REVISION,WanVideoToVideoPipeline
-    vae=AutoencoderKLWan.from_pretrained(model,revision=revision,subfolder="vae",torch_dtype=torch.float32,use_safetensors=True)
-    pipe=cls.from_pretrained(model,revision=revision,vae=vae,torch_dtype=torch.bfloat16,use_safetensors=True)
-    pipe.scheduler=UniPCMultistepScheduler.from_config(pipe.scheduler.config,flow_shift=3.0)
-    pipe.enable_model_cpu_offload()
+    def load(**options):
+        vae=AutoencoderKLWan.from_pretrained(model,revision=revision,subfolder="vae",torch_dtype=torch.float32,use_safetensors=True,**options)
+        pipe=cls.from_pretrained(model,revision=revision,vae=vae,torch_dtype=torch.bfloat16,use_safetensors=True,**options)
+        pipe.scheduler=UniPCMultistepScheduler.from_config(pipe.scheduler.config,flow_shift=3.0)
+        return pipe
+    runner=WanRunner(torch,load,native,job.get("wanWindowPolicy")==BALANCED_WINDOW_POLICY)
     prompt=job["promptText"]
     if job.get("sceneDescription"):prompt+=", "+job["sceneDescription"]
     receipts=[]
     previous=None
     start_time=time.monotonic()
-    for start,end,skip,padded in clip_windows(job["frames"]):
+    for start,end,skip,padded in windows:
         inputs=[]
         for i in range(start,end):
             with Image.open(folder/"source"/f"{i:06d}.png") as im:
@@ -188,15 +266,14 @@ def main(folder):
         kwargs=conditioning(inputs,reference,padded,native,motion=motion,anchor_index=anchor_index,anchor=anchor,anchors=anchors)
         if reference is not None:
             print(f"WAN_CONDITIONING reference_images={len(kwargs['reference_images'])} video_frames={len(kwargs['video'])} masks={len(kwargs['mask'])} anchor_index={anchor_index} anchor_mask={kwargs['mask'][anchor_index].getextrema() if anchor_index is not None else None}",flush=True)
-        result=pipe(**kwargs,prompt=prompt,width=native[0],height=native[1],
-                    num_inference_steps=STEPS,guidance_scale=5.,
-                    generator=torch.Generator(device="cpu").manual_seed(job["seed"]),output_type="pil",
-                    callback_on_step_end=progress).frames[0]
+        result=runner(job["seed"],**kwargs,prompt=prompt,width=native[0],height=native[1],
+                      num_inference_steps=STEPS,guidance_scale=GUIDANCE_SCALE,output_type="pil",
+                      callback_on_step_end=progress).frames[0]
         if len(result)<end-start:raise ValueError("Native output shorter than requested clip")
         previous=result[end-start-1].convert("RGB")
         if previous.size!=native:raise ValueError("Native window output dimensions differ")
         if reference is not None:
-            row=dict(start=start,end=end,conditioningFrames=len(kwargs["video"]),referenceImages=len(kwargs["reference_images"]),masks=len(kwargs["mask"]),outputFrames=len(result))
+            row=dict(start=start,end=end,conditioningFrames=len(kwargs["video"]),referenceImages=len(kwargs["reference_images"]),masks=len(kwargs["mask"]),outputFrames=len(result),wanMemoryMode=runner.mode)
             if keyframe_offsets:
                 row.update(keyframeAnchors=[dict(offset=offset,sourceIndex=i,mask=list(kwargs["mask"][offset].getextrema()),pixelsSha256=hashlib.sha256(kwargs["video"][offset].tobytes()).hexdigest()) for offset,i in sorted(keyframe_offsets.items())],
                            otherMasksWhite=all(mask.getextrema()==(255,255) for i,mask in enumerate(kwargs["mask"]) if i not in keyframe_offsets),
@@ -213,7 +290,9 @@ def main(folder):
             tmp.replace(out/f"{i:06d}.png")
             print(f"FRAME {i+1}/{job['frames']}",flush=True)
     if reference is not None:
-        receipt=dict(referenceSha256=job["referenceReceipt"]["sha256"],model=model,revision=revision,sourceFrames=job["frames"],windows=receipts,numInferenceSteps=STEPS,guidanceScale=5.0,conditioningScale=1.0,inferenceSeconds=round(time.monotonic()-start_time,3))
+        receipt=dict(referenceSha256=job["referenceReceipt"]["sha256"],model=model,revision=revision,sourceFrames=job["frames"],windows=receipts,numInferenceSteps=STEPS,guidanceScale=GUIDANCE_SCALE,conditioningScale=CONDITIONING_SCALE,inferenceSeconds=round(time.monotonic()-start_time,3))
+        receipt.update(wanMemoryMode=runner.mode,wanOomFallback=runner.oom_fallback)
+        if job.get("wanWindowPolicy") is not None:receipt["wanWindowPolicy"]=job["wanWindowPolicy"]
         if motion:receipt.update(motionMode=motion["kind"],motionReceiptDigest=motion["digest"])
         if keyfiles:receipt["keyframeReceiptDigest"]=job["keyframeReceipt"]["digest"]
         temp=folder/"reference-inference-receipt.tmp"

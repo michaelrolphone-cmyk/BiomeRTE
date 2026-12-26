@@ -94,7 +94,7 @@ def build_bundle(path,job,adapter,archive,check):
     path=Path(path);archive=Path(archive);src=path/("motion-source" if job.get("referenceMotion") else "source")
     # Fixed manifest projection: no private account information or training dataset.
     fields=("id","videoBackend","frames","width","height","fps","seed","steps","strength","prompt","promptText",
-            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt")
+            "sceneDescription","useControls","depthStrength","poseStrength","temporalStrength","trainedAdapterWeight","rayTraceFirst","rayQuality","raySamples","rayWidth","rayHeight","referenceReceipt","referenceMotion","motionReceipt","startFrame","sourceCaptureId","productionVideo","appearanceKeyframes","keyframeReceipt","wanWindowPolicy")
     manifest={k:job[k] for k in fields if k in job}
     is_cuda=job["videoBackend"]=="rented-cuda"
     manifest["importedLoras"]=[{k:v[k] for k in ("id","scale")} for v in job.get("importedLoras",[])] if is_cuda else []
@@ -287,6 +287,25 @@ def reuse_ray_source(jobs,job):
         return jobs.change(job["id"],**patch)
     return job
 
+def verified_reference_windows(job,proof):
+    """Recreate the schedule locally before accepting the remote inference proof."""
+    from native_video_test import REFERENCE_MODEL,REFERENCE_REVISION,STEPS,GUIDANCE_SCALE,CONDITIONING_SCALE,clip_windows
+    policy=job.get("wanWindowPolicy")
+    windows=list(clip_windows(job["frames"],policy))
+    rows=proof.get("windows",[])
+    if (proof.get("referenceSha256")!=job["referenceReceipt"]["sha256"] or proof.get("model")!=REFERENCE_MODEL
+        or proof.get("revision")!=REFERENCE_REVISION or proof.get("sourceFrames")!=job["frames"]
+        or proof.get("wanWindowPolicy")!=policy or len(rows)!=len(windows)):
+        raise ValueError("Wan reference conditioning receipt did not match the requested video")
+    for row,(a,b,skip,n) in zip(rows,windows):
+        actual=(row.get("start"),row.get("end"),row.get("conditioningFrames"),row.get("referenceImages"),row.get("masks"))
+        if actual!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a:
+            raise ValueError("Wan reference conditioning receipt did not match the requested video")
+    if policy is not None:
+        if (proof.get("numInferenceSteps"),proof.get("guidanceScale"),proof.get("conditioningScale"))!=(STEPS,GUIDANCE_SCALE,CONDITIONING_SCALE):
+            raise ValueError("Wan inference settings differ from the requested video")
+    return windows
+
 def execute(jobs,job):
     """Return only after the complete movie is encoded; caller falls back locally on failure."""
     path=jobs.folder(job["id"]);key=job["id"];settings=vast.Settings(jobs.data)
@@ -443,7 +462,6 @@ def execute(jobs,job):
         if native and job.get("referenceReceipt"):
             # Confirm the actual inference call used the frozen reference, not
             # just that it was present in the input tarball.
-            from native_video_test import REFERENCE_MODEL,REFERENCE_REVISION,clip_windows
             while True:
                 check()
                 try:
@@ -455,12 +473,8 @@ def execute(jobs,job):
                     check()
                 lease.stop.wait(2)
             proof=json.loads(raw)
-            windows=list(clip_windows(job["frames"]))
+            windows=verified_reference_windows(job,proof)
             rows=proof.get("windows",[])
-            if (proof.get("referenceSha256")!=job["referenceReceipt"]["sha256"] or proof.get("model")!=REFERENCE_MODEL
-                or proof.get("revision")!=REFERENCE_REVISION or proof.get("sourceFrames")!=job["frames"]
-                or len(rows)!=len(windows) or any((row.get("start"),row.get("end"),row.get("conditioningFrames"),row.get("referenceImages"),row.get("masks"))!=(a,b,n,1,n) or row.get("outputFrames",0)<b-a for row,(a,b,skip,n) in zip(rows,windows))):
-                raise ValueError("Wan reference conditioning receipt did not match the requested video")
             if job.get("referenceMotion"):
                 if (proof.get("motionMode")!=job["referenceMotion"] or proof.get("motionReceiptDigest")!=job["motionReceipt"]["digest"]):
                     raise ValueError("The inferred motion input did not match the pinned control sequence")
@@ -479,8 +493,12 @@ def execute(jobs,job):
                             raise ValueError("The actual Wan call did not apply the requested appearance keyframe mask")
                         last_pixels=row.get("lastPixelsSha256")
                         if job.get("productionVideo") and not last_pixels:raise ValueError("Missing native overlap receipt")
+            metrics={}
+            if proof.get("wanMemoryMode") in ("cuda-resident","cpu-offload"):
+                metrics.update(wanMemoryMode=proof["wanMemoryMode"],wanOomFallback=bool(proof.get("wanOomFallback")))
+            if job.get("appearanceKeyframes"):metrics["keyframeInferenceVerified"]=True
             atomic_json(path/"reference-inference-receipt.json",proof)
-            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")),**({"keyframeInferenceVerified":True} if job.get("appearanceKeyframes") else {}))
+            jobs.change(key,referenceInferenceVerified=True,referenceInferenceSeconds=proof["inferenceSeconds"],anchorInferenceVerified=bool(job.get("referenceMotion")),**metrics)
         if native:
             # Do not mix a partial native clip with Z-Image fallback frames.
             generated=path/"generated";generated.mkdir(exist_ok=True)

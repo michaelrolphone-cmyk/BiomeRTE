@@ -33,8 +33,10 @@ class Keyframes(unittest.TestCase):
         db=sqlite3.connect(self.data/"room.sqlite");db.row_factory=sqlite3.Row;self.addCleanup(db.close)
         db.execute("CREATE TABLE photos(id TEXT PRIMARY KEY,image BLOB,source TEXT)");roll.init(db)
         db.execute("INSERT INTO photos VALUES(?,?,?)",(uid,b"poster","renderer"))
-        auto.set_settings(db,dict(enabled=True,raySamples=8,useControls=False))
         roll.enqueue(db,uid,1,dict(kind="video",lens="front",frames=count,fps=24,width=64,height=96,samples=8,state=dict(clock=23.4),controlData="union-v1"))
+        # This fixture represents a legacy, already rendered full-Cycles movie.
+        auto.set_settings(db,dict(enabled=True,raySamples=8,useControls=False))
+        auto.apply_pending(db)
         db.execute("UPDATE renders SET status='ready'");db.commit()
         gallery=roll.gallery(self.data);gallery.mkdir(exist_ok=True)
         import studio

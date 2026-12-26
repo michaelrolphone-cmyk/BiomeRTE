@@ -1,4 +1,5 @@
 """Aligned camera control maps generated from actual geometry and depth pass."""
+import hashlib
 import json
 import math
 import struct
@@ -154,7 +155,7 @@ def normalized_depth(depth,near,far):
     return np.repeat(result[:,:,None],3,axis=2)
 
 
-def bundle(folder,plan,destination):
+def bundle(folder,plan,destination,*,ray_folder=None):
     """One complete, lossless, indexed sidecar archive; no renderer replay."""
     width,height,frames=plan['width'],plan['height'],plan['frames']
     near,far=65535,0
@@ -175,6 +176,18 @@ def bundle(folder,plan,destination):
                   usage='Extract archive. Qwen Union accepts prepared RGB control images; Z-Image MFLUX CLI may preprocess inputs again. Use a prepared-hint interface for exact controls.')
     destination=Path(destination);temp=destination.with_suffix('.tmp')
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as archive:
+        if 'rayKeyframes' in plan:
+            rows=[]
+            for ordinal,index in enumerate(plan['rayKeyframes']):
+                source=Path(ray_folder)/f'{ordinal:06d}.png'
+                with Image.open(source) as image:
+                    if image.format!='PNG' or image.size!=(width,height):raise ValueError('Ray keyframe size mismatch')
+                    image.verify()
+                content=source.read_bytes()
+                archive.writestr(f'appearance/{index:06d}.png',content)
+                rows.append(dict(index=index,sha256=hashlib.sha256(content).hexdigest()))
+            manifest.update(rayKeyframes=rows,wanWindowPolicy=plan['wanWindowPolicy'],
+                            sourceCaptureId=plan['sourceCaptureId'],sourceSha256=plan['sourceSha256'])
         archive.writestr('manifest.json',json.dumps(manifest,indent=2),compress_type=zipfile.ZIP_DEFLATED)
         for i in range(frames):
             d,p,j=frame_files(folder,i)

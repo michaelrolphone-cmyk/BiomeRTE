@@ -23,6 +23,13 @@ def prepare(db,uid,recipe,*,preserve_samples=False,new_capture=True):
     result=dict(recipe,samples=recipe["samples"] if preserve_samples else cfg["raySamples"],autoPipelineJob=job,autoPipelineControls=cfg["useControls"])
     if new_capture and recipe["kind"]=="video":
         result["autoVideoPipeline"]="wan-depth-v1"
+        # Imported movies and metadata-only records lack a replayable shutter.
+        if (recipe.get("frames",0)>1 and not recipe.get("ownerViewPacket")
+                and isinstance((recipe.get("state") or {}).get("clock"),(int,float))):
+            from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
+            result.update(wanWindowPolicy=BALANCED_WINDOW_POLICY,
+                          rayKeyframes=keyframe_indices(recipe["frames"],BALANCED_WINDOW_POLICY),
+                          controlData="union-v1",depthSource="Raster camera true depth")
     return result
 
 def apply_pending(db):
