@@ -114,6 +114,32 @@ class ProxyTests(unittest.TestCase):
             response=conn.getresponse()
             return response.status,response.read()
 
+    def test_saved_inference_provenance_opened_detail_only(self):
+        import sqlite3
+        from PIL import Image
+        import camera_roll as roll
+        from test_photo_transform import capture
+        from photo_transform import publish
+        source="a4"*16
+        with self.resident.world.lock:
+            db=self.resident.world.db
+            capture(db,self.data,source);db.commit()
+            jobs=self.resident.photo_jobs
+            with patch.object(jobs,"ensure_worker"):
+                j=jobs.queue_photo(db,source,dict(requestId="b4"*16,variant="raw"))
+            Image.new("RGB",(j["width"],j["height"]),"green").save(jobs.folder(j["id"])/"result.png")
+            publish(jobs,j)
+        route="/api/roll/"+j["id"]
+        status,body=self.call(route);self.assertEqual(status,200)
+        info=json.loads(body)["inferenceProvenance"]
+        self.assertEqual(info["resultId"],j["id"]);self.assertEqual(info["status"],"frozen")
+        self.assertEqual(info["stages"][0]["seed"],j["seed"])
+        rows=json.loads(self.call("/api/roll?work=1")[1])["items"]
+        self.assertNotIn("inferenceProvenance",next(r for r in rows if r["id"]==j["id"]))
+        self.assertNotIn("inferenceProvenance",json.loads(self.call("/api/roll/"+source)[1]))
+        for role in (None,"phone","renderer"):self.assertEqual(self.call(route,role)[0],401)
+        for role in ("phone","renderer"):self.assertEqual(self.local_request("GET",route,role)[0],403)
+
     def test_quinn_config_owner_only_cas_and_no_epoch_change(self):
         import quinn_config
         route='/api/personality-instructions';read=json.dumps({'operation':'read-quinn-config'})

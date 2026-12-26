@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/room-gallery-browser.XXXXXX")
-cp web/gallery.js web/training.js "$fixture/"
+cp web/gallery.js web/training.js web/room.css "$fixture/"
 cp tests/gallery-browser-fixture.mjs "$fixture/test.mjs"
 python3 - "$fixture" <<'PY'
 from pathlib import Path
@@ -26,6 +26,6 @@ trap 'kill "$srv" 2>/dev/null || true' EXIT
 for i in 1 2 3 4 5 6 7 8 9 10; do test -f "$fixture/port" && break;sleep .1;done
 port=$(cat "$fixture/port")
 chrome=${CHROME_BIN:-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}
-"$chrome" --headless=new --disable-gpu --disable-extensions --disable-background-networking --no-first-run --no-proxy-server --host-resolver-rules="MAP room-fixture.test 127.0.0.1" --user-data-dir="$fixture/chrome" --virtual-time-budget=5000 --dump-dom "http://room-fixture.test:$port/" > "$fixture/result.html" 2> "$fixture/chrome.log"
+"$chrome" --headless=new --disable-gpu --disable-extensions --disable-background-networking --no-first-run --no-proxy-server --host-resolver-rules="MAP room-fixture.test 127.0.0.1" --user-data-dir="$fixture/chrome" --window-size=390,800 --virtual-time-budget=5000 --dump-dom "http://room-fixture.test:$port/" > "$fixture/result.html" 2> "$fixture/chrome.log"
 grep -o '<pre id="test-result">[^<]*' "$fixture/result.html" | tail -1
 grep -q '<pre id="test-result">PASS ' "$fixture/result.html"

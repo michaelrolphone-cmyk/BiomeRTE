@@ -32,14 +32,25 @@ document.getElementById('media-meta').textContent='Rear camera · 2160 × 3840 �
 document.getElementById('media-transform').textContent='Photorealistic transform of rendered photo';
 document.getElementById('media-lora').add(new Option('Long completed LoRA training adapter name that must fit the phone','adapter'));
 </script>"""
+        source=(WEB / "gallery.js").read_text()
+        start=source.index('// "Created with"')
+        end=source.index('export function mountGallery',start)
+        renderer=source[start:end].replace("export function renderInferenceProvenance", "function renderInferenceProvenance")
+        stage={"label":"Image inference","model":"Z-Image Turbo", "baseRevision":"e"*40,
+               "configuredSteps":9, "actualSteps":5, "adapters":[
+                   {"kind":"trained","order":1,"name":"Long model name "*9,"trainingModelVersion":2,"checkpointStep":108,"weight":0.5,"sha256":"f"*64},
+                   {"kind":"imported","order":2,"name":"Long imported LoRA "*6,"adapterId":"c"*32,"repository":"model/repository","revision":"e"*40,"weight":0,"sha256":"a"*64}],
+               "prompt":"Long original prompt "+"x"*150}
+        proof=dict(schema=1,resultId="a"*32,sourceCaptureId="b"*32,sourceVariant="raw",status="recovered",stages=[stage])
+        fixture=fixture.replace("</script>", "\n"+renderer+"\nconst provenance=document.createElement('section');provenance.className='inference-provenance';provenance.id='media-inference-provenance';document.getElementById('media-meta').after(provenance);renderInferenceProvenance(provenance,"+json.dumps(proof)+");\n</script>")
         widths = [320, 390, 430, 1024]
         frames = "".join('<iframe style="width:%dpx;height:740px;border:0" srcdoc="%s"></iframe>' % (w, html.escape(fixture, quote=True)) for w in widths)
         page = '<!doctype html>' + frames + """<pre id="results">pending</pre><script>
 window.addEventListener('load', () => {
 const result = Array.from(document.querySelectorAll('iframe')).map(f => {
 const d=f.contentDocument, caption=d.getElementById('media-caption'), bottom=d.getElementById('media-bottom'), panel=d.getElementById('media-dialog'), details=caption.firstElementChild;
-const rect=caption.getBoundingClientRect(), detail=details.getBoundingClientRect();
-return {width:f.clientWidth, captionOverflow:caption.scrollWidth-caption.clientWidth, footerOverflow:bottom.scrollWidth-bottom.clientWidth, dialogOverflow:panel.scrollWidth-panel.clientWidth, textWidth:detail.width, available:rect.width, transformWidth:d.getElementById('media-transform').getBoundingClientRect().width};
+const rect=caption.getBoundingClientRect(), detail=details.getBoundingClientRect(), provenance=d.getElementById("media-inference-provenance");
+return {width:f.clientWidth, provenanceOverflow:provenance.scrollWidth-provenance.clientWidth, captionOverflow:caption.scrollWidth-caption.clientWidth, footerOverflow:bottom.scrollWidth-bottom.clientWidth, dialogOverflow:panel.scrollWidth-panel.clientWidth, textWidth:detail.width, available:rect.width, transformWidth:d.getElementById('media-transform').getBoundingClientRect().width};
 });
 document.getElementById('results').textContent=JSON.stringify(result);
 });
@@ -52,6 +63,7 @@ document.getElementById('results').textContent=JSON.stringify(result);
         self.assertEqual(len(results), len(widths))
         for result in results:
             with self.subTest(width=result["width"]):
+                self.assertLessEqual(result["provenanceOverflow"], 1)
                 self.assertLessEqual(result["captionOverflow"], 1)
                 self.assertLessEqual(result["footerOverflow"], 1)
                 self.assertLessEqual(result["dialogOverflow"], 1)

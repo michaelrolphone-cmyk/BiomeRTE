@@ -4,6 +4,7 @@ import {mountGallery,transformDetail,mediaRequestId} from '../web/gallery.js';
 class Element {
  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.className='';this.textContent='';this.hidden=false;this.style={};this.classList={toggle:()=>{}}}
  append(...items){this.children.push(...items)}
+ after(...items){this.children.push(...items)}
  replaceChildren(...items){this.children=items}
  querySelectorAll(q){return this.walk().filter(x=>x.className.split(' ').includes(q.slice(1)))}
  walk(){return this.children.flatMap(x=>[x,...x.walk()])}

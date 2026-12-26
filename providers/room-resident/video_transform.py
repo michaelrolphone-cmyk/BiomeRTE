@@ -147,7 +147,11 @@ def transform(jobs,job,adapter):
         from production_video import reuse_seed_for_fallback
         reuse_seed_for_fallback(jobs,job,adapter)
     python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
-    args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_snapshot())]
+    model_path=model_snapshot()
+    import hf_loras,inference_provenance as provenance
+    provenance.capture_local_execution(path,job,model_path,hf_loras.layers(path,job,adapter),python,
+        guidance=0. if job.get("useControls") else None,scheduler="linear" if job.get("useControls") else None,seed_policy="Same configured seed for every frame")
+    args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_path)]
     if adapter:args.append(str(adapter))
     run_child(jobs,job,args,path,yield_for_vision=True)
     result=path/"generated"
@@ -172,6 +176,10 @@ def publish(jobs,job):
         if job.get("appearanceKeyframes"):
             recipe.update(appearanceKeyframes=True,keyframeReceipt=job["keyframeReceipt"],keyframeInferenceVerified=job.get("keyframeInferenceVerified",False))
             recipe.update({k:job[k] for k in ("wanWindowPolicy","rayKeyframes","wanMemoryMode","wanOomFallback") if k in job})
+    import inference_provenance as provenance
+    recorded_job=job
+    with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
+    recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))

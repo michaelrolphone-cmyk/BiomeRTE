@@ -474,3 +474,22 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .fit-dimension-group{margin:8px 0;padding:8px;border:1px solid var(--line,#38424a);border-radius:8px}.fit-dimension-group[hidden],.fit-default-actions[hidden]{display:none}.fit-dimension-group h4{margin:0 0 6px}.fit-default-actions{display:flex;flex-wrap:wrap;gap:5px}.fit-default-actions button{flex:1 1 135px;white-space:normal;min-width:0;min-height:44px}.fit-default-actions p{flex-basis:100%;font-size:12px;overflow-wrap:anywhere;margin:4px 0}
 
 .fit-anchoring{min-height:44px;justify-content:flex-start;gap:9px}.fit-anchoring input{width:24px;height:24px;flex:none;margin:0}.fit-anchoring+#fit-anchor-help{font-size:13px;overflow-wrap:anywhere}
+
+/* Saved-result provenance is part of the existing detail dialog, not a
+   setting editor or a gallery-card summary. Long hashes and prompts wrap
+   inside the narrow mobile pane. */
+.inference-provenance {max-width:100%;min-width:0;overflow-wrap:anywhere;margin:1rem 0}
+.inference-provenance details {min-width:0}
+.inference-provenance summary {cursor:pointer;font-weight:600}
+.inference-provenance .provenance-stage {border-top:1px solid currentColor;margin-top:.8rem;padding-top:.65rem;min-width:0}
+.inference-provenance dl {display:grid;grid-template-columns:minmax(6rem,.8fr) minmax(0,1.2fr);gap:.25rem .6rem;margin:.6rem 0}
+.inference-provenance dt {font-weight:600;min-width:0}
+.inference-provenance dd {margin:0;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.inference-provenance .provenance-layers {padding-inline-start:1.25rem;min-width:0}
+.inference-provenance .provenance-layers li {margin:.7rem 0;min-width:0}
+.inference-provenance h3,.inference-provenance h4,.inference-provenance h5 {margin:.65rem 0 .3rem}
+.inference-provenance pre {font-family:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;min-width:0;margin:.25rem 0 .7rem}
+@media (max-width:480px) {
+  .inference-provenance dl {grid-template-columns:minmax(0,1fr);gap:.12rem}
+  .inference-provenance dd {margin-bottom:.38rem}
+}

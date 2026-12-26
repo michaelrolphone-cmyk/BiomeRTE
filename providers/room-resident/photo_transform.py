@@ -841,11 +841,16 @@ def render_result(jobs,job):
     if job.get("useControls"):
         if not control_weights_ready(jobs.data):raise ValueError("Union ControlNet model weights not installed")
         python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
-        args=[str(python),str(Path(__file__).with_name("mflux_control_transform.py")),"--model",str(model_snapshot()),"--prompt",job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),
+        model_path=model_snapshot()
+        actual_prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
+        layers=hf_loras.layers(path,job,adapter)
+        import inference_provenance as provenance
+        provenance.capture_local_execution(path,dict(job,prompt=actual_prompt),model_path,layers,python,guidance=0.,scheduler="linear")
+        args=[str(python),str(Path(__file__).with_name("mflux_control_transform.py")),"--model",str(model_path),"--prompt",actual_prompt,
               "--seed",str(job["seed"]),"--steps",str(job["steps"]),"--width",str(job["width"]),"--height",str(job["height"]),
               "--image",str(path/"input.jpg"),"--strength",str(job["strength"]),"--depth",str(path/"depth.png"),"--pose",str(path/"pose.png"),
               "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
-        for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
+        for file,scale in layers:args.extend(["--lora",file,str(scale)])
         run_child(jobs,job,args,path,resource_profile=photo_resource_profile(job));return
     render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter,resource_profile=photo_resource_profile(job))
 
@@ -853,11 +858,17 @@ def render_rgb_image(jobs,job,source,result,adapter,*,resource_profile=None):
     path=jobs.folder(job["id"])
     prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
-    args=[executable("mflux-generate-z-image-turbo"),"--model",str(model_snapshot()),"--base-model","z-image-turbo",
+    model_path=model_snapshot()
+    runner=executable("mflux-generate-z-image-turbo")
+    layers=hf_loras.layers(path,job,adapter)
+    if job.get("transformKind")!="video":
+        import inference_provenance as provenance
+        provenance.capture_local_execution(path,dict(job,prompt=prompt),model_path,layers,runner)
+    args=[runner,"--model",str(model_path),"--base-model","z-image-turbo",
           "--quantize","4","--prompt",prompt,"--seed",str(job["seed"]),"--steps",str(job["steps"]),
           "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(source),str(job["strength"]),
           "--mlx-cache-limit-gb","2","--no-exif","--output",str(result)]
-    for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
+    for file,scale in layers:args.extend(["--lora",file,str(scale)])
     run_child(jobs,job,args,path,resource_profile=resource_profile)
 
 @contextlib.contextmanager
@@ -924,6 +935,10 @@ def publish(jobs,job):
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
                 model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),trainedAdapterWeight=job.get("trainedAdapterWeight",1.),adapterStack=job.get("adapterStack"),executionBackend=job.get("executionBackend","local"),actualPhotoBackend=job.get("actualPhotoBackend","local"),remoteGPU=job.get("remoteGPU"),remoteComputeCostEstimate=job.get("remoteComputeCostEstimate"),remoteLeaseReleased=job.get("remoteLeaseReleased"),remoteFailure=job.get("remoteFailure"),triggerPrefix=job.get("triggerPrefix",job.get("trigger","") if job.get("includeTrigger",True) else ""),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+    import inference_provenance as provenance
+    recorded_job=job
+    with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
+    recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces

@@ -678,6 +678,9 @@ class Handler(BaseHTTPRequestHandler):
             if verb!='GET':return self.reply(403)
             if not part:
                 roll.progress(w.db,self.server.resident.data,[item])
+                if item.get('variant')=='photorealistic' and item.get('status')=='ready':
+                    import inference_provenance as provenance
+                    item['inferenceProvenance']=provenance.result_details(w.db,self.server.resident.data,item)
                 if item['kind'] in ('photo','video'):
                     item['transformOptions']=self.server.resident.photo_jobs.options()
                     item['sharedImportedLoras']=self.server.resident.photo_jobs.external_loras.settings()['importedLoras']
