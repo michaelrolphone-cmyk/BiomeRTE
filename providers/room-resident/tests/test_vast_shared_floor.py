@@ -106,4 +106,42 @@ class SharedFloor(unittest.TestCase):
             with self.assertRaises(vast.CloudUnavailable):lease.create(dict(id="d"*32),dict(purpose="decision",networkGB=1,diskGB=20,independentTarget=True))
         self.assertEqual(lease.read()["id"],99);self.assertEqual(lease.read()["state"],"released")
         self.assertEqual(fake.releases,[99])
+    def test_live_cheapest_selected_inside_admission_single_purchase(self):
+        import remote_sensenova as remote
+        fake=FakeClient();p=self.data/"sensenova-decision/runs"/("e"*32);p.mkdir(parents=True)
+        prof=remote.session_profile(None,None,300)
+        quote=dict(id=4,gpu_name="GTX 1080",gpu_ram=8192,compute_cap=610,cuda_max_good=13,cpu_ram=8000,disk_space=30,num_gpus=1,direct_port_count=1,rentable=True,rented=False,dph_total=.045,inet_up_cost=.004,inet_down_cost=.004,duration=999999)
+        rows=[dict(quote,id=5,dph_total=.07),dict(quote,id=8,dph_total=.01,gpu_ram=4096),dict(quote,id=9,dph_total=.02,compute_cap=500),quote]
+        lease=vast.Lease(self.settings,p,fake);events=[]
+        def query(disk,policy):
+            events.append("search");self.assertIsNone(policy.get("quoteId"));self.assertEqual(policy["selection"],"lowest-rate");return rows
+        def request(path,method="GET",data=None):
+            events.append("purchase")
+            self.assertEqual(path,"v0/asks/4/");self.assertEqual(method,"PUT")
+            receipt=lease.read();self.assertEqual(receipt["quoteId"],4);self.assertEqual(receipt["rate"],.045);self.assertEqual(receipt["state"],"creating")
+            self.assertEqual(receipt["quoteDetails"]["gpu_ram"],8192)
+            return dict(new_contract=99)
+        with patch.object(fake,"profile_quotes",side_effect=query,create=True),patch.object(fake,"request",side_effect=request),patch.object(lease,"start_guard"):
+            row=lease.create(dict(id="e"*32),prof)
+        self.assertEqual(events,["search","purchase"]);self.assertEqual(row["id"],99)
+    def test_live_cheapest_never_substitutes_after_definite_or_ambiguous_failure(self):
+        import remote_sensenova as remote
+        prof=remote.session_profile(None,None,300)
+        for idx,error in enumerate((vast.ProviderRejected("no_such_ask",status=404),vast.TransientCloudUnavailable("unknown response"))):
+            fake=FakeClient();p=self.data/"sensenova-decision/runs"/str(idx);p.mkdir(parents=True)
+            quote=dict(id=4,gpu_name="GTX 1080",gpu_ram=8192,compute_cap=610,cuda_max_good=13,cpu_ram=8000,disk_space=30,num_gpus=1,direct_port_count=1,rentable=True,rented=False,dph_total=.045,inet_up_cost=.004,inet_down_cost=.004,duration=999999)
+            lease=vast.Lease(self.settings,p,fake)
+            with patch.object(fake,"profile_quotes",return_value=[quote,dict(quote,id=5,dph_total=.06)],create=True) as query,patch.object(fake,"request",side_effect=error) as request,patch.object(lease,"start_guard"):
+                with self.assertRaises(vast.CloudUnavailable):lease.create(dict(id=str(idx)),prof)
+            query.assert_called_once();request.assert_called_once()
+            self.assertEqual(lease.read()["quoteId"],4)
+            lease.write(dict(lease.read(),state="released"))
+    def test_profile_query_uses_supported_compute_floor_and_no_id_filter(self):
+        import remote_sensenova as remote
+        client=vast.Client(self.settings)
+        quote=dict(id=4,gpu_name="GTX 1080",gpu_ram=8192,compute_cap=610,cuda_max_good=13,cpu_ram=8000,disk_space=30,num_gpus=1,direct_port_count=1,rentable=True,rented=False,dph_total=.045,duration=999999)
+        with patch.object(client,"request",return_value={"offers":[dict(quote,id=5,dph_total=.09),dict(quote,id=6,dph_total=.01,cuda_max_good=11),quote]}) as request:
+            rows=client.profile_quotes(20,remote.offer_policy())
+        self.assertEqual([r["id"] for r in rows],[4,5]);self.assertEqual(request.call_args.args[2]["compute_cap"],{"gte":610});self.assertNotIn("id",request.call_args.args[2])
+
 if __name__=="__main__":unittest.main()

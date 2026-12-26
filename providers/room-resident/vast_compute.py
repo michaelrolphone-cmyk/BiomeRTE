@@ -196,15 +196,29 @@ class Client:
     def quote(self,disk):return self.quotes(disk)[0]
     def profile_quotes(self,disk,policy):
         q=dict(num_gpus={"eq":1},gpu_ram={"gte":policy["minGpuRam"]},cuda_max_good={"gte":policy["minCuda"]},verified={"eq":True},rentable={"eq":True},rented={"eq":False},direct_port_count={"gte":1},disk_space={"gte":disk},cpu_ram={"gte":policy["minCpuRam"]},type="on-demand",order=[["dph_total","asc"]],limit=30,allocated_storage=disk)
+        if policy.get("minComputeCap") is not None:q["compute_cap"]={"gte":policy["minComputeCap"]}
         if policy.get("quoteId") is not None:q["id"]={"eq":policy["quoteId"]}
         rows=self.request("v0/bundles/","POST",q).get("offers",[])
-        return [r for r in rows if r.get("dph_total",0)>0 and r.get("duration",0)>0
+        rows=[r for r in rows if r.get("dph_total",0)>0 and r.get("duration",0)>0
                 and (policy.get("quoteId") is None or r["id"]==policy["quoteId"])
                 and (policy.get("maxRate") is None or float(r["dph_total"])<=float(policy["maxRate"])+1e-9)]
+        if policy.get("selection")=="lowest-rate":return sorted((r for r in rows if compatible_quote(r,policy,disk)),key=lambda r:float(r["dph_total"]))
+        return rows
     def destroy(self,instance,instance_key=None):
         try:self.request("v0/instances/"+str(instance)+"/","DELETE",key=instance_key)
         except CloudUnavailable:pass
         return not any(x.get("id")==instance for x in self.instances(fresh=True))
+
+def compatible_quote(row,policy,disk):
+    """Validate returned hardware and actual all-in price for a live policy selection."""
+    try:
+        return (int(row["id"])>0 and math.isfinite(float(row["dph_total"])) and float(row["dph_total"])>0
+                and float(row["duration"])>0 and float(row["gpu_ram"])>=policy["minGpuRam"]
+                and float(row["cuda_max_good"])>=policy["minCuda"] and float(row["cpu_ram"])>=policy["minCpuRam"]
+                and float(row["compute_cap"])>=policy.get("minComputeCap",0)
+                and float(row["disk_space"])>=disk and int(row["num_gpus"])==1
+                and int(row["direct_port_count"])>=1 and row["rentable"] is True and row["rented"] is False)
+    except (KeyError,TypeError,ValueError,OverflowError):return False
 
 def monthly_report(client,settings):
     try:
@@ -326,7 +340,14 @@ class Lease:
             purpose="lora"
         else:
             network,disk,purpose=profile["networkGB"],profile["diskGB"],profile["purpose"]
-        quotes=self.client.profile_quotes(disk,profile["quotePolicy"]) if profile and profile.get("quotePolicy") else self.client.quotes(disk)
+        policy=(profile or {}).get("quotePolicy")
+        quotes=self.client.profile_quotes(disk,policy) if policy else self.client.quotes(disk)
+        live_selection=bool(policy and policy.get("selection")=="lowest-rate" and policy.get("quoteId") is None)
+        if live_selection:
+            # Selection occurs here, after live balance validation and under
+            # the same admission lock as the purchase. No stale quote round-trip.
+            quotes=sorted((q for q in quotes if compatible_quote(q,policy,disk)),key=lambda q:float(q["dph_total"]))[:1]
+            if not quotes:raise CloudUnavailable("No verified compatible GPU offer returned by live selection")
         if not quotes:raise CloudUnavailable("Approved GPU offer is no longer available at its quoted rate; no substitute rented")
         label="room-"+purpose+"-"+job["id"]+"-"+uuid.uuid4().hex[:10]
         row=None
@@ -339,6 +360,9 @@ class Lease:
             session_seconds=(profile or {}).get("sessionSeconds")
             deadline=min(financial_deadline,now+session_seconds) if session_seconds is not None else financial_deadline
             row=dict(label=label,state="creating",id=None,created=now,deadline=deadline,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
+            if live_selection:
+                row["quoteDetails"]={k:quote[k] for k in ("gpu_name","gpu_ram","compute_cap","cuda_max_good","cpu_ram","dph_total","inet_up_cost","inet_down_cost","duration","storage_cost","machine_id") if k in quote}
+                row["quoteSelection"]="lowest-rate"
             if profile and profile.get("sessionSeconds") is not None:
                 row["sessionDeadline"]=now+profile["sessionSeconds"]
                 row["independentTarget"]=bool(profile.get("independentTarget"))

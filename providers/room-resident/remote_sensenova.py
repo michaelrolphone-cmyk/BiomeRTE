@@ -14,8 +14,9 @@ PORT=18777
 def sessions(data):return Path(data)/"sensenova-decision"/"runs"
 
 def offer_policy(offer_id=None,rate=None):
-    result=dict(minGpuRam=8000,minCuda=12.8,minCpuRam=8000)
+    result=dict(minGpuRam=8000,minCuda=12.8,minCpuRam=8000,minComputeCap=610)
     if offer_id is not None:result.update(quoteId=int(offer_id),maxRate=float(rate))
+    else:result.update(selection="lowest-rate")
     return result
 
 def session_profile(offer_id,rate,seconds,disk=20,network=10):
@@ -53,7 +54,8 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
     def save(**fields):
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
     try:
-        lease.create(dict(id=key),profile)
+        admitted=lease.create(dict(id=key),profile)
+        save(status="leased",gpu=admitted["gpu"],rate=admitted["rate"],quoteId=admitted["quoteId"],quoteDetails=admitted.get("quoteDetails"))
         instance=lease.wait_ready(independent=True);ssh=local_ssh(instance,settings)
         save(status="installing",gpu=lease.read()["gpu"],rate=lease.read()["rate"],instanceId=instance["id"],
              connection=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"]))
@@ -139,8 +141,12 @@ def status(data):
     return sorted(rows,key=lambda x:x.get("created",0),reverse=True)
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument("data",type=Path);parser.add_argument("--offer-id",type=int,required=True);parser.add_argument("--rate",type=float,required=True);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,required=True)
+    parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
+    selection=parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true")
+    parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,required=True)
     args=parser.parse_args()
+    if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
     print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens))
 if __name__=="__main__":main()
