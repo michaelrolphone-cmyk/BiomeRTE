@@ -57,6 +57,7 @@ def pending_photo_rental(job):
 
 
 def worker_mode(job):
+    if job.get("ownerBackendChoicePending"):return "owner-choice"
     if job.get("transformKind")!="video" and job.get("photoBackend")=="rented-cuda" and job.get("executionBackend")=="rented":return "remote-photo"
     if job.get("transformKind")=="video" and job.get("videoBackend","local")!="local" and job.get("executionBackend")=="rented":return "remote"
     return "checkpoint" if job.get("checkpointTrain") else "normal"
@@ -73,6 +74,7 @@ class PhotoJobs(Jobs):
     @staticmethod
     def visible(job):
         if job["status"]=="awaiting-worker":return dict(job,status="queued")
+        if job["status"]=="owner-backend-choice":return dict(job,status="waiting",ownerBackendChoicePending=True)
         return job
 
     def _records(self):
@@ -84,8 +86,8 @@ class PhotoJobs(Jobs):
     def stop_job(self,key):
         with self.lock():
             path=self.folder(key);j=self._read(path)
-            if j["status"]=="awaiting-worker":
-                j.update(status="stopped",stopRequested=True,stage="Stopped before starting",updated=time.time())
+            if j["status"] in ("awaiting-worker","owner-backend-choice"):
+                j.update(ownerBackendChoicePending=False,status="stopped",stopRequested=True,stage="Stopped before starting",updated=time.time())
                 atomic_json(path/"manifest.json",j);return j
         return super().stop_job(key)
 
@@ -132,6 +134,29 @@ class PhotoJobs(Jobs):
         spec["manualStackMode"]=mode
         return (self.queue_video if video else self.queue_photo)(db,source,spec,owner_settings=settings)
 
+    def hold_photo_backend_choice(self,key,source):
+        """Explicit temporary owner choice, only at a quiesced waiting boundary."""
+        check_id(source)
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("sourceCaptureId")!=source or j.get("transformKind")=="video" or j.get("status") not in ("queued","waiting","awaiting-worker") or j.get("executionBackend")=="rented" or j.get("stopRequested") or (path/"result.png").exists():
+                raise ValueError("Only waiting local photos can await owner selection")
+            j.update(status="owner-backend-choice",ownerBackendChoicePending=True,localPhotoClaim=None,imageAdmission=None,
+                     stage="Waiting for your choice: rented GPU or Mac",updated=time.time())
+            atomic_json(path/"manifest.json",j)
+        return self.visible(j)
+
+    def resume_photo_local(self,key,source):
+        check_id(source)
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("sourceCaptureId")!=source or j.get("status")!="owner-backend-choice":
+                raise ValueError("Choose the photo waiting for your backend selection")
+            j.update(status="awaiting-worker",ownerBackendChoicePending=False,executionBackend="local",imageAdmission="ready",
+                     stage="Queued for local photo inference",updated=time.time())
+            atomic_json(path/"manifest.json",j)
+        self.ensure_worker();return self.visible(j)
+
     def request_photo_rental(self,key,source,request_id):
         """One owner-authorized handoff of immutable still-image work."""
         check_id(request_id);check_id(source)
@@ -144,7 +169,7 @@ class PhotoJobs(Jobs):
             if job.get("photoRentalRequested") or job.get("executionBackend")=="rented":
                 # No second rental while this owner request is already admitted.
                 return self.visible(job)
-            if job["status"] not in ("queued","awaiting-worker","waiting") or job.get("stopRequested") or (path/"result.png").exists():
+            if job["status"] not in ("queued","awaiting-worker","waiting","owner-backend-choice") or job.get("stopRequested") or (path/"result.png").exists():
                 raise ValueError("Only queued or waiting photos can switch; active denoising cannot migrate")
             receipt=path/"vast-lease.json"
             if receipt.is_file() and json.loads(receipt.read_text()).get("state")!="released":
@@ -154,7 +179,7 @@ class PhotoJobs(Jobs):
             # A locally claimed or older waiting job must acknowledge before
             # the remote worker can acquire a lease. Untouched queued jobs
             # have no local ticket and switch atomically under this same lock.
-            if job["status"] in ("queued","awaiting-worker") and not job.get("localPhotoClaim"):
+            if job["status"] in ("queued","awaiting-worker","owner-backend-choice") and not job.get("localPhotoClaim"):
                 self._photo_rental_ack(job)
             atomic_json(path/"manifest.json",job)
         self.ensure_worker()
@@ -162,7 +187,7 @@ class PhotoJobs(Jobs):
 
     @staticmethod
     def _photo_rental_ack(job):
-        job.update(photoRentalRequested=False,localPhotoClaim=None,photoBackend="rented-cuda",
+        job.update(photoRentalRequested=False,ownerBackendChoicePending=False,localPhotoClaim=None,photoBackend="rented-cuda",
                    executionBackend="rented",imageAdmission=None,status="awaiting-worker",
                    stage="Queued on owner-selected rented GPU; no rental yet",updated=time.time())
 
