@@ -166,6 +166,43 @@ class PartialCheckpointTests(unittest.TestCase):
 class PhotoTransport(unittest.TestCase):
     setUpClass=classmethod(test_lan.ProxyTests.setUpClass.__func__)
     call=test_lan.ProxyTests.call
+    def test_rental_waiting_photo_owner_routes(self):
+        key=b'disposable-relay-key'
+        spec=importlib.util.spec_from_file_location('away_lan_photo',Path(__file__).resolve().parents[1]/'mac-away-support/lan.py')
+        relay=importlib.util.module_from_spec(spec);spec.loader.exec_module(relay)
+        class Session:
+            @asynccontextmanager
+            async def request(inner,method,url,data=None,headers=None,**kw):
+                p=url.removeprefix('http://127.0.0.1:18765');c=http.client.HTTPConnection(*self.local.server_address,timeout=10)
+                try:
+                    c.request(method,p,data,headers or {});resp=c.getresponse();body=resp.read()
+                    class Response:
+                        status=resp.status;headers=dict(resp.headers);content=None
+                        async def iter_chunked(x,n):yield body
+                    result=Response();result.content=result;yield result
+                finally:c.close()
+        def signed(method,path,body=b''):
+            payload=json.dumps(dict(method=method,path=path,body=base64.b64encode(body).decode(),ts=int(time.time()*1000),id=str(uuid.uuid4())))
+            packet=dict(payload=payload,tag=hmac.new(key,b'request:'+payload.encode(),hashlib.sha256).hexdigest())
+            async def send():
+                with patch.object(away,'lan',relay),patch.object(relay,'DATA',self.data):
+                    async with away.handler(key)(packet,Session()) as response:return response.status,b''.join([b async for b in response.content.iter_chunked(65536)])
+            return asyncio.run(send())
+        uid="ad"*16;world=self.resident.world
+        with world.lock,world.db:raw,rendered=capture(world.db,self.data,uid)
+
+        request=json.dumps(dict(requestId="ce"*16,variant="rendered",stackMode="override",adapterStack=[])).encode()
+        path='/api/roll/'+uid+'/transform'
+        jobs=self.resident.photo_jobs
+        with patch.object(jobs,"ensure_worker"):
+            code,body=signed("POST",path,request);self.assertEqual(code,200,body)
+            job=json.loads(body);rent=json.dumps(dict(jobId=job["id"],requestId="cd"*16)).encode()
+            for role in ("phone","coach"):self.assertEqual(self.call(path+"-rent",body=rent,role=role)[0],401)
+            code,body=self.call(path+"-rent",body=rent);self.assertEqual(code,200,body)
+            j=json.loads(body);self.assertEqual(j["executionBackend"],"rented")
+            code,body=signed("POST",path+"-rent",rent);self.assertEqual(code,200,body)
+            self.assertEqual(json.loads(body)["photoRentalRequests"],["cd"*16])
+            jobs.stop_job(j["id"])
     def test_raw_and_transform_owner_routes(self):
         key=b'disposable-relay-key'
         spec=importlib.util.spec_from_file_location('away_lan_photo',Path(__file__).resolve().parents[1]/'mac-away-support/lan.py')
