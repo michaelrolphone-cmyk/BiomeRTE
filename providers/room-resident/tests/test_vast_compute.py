@@ -469,3 +469,46 @@ class CreationReceiptTests(unittest.TestCase):
             fake.c=10
             reconcile_unconfirmed(settings,fake,fake.account());result=json.loads((p/"vast-lease.json").read_text())
             self.assertEqual(result["state"],"released");self.assertIn("original create response remains unknown",result["reconciliation"]);self.assertTrue((p/"vast-create-events.jsonl").is_file())
+
+class TrainingGpuSelectionTests(unittest.TestCase):
+    def test_resume_persists_gpu_choice_without_changing_training(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="e"*32;p=jobs.jobs/key;p.mkdir()
+            checkpoint=p/"saved.zip";checkpoint.write_bytes(b"native optimizer/iterator/weights")
+            cfg=p/"train.json";cfg.write_bytes(b"frozen-config")
+            job=dict(id=key,kind="train",status="stopped",settings={"rank":16,"epochs":10,"checkpointEvery":848},totalSteps=8480,stepsCompleted=848,created=1,stopRequested=True)
+            atomic_json(p/"manifest.json",job)
+            with patch("mflux_jobs.latest_checkpoint",return_value=(848,checkpoint,"adapter.safetensors")),patch.object(jobs,"ensure_worker") as start:
+                with self.assertRaises(ValueError):jobs.resume_job(key,gpu_name="RTX 5090",allow_concurrent="yes")
+                self.assertEqual(jobs.read(key),job)
+                result=jobs.resume_job(key,gpu_name="RTX 5090",allow_concurrent=True)
+                retry=jobs.resume_job(key,gpu_name="RTX 5090",allow_concurrent=True)
+            self.assertEqual(result,retry);start.assert_called_once()
+            self.assertEqual(result["rentalProfile"],{"gpuName":"RTX 5090","allowConcurrent":True})
+            self.assertEqual(result["settings"],job["settings"]);self.assertEqual(result["stepsCompleted"],848)
+            self.assertEqual(checkpoint.read_bytes(),b"native optimizer/iterator/weights")
+            self.assertEqual(cfg.read_bytes(),b"frozen-config")
+
+    def test_native_training_sizing_and_exact_live_gpu_admission(self):
+        from vast_compute import training_rental_profile
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);settings.update(target="rented")
+            p=data/"mflux-jobs"/"jobs"/("d"*32);p.mkdir(parents=True);(p/"dataset").mkdir()
+            (p/"dataset"/"fixture").write_bytes(b"123")
+            j=dict(id=p.name,kind="train",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,rentalProfile={"gpuName":"RTX 5090","allowConcurrent":True})
+            self.assertIsNone(training_rental_profile({"id":p.name}))
+            fake=FakeClient()
+            chosen=dict(id=4,dph_total=.47,gpu_name="RTX 5090",gpu_ram=32000,cuda_max_good=13.0,cpu_ram=32000,compute_cap=1200,disk_space=99,num_gpus=1,direct_port_count=1,rentable=True,rented=False,duration=999999,inet_up_cost=.005,inet_down_cost=.005)
+            peer=p.parent/("e"*32);peer.mkdir();atomic_json(peer/"vast-lease.json",dict(id=88,label="peer",state="active",rate=.1,deadline=time.time()+1000,networkReserve=.01))
+            fake.rows=[dict(id=88,label="peer")]
+            def quote(disk,policy):
+                self.assertEqual(disk,39)
+                self.assertEqual(policy["gpuNames"],["RTX 5090"])
+                return [dict(chosen,id=2,gpu_name="wrong GPU",dph_total=.1),chosen]
+            fake.profile_quotes=quote
+            lease=Lease(settings,p,client=fake)
+            with patch.object(lease,"start_guard"),patch("vast_compute.protect_peers") as protect:
+                row=lease.create(j,training_rental_profile(j))
+            protect.assert_called_once()
+            self.assertEqual(row["gpu"],"RTX 5090");self.assertEqual(row["quoteId"],4)
+            self.assertEqual(sum(method=="PUT" for _,method,_ in fake.calls),1)

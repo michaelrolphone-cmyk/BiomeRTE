@@ -335,7 +335,7 @@ class Lease:
             raise CloudUnavailable("Vast balance at or below $1; all rentals stopped")
         if not acct["canPay"]:raise CloudUnavailable("Vast funding unavailable")
         month,month_meta=monthly_report(self.client,self.settings)
-        if profile is None:
+        if profile is None or profile.get("trainingDefaults") is True:
             data_bytes=transfer_bytes(self.path/"dataset")
             existing=latest_checkpoint(self.path);parent=self.path/"parent-adapter.safetensors"
             incoming=(existing[1].stat().st_size if existing else parent.stat().st_size if parent.exists() else 0)
@@ -582,6 +582,16 @@ def restart_training_runtime(ssh,remote,checkpoint,policy):
     receipt=run_ssh(ssh,"cd "+shlex.quote(remote)+" && test -f mflux_training_runtime.py && test -f "+shlex.quote(checkpoint)+" && test -f done && cat > runtime-policy.json.tmp && mv runtime-policy.json.tmp runtime-policy.json && rm -f yield done && (nohup sh -c "+shlex.quote(command)+" >> run.log 2>&1 </dev/null &) && echo restarted",data=json.dumps(policy).encode())
     if receipt.strip()!=b"restarted":raise CloudUnavailable("Native trainer restart was not confirmed")
 
+def training_rental_profile(job):
+    """Optional owner selection overlays, never replaces, native training sizing."""
+    selection=job.get("rentalProfile") or {}
+    if not selection:return None
+    profile={"trainingDefaults":True,"allowConcurrent":selection.get("allowConcurrent",False)}
+    if selection.get("gpuName"):
+        profile["quotePolicy"]={"gpuNames":[selection["gpuName"]],"minGpuRam":24000,"minCuda":13.0,"minCpuRam":16000,"selection":"lowest-rate"}
+    return profile
+
+
 def guarded_remote(jobs,job):
     """Execute the exact frozen training job on a rentable GPU; return at a native boundary."""
     settings=Settings(jobs.data);path=jobs.folder(job["id"]);lease=Lease(settings,path);key=job["id"];inst=None
@@ -596,7 +606,9 @@ def guarded_remote(jobs,job):
             while row is None:
                 if jobs.read(key).get("stopRequested"):raise Stopped()
                 if settings.read()["target"]=="local":raise Handoff()
-                try:row=lease.create(job)
+                try:
+                    profile=training_rental_profile(jobs.read(key))
+                    row=lease.create(job,profile) if profile else lease.create(job)
                 except RentalBusy:
                     jobs.change(key,status="waiting",executionBackend="rented",stage="Waiting for active rental to release")
                     lease.stop.wait(5)

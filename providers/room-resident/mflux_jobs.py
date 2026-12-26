@@ -283,7 +283,7 @@ class Jobs:
             else:j["stage"]="Stop requested; preserving saved checkpoints"
             j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
 
-    def resume_job(self,key,batch_size=None):
+    def resume_job(self,key,batch_size=None,*,gpu_name=None,allow_concurrent=None):
         """Requeue the same immutable training run at its native saved boundary."""
         with self.lock():
             path=self.folder(key);j=self._read(path)
@@ -294,6 +294,15 @@ class Jobs:
             if not saved and j.get("stepsCompleted",0):
                 raise ValueError("No native checkpoint for recorded progress; existing training data is unchanged")
             step=saved[0] if saved else 0
+            if gpu_name is not None or allow_concurrent is not None:
+                profile=dict(j.get("rentalProfile") or {})
+                if gpu_name is not None:
+                    if not isinstance(gpu_name,str) or not gpu_name.strip():raise ValueError("GPU name must be a provider model name")
+                    profile["gpuName"]=gpu_name.strip()
+                if allow_concurrent is not None:
+                    if type(allow_concurrent)!=bool:raise ValueError("allowConcurrent must be boolean")
+                    profile["allowConcurrent"]=allow_concurrent
+                j["rentalProfile"]=profile
             if batch_size is not None:
                 if type(batch_size)!=int or batch_size<1:raise ValueError("Batch size must be a positive integer")
                 if saved or j.get("stepsCompleted",0) or j.get("remoteStepsCompleted",0):raise ValueError("Batch size is frozen after training begins; start a continuation to change it")
