@@ -93,6 +93,33 @@ class NewAdmissionPolicy(unittest.TestCase):
         self.assertFalse(vast.video_lease(receipt,dict(label="room-photo-legacy")))
         self.assertTrue(vast.video_lease(receipt,dict(label="old-render")))
         self.assertTrue(vast.video_lease(receipt,dict(purpose="video",label="new-id")))
+    def test_short_video_offer_does_not_shorten_healthy_legacy_peer_cutoff(self):
+        train=self.lease("train","a");decision=self.lease("decision","b");video=self.lease("video","c")
+        self.fake.c=80
+        deadline=time.time()+48*3600
+        for peer,id,rate,purpose in ((train,71,.4620555556,"lora"),(decision,72,.0522222222,"decision")):
+            label="room-"+purpose+"-fixture"
+            peer.write(dict(state="active",label=label,id=id,rate=rate,deadline=deadline,networkReserve=.1))
+            self.fake.rows.append(dict(id=id,label=label,actual_status="running",ssh_host="fixture",ssh_port=22))
+        short=dict(self.fake.quote(45),duration=600)
+        with patch.object(self.fake,"quotes",return_value=[short]),patch.object(vast.Lease,"start_guard"),patch("vast_compute.run_ssh") as ssh:
+            result=self.video(video)
+        self.assertEqual(result["deadline"]-result["created"],600)
+        self.assertEqual([train.read()["deadline"],decision.read()["deadline"]],[deadline,deadline])
+        ssh.assert_not_called()
+        self.assertAlmostEqual(vast.combined_budget(self.settings,result,{})["rate"],.4620555556+.0522222222+.47)
+    def test_provider_expiry_releases_only_video_not_healthy_legacy_peers(self):
+        import os,datetime
+        train=self.lease("train","a");decision=self.lease("decision","b");video=self.lease("video","c")
+        with patch.object(vast.Lease,"start_guard"),patch("vast_compute.run_ssh",return_value=b"armed"):
+            a=self.train(train);b=self.decision(decision);c=self.video(video)
+        now=time.time();c.update(deadline=now-1,providerDeadline=now-1,controllerPid=os.getpid())
+        video.write(c)
+        with patch("vast_compute.Client",return_value=self.fake):
+            vast.guardian(self.data,video.path,c["label"])
+        self.assertEqual(self.fake.releases,[c["id"]])
+        self.assertIsNone(vast.shared_stop_fact(self.settings))
+        self.assertEqual([train.read()["state"],decision.read()["state"]],["active","active"])
     def test_shared_floor_releases_concurrent_cohort_without_new_purchase(self):
         train=self.lease("train","a");sense=self.lease("decision","b");video=self.lease("video","c")
         another=self.lease("decision","d")

@@ -2,7 +2,6 @@
 from __future__ import annotations
 import contextlib, datetime, fcntl, hashlib, json, math, os, pathlib, shutil, signal, subprocess, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
-import vast_watchdog as watchdog
 from mflux_jobs import atomic_json,check_id,checkpoints,latest_checkpoint,resume_checkpoint_valid,MODEL,SNAPSHOT,Stopped,export_adapter
 FLOOR=1.0
 MONTHLY_TARGET=30.0
@@ -98,7 +97,7 @@ class Client:
     @staticmethod
     def _status_snapshot(value):
         # Never cache the instance-scoped credential or raw provider account record.
-        fields=("id","label","actual_status","intended_status","cur_state","storage_total_cost","storage_cost","gpu_name","dph_total","gpu_util","gpu_ram","gpu_mem_util","duration","start_date","ssh_host","ssh_port")
+        fields=("id","label","actual_status","cur_state","gpu_name","dph_total","gpu_util","gpu_ram","gpu_mem_util","duration","start_date","ssh_host","ssh_port")
         if not isinstance(value.get("instances"),list) or value.get("next_token"):return None
         return {"instances":[{k:r[k] for k in fields if k in r} for r in value["instances"]],"next_token":None}
     def request(self,path,method="GET",data=None,key=None,*,cache_status=False):
@@ -150,7 +149,7 @@ class Client:
                             print(message+"; retrying read in "+str(wait)+" seconds",file=sys.stderr,flush=True)
                         else:
                             atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
-                            if method=="PUT" and path.startswith(("v0/asks/","v0/instances/")) and e.code in (400,401,403,404,409,422):
+                            if method=="PUT" and path.startswith("v0/asks/") and e.code in (400,401,403,404,409,422):
                                 raise ProviderRejected(message,e.code) from None
                             raise CloudUnavailable(message) from None
                     except (OSError,ValueError) as error:
@@ -317,8 +316,8 @@ class Lease:
     def write(self,row):atomic_json(self.receipt,row)
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
     def create(self,job,profile=None):
-        # Independent workloads share one serialized financial admission. Only
-        # the video render slot is exclusive.
+        # Serialize budget admission even when the owner explicitly permits
+        # concurrent jobs. A second allocation uses the combined spend rate.
         try:
             with (self.settings.root/"rental-admission.lock").open("a+") as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
@@ -341,7 +340,7 @@ class Lease:
             if purpose=="video" and video_lease(p,other):
                 raise RentalBusy("Another video render rental is active; waiting for its release")
             peers.append((p,other))
-        other_rate=sum(billing_rate(peer) for _,peer in peers)
+        other_rate=sum(float(peer["rate"]) for _,peer in peers)
         other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
         if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account()
@@ -382,20 +381,13 @@ class Lease:
             now=time.time();financial_deadline=now+financial_seconds(acct,quote,network,other_rate=other_rate,other_network=other_network)
             session_seconds=(profile or {}).get("sessionSeconds")
             deadline=min(now+seconds,now+session_seconds) if session_seconds is not None else now+seconds
-            row=dict(label=label,purpose=purpose,state="creating",id=None,created=now,deadline=deadline,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
+            row=dict(label=label,purpose=purpose,state="creating",id=None,created=now,deadline=deadline,providerDeadline=now+int(quote["duration"]),rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
             if live_selection:
                 row["quoteDetails"]={k:quote[k] for k in ("gpu_name","gpu_ram","compute_cap","cuda_max_good","cpu_ram","dph_total","inet_up_cost","inet_down_cost","duration","storage_cost","machine_id") if k in quote}
                 row["quoteSelection"]="lowest-rate"
-            if (profile or {}).get("retainDisk"):
-                row.update(retainDisk=True,diskGB=disk,computeState="running",
-                           quotedStorageRate=quote.get("storage_total_cost"),quotedStorageCost=quote.get("storage_cost"))
-            if profile:
+            if profile and profile.get("sessionSeconds") is not None:
+                row["sessionDeadline"]=now+profile["sessionSeconds"]
                 row["independentTarget"]=bool(profile.get("independentTarget"))
-                if profile.get("sessionSeconds") is not None:
-                    row["sessionDeadline"]=now+profile["sessionSeconds"]
-            if (profile or {}).get("retainDisk"):
-                row.update(financialDeadline=financial_deadline)
-                row.update(watchdog.initial_fields(row,quote,now))
             if self.stop.is_set() or shared_stop_fact(self.settings):raise CloudUnavailable("Budget guard stopped rental creation")
             if peers:
                 # Tighten peer fail-safe timers before spending on a new
@@ -407,7 +399,6 @@ class Lease:
 
             # A scoped instance-local timer survives disconnection from the Mac.
             onstart='( delay=$(('+str(int(row["deadline"]))+' - $(date +%s))); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done ) </dev/null >/dev/null 2>&1 &'
-            if row.get("watchdogVersion")==watchdog.VERSION:onstart=watchdog.onstart(row)
             try:
                 if shared_stop_fact(self.settings):
                     row.update(state="released",creationOutcome="not-sent");self.write(row)
@@ -451,9 +442,9 @@ class Lease:
             row["state"]="rejected";row["previousRejected"]=failed;self.write(row)
             raise CloudUnavailable("All eligible offers rejected: "+(failed[-1]["error"] if failed else "no budget-qualified offer"))
         raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
-    def start_guard(self,*,preserve_marker=False):
+    def start_guard(self):
         row=self.read();row["controllerPid"]=os.getpid();self.write(row)
-        if not preserve_marker:self.marker.unlink(missing_ok=True)
+        self.marker.unlink(missing_ok=True)
         # Independent process survives worker/service failure; no credential in argv.
         with (self.path/"vast-guardian.log").open("ab") as log:
             self.guardian=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),"guardian",str(self.settings.data),str(self.path),row["label"]],stdout=log,stderr=log,start_new_session=True)
@@ -503,110 +494,19 @@ def protect_peers(settings,client,peers,deadline):
         limit=min(float(current["deadline"]),float(deadline))
         if limit>=float(current["deadline"]):continue
         instance=instances.get(current["id"])
-        if not instance:raise RentalBusy("Cannot confirm peer rental")
-        if current.get("computeState")=="stopped" and instance and instance.get("actual_status")=="stopped":
-            # A retained disk has no live SSH endpoint. Its local guardian
-            # remains responsible for the storage bill; arm the revised
-            # remote fail-safe when that same contract resumes.
-            current["deadline"]=limit;current["parallelBudgetProtectedAt"]=time.time()
-            atomic_json(receipt,current);continue
-        if current.get("watchdogVersion")==watchdog.VERSION:
-            renewable_watchdog_update(Lease(settings,receipt.parent,client),instance,limit)
-        else:arm_instance_cutoff(settings,instance,limit)
+        if not instance or not instance.get("ssh_host") or not instance.get("ssh_port"):raise RentalBusy("Cannot confirm peer budget timer")
+        # The instance-local scoped key is never copied to the Mac or logged.
+        expiry=int(limit)
+        shell='delay=$(( '+str(expiry)+' - $(date +%s) )); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done'
+        import shlex
+        command="CONTAINER_ID="+shlex.quote(str(current["id"]))+"; if [ -z \"$CONTAINER_API_KEY\" ]; then CONTAINER_API_KEY=$(tr '\\000' '\\n' </proc/1/environ | sed -n 's/^CONTAINER_API_KEY=//p' | head -n1); fi; export CONTAINER_ID CONTAINER_API_KEY; test -n \"$CONTAINER_API_KEY\" && (nohup sh -c "+shlex.quote(shell)+" </dev/null >/dev/null 2>&1 & echo armed)"
+        if run_ssh(ssh_args(instance,settings),command).strip()!=b"armed":
+            raise CloudUnavailable("Could not arm combined budget cutoff on the existing rental")
         current=json.loads(receipt.read_text())
         if current.get("state")=="released":continue
         if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental changed while protecting cutoff")
         current["deadline"]=min(float(current["deadline"]),limit);current["parallelBudgetProtectedAt"]=time.time()
         atomic_json(receipt,current)
-
-def renewable_watchdog_update(lease,instance,new_deadline):
-    """Caller serializes with rental admission. Persist mutation intent, then
-    reconcile exact remote state before any retry. Never renew terminal state."""
-    row=lease.read()
-    if row.get("watchdogVersion")!=watchdog.VERSION or row.get("id")!=instance.get("id") or row.get("state")!="active":
-        raise CloudUnavailable("Not the active renewable watchdog contract")
-    if shared_stop_fact(lease.settings) or lease.marker.exists():raise CloudUnavailable("Shared budget stop already recorded")
-    ssh=ssh_args(instance,lease.settings)
-    try:actual=watchdog.parse_status(run_ssh(ssh,watchdog.status_command(row)),row)
-    except (ValueError,OSError,subprocess.SubprocessError) as error:raise CloudUnavailable("Cannot authenticate renewable watchdog state") from error
-    if not isinstance(actual,dict):raise CloudUnavailable("Renewable watchdog not ready: "+actual)
-    pending=row.get("watchdogPending")
-    expected=dict(generation=row["watchdogGeneration"],deadline=row["watchdogDeadline"])
-    if pending and actual==pending:
-        row.update(watchdogGeneration=actual["generation"],watchdogDeadline=actual["deadline"])
-        row.pop("watchdogPending",None);lease.write(row);pending=None;expected=actual
-    if actual!=expected:raise CloudUnavailable("Renewable watchdog state differs from durable receipt")
-    target=min(int(new_deadline),row["watchdogCeiling"])
-    if target<=time.time() or target>row["watchdogCeiling"]:raise CloudUnavailable("Financial watchdog deadline already due")
-    if target==actual["deadline"]:
-        row.update(deadline=float(target));row.pop("watchdogPending",None);lease.write(row);return row
-    if pending and pending["deadline"]!=target:
-        # The previous PUT-like SSH mutation was not applied; it is safe to
-        # supersede only after exact authenticated remote state comparison.
-        pending=None
-    req=pending or watchdog.desired(row,target)
-    row["watchdogPending"]=req;lease.write(row)
-    if shared_stop_fact(lease.settings) or lease.marker.exists():raise CloudUnavailable("Shared budget stop already recorded")
-    answer=run_ssh(ssh,watchdog.update_command(row,req)).decode().strip()
-    if answer!=f"updated {req['generation']} {req['deadline']}":raise CloudUnavailable("Renewable watchdog update not confirmed")
-    row=lease.read()
-    if row.get("state")!="active" or row.get("id")!=instance["id"]:raise CloudUnavailable("Rental changed during watchdog update")
-    row.update(watchdogGeneration=req["generation"],watchdogDeadline=req["deadline"],deadline=float(req["deadline"]),
-               watchdogVerifiedAt=time.time())
-    row.pop("watchdogPending",None);lease.write(row);return row
-
-
-def renewable_forecast(settings,row,credit,verified_at):
-    current=combined_budget(settings,row,{})
-    # Balance observation ages during admission serialization. Apply known
-    # aggregate-rate spend before deriving the next safe expiry.
-    now=time.time();rate=current["rate"];net=current["networkReserve"]
-    remaining=credit-max(0.,now-verified_at)*rate/3600
-    raw=watchdog.financial_forecast(remaining,rate,net,now,FLOOR,VAST_BILLING_RESERVE_SECONDS)
-    effective=min(float(row["providerDeadline"]),float(row.get("sessionDeadline",row["providerDeadline"])),raw)
-    return raw,effective
-
-
-def renewable_financial_limit(settings,row,credit,verified_at):
-    return renewable_forecast(settings,row,credit,verified_at)[1]
-
-
-def reconcile_renewable_financial_deadline(lease,credit,verified_at):
-    """Renew only from an actual verified balance; a stopped disk is still
-    guarded locally, with its last physical remote deadline retained separately."""
-    with (lease.settings.root/"rental-admission.lock").open("a+") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX)
-        row=lease.read()
-        if not row or row.get("watchdogVersion")!=watchdog.VERSION or row.get("state")!="active" or shared_stop_fact(lease.settings):return
-        raw,limit=renewable_forecast(lease.settings,row,credit,verified_at)
-        if limit<=time.time():return # existing hard floor/reserve path owns teardown
-        # Renew on material change using the EXISTING billing reserve window,
-        # not every 10-second balance read; tightening always takes precedence.
-        if not row.get("watchdogPending") and row["deadline"]<=limit<=row["deadline"]+VAST_BILLING_RESERVE_SECONDS:return
-        if row.get("computeState")=="stopped":
-            # No SSH to a stopped container. Keep the remote installed expiry
-            # separately; resume is never sent if it has already expired.
-            row.update(deadline=limit,financialDeadline=raw if math.isfinite(raw) else None,financialVerifiedAt=verified_at);lease.write(row);return
-        if row.get("computeState")!="running":return
-        session_file=lease.path/"session.json"
-        if not session_file.exists():return
-        session=json.loads(session_file.read_text());conn=session.get("connection")
-        if session.get("instanceId")!=row["id"] or not conn:return
-        instance=dict(conn,id=row["id"])
-        updated=renewable_watchdog_update(lease,instance,limit)
-        updated.update(financialVerifiedAt=verified_at,financialDeadline=raw if math.isfinite(raw) else None);lease.write(updated)
-
-
-def arm_instance_cutoff(settings,instance,limit):
-    if not instance.get("ssh_host") or not instance.get("ssh_port"):raise RentalBusy("Cannot confirm peer budget timer")
-    # The instance-local scoped key is never copied to the Mac or logged.
-    expiry=int(limit)
-    shell='delay=$(( '+str(expiry)+' - $(date +%s) )); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done'
-    import shlex
-    command="CONTAINER_ID="+shlex.quote(str(instance["id"]))+"; if [ -z \"$CONTAINER_API_KEY\" ]; then CONTAINER_API_KEY=$(tr '\\000' '\\n' </proc/1/environ | sed -n 's/^CONTAINER_API_KEY=//p' | head -n1); fi; export CONTAINER_ID CONTAINER_API_KEY; test -n \"$CONTAINER_API_KEY\" && (nohup sh -c "+shlex.quote(shell)+" </dev/null >/dev/null 2>&1 & echo armed)"
-    if run_ssh(ssh_args(instance,settings),command).strip()!=b"armed":
-        raise CloudUnavailable("Could not arm combined budget cutoff on the existing rental")
-
 
 def ssh_args(inst,settings):
     key=Path.home()/".ssh/id_ed25519_vast_room";hosts=Path.home()/".ssh/known_hosts_vast_room"
@@ -878,23 +778,13 @@ def stop_all_rentals(settings,client,reason,*,balance=None):
                 atomic_json(settings.root/"budget-stop.json",current);fact=current
     return fact
 
-def billing_rate(row):
-    # The provider confirms that compute is released before using the
-    # storage-only hourly figure. Unknown stopped pricing is not free.
-    original=max(0.,float(row.get("rate",0) or 0))
-    if row.get("computeState")=="stopped" and row.get("storageHourly") is not None:
-        value=float(row["storageHourly"])
-        if math.isfinite(value) and value>=0:return value
-    return max(original,float(row.get("storageEstimate",0) or 0))
-
-
 def combined_budget(settings,row,verified):
     peers=[row];label=row["label"]
     for path in lease_paths(settings.data):
         other=json.loads(path.read_text())
         if other.get("label")!=label and other.get("state") in ("active","creating","uncertain"):
             peers.append(other)
-    rate=sum(billing_rate(p) for p in peers)
+    rate=sum(max(0.,float(p.get("rate",0) or 0)) for p in peers)
     network=sum(max(0.,float(p.get("networkReserve",0) or 0)) for p in peers)
     rate=max(rate,verified.get("peakRate",0.));network=max(network,verified.get("peakNetwork",0.))
     verified.update(peakRate=rate,peakNetwork=network)
@@ -915,7 +805,7 @@ def lease_expiry_reason(row):
     explicit=row.get("sessionDeadline")
     provider=row.get("providerDeadline")
     if explicit is not None and explicit<=row["deadline"]+1e-6:return "Approved rented session ended"
-    if provider is not None and int(provider)<=row["deadline"]+1:return "Vast provider contract reached its own expiry"
+    if provider is not None and provider<=row["deadline"]+1e-6:return "Vast provider contract reached its own expiry"
     return None
 
 
@@ -969,26 +859,14 @@ def guardian(data,path,label):
                        estimatedCredit=estimate["credit"],estimatedMonthlySpend=estimate["monthlySpend"],billingDelayed=False,**month_meta)
             if delayed and settings.read()["target"]=="rented":patch["reason"]="Vast billing connection recovered; rented GPU continues"
             settings.update(**patch);delayed=False
-            if time.time()>=row["deadline"] and lease_expiry_reason(row):
-                reason=lease_expiry_reason(row);planned=True;shared=False
+            if time.time()>=row["deadline"] and lease_expiry_reason(row) and estimate["credit"]-estimate["reserved"]>FLOOR:
+                reason=lease_expiry_reason(row);planned=True
             elif acct["credit"]<=FLOOR or not estimate["safe"]:
                 reason="Vast balance floor or reserved transfer cost exhausted; stopping rented activity";shared=True
-            elif row.get("retainDisk"):
-                if row.get("watchdogVersion")==watchdog.VERSION:
-                    try:reconcile_renewable_financial_deadline(lease,acct["credit"],verified["at"])
-                    except (CloudUnavailable,OSError,subprocess.SubprocessError,ValueError) as error:
-                        # The previous remote deadline remains in force. A
-                        # temporary transport failure is not a new budget fact.
-                        print("renewable watchdog reconciliation pending: "+type(error).__name__,file=sys.stderr,flush=True)
-                    row=lease.read()
-                # Read-only proof that this precise replacement guardian is
-                # alive and actually enforcing verified credit and deadline.
-                atomic_json(Path(path)/"guardian-ready.json",dict(guardianPid=os.getpid(),controllerPid=row["controllerPid"],instanceId=row["id"],
-                                label=row["label"],deadline=row["deadline"],credit=acct["credit"],verifiedAt=verified["at"]))
         except TransientCloudUnavailable as error:
             now=time.time();estimate=estimated_budget(combined_budget(settings,row,verified),verified,now)
             if now>=row["deadline"] and lease_expiry_reason(row) and estimate["credit"]-estimate["reserved"]>FLOOR:
-                reason=lease_expiry_reason(row);planned=True;shared=False
+                reason=lease_expiry_reason(row);planned=True
             elif not estimate["safe"]:
                 reason="Estimated Vast spend approaching balance floor during billing outage; stopping rented activity";shared=True
             else:
