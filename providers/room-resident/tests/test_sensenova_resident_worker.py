@@ -109,6 +109,12 @@ class Durable(unittest.TestCase):
         self.assertEqual(out["results"][3]["packed"],room["expected"])
         self.assertTrue(out["fixturePass"])
 
+    def test_public_split_failure_reports_real_native_error(self):
+        self.fake.write_text("#!/bin/sh\necho 'neutral CUDA allocation failed allocating 512 MiB' >&2\nexit 13\n")
+        with patch.object(q,"gpu_snapshot",return_value={"devices":[],"workerAllocations":[]}):
+            with self.assertRaisesRegex(RuntimeError,"native exit 13: neutral CUDA allocation failed allocating 512 MiB"):
+                q.qualify(self.fake,"unused","unused","unused",{"questions":{"route":{}}})
+
     def test_cannot_claim_cuda_without_process_attributed_memory(self):
         with patch.object(q,"gpu_snapshot",return_value={"devices":[{"deviceUsedMiB":800}],"workerAllocations":[]}):
             out=q.qualify(self.fake,"neutral","neutral","neutral",{"questions":{"route":{}}})

@@ -58,11 +58,20 @@ def qualify(binary,language,projector,packed,route,room=None):
     for key,req,expected in inputs:
         wire=json.dumps(req,ensure_ascii=False).encode();digests.append(hashlib.sha256(wire).hexdigest())
         start=time.monotonic()
-        out=subprocess.run([str(binary),str(language),str(projector)],input=wire,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        out=subprocess.run([str(binary),str(language),str(projector)],input=wire,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         timings.append(time.monotonic()-start)
+        # Only the bundled PUBLIC synthetic qualification runs here. Never use the
+        # live Room request for this diagnostic; native errors need their cause.
         if out.returncode:
-            raise RuntimeError(f"official split public fixture {len(split)+1} failed with native exit {out.returncode}")
-        reply=json.loads(out.stdout);split.append(reply["answers"]);split_usage.append(reply.get("usage",{}))
+            tail=out.stderr.decode("utf-8","replace")[-3000:].strip()
+            raise RuntimeError(f"official split public fixture {len(split)+1} failed with native exit {out.returncode}: {tail or '(no stderr)'}")
+        try:
+            reply=json.loads(out.stdout)
+            if not isinstance(reply.get("answers"),dict):
+                raise ValueError("missing answers: "+str(reply.get("error") or "no native error object")[:600])
+        except (ValueError,AttributeError) as exc:
+            raise RuntimeError(f"invalid official split response to public fixture {len(split)+1}: {exc}") from exc
+        split.append(reply["answers"]);split_usage.append(reply.get("usage",{}))
     worker=NativeWorker([binary,packed,"--worker"])
     try:
         loaded=gpu_snapshot(worker.process.pid)
