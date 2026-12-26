@@ -11,7 +11,7 @@ const validId=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(va
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const respond=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
 const fields=['service_id','manifest_revision','worker_id','worker_incarnation','boot_epoch','grant_token'];
-const operations=new Set(['missing','put','seal','seal-delta','root','blocks','collect']);
+const operations=new Set(['missing','put','seal','seal-delta','seal-page','seal-paged','root','root-info','root-page','blocks','collect']);
 
 async function prepare(db){
  let promise=schemas.get(db);
@@ -155,9 +155,9 @@ async function storeBlocks(env,ns,blocks,wanted=validateBlockBatch(blocks)){
  return {durable:true,digests:wanted};
 }
 
-async function seal(env,ns,ref,scope,record,root,blocks,delta,packLimit){
+async function seal(env,ns,ref,scope,record,root,blocks,delta,packLimit,paged=false){
  encrypted(root);
- if(!Array.isArray(blocks)||blocks.length>24000)fail(400,'Invalid archive root');
+ if(!Array.isArray(blocks)||!paged&&blocks.length>24000)fail(400,'Invalid archive root');
  const unique=new Map();
  for(const row of blocks){
   blockSize(row);
@@ -199,7 +199,100 @@ async function seal(env,ns,ref,scope,record,root,blocks,delta,packLimit){
   record('commit');
  }
  if(matches===false)fail(409,'Conflicting archive seal');
- return {durable:true,checkpoint:ref,sparse_seal:true,two_pack_seal:true,gzip_three_pack:typeof DecompressionStream!=='undefined'};
+ return {durable:true,checkpoint:ref,sparse_seal:true,two_pack_seal:true,gzip_three_pack:typeof DecompressionStream!=='undefined',paged_seal:true,legacy_seal_bytes:sealRootBytes};
+}
+
+
+
+const pageMembers=512, rootPageBytes=512*1024;
+const hashJSON=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),x=>x.toString(16).padStart(2,'0')).join('');
+function stageEnvelope(value,binding,ns,ref){
+ const s=value.stage;
+ if(!s||Object.keys(s).length!==9||!validDigest(s.members_hash)||!validDigest(s.root_hash)||
+  !Number.isSafeInteger(s.members_count)||s.members_count<0||
+  !Number.isSafeInteger(s.root_bytes)||s.root_bytes<28||s.root_bytes%4!==0||
+  s.members_pages!==Math.ceil(s.members_count/pageMembers)||s.root_pages!==Math.ceil(s.root_bytes/rootPageBytes)||
+  !Array.isArray(s.members_hashes)||s.members_hashes.length!==s.members_pages||!s.members_hashes.every(validDigest)||
+  !Array.isArray(s.root_hashes)||s.root_hashes.length!==s.root_pages||!s.root_hashes.every(validDigest)||
+  !Array.isArray(s.pack_hashes)||!s.pack_hashes.length||!s.pack_hashes.every(validDigest))
+  fail(400,'Exact paged seal manifest required');
+ return hashJSON([ns,ref.sequence,ref.digest,fields.map(k=>binding[k]),s.members_count,s.members_hash,s.members_pages,s.root_bytes,s.root_hash,s.root_pages,s.members_hashes,s.root_hashes,s.pack_hashes]);
+}
+function pagedPart(stage,kind,index,data){
+ const members=kind==='members';
+ if(!members&&kind!=='root')fail(400,'Invalid archive page kind');
+ const count=members?stage.members_pages:stage.root_pages;
+ const total=members?stage.members_count:stage.root_bytes, width=members?pageMembers:rootPageBytes;
+ if(!Number.isSafeInteger(index)||index<0||index>=count)fail(400,'Invalid archive page index');
+ const expected=Math.min(width,total-index*width);
+ if(members){
+  if(!Array.isArray(data)||data.length!==expected)fail(400,'Invalid membership page length');
+  let previous='';
+  for(const row of data){
+   if(!Array.isArray(row)||row.length!==2)fail(400,'Invalid membership page row');
+   blockSize({digest:row[0],bytes:row[1]});
+   if(row[0]<=previous)fail(400,'Unordered or duplicate membership page');
+   previous=row[0];
+  }
+ }else if(typeof data!=='string'||data.length!==expected||/[^A-Za-z0-9+/=]/.test(data)||index+1<count&&data.includes('='))
+  fail(400,'Invalid encrypted root page');
+}
+
+const stageKey=(ns,id,index,digest)=>'controller-checkpoint/v1/'+ns+'/stage/'+id+'/'+index+'/'+digest;
+function validatedPack(stage,index,parts,hash){
+ if(!Number.isSafeInteger(index)||index<0||index>=stage.pack_hashes.length||hash!==stage.pack_hashes[index]||
+  !Array.isArray(parts)||!parts.length)fail(400,'Invalid archive page pack');
+ const local=new Set();
+ for(const row of parts){
+  if(!Array.isArray(row)||row.length!==4)fail(400,'Invalid archive pack entry');
+  const [kind,i,data,digest]=row;
+  pagedPart(stage,kind,i,data);
+  if(digest!==(kind==='members'?stage.members_hashes:stage.root_hashes)[i]||local.has(kind+'/'+i))
+   fail(400,'Conflicting archive page index');
+  local.add(kind+'/'+i);
+ }
+}
+async function stagePage(env,ns,id,value){
+ const {stage,index,parts,hash}=value;
+ validatedPack(stage,index,parts,hash);
+ if(await hashJSON(parts)!==hash)fail(400,'Archive page pack digest mismatch');
+ for(const [, ,data,digest] of parts)if(await hashJSON(data)!==digest)fail(400,'Archive page digest mismatch');
+ const key=stageKey(ns,id,index,hash);
+ // Content-addressed packs are immutable. The normal archive collector
+ // reclaims abandoned staging after grace; an exact retry renews custody.
+ await statement(env.DB,`INSERT INTO checkpoint_archive_packs(key,ns,created) VALUES(?,?,unixepoch())
+  ON CONFLICT(key) DO UPDATE SET created=unixepoch() WHERE retiring=0`,key,ns).run();
+ const admitted=await statement(env.DB,'SELECT 1 AS ok FROM checkpoint_archive_packs WHERE key=? AND ns=? AND retiring=0',key,ns).first();
+ if(!admitted)fail(409,'Archive page is retiring; restage');
+ await writePack(env,key,{parts});
+ return {staged:true,index,hash};
+}
+async function readPaged(env,ns,id,value){
+ const {stage}=value;
+ const memberPages=new Map(),rootPages=new Map();
+ for(let i=0;i<stage.pack_hashes.length;i+=4){
+  const group=await Promise.all(stage.pack_hashes.slice(i,i+4).map(async(hash,j)=>{
+   const index=i+j,key=stageKey(ns,id,index,hash);
+   const pack=await env.JOURNAL_ARCHIVE.get(key);
+   if(!pack)fail(409,'Archive page missing; restage');
+   const {parts}=JSON.parse(await pack.text());
+   validatedPack(stage,index,parts,hash);
+   if(await hashJSON(parts)!==hash)fail(409,'Archive pack digest mismatch');
+   return parts;
+  }));
+  for(const parts of group)for(const [kind,index,data,digest] of parts){
+   const pages=kind==='members'?memberPages:rootPages;
+   if(pages.has(index)||await hashJSON(data)!==digest)fail(409,'Conflicting or corrupt archive page');
+   pages.set(index,data);
+  }
+ }
+ if(memberPages.size!==stage.members_pages||rootPages.size!==stage.root_pages)fail(409,'Incomplete archive page manifest');
+ const members=Array.from({length:stage.members_pages},(_,i)=>memberPages.get(i)).flat();
+ if(members.length!==stage.members_count||members.some((row,i)=>i&&row[0]<=members[i-1][0])||
+  await hashJSON(members)!==stage.members_hash)fail(409,'Archive membership digest mismatch');
+ const root=Array.from({length:stage.root_pages},(_,i)=>rootPages.get(i)).join('');
+ if(root.length!==stage.root_bytes||await hashJSON(root)!==stage.root_hash)fail(409,'Encrypted root digest mismatch');
+ return {root,blocks:members.map(([digest,bytes])=>({digest,bytes}))};
 }
 
 async function collect(env,ns,ref,scope){
@@ -248,7 +341,7 @@ export async function checkpointArchive(req,env){
   if(!env.DB||!env.JOURNAL_ARCHIVE)fail(503,'Checkpoint archive unavailable');
   const db=env.DB;
   await prepare(db);
-  if(op==='seal'||op==='seal-delta'){
+  if(op==='seal'||op==='seal-delta'||op==='seal-paged'){
    if(op==='seal-delta'&&!Array.isArray(value.delta))fail(400,'Archive delta required');
    // Expose only fixed stage names and elapsed milliseconds on authenticated success.
    const timings=[];
@@ -260,7 +353,12 @@ export async function checkpointArchive(req,env){
    record('placement',validated);
    record('prepare');
    const delta=op==='seal-delta'?value.delta:undefined;
-   const reply=respond(await seal(env,ns,ref,scope,record,value.root,value.blocks,delta,compressed?3:2));
+   const paged=op==='seal-paged';
+   const content=paged?await readPaged(env,ns,await stageEnvelope(value,binding,ns,ref),value):value;
+   // Pages may be read over multiple backend operations. Revalidate the exact
+   // live grant before committing any new root or membership pins.
+   if(paged)await validate(req,env,binding);
+   const reply=respond(await seal(env,ns,ref,scope,record,content.root,content.blocks,delta,compressed?3:2,paged));
    reply.headers.set('Server-Timing',timings.join(', '));
    return reply;
   }
@@ -268,8 +366,9 @@ export async function checkpointArchive(req,env){
    env.DURABLE_WITNESS_ID??'biomerte-services',ref.service_id).first();
   if(head&&head.scope_digest!==scope)fail(409,'Checkpoint scope changed');
   const exact=head&&head.sequence===ref.sequence&&head.digest===ref.digest;
-  if(['blocks','root','collect'].includes(op)&&!exact)fail(409,'Current witnessed checkpoint required');
+  if(['blocks','root','root-info','root-page','collect'].includes(op)&&!exact)fail(409,'Current witnessed checkpoint required');
   if(!exact&&head&&ref.sequence<=head.sequence)fail(409,'Checkpoint is stale');
+  if(op==='seal-page')return respond(await stagePage(env,ns,await stageEnvelope(value,binding,ns,ref),value));
   if(op==='missing'){
    const wanted=digests(value.digests),known=await lookup(db,ns,wanted),present=new Set(known.results.map(row=>row.digest));
    return respond({missing:wanted.filter(digest=>!present.has(digest))});
@@ -280,6 +379,13 @@ export async function checkpointArchive(req,env){
    ON m.ns=r.ns AND m.seq=r.seq AND m.digest=r.digest WHERE r.ns=? AND r.seq=? AND r.digest=?`,ns,ref.sequence,ref.digest).first();
   if(!sealed)fail(404,'Witnessed checkpoint has no archive');
   if(op==='root')return respond(await rowsFrom(env,sealed.pack));
+  if(op==='root-info'||op==='root-page'){
+   const {root}=await rowsFrom(env,sealed.pack), count=Math.ceil(root.length/rootPageBytes);
+   if(op==='root-info')return respond({root_bytes:root.length,root_hash:await hashJSON(root),root_pages:count});
+   if(!Number.isSafeInteger(value.index)||value.index<0||value.index>=count)fail(400,'Invalid root page index');
+   const data=root.slice(value.index*rootPageBytes,(value.index+1)*rootPageBytes);
+   return respond({index:value.index,data,hash:await hashJSON(data)});
+  }
   const wanted=digests(value.digests);
   const result=await authorizedBlocks(db,ns,ref,wanted,sealed.membership!=null);
   if(result.results.length!==wanted.length)fail(404,'Digest outside witnessed checkpoint');

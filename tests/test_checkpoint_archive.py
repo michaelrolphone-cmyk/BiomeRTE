@@ -123,6 +123,59 @@ class ArchiveRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(len(calls), 1)
 
+    async def test_paged_fallback_retains_exact_stage_after_indeterminate_final_and_restores(self):
+        store = types.SimpleNamespace(key=b"k"*32,service_id="runtime",scope_digest="a"*64)
+        archive = CheckpointArchive(types.SimpleNamespace(store=store),"https://archive.test")
+        packet={"digest":"b"*64,"payload":{"service_id":"runtime","sequence":2,"large":"x"*3200000}}
+        ref=checkpoint_ref(packet)
+        binding={"service_id":"runtime","grant_token":"fixture"}
+        refs={hashlib.sha256(str(i).encode()).hexdigest():i+1 for i in range(13016)}
+        staged={}
+        calls=[]
+        lost=True
+        async def worker(op,binding,checkpoint,**fields):
+            nonlocal lost
+            calls.append(op)
+            if op=="seal":
+                raise Fault("legacy body too large",413)
+            if op=="seal-page":
+                self.assertLessEqual(len(json.dumps(dict(binding=binding,checkpoint=checkpoint,scope_digest=store.scope_digest,**fields)).encode()),4*1024*1024)
+                stage,index,parts,digest=(fields[k] for k in ("stage","index","parts","hash"))
+                self.assertEqual(archive._page_hash(parts),digest)
+                self.assertEqual(stage["pack_hashes"][index],digest)
+                staged[index]=(stage,parts)
+                return dict(staged=True,index=index,hash=digest)
+            if op=="seal-paged":
+                self.assertEqual(len(staged),len(fields["stage"]["pack_hashes"]))
+                if lost:
+                    lost=False
+                    raise TimeoutError("lost final receipt")
+                return dict(durable=True,checkpoint=checkpoint,paged_seal=True)
+            all_parts=[part for _,parts in staged.values() for part in parts]
+            encrypted="".join(row[2] for row in sorted((r for r in all_parts if r[0]=="root"),key=lambda r:r[1]))
+            if op=="root-info":
+                return dict(root_bytes=len(encrypted),root_pages=(len(encrypted)+512*1024-1)//(512*1024),root_hash=archive._page_hash(encrypted))
+            if op=="root-page":
+                index=fields["index"]
+                data=encrypted[index*512*1024:(index+1)*512*1024]
+                return dict(index=index,data=data,hash=archive._page_hash(data))
+            raise AssertionError(op)
+        archive.request=worker
+        with self.assertRaises(TimeoutError):
+            await archive.seal_root(binding,packet,refs)
+        old_stage=archive.pending_paged["stage"]
+        previous_calls=calls.count("seal-page")
+        await archive.seal_root(binding,packet,refs)
+        self.assertEqual(calls.count("seal-page"),previous_calls)
+        self.assertEqual(calls.count("seal"),1)
+        self.assertEqual(calls.count("seal-paged"),2)
+        self.assertIsNone(archive.pending_paged)
+        self.assertEqual(archive.sealed_reference,ref)
+        self.assertEqual(archive.sealed_blocks,set(refs))
+        root=(await archive.root_paged(binding,ref))["root"]
+        self.assertEqual(archive._page_hash(root),old_stage["root_hash"])
+        self.assertEqual(json.loads(archive.decrypt("root",ref["digest"],root)),packet)
+
     async def test_archive_collection_is_shared_and_drains_bounded_backlog(self):
         archive=CheckpointArchive(types.SimpleNamespace(store=types.SimpleNamespace(key=b'k'*32)),'https://archive.test')
         archive.request=AsyncMock(side_effect=[{'more':True},{'more':False}])

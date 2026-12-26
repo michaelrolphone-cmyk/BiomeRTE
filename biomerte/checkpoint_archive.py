@@ -39,6 +39,9 @@ class CheckpointArchive:
         self.sparse_seal = False
         self.two_pack_seal = False
         self.gzip_three_pack = False
+        self.paged_seal = False
+        self.legacy_seal_bytes = None
+        self.pending_paged = None
         self.sealed_blocks = set()
         self.sealed_reference = None
         self.seed_candidate = None
@@ -156,27 +159,148 @@ class CheckpointArchive:
                     if isinstance(result, BaseException):
                         raise result
 
+    @staticmethod
+    def _page_hash(value):
+        return hashlib.sha256(canonical(value)).hexdigest()
+
+    async def seal_paged(self, binding, ref, root, refs):
+        # The exact encrypted root and staged page identities are retained across
+        # retries of the same checkpoint and grant, including lost replies.
+        key = (canonical(binding), canonical(ref))
+        pending = self.pending_paged
+        if pending is None or pending["key"] != key:
+            members = sorted([k, n] for k, n in refs.items())
+            membership = [members[i:i + 512] for i in range(0, len(members), 512)]
+            ciphertext = [root[i:i + 512 * 1024] for i in range(0, len(root), 512 * 1024)]
+            stage = dict(members_count=len(members), members_hash=self._page_hash(members),
+                         members_pages=len(membership), root_bytes=len(root),
+                         root_hash=self._page_hash(root), root_pages=len(ciphertext),
+                         members_hashes=[self._page_hash(p) for p in membership],
+                         root_hashes=[self._page_hash(p) for p in ciphertext])
+            pages = [[kind, i, p, stage[kind + "_hashes"][i]]
+                     for kind, group in (("members", membership), ("root", ciphertext))
+                     for i, p in enumerate(group)]
+            # Bound the actual JSON wire request, including the page-manifest
+            # overhead. Reserve one potential pack hash per page, then greedily
+            # group pages; the final stage has no more hashes than reserved.
+            worst = dict(stage, pack_hashes=["0"*64] * len(pages))
+            envelope = dict(binding=binding, checkpoint=ref,
+                            scope_digest=self.helper.store.scope_digest, stage=worst,
+                            index=len(pages), parts=[], hash="0"*64)
+            available = 4*1024*1024 - len(json.dumps(envelope).encode())
+            packs, current, used = [], [], 0
+            for page in pages:
+                size = len(json.dumps(page).encode())
+                if size > available:
+                    raise CheckpointError("Archive page manifest exceeds transport envelope")
+                extra = size + (2 if current else 0)
+                if current and used + extra > available:
+                    packs.append(current)
+                    current, used, extra = [], 0, size
+                current.append(page)
+                used += extra
+            if current:
+                packs.append(current)
+            stage["pack_hashes"] = [self._page_hash(pack) for pack in packs]
+            pending = self.pending_paged = dict(key=key, stage=stage,
+                packs=list(enumerate(packs)), acknowledged=set())
+        stage = pending["stage"]
+        async def upload(pack):
+            index, parts = pack
+            digest = stage["pack_hashes"][index]
+            reply = await self.request("seal-page", binding, ref, stage=stage,
+                                       index=index, parts=parts, hash=digest)
+            if (reply.get("staged") is not True or reply.get("index") != index
+                    or reply.get("hash") != digest):
+                raise CheckpointError("Invalid paged archive acknowledgement")
+            pending["acknowledged"].add(index)
+        outstanding = [p for p in pending["packs"] if p[0] not in pending["acknowledged"]]
+        try:
+            for i in range(0, len(outstanding), 2):
+                results = await asyncio.gather(*(upload(p) for p in outstanding[i:i+2]), return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+            reply = await self.request("seal-paged", binding, ref, stage=stage)
+        except Fault as error:
+            if error.status == 409:
+                # A stage may have aged out. Never treat incomplete pages as a
+                # seal. The next native publication re-proves all pages.
+                pending["acknowledged"].clear()
+            raise
+        if reply.get("durable") is not True or reply.get("checkpoint") != ref:
+            raise CheckpointError("Archive did not seal the exact recoverable root")
+        if self.pending_paged is pending:
+            self.pending_paged = None
+        return reply
+
+    async def root_paged(self, binding, ref):
+        info = await self.request("root-info", binding, ref)
+        size, count, expected = (info.get(k) for k in ("root_bytes", "root_pages", "root_hash"))
+        if (type(size) is not int or size < 28 or type(count) is not int
+                or count != (size + 512*1024 - 1)//(512*1024) or not isinstance(expected, str)):
+            raise CheckpointError("Invalid paged archive root metadata")
+        parts = []
+        async def fetch(index):
+            reply = await self.request("root-page", binding, ref, index=index)
+            data = reply.get("data")
+            if (reply.get("index") != index or not isinstance(data, str)
+                    or len(data) != min(512*1024,size-index*512*1024)
+                    or self._page_hash(data) != reply.get("hash")):
+                raise CheckpointError("Invalid paged archive root receipt")
+            return data
+        for i in range(0, count, 4):
+            parts.extend(await asyncio.gather(*(fetch(j) for j in range(i,min(count,i+4)))))
+        root = "".join(parts)
+        if len(root) != size or self._page_hash(root) != expected:
+            raise CheckpointError("Encrypted root digest mismatch")
+        return {"root": root}
+
     async def seal_root(self, binding, packet, refs, delta=()):
         ref = checkpoint_ref(packet)
         root = await asyncio.to_thread(lambda: self.encrypt("root", ref["digest"], canonical(packet)))
         try:
             manifest = [dict(digest=k, bytes=n) for k, n in refs.items()]
-            if delta:
-                blocks = await asyncio.to_thread(self.encode_blocks, refs, delta)
-                try:
-                    reply = await self.request("seal-delta", binding, ref, root=root,
-                                               blocks=manifest, delta=blocks)
-                except Fault as error:
-                    if error.status not in (404, 405, 413):
-                        raise
-                    # Rollback of the archive Worker, or a combined body over
-                    # its request limit. Each separate request remains bounded.
-                    if error.status != 413:
-                        self.sparse_seal = False
+            # Keep negotiated compact/sparse seals as the low-latency path.
+            # Paging has no member-count cap and is used when the legacy
+            # envelope cannot fit or an exact staged retry is outstanding.
+            too_large = False
+            if self.paged_seal and self.legacy_seal_bytes:
+                envelope = dict(binding=binding, checkpoint=ref, scope_digest=self.helper.store.scope_digest, root=root, blocks=manifest)
+                too_large = len(json.dumps(envelope).encode()) > self.legacy_seal_bytes
+            direct_paged = too_large or len(refs) > 24000 or (self.pending_paged is not None
+                and self.pending_paged["key"] == (canonical(binding), canonical(ref)))
+            if direct_paged:
+                if delta:
                     await self.stage_page(binding, ref, refs, delta, warm_delta=True)
-                    reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
+                reply = await self.seal_paged(binding, ref, root, refs)
             else:
-                reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
+                try:
+                    if delta:
+                        blocks = await asyncio.to_thread(self.encode_blocks, refs, delta)
+                        try:
+                            reply = await self.request("seal-delta", binding, ref, root=root,
+                                                       blocks=manifest, delta=blocks)
+                        except Fault as error:
+                            if error.status not in (404, 405, 413):
+                                raise
+                            # Rollback of the archive Worker, or a combined body over
+                            # its request limit. Each separate request remains bounded.
+                            if error.status != 413:
+                                self.sparse_seal = False
+                            await self.stage_page(binding, ref, refs, delta, warm_delta=True)
+                            reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
+                    else:
+                        reply = await self.request("seal", binding, ref, root=root, blocks=manifest)
+                except Fault as error:
+                    if error.status != 413:
+                        raise
+                    # Cold and warm legacy seals use the same authenticated
+                    # exact paged recovery. Unknown old gateways remain a
+                    # visible capacity failure rather than weakening custody.
+                    if delta:
+                        await self.stage_page(binding, ref, refs, delta, warm_delta=True)
+                    reply = await self.seal_paged(binding, ref, root, refs)
             if reply.get("durable") is not True or reply.get("checkpoint") != ref:
                 raise CheckpointError("Archive did not seal the exact recoverable root")
         except Fault as error:
@@ -189,6 +313,11 @@ class CheckpointArchive:
         self.sparse_seal = reply.get("sparse_seal") is True
         self.two_pack_seal = reply.get("two_pack_seal") is True
         self.gzip_three_pack = reply.get("gzip_three_pack") is True
+        self.paged_seal = reply.get("paged_seal") is True
+        limit = reply.get("legacy_seal_bytes")
+        self.legacy_seal_bytes = limit if type(limit) is int and limit > 0 else None
+        if self.pending_paged is not None and self.pending_paged["key"] == (canonical(binding), canonical(ref)):
+            self.pending_paged = None
         self.sealed_blocks = set(refs)
         self.sealed_reference = ref
 
@@ -279,7 +408,12 @@ class CheckpointArchive:
 
     async def restore(self, binding, head):
         ref = {k: head[k] for k in ("service_id", "sequence", "digest")}
-        result = await self.request("root", binding, ref)
+        try:
+            result = await self.request("root", binding, ref)
+        except Fault as error:
+            if error.status != 413:
+                raise
+            result = await self.root_paged(binding, ref)
         def verify():
             packet = json.loads(self.decrypt("root", ref["digest"], result["root"]))
             payload = self.helper.store.verify(packet)
