@@ -27,7 +27,6 @@ from owner_touch import OwnerTouch
 from owner_raw_touch import OwnerRawTouch
 import brain
 import resident_reset
-import resident_sleep
 import performance
 from browser_page import owner_page
 import camera_roll as roll
@@ -355,7 +354,6 @@ class Resident(LiveView):
         self.sensing=False
         self.rig='waiting'
         self.cycle=None
-        resident_sleep.configure(self)
     def sense_ready(self):
         if not self.sensing:return
         w=self.world
@@ -953,7 +951,6 @@ class Handler(BaseHTTPRequestHandler):
                         if service.fabric: state['fabric']=list(service.fabric)
                 if role=='owner':
                     with w.lock:
-                        state['sleep']=resident_sleep.status(service,now)
                         service.cameras()
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
@@ -1173,7 +1170,6 @@ class Handler(BaseHTTPRequestHandler):
                 import remote_sensenova,sensenova_manual
                 return self.reply(200,dict(sessions=remote_sensenova.status(service.data),room=sensenova_manual.readiness(service)))
             if verb=='POST' and p=='/api/sensenova/shadow':
-                resident_sleep.require_awake(w)
                 import remote_sensenova
                 return self.reply(200,remote_sensenova.shadow_from_service(service,self.data()))
             if get and p=='/api/training/rented-captions':return self.reply(200,service.rented_captions.status())
@@ -1325,8 +1321,6 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply()
                 w.manual(action,time.time())
                 return self.reply()
-            if verb=='POST' and p=='/api/sleep':
-                return self.reply(200,resident_sleep.set_start(service,self.data()))
             if verb=='POST' and p=='/api/pause':
                 paused=self.data().get('paused')
                 if type(paused)!=bool: raise ValueError('boolean required')
@@ -1375,7 +1369,6 @@ def main():
         return thread
     run(server.serve_forever)
     timer=run(app.clock)
-    sleep_worker=run(resident_sleep.run,app)
     app.sensing=app.silk and not args.no_render
     def standby():
         # Cold loading two copies of the 36 MB compressed rig in parallel
@@ -1392,12 +1385,10 @@ def main():
     shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
-            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker)):raise RuntimeError('worker stopped')
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()
-        app.sleep_changed.set()
-        sleep_worker.join(3)
         if sensors:sensors.join(3)
         if studio_worker:studio_worker.join(9)
         if monitor: monitor.join(9)
