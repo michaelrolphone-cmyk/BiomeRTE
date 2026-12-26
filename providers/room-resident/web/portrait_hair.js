@@ -1,5 +1,84 @@
 import * as T from 'three';
+import palette from './hair_pigment.json' with {type:'json'};
 import {toolFrame,contactParticle} from './tool_contact.js';
+
+// Source pigment is a scene-linear authored value, not a display pixel. Keep
+// the original COLOR_0 and pigment24 buffers intact for frame-packet custody;
+// only the live shader receives the selected optical-density response. Cycles
+// reads the same versioned palette and independently shades the original buffer.
+export function pigmentLinear(color){
+  const result=new Float32Array(color.count*3);
+  for(let i=0,j=0;i<color.count;i++){
+    result[j++]=color.getX(i);result[j++]=color.getY(i);result[j++]=color.getZ(i);
+  }
+  return result;
+}
+export async function pigmentFingerprint(values){
+  const bytes=new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',values));
+  return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+}
+export function calibratedPigment(values,density,ranges){
+  const result=values.slice();
+  for(let i=0;i<result.length;i++)result[i]=Math.pow(result[i],density[i%3]);
+  for(const [start,end] of ranges)result.set(values.subarray(start*3,end*3),start*3);
+  return result;
+}
+function bindPigmentShader(mesh,linear,density,ranges){
+  const geometry=mesh.geometry,attribute=new T.Float32BufferAttribute(calibratedPigment(linear,density,ranges),3);
+  geometry.setAttribute('roomHairPigment',attribute);
+  const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+  for(const mat of materials){
+    if(!mat.vertexColors)continue;
+    const compile=mat.onBeforeCompile,key=mat.customProgramCacheKey();
+    mat.customProgramCacheKey=()=>key+'-hair-palette-'+palette.profile;
+    mat.onBeforeCompile=function(shader,renderer){
+      compile?.call(this,shader,renderer);
+      // The old viewport-only dark-hair highlight compression and sepia
+      // multiplier were tuned for the uncalibrated dark pigment. For the
+      // enrolled pale dye, relax the old compression while retaining highlight detail, root shading
+      // and individual lowlights to the actual optical renderer.
+      shader.fragmentShader=shader.fragmentShader
+        .replace('vec3 warm=vec3(.99,.89,.80);','vec3 warm=vec3(1.);')
+        .replace('strand/=1.+1.02*max(0.,peak-.18);','strand/=1.+.32*max(0.,peak-.18);');
+      shader.vertexShader='attribute vec3 roomHairPigment;\n'+shader.vertexShader.replace(
+        '#include <color_vertex>',`#include <color_vertex>
+        #if defined(USE_COLOR_ALPHA) || defined(USE_COLOR)
+          vColor.rgb=roomHairPigment;
+        #endif`);
+    };
+    mat.needsUpdate=true;
+  }
+}
+// Match the exact known authored pigment fields, including alternate hair
+// styles and the separately generated crown detail. A different palette or
+// avatar is untouched. No global exposure or forced shade.
+export async function prepareHairPigment(model,list,profile=palette.profile){
+  if(profile!==palette.profile)return;
+  const meshes=new Map(list.filter(part=>part.k.startsWith('Hair')).map(part=>[part.o,part.k]));
+  model.traverse(o=>{if(o.isMesh&&o.name==='Crown detail'&&o.parent?.name==='Expression')meshes.set(o,'HairCommon')});
+  const bySystem=new Map();
+  for(const [mesh,system] of meshes){
+    const color=mesh.geometry?.attributes.color;
+    if(!color)continue;
+    const linear=pigmentLinear(color),record=palette.materials[await pigmentFingerprint(linear)];
+    if(!record||record.system!==system)continue;
+    bindPigmentShader(mesh,linear,palette.density,record.accessories);
+    bySystem.set(system,palette.density);
+  }
+  // The dense draw uses the same raw pigment24 as native curves. Alter its
+  // shader evaluation, never the captured buffer, so there is no second dye.
+  model.traverse(o=>{
+    if(!o.geometry?.attributes.pigment24)return;
+    const system=/^Silk fibres · (HairCommon|HairLoose|HairBraid)$/.exec(o.name)?.[1];
+    const density=bySystem.get(system);if(!density)return;
+    const mat=o.material;
+    mat.uniforms.roomHairPigmentDensity={value:new T.Vector3(...density)};
+    mat.vertexShader='uniform vec3 roomHairPigmentDensity;\n'+mat.vertexShader.replace(
+      /\bpigment24\.rgb\b/g,'pow(pigment24.rgb,roomHairPigmentDensity)');
+    mat.fragmentShader=mat.fragmentShader.replace('roomHairTint*vec3(.93,.85,.76)','roomHairTint');
+    mat.needsUpdate=true;
+  });
+}
 
 // Sample the solved ribbons that guide the rendered strands. Ignore the
 // crown and express the drape below each shoulder in her own torso frame.
@@ -41,7 +120,7 @@ export function measureHair(list,{Chest,UpperArmL,UpperArmR},style){
 export function preparePortraitHair(kit,model,list,face){
   // The authored ribbon optics are independent of the optional dense fibre
   // display pass. Source/owner view may omit that pass without losing hair light.
-  if(!kit.hairLight||!face?.root)return;
+  if(!kit.hairLight||!face?.root||!list.some(part=>part.k.startsWith('Hair')))return;
 
   const fromWorld={value:new T.Matrix4()},fromModel={value:new T.Matrix4()};
   const light={value:new T.Vector3()},tint={value:new T.Color()};

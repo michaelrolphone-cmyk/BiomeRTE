@@ -158,6 +158,7 @@ def bundle_entries(path):
     entries.extend((folder/f"{row['index']}.bin",f"ray-packets/{row['index']}.bin") for row in receipt["packets"])
     for name in ("remote_cycles.py","remote_cycles_bootstrap.sh","cycles_scene.py","cycles_batch.py","capture_control.py"):
         entries.append((HERE/name,name))
+    entries.append((HERE/"web"/"hair_pigment.json","web/hair_pigment.json"))
     return entries
 
 def partial_bundle_entries(path,job):

@@ -11,7 +11,7 @@ import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
-import {preparePortraitHair,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
+import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
 import {measureTactile} from './body_tactile.js';
 
@@ -1052,6 +1052,7 @@ async function bindPortrait(gltf,physics,kit){
   const groomPoint=createGroomPoint(sim);
   const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
+  await prepareHairPigment(model,list,kit.roomHairPaletteProfile);
   const fabric=garmentControls(kit,sim);
   const finishClothes=wardrobeFinish(model,list,joints,sim);
 

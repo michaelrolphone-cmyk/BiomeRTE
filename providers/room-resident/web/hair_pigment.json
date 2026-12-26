@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "profile": "strand-response-v3",
+  "label": "Enrolled light blonde",
+  "density": [
+    0.05,
+    0.16,
+    0.28
+  ],
+  "materials": {
+    "fc844e0729aa196f3aec667ae9ff2f85f900890ea813a64eb396711988b3a334": {
+      "system": "HairCommon",
+      "accessories": []
+    },
+    "9d2194209af476fad15cce2e272ef57ace78bc77645315aa490051576f58aa7f": {
+      "system": "HairLoose",
+      "accessories": []
+    },
+    "70cd47fed28c3ddd213447f7b76e5130e629e3818e5c262dafbe8e8ed298ddb8": {
+      "system": "HairBraid",
+      "accessories": [
+        [
+          44256,
+          44760
+        ]
+      ]
+    },
+    "9e2df512e77e80a499d04e49be3d51572c3613a9e2e77d02194fe3d2d7dc6f0b": {
+      "system": "HairCommon",
+      "accessories": []
+    }
+  }
+}

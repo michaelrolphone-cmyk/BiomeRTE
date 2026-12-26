@@ -301,6 +301,17 @@ def _relief(tree, inputs, images, kind, pixel_angle, wetness):
 
 HAIR_OPTICS_PROFILE = "strand-response-v1"
 HAIR_PIGMENT_PROFILE = "strand-response-v2"
+HAIR_PALETTE_PROFILE = "strand-response-v3"
+# Source palette is also imported by the actual browser shader. It contains
+# the exact authored material fingerprints, density factors, and accessory
+# ranges. A v2 frozen recipe still uses its original immutable mapping.
+HAIR_PALETTE = json.loads((Path(__file__).resolve().parent/"web"/"hair_pigment.json").read_text())
+if HAIR_PALETTE.get("schema")!=1 or HAIR_PALETTE.get("profile")!=HAIR_PALETTE_PROFILE:
+    raise ValueError("Invalid shared hair pigment profile")
+HAIR_PALETTE_CALIBRATION = {
+    fingerprint:(entry["system"],tuple(HAIR_PALETTE["density"]),tuple(tuple(r) for r in entry["accessories"]))
+    for fingerprint,entry in HAIR_PALETTE["materials"].items()
+}
 # Measured source materials of the enrolled light-blonde portrait. The asset
 # has no named colour palette or dye control; its glTF COLOR_0 is baked linear
 # pigment. Content fingerprints identify the exact pigment fields across the
@@ -319,10 +330,10 @@ HAIR_PIGMENT_CALIBRATION = {
 
 def _pigment_calibration(spec,data,profile):
     m=spec["material"]
-    if profile!=HAIR_PIGMENT_PROFILE or not m.get("character") or not m.get("system","").startswith("Hair") or "color" not in spec:return None
+    if profile not in (HAIR_PIGMENT_PROFILE,HAIR_PALETTE_PROFILE) or not m.get("character") or not m.get("system","").startswith("Hair") or "color" not in spec:return None
     start,size=spec["color"]
     key=hashlib.sha256(data[start:start+size]).hexdigest()
-    record=HAIR_PIGMENT_CALIBRATION.get(key)
+    record=(HAIR_PALETTE_CALIBRATION if profile==HAIR_PALETTE_PROFILE else HAIR_PIGMENT_CALIBRATION).get(key)
     if record is None or record[0]!=m["system"]:return None
     return record[1:]
 
@@ -344,7 +355,7 @@ def _pigment_response(colors, calibration, *, accessory=True):
 def _hair_optics(spec,data,vertices,profile):
     """Read authored relative light response separately from linear pigment."""
     optics=spec.get("hairOptics")
-    if profile not in (HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE) or optics is None:return None
+    if profile not in (HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE,HAIR_PALETTE_PROFILE) or optics is None:return None
     if optics.get("profile")!=HAIR_OPTICS_PROFILE:raise ValueError("Captured hair optical profile differs")
     gain=_array(data,optics["gain"],width=1).ravel()
     mask=_array(data,optics["mask"],width=1).ravel()
@@ -933,7 +944,7 @@ class Studio:
         if quality not in (None, 'video', 'photo'):
             raise ValueError("Unknown Cycles quality profile")
         fast_video = video and quality != 'photo'
-        if hair_optics_profile not in (None,HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE):raise ValueError('Unknown hair optical profile')
+        if hair_optics_profile not in (None,HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE,HAIR_PALETTE_PROFILE):raise ValueError('Unknown hair optical profile')
         self.hair_optics_profile=hair_optics_profile
         self.hair_optics_receivers=0
         self.hair_pigment_receivers=0

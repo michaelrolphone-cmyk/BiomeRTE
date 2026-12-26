@@ -20,6 +20,12 @@ class SubjectLightingPlan(unittest.TestCase):
         self.assertEqual(plan["subjectLightScale"],2.)
         self.assertEqual(plan["hairOpticsProfile"],roll.HAIR_OPTICS_PROFILE)
         self.assertEqual(record,before)
+        self.assertEqual(plan["hairOpticsProfile"],"strand-response-v3")
+        # Old v2 plans preserve the exact earlier source calibration.
+        record["hairOpticsProfile"]="strand-response-v2"
+        replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})
+        self.assertEqual(plan["hairOpticsProfile"],"strand-response-v2")
+        self.assertEqual(replay["hairOpticsProfile"],"strand-response-v2")
         # Old v1 hair materials remain pinned rather than silently acquiring pale pigment.
         record["hairOpticsProfile"]="strand-response-v1"
         replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})

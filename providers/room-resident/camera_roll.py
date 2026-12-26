@@ -11,7 +11,7 @@ from pathlib import Path
 CAPTURES = ('photo', 'video')
 FPS = 24
 SUBJECT_LIGHT_SCALE = 2.
-HAIR_OPTICS_PROFILE = 'strand-response-v2'
+HAIR_OPTICS_PROFILE = 'strand-response-v3'
 # Nothing from the conversation, screen, task or inference needs to leave the room.
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','wardrobeFitScales','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
