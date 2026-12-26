@@ -45,8 +45,45 @@ def _inside(p,rect):
     return rect[0]<p[0]<rect[1] and rect[2]<p[1]<rect[3]
 
 
+# Actual room dimensions and the existing walker clearance to its walls.
+WALL_CLEARANCE = .245
+def floor_bounds():
+    x=grasp.ROOM_HALF_X-WALL_CLEARANCE
+    z=grasp.ROOM_HALF_Z-WALL_CLEARANCE
+    return -x,x,-z,z
+
 def free(s,x,z):
-    return abs(x)<=2.76 and abs(z)<=2.26 and not any(_inside((x,z),o) for o in obstacles(s))
+    left,right,near,far=floor_bounds()
+    return left<=x<=right and near<=z<=far and not any(_inside((x,z),o) for o in obstacles(s))
+
+def floor_clear(s,x,z):
+    return free(s,x,z) and grasp.platform(s,x,z)<=.02
+
+def center_goal(yaw=0.):
+    left,right,near,far=floor_bounds()
+    return ((left+right)/2,(near+far)/2,yaw)
+
+def nearest_floor(s, preferred=None, *, reachable=False):
+    """Nearest real floor point, partitioned by current obstacle boundaries."""
+    target=preferred if preferred is not None else center_goal()
+    x,z,yaw=target
+    if not all(isinstance(v,(int,float)) and math.isfinite(v) for v in target):
+        x,z,yaw=center_goal()
+    left,right,near,far=floor_bounds()
+    clamp=lambda a,lo,hi:max(lo,min(hi,a))
+    xs={clamp(x,left,right),left,right};zs={clamp(z,near,far),near,far}
+    for a,b,c,d in obstacles(s):
+        xs.update(clamp(v,left,right) for v in (a,b,a-.01,b+.01))
+        zs.update(clamp(v,near,far) for v in (c,d,c-.01,d+.01))
+    points={(tx,tz) for tx in xs for tz in zs}
+    for tx,tz in sorted(points,key=lambda q:(math.dist(q,(x,z)),q)):
+        if not floor_clear(s,tx,tz):continue
+        goal=(tx,tz,yaw)
+        if reachable:
+            try:route(s,goal)
+            except ValueError:continue
+        return goal
+    raise ValueError('No unobstructed floor placement is currently available')
 
 
 def _blocked(a,b,box):
@@ -110,26 +147,65 @@ def walk(s, goal):
     return turns
 
 
-def approach(s,key,center=None):
-    """Check reach from nearby floor positions when the preferred side is blocked."""
+def approach(s,key,center=None,*,floor_only=False):
+    """Grounded reach stance; prefer clear floor, never enter furniture by accident."""
     p = center or grasp.pose(s,key)
     goal = grasp.stance(s,key,p)
-    if free(s,*goal[:2]) and grasp.reachable(s,key,goal,p): return goal
-    options = []
+    def reachable(q):
+        if not grasp.reachable(s,key,q,p):return False
+        try:route(s,q)
+        except ValueError:return False
+        return True
+    if floor_clear(s,*goal[:2]) and reachable(goal):return goal
+    floors=[];climbs=[]
+    # General existing support-aware approach remains available for high
+    # objects when no floor reach exists. Handset access is ordinary standing
+    # floor reach, not an implicit climb into furniture. Explicit support
+    # movement/sitting retains its separate native semantics.
     def can_climb(x,z):
-        return (abs(x)<2.79 and abs(z)<2.25 and grasp.platform(s,x,z)>.25
-                and key not in ('bed','bench','vanity','ladder') and not grasp.heavy(key))
-    if can_climb(*goal[:2]) and grasp.reachable(s,key,goal,p): return goal
-    w,h,d = grasp.OBJECTS[key]['size']
+        return (not floor_only and key!="phone" and abs(x)<2.79 and abs(z)<2.25
+                and grasp.platform(s,x,z)>.25 and key not in ('bed','bench','vanity','ladder')
+                and not grasp.heavy(key))
+    if can_climb(*goal[:2]) and reachable(goal):climbs.append((0.,goal))
+    w,h,d=grasp.OBJECTS[key]['size']
     for i in range(24):
-        a = math.pi*i/12
+        a=math.pi*i/12
         for r in (.32,.43,.55,.64,.69):
-            x = p[0]-(r+w*.44)*math.sin(a)
-            z = p[2]-(r+d*.44)*math.cos(a)
-            if (free(s,x,z) or can_climb(x,z)) and grasp.reachable(s,key,(x,z,a),p):
-                options.append((math.hypot(x-s['x'],z-s['z'])*.08+abs(r-.4)+grasp.platform(s,x,z), (x,z,a)))
-    if options: return min(options)[1]
+            x=p[0]-(r+w*.44)*math.sin(a);z=p[2]-(r+d*.44)*math.cos(a);q=(x,z,a)
+            if floor_clear(s,x,z) and grasp.reachable(s,key,q,p):
+                floors.append((math.hypot(x-s['x'],z-s['z'])*.08+abs(r-.4),q))
+            elif can_climb(x,z) and grasp.reachable(s,key,q,p):
+                climbs.append((math.hypot(x-s['x'],z-s['z'])*.08+abs(r-.4),q))
+    for _,q in sorted(floors)+sorted(climbs):
+        if reachable(q):return q
     raise ValueError('No free approach within reach of '+grasp.OBJECTS[key]['name'])
+
+def reachable_rest(s,key):
+    """Find a physically supported place accessible from standing floor."""
+    original=grasp.pose(s,key)
+    try:
+        dest=grasp.destination(s,key,original)
+        return dest,approach(s,key,dest,floor_only=True)
+    except ValueError:pass
+    # Preserve the intended parent support if a different reachable spot
+    # on that surface is available; otherwise inspect actual support surfaces.
+    preferred=grasp.OBJECTS[key].get('support')
+    candidates=[]
+    if preferred:candidates.append(preferred)
+    candidates.extend(k for k in grasp.OBJECTS if k!=key and k!=preferred)
+    candidates.append('floor')
+    options=[]
+    for support in candidates:
+        try:
+            dest=grasp.destination(s,key,support)
+            stance=approach(s,key,dest,floor_only=True)
+            if support==preferred:return dest,stance
+            options.append((math.dist(stance[:2],(s['x'],s['z'])),support,dest,stance))
+        except ValueError:continue
+    if options:
+        _,_,dest,stance=min(options)
+        return dest,stance
+    raise ValueError('No physically reachable supported place for '+grasp.OBJECTS[key]['name'])
 
 
 def clear_practice_spot(s, preferred):

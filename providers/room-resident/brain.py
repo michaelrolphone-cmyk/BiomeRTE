@@ -3006,7 +3006,7 @@ def loop(service):
                 obs=world.observe(now)
                 routing=resident_sensorimotor.route(service,now)
                 obs["sensorimotorRouting"]=routing
-                obs["_ownerAppearanceRevision"]=getattr(service,"owner_appearance_revision",0)
+                obs["_ownerAppearanceRevision"]=resident_sensorimotor.appearance_revision(service)
                 service.brain["sensorimotorRouting"]=routing
                 device=world.device.current(now) if ('phone' in obs['available'] or (routing['mode']=='sensenova' and obs.get('phoneHeld') and world.device.live_observation())) else None
                 if device and 'android' not in obs:
@@ -3125,7 +3125,7 @@ def loop(service):
                 # survive rejection of a stale physical selection.
                 resident_sensorimotor.validate(decision.get('action'),observation.get('sensorimotorRouting'),
                     resident_sensorimotor.route(service,now),
-                    appearance_changed=observation.get('_ownerAppearanceRevision',0)!=getattr(service,'owner_appearance_revision',0))
+                    appearance_changed=observation.get('_ownerAppearanceRevision',[0,None])!=resident_sensorimotor.appearance_revision(service))
                 if context_query:
                     reference=decision.get('target')
                     if isinstance(reference,str) and reference.startswith('detail:'):

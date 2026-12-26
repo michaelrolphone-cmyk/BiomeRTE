@@ -50,6 +50,10 @@ class MotorTests(unittest.TestCase):
         self.assertEqual(self.w.snapshot(self.t+20)['action'],'change')
         self.w.tick(self.t+50)
         self.assertEqual(self.w.s['outfit'],'Pink')
+        a=self.w.s['activity']
+        self.assertEqual(a['ownerGarment']['stage'],'returning')
+        self.assertNotIn('lastOutcome',self.w.s)
+        self.w.tick(a['start']+a['duration']+.01)
         self.assertFalse(self.w.s['lastOutcome']['ok'])
 
     def test_owner_assist_is_never_practice(self):
@@ -77,6 +81,9 @@ class MotorTests(unittest.TestCase):
             self.sense()
         self.w.tick(self.t+6)
         self.assertEqual(self.w.s['outfit'],'Short')
+        a=self.w.s['activity']
+        self.assertEqual(a['ownerGarment']['stage'],'returning')
+        self.w.tick(a['start']+a['duration']+.01)
         self.assertEqual(self.w.s['lastPractice']['runs'],1)
 
     def test_one_piece_keeps_its_straps_attached_to_the_lower_panel(self):
@@ -150,5 +157,8 @@ class RigLoop(unittest.TestCase):
             self.assertTrue(m.get('done'))
             self.assertGreater(i,127)
             w.tick(t+10)
+            a=w.s.get('activity')
+            if a and (a.get('ownerGarment') or {}).get('stage')=='returning':
+                w.tick(a['start']+a['duration']+.01)
             self.assertEqual(w.s['outfit'],'Ivory')
             self.assertEqual(w.s['lastPractice']['runs'],1)

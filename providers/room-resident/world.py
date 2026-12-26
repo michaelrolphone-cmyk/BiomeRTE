@@ -101,7 +101,8 @@ def route(a,b):
     raise ValueError('blocked path')
 
 def initial(t):
-    return dict(x=.22,z=.54,yaw=.34,distance=0.,posture='standing',phoneHeld=False,
+    x,z,yaw=room_paths.center_goal(.34)
+    return dict(x=x,z=z,yaw=yaw,distance=0.,posture='standing',phoneHeld=False,
                 closetOpen=False,outfit='rose',makeup='none',lamp=True,energy=.76,
                 room=ORIGINAL.copy(),roomRevision="base",activity=None,readThrough=0,time=t,clock=0.,intent='',last='Arrived in the room.',
                 photoId=None,paused=False,turns=0)
@@ -243,12 +244,12 @@ def _routine(s,decision,now):
         sim['activity']=None
     def go(place):
         if place in _physical(sim)['walk']: add(dict(action='walk',target=place))
-    def approach(key):
+    def approach(key,center=None,*,floor_only=False):
         if failed: return
         if not s.get('silk'):
             go('vanity')
             return
-        x,z,yaw=room_paths.approach(sim,key)
+        x,z,yaw=room_paths.approach(sim,key,center,floor_only=floor_only)
         if math.hypot(sim['x']-x,sim['z']-z)>.005 or abs(angle(sim['yaw']-yaw))>.025:
             add(dict(action='walk',target=key),at=(x,z,yaw))
     if k=='ring_light':
@@ -267,8 +268,15 @@ def _routine(s,decision,now):
         if sim['posture']=='lying': add(dict(action='sit'))
         if sim['posture']=='sitting': add(dict(action='stand'))
         if s['phoneHeld'] and k!='put_down':
-            approach('phone')
-            add(dict(action='put_down'))
+            if s.get('silk'):
+                # The held phone's last resting pose is not necessarily
+                # reachable now. Physically park it on a reachable support.
+                rest,stance=room_paths.reachable_rest(sim,'phone')
+                add(dict(action='walk',target='phone'),at=stance)
+                add(dict(action='put_down',_dropDestination=rest))
+            else:
+                approach('phone')
+                add(dict(action='put_down'))
         if k=='change':
             # Bring a displaced outfit back to its hanging position before
             # changing. Do not silently recall it from across the room.
@@ -280,6 +288,10 @@ def _routine(s,decision,now):
             if not s['closetOpen']: add(dict(action='open_closet'))
         elif k in ('apply','remove'): approach('brush')
         elif k=='hair': go('vanity')
+        elif k=='put_down' and s.get('silk'):
+            rest,stance=room_paths.reachable_rest(sim,'phone')
+            add(dict(action='walk',target='phone'),at=stance)
+            decision=dict(decision,_dropDestination=rest)
         elif k in ('pick_up','put_down'): approach('phone')
         elif k in ('move_object','tool_contact'): approach(target)
         elif k=='dance' or k in PRACTICE: go('rug')
@@ -287,7 +299,7 @@ def _routine(s,decision,now):
         add(decision)
         if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
         if s['phoneHeld'] and k!='put_down' and not (k=='move_object' and target=='phone'):
-            approach('phone')
+            approach('phone',floor_only=bool(s.get('silk')))
             add(dict(action='pick_up'))
     # One durable ID for the whole intention. No phone commands, external
     # events or changes to the clock are allowed inside these phases.
@@ -409,6 +421,11 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
         key=arg if k in ('move_object','tool_contact') else 'brush' if k in ('apply','remove') else 'phone'
         dest,path=None,[]
+        if mode=='release' and '_dropDestination' in decision:
+            dest=grasp.destination(s,key,decision['_dropDestination'])
+            body=(s['x'],s['z'],s['yaw'])
+            if not room_paths.floor_clear(s,*body[:2]) or not grasp.reachable(s,key,body,dest):
+                raise ValueError('Phone parking support is not reachable from clear floor')
         if mode=='move':
             if key=='cushion' and s['ringLight']['support']=='bench':
                 raise ValueError('Move the light before lifting the cushion')
@@ -683,6 +700,8 @@ class World:
             else:
                 state['outfit']=mapping.get(state['outfit'],state['outfit'])
         adapt(self.s)
+        if not row and silk:
+            self.s['x'],self.s['z'],self.s['yaw']=room_paths.nearest_floor(self.s,room_paths.center_goal(self.s['yaw']))
         a=self.s['activity']
         if a:
             if a['action']=='change': a['target']=mapping.get(a['target'],a['target'])
@@ -911,16 +930,22 @@ class World:
                 self.frame_seen=self.frame_action=None
                 self.persist()
                 return dict(ok=True,roomRevision=self.s['roomRevision'])
-            if data=={'action':'reset_character_location'}:
-                # Reposition only the resident. Furniture, held items,
-                # appearance, Android, learned movements and memories remain.
-                # Do not leave a pending movement that can restore an old pose.
-                if current or self.s.get('residentRecording'):
+            if data.get('action')=='reset_character_location':
+                # Default is the geometry-derived room center; a supplied exact
+                # owner recovery point must itself be unobstructed standing floor.
+                if set(data)-{'action','position'}:raise ValueError('Choose a body-only reset position')
+                if current or self.s.get('residentRecording') or self.s.get('residentPendingAndroid'):
                     raise ValueError('Finish the current body activity or capture before relocating')
-                x,z,yaw=places(self.s)['rug']
-                if not room_paths.free(self.s,x,z) or grasp.platform(self.s,x,z) > .02:
-                    raise ValueError('No unobstructed floor placement is currently available')
+                if 'position' in data:
+                    point=data['position']
+                    if (not isinstance(point,list) or len(point)!=3 or
+                        any(type(v) not in (int,float) or not math.isfinite(v) for v in point)):
+                        raise ValueError('Choose finite x,z,yaw on standing floor')
+                    x,z,yaw=point
+                    if not room_paths.floor_clear(self.s,x,z):raise ValueError('No unobstructed floor placement is currently available at that point')
+                else:x,z,yaw=room_paths.nearest_floor(self.s,room_paths.center_goal(self.s['yaw']))
                 self.s.update(x=x,z=z,yaw=angle(yaw),posture='standing',roomRevision=uuid.uuid4().hex)
+                self.s.pop('nativeBodyPose',None);self.s.pop('nativeBodyPosture',None)
                 self.frame_seen=self.frame_action=None
                 self.persist()
                 return dict(ok=True,roomRevision=self.s['roomRevision'],position=dict(x=x,z=z,yaw=self.s['yaw'],posture='standing'))
@@ -976,6 +1001,10 @@ class World:
                 raise ValueError('Resume the room to start a movement')
             if current and current!='wait':
                 raise ValueError('Wait for the current action to finish')
+            owner_garment=None
+            if action=='change':
+                import owner_dressing
+                owner_garment=owner_dressing.origin(self.s,now)
             if current=='wait':
                 # An invalid request must not interrupt the existing activity.
                 motion(self.s,data,now)
@@ -983,7 +1012,7 @@ class World:
             legacy_cycle=cycle if not getattr(self,'autonomous_resident',False) else None
             if legacy_cycle and not legacy_cycle.ready(self):
                 raise ValueError('The previous action is still settling')
-            uid=self.begin(data,now)
+            uid=self.begin(data,now,owner_garment=owner_garment)
             if legacy_cycle: legacy_cycle.record(self.s['activity'])
             return dict(ok=True,actionId=uid)
 
@@ -1117,7 +1146,7 @@ class World:
             if receipt is None:raise ValueError('No capture with that exact identity')
             return receipt
 
-    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None):
+    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None,owner_garment=None):
         with self.lock,self.db:
             resident_sleep.require_awake(self,now)
             if hasattr(self,'sleep_service'):resident_sleep.sync(self,now)
@@ -1152,6 +1181,9 @@ class World:
                     raise ValueError('Current measured contact surface is unavailable or not compatible with this tool')
                 d=dict(d,_toolSurface=deepcopy(self.tool_sites[surface]))
             a=motion(s,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            if owner_garment is not None:
+                if resident or manual_room_command or nova_origin or a['action']!='change':raise ValueError('Owner garment return is only for owner styling')
+                a['ownerGarment']=owner_garment
             if a.get('learnedMotion'):
                 reading=articulation.observed(self,now)
                 if reading.get('status')!='measured':raise ValueError('Current measured native body is not available for the learned model')
@@ -1159,7 +1191,7 @@ class World:
                 proposal=articulation.policy_proposal(s,a,0.)
                 if not proposal['valid']:raise ValueError(proposal['status'])
             if pending_phone:a['requiresPhoneHeld']=True
-            if not resident and manual_room_command is None:purpose.guard(s,d,a)
+            if not resident and manual_room_command is None and owner_garment is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
             if resident:
                 import resident_working_memory
@@ -1277,6 +1309,7 @@ class World:
                 a['recoveryPending']=True
                 s['residentPendingAndroid']=a
             else:s['activity']=a
+            if a.get('ownerGarment'):s['ownerGarmentRevision']=a['id']+':admitted'
             self.fit.tick(s,now)  # A new grasp or support pose takes priority.
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
             intent=d.get('intent')
@@ -1286,6 +1319,62 @@ class World:
                 resident_nova.started(self,a,nova_origin,now)
             self.persist()
             return a['id']
+
+    def owner_garment_return(self,a,now,error=None,*,main_elapsed=True,observed_override=None):
+        import owner_dressing as ow
+        s=self.s;record=a["ownerGarment"]
+        # Actual native phases have finished, or a measured garment failure
+        # has interrupted them. Preserve only their actual completed effects.
+        baseline=(a.get("phases") or [{}])[0].get("before",s)
+        if main_elapsed:
+            planned=a.get("endState") or sample(s,now)
+            a["endState"]=ow.current_fields(s,planned,baseline)
+            reduce_motion(s,now)
+        else:
+            observed=observed_override if observed_override is not None else sample(s,now)
+            s.update(ow.current_fields(s,observed,baseline))
+        record["error"]=error or a.get("failure") or ""
+        record["stage"]="returning"
+        s["ownerGarmentRevision"]=a["id"]+":return"
+        sim=dict(s);sim["activity"]=None
+        for k in ("objects","graspSkills","ringLight","repertoire"):
+            if k in sim:sim[k]=deepcopy(sim[k])
+        phases=[];elapsed=0.
+        def position():
+            return {k:deepcopy(sim[k]) for k in (*ow.POSE,"objects","graspSkills","ringLight","repertoire") if k in sim}
+        def add(d,at=None):
+            nonlocal elapsed
+            part=motion(sim,d,now+elapsed,_direct=True,_at=at)
+            phases.append(dict(before=position(),motion=part))
+            elapsed+=part["duration"];sim["activity"]=part
+            reduce_motion(sim,now+elapsed);sim["activity"]=None
+            if part.get("failure"):raise ValueError(part["failure"])
+        # If dressing failed after temporarily parking a held phone, try to
+        # retrieve it with the same native reachable grasp, not a state snap.
+        if record["origin"]["phoneHeld"] and not sim.get("phoneHeld"):
+            try:
+                stance=room_paths.approach(sim,"phone",floor_only=True)
+                add(dict(action="walk",target="phone"),at=stance)
+                add(dict(action="pick_up"))
+            except ValueError as exc:
+                record["error"]=(record["error"]+"; " if record["error"] else "")+"Phone recovery: "+str(exc)
+        try:
+            goal,status=ow.return_goal(sim,record)
+            record["returnTarget"]=list(goal)
+            record["returnStatus"]=status
+            add(dict(action="walk",target="return location"),at=goal)
+        except ValueError as exc:
+            record["returnStatus"]="no reachable clear return location"
+            record["error"]=(record["error"]+"; " if record["error"] else "")+str(exc)
+        # The already changed outfit is visible during the new native walking
+        # phase. Keep the same operation/receipt and motor evidence; no new goal.
+        a["start"]=now;a["duration"]=elapsed;a["phases"]=phases;a["endState"]=position()
+        record["layout"]=ow.layout_signature(s)
+        a.pop("failure",None)
+        if not phases:
+            self.finish(now,record["error"] or None)
+        else:
+            self.persist()
 
     def comfort_turn(self,now,cycle=None):
         # The foreground keeps its BPMN choice, receipt, duration and intent.
@@ -1316,6 +1405,16 @@ class World:
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
+        if error and a.get('ownerGarment') and not a['ownerGarment'].get('returnCompleted'):
+            import owner_dressing
+            base=(a.get('phases') or [{}])[0].get('before',s)
+            s.update(owner_dressing.current_fields(s,sample(s,now),base))
+            a['ownerGarment']['returnStatus']='interrupted before return completed'
+        if error and a.get('ownerGarment') and not a['ownerGarment'].get('returnCompleted'):
+            import owner_dressing
+            base=(a.get('phases') or [{}])[0].get('before',s)
+            s.update(owner_dressing.current_fields(s,sample(s,now),base))
+            a['ownerGarment']['returnStatus']='interrupted before return completed'
         if error and a.get('articulationPlan'):articulation.interrupt(s,a,getattr(self,'articulation_observation',None))
         if error and a.get('learnedMotion'):articulation.finish_policy(s,a,getattr(self,'articulation_observation',None))
         motor.finish(s,a,error)
@@ -1381,6 +1480,15 @@ class World:
         # browse". Bind workflow completion to the same durable ID instead.
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if a.get('ownerGarment'):
+            import owner_dressing
+            if a['ownerGarment']['stage']!='returning':
+                a['ownerGarment']['returnStatus']='interrupted by owner or scheduler'
+            s['ownerGarmentRevision']=a['id']+':finished'
+            s['lastOutcome']['ownerGarmentReturn']=owner_dressing.report(s,a,error)
+            purpose.resident_event(s,dict(kind='action result',source='owner garment change',operation=a['id'],action='change',target=a['target'],
+                observation=str(error or s['last']),confidence='observed failure' if error else 'observed',at=now,
+                ownerGarmentReturn=deepcopy(s['lastOutcome']['ownerGarmentReturn'])))
         if pose_receipt is not None:
             s['lastOutcome']['articulation']=deepcopy(pose_receipt)
             partial=not pose_receipt.get('requestedControlsReached') or bool(pose_receipt.get('measurement',{}).get('bodyPoseConstraints'))
@@ -1461,7 +1569,7 @@ class World:
                 import resident_nova
                 resident_nova.completed(self,a,result_event)
             purpose.resident_event(s,result_event)
-        elif not a.get('manualRoomCommand'):purpose.finished(s,a,error)
+        elif not a.get('manualRoomCommand') and not a.get('ownerGarment'):purpose.finished(s,a,error)
         if not a.get('manualRoomCommand') and not a.get('novaOrigin') and tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
@@ -1596,6 +1704,16 @@ class World:
                     self.persist()
                     self.last_save=now
                 return
+            a=s.get('activity')
+            if a and (a.get('ownerGarment') or {}).get('stage')=='returning':
+                import owner_dressing
+                record=a['ownerGarment']
+                if record.get('layout')!=owner_dressing.layout_signature(s) and not s['paused']:
+                    # A real room-layout change invalidates the remaining
+                    # polyline. Replan from the last sampled position, not
+                    # the old endpoint now occupied by furniture.
+                    previous=sample(s,min(now,s['time']))
+                    self.owner_garment_return(a,now,record.get('error'),main_elapsed=False,observed_override=previous)
             self.record_tick(now)
             self.observe_media_receipts(now)
             dt=max(0,now-s['time'])
@@ -1626,7 +1744,10 @@ class World:
                 m=a['motor']
                 if m['dress']:
                     if m.get('failed') or now-a['start']-m.get('last',m['offset'])>45:
-                        self.finish(now,m.get('failed','Lost clothing contact feedback'))
+                        error=m.get('failed','Lost clothing contact feedback')
+                        if a.get('ownerGarment') and a['ownerGarment']['stage']=='dressing':
+                            self.owner_garment_return(a,now,error,main_elapsed=False)
+                        else:self.finish(now,error)
                     return
             if a and a.get('policyFailure'):
                 self.finish(now,'Learned native model: '+a['policyFailure']);return
@@ -1645,6 +1766,25 @@ class World:
                     if not receipt:return
                     self.finish(now,None if receipt['ok'] else 'Measured fabric contact: '+receipt['outcome'])
                 elif a.get('directRoom') and a['action'] in ROOM_CHAT:self.direct_correspondence(a,now)
+                elif a.get('ownerGarment'):
+                    record=a['ownerGarment']
+                    if record['stage']=='dressing':
+                        self.owner_garment_return(a,now)
+                    else:
+                        # Native walk has reached its planned endpoint. Commit
+                        # this measured path even when the garment itself failed.
+                        target=a.get('endState') or {}
+                        if record['returnStatus']=='no reachable clear return location':
+                            reduce_motion(s,now)
+                            record['returnCompleted']=True
+                            self.finish(now,record["error"] or None)
+                        elif not room_paths.floor_clear(s,target.get('x',s['x']),target.get('z',s['z'])):
+                            record['returnStatus']='return floor changed before completion'
+                            self.owner_garment_return(a,now,record.get('error'),main_elapsed=False)
+                        else:
+                            reduce_motion(s,now)
+                            record['returnCompleted']=True
+                            self.finish(now,record["error"] or None)
                 elif a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
                     timeout=300 if a['target']=='install' else 45

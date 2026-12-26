@@ -19,10 +19,10 @@ class OwnerCharacterLocation(unittest.TestCase):
         s=self.w.s
         # A moved desk blocks the ordinary rug stance and contains the resident.
         center=grasp.OBJECTS['vanity']['center']
-        s['objects']['vanity']=[PLACES['rug'][0],center[1],PLACES['rug'][1],0.]
-        s.update(x=PLACES['rug'][0],z=PLACES['rug'][1],phoneHeld=True)
+        s['objects']['vanity']=[0.,center[1],0.,0.]
+        s.update(x=0.,z=0.,phoneHeld=True)
         self.assertFalse(room_paths.free(s,s['x'],s['z']))
-        expected=places(s)['rug']
+        expected=room_paths.nearest_floor(s,room_paths.center_goal(s['yaw']))
         self.assertNotEqual(expected[:2],(s['x'],s['z']))
         self.assertTrue(room_paths.free(s,*expected[:2]))
         fields=('objects','ringLight','phoneHeld','outfit','hair','makeup','makeupLayers','residentMind')

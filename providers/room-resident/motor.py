@@ -65,7 +65,7 @@ def plan(s, action):
 
 def active(a, now):
     m = a.get('motor')
-    return (m and not m.get('done') and now-a['start'] >= m['offset'] and
+    return (m and not m.get('done') and (a.get('ownerGarment') or {}).get('stage')!='returning' and now-a['start'] >= m['offset'] and
             (m['dress'] or now-a['start'] < m['offset']+m['seconds']))
 
 

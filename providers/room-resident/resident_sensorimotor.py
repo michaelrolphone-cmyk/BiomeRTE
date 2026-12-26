@@ -66,12 +66,16 @@ def validate(action, observed, current, *, appearance_changed=False):
         raise ValueError("Appearance changed after the physical observation; the old body proposal was not executed.")
 
 def style_changed(service, decision):
-    """Instant wardrobe assistance changes observation revision, not thought epoch."""
-    if decision.get("action") in ("assist_outfit","assist_items","fit_scale","fit_default"):
+    """Owner wardrobe work changes observation revision, not unrelated thoughts."""
+    if decision.get("action") in ("assist_outfit","assist_items","fit_scale","fit_default","change"):
         service.owner_appearance_revision = getattr(service,"owner_appearance_revision",0)+1
     else:
         service.epoch += 1
 
+
+def appearance_revision(service):
+    return [getattr(service,"owner_appearance_revision",0),
+            getattr(service.world,"s",{}).get("ownerGarmentRevision")]
 
 def validate_android_observation(before, after, decision):
     """Qwen raw coordinate proposals retain their observed screen provenance.
