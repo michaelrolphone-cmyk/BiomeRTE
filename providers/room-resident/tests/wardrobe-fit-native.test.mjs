@@ -105,3 +105,32 @@ test('narrower and longer sweater has actual longer torso coverage while body st
  assert.ok(narrow.hem<normal.hem-.015,'longer material should cover further downward');
  assert.ok(narrow.top-narrow.hem>normal.top-normal.hem,'actual vertical extent');
 });
+
+test('body anchor toggle preserves requested material constraints and geometry remains finite',{skip:!path},async()=>{
+ const {gltf,kit,physics}=await loadRig(path),scene=new T.Scene(),body=buildBody(scene);let sim;
+ class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+ await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});let t=1;
+ const f={top:{Pink:.2},bottom:{Pink:2.5}},step=enabled=>body.update({outfit:'Pink',silk:true,posture:'standing',action:'wait',wardrobeFitScales:{...f,bodyAnchoring:enabled}},t+=1/30);
+ for(let i=0;i<15;i++)step(true);
+ const constraints=sim.weave.upper.active.constraint.slice(),edges=sim.weave.pants.current.dist.slice(),positions=sim.list.filter(p=>p.cloth&&p.o.visible).map(p=>p.o.geometry.attributes.position.array.slice());
+ for(let i=0;i<10;i++)step(false);
+ assert.deepEqual(sim.weave.upper.active.constraint,constraints);assert.deepEqual(sim.weave.pants.current.dist,edges);
+ const visible=sim.list.filter(p=>p.cloth&&p.o.visible);assert.ok(visible.every(p=>p.o.geometry.attributes.position.array.every(Number.isFinite)));
+ assert.ok(visible.some((p,i)=>p.o.geometry.attributes.position.array.some((v,j)=>Math.abs(v-positions[i][j])>1e-4)));
+ scene.updateMatrixWorld(true);const item=visible[0],mesh=item.o,g=mesh.geometry,camera=new T.PerspectiveCamera(83,.6,.012,35);camera.updateMatrixWorld(true);
+ const raw=Buffer.from(await (await encode(0,camera,1,{parts:[{id:0,mesh,name:'free fabric test',character:true,mat:mesh.material,group:null}],lights:[],video:false},'rear')).arrayBuffer());
+ const start=4+raw.readUInt32LE(0),meta=JSON.parse(raw.toString('utf8',4,start)),m=meta.meshes[0];
+ const actual=new Float32Array(raw.buffer.slice(raw.byteOffset+start+m.position[0],raw.byteOffset+start+m.position[0]+m.position[1]));
+ assert.deepEqual(actual,garmentCorners(g,bakeVertices(mesh).position,3,true));
+ for(let i=0;i<5;i++)step(true);assert.deepEqual(sim.weave.upper.active.constraint,constraints);assert.deepEqual(sim.weave.pants.current.dist,edges);
+});
+
+test('unrepresentable actual native dimensions fail explicitly and editable values recover',{skip:!path},async()=>{
+ const {gltf,kit,physics}=await loadRig(path),scene=new T.Scene(),body=buildBody(scene);
+ await body.loadPortrait(gltf,physics,kit);let t=1;
+ const step=fit=>body.update({outfit:'Pink',silk:true,posture:'standing',action:'wait',wardrobeFitScales:{top:{Pink:fit}}},t+=1/30);
+ for(let i=0;i<4;i++)step(1);
+ for(const actual of [1e300,1e-100])assert.throws(()=>step(actual),e=>e.name==='FitGeometryError');
+ for(let i=0;i<8;i++)step(.75);
+ assert.ok(kit.parts(gltf.scene).filter(p=>p.cloth&&p.o.visible).every(p=>p.o.geometry.attributes.position.array.every(Number.isFinite)));
+});

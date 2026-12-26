@@ -1,6 +1,5 @@
 """Independent local material dimensions for articles and complete looks."""
 import math
-import struct
 import copy
 import performance
 
@@ -29,13 +28,13 @@ def current(outfit,stored=None):
         top,bottom=items
         t=article_values(stored,"top",top) if top!="none" else None
         b=article_values(stored,"bottom",bottom) if bottom!="none" else None
-        return dict(outfit=outfit,top=t["uniform"] if t else None,bottom=b["uniform"] if b else None,whole=whole["uniform"],onePiece=False,
+        return dict(outfit=outfit,bodyAnchoring=stored.get("bodyAnchoring",True),top=t["uniform"] if t else None,bottom=b["uniform"] if b else None,whole=whole["uniform"],onePiece=False,
                     effectiveTop=t["uniform"]*whole["uniform"] if t else None,effectiveBottom=b["uniform"]*whole["uniform"] if b else None,
                     dimensions={"top":t,"bottom":b,"outfit":whole},
                     effectiveDimensions={"top":effective(t,whole) if t else None,"bottom":effective(b,whole) if b else None},
                     savedDefaults={"top":stored.get("defaults",{}).get("top",{}).get(top),
                                    "bottom":stored.get("defaults",{}).get("bottom",{}).get(bottom)})
-    return dict(outfit=outfit,top=None,bottom=None,whole=whole["uniform"],onePiece=True,effectiveTop=None,effectiveBottom=None,
+    return dict(outfit=outfit,bodyAnchoring=stored.get("bodyAnchoring",True),top=None,bottom=None,whole=whole["uniform"],onePiece=True,effectiveTop=None,effectiveBottom=None,
                 dimensions={"top":None,"bottom":None,"outfit":whole},effectiveDimensions={"outfit":effective(whole,dict.fromkeys(DIMENSIONS,1.))},
                 savedDefaults={"outfit":stored.get("defaults",{}).get("whole",{}).get(key)})
 
@@ -44,11 +43,6 @@ def numeric(value):
     try:value=float(value)
     except OverflowError:raise ValueError("Fit scale must be positive and finite")
     if not math.isfinite(value) or value<=0:raise ValueError("Fit scale must be positive and finite")
-    try:
-        encoded=struct.unpack("f",struct.pack("f",value))[0]
-        scaled=struct.unpack("f",struct.pack("f",value*1e4))[0]
-    except (OverflowError,struct.error):raise ValueError("Fit scale exceeds native numeric representation")
-    if not encoded or not math.isfinite(encoded) or not math.isfinite(scaled):raise ValueError("Fit scale exceeds native numeric representation")
     return value
 
 def target(outfit,scope,article_only=False):
@@ -122,3 +116,10 @@ def select_state(state,outfit):
         new.get(slot,{}).pop(key,None)
         new.get(slot+"Axes",{}).pop(key,None)
     state["wardrobeFitScales"]=clean(new)
+
+def anchor(stored,enabled):
+    if type(enabled) is not bool:raise ValueError("Choose whether body anchoring is enabled")
+    result=copy.deepcopy(stored or {})
+    if enabled:result.pop("bodyAnchoring",None)
+    else:result["bodyAnchoring"]=False
+    return result

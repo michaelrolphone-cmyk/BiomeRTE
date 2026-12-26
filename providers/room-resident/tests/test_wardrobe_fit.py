@@ -53,13 +53,14 @@ class FitScale(unittest.TestCase):
             w.style({'action':'assist_outfit','target':'HarborTankJeans'},1)
             self.assertEqual(w.snapshot(1)['wardrobeFit']['top'],1.25)
     def test_only_invalid_numeric_or_absent_layer_rejected(self):
-        for invalid in (0,-1,math.inf,math.nan,True,10**400,1e38,1e-100):
+        for invalid in (0,-1,math.inf,math.nan,True,10**400):
             with self.assertRaises(ValueError):wardrobe_fit.change("Pink",{},"top",invalid)
         self.assertEqual(wardrobe_fit.change("Pink",{},"top",3.5)["top"]["Pink"],3.5)
         self.assertEqual(wardrobe_fit.change("Pink",{},"top",.12)["top"]["Pink"],.12)
+        for extreme in (1e38,1e-100,1e300):self.assertEqual(wardrobe_fit.change("Pink",{},"top",extreme)["top"]["Pink"],extreme)
         with self.assertRaises(ValueError):wardrobe_fit.change("Swim",{},"top",1.2)
-        data=wardrobe_fit.change("Pink",{},"outfit",1e25)
-        with self.assertRaises(ValueError):wardrobe_fit.change("Custom~Pink~Short",data,"top",1e10)
+        data=wardrobe_fit.change("Pink",{},"outfit",1e300)
+        with self.assertRaises(ValueError):wardrobe_fit.change("Custom~Pink~Short",data,"top",1e100)
         self.assertEqual(wardrobe_fit.change("Custom~Pink~Pink",{},"outfit",1.4)["whole"],{"Pink":1.4})
     def test_axis_default_persistence_and_restore(self):
         with tempfile.TemporaryDirectory() as d:
@@ -106,3 +107,22 @@ class FitScale(unittest.TestCase):
         s["activity"]={"action":"change","target":"Ivory","phases":[{}],"endState":{"outfit":"Ivory"}}
         reduce_motion(s,1)
         self.assertEqual(wardrobe_fit.current(s["outfit"],s["wardrobeFitScales"])["top"],1.3)
+
+    def test_body_anchor_persists_and_freezes_with_fit_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"room.sqlite";w=World(p,0,silk=True)
+            w.style({"action":"assist_outfit","target":"Pink"},1)
+            w.style({"action":"fit_scale","scope":"top","scale":.45},1)
+            before=w.snapshot(1)["wardrobeFit"]
+            self.assertTrue(before["bodyAnchoring"])
+            w.style({"action":"fit_anchor","enabled":False},1)
+            off=w.snapshot(1)["wardrobeFit"];self.assertFalse(off["bodyAnchoring"]);self.assertEqual(off["top"],.45)
+            frozen=camera_roll.exposure(w.snapshot(1),{"action":"photo"},"fixture",[])
+            self.assertFalse(frozen["state"]["wardrobeFitScales"]["bodyAnchoring"])
+            w.db.close();w=World(p,2,silk=True);self.addCleanup(w.db.close)
+            self.assertFalse(w.snapshot(2)["wardrobeFit"]["bodyAnchoring"])
+            w.style({"action":"fit_anchor","enabled":True},2)
+            self.assertTrue(w.snapshot(2)["wardrobeFit"]["bodyAnchoring"])
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["top"],.45)
+            self.assertFalse(frozen["state"]["wardrobeFitScales"]["bodyAnchoring"])
+            with self.assertRaises(ValueError):w.style({"action":"fit_anchor","enabled":1},2)

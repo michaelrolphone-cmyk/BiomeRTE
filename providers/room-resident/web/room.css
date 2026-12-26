@@ -472,3 +472,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #wardrobe-fit-scale .style-row{gap:8px;margin:5px 0;min-height:44px}#wardrobe-fit-scale .style-row[hidden]{display:none}#wardrobe-fit-scale input{min-width:0;max-width:100%;width:0;flex:1;font-size:16px}#wardrobe-fit-scale button{min-height:44px;flex:none}#wardrobe-scale-note,#wardrobe-scale-status,#wardrobe-scale-effective{overflow-wrap:anywhere;font-size:13px}
 
 .fit-dimension-group{margin:8px 0;padding:8px;border:1px solid var(--line,#38424a);border-radius:8px}.fit-dimension-group[hidden],.fit-default-actions[hidden]{display:none}.fit-dimension-group h4{margin:0 0 6px}.fit-default-actions{display:flex;flex-wrap:wrap;gap:5px}.fit-default-actions button{flex:1 1 135px;white-space:normal;min-width:0;min-height:44px}.fit-default-actions p{flex-basis:100%;font-size:12px;overflow-wrap:anywhere;margin:4px 0}
+
+.fit-anchoring{min-height:44px;justify-content:flex-start;gap:9px}.fit-anchoring input{width:24px;height:24px;flex:none;margin:0}.fit-anchoring+#fit-anchor-help{font-size:13px;overflow-wrap:anywhere}
