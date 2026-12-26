@@ -19,6 +19,27 @@ class RentedStill(unittest.TestCase):
         self.key="b"*32
         self.job=self.jobs.queue_photo(self.db,self.uid,dict(requestId=self.key,variant="rendered"))
         self.folder=self.jobs.folder(self.key)
+    def test_direct_owner_rented_selection_is_atomic_for_original_and_result(self):
+        from mflux_jobs import local_image_work_pending
+        self.jobs.stop_job(self.key)
+        spec=dict(requestId="d"*32,variant="rendered",stackMode="override",adapterStack=[],photoBackend="rented-cuda",promptText="Different test")
+        j=self.jobs.manual_transform(self.db,self.uid,spec)
+        self.assertEqual(j["executionBackend"],"rented");self.assertEqual(j["photoRentalRequestId"],j["id"])
+        self.assertEqual(j["requestedPhotoBackend"],"rented-cuda");self.assertEqual(j["prompt"],"Different test")
+        self.assertEqual(photo_transform.worker_mode(j),"remote-photo")
+        self.assertFalse(local_image_work_pending(self.data));self.assertEqual(self.jobs.manual_transform(self.db,self.uid,spec)["id"],j["id"])
+        with self.assertRaisesRegex(ValueError,"receipt conflict"):self.jobs.manual_transform(self.db,self.uid,dict(spec,photoBackend="local"))
+        resultid="e"*32;capture(self.db,self.data,resultid)
+        plan=json.loads(self.db.execute("SELECT recipe FROM renders WHERE id=?",(resultid,)).fetchone()[0])
+        plan.update(variant="photorealistic",sourceCaptureId=self.uid,sourceVariant="rendered")
+        self.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan),resultid));self.db.commit()
+        result_path=roll.gallery(self.data)/(resultid+".jpg")
+        Image.new("RGB",(16,16),"blue").save(result_path)
+        rendered=self.jobs.manual_transform(self.db,resultid,dict(spec,requestId="f"*32,variant="result"))
+        self.assertEqual(rendered["sourceCaptureId"],resultid);self.assertEqual(rendered["sourceVariant"],"result")
+        self.assertEqual((self.jobs.folder(rendered["id"])/"input.jpg").read_bytes(),result_path.read_bytes())
+        self.assertTrue(rendered["describeScene"]);self.assertEqual(rendered["executionBackend"],"rented")
+        self.assertTrue((roll.gallery(self.data)/(self.uid+".jpg")).exists());self.assertTrue(result_path.exists())
     def test_queued_switch_is_idempotent_and_no_local_gate(self):
         request="c"*32
         layout={k:self.job.get(k) for k in ("prompt","adapterStack","seed","width","height","sourceCaptureId")}

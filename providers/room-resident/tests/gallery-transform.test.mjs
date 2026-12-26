@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {setTimeout as wait} from 'node:timers/promises';
-import {mountGallery,transformDetail} from '../web/gallery.js';
+import {mountGallery,transformDetail,mediaRequestId} from '../web/gallery.js';
 class Element {
  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.className='';this.textContent='';this.hidden=false;this.style={};this.classList={toggle:()=>{}}}
  append(...items){this.children.push(...items)}
@@ -124,3 +124,21 @@ item.transformJobs=[{id:'f'.repeat(32),sourceVariant:'rendered',status:'waiting'
 assert.equal(ids['media-transform-rent'].hidden,false);await ids['media-transform-rent'].onclick();
 const sentRent=JSON.parse(requests.filter(x=>x.path.endsWith('/transform-rent')).at(-1).opts.body);assert.equal(sentRent.jobId,'f'.repeat(32));assert.match(sentRent.requestId,/^[a-f0-9]{32}$/);assert.equal(ids['media-transform-rent'].hidden,true);
 console.log('PASS owner-selected waiting photo handoff, no duplicate rental control');
+
+for(const name of ['media-photo-inference','media-photo-source','media-photo-backend','media-photo-backend-note'])ids[name]=new Element(name);
+item.transformJobs=[];item.variant='photorealistic';item.preRender=false;item.status='ready';item.variants={raw:false,rendered:false,result:true};
+const direct=mountGallery(api);await direct.setActive(true);direct.open(id);await wait(15);
+assert.equal(ids['media-photo-inference'].hidden,false);
+assert.equal(ids['media-photo-source'].value,id+':result');assert.equal(ids['media-photo-backend'].value,'local');
+ids['media-photo-backend'].value='rented-cuda';ids['media-photo-backend'].onchange();
+assert(ids['media-transform'].textContent.includes('rented GPU'));await ids['media-transform'].onclick();
+let directBody=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(directBody.variant,'result');assert.equal(directBody.photoBackend,'rented-cuda');assert.match(directBody.requestId,/^[a-f0-9]{32}$/);
+assert.match(mediaRequestId(),/^[a-f0-9]{32}$/);
+item.transformJobs=[];item.variant='view-capture';item.variants={raw:true,rendered:true,result:false};direct.open(id,'raw');await wait(15);
+assert.equal(ids['media-photo-backend'].value,'local');assert.equal(ids['media-photo-source'].value,id+':raw');
+ids['media-photo-source'].value=id+':rendered';ids['media-photo-source'].onchange();
+ids['media-photo-backend'].value='rented-cuda';ids['media-photo-backend'].onchange();await ids['media-transform'].onclick();
+directBody=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);
+assert.equal(directBody.variant,'rendered');assert.equal(directBody.photoBackend,'rented-cuda');
+console.log('PASS direct Mac/rented backend selection before submission for raw, ray and completed result');
