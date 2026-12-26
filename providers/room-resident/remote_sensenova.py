@@ -546,19 +546,23 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
                     continue
 
 
-def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False,migrate_from=None,migration_id=None,min_gpu_ram=None):
+def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False,migrate_from=None,migration_id=None,min_gpu_ram=None,gpu_names=None,max_rate=None):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
     from sensenova_migrate import collect,install,qualified,retire_source,session as migration_source
     migration=None;admission_lock=None
+    if gpu_names is not None and (offer_id is not None or not isinstance(gpu_names,list) or not gpu_names or any(not isinstance(n,str) or not n.strip() for n in gpu_names)):raise ValueError("Choose provider GPU names only for atomic price selection")
+    if max_rate is not None:
+        import math
+        if offer_id is not None or type(max_rate) not in (int,float) or not math.isfinite(max_rate) or max_rate<=0:raise ValueError("Invalid authorized GPU price")
     if migrate_from is not None:
-        if migration_id is None or offer_id is None or not qualify_persistent:raise ValueError("Migration requires a durable request ID, exact offer and full public qualification")
+        if migration_id is None or (offer_id is None and (gpu_names is None or max_rate is None)) or not qualify_persistent:raise ValueError("Migration needs a durable ID, exact offer or explicitly authorized model/price selection, and full public qualification")
         old_path,old_state,old_lease=migration_source(data,migrate_from)
         if context_tokens is not None and context_tokens!=old_state.get("contextTokens"):raise ValueError("Migration cannot silently change the authorized context size")
         context_tokens=old_state.get("contextTokens");key=check_id(migration_id)
         if key==migrate_from:raise ValueError("Source and destination session must differ")
-        migration=dict(sourceSession=migrate_from,sourceInstance=old_lease["id"],requestId=key,offerId=offer_id,rate=rate)
+        migration=dict(sourceSession=migrate_from,sourceInstance=old_lease["id"],requestId=key,offerId=offer_id,rate=rate,gpuNames=gpu_names,maxRate=max_rate)
     elif migration_id is not None:raise ValueError("Migration request ID needs a source session")
     source_manifest,bundle=repair.source_bundle(__file__,PUBLIC_BUNDLE) # committed/pushed bytes, before any rental
     attempt=uuid.uuid4().hex
@@ -576,6 +580,8 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
     if min_gpu_ram is not None:
         if type(min_gpu_ram) is not int or min_gpu_ram<8000:raise ValueError("Invalid authorized GPU memory")
         profile["quotePolicy"]["minGpuRam"]=min_gpu_ram
+    if gpu_names is not None:profile["quotePolicy"]["gpuNames"]=gpu_names
+    if max_rate is not None:profile["quotePolicy"]["maxRate"]=max_rate
     state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt,retainDiskControl=True)
     if migration:state["migration"]=migration
     atomic_json(path/"session.json",state)
@@ -1021,7 +1027,7 @@ def main():
     selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
-    parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int)
+    parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float)
     args=parser.parse_args()
     if args.adopt:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
@@ -1031,5 +1037,5 @@ def main():
         print(json.dumps(request_compute(args.data,args.pause_compute or args.resume_compute,"stopped" if args.pause_compute else "running")));return
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
-    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent,migrate_from=args.migrate_from,migration_id=args.migration_id,min_gpu_ram=args.min_gpu_ram))
+    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent,migrate_from=args.migrate_from,migration_id=args.migration_id,min_gpu_ram=args.min_gpu_ram,gpu_names=args.gpu_name,max_rate=args.max_rate))
 if __name__=="__main__":main()

@@ -22,7 +22,7 @@ packages={}
 for package in ("libc6","libstdc++6","libgomp1","cuda-cudart-12-8","libcublas-12-8"):
  p=subprocess.run(["dpkg-query","-W","-f=${Version}",package],capture_output=True,text=True)
  packages[package]=p.stdout.strip() if p.returncode==0 else None
-print(json.dumps({"cc":cc,"nvcc":out("nvcc","--version"),"cxx":out("c++","--version").splitlines()[0],"arch":platform.machine(),"glibc":out("getconf","GNU_LIBC_VERSION"),"packages":packages},sort_keys=True))
+print(json.dumps({"cc":cc,"nvcc":out("nvcc","--version"),"cxx":out("c++","--version").splitlines()[0],"arch":platform.machine(),"glibc":out("getconf","GNU_LIBC_VERSION"),"nativeTarget":out("c++","-march=native","-Q","--help=target","-x","c++","-c","/dev/null","-o","/dev/null"),"packages":packages},sort_keys=True))
 '''
 def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()
 def digest(path):
@@ -31,8 +31,8 @@ def digest(path):
 def fingerprint():
  return json.loads(subprocess.check_output([sys.executable,"-c",FINGERPRINT_CODE],text=True))
 def identity_key(identity):
- if not isinstance(identity,dict) or set(identity)!={"cc","nvcc","cxx","arch","glibc","packages"}:raise ValueError("Invalid public build ABI identity")
- if not re.fullmatch(r"\d+",str(identity["cc"])) or any(not isinstance(identity[k],str) or not identity[k] for k in ("nvcc","cxx","arch","glibc")):raise ValueError("Incomplete public build ABI identity")
+ if not isinstance(identity,dict) or set(identity)!={"cc","nvcc","cxx","arch","glibc","nativeTarget","packages"}:raise ValueError("Invalid public build ABI identity")
+ if not re.fullmatch(r"\d+",str(identity["cc"])) or any(not isinstance(identity[k],str) or not identity[k] for k in ("nvcc","cxx","arch","glibc","nativeTarget")):raise ValueError("Incomplete public build ABI identity")
  if not isinstance(identity["packages"],dict):raise ValueError("Invalid public ABI package evidence")
  return hashlib.sha256(canonical({"runtime":RUNTIME_REV,"identity":identity})).hexdigest()
 

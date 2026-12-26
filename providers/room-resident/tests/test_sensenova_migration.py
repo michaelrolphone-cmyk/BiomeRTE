@@ -8,7 +8,7 @@ import vast_compute as vast
 
 def sha(b):return hashlib.sha256(b).hexdigest()
 def row(b):return dict(size=len(b),sha256=sha(b))
-IDENTITY={"cc":"61","nvcc":"cuda12.8","cxx":"gcc13","arch":"x86_64","glibc":"glibc 2.39","packages":{"libc6":"2.39"}}
+IDENTITY={"cc":"61","nvcc":"cuda12.8","cxx":"gcc13","arch":"x86_64","glibc":"glibc 2.39","nativeTarget":"gcc exact target features","packages":{"libc6":"2.39"}}
 
 def local_send(_ssh,command,data=None,timeout=180,phase=None):
  p=subprocess.run(["bash","-c",command],input=data,capture_output=True,timeout=timeout)
@@ -27,6 +27,7 @@ class Migration(unittest.TestCase):
    (folder/"manifest.json").write_text(json.dumps(manifest))
    self.assertFalse(cache.activate(root,{**IDENTITY,"cc":"86"}))
    self.assertFalse(cache.activate(root,{**IDENTITY,"glibc":"glibc 2.40"}))
+   self.assertFalse(cache.activate(root,{**IDENTITY,"nativeTarget":"different CPU ISA"}))
    self.assertTrue(cache.activate(root,IDENTITY))
    for stage,(name,relative) in cache.BUILD_FILES.items():
     self.assertEqual((root/relative).read_bytes(),(folder/name).read_bytes())
@@ -91,12 +92,13 @@ class Migration(unittest.TestCase):
    fake=Mock();fake.stop=threading.Event();fake.read.return_value=None
    source_state=dict(contextTokens=None)
    with patch.object(migrate,"session",return_value=(data,source_state,dict(id=77))),patch.object(migrate,"collect",side_effect=vast.CloudUnavailable("source transfer interrupted")) as collect,patch.object(remote.repair,"source_bundle",return_value=({"files":{}},b"")),patch.object(remote.vast,"Lease",return_value=fake),patch.object(remote.vast,"shared_stop_fact",return_value=None):
-    result=remote.start(data,123,.05,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000)
+    result=remote.start(data,None,None,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000,gpu_names=["Titan Xp"],max_rate=.045)
     self.assertEqual(result,dest);collect.assert_called_once();fake.create.assert_not_called()
     p=remote.sessions(data)/dest;state=json.loads((p/"session.json").read_text())
     self.assertEqual(state["status"],"migration-blocked");self.assertEqual(state["profile"]["quotePolicy"]["minGpuRam"],12000)
+    self.assertEqual(state["profile"]["quotePolicy"]["selection"],"lowest-rate");self.assertEqual(state["profile"]["quotePolicy"]["gpuNames"],["Titan Xp"]);self.assertEqual(state["profile"]["quotePolicy"]["maxRate"],.045)
     (p/"vast-lease.json").write_text("{}")
     with self.assertRaisesRegex(ValueError,"no second contract"):
-     remote.start(data,123,.05,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000)
+     remote.start(data,None,None,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000,gpu_names=["Titan Xp"],max_rate=.045)
     fake.create.assert_not_called()
 if __name__=="__main__":unittest.main()
