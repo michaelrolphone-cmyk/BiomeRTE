@@ -14,7 +14,7 @@ FPS = 24
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
           'objects','grip','quiltSurface','platform','motionTrack','ringLight','roomInventoryVersion','toolContact',
-          'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes','jointOffsets','nativeBodyPose','nativeBodyPosture')
+          'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')
 
 
 def exposure(frame, action, digest, models):
@@ -35,7 +35,7 @@ def exposure(frame, action, digest, models):
 
 # A recording uses the observed simulation timeline, independent of the body slot.
 # Deltas avoid copying an entire motion track or object layout for each frame.
-MOTION_FIELDS=('action','target','actionId','progress','moving','walkSegment','joints','directArticulation','directExpression','policyBodyPose',
+MOTION_FIELDS=('action','target','actionId','progress','moving','walkSegment','joints',
                'performed','sequence','motor','hairMotion','fitDelta','fitHand','fitMotion',
                'roomTarget','lampTarget','expressionTarget','expressionStrengthTarget',
                'faceChannelsTarget','makeupTarget','makeupLayersTarget','makeupStrokesTarget','touch')
@@ -92,7 +92,7 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified','wanWindowPolicy','rayKeyframes','wanMemoryMode','wanOomFallback') if key in plan},
+                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
