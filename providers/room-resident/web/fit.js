@@ -183,7 +183,7 @@ function gestureId(){
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
 }
 const promptText='Hold fabric, drag it into place, then release.';
-const missed='No fabric there. Try a fold or a hem.';
+const missed='No fabric there. Try an exposed cloth surface.';
 const framing='Framing the live view…';
 const holding='Holding fabric. Release to let it settle.';
 const checking='Checking for fabric…';
