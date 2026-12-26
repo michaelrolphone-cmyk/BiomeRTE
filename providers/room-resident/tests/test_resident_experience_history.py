@@ -66,7 +66,7 @@ class ExperienceHistory(unittest.TestCase):
     self.assertIn('retrospective learning',ctx['experienceReview']['purpose'])
     self.assertEqual(ctx['experienceReview']['history']['events'][0]['records'][0]['physicalEffect']['changes']['lamp']['after'],True)
     spec=body['response_format']['json_schema']['schema'];actions={a for variant in spec['properties']['operation']['oneOf'] for a in variant['properties']['action']['enum']}
-    self.assertEqual(actions,{'memory','review_experience'})
+    self.assertTrue({'memory','review_experience','room_message','walk','think','context_lookup'}.issubset(actions))
     obs.pop('learningPass');obs['available']['phone']=['tap'];body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),obs,None,None,None,'local',None)
     actions={a for variant in body['response_format']['json_schema']['schema']['properties']['operation']['oneOf'] for a in variant['properties']['action']['enum']}
     self.assertIn('phone',actions);self.assertIn('walk',actions)

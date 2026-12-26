@@ -86,8 +86,8 @@ class Continuity(unittest.TestCase):
             intention=dict(description='Search the desk',sourceMessageIds=[second])),self.snapshot(4),1,'a',5)
         wm.apply(self.mind,dict(retireIntentions=[plan]),self.snapshot(6),2,'b',7)
         requests=brain.resident_context(self.snapshot(8))['ownerRequests']
-        self.assertIsNone(requests['current'])
-        self.assertIn('outcome unspecified',requests['lastSetAside']['planStatus'])
+        self.assertEqual(requests['current']['ids'],[second])
+        self.assertIn('outcome unspecified',requests['current']['planStatus'])
         self.assertEqual(requests['other'][0]['ids'],[first])
         obs=self.snapshot(9)
         def mark(state,snapshot,t):
@@ -129,10 +129,10 @@ class Continuity(unittest.TestCase):
         send=self.w.resident_correspondence
         message=dict(action='text',text='Echo')
         self.assertTrue(send(message,observation,3,operation='a')['ok'])
-        self.assertFalse(send(message,observation,4,operation='race')['ok'])
+        self.assertTrue(send(message,observation,4,operation='race')['ok'])
         self.assertTrue(send(message,self.snapshot(4.1),4.2,operation='follow-up')['ok'])
 
-    def test_retrospective_pass_leaves_incoming_message_for_live_thought(self):
+    def test_retrospective_pass_perceives_but_does_not_answer_message(self):
         mid=self.w.inbox('Are you there?', 'new-question',time.time())
         stop=threading.Event()
         service=SimpleNamespace(world=self.w,data=self.root,brain={},stop=stop,epoch=1,
@@ -153,5 +153,6 @@ class Continuity(unittest.TestCase):
             finally:stop.set();worker.join(3)
         self.assertFalse(worker.is_alive())
         self.assertEqual(self.mind['decisions'][0]['result'],'experience reviewed')
-        self.assertEqual(observations[1]['incomingMessages'][0]['id'],mid)
-        self.assertLess(self.w.s['readThrough'],mid)
+        self.assertEqual(observations[1]['incomingMessages'],[])
+        self.assertIn(mid,observations[1]['roomTurns']['unlinkedIncomingIds'])
+        self.assertEqual(self.w.s['readThrough'],mid)

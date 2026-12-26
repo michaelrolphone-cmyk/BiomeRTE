@@ -1986,11 +1986,11 @@ def resident_context(observation):
         active={k:o[k] for k in ('actionId','action','target','progress','moving','sequence') if k in o}
         link=mind.get('workingMemory',{}).get('operations',{}).get(o['actionId'])
         if link:
-            active.update(intentionId=link['intentionId'],operationAction=link.get('action'))
+            active.update(intentionId=link.get('intentionId'),operationAction=link.get('action'))
         o['ongoingAction']=active
     o['ownerRequests']=context_data.request_projection(resident_working_memory.request_view(mind,o),depth)
     o['workingMemory']=resident_working_memory.inference_view(mind,depth)
-    o['conversation']=o.get('conversation',[])[-6:]
+    o['conversation']=o.get('conversation',[])
     # The model needs the latest real attempt and its target, not a stale
     # last-dispatched task step repeated after an executor rejection.
     o['actionFeedback']=context_data.action_evidence(mind)
@@ -2013,10 +2013,10 @@ def resident_context(observation):
     # represented by its actual callable actions instead of prompt payloads.
     # Conversation history and inputs contain actual channel/sender/recipient
     # identity; duplicate message bodies were removed by correspondence().
-    o['conversation']=o.get('conversation',[])[-6:]
+    o['conversation']=o.get('conversation',[])
     o['recent']=o.get('recent',[])[-6:]
     if isinstance(o.get('memories'),list):
-        o['memories']=[{k:m[k] for k in ('id','title','kind','note') if k in m} for m in o['memories'][:4]]
+        o['memories']=[{k:m[k] for k in ('id','title','kind','note') if k in m} for m in o['memories']]
     if o.get('placement'):
         # Original supports need not be listed twice; preserve changes and
         # every concrete selectable object in available.move_object.
@@ -2039,6 +2039,9 @@ def resident_context(observation):
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','recording','lastRecording','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
+    import resident_continuity
+    o['continuity']=resident_continuity.view(mind)
+    keep.add('continuity')
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2106,26 +2109,18 @@ def resident_learning_context(world,context,topic,depth):
 def resident_payload(config,observation,eyes,photo,screen,instance,service):
     import resident_interface,thought_budget
     observation=resident_context(observation)
-    actions=observation['available']
-    if observation.get('learningPass'):
-        # This inference is the requested retrospective worker, not another
-        # actor on the live device. Preserve the current request, actual history,
-        # model-owned goals and recalled lessons; unrelated live meshes and
-        # screenshots belong to the other simultaneously available decisions.
-        keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome','activityContinuity','mediaCatalog','latestMedia','rendering'}
-        keep.add('ongoingAction')
-        observation={k:v for k,v in observation.items() if k in keep}
-        actions={'memory':['save','revise','recall'],'review_experience':[]}
-        observation['available']=actions
-    if observation.get('thinkingDepth')=='critical' and not observation.get('learningPass'):
-        actions=dict(actions,review_progress=[])
-        observation['available']=actions
+    actions=dict(observation['available'],think=[],context_lookup=[])
+    if observation.get('thinkingDepth')=='deep' or observation.get('learningPass'):
+        actions['review_experience']=[]
+    if observation.get('thinkingDepth')=='critical':
+        actions['review_progress']=[]
+    observation['available']=actions
     observation['capabilityEffects']=resident_interface.capability_effects(actions)
     depth=observation.get('thinkingDepth','reflect')
     if depth not in RESIDENT_DEPTHS:depth='reflect'
     data=getattr(service,'data',None)
     package=(observation.get('android') or {}).get('package')
-    if package and not observation.get('learningPass'):
+    if package:
         try:
             owner_app=resident_interface.read_owner_app_instructions(data).get(package)
         except (ValueError,OSError):
@@ -2136,7 +2131,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
     content=[]
-    if config.get('vision') and not observation.get('learningPass'):
+    if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
             if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
         if screen and 'phone' in actions:
@@ -2184,15 +2179,22 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                 body,context=resident_wire(body,guide,context,content)
                 capacity,prompt=thought_budget.measure(body)
                 history=(context.get('experienceReview') or {}).get('history')
+                target=capacity-thought_budget.FINAL_RESERVE
                 if history:
                     entries=history['events']
-                    target=capacity-pool.quick_need-body.get('thinking_budget_tokens',0)-thought_budget.FINAL_RESERVE
                     while prompt>target and len(entries)>1:
                         import resident_experience
                         entries=resident_experience.trim_review(history,max(1,len(entries)//2))
                         b['observation']['experienceReview']['history']=history
                         body,context=resident_wire(body,guide,context,content)
                         capacity,prompt=thought_budget.measure(body)
+                import resident_continuity
+                while prompt>target:
+                    removed=resident_continuity.omit_details(context,(prompt-target)*4)
+                    if not removed:break
+                    body,context=resident_wire(body,guide,context,content)
+                    capacity,prompt=thought_budget.measure(body)
+                b['observation']['transportObservedMessageIds']=resident_continuity.visible_message_bodies(context)
                 return body,guide,context,content,capacity,prompt
             candidate=build(bundle)
             while True:
@@ -2964,12 +2966,10 @@ def loop(service):
                 purpose.resident_event(world.s,dict(kind='thought feedback',attention=topic,observation=reason,at=now,confidence='observed failure'))
                 world.persist()
                 return
-            # Retrospective learning can read history without consuming the
-            # conversational signal for a thought that can actually answer.
-            if not observation.get('learningPass'):
-                import resident_turns
-                world.acknowledge_room_observation(observation.get('incomingMessages',[]))
-                resident_turns.apply(mind,decision,observation)
+            import resident_turns
+            visible=observation.get('transportObservedMessageIds')
+            world.acknowledge_room_observation([m for m in observation.get('incomingMessages',[]) if visible is None or m.get('id') in visible],thought=ticket,now=now)
+            resident_turns.apply(mind,decision,observation)
             import resident_working_memory
             intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
             updates={}
@@ -3007,13 +3007,18 @@ def loop(service):
             # Cognitive notes are independent of the physical capability selected.
             # A rejected action, occupied hand or stale view cannot erase them.
             memory_only=decision.get('action')=='memory'
-            review_only=decision.get('action') in ('review_experience','review_progress')
+            review_only=decision.get('action') in ('review_experience','review_progress','think')
             media_query=decision.get('action')=='media_status'
+            context_query=decision.get('action')=='context_lookup'
             note_decision={k:decision.pop(k) for k in ('note','remember') if k in decision}
             if memory_only:
                 note_decision.update(action='memory',target=decision.get('target',''))
             try:
-                if media_query:
+                if context_query:
+                    receipt=world.query_context(decision.get('target'))
+                    thought.update(result='context recalled',feedback=receipt)
+                    purpose.resident_event(world.s,dict(kind='context lookup result',eventId=ticket,thoughtId=ticket,action='context_lookup',observation='Existing local context recalled',confidence='observed',at=now,contextReceipt=receipt))
+                elif media_query:
                     receipt=world.query_media_status(decision.get('target'))
                     thought.update(result='media status observed',feedback=receipt)
                     purpose.resident_event(world.s,dict(kind='media status result',eventId=ticket,thoughtId=ticket,operation=receipt['sourceCaptureId'],action='media_status',observation='Capture '+receipt['receiptStatus']+'; '+receipt['processingStage'],confidence='observed',at=now,mediaReceipt=receipt))
@@ -3030,14 +3035,14 @@ def loop(service):
                     decision=world.resolve_media_decision(decision)
                     current=world.device.current(now) if world.device.live_observation() and (world.device.ui or {}).get('blocked')!='unavailable' else device
                     decision['view']=android.decision_view(device,current,decision,resident=True)
-                if not memory_only and not review_only and not media_query and decision['action'] in ('text','read'):
+                if not memory_only and not review_only and not media_query and not context_query and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual
                     # originating observation and all concurrent body state.
                     action=uuid.uuid4().hex
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     receipt=world.resident_correspondence(decision,observation,now,operation=action,intention=intention,thought=ticket)
                     thought.update(operation=action,result='delivered' if receipt['ok'] else 'not executed',feedback=receipt)
-                elif not memory_only and not review_only and not media_query:
+                elif not memory_only and not review_only and not media_query and not context_query:
                     action=world.begin(decision,now,resident=True,observed_android=device)
                     resident_working_memory.link_operation(mind,intention,action,ticket,decision.get('action'))
                     thought.update(operation=action,result='started')

@@ -40,7 +40,7 @@ def clear_history(data, selected=None):
         db.execute('BEGIN IMMEDIATE')
         tables=[]
         if 'notes' in chosen: tables.extend(NOTE_TABLES)
-        if 'conversation' in chosen: tables.append('messages')
+        if 'conversation' in chosen: tables.extend(('messages','room_reply_links','room_message_provenance','room_perception','room_perception_legacy','room_operation_receipts'))
         if 'thoughts' in chosen: tables.append('receipts')
         if 'notes' in chosen or 'thoughts' in chosen: tables.extend(('resident_experience_skill_links','resident_experience_events'))
         if 'logs' in chosen: tables.extend(('journal','model_calls'))
@@ -67,6 +67,15 @@ def clear_history(data, selected=None):
                 wm.pop(key,None)
             if wm:wm['inputs']={}
             for item in wm.get('intentions',{}).values():item.pop('sources',None)
+            # Prevent old message IDs from rebinding after a transcript reset.
+            continuity=mind.get('continuity') or {}
+            for item in continuity.get('items',{}).values():item.pop('sourceMessageIds',None)
+            for record in continuity.get('history',[]):
+                if isinstance(record.get('record'),dict):record['record'].pop('sourceMessageIds',None)
+                if isinstance(record.get('proposal'),dict):record['proposal'].pop('sourceMessageIds',None)
+            for entries in continuity.get('alternatives',{}).values():
+                for record in entries:
+                    if isinstance(record.get('proposal'),dict):record['proposal'].pop('sourceMessageIds',None)
         if 'thoughts' in chosen:
             for key in THOUGHT_KEYS: state.pop(key,None)
             state.update(activity=None, intent='', last='', turns=0, photoId=None, time=time.time())

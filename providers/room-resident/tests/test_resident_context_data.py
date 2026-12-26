@@ -15,7 +15,7 @@ class ContextFacts(unittest.TestCase):
         mind={'workingMemory':{'intentions':{'old':dict(description='old premise',created=1,outcomeCount=453),'new':dict(description='new thought',created=2)}} ,'decisions':[{'intentionId':'new'}]}
         q=wm.inference_view(mind,'quick')
         self.assertEqual(q['currentlySelectedIntentions'][0]['description'],'new thought')
-        self.assertNotIn('description',q['historicalIntentions'][0])
+        self.assertEqual(q['historicalIntentions'][0]['description'],'old premise')
         self.assertEqual(wm.inference_view(mind,'deep')['historicalIntentions'][0]['description'],'old premise')
         self.assertEqual(mind['workingMemory']['intentions']['old']['description'],'old premise')
     def test_evidence(self):

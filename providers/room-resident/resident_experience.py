@@ -286,7 +286,8 @@ def _continuity_row(seq,obj):
         if obj.get(k) is not None:row[k]=obj[k]
     feedback=obj.get('feedback')
     if isinstance(feedback,str) and feedback:row['feedback']=feedback
-    if obj.get('mediaReceipt'):row['mediaReceipt']=obj['mediaReceipt']
+    for receipt in ('mediaReceipt','conversationReceipt','contextReceipt'):
+        if obj.get(receipt):row[receipt]=obj[receipt]
     params=obj.get('parameters') or {}
     if isinstance(params,dict):
         safe={k:v for k,v in params.items() if k not in ('note','text','remember','reflection','intent','joints','faceChannels','makeupLayers','room','steps')}

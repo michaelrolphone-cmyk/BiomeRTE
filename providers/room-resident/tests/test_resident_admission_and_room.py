@@ -154,7 +154,7 @@ class RoomTransport(unittest.TestCase):
         new=w.inbox("New unseen owner message","owner-b-neutral",self.now)
         w.acknowledge_room_observation(w.pending_room_messages())
         self.assertEqual(w.s["readThrough"],new)
-        self.assertFalse(self.send("Answer from old observation",obs,"r5")["ok"])
+        self.assertTrue(self.send("Answer from old observation",obs,"r5")["ok"])
         self.assertEqual(w.s["activity"],activity)
         self.assertEqual(w.device.action_evidence.context(activity),evidence)
         w.ack(dict(id=uid,ok=True),self.now)

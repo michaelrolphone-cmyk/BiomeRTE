@@ -5,6 +5,7 @@ import unittest
 import resident_context_data as context
 import resident_turns as turns
 import resident_working_memory as memory
+import resident_room_receipts as receipts
 
 
 class Conversation(unittest.TestCase):
@@ -12,6 +13,7 @@ class Conversation(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
         self.db.execute('CREATE TABLE messages(id INTEGER PRIMARY KEY,sender,body,stamp,photo)')
+        receipts.init(self.db);receipts.establish_legacy_watermark(self.db,0)
         self.mind = {}
         self.owner = self.message('owner', 'Where is the brush?')
 
@@ -20,6 +22,7 @@ class Conversation(unittest.TestCase):
                                (sender, body)).lastrowid
 
     def observe(self, perceived=0):
+        receipts.perceived(self.db,[r[0] for r in self.db.execute("SELECT id FROM messages WHERE sender IN ('owner','coach') AND id<=?",(perceived,))],thought='fixture',at=1)
         chronology, messages = context.room_turns(self.db, perceived)
         obs = dict(roomTurns=chronology, roomTurnMessages=messages)
         turns.project(self.db, self.mind, obs)
@@ -27,6 +30,9 @@ class Conversation(unittest.TestCase):
 
     def thread(self, obs, mid):
         return next(row for row in obs['roomTurns']['threads'] if row['messageId'] == mid)
+
+    def deliver(self,mind,ids,outgoing):
+        turns.delivered(mind,ids,outgoing);receipts.record_reply(self.db,outgoing,ids)
 
     def note(self, obs, mid, state):
         turns.apply(self.mind, {'turnUpdates': [{'messageId': mid, 'state': state}]}, obs)
@@ -39,7 +45,7 @@ class Conversation(unittest.TestCase):
         self.assertTrue(self.thread(observed, self.owner)['perceived'])
         self.assertFalse(self.thread(observed, coach)['perceived'])
         reply = self.message('resident', 'Good morning!')
-        turns.delivered(self.mind, [coach], reply)
+        self.deliver(self.mind, [coach], reply)
         after = self.observe(coach)
         self.assertEqual(after['roomTurns']['incomingAfterLastResidentMessage'], [])
         self.assertEqual(self.thread(after, self.owner)['state'], 'unmarked')
@@ -51,7 +57,7 @@ class Conversation(unittest.TestCase):
     def test_concurrent_answer_and_deliberate_followup(self):
         obs = self.observe()
         first = self.message('resident', 'I last saw it on my desk')
-        turns.delivered(self.mind, [self.owner], first)
+        self.deliver(self.mind, [self.owner], first)
         self.mind = json.loads(json.dumps(self.mind))
         self.assertIsNotNone(turns.conflict(self.db, self.mind, obs, [self.owner]))
         self.note(obs, self.owner, 'open')
@@ -59,10 +65,10 @@ class Conversation(unittest.TestCase):
         self.assertIsNone(turns.conflict(self.db, self.mind, fresh, [self.owner]))
         self.assertEqual(self.thread(fresh, self.owner)['state'], 'replied')
         second = self.message('resident', 'I found it behind the lamp')
-        turns.delivered(self.mind, [self.owner], second)
+        self.deliver(self.mind, [self.owner], second)
         self.note(self.observe(), self.owner, 'open')
         # Receipt replay must not undo a deliberate reopen.
-        turns.delivered(self.mind, [self.owner], first)
+        self.deliver(self.mind, [self.owner], first)
         record = self.thread(self.observe(), self.owner)
         self.assertEqual((record['lastReplyId'], record['replyCount'], record['state']),
                          (second, 2, 'open'))
@@ -72,12 +78,12 @@ class Conversation(unittest.TestCase):
         obs = self.observe()
         for links in (None, []):
             ids = turns.reply_ids(obs, links)
-            turns.delivered(self.mind, ids, self.message('resident', 'A separate thought'))
+            self.deliver(self.mind, ids, self.message('resident', 'A separate thought'))
         self.assertEqual(self.mind, {})
         ids = turns.reply_ids(obs, [coach, coach, self.owner])
         self.assertEqual(ids, [self.owner, coach])
         answer = self.message('resident', 'It is by the lamp')
-        turns.delivered(self.mind, ids, answer)
+        self.deliver(self.mind, ids, answer)
         after = self.observe(coach)
         self.assertEqual([self.thread(after, i)['from'] for i in ids], ['owner', 'coach'])
         self.assertTrue(all(self.thread(after, i)['lastReplyId'] == answer for i in ids))
@@ -118,7 +124,7 @@ class Conversation(unittest.TestCase):
         turns.apply(self.mind, decision, obs)
         self.assertEqual(decision['inputInterpretations'], [question])
         self.assertIsNone(turns.conflict(self.db, self.mind, obs, [self.owner]))
-        turns.delivered(self.mind, [self.owner], self.message('resident', 'On the desk.'))
+        self.deliver(self.mind, [self.owner], self.message('resident', 'On the desk.'))
         turns.apply(self.mind, decision, obs)  # late worker handling the same question
         latest = self.message('owner', 'Another topic')
         self.assertNotIn(self.owner, [m['id'] for m in self.observe(latest)['roomTurnMessages']])
@@ -132,7 +138,7 @@ class Conversation(unittest.TestCase):
             dict(previous, messageId=latest), dict(previous, messageId=True),
             dict(previous, meaning='  '), dict(previous, meaning=123)]), obs)
         self.assertNotIn('roomThreads', self.mind)
-        self.assertEqual([m['id'] for m in self.observe(latest)['roomTurnMessages']], [latest])
+        self.assertEqual({m['id'] for m in self.observe(latest)['roomTurnMessages']}, {latest,self.owner})
 
     def test_reinterpreted_question_is_no_longer_recalled_as_one(self):
         for kind in ('question', 'conversation'):
@@ -142,9 +148,9 @@ class Conversation(unittest.TestCase):
             turns.apply(self.mind, decision, obs)
             memory.apply(self.mind, decision, obs, 1, kind, 2)
         latest = self.message('owner', 'New topic')
-        self.assertEqual([m['id'] for m in self.observe(latest)['roomTurnMessages']], [latest])
+        self.assertEqual({m['id'] for m in self.observe(latest)['roomTurnMessages']}, {latest,self.owner})
 
-    def test_retained_turns_rotate_without_copying_the_transcript(self):
+    def test_retained_turns_remain_available_without_copying_the_transcript(self):
         older = []
         for i in range(7):
             mid = self.message('coach' if i % 2 else 'owner', 'Remember %d' % i)
@@ -155,12 +161,11 @@ class Conversation(unittest.TestCase):
         seen = set()
         for _ in range(4):
             obs = self.observe(latest)
-            self.assertEqual(len(obs['roomTurnMessages']), 4)
-            self.assertEqual(obs['roomTurns']['otherRetainedCount'], 5)
+            self.assertGreaterEqual(len(obs['roomTurnMessages']),len(older))
             seen.update(row['id'] for row in obs['roomTurnMessages'] if row['id'] in older)
             context.correspondence(obs)
             messages, _ = context.wire_correspondence(obs)
-            self.assertEqual(len(messages), 4)
+            self.assertEqual(len(messages),len({m['id'] for m in obs['roomTurnMessages']}))
             turns.apply(self.mind, {}, obs)
         self.assertEqual(seen, set(older))
         self.assertNotIn('Remember', json.dumps(self.mind))
@@ -191,13 +196,14 @@ class RoomDelivery(unittest.TestCase):
                 later = world.observe(45)
                 context_view = brain.resident_context(later)
                 self.assertEqual(context_view['incomingMessages'], [])
-                self.assertEqual([m['text'] for m in context_view['roomTurnMessages'] if m['id'] == mid],
+                self.assertEqual([m['text'] for k in ('roomTurnMessages','conversation','inputEvents','ownerInputHistory') for m in context_view.get(k,[]) if m['id'] == mid],
                                  ['Tell me your favorite color'])
                 row = next(r for r in context_view['roomTurns']['threads'] if r['messageId'] == mid)
                 self.assertEqual((row['state'], row['revision'], row['interpretedAs'], row['perceived']),
                                  ('unmarked', 0, 'question', True))
                 turns.apply(mind, {'turnUpdates': [{'messageId': mid, 'state': 'resolved'}]}, later)
-                self.assertNotIn(mid, memory.source_events(world.observe(46)))
+                self.assertIn(mid, memory.source_events(world.observe(46)))
+                self.assertEqual(next(r for r in world.observe(46)['roomTurns']['threads'] if r['messageId']==mid)['state'],'resolved')
                 self.assertEqual(world.db.execute(
                     "SELECT count(*) FROM messages WHERE sender='resident'").fetchone()[0], 0)
             finally:

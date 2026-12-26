@@ -19,6 +19,8 @@ def obj(props,required=()):
 # It is descriptive data, not a plan, a restriction, or a claim that an action succeeded.
 ROOM_EFFECTS={
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
+    'think':('Consider or reflect without a physical operation.','No physical action or delivery claimed.'),
+    'context_lookup':('Recall an exact local reference: message:<id>, continuity:<id>, intention:<id>, request:<id>, memory:<id>, experience:<id>, operation:<id> or catalog:message:<afterId>/catalog:memory:<afterId> (start at 0, use nextAfter for more).','Returns the actual original local record; no external action.'),
     'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
     'review_progress':('Compare intended outcomes with actual effects and consider alternatives.','An advisory critical assessment is shared with other thoughts; no physical action or approval is needed.'),
     'sleep':('Rest while lying down.','Energy and clock change.'),
@@ -111,8 +113,6 @@ def schema(available,observation):
         props.update(fields or {});req.extend(required)
         variants.append(obj(props,req))
     look=appearance_schema(observation.get('lipRig'))
-    if observation.get('learningPass'):
-        available={'memory':['save','revise','recall'],'review_experience':[]}
     for action,targets in available.items():
         if action=='phone_result':continue
         if action=='phone':
@@ -128,10 +128,11 @@ def schema(available,observation):
             phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed file in mediaCatalog.syncedFiles (table rows follow columns if compacted). Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
-        elif action=='media_status':
+        elif action in ('media_status','context_lookup'):
             add(action,(),dynamic_target=True)
         elif action=='room_message':
             fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
+            fields['addressedTo']={'type':'array','items':enum(['owner','coach']),'description':'Optional intended participant(s); actual audience remains the Room.'}
             fields['replyToMessageIds']={'type':'array','items':{'type':'integer','minimum':1},
                 'description':'Optional incoming Room IDs this answer addresses. Omit to initiate conversation. The audience remains the Room.'}
             if (observation.get('roomAttachment') or {}).get('id'):
@@ -202,8 +203,7 @@ def schema(available,observation):
     import resident_working_memory
     import resident_turns
     cognitive=resident_working_memory.schema_fields()
-    if not observation.get('learningPass'):
-        cognitive['turnUpdates']=resident_turns.schema()
+    cognitive['turnUpdates']=resident_turns.schema()
     # Current request is a separate informational report, not a task
     # assignment, classification gate, or required focus for the action.
     required=[]

@@ -563,6 +563,10 @@ class World:
         now=now if now is not None else time.time()
         row=self.db.execute('SELECT data FROM state WHERE id=1').fetchone()
         self.s=json.loads(row[0]) if row else initial(now)
+        import resident_room_receipts
+        resident_room_receipts.init(self.db)
+        resident_room_receipts.establish_legacy_watermark(self.db,self.s['readThrough'])
+        resident_room_receipts.migrate_links(self.db,self.s.get('residentMind',{}))
         # Older databases may have an active movement or pending phone receipt.
         # Add only the room settings, retaining that action and its original ID.
         self.s.setdefault('room', ORIGINAL.copy())
@@ -688,17 +692,23 @@ class World:
         return self.db.execute("SELECT coalesce(max(id),0) FROM messages WHERE sender IN ('owner','coach')").fetchone()[0]
 
     def pending_room_messages(self):
-        rows=self.db.execute("SELECT id,sender,body,stamp FROM messages WHERE id>? AND sender IN ('owner','coach') ORDER BY id",(self.s['readThrough'],)).fetchall()
-        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3]} for r in rows]
+        import resident_room_receipts as receipts
+        rows=receipts.pending(self.db) if getattr(self,'autonomous_resident',False) else self.db.execute("SELECT id,sender,body,stamp FROM messages WHERE id>? AND sender IN ('owner','coach') ORDER BY id",(self.s['readThrough'],)).fetchall()
+        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],**receipts.message_metadata(self.db,r[0])} for r in rows]
 
-    def acknowledge_room_observation(self,messages):
-        # A successful model decision has received exactly this immutable snapshot.
-        # Never advance across a message that arrived after the snapshot.
+    def acknowledge_room_observation(self,messages,*,thought=None,now=None):
         if not messages:return
+        import resident_room_receipts as receipts
         mind=self.s.setdefault('residentMind',{});seen=mind.setdefault('ownerInputs',[])
+        actual=[]
         for m in messages:
-            if m['from']=='owner' and m['id'] not in seen:seen.append(m['id'])
-        self.s['readThrough']=max(self.s['readThrough'],max(m['id'] for m in messages))
+            if not isinstance(m,dict) or type(m.get('id')) is not int:continue
+            row=self.db.execute("SELECT sender FROM messages WHERE id=?",(m['id'],)).fetchone()
+            if not row or row[0] not in ('owner','coach') or m.get('from')!=row[0]:continue
+            actual.append(m['id'])
+            if row[0]=='owner' and m['id'] not in seen:seen.append(m['id'])
+        receipts.perceived(self.db,actual,thought,now)
+        if actual:self.s['readThrough']=max(self.s['readThrough'],max(actual))
 
     def owner_read(self):
         """The last owner instruction is independent of the shared read receipt."""
@@ -923,6 +933,46 @@ class World:
                 mediaReceipt=receipt))
         # Persist the observation and its checkpoint atomically.
         if changes:self.persist()
+
+    def query_context(self,selection):
+        import resident_continuity, resident_room_receipts
+        if not isinstance(selection,str) or ':' not in selection:raise ValueError('Use an exact context reference')
+        kind,_,ident=selection.partition(':')
+        with self.lock:
+            mind=self.s.get('residentMind',{})
+            wm=mind.get('workingMemory',{})
+            record=None
+            if kind=='message' and ident.isdecimal():
+                row=self.db.execute("SELECT id,sender,body,stamp,photo FROM messages WHERE id=?",(int(ident),)).fetchone()
+                if row:record=dict(id=row[0],**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]),**resident_room_receipts.message_metadata(self.db,row[0]))
+            elif kind=='catalog':
+                namespace,_,cursor=ident.partition(':')
+                if cursor.isdecimal() and namespace in ('message','memory'):
+                    if namespace=='message':
+                        rows=self.db.execute("SELECT id,sender,stamp FROM messages WHERE id>? ORDER BY id",(int(cursor),)).fetchall()
+                        items=[dict(id=r[0],time=r[2],**resident_room_receipts.message_metadata(self.db,r[0])) for r in rows]
+                    else:
+                        rows=self.db.execute("SELECT id,title,kind,archived FROM vault_notes WHERE id>? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id) ORDER BY id",(int(cursor),)).fetchall()
+                        items=[dict(id=r[0],title=r[1],kind=r[2],archived=bool(r[3])) for r in rows]
+                    record=dict(namespace=namespace,items=items,totalCount=len(items),nextAfter=None,remainingCount=0)
+            elif kind=='continuity':record=resident_continuity.lookup(mind,ident)
+            elif kind=='intention':
+                if ident in wm.get('intentions',{}):
+                    record=dict(intention=deepcopy(wm['intentions'][ident]),history=[deepcopy(x) for x in wm.get('intentionHistory',[]) if x.get('id')==ident])
+            elif kind=='request' and ident.isdecimal():
+                record={key:deepcopy(wm.get(key,{}).get(ident)) for key in ('inputs','requestReports','requestNotes')}
+                if not any(record.values()):record=None
+            elif kind=='memory' and ident.isdecimal():
+                row=self.db.execute("SELECT id,title,kind,body,stamp,archived FROM vault_notes WHERE id=? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id)",(int(ident),)).fetchone()
+                if row:record=dict(id=row[0],title=row[1],kind=row[2],note=row[3],time=row[4],archived=bool(row[5]))
+            elif kind=='experience' and ident.isdecimal():
+                row=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE seq=?",(int(ident),)).fetchone()
+                if row:record=dict(json.loads(row[1]),id=row[0])
+            elif kind=='operation':
+                rows=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE json_extract(body,'$.operation')=? ORDER BY seq",(ident,)).fetchall()
+                if rows:record=[dict(json.loads(r[1]),id=r[0]) for r in rows]
+            if record is None:raise ValueError('No existing context with that exact reference')
+            return dict(reference=selection,record=record,meaning='Existing local record, not a new observation or action instruction.')
 
     def query_media_status(self,selection):
         with self.lock:
@@ -1243,10 +1293,15 @@ class World:
             wanted=action=='text' and d.get('attach') is True
             capture=(observation.get('roomAttachment') or {}).get('id') if wanted else None
             import resident_turns
+            import resident_room_receipts as room_receipts
             ids=resident_turns.reply_ids(observation,d.get('replyToMessageIds')) if action=='text' else []
             payload=dict(id=operation,action=action,text=text,through=through,attach=wanted,capture=capture)
             if ids:payload['replyToMessageIds']=ids
+            addressed=d.get('addressedTo')
+            if isinstance(addressed,list):payload['addressedTo']=list(dict.fromkeys(x for x in addressed if x in ('owner','coach')))
             digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+            exact=room_receipts.operation_receipt(self.db,operation,digest)
+            if exact is not None:return exact
             old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(operation,)).fetchone()
             if old:
                 if old[0]!=digest:raise ValueError('Room delivery receipt conflict')
@@ -1259,24 +1314,23 @@ class World:
             if action=='text':
                 if ids:
                     error=resident_turns.conflict(self.db,s.get('residentMind',{}),observation,ids)
-                elif self.latest()>through:error='New Room message arrived after this thought observed the conversation'
-                last=self.db.execute('SELECT sender,body,id FROM messages ORDER BY id DESC LIMIT 1').fetchone()
-                # Avoid racing copies of the same utterance. An observed
-                # repeat is a new choice, independent of elapsed time.
-                if not ids and not error and last and last[0]=='resident' and last[1]==text and last[2]!=turns.get('latestResidentMessageId'):
-                    error='already sent that message'
                 if not error:
                     if capture and self.db.execute('SELECT 1 FROM photos WHERE id=?',(capture,)).fetchone():photo=capture
                     row=self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",(text,now,photo,operation))
                     message_id=row.lastrowid
                     if ids:resident_turns.delivered(s.setdefault('residentMind',{}),ids,message_id)
+                    room_receipts.record_reply(self.db,message_id,ids,payload.get('addressedTo'),thought)
             else:
                 # Only the originating observation can acknowledge its input.
-                self.acknowledge_room_observation(observation.get('incomingMessages',[]))
+                visible=observation.get('transportObservedMessageIds')
+                self.acknowledge_room_observation([m for m in observation.get('incomingMessages',[]) if visible is None or m.get('id') in visible],thought=thought,now=now)
             attachment='delivered' if photo else 'unavailable' if wanted else 'not requested'
             outcome=dict(id=operation,action=action,ok=not bool(error),transport='room-direct',messageId=message_id,
                          attachment=attachment,through=through)
             if ids:outcome['replyToMessageIds']=ids
+            if 'addressedTo' in payload:outcome['addressedTo']=payload['addressedTo']
+            outcome.update(author='resident',channel='room',recipientRoles=['owner','coach'])
+            room_receipts.save_operation(self.db,operation,digest,outcome if not error else dict(outcome,error=error))
             if error:outcome['error']=error
             else:self.db.execute('INSERT INTO receipts VALUES(?,?)',(operation,digest))
             s['lastRoomOutcome']=outcome
@@ -1284,7 +1338,7 @@ class World:
             result=error or ('Room text delivered; optional attachment unavailable' if wanted and not photo else
                 'Room text and selected attachment delivered' if photo else 'Room text delivered' if action=='text' else 'Room messages perceived')
             purpose.resident_event(s,dict(kind='action result',operation=operation,action=action,target='',
-                thoughtId=thought,intentionId=intention,observation=result,confidence='not executed' if error else 'observed',at=now))
+                thoughtId=thought,intentionId=intention,observation=result,confidence='not executed' if error else 'observed',at=now,conversationReceipt=outcome))
             self.vault.experience(action,result,'not executed' if error else 'observed',now)
             self.journal(now,result)
             self.persist()
@@ -1424,6 +1478,9 @@ class World:
                 return row['id']
             i=self.db.execute("INSERT INTO messages(sender,body,stamp,nonce) VALUES(?,?,?,?)",
                               (sender,text,now,key)).lastrowid
+            if getattr(self,'autonomous_resident',False):
+                self.persist()
+                return i
             a=self.s['activity']
             if a and a['action'] in ('wait','sleep') and not self.s['paused']: self.finish(now)
             if sender=='coach':
@@ -1450,7 +1507,8 @@ class World:
         top=self.s['readThrough'] if read_only else 2**62
         rows=self.db.execute("""SELECT id,sender,body,stamp,photo FROM messages
                 WHERE sender='resident' OR id<=? ORDER BY id DESC LIMIT 60""",(top,)).fetchall()
-        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4])} for r in reversed(rows)]
+        import resident_room_receipts as receipts
+        return [{'id':r[0],'from':r[1],'text':r[2],'time':r[3],'photo':bool(r[4]),**receipts.message_metadata(self.db,r[0])} for r in reversed(rows)]
 
     def coach_thread(self):
         first=self.db.execute("SELECT min(id) FROM messages WHERE sender='coach'").fetchone()[0]
@@ -1775,7 +1833,7 @@ class World:
                 lenses=self.recording_choices(now)
                 if lenses:choices['video']=lenses
                 if self.db.execute('SELECT 1 FROM renders LIMIT 1').fetchone(): choices['media_status']=[]
-            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=self.latest()>s['readThrough'],
+            p.update(handset=self.device.public(now),online=self.online(now),appOnline=self.app_online(now),rendering=self.fresh(now),unread=bool(self.pending_room_messages()),
                      available=choices)
             if p.get('handset') and p['handset']['package'] in tiktok.nav.TIKTOK:
                 p['handset']['videoItem']=tiktok.feed.bind(dict(kind='comment'),self.device.current(now)).get('item')
@@ -1843,7 +1901,7 @@ class World:
                 p['roomTurns'],p['roomTurnMessages']=resident_context_data.room_turns(self.db,self.s['readThrough'])
                 import resident_working_memory
                 p['inputEvents']=resident_working_memory.events(self.db,self.s.get('residentMind',{}),p['incomingMessages'])
-                ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]
+                ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])
                 p['ownerInputHistory']=[dict(id=i,text=r[0]) for i in ids for r in self.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
                 import resident_turns
                 resident_turns.project(self.db,self.s.get('residentMind',{}),p)
@@ -1886,6 +1944,12 @@ class World:
                     p['conversation']=[m for m in p['conversation'] if m['id']!=task.get('request')]
                 if app_notes.SETUP.search(p['intent']):p['intent']=''
             p['memories']=self.vault.recall(query)
+            if getattr(self,'autonomous_resident',False):
+                # Preserve selected relevance order, expose remaining active
+                # memory as candidate detail for real token-budget projection.
+                included={x['id'] for x in p['memories']}
+                for row in self.db.execute("SELECT id,title,kind,body FROM vault_notes WHERE archived=0 AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id) ORDER BY stamp DESC,id DESC"):
+                    if row[0] not in included:p['memories'].append(dict(id=row[0],title=row[1],kind=row[2],note=row[3]))
             here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])

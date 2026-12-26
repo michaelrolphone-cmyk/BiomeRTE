@@ -11,9 +11,10 @@ ROOM_CHANNEL={'channel':'private Room chat','participants':ROOM_PARTICIPANTS,
 
 def room_message(row,default_sender='unknown'):
     sender=row.get('from',default_sender)
-    msg={k:row[k] for k in ('id','from','text','time','photo','mediaId','kind','quality') if k in row}
+    msg={k:row[k] for k in ('id','from','text','time','photo','mediaId','kind','quality','channel','author','replyToMessageIds','linkedResidentReplyIds','addressedTo','perceived','perceivedAt','perceptionSource','contextLookupId','contentOmitted') if k in row}
     msg['from']=sender
     msg['channel']='room'
+    msg['author']=sender
     msg['destination']='private Room conversation'
     msg['recipientRoles']=[p for p in ROOM_PARTICIPANTS if p!=sender] # audience roles, not read receipts
     return msg
@@ -27,13 +28,15 @@ def room_turns(db,read_through):
     outgoing=latest.get('resident')
     # All incoming IDs since the last actual resident delivery, including
     # those already perceived. This is chronology, not inferred reply debt.
-    since=[dict(id=row[0],**{'from':row[1]},time=row[2],perceived=row[0]<=read_through)
+    import resident_room_receipts as receipts
+    since=[dict(id=row[0],**{'from':row[1]},time=row[2],**receipts.perceived_state(db,row[0]))
            for row in db.execute("SELECT id,sender,stamp FROM messages WHERE sender IN ('owner','coach') AND id>? ORDER BY id",(outgoing['id'] if outgoing else 0,))]
     state=dict(latestOwnerMessageId=(latest.get('owner') or {}).get('id'),
                latestCoachMessageId=(latest.get('coach') or {}).get('id'),
                latestResidentMessageId=(outgoing or {}).get('id'),
                perceivedThroughId=read_through,incomingAfterLastResidentMessage=since,
                meaning='Actual Room conversation chronology. Perceived means input was received by a thought, not that you sent a reply. These incoming messages occurred after your latest actual Room message, if any. These are conversation records; a message can contain a request, question or remark. The chronology is not a list of required actions. The separately reported current request remains available. room_message sends directly to Room participants without Android.')
+    for row in latest.values():row.update(receipts.message_metadata(db,row['id']))
     return state,list(latest.values())
 
 
@@ -106,17 +109,18 @@ def action_evidence(mind):
     """Compact repeated factual observations without losing frequency or target."""
     grouped=OrderedDict()
     from resident_action_evidence import historical_event
+    import json
     for row in mind.get('observations',[]):
         row=historical_event(row)
         effect=row.get('physicalEffect') or {}
-        key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))+(effect.get('status'),tuple(sorted(effect.get('changes',{}))), (row.get('mediaReceipt') or {}).get('sourceCaptureId'))
+        key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))+(effect.get('status'),json.dumps(effect.get('changes',{}),sort_keys=True), (row.get('mediaReceipt') or {}).get('sourceCaptureId'),(row.get('conversationReceipt') or {}).get('id'),(row.get('contextReceipt') or {}).get('reference'))
         record=grouped.pop(key,None)
         if record is None:
             record={k:row[k] for k in ('kind','action','target','observation','confidence','operation','thoughtId','parameters') if k in row}
             record['count']=0
         record['count']+=1
         if 'at' in row:record['lastAt']=row['at']
-        for k in ('operation','thoughtId','parameters','physicalEffect','mediaReceipt'):
+        for k in ('operation','thoughtId','parameters','physicalEffect','mediaReceipt','conversationReceipt','contextReceipt'):
             if k in row:record[k]=row[k]
         grouped[key]=record
     return list(grouped.values())

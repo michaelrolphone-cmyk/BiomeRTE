@@ -30,7 +30,7 @@ def schema():
 def _visible(observation):
     # Match the conversation window passed to resident_context. Other sources,
     # including new messages and recalled turns, carry their own actual IDs.
-    return source_events(dict(observation, conversation=(observation.get('conversation') or [])[-6:]))
+    return source_events(observation)
 
 
 def project(db, mind, observation):
@@ -47,35 +47,29 @@ def project(db, mind, observation):
         return (records.get(key, {}).get('question') and
                 interpretations.get(key, {}).get('kind', 'question') == 'question')
 
-    # Rotate a small page through the existing message serializer. Never copy
-    # transcripts into the resident's state.
-    older = sorted(int(key) for key, entry in records.items()
-                   if (entry['state'] in ('open', 'deferred') or question(key))
-                   and int(key) not in visible)
-    if older:
-        after = mind.get('roomRecallAfter', 0)
-        page = ([i for i in older if i > after] + [i for i in older if i <= after])[:2]
-        if len(older) > len(page):
-            # Private snapshot metadata. Advance only after a successful thought.
-            observation['_roomRecall'] = (after, page[-1])
-            turns['otherRetainedCount'] = len(older) - len(page)
-        for mid in page:
-            row = db.execute("SELECT sender,body,stamp,photo FROM messages "
-                             "WHERE id=? AND sender IN ('owner','coach')", (mid,)).fetchone()
-            if row:
-                observation['roomTurnMessages'].append({
-                    'id': mid, 'from': row[0], 'text': row[1], 'time': row[2], 'photo': bool(row[3])})
-                visible[mid] = {'from': row[0]}
-
+    # Preserve all actual unlinked incoming records, even if perceived,
+    # and all resident-selected turn references. Only transport budgeting may
+    # omit detail; explicit exact lookup can recover it.
+    import resident_room_receipts as receipts
+    retained={}
+    for row in db.execute("SELECT id,sender,body,stamp,photo FROM messages WHERE sender IN ('owner','coach') ORDER BY id"):
+        mid=row[0];entry=records.get(str(mid),{});replies=receipts.outbound_ids(db,mid)
+        if not replies or entry.get('state') in ('open','deferred') or question(str(mid)):
+            if mid not in visible:
+                observation['roomTurnMessages'].append(dict(id=mid,**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]),**receipts.message_metadata(db,mid)))
+                visible[mid]={'from':row[1]}
+        retained[str(mid)]=replies
+    turns['replyReceipts']={i:r for i,r in retained.items() if r}
+    turns['unlinkedIncomingIds']=[int(i) for i,r in retained.items() if not r]
     threads = []
     for mid, message in sorted(visible.items()):
         entry = records.get(str(mid), {})
         item = {'messageId': mid, 'from': message['from'],
-                'perceived': mid <= turns.get('perceivedThroughId', 0),
+                **receipts.perceived_state(db,mid),
                 'state': entry.get('state', 'unmarked'), 'revision': entry.get('revision', 0)}
         if question(str(mid)):
             item['interpretedAs'] = 'question'
-        replies = entry.get('replyIds', [])
+        replies = retained.get(str(mid),[])
         if replies:
             item.update(lastReplyId=replies[-1], replyCount=len(replies))
         threads.append(item)
@@ -149,15 +143,15 @@ def reply_ids(observation, requested):
 
 def conflict(db, mind, observation, ids):
     """Check only the turns referenced by this reply, under the writer lock."""
-    versions = _versions(observation)
+    import resident_room_receipts as receipts
     visible = _visible(observation)
+    observed=(observation.get('roomTurns') or {}).get('replyReceipts',{})
     for mid in ids:
-        row = db.execute('SELECT sender FROM messages WHERE id=?', (mid,)).fetchone()
-        if not row or mid not in visible or row[0] != visible[mid]['from']:
+        row=db.execute('SELECT sender FROM messages WHERE id=?',(mid,)).fetchone()
+        if not row or mid not in visible or row[0] not in ('owner','coach') or row[0]!=visible[mid]['from']:
             return 'The referenced Room message or its sender has changed'
-        entry = mind.get('roomThreads', {}).get(str(mid), {})
-        if entry.get('revision', 0) != versions.get(mid, 0):
-            return 'This Room turn has changed since you observed it. Its latest state is available.'
+        if set(receipts.outbound_ids(db,mid))-set(observed.get(str(mid),[])):
+            return 'Another thought actually delivered a reply to this same observed turn'
     return None
 
 
