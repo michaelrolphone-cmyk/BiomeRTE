@@ -48,7 +48,16 @@ def effective_prompt(text,trigger,include_trigger):
     return trigger+(", "+text if text else "") if include_trigger and trigger else text
 
 
+class PhotoRentalHandoff(Exception):
+    """A waiting local still must release its model ticket before paid admission."""
+
+
+def pending_photo_rental(job):
+    return bool(job.get("transformKind")!="video" and job.get("photoRentalRequested") and job.get("executionBackend")!="rented")
+
+
 def worker_mode(job):
+    if job.get("transformKind")!="video" and job.get("photoBackend")=="rented-cuda" and job.get("executionBackend")=="rented":return "remote-photo"
     if job.get("transformKind")=="video" and job.get("videoBackend","local")!="local" and job.get("executionBackend")=="rented":return "remote"
     return "checkpoint" if job.get("checkpointTrain") else "normal"
 
@@ -82,7 +91,7 @@ class PhotoJobs(Jobs):
 
     def ensure_worker(self):
         active=[j for j in self._records() if j["status"] in ACTIVE]
-        for mode in ("normal","checkpoint","remote"):
+        for mode in ("normal","checkpoint","remote","remote-photo"):
             if not any(worker_mode(j)==mode for j in active):continue
             process=self.processes.get(mode)
             if process is not None and process.poll() is None:continue
@@ -122,6 +131,63 @@ class PhotoJobs(Jobs):
         # from an edited payload even when current catalog choices moved.
         spec["manualStackMode"]=mode
         return (self.queue_video if video else self.queue_photo)(db,source,spec,owner_settings=settings)
+
+    def request_photo_rental(self,key,source,request_id):
+        """One owner-authorized handoff of immutable still-image work."""
+        check_id(request_id);check_id(source)
+        with self.lock():
+            path=self.folder(key);job=self._read(path)
+            if job.get("sourceCaptureId")!=source or job.get("transformKind")=="video":
+                raise ValueError("Choose a waiting photo transform for this capture")
+            seen=job.get("photoRentalRequests",[])
+            if request_id in seen:return self.visible(job)
+            if job.get("photoRentalRequested") or job.get("executionBackend")=="rented":
+                # No second rental while this owner request is already admitted.
+                return self.visible(job)
+            if job["status"] not in ("queued","awaiting-worker","waiting") or job.get("stopRequested") or (path/"result.png").exists():
+                raise ValueError("Only queued or waiting photos can switch; active denoising cannot migrate")
+            receipt=path/"vast-lease.json"
+            if receipt.is_file() and json.loads(receipt.read_text()).get("state")!="released":
+                raise ValueError("Previous rental release is not yet confirmed")
+            job.update(photoRentalRequests=[*seen,request_id],photoRentalRequestId=request_id,
+                       photoRentalRequested=True,stage="Owner requested rented GPU; releasing local waiting ticket",updated=time.time())
+            # A locally claimed or older waiting job must acknowledge before
+            # the remote worker can acquire a lease. Untouched queued jobs
+            # have no local ticket and switch atomically under this same lock.
+            if job["status"] in ("queued","awaiting-worker") and not job.get("localPhotoClaim"):
+                self._photo_rental_ack(job)
+            atomic_json(path/"manifest.json",job)
+        self.ensure_worker()
+        return self.visible(job)
+
+    @staticmethod
+    def _photo_rental_ack(job):
+        job.update(photoRentalRequested=False,localPhotoClaim=None,photoBackend="rented-cuda",
+                   executionBackend="rented",imageAdmission=None,status="awaiting-worker",
+                   stage="Queued on owner-selected rented GPU; no rental yet",updated=time.time())
+
+    def acknowledge_photo_rental(self,key):
+        # Called only after the local ModelRuntime context has unwound, or
+        # before any local ticket was entered.
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("stopRequested"):raise Stopped()
+            if not pending_photo_rental(j):return False
+            self._photo_rental_ack(j);atomic_json(path/"manifest.json",j)
+        self.ensure_worker();return True
+
+    def local_photo_progress(self,key,event=None,*,admitted=False,shared=False):
+        """Serialize handoff versus the first irreversible local denoise."""
+        with self.lock():
+            path=self.folder(key);j=self._read(path)
+            if j.get("stopRequested"):raise Stopped()
+            if pending_photo_rental(j) and (admitted or not event or event.get("stage")=="queued"):
+                raise PhotoRentalHandoff()
+            if admitted:
+                j.update(status="running",stage="MFLUX converting the selected photo",executionBackend="local",imageAdmission="shared" if shared else "consuming")
+            elif not pending_photo_rental(j):
+                j.update(status="waiting",stage="Waiting for model memory or inference slot",imageAdmission="ready")
+            j["updated"]=time.time();atomic_json(path/"manifest.json",j)
 
     def adapter_configuration(self,key,spec,owner_settings=None):
         """Resolve one atomic owner setting snapshot, preserving accepted receipts."""
@@ -601,7 +667,9 @@ def prepare_checkpoint(jobs,job):
     trainer=Jobs(jobs.data);key=job["id"];train=job["checkpointTrain"];path=jobs.folder(key)
     adapter=path/"checkpoint-adapter.safetensors"
     while True:
-        if jobs.read(key).get("stopRequested"):raise Stopped()
+        current=jobs.read(key)
+        if current.get("stopRequested"):raise Stopped()
+        if pending_photo_rental(current):raise PhotoRentalHandoff()
         training=trainer.read(train)
         saved=latest_checkpoint(trainer.folder(train))
         checkpoint=saved
@@ -817,7 +885,7 @@ def publish(jobs,job):
     pp.replace(poster);mp.replace(master)
     recipe=dict(kind="photo",lens=job["lens"],frames=1,fps=24,width=job["width"],height=job["height"],
                 variant="photorealistic",sourceCaptureId=job["sourceCaptureId"],sourceVariant=job["sourceVariant"],
-                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),trainedAdapterWeight=job.get("trainedAdapterWeight",1.),adapterStack=job.get("adapterStack"),triggerPrefix=job.get("triggerPrefix",job.get("trigger","") if job.get("includeTrigger",True) else ""),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
+                model=job["model"],lora=job.get("lora"),importedLoras=job.get("importedLoras",[]),trainedAdapterWeight=job.get("trainedAdapterWeight",1.),adapterStack=job.get("adapterStack"),executionBackend=job.get("executionBackend","local"),actualPhotoBackend=job.get("actualPhotoBackend","local"),remoteGPU=job.get("remoteGPU"),remoteComputeCostEstimate=job.get("remoteComputeCostEstimate"),remoteLeaseReleased=job.get("remoteLeaseReleased"),remoteFailure=job.get("remoteFailure"),triggerPrefix=job.get("triggerPrefix",job.get("trigger","") if job.get("includeTrigger",True) else ""),pipelineFinal=bool(job.get("autoPipeline")),controlsUsed=["depth","pose"] if job.get("useControls") else [],faceCount=job.get("faceCount",0),generationPrompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True)),sceneDescription=job.get("sceneDescription"),checkpointTrain=job.get("checkpointTrain"),checkpointSteps=job.get("checkpointSteps"),seed=job["seed"],steps=job["steps"],strength=job["strength"])
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
         # capture, but never enters the renderer's queued work or replaces
@@ -835,7 +903,7 @@ def worker(data,mode="normal"):
     # Checkpoint coordination must not sit behind an ordinary transform
     # already waiting for the running training job's exclusive lease.
     checkpoint=mode=="checkpoint"
-    lockname={"normal":"worker.lock","checkpoint":"checkpoint-worker.lock","remote":"remote-video-worker.lock"}[mode]
+    lockname={"normal":"worker.lock","checkpoint":"checkpoint-worker.lock","remote":"remote-video-worker.lock","remote-photo":"remote-photo-worker.lock"}[mode]
     with (jobs.root/lockname).open("a+") as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
         if checkpoint:jobs.recover_checkpoint_tests()
@@ -847,11 +915,18 @@ def worker(data,mode="normal"):
                 if job:
                     path=jobs.folder(job["id"]);raw=jobs._read(path)
                     if raw["status"]=="awaiting-worker":
-                        raw.update(status="queued",updated=time.time());atomic_json(path/"manifest.json",raw);job=raw
+                        raw.update(status="queued",updated=time.time())
+                    if mode in ("normal","checkpoint") and raw.get("transformKind")!="video":
+                        raw["localPhotoClaim"]=uuid.uuid4().hex
+                    atomic_json(path/"manifest.json",raw);job=raw
             if not job:return
             key=job["id"];path=jobs.folder(key)
             try:
                 if job.get("stopRequested"):raise Stopped()
+                if pending_photo_rental(job):raise PhotoRentalHandoff()
+                if mode=="remote-photo" and (path/"result.png").is_file():
+                    import remote_photo
+                    remote_photo.execute(jobs,job);publish(jobs,jobs.read(key));continue
                 if job.get("finalizeSavedRemote"):
                     from remote_video import finalize_saved_remote
                     finalize_saved_remote(jobs,job)
@@ -859,8 +934,10 @@ def worker(data,mode="normal"):
                     jobs.change(key,finalizeSavedRemote=False,finalizedFromSavedRemote=True)
                     continue
                 if not (path/("generated/movie.mp4" if job.get("transformKind")=="video" else "result.png")).is_file():
-                    while job.get("useControls") and not (mode=="remote" and job.get("productionVideo")) and not control_weights_ready(jobs.data):
-                        if jobs.read(key).get("stopRequested"):raise Stopped()
+                    while job.get("useControls") and mode!="remote-photo" and not (mode=="remote" and job.get("productionVideo")) and not control_weights_ready(jobs.data):
+                        current=jobs.read(key)
+                        if current.get("stopRequested"):raise Stopped()
+                        if pending_photo_rental(current):raise PhotoRentalHandoff()
                         root=jobs.data.parent/"controlnet-install"
                         try:pid=int((root/"pid").read_text())
                         except (OSError,ValueError):raise ValueError("Union ControlNet weights have not been installed")
@@ -871,6 +948,22 @@ def worker(data,mode="normal"):
                     if job.get("checkpointTrain"):
                         prepare_checkpoint(jobs,job);job=jobs.read(key)
                     if mode!="remote" or not (job.get("rayTraceFirst") or job.get("productionVideo")):job=prepare_scene_description(jobs,job,priority=mode=="remote")
+                    if pending_photo_rental(jobs.read(key)):raise PhotoRentalHandoff()
+                    if mode=="remote-photo":
+                        import remote_photo,vast_compute
+                        try:remote_photo.execute(jobs,jobs.read(key))
+                        except Stopped:raise
+                        except (vast_compute.CloudUnavailable,vast_compute.Handoff,OSError,ValueError,subprocess.SubprocessError) as exc:
+                            if jobs.read(key).get("stopRequested"):raise Stopped() from exc
+                            verified=False
+                            if (path/"result.png").is_file():
+                                try:remote_photo.recover_result(jobs,job);verified=True
+                                except (ValueError,OSError,KeyError):
+                                    (path/"result.png").replace(path/"unverified-rented-result.png")
+                            if not verified:
+                                jobs.change(key,executionBackend="local",actualPhotoBackend="local",photoRentalRequested=False,remoteFailure=str(exc),status="awaiting-worker",stage="Rented still unavailable; continuing on Mac: "+str(exc))
+                                jobs.ensure_worker();continue
+                        publish(jobs,jobs.read(key));continue
                     if mode=="remote":
                         import remote_video,vast_compute
                         try:
@@ -893,18 +986,28 @@ def worker(data,mode="normal"):
                     sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
                     from model_runtime import ModelRuntime
                     def progress(event):
-                        if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="waiting",stage="Waiting for model memory or inference slot",imageAdmission="ready")
+                        if job.get("transformKind")!="video":jobs.local_photo_progress(key,event)
+                        else:
+                            if jobs.read(key).get("stopRequested"):raise Stopped()
+                            jobs.change(key,status="waiting",stage="Waiting for model memory or inference slot",imageAdmission="ready")
                     progress({})
                     # Actual local cached weights; no remote image service.
                     os.environ["HF_HUB_OFFLINE"]="1"
                     runtime=ModelRuntime()
                     with runtime.slot("image",progress=progress,resource_profile=photo_resource_profile(job)):
-                        if jobs.read(key).get("stopRequested"):raise Stopped()
-                        shared_image=any(r["pid"]==os.getpid() and r["kind"]=="image" and r["phase"]=="running" and r["shared"] for r in runtime.state())
-                        jobs.change(key,status="running",imageAdmission="shared" if shared_image else "consuming",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
-                        render_result(jobs,job)
+                        shared=any(r["pid"]==os.getpid() and r["kind"]=="image" and r["phase"]=="running" and r["shared"] for r in runtime.state())
+                        if job.get("transformKind")!="video":jobs.local_photo_progress(key,admitted=True,shared=shared)
+                        else:
+                            if jobs.read(key).get("stopRequested"):raise Stopped()
+                            jobs.change(key,status="running",imageAdmission="shared" if shared else "consuming",stage="MFLUX converting the selected clip")
+                        render_result(jobs,jobs.read(key))
                 publish(jobs,job)
+            except PhotoRentalHandoff:
+                # ModelRuntime's context has exited; its exact ticket is gone
+                # before remote dispatch becomes visible to another worker.
+                try:jobs.acknowledge_photo_rental(key)
+                except Stopped:jobs.change(key,status="stopped",stage="Transform stopped; original capture kept")
+                continue
             except ModelSlotYield:
                 jobs.change(key,status="queued",stage="Saved frame boundary; priority vision taking model slot")
                 continue
@@ -919,7 +1022,13 @@ def worker(data,mode="normal"):
                     import auto_media_pipeline
                     auto_media_pipeline.record_failure(jobs.data,job,f'{type(e).__name__}: {e}')
             finally:
-                if job.get("checkpointTrain") and jobs.read(key)["status"] not in ACTIVE:
+                if mode in ("normal","checkpoint") and job.get("transformKind")!="video":
+                    with jobs.lock():
+                        raw=jobs._read(path)
+                        if raw.get("localPhotoClaim")==job.get("localPhotoClaim"):
+                            raw["localPhotoClaim"]=None;atomic_json(path/"manifest.json",raw)
+                final=jobs.read(key)
+                if job.get("checkpointTrain") and (final["status"] not in ACTIVE or final.get("executionBackend")=="rented"):
                     trainer=Jobs(jobs.data)
                     while True:
                         state=trainer.read(job["checkpointTrain"])
@@ -928,7 +1037,7 @@ def worker(data,mode="normal"):
                         # before reloading the trainer, preserving an exact A/B pair.
                         checkpoint=latest_checkpoint(trainer.folder(job["checkpointTrain"]))
                         pending=sorted([x for x in jobs._records() if x["id"]!=key and x["status"] in ACTIVE and not x.get("stopRequested")
-                                        and x.get("checkpointTrain")==job["checkpointTrain"] and checkpoint and x["checkpointTarget"]<=checkpoint[0]],key=lambda x:x["created"])
+                                        and x.get("executionBackend")!="rented" and x.get("checkpointTrain")==job["checkpointTrain"] and checkpoint and x["checkpointTarget"]<=checkpoint[0]],key=lambda x:x["created"])
                         if trainer.resume_after_checkpoint_test(job["checkpointTrain"],key,pending[0]["id"] if pending else None):break
                         time.sleep(.5)
 

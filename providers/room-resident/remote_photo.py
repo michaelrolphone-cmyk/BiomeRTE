@@ -1,0 +1,209 @@
+"""Owner-selected still-image rental; exact custody, independent shared budget."""
+from __future__ import annotations
+import hashlib,json,os,re,shlex,shutil,subprocess,tarfile,time
+from pathlib import Path
+from mflux_jobs import Stopped,Jobs,atomic_json
+import hf_loras
+import vast_compute as vast
+from remote_photo_runtime import BASE_REVISION,CONTROL_REVISION,digest
+
+def adapter_path(jobs,job):
+    p=jobs.folder(job["id"])
+    if job.get("checkpointTrain"):return p/"checkpoint-adapter.safetensors"
+    if (p/"production-primary.safetensors").is_file():return p/"production-primary.safetensors"
+    if job.get("lora"):return Jobs(jobs.data).adapter(job["lora"])
+    return None
+
+def descriptor(path,name):
+    return dict(file=name,bytes=path.stat().st_size,sha256=digest(path))
+
+def make_manifest(path,job,primary):
+    # Everything required by the still model; no hidden person data or live settings.
+    files=[(path/"input.jpg","input.jpg")]
+    manifest={k:job[k] for k in ("id","width","height","seed","steps","strength","prompt","depthStrength","poseStrength") if k in job}
+    manifest["input"]=descriptor(*files[0]);manifest["controls"]={}
+    if job.get("useControls"):
+        for k in ("depth","pose"):
+            name=k+".png";entry=(path/name,name);files.append(entry);manifest["controls"][k]=descriptor(*entry)
+    manifest["layers"]=[]
+    for i,(file,scale) in enumerate(hf_loras.layers(path,job,primary)):
+        entry=(Path(file),f"adapter-{i:06d}.safetensors");files.append(entry)
+        manifest["layers"].append(dict(descriptor(*entry),scale=scale))
+    return manifest,files
+
+def build_bundle(path,job,primary,archive,check):
+    manifest,files=make_manifest(path,job,primary)
+    local=path/"photo-manifest.json"
+    encoded=json.dumps(manifest,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+    if local.exists() and local.read_bytes()!=encoded:raise ValueError("Frozen still manifest differs from previous rental")
+    if not local.exists():
+        tmp=local.with_suffix(".tmp");tmp.write_bytes(encoded);tmp.replace(local)
+    files=[(local,local.name),*files]
+    for name in ("remote_photo_runtime.py","mflux_control_transform.py","vast_photo_bootstrap.sh"):
+        files.append((Path(__file__).with_name(name),"bootstrap.sh" if name=="vast_photo_bootstrap.sh" else name))
+    temp=archive.with_suffix(".part")
+    with tarfile.open(temp,"w") as tar:
+        for file,name in files:
+            check()
+            # Deterministic package identity across reconnect/restart.
+            info=tar.gettarinfo(str(file),arcname=name);info.uid=info.gid=info.mtime=0;info.uname=info.gname=""
+            with file.open("rb") as stream:tar.addfile(info,stream)
+    temp.replace(archive)
+    return manifest,len(files),archive.stat().st_size,digest(archive)
+
+def verify_receipt(path,manifest,receipt,result):
+    from PIL import Image
+    if (receipt.get("manifestSHA256")!=digest(path/"photo-manifest.json")
+            or receipt.get("baseRevision")!=BASE_REVISION
+            or receipt.get("controlRevision")!=(CONTROL_REVISION if manifest["controls"] else None)
+            or receipt.get("layers")!=manifest["layers"] or receipt.get("backend")!="rented-cuda"
+            or receipt.get("resolution")!=[manifest["width"],manifest["height"]]
+            or receipt.get("bytes")!=result.stat().st_size or receipt.get("resultSHA256")!=digest(result)):
+        raise ValueError("Rented still output receipt differs from frozen inputs")
+    with Image.open(result) as im:
+        if im.format!="PNG" or im.size!=(manifest["width"],manifest["height"]):raise ValueError("Rented still output dimensions differ")
+        im.verify()
+
+def ssh_request(ssh,cmd,check,lease):
+    """Only SSH transport/timeout is retried; real script failures are not."""
+    while True:
+        check()
+        try:result=subprocess.run(ssh+[cmd],capture_output=True,timeout=30)
+        except (OSError,subprocess.TimeoutExpired):
+            lease.stop.wait(2);continue
+        if result.returncode==255:
+            lease.stop.wait(2);continue
+        if result.returncode:
+            raise ValueError("Rented still command exited "+str(result.returncode)+": "+result.stderr.decode(errors="replace")[-300:])
+        return result.stdout
+
+def upload_bundle(ssh,remote,archive,sha,lease,check,progress):
+    size=archive.stat().st_size
+    q=shlex.quote(remote)
+    def call(cmd):return ssh_request(ssh,"cd "+q+" && "+cmd,check,lease)
+    if call("cat bundle.sha256 2>/dev/null || true").decode().strip()==sha:
+        progress(size,size,True);return
+    while True:
+        check()
+        offset=int(call("if test -f bundle.tar.part; then wc -c < bundle.tar.part; else echo 0; fi").strip())
+        if offset<0 or offset>size:raise ValueError("Rented still partial bundle size differs")
+        if offset==size:break
+        progress(offset,size,False)
+        with archive.open("rb") as stream:
+            stream.seek(offset)
+            child=subprocess.Popen(ssh+["cd "+q+" && cat >> bundle.tar.part"],stdin=stream,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            try:
+                while child.poll() is None:
+                    check();lease.stop.wait(.5)
+            finally:
+                if child.poll() is None:child.terminate();child.wait()
+        if child.returncode not in (0,255):raise ValueError("Rented still upload exited "+str(child.returncode))
+        if child.returncode:lease.stop.wait(2)
+    # A lost connection after extraction is retryable from the full archive.
+    call("if test -f bundle.sha256 && test \"$(cat bundle.sha256)\" = "+sha+"; then exit 0; fi; echo '"+sha+"  bundle.tar.part' | sha256sum -c - && tar -xf bundle.tar.part && printf '%s\\n' "+sha+" > bundle.sha256.tmp && mv bundle.sha256.tmp bundle.sha256")
+    progress(size,size,True)
+
+def fetch_result(ssh,remote,path,receipt,lease,check):
+    dest=path/"remote-photo.partial.png";meta=path/"remote-photo.partial.json"
+    expected=receipt.get("bytes");sha=receipt.get("resultSHA256")
+    if type(expected)!=int or expected<=0 or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha):
+        raise ValueError("Invalid rented still output identity")
+    if not meta.exists() or json.loads(meta.read_text())!=receipt or (dest.exists() and dest.stat().st_size>expected):
+        dest.unlink(missing_ok=True);atomic_json(meta,receipt)
+    while not dest.exists() or dest.stat().st_size<expected:
+        check();offset=dest.stat().st_size if dest.exists() else 0
+        if shutil.disk_usage(path).free<expected-offset:raise OSError("Insufficient local storage for rented still")
+        with dest.open("ab") as stream:
+            child=subprocess.Popen(ssh+["tail -c +"+str(offset+1)+" "+shlex.quote(remote+"/result.png")],stdout=stream,stderr=subprocess.DEVNULL)
+            try:
+                while child.poll() is None:
+                    check()
+                    lease.stop.wait(.5)
+            finally:
+                if child.poll() is None:child.terminate();child.wait()
+        if dest.stat().st_size>expected:raise ValueError("Rented still grew while transferring")
+        if child.returncode not in (0,255):raise ValueError("Rented still download exited "+str(child.returncode))
+        if child.returncode or dest.stat().st_size<expected:lease.stop.wait(2)
+    return dest
+
+def recover_result(jobs,job):
+    path=jobs.folder(job["id"]);receipt=json.loads((path/"remote-photo-receipt.json").read_text())
+    verify_receipt(path,json.loads((path/"photo-manifest.json").read_text()),receipt,path/"result.png")
+    jobs.change(job["id"],executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True)
+
+def execute(jobs,job):
+    path=jobs.folder(job["id"]);key=job["id"];settings=vast.Settings(jobs.data)
+    lease=vast.Lease(settings,path);remote="/workspace/room-photo/"+key
+    archive=path/"photo-bundle.tar";started=time.time()
+    def check():
+        if jobs.read(key).get("stopRequested"):raise Stopped()
+        if lease.stop.is_set() or vast.shared_stop_fact(settings):raise vast.CloudUnavailable("Rental ended or shared $1 stop recorded")
+    def ssh_retry(ssh,cmd):return ssh_request(ssh,cmd,check,lease)
+
+    try:
+        if (path/"result.png").is_file():
+            recover_result(jobs,job);return
+        check()
+        manifest,count,total,sha=build_bundle(path,job,adapter_path(jobs,job),archive,check)
+        model_bytes=20e9 if manifest["controls"] else 8e9
+        output_bytes=job["width"]*job["height"]*4
+        profile=dict(purpose="photo",independentTarget=True,networkGB=(model_bytes+total+output_bytes)/1e9,
+                     diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
+        row=lease.read()
+        request=job.get("photoRentalRequestId")
+        if row and row.get("state")=="released":
+            if job.get("photoRentalLeaseRequestId")==request:
+                raise vast.CloudUnavailable("The authorized still rental already ended; continuing locally without another rental")
+            history=path/"released-rentals";history.mkdir(exist_ok=True)
+            dest=history/(str(row.get("id") or row["label"])+".json")
+            if dest.exists() and json.loads(dest.read_text())!=row:raise ValueError("Prior rental receipt differs")
+            if not dest.exists():lease.receipt.replace(dest)
+            else:lease.receipt.unlink()
+            row=None
+        if row and job.get("photoRentalLeaseRequestId")!=request:
+            raise vast.CloudUnavailable("A different rental receipt is unresolved; preserving existing work")
+        if row is None:jobs.change(key,photoRentalLeaseRequestId=request)
+        while row is None:
+            check()
+            try:row=lease.create(job,profile)
+            except vast.RentalBusy as exc:
+                jobs.change(key,status="waiting",stage=str(exc)+"; no extra rental started")
+                lease.stop.wait(5)
+        if lease.guardian is None:lease.start_guard()
+        jobs.change(key,status="waiting",stage="Provisioning rented "+str(row.get("gpu","GPU")),remoteGPU=row["gpu"],remoteRate=row["rate"])
+        inst=lease.wait_ready(independent=True);ssh=vast.ssh_args(inst,settings)
+        ssh_retry(ssh,"mkdir -p "+remote)
+        upload_bundle(ssh,remote,archive,sha,lease,check,
+            lambda sent,size,verified:jobs.change(key,stage="Still bundle verified; preparing model" if verified else f"Uploading still bundle {round(sent*100/size,1)}%",transport=dict(files=count,bytesSent=sent,bytesTotal=size,verified=verified)))
+        # flock covers launch through completion. If a prior native worker
+        # died after claiming, publish an error instead of repeating denoising.
+        launch='exec 9>launch.lock; flock -n 9 || exit 0; test ! -f done || exit 0; if test -f launch.started; then echo 125 > done.tmp; mv done.tmp done; exit 0; fi; touch launch.started; exec bash bootstrap.sh'
+        ssh_retry(ssh,"cd "+remote+" && nohup bash -c "+shlex.quote(launch)+" >> run.log 2>&1 </dev/null &")
+        jobs.change(key,status="running",stage="Rented Z-Image still inference",executionBackend="rented")
+        while True:
+            check()
+            ssh_retry(ssh,"cd "+remote+" && nohup bash -c "+shlex.quote(launch)+" >> run.log 2>&1 </dev/null &")
+            raw=ssh_retry(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\\nROOM_EXIT\\n'; cat done 2>/dev/null || true; printf '\\nROOM_PHOTO\\n'; cat photo-result-receipt.json 2>/dev/null || true")
+            log,tail=raw.rsplit(b"\nROOM_EXIT\n",1);done,receipt_raw=tail.rsplit(b"\nROOM_PHOTO\n",1)
+            (path/"remote-run.log").write_bytes(log)
+            if receipt_raw.strip():
+                receipt=json.loads(receipt_raw)
+                if done.strip() and done.strip()!=b"0":raise ValueError("Rented still failed after output")
+                out=fetch_result(ssh,remote,path,receipt,lease,check)
+                verify_receipt(path,manifest,receipt,out)
+                atomic_json(path/"remote-photo-receipt.json",receipt)
+                out.replace(path/"result.png");(path/"remote-photo.partial.json").unlink(missing_ok=True)
+                jobs.change(key,executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True,
+                            remoteDurationSeconds=round(time.time()-started,2),stage="Rented still verified on Mac")
+                return
+            if done.strip():raise ValueError("Native rented still exited "+done.decode().strip()+" without a verified image; retained remote-run.log")
+            lease.stop.wait(2)
+    finally:
+        if lease.read() and lease.read().get("state")!="released":
+            released=lease.finish();row=lease.read()
+            if row and row.get("rate") and row.get("created"):
+                seconds=max(0,time.time()-row["created"])
+                jobs.change(key,remoteLeaseReleased=released,remoteLeaseSeconds=round(seconds,2),
+                            remoteComputeCostEstimate=round(seconds*row["rate"]/3600,4))
+            if not released:jobs.change(key,stage="Rental teardown pending; no further paid instance will start")
+        archive.unlink(missing_ok=True)
