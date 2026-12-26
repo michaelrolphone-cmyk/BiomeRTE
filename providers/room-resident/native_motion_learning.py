@@ -37,7 +37,14 @@ def _sensors(sample):
     # commands, predicted effects, or fabricated physical forces.
     for key in ('positions','localRotations','localPelvis','nativeControls',
                 'face','support','tactile','environment','objects','phoneHeld'):
-        if key in sample:_flatten(sample[key],(key,),measured)
+        if key in sample:
+            value=sample[key]
+            if key=='localRotations' and isinstance(value,dict):
+                # q and -q encode the same sensory state; use a stable lift
+                # for input features independently of the trajectory targets.
+                value={name:([-x for x in q] if _vector(q) and len(q)==4 and q[max(range(4),key=lambda i:abs(q[i]))]<0 else q)
+                       for name,q in value.items()}
+            _flatten(value,(key,),measured)
     return measured
 
 
@@ -62,7 +69,27 @@ def _requested_names(sample):
                 names.update(('joint',k) for k in value['jointOffsets'])
             if isinstance(value.get('faceChannels'),dict):
                 names.update(('face',k) for k in value['faceChannels'])
+    if isinstance(sample.get('requestedFace'),dict):
+        names.update(('face',k) for k in sample['requestedFace'] if isinstance(k,str))
     return names
+
+
+MOTOR_BONES=('Pelvis','Spine','Chest','Neck','Head')+tuple(
+    part+side for side in ('L','R') for part in ('UpperArm','Forearm','Hand','Thigh','Shin','Foot'))
+
+
+def _body_pose(sample):
+    rotations=sample.get('localRotations')
+    root=sample.get('localPelvis')
+    if not isinstance(rotations,dict) or not _vector(root) or len(root)!=3:return None
+    pose=[]
+    for name in MOTOR_BONES:
+        q=rotations.get(name)
+        if not _vector(q) or len(q)!=4:return None
+        norm=math.hypot(*q)
+        if not norm:return None
+        pose.extend(float(x)/norm for x in q)
+    return pose+list(root)
 
 
 def _trajectory(example):
@@ -85,7 +112,7 @@ def _trajectory(example):
         span=clocks[-1]-clocks[0]
         phases=[(t-clocks[0])/span for t in clocks]
     return [dict(operation=operation,phase=float(p),sensors=_sensors(before),
-                 controls=_controls(after),requested=_requested_names(after),
+                 controls=_controls(after),requested=_requested_names(after),body=_body_pose(after),
                  posture=before.get('posture'),duration=clocks[-1]-clocks[0])
             for before,after,p in zip(ordered,ordered[1:],phases[1:])
             if after['clock']>before['clock']]
@@ -180,7 +207,7 @@ def _loss(net,rows,channels,features):
     return math.sqrt(sum(squares)/len(squares))
 
 
-def fit(label,examples,previous=None):
+def _fit_track(label,examples,previous=None,body=False):
     """Pure numerical fitting; the caller owns reviewed operation references."""
     if not isinstance(label,str) or not label.strip():raise ValueError("Provide the model's intended skill label")
     label=label.strip()
@@ -206,15 +233,41 @@ def fit(label,examples,previous=None):
             else:record['training']='insufficient measured trajectory'
         provenance.append(record)
     reply=dict(label=label,operationIds=[r['operationId'] for r in provenance],provenance=provenance)
+    if body:
+        # Full skeletal observation, not direct-offset commands, is required.
+        # Lift each quaternion continuously within its operation and align
+        # episode starts against the first observed episode, never against a
+        # fabricated neutral pose.
+        anchor=None
+        complete=[]
+        for group in groups:
+            rows=[r for r in group if r['body'] is not None]
+            previous_pose=anchor
+            for r in rows:
+                y=list(r['body'])
+                if previous_pose is not None:
+                    for i in range(0,nn.BONES*4,4):
+                        if sum(a*b for a,b in zip(y[i:i+4],previous_pose[i:i+4]))<0:
+                            y[i:i+4]=[-x for x in y[i:i+4]]
+                if anchor is None:anchor=list(y)
+                previous_pose=y
+                r['controls']={('body','motorPose'):tuple(y)}
+                r['requested']={('body','motorPose')}
+            if rows:complete.append(rows)
+        covered={r['operation'] for group in complete for r in group}
+        for receipt in provenance:
+            if receipt['training'] in ('verified motion','reviewed measured motion only') and receipt['operationId'] not in covered:
+                receipt['training']='insufficient complete skeletal evidence'
+        groups=complete
     all_rows=[r for group in groups for r in group]
     if not groups or not _coverage(all_rows):
         return dict(reply,status='insufficient measured coverage',sampleCount=len(all_rows))
     old=(previous or {}).get('nativeMotion') or {}
-    prior_operations={r['operationId'] for r in old.get('provenance',[]) if r.get('training') in ('verified motion','reviewed measured motion only')}
+    prior_operations={r['operationId'] for r in old.get('directProvenance',old.get('provenance',[])) if r.get('training') in ('verified motion','reviewed measured motion only')}
     train_rows,test_rows,validation=_split(groups,prior_operations)
     if not train_rows or not test_rows:return dict(reply,status='insufficient held-out evidence',sampleCount=len(all_rows))
     channel_keys=_channel_specs(all_rows)
-    if not channel_keys:return dict(reply,status='no observed direct joint or facial controls',sampleCount=len(all_rows))
+    if not channel_keys:return dict(reply,status='no observed skeletal pose' if body else 'no observed direct joint or facial controls',sampleCount=len(all_rows))
     channels=[dict(kind=kind,name=name,size=size,
                     scale=[_scale([r['controls'][(kind,name)][i] for r in train_rows]) for i in range(size)])
               for kind,name,size in channel_keys]
@@ -248,12 +301,28 @@ def fit(label,examples,previous=None):
         return dict(reply,status='held for measured validation',sampleCount=len(all_rows),validation=metric)
     # Categorical posture is a domain descriptor; do not demand exact equality
     # of continuous joint/position measurements packaged as an object.
+    if body:
+        # Report actual geodesic rotation errors, and root-position error in
+        # local renderer units, in addition to dimensionless regression loss.
+        angles=[];roots=[]
+        for r in test_rows:
+            raw=nn.predict(candidate,r['phase'],_input(r,features))
+            scale=channels[0]['scale']
+            pred=[v*t['scale']+t['center'] for v,t in zip(raw,scale)]
+            a=nn.rotation_error(pred,r['controls'][('body','motorPose')])
+            angles.append(a);roots.append(math.dist(pred[-3:],r['controls'][('body','motorPose')][-3:]))
+        if not all(math.isfinite(x) for x in angles+roots):
+            return dict(reply,status='invalid held-out skeletal rotation',sampleCount=len(all_rows))
+        metric.update(meanWorstJointRadians=sum(angles)/len(angles),maxWorstJointRadians=max(angles),
+                      meanPelvisError=sum(roots)/len(roots),maxPelvisError=max(roots),
+                      bones=list(MOTOR_BONES),poseSize=nn.POSE)
     postures=sorted({r['posture'] for r in train_rows if isinstance(r['posture'],str)})
     meta=dict(label=label,channels=channels,features=features,validation=metric,
               postures=postures,trainingOperations=len(groups),sampleCount=len(all_rows),
               effectEvidence='verified only for referenced verified receipts; measured trajectories are not contact proof',
               provenance=provenance)
     durations=[group[0]['duration'] for group in groups]
+    meta.update(durationSeconds=median(durations),durationRange=[min(durations),max(durations)])
     model=dict(version=(previous or {}).get('version',0)+1,runs=(previous or {}).get('runs',0),
                nets={'direct':candidate},nativeMotion=meta,durationSeconds=median(durations),
                durationRange=[min(durations),max(durations)])
@@ -263,6 +332,48 @@ def fit(label,examples,previous=None):
         model['previousVersions']=deepcopy(previous.get('previousVersions',[]))+[
             {k:deepcopy(v) for k,v in previous.items() if k!='previousVersions'}]
     return dict(reply,status='trained',model=model,validation=metric,sampleCount=len(all_rows))
+
+
+def fit(label,examples,previous=None):
+    direct=_fit_track(label,examples,previous)
+    body_prior=None
+    if previous and previous.get('nativeMotion',{}).get('body') and previous.get('nets',{}).get('bodyPose'):
+        body_prior=dict(version=previous['version'],runs=previous.get('runs',0),
+                        nativeMotion=previous['nativeMotion']['body'],
+                        nets={'direct':previous['nets']['bodyPose']})
+    body=_fit_track(label,examples,body_prior,body=True)
+    if 'model' not in direct and 'model' not in body:
+        return dict(direct,bodyStatus=body['status'])
+    primary=direct if 'model' in direct else body
+    result=dict(primary)
+    model=deepcopy(primary['model'])
+    if 'model' not in direct:
+        model['nets']={};model['nativeMotion']['channels']=[];model['nativeMotion']['features']=[]
+        model['nativeMotion']['validation']=None
+    if 'model' in body:
+        model['nets']['bodyPose']=body['model']['nets']['direct']
+        model['nativeMotion']['body']=body['model']['nativeMotion']
+    # An independent track that lacks new qualified measurements must not
+    # erase earlier learned weights or falsely attribute them to new evidence.
+    if previous:
+        for key in ('direct','bodyPose'):
+            if key not in model['nets'] and key in previous.get('nets',{}):
+                model['nets'][key]=deepcopy(previous['nets'][key])
+                if key=='bodyPose':model['nativeMotion']['body']=deepcopy(previous['nativeMotion']['body'])
+                else:
+                    for field in ('channels','features','validation','postures','trainingOperations','effectEvidence'):
+                        model['nativeMotion'][field]=deepcopy(previous['nativeMotion'].get(field))
+                    model['nativeMotion']['directProvenance']=deepcopy(previous['nativeMotion'].get('directProvenance',previous['nativeMotion']['provenance']))
+        model['version']=previous['version']+1;model['runs']=previous.get('runs',0)
+        model['previousVersions']=deepcopy(previous.get('previousVersions',[]))+[
+            {k:deepcopy(v) for k,v in previous.items() if k!='previousVersions'}]
+    if 'model' in direct:
+        model['nativeMotion']['directProvenance']=direct['model']['nativeMotion']['provenance']
+    model['nativeMotion']['coverage']={'direct':direct['status'],'bodyPose':body['status']}
+    result.update(model=model,validation=model['nativeMotion']['validation'],
+                  bodyValidation=model['nativeMotion'].get('body',{}).get('validation'),
+                  bodyStatus=body['status'],directStatus=direct['status'])
+    return result
 
 
 def train(world,label,operationIds):
@@ -287,7 +398,9 @@ def train(world,label,operationIds):
         if old==current:
             return dict(status='already trained',label=label,name=name,version=previous['version'],
                         operationIds=refs,durationSeconds=previous['durationSeconds'],
-                        durationRange=previous['durationRange'],validation=previous['nativeMotion']['validation'])
+                        durationRange=previous['durationRange'],validation=previous['nativeMotion']['validation'],
+                        bodyValidation=previous['nativeMotion'].get('body',{}).get('validation'),
+                        coverage=previous['nativeMotion'].get('coverage'))
     result=fit(label,rows,previous)
     model=result.pop('model',None)
     if model is not None:
@@ -304,8 +417,9 @@ def train(world,label,operationIds):
 def infer(skill,phase,observation):
     """Candidate local controls from real current observations; no dispatch."""
     meta=skill.get('nativeMotion') or {}
-    net=(skill.get('nets') or {}).get('direct')
-    if not net or not meta:return dict(status='no fitted native motion model')
+    nets=skill.get('nets') or {}
+    net=nets.get('direct')
+    if not meta or not (net or nets.get('bodyPose')):return dict(status='no fitted native motion model')
     if not _number(phase) or not 0<=phase<=1 or not isinstance(observation,dict):
         return dict(status='provide actual observation and phase in native domain')
     current=_sensors(observation);features=meta.get('features',[])
@@ -317,7 +431,7 @@ def infer(skill,phase,observation):
     posture=observation.get('posture')
     posture_known=not meta.get('postures') or (isinstance(posture,str) and posture in meta['postures'])
     try:
-        pred=nn.predict(net,phase,_input({'sensors':current},features))
+        pred=nn.predict(net,phase,_input({'sensors':current},features)) if net else []
         offsets={};face={};index=0
         for c in meta['channels']:
             values=[p*s['scale']+s['center'] for p,s in zip(pred[index:index+c['size']],c['scale'])]
@@ -337,4 +451,34 @@ def infer(skill,phase,observation):
                 effectEvidence=meta.get('effectEvidence'),
                 validation=meta.get('validation'))
     status='measured domain' if domain['supported'] else 'candidate; sensory domain unverified'
-    return dict(status=status,domain=domain,jointOffsets=offsets,faceChannels=face)
+    result=dict(status=status,domain=domain,jointOffsets=offsets,faceChannels=face)
+    body=nets.get('bodyPose');body_meta=meta.get('body')
+    if body and body_meta:
+        fs=body_meta['features']
+        missing_body=[f['path'] for f in fs if tuple(f['path']) not in current]
+        outside_body=[f['path'] for f in fs if tuple(f['path']) in current and not f['min']<=current[tuple(f['path'])]<=f['max']]
+        posture_body=not body_meta['postures'] or (isinstance(posture,str) and posture in body_meta['postures'])
+        try:
+            pred=nn.predict(body,phase,_input({'sensors':current},fs))
+            scales=body_meta['channels'][0]['scale']
+            pose=[v*t['scale']+t['center'] for v,t in zip(pred,scales)]
+            if len(pose)!=nn.POSE or not all(_number(v) for v in pose):raise ValueError('invalid pose')
+            for i in range(0,nn.BONES*4,4):
+                norm=math.hypot(*pose[i:i+4])
+                if not norm:raise ValueError('zero quaternion')
+                pose[i:i+4]=[v/norm for v in pose[i:i+4]]
+            result['bodyPose']=pose
+            result['bodyDomain']=dict(supported=not missing_body and not outside_body and posture_body,
+                missingFeatures=missing_body,outsideObservedRange=outside_body,postureObserved=posture_body,
+                measuredFeatures=[f['path'] for f in fs],bodyBones=list(MOTOR_BONES),
+                sensoryConditioned=bool(fs),phaseOnly=not bool(fs),
+                trainingOperations=body_meta['trainingOperations'],validation=body_meta['validation'],
+                effectEvidence=body_meta['effectEvidence'],
+                scope='fitted local skeleton; physical contact/support and task-effect inference not established')
+            if not net:
+                result['domain']=result['bodyDomain']
+                result['status']='measured domain' if result['bodyDomain']['supported'] else 'candidate; sensory domain unverified'
+        except (ValueError,TypeError,IndexError,KeyError,ArithmeticError):
+            result['bodyDomain']=dict(supported=False,status='invalid body model output')
+            if not net:result['status']='model output invalid'
+    return result

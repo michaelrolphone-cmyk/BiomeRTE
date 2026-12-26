@@ -110,3 +110,68 @@ class NativeMotionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'reference missing'):
                 learn.train(world,'No example',['missing'])
         self.assertEqual(world.s['motorSkills'],{})
+
+
+def skeletal_episode(op='body',status='measured',with_direct=False,reverse_sign=False):
+    e=measured_episode(op,status)
+    for i,r in enumerate(e['samples']):
+        t=r['progress'];q=[0.,math.sin(.2*t),0.,math.cos(.2*t)]
+        sign=-1 if reverse_sign and i%2 else 1
+        r['localRotations']={name:[sign*x for x in (q if name=='Spine' else [0.,0.,0.,1.])] for name in learn.MOTOR_BONES}
+        r['localPelvis']=[.05*t,.84,0.]
+        if not with_direct:
+            r['nativeControls']={};r['requested']={};r['applied']={};r['face']={}
+    return e
+
+
+class SkeletalLearningTests(unittest.TestCase):
+    def test_body_only_actual_local_pose_and_quaternion_normalization(self):
+        e=skeletal_episode(reverse_sign=True)
+        r=learn.fit('Neutral body',[e])
+        self.assertEqual(r['status'],'trained',r)
+        model=r['model'];self.assertIn('bodyPose',model['nets'])
+        self.assertNotIn('direct',model['nets'])
+        self.assertEqual(model['nets']['bodyPose']['size'],71)
+        self.assertEqual(model['nativeMotion']['channels'],[])
+        self.assertEqual(model['nativeMotion']['body']['validation']['bones'],list(learn.MOTOR_BONES))
+        p=learn.infer(model,.6,e['samples'][20])
+        self.assertEqual(p['jointOffsets'],{});self.assertEqual(p['faceChannels'],{})
+        self.assertEqual(len(p['bodyPose']),71)
+        for i in range(0,68,4):self.assertAlmostEqual(math.hypot(*p['bodyPose'][i:i+4]),1.)
+        self.assertGreater(abs(p['bodyPose'][5]),.06)
+        self.assertLess(abs(p['bodyPose'][-3]-.03),.01)
+        self.assertIn('not established',p['bodyDomain']['scope'])
+        self.assertLess(p['bodyDomain']['validation']['maxWorstJointRadians'],.1)
+
+    def test_distinct_body_and_facial_direct_tracks_and_missing_bones(self):
+        e=skeletal_episode(with_direct=True)
+        r=learn.fit('Combined',[e])
+        self.assertEqual(r['status'],'trained',r)
+        self.assertEqual(set(r['model']['nets']),{'direct','bodyPose'})
+        p=learn.infer(r['model'],.5,e['samples'][20])
+        self.assertIn('Head',p['jointOffsets']);self.assertIn('smileR',p['faceChannels'])
+        self.assertIn('bodyPose',p);self.assertIn('bodyDomain',p)
+        for row in e['samples']:row['localRotations'].pop('FootR')
+        r2=learn.fit('Combined',[e],r['model'])
+        self.assertEqual(r2['status'],'trained',r2)
+        self.assertEqual(r2['model']['nets']['bodyPose'],r['model']['nets']['bodyPose'])
+        self.assertNotEqual(r2['bodyStatus'],'trained')
+        self.assertEqual(r2['model']['previousVersions'][-1]['nets'],r['model']['nets'])
+
+    def test_failed_pose_not_positive_and_reviewed_alternate_signs(self):
+        result=learn.fit('Not contact',[skeletal_episode('bad','failed')])
+        self.assertNotIn('model',result)
+        result=learn.fit('Body',[skeletal_episode('a'),skeletal_episode('b',reverse_sign=True)])
+        self.assertEqual(result['status'],'trained',result)
+        self.assertEqual(result['bodyValidation']['heldOutOperations'],['b'])
+        self.assertLess(result['bodyValidation']['maxWorstJointRadians'],.1)
+        self.assertIn('not contact proof',result['model']['nativeMotion']['body']['effectEvidence'])
+
+    def test_explicit_neutral_face_release_can_be_learned(self):
+        e=measured_episode()
+        for row in e['samples']:
+            row['face']['pucker']=0.
+            row['requestedFace']={'pucker':0.}
+        r=learn.fit('Release',[e])
+        self.assertEqual(r['status'],'trained',r)
+        self.assertIn('pucker',learn.infer(r['model'],.5,e['samples'][20])['faceChannels'])
