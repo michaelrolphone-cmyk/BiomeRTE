@@ -91,14 +91,14 @@ class EnrolledMotion(NativeBinding):
     def accept(self,when,packet):
         with self.w.lock,self.w.db:
             self.assertTrue(appearance.receive(self.w,packet,when,'renderer'),packet['articulation']['constraints'])
-    def move(self,request,key):
+    def move(self,request,key,*,action='pose',target='custom',arguments=None,phases=(0,.21,.52,.81,1)):
         now=time.time();w=self.w;self.svc.eye_revision=w.s['roomRevision'];self.svc.eye_at=now
-        with w.db:manual.write(w,dict(id=key,command='Adjust actual body coordinates',status='queued',executed=False,arguments={}))
-        row=manual.run(self.svc,key,provider('pose','custom',request))
+        with w.db:manual.write(w,dict(id=key,command='Adjust measured native controls',status='queued',executed=False,arguments=arguments or {}))
+        row=manual.run(self.svc,key,provider(action,target,request))
         self.assertEqual(row['status'],'running',{k:row.get(k) for k in ('status','meaning','selected')})
         a=w.s['activity'];start=a['start'];duration=a['duration'];results=[]
         self.assertNotIn('phases',a)
-        for p in (0,.21,.52,.81,1):
+        for p in phases:
             t=start+p*duration
             w.tick(t);s,d,packet=self.frame(t)
             self.assertTrue(s['paused']);self.assertEqual(s['actionId'],a['id'])
@@ -134,6 +134,48 @@ class EnrolledMotion(NativeBinding):
         self.assertEqual(ex['samples'][-1]['posture'],'standing')
         print('native-standing',json.dumps(dict(handTravelM=math.dist(before,final['positions']['HandL']),
              updateMs=frames[-1][0]['updateMs'],senseMs=frames[-1][0]['senseMs'])))
+    def test_actual_face_controls_and_explicit_learned_native_model(self):
+        import native_motion_learning as learning
+        w=self.w;w.pause(True,time.time());now=time.time()
+        s,d,p=self.frame(now);self.accept(now,p)
+        req={'jawOpen':.27,'gazeX':-.19,'smileR':.36}
+        row,results=self.move(req,'d'*32,action='express')
+        self.assertEqual(row['status'],'operation-complete',{k:row.get(k) for k in ('status','actualResult','meaning')})
+        self.assertTrue(row['outcome']['face']['requestedControlsReached'])
+        for k,v in req.items():self.assertAlmostEqual(results[-1][0]['report']['face'][k],v,4)
+        # Actual measured movement examples and a deliberate label chosen by
+        # this test stand in for a cognitive review. No training automatically
+        # creates practice or a new resident goal.
+        now=time.time();s,d,p=self.frame(now);self.accept(now,p)
+        req={('Head',1):17.35,('UpperArmR',0):18.2,('IndexL',3):4.8}
+        row,results=self.move(req,'e'*32,arguments={'seconds':3},phases=[i/20 for i in range(21)])
+        self.assertEqual(row['status'],'operation-complete',row.get('actualResult'))
+        self.assertIsNone(w.s['activity'])
+        before_models=len(w.s.get('motorSkills',{}))
+        fitted=learning.train(w,'Neutral measured arm and gaze calibration',[row['operationId']])
+        self.assertEqual(fitted['status'],'trained',fitted.get('validation'))
+        self.assertEqual(len(w.s['motorSkills']),before_models+1)
+        self.assertIsNone(w.s['activity'],'review must not create mandatory practice')
+        skill=w.s['motorSkills']['articulation Neutral measured arm and gaze calibration']
+        self.assertTrue(skill['nets'])
+        self.assertTrue(any(n.get('weights') for n in skill['nets'].values()))
+        self.assertEqual(len(native_motion_evidence.examples(w,[row['operationId']])[0]['samples']),21)
+        now=time.time();s,d,p=self.frame(now);self.accept(now,p)
+        row,results=self.move({},'f'*32,action='learned_motion',target='Neutral measured arm and gaze calibration',
+                             phases=[i/12 for i in range(13)])
+        self.assertIsNone(w.s['activity'])
+        receipt=row['outcome']['articulation']
+        self.assertEqual(receipt['modelLabel'],'Neutral measured arm and gaze calibration')
+        self.assertTrue(receipt['measurement']['localRotations'])
+        self.assertIn('intended task/contact success',receipt['meaning'])
+        self.assertGreaterEqual(results[-1][0]['report']['policyGeneration'],10)
+        if 'bodyPose' in skill['nets']:
+            self.assertEqual(len(receipt['measurement']['bodyPoseActual']),71)
+            self.assertIsNotNone(receipt['bodyPoseError'])
+            self.assertEqual(len(w.s['nativeBodyPose']),71)
+        print('native-fit',json.dumps(dict(tracks=list(skill['nets']),validation=fitted.get('validation'),
+              bodyError=receipt.get('bodyPoseError'),appliedControlOutcome=row['status'],
+              domain=receipt.get('bodyDomain') and receipt['bodyDomain'].get('supported'))))
     def test_enrolled_seated_and_lying_direct_adjustment_keeps_phone_and_support(self):
         w=self.w
         # Use the real native bed entry sequence, then pause reasoning. No

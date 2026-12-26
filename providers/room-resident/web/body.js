@@ -1090,7 +1090,8 @@ async function bindPortrait(gltf,physics,kit){
     skin.apply(body,makeup,phone,hold,tap);
     const {action,target}=state, t=clamp(state.progress||0);
     const policy=state.motor?.pose;
-    const directActive=!!state.directArticulation||Object.keys(state.jointOffsets||{}).length>0;
+    const nativeBody=Array.isArray(state.nativeBodyPose)&&state.nativeBodyPosture===state.posture;
+    const directActive=!!state.directArticulation||nativeBody||Object.keys(state.jointOffsets||{}).length>0;
     const pose=!state.directArticulation&&!policy&&action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
     const motion=!policy&&action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
     const frame=target==='Steps'?300+239*t:299*t;
@@ -1186,12 +1187,14 @@ async function bindPortrait(gltf,physics,kit){
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
       // Preserve planted/gripping hands through the native shoulder solver.
       sim.contact=!(training||state.grip||hold||tap||hairState.action==='groom'||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
-      let controlPlan,measuredSupport,basePhoneHand;
+      let controlPlan,measuredSupport,basePhoneHand,bodyTarget,bodyPoseConstraints={};
       if(directActive){
         const native=direct.copyControls(edits);
         const initial=Object.values(joints).filter(b=>b?.isObject3D).map(b=>[b,b.position.clone(),b.quaternion.clone()]);
         const rotations=Object.fromEntries(Object.entries(joints).filter(([,b])=>b?.isObject3D).map(([k,b])=>[k,b.quaternion.clone()]));
-        controlPlan=direct.controls(state,segments,body,hold,tap,policy,training);
+        controlPlan=direct.controls(state,segments,body,hold,tap,policy,training,nativeBody?motorBones:[]);
+        bodyTarget=direct.bodyTarget(state,motorBones,joints,controlPlan,initial);
+        if(bodyTarget)for(const [k,v] of Object.entries(bodyTarget.targets))rotations[k]=v;
         direct.jointLimits(controlPlan,rotations,segments);
         const grounding=state.posture==='standing'&&!state.moving&&!['sit','lie','stand'].includes(action)&&!training&&!policy;
         // Solve the actual native rig at the physically supported baseline
@@ -1199,9 +1202,10 @@ async function bindPortrait(gltf,physics,kit){
         const matrix=fabric?physicalModelMatrix:new T.Matrix4();
         const solve=fraction=>{
           for(const [b,p,q] of initial)setPose(b,p,q);
+          direct.applyBodyTarget(joints,bodyTarget,controlPlan,fraction);
           direct.applyControls(editor,native,controlPlan,segments,fraction);
           editor.apply();
-          if(motion||pose||grounding)ground(joints,grounding?1:pose);
+          if(motion||pose||grounding)ground(joints,grounding&&!bodyTarget?1:pose);
           sim.pose(dt,reset,coat);
           return direct.supportGeometry(joints,matrix,state);
         };
@@ -1210,6 +1214,7 @@ async function bindPortrait(gltf,physics,kit){
         const fit=direct.fitSupport(solve,baseline,solve(1),controlPlan,joints);
         measuredSupport=fit.geometry;
         direct.limited(controlPlan,native,editor,fit.fraction);
+        bodyPoseConstraints=direct.noteBodyConstraints(controlPlan,bodyTarget,fit.fraction);
         if(basePhoneHand){
           // A held handset follows the actual solved hand as a rigid body,
           // retaining its established grip frame, both lenses and display.
@@ -1262,7 +1267,7 @@ async function bindPortrait(gltf,physics,kit){
       fabric?.finish(state,t,dt,readings);
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
-      articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,
+      articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
         requested:controlPlan?.requested||{},applied:controlPlan?.applied||{},
         constraints:controlPlan?.constraints||{},measuredSupport,
         nativeControls:direct.copyControls(edits),face:kit.sampleRoomFace?.(look)?.values||{},

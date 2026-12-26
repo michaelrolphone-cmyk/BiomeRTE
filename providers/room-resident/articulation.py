@@ -9,6 +9,8 @@ from copy import deepcopy
 import performance
 import room_style
 
+BODY_BONES=("Pelvis","Spine","Chest","Neck","Head",*(name+side for side in "LR" for name in ("UpperArm","Forearm","Hand","Thigh","Shin","Foot")))
+
 def offsets(values):
     if values is None or values=={}:return {}
     return performance.plan_pose(dict(target="custom",joints=values))
@@ -48,6 +50,26 @@ def _vectors(value,size):
             raise ValueError("Invalid measured joint rotation")
         result[name]=list(row)
     return result
+
+def _body_pose(value):
+    if value is None:return None
+    if not isinstance(value,list) or len(value)!=len(BODY_BONES)*4+3 or not all(_finite(x) for x in value):
+        raise ValueError('Invalid learned native body pose')
+    result=[]
+    for i in range(0,len(BODY_BONES)*4,4):
+        q=value[i:i+4];n=math.hypot(*q)
+        if not .98<=n<=1.02:raise ValueError('Invalid learned native body quaternion')
+        result.extend(x/n for x in q)
+    return result+value[-3:]
+
+def _body_error(target,actual):
+    if target is None or actual is None:return None
+    errors={}
+    for i,k in enumerate(BODY_BONES):
+        a=target[4*i:4*i+4];b=actual[4*i:4*i+4]
+        n=math.hypot(*a)*math.hypot(*b)
+        errors[k]=math.degrees(2*math.acos(min(1.,abs(sum(x*y for x,y in zip(a,b)))/n)))
+    return dict(jointErrorDegrees=errors,pelvisErrorM=math.dist(target[-3:],actual[-3:]),maxJointErrorDegrees=max(errors.values()))
 
 def _finite(value):
     return type(value) in (int,float) and math.isfinite(value)
@@ -116,7 +138,8 @@ def _tactile_view(value):
                 int(hit['probe']),hit['adjacentAnatomy']]
     return dict(status='measured',columns=['receiver','status','clearanceM','probeWorldXYZ','surfaceWorldXYZ','surfaceNormal','radiusM','nativeProbeId','adjacentAnatomy'],
       hands={side:dict(probeCount=h.get('probeCount'),measured=h.get('measured'),overlapCount=h.get('overlapCount'),
-             regions={key:dict(closest=compact(v['closest']),tip=compact(v['tip'])) for key,v in h['regions'].items()})
+             regions={key:dict(closest=compact(v['closest']),tip=compact(v['tip'])) for key,v in h['regions'].items()},
+             probePositions=[[p['probe'],p.get('region'),*[round(x,5) for x in p['probeCenter']],round(p['radiusM'],5)] for p in h.get('probes',[])])
              for side,h in value['hands'].items()},
       contacts=[[r.get('hand'),r.get('region'),*compact(r)] for r in value.get('contacts',[])],
       limitations=value.get('limitations'),force=None)
@@ -191,6 +214,13 @@ def receive(world,data,now,clock):
                     objects=obj,environment=_environment(data.get("environment")),tactile=_tactile(data.get("tactile")))
         prior=getattr(world,"articulation_observation",{})
         if prior and prior.get("revision")==record["revision"] and prior.get("actionId")==record["actionId"] and clock<prior.get("clock",0):return False
+        actual_body=([v for k in BODY_BONES for v in localRotations[k]]+localPelvis) if all(k in localRotations for k in BODY_BONES) else None
+        record['bodyPoseActual']=actual_body
+        record['bodyPoseRequested']=_body_pose(data.get('bodyPoseRequest'))
+        if record['bodyPoseRequested']:record['bodyPoseError']=_body_error(record['bodyPoseRequested'],actual_body)
+        record['bodyPoseConstraints']={k:v for k,v in (data.get('bodyPoseConstraints') or {}).items()
+              if k in BODY_BONES and v in ('native hand contact','native motion support','support collision','native joint limit')}
+        record['requestedFace']=deepcopy(a.get('facePlan') or {})
         world.articulation_observation=record
         if a.get('learnedMotion'):
             observe_policy(s,a,data,record,now)
@@ -272,13 +302,13 @@ def model_view(read):
       rangeMeaning='Numerical native control range and remaining offset, not a guarantee motion is collision-free. Observe actual contact after trying.',
       measuredFace={k:round(x,4) for k,x in read.get('face',{}).items()},
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
-      constraints=read.get('constraints',{}),support=dict(method=support.get('method'),closest=closest,
+      constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),support=dict(method=support.get('method'),closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance'],4)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=read.get('environment'),tactile=_tactile_view(read.get('tactile')))
 
 def learned_names(s):
     return [key[len('articulation '):] for key,skill in s.get('motorSkills',{}).items()
-            if key.startswith('articulation ') and skill.get('nativeMotion') and (skill.get('nets') or {}).get('direct')]
+            if key.startswith('articulation ') and skill.get('nativeMotion') and any((skill.get('nets') or {}).get(k) for k in ('direct','bodyPose'))]
 
 def policy_plan(s,label):
     skill=s.get('motorSkills',{}).get('articulation '+label)
@@ -289,7 +319,8 @@ def policy_plan(s,label):
     return dict(label=label,version=skill['version'],duration=duration,origin=offsets(s.get('jointOffsets')),
                 faceOrigin=deepcopy(s.get('faceChannels',{})),
                 joints=[x['name'] for x in channels if x['kind']=='joint'],
-                face=[x['name'] for x in channels if x['kind']=='face'])
+                face=[x['name'] for x in channels if x['kind']=='face'],body=bool((skill.get('nets') or {}).get('bodyPose')),
+                bodyOrigin=deepcopy(s.get('nativeBodyPose')),bodyPosture=s.get('nativeBodyPosture'))
 
 def policy_proposal(s,a,phase):
     """Continuous fitted-policy evaluation; never fetch a recorded pose."""
@@ -305,8 +336,10 @@ def policy_proposal(s,a,phase):
               faceChannels={},domain=deepcopy(out.get('domain',{})))
     if 'jointOffsets' not in out or 'faceChannels' not in out:return safe
     try:
-        targets=deepcopy(plan['origin']);limited={}
+        body=_body_pose(out.get('bodyPose'))
+        targets={k:deepcopy(v) for k,v in plan['origin'].items() if body is None or k not in BODY_BONES};limited={}
         for key,row in out['jointOffsets'].items():
+            if body is not None and key in BODY_BONES:continue # already represented by fitted local skeleton
             axes=performance.AXES.get(key)
             if not axes or not isinstance(row,list) or len(row)!=len(axes) or not all(_finite(v) for v in row):return safe
             value=[max(lo,min(hi,v)) for v,(_,lo,hi) in zip(row,axes)]
@@ -321,7 +354,7 @@ def policy_proposal(s,a,phase):
             if admitted!=value:limited[key]=dict(predicted=value,admitted=admitted)
             channels[key]=admitted
         return dict(valid=True,status=out['status'],jointOffsets=targets,faceChannels=channels,
-                    domain=out['domain'],limited=limited)
+                    domain=out['domain'],limited=limited,bodyPose=body,bodyDomain=deepcopy(out.get('bodyDomain')) )
     except (KeyError,TypeError,ValueError):return safe
 
 def observe_policy(s,a,data,record,now):
@@ -330,14 +363,22 @@ def observe_policy(s,a,data,record,now):
     if not proposal['valid']:
         a['policyFailure']=proposal['status'];return
     if not _matches(proposal['jointOffsets'],record['requested']):return
+    target=proposal.get('bodyPose');echo=record.get('bodyPoseRequested')
+    if target is not None:
+        identity=_body_error(target,echo)
+        if identity is None or identity['maxJointErrorDegrees']>.001 or identity['pelvisErrorM']>.00001:return
     if p==1 and now>=a['start']+a['duration']:
         desired,actual=record['requested'],record['applied']
-        keys=a['learnedMotion']['joints']
+        keys=[k for k in a['learnedMotion']['joints'] if k in desired]
         reached=all(k in desired and k in actual and _matches({k:desired[k]},{k:actual[k]}) and k not in record['constraints'] for k in keys)
         reached=reached and all(k in record['face'] and abs(record['face'][k]-v)<.001 for k,v in proposal['faceChannels'].items())
+        pose_error=_body_error(target,record.get('bodyPoseActual'))
+        if target is not None:
+            reached=reached and bool(pose_error and pose_error['maxJointErrorDegrees']<=.05 and pose_error['pelvisErrorM']<=.0005)
+        reached=reached and not proposal.get('limited')
         a['articulationReceipt']=dict(verification='renderer-measured fitted controls',requestedControlsReached=reached,
              measurement=deepcopy(record),modelVersion=a['learnedMotion']['version'],modelLabel=a['learnedMotion']['label'],
-             policyDomain=proposal['domain'],nativeLimits=proposal['limited'],
+             policyDomain=proposal['domain'],bodyDomain=proposal.get('bodyDomain'),bodyPoseError=pose_error,nativeLimits=proposal['limited'],
              meaning='Measured execution of learned controls; intended task/contact success requires its own observed result.')
     else:
         a['policyObservation']=deepcopy(record)
@@ -348,7 +389,11 @@ def finish_policy(s,a,record=None):
     if receipt:record=receipt['measurement']
     if record and record.get('actionId')==a['id']:
         accepted={k:deepcopy(v) for k,v in record.get('applied',{}).items() if k in plan['joints']}
-        s['jointOffsets']={k:v for k,v in {**plan['origin'],**accepted}.items() if any(abs(x)>1e-8 for x in v)}
+        body=record.get('bodyPoseActual') if record.get('bodyPoseRequested') else None
+        origin={k:v for k,v in plan['origin'].items() if body is None or k not in BODY_BONES}
+        s['jointOffsets']={k:v for k,v in {**origin,**accepted}.items() if any(abs(x)>1e-8 for x in v)}
+        if body:
+            s['nativeBodyPose']=_body_pose(body);s['nativeBodyPosture']=s['posture']
         if plan['face']:
             s['expression']='Rest';s['expressionStrength']=1.
             s['faceChannels']={**plan['faceOrigin'],**{k:record['face'][k] for k in plan['face'] if k in record['face']}}
@@ -359,3 +404,14 @@ def finish_policy(s,a,record=None):
             skill['trials']=skill.get('trials',0)+1
             if receipt['requestedControlsReached']:skill['runs']=skill.get('runs',0)+1
     return receipt
+
+def learned_catalog(s):
+    result={}
+    for label in learned_names(s):
+        skill=s['motorSkills']['articulation '+label];meta=skill['nativeMotion']
+        result[label]=dict(version=skill['version'],durationSeconds=skill['durationSeconds'],
+          trainedDirectControls=bool((skill.get('nets') or {}).get('direct')),
+          trainedSkeleton=bool((skill.get('nets') or {}).get('bodyPose')),
+          validation=meta.get('validation'),bodyValidation=(meta.get('body') or {}).get('validation'),
+          effectEvidence=meta.get('effectEvidence'))
+    return result

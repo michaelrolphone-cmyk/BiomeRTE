@@ -178,7 +178,7 @@ export function measureTactile(sim,joints=sim?.joints,modelParent=sim?.root?.par
    const name=side==='L'?'left':'right',measured=all.length;
    all.sort((a,b)=>a.clearanceM-b.clearanceM);
    const overlaps=all.filter(v=>v.status!=='clear');
-   hands[name]={status:measured?'measured':'unavailable',probeCount:probes[side].length,measured,regions,closest:all[0]??null,overlapCount:overlaps.length};
+   hands[name]={status:measured?'measured':'unavailable',probeCount:probes[side].length,measured,regions,closest:all[0]??null,overlapCount:overlaps.length,probes:all};
    contacts.push(...overlaps.map(v=>({hand:name,...v})));
  }
  return {status:'measured',method:'native contact15 spheres against deformed visible triangles',unit:'metres',

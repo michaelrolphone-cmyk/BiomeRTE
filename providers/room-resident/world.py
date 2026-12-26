@@ -506,6 +506,7 @@ def sample(s,now):
         prediction=articulation.policy_proposal(s,a,result['progress'])
         result.update(jointOffsets=prediction['jointOffsets'],directArticulation=True,
                       policyGeneration=a.get('policyGeneration'),policyStatus=prediction['status'])
+        if prediction.get('bodyPose') is not None:result.update(nativeBodyPose=prediction['bodyPose'],nativeBodyPosture=result['posture'],policyBodyPose=True)
         if prediction.get('faceChannels'):
             result.update(expression='Rest',expressionStrength=1.,
                           faceChannels={**a['learnedMotion']['faceOrigin'],**prediction['faceChannels']})
@@ -554,7 +555,8 @@ def reduce_motion(s,now):
     a=s['activity']
     k,t=a['action'],a.get('performed',a['target'])
     if a.get('phases'):
-        s.update(a['endState'])
+        before=s['posture'];s.update(a['endState'])
+        if s['posture']!=before:s.pop('nativeBodyPose',None);s.pop('nativeBodyPosture',None)
         return (k+' '+t).strip()
     p=sample(s,now)
     for name in ('x','z','yaw','distance'): s[name]=p[name]
@@ -574,6 +576,8 @@ def reduce_motion(s,now):
     if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
+        # An explicitly chosen native support transition supersedes the prior absolute body base.
+        s.pop('nativeBodyPose',None);s.pop('nativeBodyPosture',None)
         s['yaw']=PI/2
     elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
     elif k=='change': s['outfit']=t
@@ -2081,6 +2085,7 @@ class World:
             if p['silk']:
                 p['learnedActions']={name:dict(version=v['version'],runs=v['runs'])
                                      for name,v in self.s.get('motorSkills',{}).items() if v.get('nets')}
+                p['nativeMotionModels']=articulation.learned_catalog(self.s)
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
                 p['ringLightGuide']=ring_light.GUIDE
                 p['visualReferences']=imitation.recall(self.s)

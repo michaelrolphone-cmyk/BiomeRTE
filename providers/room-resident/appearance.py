@@ -142,7 +142,7 @@ def geometry(world, now):
     state = sample(world.s, now)
     keys = ('silk clock roomRevision outfit hair hairSet hairMotion makeup action actionId target progress '
             'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
-            'grip touch lens captureKind joints jointOffsets directArticulation directExpression policyGeneration motionTrack sequence paused motor').split()
+            'grip touch lens captureKind joints jointOffsets directArticulation directExpression policyGeneration nativeBodyPose nativeBodyPosture policyBodyPose motionTrack sequence paused motor').split()
     pose = {k: state[k] for k in keys if k in state}
     if world.fit.motion:
         pose['fitMotion'] = world.fit.sample(now)

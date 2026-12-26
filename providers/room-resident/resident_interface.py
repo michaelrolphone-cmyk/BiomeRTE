@@ -60,6 +60,8 @@ ROOM_EFFECTS={
     'room_message':('Send a conversational reply or new message directly to the private Room participants. No Android action needed.','Actual Room message receipt; not an external app action.'),
 }
 ROOM_VARIANT_EFFECTS={
+    'pose':{**{k:('Existing named performance demonstration; may reposition body.', 'Actual rendered movement and observed effect.') for k in performance.POSES if k!='custom'},
+            'custom':('Direct continuous native joint controls in the current supported posture. No forced stand or phone release.','Measured positions, local rotations, admitted controls, range and constraints.')},
     'style_room':{'custom':('Apply room appearance settings.','Room revision/settings change.'),
                   'original':('Restore original room appearance.','Room settings change.'),
                   'previous':('Restore previous room appearance.','Room settings change.')},

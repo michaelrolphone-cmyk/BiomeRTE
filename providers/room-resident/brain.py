@@ -1995,6 +1995,17 @@ def resident_context(observation):
     # The model needs the latest real attempt and its target, not a stale
     # last-dispatched task step repeated after an executor rejection.
     o['actionFeedback']=context_data.action_evidence(mind)
+    import articulation
+    from copy import deepcopy
+    if 'articulation' in o:o['bodySense']=articulation.model_view(o.pop('articulation'))
+    if o.get('lastOutcome'):
+        effect=deepcopy(o['lastOutcome']);measured=effect.get('articulation')
+        if measured and measured.get('measurement'):
+            measured['measurement']=articulation.model_view(measured['measurement'])
+        face=effect.get('face')
+        if face and 'faceLandmarks' in face:face['measuredFacialLandmarks']=len(face.pop('faceLandmarks'))
+        o['lastOutcome']=effect
+
     o['deviceFeedback']={k:t[k] for k in ('lastObservedChange',) if k in t}
     context_data.correspondence(o)
     o['available']=dict(o.get('available',{}))
@@ -2042,7 +2053,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal'))
+    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.

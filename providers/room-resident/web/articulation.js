@@ -9,7 +9,7 @@ const smooth=(a,b,x)=>T.MathUtils.smoothstep(x,a,b);
 export const copyControls=values=>Object.fromEntries(Object.entries(values).map(([k,v])=>[k,[...v]]));
 const same=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<1e-5);
 const zero=a=>a.map(()=>0);
-export function controls(state,segments,body,hold,tap,policy,training) {
+export function controls(state,segments,body,hold,tap,policy,training,bones=[]) {
   const requested=copyControls(state.jointOffsets||{}), applied=copyControls(requested), constraints={};
   const action=state.action,t=state.progress||0;
   const liveNative=!!state.actionId&&!state.directArticulation;
@@ -27,8 +27,9 @@ export function controls(state,segments,body,hold,tap,policy,training) {
   // rather than imposing a fixed world position. Its grasp digits remain
   // bound, while a free arm/body edit can move the actual held material.
   const mobileCloth=state.grip?.id==='quilt'&&(!liveNative||state.directArticulation);
-  for(const [key,values] of Object.entries(applied)){
-    let weight=0,reason='native motion support';
+  const bodyWeights={},bodyConstraints={};
+  for(const key of new Set([...Object.keys(applied),...bones])){
+    const values=applied[key];let weight=0,reason='native motion support';
     if(motorWeight)weight=1;
     else if(core.test(key)||leg.test(key))weight=transport;
     const side=key.at(-1);
@@ -41,12 +42,20 @@ export function controls(state,segments,body,hold,tap,policy,training) {
     if(hold&&!mobilePhone&&!mobileCloth&&(core.test(key)||arm.test(key)&&side==='L')){
       weight=Math.max(weight,hold);reason='native hand contact';
     }
-    if(weight){
+    if(bones.includes(key)){
+      // Native contact or an explicit locomotion/performance operation owns
+      // its physical chain. An absolute learned base is not a hidden override.
+      const nativeWeight=liveNative&&!['wait','express'].includes(action)?smooth(0,.12,t)*(1-smooth(.88,1,t)):0;
+      if(nativeWeight>weight){weight=nativeWeight;reason='native motion support';}
+      bodyWeights[key]=1-weight;if(weight)bodyConstraints[key]=reason;
+    }
+    if(weight&&values){
       applied[key]=values.map(v=>v*(1-weight));
       if(!same(values,applied[key]))constraints[key]=reason;
     }
   }
-  return {requested,applied,constraints,mobilePhone,mobileCloth};
+  return {requested,applied,constraints,mobilePhone,mobileCloth,bodyWeights,bodyConstraints,poseSpan:{}};
+
 }
 // Native JointPose applies the offsets to the existing local flexion and
 // clamps actual anatomical elbow and knee angles, not just the UI range.
@@ -156,7 +165,7 @@ function influencing(keys,violations,joints){
 // uniformly throwing away all arm/head/finger changes when one foot hits.
 export function fitSupport(solve,baseline,full,plan,joints){
   if(!collisionWorse(full,baseline))return {fraction:1,geometry:full};
-  const keys=Object.keys(plan.applied).filter(k=>plan.applied[k].some(v=>Math.abs(v)>1e-7));
+  const keys=[...new Set([...Object.keys(plan.applied).filter(k=>plan.applied[k].some(v=>Math.abs(v)>1e-7)),...Object.keys(plan.poseSpan||{}).filter(k=>plan.poseSpan[k]>.0001)])];
   let affected=influencing(keys,violatedSupports(full,baseline),joints);
   if(!affected.length)affected=keys;
   let weights=Object.fromEntries(keys.map(k=>[k,affected.includes(k)?0:1]));
@@ -166,7 +175,7 @@ export function fitSupport(solve,baseline,full,plan,joints){
     affected=keys;weights=Object.fromEntries(keys.map(k=>[k,0]));geometry=solve(weights);
   }
   // Try the coupled desired motion across the actual affected branch first.
-  const span=ks=>Math.max(.05,...ks.flatMap(k=>plan.applied[k].map(Math.abs)));
+  const span=ks=>Math.max(.05,...ks.flatMap(k=>[...(plan.applied[k]||[]).map(Math.abs),plan.poseSpan?.[k]||0]));
   const find=(group,from,to)=>{
     let lo=from,hi=to,valid=geometry;
     const test=v=>solve({...weights,...Object.fromEntries(group.map(k=>[k,v]))});
@@ -239,4 +248,42 @@ export function environmentReading(positions,shapes){
   }
   return {method:'measured native body capsule probes against authored component collision volumes',parts:samples,
     unknown:['force','pressure','unregistered wall/mesh geometry','internal tissue contact']};
+}
+
+// Existing native motorBones order; a learned skeletal network emits actual
+// local rotations and native pelvis translation, not recorded frame data.
+// Blend this base *before* Editor/JointPose and the tissue/cloth solver.
+export function bodyTarget(state,bones,joints,plan,initial){
+  const raw=state.nativeBodyPose;
+  if(!Array.isArray(raw)||raw.length!==4*bones.length+3||!raw.every(Number.isFinite)||state.nativeBodyPosture!==state.posture)return null;
+  const targets={},position=V().fromArray(raw,4*bones.length);
+  for(let i=0;i<bones.length;i++){
+    const key=bones[i],q=Q().fromArray(raw,4*i).normalize();
+    const prior=initial.find(([b])=>b===joints[key]);if(!prior)continue;
+    // Native elbow and knee flexion limits are physical rig limits.
+    // The same authored total flexion maximum is used by JointPose.
+    const maximum=key.startsWith('Forearm')?135:key.startsWith('Shin')?92:null;
+    const angle=q.angleTo(Q())*180/Math.PI;
+    if(maximum!==null&&angle>maximum){q.copy(Q().slerp(q,maximum/angle));plan.bodyConstraints[key]='native joint limit';}
+    targets[key]=q;
+    plan.poseSpan[key]=prior[2].angleTo(q)*180/Math.PI*(plan.bodyWeights[key]??1);
+    if(key==='Pelvis')plan.poseSpan[key]=Math.max(plan.poseSpan[key],prior[1].distanceTo(position)*180);
+  }
+  return {raw,targets,position};
+}
+export function applyBodyTarget(joints,target,plan,fraction){
+  if(!target)return;
+  for(const [key,q] of Object.entries(target.targets)){
+    const weight=(typeof fraction==='number'?fraction:(fraction[key]??1))*(plan.bodyWeights[key]??1);
+    joints[key].quaternion.slerp(q,weight);
+    if(key==='Pelvis')joints[key].position.lerp(target.position,weight);
+  }
+}
+export function noteBodyConstraints(plan,target,fraction){
+  if(!target)return {};
+  for(const key of Object.keys(target.targets)){
+    const weight=typeof fraction==='number'?fraction:(fraction[key]??1);
+    if(weight<1&&plan.poseSpan[key]>.0001&&!plan.bodyConstraints[key])plan.bodyConstraints[key]='support collision';
+  }
+  return plan.bodyConstraints;
 }
