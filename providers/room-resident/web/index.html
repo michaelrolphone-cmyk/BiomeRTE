@@ -412,14 +412,43 @@
   <section id="sleep-panel" aria-label="Daily sleep" hidden>
     <strong id="sleep-state"></strong>
     <p id="sleep-compute"></p>
+    <p id="sleep-effective"></p>
     <details>
       <summary>Daily sleep <span id="sleep-hours"></span></summary>
       <form id="sleep-form">
-        <label for="sleep-start">Bedtime in Boise</label>
+        <label for="sleep-start">Recurring bedtime in Boise</label>
         <input id="sleep-start" type="time" required>
-        <button id="sleep-save" type="submit" disabled>Save</button>
+        <button id="sleep-save" type="submit" disabled>Save daily schedule</button>
         <p id="sleep-feedback" role="status"></p>
-        <small>During these eight hours, physical actions stop and the local model can review the day.</small>
+        <small>During the usual eight-hour sleep window, physical actions stop and the local model can review the day.</small>
+      </form>
+      <form id="sleep-once-form" hidden>
+        <fieldset>
+          <legend>One-night schedule override</legend>
+          <label><input id="sleep-once-enabled" type="checkbox"> Override a single night</label>
+          <p id="sleep-once-status"></p>
+          <div id="sleep-once-fields" hidden>
+            <label for="sleep-once-night">Usual bedtime date (Boise)</label>
+            <input id="sleep-once-night" type="date">
+            <label for="sleep-once-start">Actual one-night bedtime</label>
+            <input id="sleep-once-start" type="datetime-local">
+            <label><input id="sleep-once-wake-enabled" type="checkbox"> Also override the usual wake time</label>
+            <label for="sleep-once-end">Wake time (Boise)</label>
+            <input id="sleep-once-end" type="datetime-local" disabled>
+            <small>By default the normal wake time is unchanged, even when bedtime is later. Select the wake override to extend it.</small>
+            <details>
+              <summary>Daylight-saving repeated hour, if applicable</summary>
+              <label for="sleep-once-start-fold">Bedtime occurrence</label>
+              <select id="sleep-once-start-fold"><option value="0">First</option><option value="1">Second</option></select>
+              <label for="sleep-once-end-fold">Wake occurrence</label>
+              <select id="sleep-once-end-fold"><option value="0">First</option><option value="1">Second</option></select>
+            </details>
+          </div>
+          <button id="sleep-once-save" type="submit" disabled>Save one night</button>
+          <button id="sleep-once-cancel" type="button" disabled>Cancel edit</button>
+          <p id="sleep-once-feedback" role="status"></p>
+          <small>The recurring schedule resumes after the selected night; its setting is not changed.</small>
+        </fieldset>
       </form>
     </details>
   </section>

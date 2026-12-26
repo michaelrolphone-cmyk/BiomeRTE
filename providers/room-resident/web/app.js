@@ -1071,20 +1071,76 @@ function portraitControls(){
 }
 function mountSleep(api){
   const panel=$('#sleep-panel'),input=$('#sleep-start'),save=$('#sleep-save'),feedback=$('#sleep-feedback');
-  let bedtime,editing=false;
+  const onceForm=$('#sleep-once-form'),onceToggle=$('#sleep-once-enabled'),onceFields=$('#sleep-once-fields'),
+    onceNight=$('#sleep-once-night'),onceStart=$('#sleep-once-start'),wakeToggle=$('#sleep-once-wake-enabled'),
+    onceEnd=$('#sleep-once-end'),startFold=$('#sleep-once-start-fold'),endFold=$('#sleep-once-end-fold'),
+    onceSave=$('#sleep-once-save'),onceCancel=$('#sleep-once-cancel'),onceFeedback=$('#sleep-once-feedback');
+  let bedtime,editing=false,last,onceEditing=false,onceBusy=false,onceSignature='';
+  function nextDate(day){
+    const d=new Date(day+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+1);return d.toISOString().slice(0,10);
+  }
+  function normalWake(day){
+    return (last.end<=last.start?nextDate(day):day)+'T'+last.end;
+  }
+  function initialTimes(day){
+    if(!day || !last)return;
+    onceStart.value=day+'T'+last.start;
+    onceEnd.value=normalWake(day);
+    startFold.value=endFold.value='0';
+  }
+  function onceButtons(){
+    onceFields.hidden=!onceToggle.checked;
+    onceToggle.disabled=onceBusy;
+    for(const field of [onceNight,onceStart,wakeToggle,startFold])field.disabled=onceBusy||!onceToggle.checked;
+    onceEnd.disabled=endFold.disabled=onceBusy||!onceToggle.checked||!wakeToggle.checked;
+    onceSave.textContent=onceToggle.checked?'Save one night':'Clear one-night override';
+    onceSave.disabled=onceBusy||!onceEditing||(!onceToggle.checked && !last?.override)||
+      (onceToggle.checked&&(!onceNight.value||!onceStart.value||(wakeToggle.checked&&!onceEnd.value)));
+    onceCancel.disabled=onceBusy||!onceEditing;
+  }
+  function resetOnce(){
+    if(!last?.effective)return;
+    const committed=last.override;
+    onceToggle.checked=!!committed;
+    onceNight.value=committed?.night||last.effective.night;
+    initialTimes(onceNight.value);
+    if(committed){
+      onceStart.value=committed.start;onceEnd.value=committed.end;
+      startFold.value=String(committed.startFold||0);endFold.value=String(committed.endFold||0);
+    }
+    wakeToggle.checked=!!committed?.customWake;
+    onceEditing=false;onceButtons();
+  }
+  function changedOnce(){
+    onceEditing=true;onceFeedback.textContent='';onceButtons();
+  }
   function render(sleep){
     panel.hidden=!sleep;
     if(!sleep)return;
-    const at=new Date(sleep.nextTransition*1000).toLocaleTimeString('en-US',{
-      timeZone:sleep.timezone,hour:'numeric',minute:'2-digit'
+    last=sleep;
+    const at=new Date(sleep.nextTransition*1000).toLocaleString('en-US',{
+      timeZone:sleep.timezone,month:'short',day:'numeric',hour:'numeric',minute:'2-digit'
     });
     $('#sleep-state').textContent=(sleep.asleep?'Asleep until ':'Awake · sleeps at ')+at+' Boise time';
     $('#sleep-hours').textContent=sleep.start+'–'+sleep.end;
     $('#sleep-compute').textContent=sleep.compute?.summary||'';
-    // State polling must not replace a draft or interrupt the native time picker.
+    $('#sleep-effective').textContent=sleep.effective?
+      'Effective '+sleep.effective.startLocal.replace('T',' ')+' to '+sleep.effective.endLocal.replace('T',' ')+
+      ' Boise'+(sleep.effective.override?' (one-night override)':''):'';
+    // Polling never replaces active edits or interrupts a native time picker.
     if(!editing && bedtime!==sleep.start)input.value=sleep.start;
     bedtime=sleep.start;
     save.disabled=input.disabled||!input.value||input.value===bedtime;
+    onceForm.hidden=!sleep.effective;
+    if(sleep.effective){
+      const committed=sleep.override;
+      $('#sleep-once-status').textContent=committed?
+        'Scheduled one night: '+committed.start.replace('T',' ')+' to '+committed.end.replace('T',' ')+
+        ' Boise'+(committed.customWake?' (custom wake)':' (usual wake)'):'No one-night override scheduled.';
+      const signature=JSON.stringify([committed,sleep.effective.night,sleep.start,sleep.end]);
+      if(!onceEditing && signature!==onceSignature){onceSignature=signature;resetOnce();}
+      onceButtons();
+    }
   }
   input.oninput=()=>{
     editing=input.value!==bedtime;
@@ -1102,13 +1158,38 @@ function mountSleep(api){
       const sleep=await response.json();
       editing=false;
       render(sleep);
-      feedback.textContent='Sleep schedule saved.';
+      feedback.textContent='Daily sleep schedule saved.';
     }catch(error){
-      feedback.textContent=error.message==='HTTP 400'?'Enter a valid bedtime.':'Could not confirm the schedule. Try again.';
+      feedback.textContent='Could not confirm the daily schedule. Check the time and any one-night interval.';
     }finally{
       input.disabled=false;
       save.disabled=!input.value||input.value===bedtime;
     }
+  };
+  onceToggle.oninput=changedOnce;
+  onceNight.oninput=()=>{initialTimes(onceNight.value);changedOnce();};
+  onceStart.oninput=changedOnce;
+  wakeToggle.oninput=()=>{
+    if(!wakeToggle.checked&&onceNight.value)onceEnd.value=normalWake(onceNight.value);
+    changedOnce();
+  };
+  for(const field of [onceEnd,startFold,endFold])field.oninput=changedOnce;
+  onceCancel.onclick=()=>{resetOnce();onceFeedback.textContent='';};
+  onceForm.onsubmit=async event=>{
+    event.preventDefault();
+    if(onceSave.disabled)return;
+    const override=onceToggle.checked?{night:onceNight.value,start:onceStart.value,startFold:Number(startFold.value),
+      ...(wakeToggle.checked?{end:onceEnd.value,endFold:Number(endFold.value)}:{})}:null;
+    onceBusy=true;onceButtons();onceFeedback.textContent='Saving…';
+    try{
+      const response=await api('/api/sleep',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({override})});
+      const sleep=await response.json();
+      onceEditing=false;onceSignature='';render(sleep);
+      onceFeedback.textContent=override?'One-night schedule saved.':'One-night override cleared.';
+    }catch(error){
+      onceFeedback.textContent='Could not confirm the override. Check the Boise dates, wake time and neighboring nights.';
+    }finally{onceBusy=false;onceButtons();}
   };
   return render;
 }

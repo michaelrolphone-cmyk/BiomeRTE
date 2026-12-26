@@ -2978,7 +2978,9 @@ def loop(service):
                     raise ValueError('Resident thought interrupted before inference')
                 if night:
                     capacity=service.thought_budget.snapshot().get('capacity') or 32768
-                    obs=resident_dream.context(world,metadata,capacity)
+                    obs=resident_dream.context(world,metadata,capacity,
+                        nova_status=service.brain.get('physicalWorker'),
+                        nova_compute=getattr(service, 'sleep_compute', None))
                     return dict(observation=copy.deepcopy(obs),device=None,eyes=None,screen=None)
                 obs=world.observe(now)
                 device=world.device.current(now) if 'phone' in obs['available'] else None

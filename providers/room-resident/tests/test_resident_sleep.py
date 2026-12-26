@@ -125,6 +125,90 @@ class Schedule(unittest.TestCase):
         self.assertFalse(sleep.set_start(self.app, {'start':'02:00'}, BED+6)['asleep'])
         self.assertTrue(self.world.s['paused'])
 
+    def test_one_night_delay_preserves_normal_wake_and_expires(self):
+        spec = {"night":"2026-12-26","start":"2026-12-26T02:00"}
+        result = sleep.set_start(self.app, {"override":spec}, BED-30)
+        start = at("2026-12-26T02:00")
+        self.assertEqual((result["start"],result["end"]),("00:00","08:00"))
+        self.assertEqual(result["nextTransition"],start)
+        self.assertEqual(result["effective"]["endAt"],WAKE)
+        self.assertFalse(result["override"]["customWake"])
+        epoch = self.app.epoch
+        self.world.tick(BED)
+        self.assertFalse(sleep.asleep(self.world,BED))
+        self.assertEqual(self.app.epoch,epoch)
+        self.world.tick(start)
+        self.assertTrue(sleep.asleep(self.world,start))
+        self.world.tick(WAKE)
+        self.assertFalse(sleep.asleep(self.world,WAKE))
+        self.assertIsNone(sleep.status(self.app,WAKE)["override"])
+        tomorrow=at("2026-12-27T00:00")
+        self.assertEqual(sleep.status(self.app,WAKE)["nextTransition"],tomorrow)
+        self.assertEqual(sleep.window(self.world,tomorrow)["previousEnd"],WAKE)
+        self.assertTrue(sleep.asleep(self.world,tomorrow))
+        self.world.db.close()
+        self.start(WAKE+2)
+        self.assertFalse(sleep.asleep(self.world,WAKE+2))
+        self.assertEqual(sleep.status(self.app,WAKE+2)["nextTransition"],tomorrow)
+
+    def test_explicit_custom_wake_and_atomic_recurring_restore(self):
+        shifted = sleep.set_start(self.app, {"start":"02:00"}, BED-45)
+        self.assertEqual(shifted["end"],"10:00")
+        spec={"night":"2026-12-26","start":"2026-12-26T02:00","end":"2026-12-26T10:00"}
+        result=sleep.set_start(self.app, {"start":"00:00","override":spec}, BED-30)
+        wake=at("2026-12-26T10:00")
+        self.assertFalse(result["asleep"])
+        self.assertEqual((result["start"],result["end"]),("00:00","08:00"))
+        self.assertEqual(result["effective"]["endAt"],wake)
+        self.assertTrue(result["override"]["customWake"])
+        self.assertFalse(sleep.asleep(self.world,BED))
+        self.assertTrue(sleep.asleep(self.world,WAKE))
+        self.world.tick(wake)
+        self.assertFalse(sleep.asleep(self.world,wake))
+        self.assertIsNone(sleep.status(self.app,wake)["override"])
+        tomorrow=at("2026-12-27T00:00")
+        self.assertEqual(sleep.window(self.world,tomorrow)["previousEnd"],wake)
+        self.assertEqual(sleep.status(self.app,wake)["nextTransition"],tomorrow)
+        # A clear after expiry must not resurrect the ordinary interval.
+        sleep.set_start(self.app,{"override":None},wake+1)
+        self.assertEqual(sleep.window(self.world,tomorrow)["previousEnd"],wake)
+
+    def test_short_night_never_resleeps_and_can_clear_pending(self):
+        short = {"night":"2026-12-26","start":"2026-12-26T00:00","end":"2026-12-26T06:00"}
+        sleep.set_start(self.app,{"override":short},BED-30)
+        early=at("2026-12-26T06:00")
+        self.world.tick(BED)
+        self.world.tick(early)
+        self.assertFalse(sleep.asleep(self.world,early+60))
+        self.assertIsNone(sleep.status(self.app,early+60)["override"])
+        self.assertEqual(sleep.window(self.world,at("2026-12-27T00:00"))["previousEnd"],early)
+        future={"night":"2026-12-27","start":"2026-12-27T03:00"}
+        sleep.set_start(self.app,{"override":future},early+60)
+        result=sleep.set_start(self.app,{"override":None},early+61)
+        self.assertIsNone(result["override"])
+        self.assertEqual(result["nextTransition"],at("2026-12-27T00:00"))
+        self.assertEqual(sleep.window(self.world,at("2026-12-27T00:00"))["previousEnd"],early)
+
+    def test_bedtime_crossing_midnight_and_nonexistent_dst_time(self):
+        # A night can move across midnight but retains the recurring night's ID.
+        now=BED-30
+        spec={"night":"2026-12-25","start":"2026-12-26T02:00"}
+        result=sleep.set_start(self.app,{"start":"22:30","override":spec},now)
+        self.assertEqual(result["effective"]["endLocal"],"2026-12-26T06:30")
+        self.assertFalse(sleep.asleep(self.world,at("2026-12-25T22:30")))
+        self.assertFalse(sleep.asleep(self.world,BED))
+        self.assertTrue(sleep.asleep(self.world,at("2026-12-26T02:00")))
+        self.assertEqual(sleep.window(self.world,at("2026-12-26T02:01"))["id"],"2026-12-25")
+        self.assertFalse(sleep.asleep(self.world,at("2026-12-26T06:30")))
+        with self.assertRaisesRegex(ValueError,"does not exist"):
+            sleep._local_stamp("2026-03-08T02:30")
+        self.assertEqual(sleep._local_stamp("2026-11-01T01:30",1)-sleep._local_stamp("2026-11-01T01:30",0),3600)
+        # Invalid overlapping intervals are not published.
+        before=dict(self.world.s["sleepOverrides"])
+        with self.assertRaisesRegex(ValueError,"overlapping"):
+            sleep.set_start(self.app,{"override":{"night":"2026-12-25","start":"2026-12-25T04:00","end":"2026-12-26T10:00"}},now+2)
+        self.assertEqual(before,self.world.s["sleepOverrides"])
+
     def test_restart_after_missed_night_never_completes_stale_actions(self):
         w = self.world
         w.begin(dict(action='wait', seconds=80), BED-1, resident=True)
@@ -218,7 +302,7 @@ class Schedule(unittest.TestCase):
         self.addCleanup(http.shutdown)
         def call(role, start=None):
             path = '/api/state' if start is None else '/api/sleep'
-            body = None if start is None else json.dumps({'start':start}).encode()
+            body = None if start is None else json.dumps(start if isinstance(start,dict) else {'start':start}).encode()
             req = urllib.request.Request('http://127.0.0.1:%d%s' % (http.server_address[1], path),
                 data=body, headers={'Authorization':'Bearer '+app.keys[role], 'Content-Type':'application/json'})
             with urllib.request.urlopen(req, timeout=3) as r:
@@ -230,3 +314,15 @@ class Schedule(unittest.TestCase):
                 call(role, '19:00')
         self.assertEqual(call('owner', '20:15')['end'], '04:15')
         self.assertEqual(call('owner')['sleep']['start'], '20:15')
+        state=call('owner')['sleep']
+        planned=state['effective']
+        # Schedule exactly the currently reported effective night rather than
+        # inventing the loopback test clock.
+        override={"night":planned['night'],"start":planned['startLocal'],"end":planned['endLocal']}
+        for role in ('phone','coach','renderer'):
+            with self.assertRaises(urllib.error.HTTPError):
+                call(role,{'override':override})
+        value=call('owner',{'override':override})
+        self.assertEqual(value['start'],'20:15')
+        self.assertEqual(value['override']['night'],override['night'])
+        self.assertIsNone(call('owner',{'override':None})['override'])

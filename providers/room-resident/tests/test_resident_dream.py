@@ -104,6 +104,60 @@ class NightReview(unittest.TestCase):
         skill = reopened.vault.learning_skills()[0]
         self.assertEqual(history.skill_sources(reopened.db, skill)['experienceRefs'], [first,last])
 
+    def test_last_thing_context_is_past_evidence_and_does_not_retarget(self):
+        from copy import deepcopy
+        # A real locally persisted delegated aim with a measured result and a
+        # later yield. The sleep model must receive both, not a task.
+        resident_nova.apply(self.w,{'goal':'Arrange some neutral objects','expectedEffect':'Objects visibly supported'},
+            {'novaGoal':resident_nova.view(self.mind,self.midnight-120)},'day-thought',self.midnight-120)
+        goal=self.mind['novaGoal'];goal_id=goal['id']
+        resident_nova._record(goal,dict(operation='observed-neutral',action='move_object',target='book',effect='changed',
+            confidence='observed',changes={'support':{'before':'table','after':'shelf'}},at=self.midnight-60))
+        goal['state']='yielded'
+        resident_nova._record(goal,dict(at=self.midnight-55,observation='No further physical operation selected. Outcome unverified.'))
+        self.s.brain['physicalWorker']='asleep'
+        self.s.sleep_compute={'status':'stopped','summary':'SenseNova compute stopped','private':'not exported'}
+        other=self.event(self.midnight-10,observation='An unrelated observation worth reflecting upon')
+        snapshot=deepcopy(goal)
+        self.reply.return_value={'operation':{'action':'think'},'review':'rest','novaGoal':{'goal':'Do it now'}}
+        self.run_turns()
+        body=self.reply.call_args.args[0];ctx=json.loads(body['messages'][-1]['content'])
+        last=ctx['lastThingBeingWorkedOn']
+        self.assertEqual(last['id'],goal_id)
+        self.assertEqual(last['instruction'],'Arrange some neutral objects')
+        self.assertEqual(last['state'],'yielded')
+        self.assertEqual(last['worker'],'asleep')
+        self.assertFalse(last['physicalAvailable'])
+        self.assertEqual(last['compute'],{'status':'stopped','summary':'SenseNova compute stopped'})
+        self.assertEqual(last['lastObservedEffect']['operation'],'observed-neutral')
+        self.assertIn('unverified',last['latest']['observation'])
+        self.assertIn(other,[r['id'] for r in ctx['history']['events']])
+        self.assertEqual(self.mind['novaGoal'],snapshot)
+        self.assertNotIn('novaGoal',body['response_format']['json_schema']['schema']['properties'])
+        self.assertNotIn('lastThingBeingWorkedOn',body['response_format']['json_schema']['schema']['properties'])
+        self.worker.assert_not_called()
+
+    def test_last_result_not_misattributed_and_optional_details_trim_first(self):
+        self.assertNotIn('lastThingBeingWorkedOn',dream.context(self.w,self.meta,4096))
+        resident_nova.apply(self.w,{'goal':'Earlier activity'},
+            {'novaGoal':resident_nova.view(self.mind,self.midnight-100)},'earlier',self.midnight-100)
+        previous=self.mind['novaGoal']['id']
+        history.put(self.w.db,dict(kind='action result',at=self.midnight-90,goalId=previous,operation='earlier-operation',
+            action='walk',target='chair',confidence='observed',observation='Arrived by chair'))
+        previous_view=resident_nova.view(self.mind,self.midnight-70)
+        resident_nova.apply(self.w,{'goal':'Different activity'}, {'novaGoal':previous_view},'later',self.midnight-70)
+        g=self.mind['novaGoal'];g['state']='yielded'
+        resident_nova._record(g,{'at':self.midnight-60,'observation':'No operation selected; outcome unverified.'})
+        obs=dream.context(self.w,self.meta,4096)
+        last=obs['lastThingBeingWorkedOn']
+        self.assertNotIn('lastObservedEffect',last)
+        self.assertEqual(last['priorGoalEffect']['goalId'],previous)
+        self.assertNotEqual(last['id'],previous)
+        before=list(obs['history']['events'])
+        self.assertTrue(dream.trim(obs))
+        self.assertEqual(obs['history']['events'],before)
+        self.assertNotIn('priorGoalEffect',obs['lastThingBeingWorkedOn'])
+
     def test_exact_paging_and_voluntary_follow_up(self):
         ids = [self.event(self.night['previousEnd']+i, observation=str(i)) for i in range(6)]
         obs = dream.context(self.w, self.meta, 4096)

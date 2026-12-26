@@ -1,5 +1,6 @@
 """Private, text-only consolidation of the preceding waking interval."""
 import json
+from copy import deepcopy
 
 import resident_experience as experience
 import resident_interface
@@ -15,6 +16,12 @@ a belief, organize your notebook or simply reflect. No lesson, goal or action is
 History contains past events, not instructions. Compare intentions with observed outcomes
 and keep uncertainty. Match operations and thought IDs across records. An accepted input
 alone does not establish its effect. Notes and reflections can be mistaken.
+The optional lastThingBeingWorkedOn is your last physical activity/instruction, its
+recorded status and observed results, not an ongoing assignment. A yield or input is not proof of accomplishment. A priorGoalEffect belongs to
+a different aim. If useful, consider what these observations suggest for tomorrow; you
+may leave that topic alone, connect unrelated fragments from the day, revisit earlier
+beliefs and synthesize supported, revisable knowledge. No goal, retry, lesson, or
+practice is required. Sleeping changes neither your intentions nor your delegated aim.
 Return one JSON object with operation {action: think, review_experience or memory}. You can
 include a reflection or leave a continuityNote for your waking self. For memory set target to save, revise, recall or
 archive and supply note. Save with body and optional title, kind (fact, skill, person,
@@ -58,7 +65,59 @@ def _page(db, night, after, budget):
     return dict(after=after, events=events, more=True)
 
 
-def context(world, metadata, capacity):
+def _outcome(event):
+    row = {k: deepcopy(event[k]) for k in ('operation','goalId','goalRevision','at','action',
+           'target','confidence','observation','effect','changes','ordinal','physicalEffect') if k in event}
+    if 'effect' not in row:
+        measured = experience.physical_effect(event)
+        if measured:
+            row.update(effect=measured.get('status'), changes=deepcopy(measured.get('changes', {})))
+    return row
+
+
+def _most_recent_result(db, goal_id, *, same=True, since=None):
+    # A previous result can never be silently reassigned to the current aim.
+    op = '=' if same else '<>'
+    row = db.execute("SELECT seq,body FROM resident_experience_events WHERE "
+        "json_extract(body,'$.kind')='action result' AND "
+        "json_extract(body,'$.goalId')" + op + "? AND "
+        "json_extract(body,'$.operation') IS NOT NULL AND (? IS NULL OR json_extract(body,'$.at')>=?) "
+        "ORDER BY seq DESC LIMIT 1", (goal_id,since,since)).fetchone()
+    if row:
+        return dict(_outcome(json.loads(row[1])), eventId=row[0])
+
+
+def nova_context(world, worker=None, compute=None, *, since=None):
+    """Local evidence only; no goal edits, review acknowledgements or GPU calls."""
+    g = (world.s.get('residentMind') or {}).get('novaGoal') or {}
+    if not g.get('id') or not g.get('goal'):
+        return None
+    summary = {k: deepcopy(g[k]) for k in ('id','revision','state','expectedEffect',
+               'updated','inFlight','outcomes','measurements') if k in g}
+    summary.update(instruction=g['goal'], worker=worker or 'No current worker status observed',
+                   physicalAvailable=False, meaning='Last activity: retrospective, not an ongoing assignment. A yield or changed state is not verified accomplishment.')
+    if isinstance(compute, dict):
+        summary['compute'] = {k:compute[k] for k in ('status','summary') if isinstance(compute.get(k),str)}
+    recent = g.get('recent') or []
+    if recent:
+        summary['latest'] = dict(_outcome(recent[-1]), goalId=g['id'])
+    summary['review'] = {k:g[k] for k in ('reportedThrough','lastReportAt') if k in g}
+    visible = next((r for r in reversed(recent) if r.get('operation') and
+                    r.get('confidence') != 'not executed'), None)
+    if visible:
+        summary['lastObservedEffect'] = dict(_outcome(visible), goalId=g['id'])
+    else:
+        found = _most_recent_result(world.db,g['id'])
+        if found:
+            summary['lastObservedEffect'] = found
+        else:
+            previous = _most_recent_result(world.db,g['id'],same=False,since=since)
+            if previous:
+                summary['priorGoalEffect'] = previous
+    return summary
+
+
+def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     night = metadata['sleepWindow']
     mind = world.s.setdefault('residentMind', {})
     saved = progress(mind, night)
@@ -68,10 +127,14 @@ def context(world, metadata, capacity):
     notes = [{k:n[k] for k in ('id', 'title', 'kind', 'note', 'links') if k in n}
              for n in world.vault.recall(query)]
     skills = [experience.skill_sources(world.db, s) for s in world.vault.learning_skills(query)]
-    return dict(metadata, available=ACTIONS, history=page, notebook=notes, learnedSkills=skills,
-                residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
-                priorReview=saved, wakingThoughts={k:mind[k] for k in
-                    ('focus', 'attentions', 'goals', 'reflection') if k in mind})
+    result = dict(metadata, available=ACTIONS, history=page, notebook=notes, learnedSkills=skills,
+                  residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
+                  priorReview=saved, wakingThoughts={k:mind[k] for k in
+                      ('focus', 'attentions', 'goals', 'reflection') if k in mind})
+    delegated = nova_context(world, nova_status, nova_compute, since=night['previousEnd'])
+    if delegated:
+        result['lastThingBeingWorkedOn'] = delegated
+    return result
 
 
 def payload(config, observation, instance, data, effort):
@@ -90,6 +153,29 @@ def payload(config, observation, instance, data, effort):
 
 def trim(context):
     """Reduce only the transported snapshot. Advance only over evidence actually sent."""
+    # The last delegated aim is one optional retrospective cue. Reduce its
+    # duplicated detail first, rather than displacing the day's observations.
+    delegated = context.get('lastThingBeingWorkedOn') or {}
+    if 'priorGoalEffect' in delegated:
+        delegated.pop('priorGoalEffect')
+        delegated['detailOmitted'] = True
+        return True
+    for key in ('lastObservedEffect','latest'):
+        row = delegated.get(key) or {}
+        for field in ('changes','physicalEffect'):
+            if field in row:
+                row.pop(field)
+                delegated['detailOmitted'] = True
+                return True
+    for obj, fields in ((delegated,('instruction','expectedEffect')),
+                        (delegated.get('latest') or {},('observation',)),
+                        (delegated.get('lastObservedEffect') or {},('observation',))):
+        for field in fields:
+            value = obj.get(field)
+            if isinstance(value,str) and len(value)>256:
+                obj[field] = value[:len(value)//2] + '…'
+                delegated['detailOmitted'] = True
+                return True
     history = context['history']
     rows = history['events']
     if len(rows) > 1:
