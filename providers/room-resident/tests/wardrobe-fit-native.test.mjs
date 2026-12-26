@@ -4,7 +4,7 @@ import * as T from 'three';
 import {loadRig} from '../train_movement.mjs';
 import {buildBody} from '../web/body.js';
 import {bakeVertices,garmentCorners,encode} from '../web/film.js';
-import {createNativeFitSizer,outfitIdentities,outfitSlots} from '../web/garments.js';
+import {createNativeFitSizer,outfitIdentities,outfitSlots,fitScales} from '../web/garments.js';
 const path=process.env.PORTRAIT_PACK;
 function area(mesh){
  const g=mesh.geometry,p=g.attributes.position,idx=g.index;
@@ -27,6 +27,9 @@ test('native rest constraints scale independently, no change to body or mass',{s
  assert.deepEqual(pants.mass,mass);assert.deepEqual(sim.joints.Pelvis.position.toArray(),pose);
  assert.notDeepEqual(upper.rest,ur);assert.notDeepEqual(pants.P,pr);
  assert.equal(resize({wardrobeFitScales:{top:{Pink:1.2},bottom:{Pink:.9}}},'Pink'),false);
+ const composed={top:{Pink:1.2},bottom:{Pink:.9},whole:{Pink:1.1,'Custom~Pink~Short':.8}};
+ assert.equal(resize({wardrobeFitScales:composed},'Pink'),true);
+ assert.ok(Math.abs(upper.edges[2]/ue[2]-1.32)<1e-5);assert.ok(Math.abs(pants.dist[2]/pd[2]-.99)<1e-5);
  assert.equal(resize({},'Pink'),true);assert.deepEqual(upper.rest,ur);assert.deepEqual(pants.P,pr);assert.deepEqual(upper.edges,ue);assert.deepEqual(pants.dist,pd);
 });
 test('enrolled rig renders altered physical garment area and preserves all native layer geometry',{skip:!path},async()=>{
@@ -55,7 +58,7 @@ test('enrolled rig renders altered physical garment area and preserves all nativ
 test('native scaled material geometry reaches Cycles packet without another scale transform',{skip:!path},async()=>{
  const {gltf,kit,physics}=await loadRig(path),scene=new T.Scene(),body=buildBody(scene);
  await body.loadPortrait(gltf,physics,kit);
- for(let i=0;i<12;i++)body.update({outfit:'HarborTankJeans',silk:true,action:'wait',wardrobeFitScales:{top:{HarborTankJeans:1.2}}},1+i/30);
+ for(let i=0;i<12;i++)body.update({outfit:'HarborTankJeans',silk:true,action:'wait',wardrobeFitScales:{top:{HarborTankJeans:1.2},whole:{HarborTankJeans:1.1}}},1+i/30);
  scene.updateMatrixWorld(true);
  const item=kit.parts(gltf.scene).find(it=>it.k==='Ivory'&&it.o.visible),mesh=item.o;
  const part={id:0,mesh,name:'fixture scaled top',character:true,mat:mesh.material,group:null};
@@ -67,4 +70,9 @@ test('native scaled material geometry reaches Cycles packet without another scal
  const actual=new Float32Array(raw.buffer.slice(raw.byteOffset+start+m.position[0],raw.byteOffset+start+m.position[0]+m.position[1]));
  assert.deepEqual(actual,expected);
  assert.deepEqual(m.matrix,mesh.matrixWorld.toArray());
+});
+
+test('look multiplier independent of shared articles and canonical preset aliases',()=>{
+ const data={top:{HarborTankJeans:1.2},bottom:{LagoonCropSkirt:.9},whole:{'Custom~HarborTankJeans~LagoonCropSkirt':1.4,HarborTankJeans:1.1}};
+ for(const [look,top,bottom] of [['Custom~HarborTankJeans~LagoonCropSkirt',1.68,1.26],['Custom~HarborTankJeans~CitrusTankShorts',1.2,1],['HarborTankJeans',1.32,1.1],['Custom~HarborTankJeans~HarborTankJeans',1.32,1.1]]){const fit=fitScales(data,look,outfitIdentities(look));assert.ok(Math.abs(fit.top-top)<1e-10);assert.ok(Math.abs(fit.bottom-bottom)<1e-10);}
 });
