@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDecipheriv} from 'node:crypto';
-import {block, fixture, hash, root, scope, service} from './checkpoint-archive-fixture.mjs';
+import {binding, block, fixture, hash, root, scope, service} from './checkpoint-archive-fixture.mjs';
 
 const changes = f => f.sql.prepare('SELECT total_changes() AS n').get().n;
 const count = (f, table) => f.sql.prepare('SELECT count(*) AS n FROM checkpoint_archive_'+table).get().n;
@@ -428,4 +428,23 @@ test('collection during R2 may evict a cached page while its exact blocks still 
   await f.ok('seal',next.checkpoint,next.seal);
   await f.commit(next.checkpoint,base.checkpoint);
   await readAll(f,next.checkpoint,[offered]);
+});
+
+// Real incident shape: 13,016 referenced blocks and a 4.246 MB root envelope.
+test('large legacy seal restores exact witnessed root without changing other operation bounds',async t=>{
+  const f=await fixture(t);
+  const rows=Array.from({length:13016},(_,i)=>block('neutral shard '+i));
+  const descriptors=rows.map(({digest,bytes})=>({digest,bytes}));
+  // Neutral bytes match the observed wire scale, never copy live state.
+  let raw=Buffer.alloc(2280000,42), head={service_id:service,sequence:0,digest:hash(raw)};
+  let seal={root:block(raw).data,blocks:descriptors};
+  const size=()=>Buffer.byteLength(JSON.stringify({binding,scope_digest:scope,checkpoint:head,...seal}));
+  if(size()<4246158){raw=Buffer.alloc(raw.length+Math.ceil((4246158-size())*3/4)+3,42);head={...head,digest:hash(raw)};seal={...seal,root:block(raw).data};}
+  assert.ok(size()>=4246158&&size()<16*1024*1024);
+  for(const group of chunks(rows,256))await f.ok('put',head,{blocks:group});
+  await f.ok('seal',head,seal);
+  await f.commit(head);
+  assert.equal((await f.ok('root',head)).root,seal.root);
+  assert.deepEqual((await f.ok('blocks',head,{digests:[rows[0].digest,rows.at(-1).digest]})).blocks,[rows[0],rows.at(-1)]);
+  const oversize=await f.send('put',head,{blocks:[],padding:'x'.repeat(4*1024*1024)});assert.equal(oversize.status,413);
 });

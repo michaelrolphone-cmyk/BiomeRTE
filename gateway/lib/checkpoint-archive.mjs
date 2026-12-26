@@ -3,6 +3,8 @@
 import {gatewayErrorKind} from './diagnostics.mjs';
 import {authorizedBlocks, collectUnusedPages, establishMembership, membershipPages, membershipSchema, previousSeal, reserveSeal} from './checkpoint-membership.mjs';
 const batchBytes=1024*1024, blockBytes=256*1024, graceSeconds=3600;
+// Transitional root-only headroom while authenticated paged seals are added.
+const sealRootBytes=16*batchBytes;
 const schemas=new WeakMap();
 const validDigest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
 const validId=value=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,128}$/.test(value);
@@ -45,9 +47,9 @@ async function principal(req,env){
 }
 
 async function body(req,op,compressed){
- // The original root and its membership keep their four-MiB limit. The
- // sparse operation may also carry the negotiated independently bounded encrypted packs.
- const limit=(op==='seal-delta'?7:4)*batchBytes;
+ // Only checkpoint root seals increase. Other operations retain their existing limit;
+ // sparse seals retain the three-MiB envelope allowance and independent pack checks.
+ const limit=op==='seal-delta'?sealRootBytes+3*batchBytes:op==='seal'?sealRootBytes:4*batchBytes;
  let stream=req.body;
  if(!stream)fail(400,'JSON body required');
  if(compressed){
@@ -70,9 +72,9 @@ async function body(req,op,compressed){
    text+=decoder.decode(value,{stream:true});
   }
   const value=JSON.parse(text+decoder.decode());
-  if(count>4*batchBytes&&op==='seal-delta'){
+  if(count>sealRootBytes&&op==='seal-delta'){
    const rootEnvelope={...value,delta:[]};
-   if(new TextEncoder().encode(JSON.stringify(rootEnvelope)).byteLength>4*batchBytes)
+   if(new TextEncoder().encode(JSON.stringify(rootEnvelope)).byteLength>sealRootBytes)
     fail(413,'Archive root request too large');
   }
   return value;

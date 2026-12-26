@@ -13,7 +13,7 @@ test('two bounded sparse packs share one exact seal and restore through the exis
   // Production roots include the encrypted controller manifest as well as
   // the membership list. Their old combined request ceiling truncated a pair.
   next.seal.root=block(Buffer.alloc(2*1024*1024)).data;
-  const oversizedRoot=block(Buffer.alloc(3*1024*1024+32)).data;
+  const oversizedRoot=block(Buffer.alloc(12*1024*1024+32)).data;
   assert.equal((await f.send('seal-delta',ref,{...next.seal,root:oversizedRoot,delta:[rows[0]]})).status,413);
   const before=f.validations.length;
   const ack=await f.ok('seal-delta',ref,{...next.seal,delta:rows.slice(0,6)});
@@ -235,7 +235,7 @@ test('negotiated gzip seal carries three packs and restores byte-identical legac
   assert.equal((await f.send('gzip-seal-delta',ref,{...payload,binding:{...binding,grant_token:'expired'}})).status,409);
   encoded=Buffer.from('invalid gzip');
   assert.equal((await f.send('gzip-seal-delta',ref,payload)).status,400);
-  encoded=gzipSync(Buffer.alloc(7*1024*1024+1,32));
+  encoded=gzipSync(Buffer.alloc(19*1024*1024+1,32));
   assert.equal((await f.send('gzip-seal-delta',ref,payload)).status,413);
   assert.equal(f.bucket.objects.size,0);
   encoded=undefined;
