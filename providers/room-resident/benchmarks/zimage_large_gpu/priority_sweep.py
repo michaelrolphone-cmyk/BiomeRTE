@@ -1,9 +1,10 @@
 """Priority handoff inside an existing neutral benchmark lease."""
-import json,os,re,signal,subprocess,sys,time
+import argparse,json,os,re,signal,subprocess,sys,time
 from pathlib import Path
 from probe import config_for
 
 OOM=re.compile(r"out of memory|cuda_error_out_of_memory|CUDA error: 2\b|cudaMalloc.*allocat",re.I)
+GRAPH_ABORT=re.compile(r"Cache thrashing is happening[^\n]*MLX_CUDA_GRAPH_CACHE_SIZE",re.I)
 POLICY=dict(low_ram=False,cache_limit_gb=2,gradient_checkpointing=True,release_frozen_components=True)
 
 def choose_followup(row, capacity):
@@ -41,7 +42,7 @@ def summarize(x,mode,batch,rc,elapsed=None):
     samples=[]
     if (x/"gpu.csv").exists():
         samples=[int(m[1]) for z in (x/"gpu.csv").read_text().splitlines() if (m:=re.search(r",\s*(\d+)\s*$",z))]
-    status="passed" if metrics and rc in (0,None) else "oom" if OOM.search(raw) else "failed" if rc is not None else "not-complete"
+    status="passed" if metrics and rc in (0,None) else "oom" if OOM.search(raw) else "graph-cache" if GRAPH_ABORT.search(raw) else "failed" if rc is not None else "not-complete"
     out=dict(metrics,mode=mode,batch=batch,status=status,exitCode=rc,totalWallSeconds=elapsed,nvidiaPeakMiB=max(samples,default=None),gpuSamples=len(samples))
     for n,k in (("training-telemetry.json","runtimeTelemetry"),("updates.jsonl","updateReceipts")):
         p=x/n
@@ -55,8 +56,14 @@ def emit(root,row):
     with (root/"summary.jsonl").open("a") as f:
         f.write(json.dumps(row)+"\n");f.flush();os.fsync(f.fileno())
 
-def trial(root,b,beat=None):
-    base=json.loads((root/"base.json").read_text()); x=root/f"optimized-{b}";x.mkdir()
+def capture_environment(graph_capture):
+    env=dict(os.environ)
+    env["MLX_USE_CUDA_GRAPHS"]="1" if graph_capture else "0"
+    return env
+
+def trial(root,b,beat=None,graph_capture=True):
+    base=json.loads((root/"base.json").read_text()); suffix="" if graph_capture else "-graphs-off"
+    x=root/f"optimized-{b}{suffix}";x.mkdir()
     (x/"config.json").write_text(json.dumps(config_for(base,x,b)))
     (x/"policy.json").write_text(json.dumps(POLICY))
     argv=[sys.executable,"-B",str(root/"probe.py"),"trial",str(x),"--mode","optimized","--batch",str(b)]
@@ -64,10 +71,28 @@ def trial(root,b,beat=None):
     start=time.perf_counter()
     with (x/"gpu.csv").open("w") as gpu,(x/"run.log").open("wb") as log:
         smi=subprocess.Popen(["nvidia-smi","--query-gpu=timestamp,memory.used","--format=csv,noheader,nounits","--loop-ms=200"],stdout=gpu,stderr=log)
-        try:rc=subprocess.run(argv,stdout=log,stderr=subprocess.STDOUT,check=False).returncode
+        try:rc=subprocess.run(argv,stdout=log,stderr=subprocess.STDOUT,check=False,env=capture_environment(graph_capture)).returncode
         finally:smi.terminate();smi.wait(timeout=10)
     row=summarize(x,"optimized",b,rc,time.perf_counter()-start)
-    emit(root,row);return row
+    row["cudaGraphCapture"]=graph_capture;emit(root,row);return row
+
+def run_with_recovery(root,b,beat=None,*,graph_capture=True,run_trial=trial):
+    first=run_trial(root,b,beat,graph_capture=graph_capture)
+    if first.get("status")=="graph-cache" and graph_capture:
+        emit(root,dict(handoff="retry-native-graph-cache",batch=b,at=time.time(),changedOnly="MLX_USE_CUDA_GRAPHS=0"))
+        return run_trial(root,b,beat,graph_capture=False)
+    return first
+
+def direct(root,graph_off_first=False,batch16_only=False):
+    plan=dict(handoff="batch16-start",at=time.time(),policy=POLICY,cudaGraphCapture=not graph_off_first)
+    emit(root,plan)
+    first=run_with_recovery(root,16,graph_capture=not graph_off_first)
+    if batch16_only:return 0 if first["status"]=="passed" else 1
+    cap=int(subprocess.check_output(["nvidia-smi","--query-gpu=memory.total","--format=csv,noheader,nounits"],text=True).strip())
+    nxt=choose_followup(first,cap)
+    if nxt is None:return 0 if first["status"]=="passed" else 1
+    final=run_with_recovery(root,nxt,first.get("secPerImage"),graph_capture=first["cudaGraphCapture"])
+    return 0 if first["status"]=="passed" or final["status"]=="passed" else 1
 
 def handoff(root):
     if (root/"done").exists():raise RuntimeError("Existing lease is already finishing")
@@ -94,7 +119,9 @@ def handoff(root):
         current=[json.loads(line) for line in (root/"summary.jsonl").read_text().splitlines()]
         keys={(m.get("mode"),m.get("batch")) for m in current}
         for x in sorted(root.glob("*/metrics.json")):
-            mode,nb=x.parent.name.rsplit("-",1)
+            m=re.fullmatch(r"(.+)-(\d+)(?:-graphs-off)?",x.parent.name)
+            if m is None:continue
+            mode,nb=m.groups()
             if (mode,int(nb)) not in keys:
                 row=summarize(x.parent,mode,int(nb),None)
                 emit(root,row);current.append(row)
@@ -103,14 +130,14 @@ def handoff(root):
             if (root/"optimized-16").exists():raise RuntimeError("Existing B16 point is unresolved; not safe to duplicate")
             best=min((m["secPerImage"] for m in current if m.get("status")=="passed"),default=None)
             emit(root,dict(handoff="batch16-start",at=time.time(),policy=POLICY))
-            first=trial(root,16,best)
+            first=run_with_recovery(root,16,best)
         cap=int(subprocess.check_output(["nvidia-smi","--query-gpu=memory.total","--format=csv,noheader,nounits"],text=True).strip())
         nxt=choose_followup(first,cap)
         if nxt is None:emit(root,dict(handoff="no-second-point",reason="No demonstrated B32 headroom or no valid B16 result",batch16Status=first["status"],capacityMiB=cap))
         final=first
         if nxt is not None:
             prior=next((m for m in current if m.get("mode")=="optimized" and m.get("batch")==nxt and m.get("status") in ("passed","oom")),None)
-            final=prior or trial(root,nxt,first.get("secPerImage"))
+            final=prior or run_with_recovery(root,nxt,first.get("secPerImage"),graph_capture=first.get("cudaGraphCapture",True))
         result=0 if first.get("status")=="passed" or final.get("status")=="passed" else 1
         temp=root/"priority-done.tmp";temp.write_text(str(result)+"\n");temp.replace(root/"done")
         completed=True
@@ -120,4 +147,8 @@ def handoff(root):
                 try:os.kill(pid,signal.SIGCONT)
                 except ProcessLookupError:pass
 
-if __name__=="__main__":handoff(Path.cwd().resolve())
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--direct",action="store_true");p.add_argument("--graph-off-first",action="store_true");p.add_argument("--batch16-only",action="store_true");a=p.parse_args()
+    if a.direct:raise SystemExit(direct(Path.cwd().resolve(),a.graph_off_first,a.batch16_only))
+    if a.graph_off_first or a.batch16_only:p.error("These settings require direct mode")
+    handoff(Path.cwd().resolve())
