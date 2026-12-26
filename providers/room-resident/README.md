@@ -332,3 +332,59 @@ The documented [Z-Image Union CLI](https://github.com/mflux-community/mflux/blob
 runs its own preprocessors on ordinary source images; use a compatible
 prepared-hint interface if supplying these already-computed maps instead.
 No model download, image conversion or training is triggered by capture.
+
+### Resident spatial attention and ongoing physical work
+
+The resident can give SenseNova a physical objective with the optional `novaGoal`
+field on an ordinary thought. A single choice can be as simple as
+
+```json
+{"operation":{"action":"think"},"novaGoal":{"goal":"Explore the space around you"}}
+```
+
+This is a model output example. There are no installed goals. The resident may
+also take direct actions, send Room messages, pursue other interests or change
+its mind. Existing customized system prompts remain in effect.
+
+* The worker uses an already-ready Room SenseNova session. It cannot rent,
+  start, extend or resume compute. An unavailable session leaves an active
+  goal pending. The resident loop must be enabled. The owner manual test path
+  remains separate and keeps its existing behavior when the brain is paused.
+* Each native operation uses the resident eye and current Room geometry. The
+  next selection receives measured effects from earlier operations. An invalid
+  placement returns the proposed coordinates and physical rejection. One
+  selection can require several provider questions for target and parameters.
+* The normal thinking threads see `novaGoal.latest` and the current physical
+  operation. A periodic `novaGoal.review` appears after four outcomes or
+  60 seconds with unreported results by default. The resident can change
+  `reviewEvery` and `reviewSeconds`. Reviews use the existing inference calls.
+  The worker does not wait for an acknowledgment. The eight most recent
+  results form a compact excerpt. Counts and the original journal persist.
+* Omit the update to continue. The resident can revise the goal or set
+  `state` to `paused`, `active` or `ended`. A selection already in progress
+  is discarded on a revision. A committed movement retains its original goal
+  identity through settlement. When Nova selects no operation, the goal
+  becomes `yielded` for reconsideration. Success remains unverified.
+* `spatialAttention` provides local coordinates and stable episode references.
+  The optional `attention` output selects a topic or event ID, clears focus
+  or gives relevance feedback. Signed 128-dimensional lexical features,
+  learned cue associations and links from attended episodes to subsequent
+  actions live in SQLite on the Mac. This version has no pretrained semantic
+  encoder. Proximity never establishes authorship, physical success or priority.
+* The first motor request can carry an extra chart question if there are
+  physical memories to select. This increases inference work within that
+  request. The chart contains physical observations identified by local
+  marker numbers. Private notes, Room dialogue and phone screenshots stay
+  out of the chart. Only share physical goal text suitable for the remote
+  worker. The selected marker resolves against that particular chart.
+* A reset of thoughts clears resident goals. Clearing notes, context, thoughts
+  or conversation clears the derived spatial index and learned focus links.
+  Remaining experience records can rebuild the index incrementally.
+
+The offline tests in `tests/test_resident_nova.py`, `tests/test_resident_spatial.py`
+and `tests/test_resident_atlas.py` use temporary worlds and scripted results.
+Real model evaluation should compare matched episodes with a list, a spatial
+layout and shuffled positions. Measure recovery of supporting evidence, time
+to resume an interrupted interest, response to changed outcomes, placement
+error, provider latency and mistaken attribution across goal revisions.
+

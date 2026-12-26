@@ -980,7 +980,7 @@ class World:
             if receipt is None:raise ValueError('No capture with that exact identity')
             return receipt
 
-    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None):
+    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None):
         with self.lock,self.db:
             s=self.s
             if manual_room_command is not None:
@@ -1001,8 +1001,9 @@ class World:
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             if resident:d=self.resolve_media_decision(d)
-            ui=None if manual_room_command else observed_android if offline else self.device.current(now) if self.device.live_observation() else None
-            online=False if manual_room_command else self.online(now) or bool(offline and ui)
+            room_only = manual_room_command is not None or nova_origin is not None
+            ui=None if room_only else observed_android if offline else self.device.current(now) if self.device.live_observation() else None
+            online=False if room_only else self.online(now) or bool(offline and ui)
             a=motion(s,d,now,online,self.fresh(now),ui,phone_independent=resident)
             if not resident and manual_room_command is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
@@ -1023,7 +1024,7 @@ class World:
             if not resident and a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
                 if not android.matches_reviewed_control(self.device.current(now) or {},a['target'],a['input'],g['checkedControl']):
                     raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
-            if not (offline and ui) and a['action'] not in (self.choices(now,room_only=True) if manual_room_command else self.choices(now)): raise ValueError('Native operation no longer available' if manual_room_command else 'read pending messages or wait for a reply')
+            if not (offline and ui) and a['action'] not in (self.choices(now,room_only=True) if room_only else self.choices(now)): raise ValueError('Native operation no longer available' if room_only else 'read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
@@ -1114,7 +1115,7 @@ class World:
                 a['limitedPose']=True
             if a['action']=='move_object' and isinstance(d.get('destination'),str):
                 a['destinationLabel']=d['destination']
-            if manual_room_command is None:tasks.begin(s,d,a,ui if offline else self.device.current(now),now)
+            if not room_only:tasks.begin(s,d,a,ui if offline else self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             effects.start(self,a,now)
@@ -1126,6 +1127,9 @@ class World:
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
             intent=d.get('intent')
             if manual_room_command is None and isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
+            if nova_origin is not None:
+                import resident_nova
+                resident_nova.started(self,a,nova_origin,now)
             self.persist()
             return a['id']
 
@@ -1182,7 +1186,7 @@ class World:
                     or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
-        if a.get('manualRoomCommand'):
+        if a.get('manualRoomCommand') or a.get('novaOrigin'):
             # Even a walk or a partly failed grasp can change the eye view.
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']
@@ -1246,12 +1250,16 @@ class World:
         if a.get('autonomousResident'):
             import resident_working_memory
             import resident_experience
-            purpose.resident_event(s,dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
+            result_event=dict(kind='action result',operation=a['id'],action=a['action'],target=a.get('target',''),
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
                 worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
-                observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
+                observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now)
+            if a.get('novaOrigin'):
+                import resident_nova
+                resident_nova.completed(self,a,result_event)
+            purpose.resident_event(s,result_event)
         elif not a.get('manualRoomCommand'):purpose.finished(s,a,error)
-        if not a.get('manualRoomCommand') and tasks.finish(s,a,now,error):
+        if not a.get('manualRoomCommand') and not a.get('novaOrigin') and tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if a.get('autonomousResident') and a['action']!='memory':

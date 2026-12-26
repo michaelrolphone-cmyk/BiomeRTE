@@ -15,6 +15,7 @@ def initialize(db,state,path=None):
     existed=db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(TABLE,)).fetchone()
     db.execute("CREATE TABLE IF NOT EXISTS "+TABLE+"(seq INTEGER PRIMARY KEY AUTOINCREMENT,identity TEXT UNIQUE NOT NULL,body TEXT NOT NULL)")
     db.execute('CREATE TABLE IF NOT EXISTS resident_experience_skill_links(note_id INTEGER,event_id INTEGER,PRIMARY KEY(note_id,event_id))')
+    db.execute('CREATE INDEX IF NOT EXISTS resident_skill_by_event ON resident_experience_skill_links(event_id,note_id)')
     if existed:return
     mind=state.get('residentMind') or {}
     # Older observations were already trimmed before this migration. Preserve
@@ -180,6 +181,7 @@ def decision_record(db,thought,observation,decision):
                 thoughtId=thought['id'],operation=thought.get('operation'),at=thought['at'],
                 action=thought.get('action'),target=thought.get('target'),intent=thought.get('intent'),
                 expectedEffect=thought.get('expectedEffect'),intentionId=thought.get('intentionId'),
+                attentionEventId=thought.get('attentionEventId'),physicalGoalUpdate=thought.get('physicalGoalUpdate'),
                 outcome=thought.get('result'),feedback=thought.get('feedback'),
                 **attempted_context(observation,decision)))
 
@@ -282,6 +284,8 @@ def _continuity_row(seq,obj):
     # Only causal facts, avoiding full screenshots, body state, duplicated
     # editor text, or treating old intentions as present assignments.
     row={'id':seq}
+    for k in ('goalId','goalRevision','attentionEventId','through','placementFeedback','physicalGoalUpdate'):
+        if obj.get(k) is not None:row[k]=obj[k]
     for k in ('kind','at','operation','thoughtId','intentionId','action','target','intent','expectedEffect','outcome','confidence','observation','activeAction','activeOperation'):
         if obj.get(k) is not None:row[k]=obj[k]
     feedback=obj.get('feedback')

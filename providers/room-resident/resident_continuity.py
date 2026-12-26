@@ -123,6 +123,13 @@ def omit_details(context,bytes_needed):
     """
     import json
     candidates=[];visible=set(x.get('id') for x in context.get('incomingMessages',[]) if isinstance(x,dict))
+    for region in (context.get('spatialAttention') or {}).get('regions',[]):
+        if region.get('records'):
+            candidates.append((0,region['eventId'],region,'records','experience:'+str(region['eventId'])))
+    goal=context.get('novaGoal') or {}
+    for result in (goal.get('review') or {}).get('results',[]) + [goal.get('latest') or {}]:
+        if result.get('changes') and result.get('operation'):
+            candidates.append((1,result.get('at',0),result,'changes','operation:'+result['operation']))
     # Ancient unlinked/historical text first, current incoming content last.
     for key in ('roomTurnMessages','ownerInputHistory','inputEvents','conversation','incomingMessages'):
         for item in context.get(key,[]) or []:

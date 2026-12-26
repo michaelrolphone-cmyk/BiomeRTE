@@ -206,6 +206,9 @@ def schema(available,observation):
     import resident_working_memory
     import resident_turns
     cognitive=resident_working_memory.schema_fields()
+    import resident_nova, resident_spatial
+    cognitive.update(resident_spatial.schema_fields())
+    cognitive['novaGoal']=resident_nova.schema()
     cognitive['turnUpdates']=resident_turns.schema()
     # Current request is a separate informational report, not a task
     # assignment, classification gate, or required focus for the action.

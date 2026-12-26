@@ -1,4 +1,4 @@
-import json,tempfile,time,unittest,subprocess
+import json,tempfile,time,unittest,subprocess,sys
 from pathlib import Path
 from unittest.mock import MagicMock,patch
 import remote_sensenova as remote
@@ -146,7 +146,7 @@ class LegacyAdoption(unittest.TestCase):
         # real SIGSTOP/SIGCONT/SIGKILL exercise the custody boundary.
         self.children=[]
         for args in (["remote_sensenova.py",str(self.data),"--cheapest"],["vast_compute.py","guardian",str(self.data),str(self.path),"legacy"]):
-            q=subprocess.Popen(["/usr/local/bin/python3","-c","import time; time.sleep(300)",*args])
+            q=subprocess.Popen([sys.executable,"-c","import time; time.sleep(300)",*args])
             self.children.append(q)
         self.addCleanup(self.clean)
         self.lease.write(dict(id=42,label="legacy",state="active",controllerPid=self.children[0].pid,deadline=time.time()+1000,rate=.05))

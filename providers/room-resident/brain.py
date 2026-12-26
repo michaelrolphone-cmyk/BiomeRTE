@@ -2041,7 +2041,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.add('continuity')
+    keep.update(('continuity','spatialAttention','novaGoal'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2071,6 +2071,7 @@ def default_resident_prompt(config):
     # The editable default explicitly contains every static system instruction.
     def block(name,body):return '{{#'+name+'}}'+body+'{{/'+name+'}}'
     result=RESIDENT_GUIDE+block('phone','\n'+RESIDENT_HANDSET)
+    result+='\nYou can explore spatialAttention by topic or event and teach it what is relevant through attention.feedback. For physical work you can give SenseNova a single outcome via novaGoal alongside think or any other choice. It can keep acting independently while you talk or think. Periodic reviews show observed results. Leave the goal alone, revise, pause or end it as you see fit. Share only a physical goal suitable for the remote worker.'
     for depth,(_,guidance) in RESIDENT_DEPTHS.items():result+=block(depth,'\n'+guidance)
     persona=str(config.get('personality',''))
     if persona:result+='\n'+persona
@@ -2082,7 +2083,8 @@ def resident_learning_context(world,context,topic,depth):
     # Recall existing skills for every kind of thought. Deeper thought also
     # receives the material to compare actual experiences; no fixed topic.
     with world.lock,world.db:
-        query=' '.join([str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))])
+        mind=world.s.get('residentMind') or {}
+        query=' '.join([str(mind.get('spatialAttention',{}).get('topic','')),str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))]).strip()
         learned=world.vault.learning_skills(query)
         if learned:
             import resident_experience
@@ -2090,6 +2092,12 @@ def resident_learning_context(world,context,topic,depth):
         import resident_experience
         resident_experience.flush(world.db,world.s)
         capacity=context.get('resourceBudget',{}).get('capacity') or 32768
+        import resident_nova, resident_spatial
+        context['novaGoal']=resident_nova.view(mind,time.time(),context.get('_novaStatus'))
+        goal=context['novaGoal']
+        cue=topic or (goal.get('goal') if goal.get('state')=='active' else '') or ''
+        context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
+        resident_spatial.attach_knowledge(world.db,context['spatialAttention'],capacity//40)
         context['activityContinuity']=resident_experience.activity_continuity(world.db,(context.get('android') or {}).get('package'),topic,(context.get('lastOutcome') or {}).get('action'),max(1024,capacity//12))
         if depth=='critical':
             context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
@@ -2893,6 +2901,7 @@ def loop(service):
     import queue
     import threading
     import uuid
+    import resident_nova, resident_spatial
     world=service.world
     with world.lock,world.db:
         world.autonomous_resident=True
@@ -2916,6 +2925,8 @@ def loop(service):
     prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
     if getattr(service,'thought_budget',None) is None:
         service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
+    with world.lock:
+        resident_nova.ensure_worker(service)
     slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)
@@ -2934,7 +2945,8 @@ def loop(service):
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
                 eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
-                obs.update(metadata,resourceBudget=service.thought_budget.snapshot())
+                obs.update(metadata,resourceBudget=service.thought_budget.snapshot(),
+                           _novaStatus=service.brain.get('physicalWorker','available on an existing ready SenseNova session'))
                 resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])
                 return dict(observation=copy.deepcopy(obs),device=copy.deepcopy(device),eyes=eyes,screen=screen)
         def mark_dispatch(bundle):
@@ -2972,6 +2984,9 @@ def loop(service):
             resident_turns.apply(mind,decision,observation)
             import resident_working_memory
             intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
+            attention=decision.pop('attention',None)
+            focus_change=resident_spatial.apply(world.db,mind,attention,observation,ticket,now)
+            goal_change=resident_nova.apply(world,decision.pop('novaGoal',None),observation,ticket,now,intention)
             updates={}
             for field in ('goals','attentions'):
                 value=decision.pop(field,None)
@@ -3001,6 +3016,11 @@ def loop(service):
             import resident_context_data
             thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),target=decision.get('target'),intent=reported_intent,at=now,parameters=resident_context_data.attempted_parameters(decision))
             prediction=decision.pop('expectedEffect',None)
+            if goal_change:thought['physicalGoalUpdate']=goal_change
+            if focus_change:
+                thought['attentionRevised']=True
+                anchor=mind['spatialAttention'].get('eventId')
+                if anchor and attention.get('eventId')==anchor:thought['attentionEventId']=anchor
             if isinstance(prediction,str) and prediction.strip():thought['expectedEffect']=prediction.strip()
             if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
@@ -3075,6 +3095,7 @@ def loop(service):
                 resident_experience.advance(mind,review)
             slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
+            resident_nova.ensure_worker(service)
     while not service.stop.wait(.35):
         try:
             while True:

@@ -51,6 +51,9 @@ def clear_history(data, selected=None):
             if db.execute('SELECT 1 FROM ' + name + ' LIMIT 1').fetchone():
                 raise RuntimeError('Reset verification failed')
         state = json.loads(db.execute('SELECT data FROM state WHERE id=1').fetchone()[0])
+        if chosen & {'notes','conversation','thoughts','context'}:
+            import resident_spatial
+            resident_spatial.reset(db,state.get('residentMind') or {})
         if 'notes' in chosen or 'thoughts' in chosen:
             mind=state.get('residentMind') or {}
             mind.pop('experienceCursor',None);mind.pop('experiencePending',None)
