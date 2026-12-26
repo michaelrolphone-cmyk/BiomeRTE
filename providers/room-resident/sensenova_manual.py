@@ -42,7 +42,19 @@ def facts(world,now,measured=None):
     return {"body":body,"objects":placement,"appearance":deepcopy(world.appearance(now))}
 
 def geometry(f):
-    return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":{k:({name:v for name,v in obj.items() if name!='fabric'} if k!='quilt' else {'name':obj.get('name'),'holding':(obj.get('fabric') or {}).get('held')}) for k,obj in f['objects'].items()}}
+    objects={}
+    for key,obj in f['objects'].items():
+        if key=='quilt':
+            objects[key]=dict(name=obj.get('name'),holding=(obj.get('fabric') or {}).get('held'))
+        elif key=='textiles':
+            # As with the quilt, continuous settling must not invalidate
+            # every pending decision. Dispatch resolves the selected UV
+            # against the *current* surface and still needs a contact receipt.
+            objects[key]=dict(pieces=[(m['id'],m.get('revision'),m.get('anchor')) for m in obj['pieces']],
+                              holds={side:(r['id'],r.get('uv')) for side,r in obj['holds'].items()},
+                              tools=[t['id'] for t in obj['tools']],joins=[j['id'] for j in obj['joins']])
+        else:objects[key]={name:v for name,v in obj.items() if name!='fabric'}
+    return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":objects}
 
 def readiness(service,now=None):
     """Read-only owner diagnostics: no image, task, model call or phone feed."""
@@ -249,7 +261,7 @@ def select(provider,snapshot,goal,arguments=None):
         values=description.get("enum")
         if action in ('take_textile','move_textile','operate_tool') and field in ('point','destination','yaw','pressure'):
             import fabric_grounding
-            operation[field]=fabric_grounding.select(snapshot,goal,action,lambda question,image,meta:_ground(provider,snapshot,question,image,meta,stages),operation['target'],field)
+            operation[field]=fabric_grounding.select(snapshot,goal,action,lambda question,image,meta:_ground(provider,snapshot,question,image,meta,stages),operation['target'],field,operation.get('hand'))
             continue
         if (field=='point' and action=='grasp_fabric') or (field=='destination' and action=='move_fabric'):
             import fabric_grounding

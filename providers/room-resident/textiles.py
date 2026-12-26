@@ -220,7 +220,7 @@ def observe(s):
         arms=q.get('observation',{}).get('shoulders',{})
         landmarks=boundary[::max(1,len(boundary)//6)]
         for origin in arms.values():landmarks.append(min(boundary,key=lambda i:math.dist(m['p'][i],origin)))
-        entries.append(dict(id=m['id'],parent=m.get('parent'),material=m['material']['name'],color=m['material']['color'],
+        entries.append(dict(id=m['id'],revision=m.get('revision'),parent=m.get('parent'),material=m['material']['name'],color=m['material']['color'],
             massKg=m['mass'],tension=m.get('tension'),contacts=list(m.get('contacts',{})),anchor=m.get('anchor'),
             edges=[dict(point=m['uv'][i],xyz=m['p'][i],shoulderMetres={k:round(math.dist(v,m['p'][i]),3) for k,v in arms.items()}) for i in dict.fromkeys(landmarks)]))
     return dict(units='Room XYZ and original material UV in metres. Only boundary samples shown. Shoulder distance is not proof of reach.',

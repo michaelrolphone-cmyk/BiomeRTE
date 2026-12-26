@@ -3,7 +3,7 @@ import json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
-def qualify(fabricate=False):
+def qualify(fabricate=False,learn=False):
     if not os.getenv('PORTRAIT_PACK'):raise RuntimeError('Set PORTRAIT_PACK to the enrolled local portrait.gz')
     root=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -18,20 +18,28 @@ def qualify(fabricate=False):
             textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=2))
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-        now=100.;costs=[];readings=[];profiles=[]
+        now=100.;costs=[];profiles=[];observed=set();references=[]
         def step():
             nonlocal now
             now+=.072
             w.tick(now)
             state=w.snapshot(now,room_only=True)
-            driver.stdin.write(json.dumps(dict(wall=now,state=state))+'\n');driver.stdin.flush()
+            sense=learn and state['actionId'] and state.get('target')=='needle-3'
+            driver.stdin.write(json.dumps(dict(wall=now,state=state,sense=bool(sense)))+'\n');driver.stdin.flush()
             row=json.loads(driver.stdout.readline())
             costs.append(row['textileMs'])
             if row['profile']:profiles.append(row['profile'])
             if row['q']:import room_fabric;room_fabric.receive(w,row['q'])
             if row['tx']:
                 assert textiles.receive(w,row['tx'])
-                readings.append(row['tx']['state'].get('observation'))
+            if sense:
+                import articulation
+                assert articulation.receive(w,row['motion'],now,state['clock'])
+                measured=w.articulation_observation
+                assert 'textileContact' in measured
+                for hit in measured['tactile'].get('contacts',[]):
+                    if hit['kind'] in ('textile','sewing-tool'):
+                        observed.add((hit['kind'],hit['status'],hit['surface']))
         def issue(action,target,**params):
             selected=dict(action=action,target=target,**params)
             key=uuid.uuid4().hex
@@ -42,6 +50,8 @@ def qualify(fabricate=False):
             while s['activity'] and now<deadline:step()
             assert not s['activity'],'No physical receipt'
             receipt=activity.get('fabricReceipt',{})
+            if learn and action=='operate_tool' and target=='needle-3' and receipt.get('ok'):
+                references.append(activity['id'])
             print(action,target,receipt,flush=True)
             return receipt.get('ok',False)
         try:
@@ -63,9 +73,23 @@ def qualify(fabricate=False):
                 assert issue('release_textile','scissors-2')
                 stock=s['textiles']
                 assert stock['seams'] and any(e['kind']=='cut' for e in stock['events'])
+                if learn:
+                    import native_motion_learning as learning, native_motion_evidence as evidence
+                    print('Measured tool and cloth probes',sorted(observed),flush=True)
+                    rows=evidence.examples(w,references)[0]
+                    print('Measured samples',len(rows['samples']),rows['outcome']['status'],flush=True)
+                    assert rows['outcome']['status']=='verified'
+                    fit=learning.train(w,'Test contact',references)
+                    print('Motion fit',fit['status'],fit.get('bodyStatus'),fit.get('directStatus'),flush=True)
+                    assert fit.get('name') and observed
                 with w.db:w.persist()
                 other=world.World(str(Path(tmp)/'room.db'),now=now+1,silk=True)
-                try:assert other.s['textiles']==stock
+                try:
+                    assert other.s['textiles']==stock
+                    if learn:
+                        skill=other.s['motorSkills'][fit['name']]
+                        assert skill['version']==fit['version']
+                        print('Restored model',fit['name'],skill['version'],list(skill['nets']),flush=True)
                 finally:other.db.close()
                 print('Restored',len(stock['pieces']),'pieces,',len(stock['seams']),'joins,',
                       sum(len(m['faces']) for m in stock['pieces']),'triangles')
@@ -87,4 +111,4 @@ def qualify(fabricate=False):
             assert taken,'No enrolled material grip, inspect the measured gaps above'
         finally:
             driver.stdin.close();driver.wait(timeout=20);w.db.close()
-if __name__=='__main__':qualify('--fabricate' in sys.argv)
+if __name__=='__main__':qualify('--fabricate' in sys.argv or '--learn' in sys.argv,'--learn' in sys.argv)

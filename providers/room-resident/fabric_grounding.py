@@ -3,15 +3,19 @@ from io import BytesIO
 from PIL import ImageDraw
 import room_fabric
 import sensenova_spatial as sp
-def select(snapshot,goal,action,ground,target=None,field=None):
+def select(snapshot,goal,action,ground,target=None,field=None,hand=None):
     s=snapshot['geometryState'];q=s.get('quiltSurface')
     origin='measured material' if q else 'authored starting pose (not yet measured)'
     # The material view remains invertible even if an edge is folded behind itself.
-    def panel(title,labels,project,marks):
+    def panel(title,labels,project,marks,material=None):
         im,draw=sp._picture(snapshot['eye'],title)
         l,t,r,b=(38,75,594,549)
         draw.rectangle((l,t,r,b),fill='#273136',outline='white',width=2)
         def px(a,bv):return l+a*(r-l),t+bv*(b-t)
+        if material is not None:
+            points=[px(*project(p)) for p in material['uv']]
+            for face in material['faces']:
+                draw.polygon([points[i] for i in face],fill='#256a6a')
         labelled=[]
         for uv,name in marks:
             a,bv=project(uv);x,y=px(a,bv)
@@ -31,10 +35,11 @@ def select(snapshot,goal,action,ground,target=None,field=None):
     if target:
         import textiles,math
         stock=s['textiles']
+        origin='measured textile surface, step '+str(stock['seq'])
         if field=='point':
             m=textiles.lookup(stock['pieces'],target)
             marks=[(m['uv'][i],','.join(f'{x:.3f}' for x in p)) for i,p in enumerate(m['p'])]
-            u,v=panel('Material coordinates of '+target,'XYZ labels show measured vertices. Select inside the remaining material.',lambda a:(a[0]/m['width'],a[1]/m['length']),marks)
+            u,v=panel('Material coordinates of '+target,'XYZ marks measured vertices. Choose inside the teal fabric.',lambda a:(a[0]/m['width'],a[1]/m['length']),marks,m)
             return [u*m['width'],v*m['length']]
         if field=='pressure':
             return panel('Grip closure','Left = open, right = fully squeezed',lambda p:p,[])[0]
@@ -42,7 +47,9 @@ def select(snapshot,goal,action,ground,target=None,field=None):
             u,v=panel('Tool direction from centre','Right = +X, down = +Z',lambda p:p,[((.5,.5),'pivot')])
             return math.atan2(.5-v,u-.5)
         if field=='destination':
-            hold=next(h for h in stock['holds'].values() if h['id']==target)
+            grips=[h for side,h in stock['holds'].items() if h['id']==target and (hand is None or side==hand)]
+            if len(grips)!=1:raise ValueError('Choose the hand holding the material point')
+            hold=grips[0]
             x,y,z=hold['at']
             marks=[(t['p'],t['id']) for t in stock['tools']]+[(p,m['id']) for m in stock['pieces'] for p in m['p']]
             u,v=panel('Hand movement in plan','Current grip at centre. +/- 0.5 m. Right +X, down +Z.',lambda a:(.5+a[0]-x,.5+a[2]-z),marks)

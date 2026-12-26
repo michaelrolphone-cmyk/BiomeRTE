@@ -9,9 +9,10 @@ process.on('uncaughtException',e=>{console.error('Enrolled rig:',e.name,e.messag
 const scene=new T.Scene(),room=buildBedroom(scene,{domElement:{dataset:{lite:'1'}},shadowMap:{}}),body=buildBody(scene,{preview:true});
 if(process.env.PORTRAIT_PACK){const roomDocument=globalThis.document;delete globalThis.document;const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);await body.loadPortrait(gltf,physics,kit);globalThis.document=roomDocument;}
 for await(const line of createInterface({input:process.stdin})){
- const {state,wall}=JSON.parse(line);body.update(state,wall);
+ const {state,wall,sense}=JSON.parse(line);body.update(state,wall);
  room.update(state,{wall},body.fabricBody,true);
  const {hands,pads,joints}=body.fabricBody();
  const tx=state.textiles?{revision:state.roomRevision,state:room.textiles.shop.snapshot()}:null;
- console.log(JSON.stringify({tx,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
+ const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textiles.layer):undefined;
+ console.log(JSON.stringify({tx,motion,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
 }

@@ -125,3 +125,28 @@ console.log(JSON.stringify(w.snapshot()));
         t=stock['tools'][0]
         self.assertFalse(room_paths.free(self.s,t['p'][0],t['p'][2]))
         self.assertTrue(room_paths.free(self.s,1.22,.92))
+
+    def test_sensenova_settling_cut_and_two_grip_grounding(self):
+        import io, fabric_grounding
+        from PIL import Image
+        facts=sensenova_manual.facts(self.w,100)
+        old=sensenova_manual.geometry(facts)
+        self.render()
+        self.assertEqual(sensenova_manual.geometry(sensenova_manual.facts(self.w,100)),old)
+        self.render(True)
+        self.assertNotEqual(sensenova_manual.geometry(sensenova_manual.facts(self.w,100)),old)
+        stream=io.BytesIO()
+        Image.new('RGB',(64,64),'white').save(stream,format='PNG')
+        snap={'geometryState':self.s,'eye':stream.getvalue()}
+        q=self.s['textiles'];m=q['pieces'][0];key=m['id']
+        q['holds']={'left':dict(id=key,at=[1,.7,1.6]),'right':dict(id=key,at=[1.4,.7,1.6])}
+        def centre(goal,img,meta):
+            self.assertIn('measured textile',meta['surfaceSource'])
+            a,b,c,d=meta['plotPixels'];w,h=meta['imagePixels']
+            x,y=(a+c)/(2*w),(b+d)/(2*h)
+            return dict(x1=x,x2=x,y1=y,y2=y)
+        for side in ('left','right'):
+            pos=fabric_grounding.select(snap,'lift','move_textile',centre,key,'destination',side)
+            for x,y in zip(pos,q['holds'][side]['at']):self.assertAlmostEqual(x,y)
+        uv=fabric_grounding.select(snap,'hold','take_textile',centre,key,'point')
+        self.assertAlmostEqual(uv[0],m['width']/2)
