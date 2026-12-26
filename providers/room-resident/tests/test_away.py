@@ -62,6 +62,22 @@ class RoomAwayTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     away.unpack(self.packet('POST',path,b'x'*131073),self.key,self.now)
 
+    def test_sensenova_android_and_new_room_assets_on_both_signed_relays(self):
+        for src in ('lan.py','mac-away-support/lan.py'):
+            spec=importlib.util.spec_from_file_location('candidate_lan',Path(__file__).resolve().parents[1]/src)
+            relay=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(relay)
+            command='/api/sensenova/android/command'
+            with self.subTest(src=src),patch.object(away,'lan',relay):
+                for method,path,body in (('GET','/api/sensenova/android',b''),('GET',command+'/'+('a'*32),b''),('POST',command,b'{}')):
+                    self.assertEqual(away.unpack(self.packet(method,path,body),self.key,self.now),(path,method,'owner',body))
+                for path in ('/room_fabric.js','/room_fabric_rest.json','/college_inventory.js','/tool_contact.js','/portrait_hair.js'):
+                    self.assertEqual(relay.owner_route('GET',path),'static')
+                with self.assertRaises(PermissionError):
+                    away.unpack(self.packet('GET',command+'/invalid'),self.key,self.now)
+                with self.assertRaises(PermissionError):
+                    away.unpack(self.packet('PUT',command,b'{}'),self.key,self.now)
+
     def test_observer_and_limits(self):
         self.assertEqual(away.unpack(self.packet('POST','/api/observer',b'{}'),self.key,self.now)[2],'owner')
         for packet in (self.packet(body=b'x'),self.packet('POST','/api/thread',b'x'*16385)):
