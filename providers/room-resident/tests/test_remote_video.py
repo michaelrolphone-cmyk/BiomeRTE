@@ -352,7 +352,9 @@ class RentedVideo(unittest.TestCase):
             def create(self,job,profile):
                 self.row=dict(state="active",id=99,gpu="fixture",rate=.50,created=time.time());return self.row
             def start_guard(self):self.guardian=True
-            def wait_ready(self):return {"ssh_host":"fixture","ssh_port":22}
+            def wait_ready(self,independent=False):
+                assert independent
+                return {"ssh_host":"fixture","ssh_port":22}
             def finish(self):self.row["state"]="released";released.append(True);return True
         def ssh(args,cmd,**kw):
             if "ROOM_EXIT" in cmd:return b"FRAME 1/3\nFRAME 2/3\nFRAME 3/3\nROOM_EXIT\n0"
@@ -374,7 +376,8 @@ class RentedVideo(unittest.TestCase):
         path=self.jobs.folder(self.key);source=path/"source";source.mkdir()
         for i in range(3):Image.new("RGB",(64,96),(20+i*30,50,90)).save(source/f"{i:06d}.png")
         atomic_json(source/"prepared.json",dict(frames=3,startFrame=0))
-        settings=vast.Settings(self.data);settings.update(target="rented")
+        # The explicit rented video must run while training remains on Mac.
+        settings=vast.Settings(self.data);settings.update(target="local")
         fake=CohortClient()
         peers=[]
         for root,key,kind,id in (("mflux-jobs/jobs","d","lora",71),("sensenova-decision/runs","e","decision",72),
@@ -388,6 +391,7 @@ class RentedVideo(unittest.TestCase):
         original=vast.Lease.create;waits=[]
         def create(lease,j,profile=None):
             self.assertNotIn("allowConcurrent",profile)
+            self.assertTrue(profile["independentTarget"])
             try:return original(lease,j,profile)
             except vast.RentalBusy as error:
                 self.assertIn("Another video render",str(error))
@@ -408,7 +412,10 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(set(x["id"] for x in fake.rows),{71,72})
         self.assertEqual([x.read()["state"] for x in peers[:2]],["active","active"])
         self.assertEqual(len(fake.calls),1)
-        self.assertEqual(json.loads((path/"vast-lease.json").read_text())["purpose"],"video")
+        receipt=json.loads((path/"vast-lease.json").read_text())
+        self.assertEqual(receipt["purpose"],"video")
+        self.assertTrue(receipt["independentTarget"])
+        self.assertEqual(settings.read()["target"],"local")
 
     def test_explicit_parallel_rental_accounts_for_peer_rate_and_protects_cutoff(self):
         import time

@@ -297,7 +297,7 @@ def execute(jobs,job):
     def check():
         if jobs.read(key).get("stopRequested"):raise Stopped()
         if lease.stop.is_set():raise vast.CloudUnavailable("Rental ended or budget guard stopped")
-        if settings.read()["target"]!="rented":raise vast.Handoff()
+        if vast.shared_stop_fact(settings):raise vast.CloudUnavailable("Shared $1 rental budget stop recorded")
     try:
         check()
         if job.get("productionVideo"):
@@ -335,7 +335,7 @@ def execute(jobs,job):
             if job.get("rayTraceFirst") and not job.get("raySourceJob"):
                 model_bytes+=remote_cycles.BLENDER_BYTES
                 output_bytes+=job["frames"]*job["rayWidth"]*job["rayHeight"]*3*(3 if job.get("useControls") else 1)
-            profile=dict(purpose="video",networkGB=(model_bytes+total+output_bytes)/1e9,
+            profile=dict(purpose="video",independentTarget=True,networkGB=(model_bytes+total+output_bytes)/1e9,
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
             if row and row["state"]=="released":
@@ -358,7 +358,7 @@ def execute(jobs,job):
                     lease.stop.wait(5)
             if lease.guardian is None:lease.start_guard()
             jobs.change(key,status="waiting",stage="Vast provisioning rented "+str(row.get("gpu","GPU")))
-            inst=lease.wait_ready();ssh=vast.ssh_args(inst,settings)
+            inst=lease.wait_ready(independent=True);ssh=vast.ssh_args(inst,settings)
             jobs.change(key,status="running",stage="Rented "+row["gpu"]+" · preparing video test",executionBackend="rented",remoteGPU=row["gpu"],remoteRate=row["rate"])
             while True:
                 check()
@@ -506,4 +506,4 @@ def execute(jobs,job):
                 phases=[p for p in phases if p.get("instanceId")!=phase["instanceId"]]+[phase]
                 jobs.change(key,remoteLeaseReleased=released,remoteLeaseSeconds=round(sum(p["seconds"] for p in phases),2),
                             rentalPhases=phases,remoteComputeCostEstimate=round(sum(p["cost"] for p in phases),4))
-            if not released:settings.update(target="local",reason="Video rental teardown pending; no new rental will start")
+            if not released:jobs.change(key,stage="Video rental teardown pending; no additional rental will start")
