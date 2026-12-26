@@ -230,7 +230,7 @@ def owner_route(verb, path):
     if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train','/api/training/compute','/api/training/caption-prompt','/api/training/recaption-all','/api/training/rented-captions') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/(?:stop|resume|cuda-runtime)',path)): return 'owner'
     if verb == 'POST' and path in ('/api/lora/browse','/api/lora/import','/api/lora/settings','/api/model-work-priority','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
-    if verb == 'POST' and (path=='/api/view-capture' or path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|delete|prompt|prioritize)',path)):
+    if verb == 'POST' and (path=='/api/view-capture' or path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|transform-rent|delete|prompt|prioritize)',path)):
         return 'owner'
     return None
 

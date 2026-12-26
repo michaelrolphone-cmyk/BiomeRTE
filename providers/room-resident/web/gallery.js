@@ -66,6 +66,7 @@ export function transformDetail(job,now=Date.now()/1000){
   const parts=[job.stage||job.status],p=job.workProgress||{};
   const video=job.transformKind==='video';
   if(job.checkpointSteps||job.checkpointTarget)parts.push('Checkpoint '+(job.checkpointSteps||job.checkpointTarget));
+  if(!video&&job.photoBackend){parts.push(job.executionBackend==='rented'?'Rented CUDA Z-Image':'Mac Z-Image');if(job.remoteFailure&&job.actualPhotoBackend==='local')parts.push('Mac fallback');if(job.remoteGPU&&job.executionBackend==='rented')parts.push(job.remoteGPU)}
   if(video&&job.videoBackend){parts.push(videoBackendLabel(job.actualVideoBackend||job.videoBackend));if(job.remoteFailure&&job.actualVideoBackend==='local')parts.push('Mac fallback');}
   parts.push((job.actualVideoBackend||job.videoBackend)==='rented-wan'?'Native RGB video (no Z-Image adapter)':job.useControls?'Depth + pose':'RGB-only');
   if(video)parts.push((p.framesCompleted??job.stepsCompleted??0)+'/'+(p.framesTotal??job.totalSteps??0)+' frames');
@@ -90,7 +91,7 @@ export function mountGallery(api){
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
-  const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformResume=$('media-transform-resume'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
+  const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformRent=$('media-transform-rent'),transformResume=$('media-transform-resume'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
   const promptPanel=$('media-prompt-panel'),promptText=$('media-prompt-text'),promptTrigger=$('media-prompt-trigger'),promptPreview=$('media-prompt-preview'),promptSave=$('media-prompt-save'),promptStatus=$('media-prompt-status'),usedPrompt=$('media-used-prompt'),deleteButton=$('media-delete');
   const inferenceControls=$('media-inference-controls'),useControls=$('media-use-controls'),controlStatus=$('media-control-status'),depthStrength=$('media-depth-strength'),poseStrength=$('media-pose-strength');
   const prioritizeButton=$('media-prioritize');
@@ -467,7 +468,7 @@ export function mountGallery(api){
     }
     if(mediaWork){const active=(item.transformJobs||[]).filter(transforming);mediaWork.hidden=!active.length;mediaWork.replaceChildren(...active.map(job=>workRow(transformTitle(job),transformDetail(job),transformFraction(job))));}
     if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?(item.sceneDescription?'Scene description: '+item.sceneDescription+'\n\n':'')+'Prompt used to create this '+item.kind+': '+item.generationPrompt:''}
-    if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;if(transformResume)transformResume.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
+    if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;if(transformResume)transformResume.hidden=true;if(transformRent)transformRent.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
     if(promptText){
       const current=item.imagePrompt;
       const edited=view.promptBaseline&&(promptText.value!==view.promptBaseline.text||promptTrigger.checked!==view.promptBaseline.includeTrigger);
@@ -487,6 +488,17 @@ export function mountGallery(api){
     view.checkpointOption=checkpoint;view.transformOptions=opts;updatePromptPreview();checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
     checkpointNow.disabled=checkpointTest.disabled=!!activeJob||!!view.requesting;
     if(checkpoint){const scope=isVideo?(view.sampleOneSecond?' 1-second sample':' full video'):'';checkpointTest.textContent='Test'+scope+' next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test'+scope+' saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
+    if(transformRent){
+      const rent=!isVideo&&activeJob&&['queued','waiting','awaiting-worker'].includes(activeJob.status)&&activeJob.executionBackend!=='rented'&&!activeJob.photoRentalRequested&&!activeJob.resultId;
+      transformRent.hidden=!rent;transformRent.disabled=!!view.requesting;
+      transformRent.title='Paid GPU while the resident continues; on failure or the shared balance floor, returns to local processing.';
+      transformRent.onclick=async()=>{if(!rent||view.requesting)return;
+        if(view.rentRequest?.jobId!==activeJob.id)view.rentRequest={jobId:activeJob.id,requestId:crypto.randomUUID().replaceAll('-','')};
+        view.requesting=true;transformRent.disabled=true;
+        try{await api(mediaPath(view.id)+'/transform-rent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(view.rentRequest)});view.rentRequest=null;view.requesting=false;await inspect(view)}
+        catch(e){view.requesting=false;transformRent.disabled=false;transformStatus.textContent='Rental handoff not confirmed: '+e.message}
+      };
+    }
     const retry=jobs.find(j=>['failed','stopped'].includes(j.status)&&['rented-cuda','rented-wan'].includes(j.videoBackend));
     if(transformResume){
       transformResume.hidden=!retry||!!activeJob;
@@ -566,7 +578,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;if(transformResume)transformResume.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(sharedLoras)sharedLoras.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;if(transformResume)transformResume.hidden=true;if(transformRent)transformRent.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(sharedLoras)sharedLoras.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';
