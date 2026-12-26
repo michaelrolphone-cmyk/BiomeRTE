@@ -642,6 +642,11 @@ class Handler(BaseHTTPRequestHandler):
                 jobs=self.server.resident.photo_jobs
                 if jobs.read(spec['jobId']).get('sourceCaptureId')!=uid:raise ValueError('Choose a job for this capture')
                 return self.reply(200,jobs.describe(jobs.use_comparison_caption(spec['jobId'],spec['referenceJobId'])))
+            if verb=='POST' and part=='transform-local':
+                spec=self.data()
+                if set(spec)!={'jobId'}:raise ValueError('Choose waiting photo')
+                jobs=self.server.resident.photo_jobs
+                return self.reply(200,jobs.describe(jobs.resume_photo_local(spec['jobId'],uid)))
             if verb=='POST' and part=='transform-rent':
                 spec=self.data()
                 if set(spec)!={'jobId','requestId'}:raise ValueError('Choose an existing waiting photo')
@@ -1248,7 +1253,7 @@ class Handler(BaseHTTPRequestHandler):
                     training=[trainer.describe(j) for j in trainer._records() if j["kind"]=="train" and (j["status"] in ACTIVE or j.get("checkpointTest") or j.get("mediaHandoff"))]
                     return self.reply(200,dict(items=items,transforms=[j for j in jobs if j["status"] in ACTIVE],training=training,blenderPaused=studio.owner_render_paused(service.data),capturePipeline=__import__('auto_media_pipeline').settings(w.db)))
                 return self.reply(200,items)
-            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|transform-rent|transform-resume|transform-caption-reference|retry|cancel|delete|prompt|prioritize))?',p)
+            match=re.fullmatch('/api/roll/([a-f0-9]{32})(?:/(preview|master|controls|raw|transform|transform-rent|transform-local|transform-resume|transform-caption-reference|retry|cancel|delete|prompt|prioritize))?',p)
             if match:return self.media(w,*match.groups(),verb)
             if service.play and service.play.version:
                 if get and p=='/api/play-terms':
