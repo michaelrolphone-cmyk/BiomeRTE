@@ -46,6 +46,55 @@ class ManualRoom(unittest.TestCase):
         self.assertEqual(completed["remainingGoal"],"Go toward the vanity")
         self.assertEqual(self.room.s.get("purpose"),purpose);self.assertEqual(self.svc.epoch,1)
         self.assertGreaterEqual(len(calls),2)
+    def test_verified_owner_command_progresses_while_brain_paused(self):
+        from unittest.mock import patch
+        world=self.room;now=time.time()
+        world.pause(True,now)
+        from copy import deepcopy
+        tasks=native.tasks
+        old_clock=world.s["clock"];pending=tasks.fresh(now-999,"Neutral unrelated phone task",package="",request=0)
+        world.s["phoneTask"]=deepcopy(pending)
+        self.svc.eye_at=now;initial=manual.readiness(self.svc)
+        self.assertTrue(initial["brainPaused"]);self.assertTrue(initial["eyeMatchesRoom"])
+        with self.assertRaises(ValueError):world.begin({"action":"walk","target":"vanity"},now,resident=True)
+        with self.assertRaises(ValueError):world.begin({"action":"walk","target":"vanity"},now,manual_room_command="e"*32)
+        def predict(payload):
+            answers={}
+            for k,x in payload["questions"].items():
+                self.assertEqual(set(payload["state"]["observedViews"]),{"room"})
+                self.assertNotIn("phoneTask",payload["state"])
+                prefix="walk:" if "select the native physical action" in x["instructions"] else "vanity:"
+                answers[k]={"choice":next(i for i,v in x["criteria"].items() if v.startswith(prefix))}
+            return {"answers":answers}
+        key="e"*32;self.receipt(key,"Walk toward the vanity.")
+        with patch.object(world.device,"current",side_effect=AssertionError("Android read")),patch.object(world.device,"public",side_effect=AssertionError("Android snapshot")),patch.object(world.device,"connected",side_effect=AssertionError("Android dependency")),patch.object(world.device,"live_observation",side_effect=AssertionError("Android feed")):
+            row=manual.run(self.svc,key,SimpleNamespace(predict=predict))
+            self.assertEqual(row["status"],"running",row)
+            act=world.s["activity"];self.assertTrue(manual.readiness(self.svc)["bodyBusy"])
+            with self.assertRaisesRegex(ValueError,"another action"):manual.capture(self.svc)
+            mid=act["start"]+act["duration"]/2
+            initial_xz=world.s["x"],world.s["z"]
+            world.tick(mid);view=world.snapshot(mid,room_only=True)
+            self.assertGreater(view["progress"],0);self.assertLess(view["progress"],1)
+            world.tick(act["start"]+act["duration"]+.01)
+            done=manual.status(world,key);self.assertEqual(done["status"],"operation-complete",done)
+            self.assertEqual(done["outcome"]["id"],act["id"]);self.assertTrue(done["outcome"]["ok"])
+            self.assertNotEqual(initial_xz,(world.s["x"],world.s["z"]));self.assertIn("body",done["changes"])
+            self.assertTrue(world.s["paused"]);self.assertEqual(world.s["phoneTask"],pending)
+            self.assertGreater(world.s["clock"],old_clock)
+            self.assertFalse(manual.readiness(self.svc)["eyeMatchesRoom"])
+            stale="f"*32;self.receipt(stale,"Continue");manual.update(world,stale,continueFrom=key)
+            stopped=manual.run(self.svc,stale,SimpleNamespace(predict=lambda p:self.fail("stale eye used")))
+            self.assertEqual(stopped["status"],"not-started")
+            self.svc.eye_revision=world.s["roomRevision"];self.svc.eye_at=time.time()
+            again="d"*32;self.receipt(again,"Continue");manual.update(world,again,continueFrom=key)
+            def choose_none(payload):
+                self.assertEqual(payload["state"]["previousManualEffect"]["outcome"]["id"],act["id"])
+                self.assertEqual(payload["state"]["eyeObservation"]["roomRevision"],act["id"])
+                return {"answers":{k:{"choice":next(i for i,v in q["criteria"].items() if v.startswith("No applicable"))} for k,q in payload["questions"].items()}}
+            last=manual.run(self.svc,again,SimpleNamespace(predict=choose_none))
+            self.assertEqual(last["status"],"no-action-selected",last)
+        self.assertTrue(world.s["paused"])
     def test_scope_and_no_substitute_eye(self):
         key="b"*32;self.receipt(key,"Look somewhere")
         self.svc.eye_revision="mismatch"

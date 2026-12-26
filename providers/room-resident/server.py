@@ -1139,8 +1139,8 @@ class Handler(BaseHTTPRequestHandler):
                 import sensenova_manual
                 return self.reply(200,sensenova_manual.status(w,p.rsplit('/',1)[1]))
             if get and p=='/api/sensenova/rented':
-                import remote_sensenova
-                return self.reply(200,dict(sessions=remote_sensenova.status(service.data)))
+                import remote_sensenova,sensenova_manual
+                return self.reply(200,dict(sessions=remote_sensenova.status(service.data),room=sensenova_manual.readiness(service)))
             if verb=='POST' and p=='/api/sensenova/shadow':
                 import remote_sensenova
                 return self.reply(200,remote_sensenova.shadow_from_service(service,self.data()))
