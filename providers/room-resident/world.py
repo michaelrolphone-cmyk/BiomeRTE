@@ -668,12 +668,13 @@ class World:
                  {name:('sage' if name=='Blush' else 'indigo' if name in ('Stripe','Ivory','Swim') else 'rose')
                   for name in performance.OUTFITS})
         def adapt(state):
-            state['outfit']=mapping.get(state['outfit'],state['outfit'])
-            if not portrait and str(state['outfit']).startswith('Custom~'):
+            if not portrait and (state['outfit'] in performance.LOOKS or str(state['outfit']).startswith('Custom~')):
                 state['savedPortraitOutfit']=state['outfit']
                 state['outfit']='rose'
             elif portrait and state.get('savedPortraitOutfit'):
                 state['outfit']=state.pop('savedPortraitOutfit')
+            else:
+                state['outfit']=mapping.get(state['outfit'],state['outfit'])
         adapt(self.s)
         a=self.s['activity']
         if a:

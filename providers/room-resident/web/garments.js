@@ -1,4 +1,7 @@
 import * as T from 'three';
+import catalog from './objects.json' with {type:'json'};
+
+const looks=new Map(Object.values(catalog).filter(it=>it.look).map(it=>[it.outfit,it.look]));
 
 export const motorBones=['Pelvis','Spine','Chest','Neck','Head',
   ...['L','R'].flatMap(side=>['UpperArm','Forearm','Hand','Thigh','Shin','Foot'].map(k=>k+side))];
@@ -26,6 +29,8 @@ export function prepareBodySurface(list){
 // A composite outfit refers to individual, authored patterns rather than new
 // fabricated meshes. Build combinations from the rig's real preset membership.
 export function outfitSlots(key){
+  const look=looks.get(key);
+  if(look)return {top:look.top,bottom:look.bottom,custom:true};
   if(typeof key==='string'&&key.startsWith('Custom~')){
     const [,top,bottom]=key.split('~');
     return {top,bottom,custom:true};
@@ -33,10 +38,15 @@ export function outfitSlots(key){
   return {top:key==='Short'?'Pink':key,bottom:key,custom:false};
 }
 export function expandWardrobe(wardrobe){
-  const presets=Object.keys(wardrobe).filter(k=>!k.startsWith('Custom~')&&wardrobe[k].length>1);
+  const presets=Object.keys(wardrobe).filter(k=>!k.startsWith('Custom~')&&!looks.has(k)&&wardrobe[k].length>1);
   for(const top of ['none',...presets])for(const bottom of ['none',...presets]){
     const key='Custom~'+top+'~'+bottom;
     wardrobe[key]=[...(top==='none'?[]:[wardrobe[top][0]]),...(bottom==='none'?[]:wardrobe[bottom].slice(1))];
+  }
+  // Add only named looks, never the Cartesian product of styled presets.
+  for(const [key,{top,bottom}] of looks){
+    if(!wardrobe[top]||!wardrobe[bottom])continue;
+    wardrobe[key]=top===bottom?[...wardrobe[top]]:[wardrobe[top][0],...wardrobe[bottom].slice(1)];
   }
   return wardrobe;
 }
@@ -1512,4 +1522,218 @@ export function garmentBarrier(sim){
     }
   };
   return solve;
+}
+
+// Color in the flat pattern's rest coordinates. This keeps the print on the
+// material through draping, live grips, playback and Cycles vertex export.
+function dye(look,upper,source,attribute){
+  const [top,bottom,trim]=look.colors.map(hex=>new T.Color(hex));
+  const base=upper?top:bottom,ink=new T.Color(),white=new T.Color(0xffffff);
+  for(let i=0;i<attribute.count;i++){
+    const x=source[3*i],y=source[3*i+1],z=source[3*i+2];
+    const grain=Math.sin(x*362+y*1041+z*793)*.028;
+    ink.copy(base);
+    if(upper){
+      if(look.cut==='gymnastics'&&y<1.03+.46*x)ink.copy(bottom);
+      let accent=0;
+      switch(look.pattern){
+        case 'stripe':accent=Math.cos((y-.014)*106)>.56?.94:0;break;
+        case 'chevron':accent=Math.abs(y-1.126-Math.abs(x)*.57)<.018?.96:0;break;
+        case 'arc':accent=Math.abs(y-1.15-3.6*(x+.04)**2)<.018?.92:0;break;
+        case 'rib':accent=.13*(1+Math.cos(367*x));break;
+        case 'piping':accent=Math.abs(x)>.113||y>1.283||y<1.011?.86:0;break;
+        case 'fleck':accent=Math.sin(i*13.443+x*33+z*105)>.984?.42:0;break;
+      }
+      ink.lerp(trim,accent);
+    }else if(look.leg==='jeans'){
+      // Denim twill, lighter at the knee, dark at the waistband and cuffs.
+      const worn=Math.exp(-((y-.45)**2)/.022)*Math.max(0,z*6);
+      ink.lerp(white,.10*worn);
+      ink.multiplyScalar((y>.90||y<.082?.73:1)+.054*Math.cos(465*(x+y)));
+    }else if(y>.914||look.cut==='athletic'&&Math.abs(x)>.153)ink.lerp(trim,.7);
+    ink.multiplyScalar(1+grain);
+    attribute.setXYZ(i,ink.r,ink.g,ink.b);
+  }
+  attribute.needsUpdate=true;
+}
+
+// The pleated overskirt spans both leg panels. Bind each fold to the
+// outermost pattern samples once, then follow their solved positions (including
+// carried cloth), bridging the split between the two shorts legs. No duplicate
+// body or leg mesh and no second particle solver.
+function skirtBindings(items,columns,rows){
+  const bins=Array.from({length:rows+1},()=>[]);
+  let low=Infinity,high=-Infinity;
+  for(const {source} of items)for(let i=1;i<source.length;i+=3){
+    low=Math.min(low,source[i]);high=Math.max(high,source[i]);
+  }
+  for(const {source,o} of items)for(let i=0;i<source.length;i+=3){
+    const row=Math.round(rows*(high-source[i+1])/(high-low||1));
+    bins[row].push({position:o.geometry.attributes.position,index:i/3,x:source[i],z:source[i+2]});
+  }
+  return bins.map((bin,r)=>{
+    let samples=bin;
+    for(let offset=1;!samples.length&&offset<=rows;offset++){
+      samples=bins[r-offset]?.length?bins[r-offset]:bins[r+offset]??[];
+    }
+    // A support direction may pick the same vertex many times at a
+    // corner, or jump across the entire front of both legs. Resample
+    // the hull by polar angle before transferring it to the live mesh.
+    const hull=new Set();
+    for(let c=0;c<columns*2;c++){
+      const a=Math.PI*c/columns,dx=Math.sin(a),dz=Math.cos(a);
+      let best=-Infinity,point;
+      for(const s of samples){
+        const dot=s.x*dx+s.z*dz;
+        if(dot>best){best=dot;point=s}
+      }
+      hull.add(point);
+    }
+    const ring=[...hull];
+    const cx=ring.reduce((x,p)=>x+p.x,0)/ring.length;
+    const cz=ring.reduce((z,p)=>z+p.z,0)/ring.length;
+    const turn=2*Math.PI;
+    for(const p of ring)p.angle=(Math.atan2(p.x-cx,p.z-cz)+turn)%turn;
+    ring.sort((a,b)=>a.angle-b.angle);
+    return Array.from({length:columns},(_,c)=>{
+      const angle=turn*c/columns;
+      const i=ring.findIndex(p=>p.angle>angle);
+      const b=ring[i<0?0:i],a=ring[i<=0?ring.length-1:i-1];
+      const start=i===0?a.angle-turn:a.angle;
+      const end=i<0?b.angle+turn:b.angle;
+      return {a,b,weight:(angle-start)/(end-start||1)};
+    });
+  });
+}
+
+function clothTube(model,name,columns,rows){
+  const g=new T.PlaneGeometry(1,1,columns,rows);
+  const p=g.attributes.position,colors=new T.BufferAttribute(new Float32Array(p.count*3),3);
+  g.setAttribute('color',colors);
+  const mesh=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,side:T.DoubleSide,roughness:.79}));
+  mesh.name=name;mesh.visible=false;mesh.castShadow=mesh.receiveShadow=true;
+  model.add(mesh);
+  return {mesh,draw(sample){
+    mesh.visible=true;
+    for(let r=0,i=0;r<=rows;r++)for(let c=0;c<=columns;c++,i++){
+      sample(i,r,c%columns,r/rows,c*2*Math.PI/columns,p,colors);
+    }
+    p.needsUpdate=colors.needsUpdate=true;
+    g.computeVertexNormals();g.boundingBox=g.boundingSphere=null;
+  }};
+}
+
+function skirtPanel(model){
+  const columns=72,rows=12,bindings=new Map();
+  const tube=clothTube(model,'Pleated overskirt',columns,rows);
+  const center=vec(),v=vec(),w=vec(),drop=vec(),point=vec(),ink=new T.Color();
+  return {mesh:tube.mesh,update(look,lower){
+    if(!bindings.has(look.bottom))bindings.set(look.bottom,skirtBindings(lower,columns,rows));
+    const rings=bindings.get(look.bottom),base=new T.Color(look.colors[1]),trim=new T.Color(look.colors[2]);
+    const sample=(ring,i)=>{
+      const {a,b,weight}=ring[(i+columns)%columns];
+      return v.fromBufferAttribute(a.position,a.index).lerp(w.fromBufferAttribute(b.position,b.index),weight);
+    };
+    tube.draw((i,r,c,t,a,p,color)=>{
+      const ring=rings[r];
+      if(!c){
+        center.setScalar(0);
+        for(let n=0;n<columns;n++)center.add(sample(ring,n));
+        center.divideScalar(columns);
+      }
+      point.copy(sample(ring,c));
+      if(r>0&&r<rows){
+        point.multiplyScalar(.5).addScaledVector(sample(rings[r-1],c),.25).addScaledVector(sample(rings[r+1],c),.25);
+      }
+      const fold=.5+.5*Math.cos(a*18);
+      point.sub(center).multiplyScalar(1.045+t*(.17+fold*.10)).add(center);
+      // Extend the hem along the local drop of the underlying leg panels.
+      if(r===0)point.addScaledVector(drop.copy(sample(ring,c)).sub(sample(rings[1],c)),.25);
+      if(t>.5)point.addScaledVector(drop.copy(sample(ring,c)).sub(sample(rings[0],c)),(t-.5)*.25);
+      p.setXYZ(i,point.x,point.y,point.z);
+      const check=look.pattern==='check'?.28*(Math.floor(c/3)%2+r%2):0;
+      ink.copy(base).lerp(trim,r===0||r===rows-1?.74:check).multiplyScalar(.91+.09*fold);
+      color.setXYZ(i,ink.r,ink.g,ink.b);
+    });
+  }};
+}
+
+// The rig's Tee is a sleeveless cotton panel. Cut two short sleeves around
+// the live upper arms, with a shoulder cap and a contrasting bound cuff.
+function teeSleeve(model,joints,side){
+  const tube=clothTube(model,'T-shirt sleeve '+side,32,8);
+  const start=vec(),axis=vec(),front=vec(),across=vec(),point=vec(),radial=vec();
+  return {mesh:tube.mesh,update(look){
+    start.setFromMatrixPosition(joints['UpperArm'+side].matrixWorld);
+    axis.setFromMatrixPosition(joints['Forearm'+side].matrixWorld).sub(start);
+    const length=axis.length();
+    axis.normalize();
+    front.set(0,0,1).transformDirection(joints.Chest.matrixWorld);
+    if(Math.abs(front.dot(axis))>.97)front.set(1,0,0).transformDirection(joints.Chest.matrixWorld);
+    across.crossVectors(axis,front).normalize();
+    front.crossVectors(across,axis).normalize();
+    const base=new T.Color(look.colors[0]),trim=new T.Color(look.colors[2]);
+    tube.draw((i,r,c,t,a,p,color)=>{
+      radial.copy(across).multiplyScalar(Math.sin(a)).addScaledVector(front,Math.cos(a));
+      const radius=length*(.28-.044*t)*smooth(-.09,.26,t);
+      point.copy(start).addScaledVector(axis,(t*.74-.235)*length).addScaledVector(radial,radius);
+      p.setXYZ(i,point.x,point.y,point.z);
+      const ink=r===7?trim:base;
+      color.setXYZ(i,ink.r,ink.g,ink.b);
+    });
+  }};
+}
+
+export function wardrobeFinish(model,list,joints){
+  const panels=list.filter(it=>it.cloth&&it.source);
+  const styled=new Map(),dyes=new WeakMap();
+  let previous,skirt,sleeves;
+  function restore(){
+    for(const [o,old] of styled){
+      o.material=old.material;
+      if(old.color)o.geometry.setAttribute('color',old.color);
+      else o.geometry.deleteAttribute('color');
+      old.dyed.dispose();
+    }
+    styled.clear();
+  }
+  return (key,lowerKey=key,layers,transferring=false)=>{
+    const upperLook=looks.get(key),lowerLook=looks.get(lowerKey);
+    const signature=key+'|'+lowerKey+'|'+layers;
+    if(previous!==signature){
+      restore();
+      previous=signature;
+      if(upperLook||lowerLook)for(const it of panels){
+        const {o,source}=it;
+        const upper=upperPanel(it)||it.k==='Swim',look=upper?upperLook:lowerLook;
+        if(!look||!o.visible)continue;
+        const g=o.geometry,color=g.attributes.color,material=o.material;
+        const dyed=material.clone();
+        dyed.map=null;dyed.color.set(0xffffff);dyed.vertexColors=true;
+        dyed.roughness=look.cut==='gymnastics'?.43:look.cut==='athletic'?.61:.82;
+        // Reuse the GPU buffer across swaps, including same-cut looks.
+        let attribute=dyes.get(g);
+        if(!attribute){
+          attribute=new T.BufferAttribute(new Float32Array(g.attributes.position.count*3),3);
+          dyes.set(g,attribute);
+        }
+        dye(look,upper,source,attribute);
+        styled.set(o,{material,color,dyed});
+        g.setAttribute('color',attribute);o.material=dyed;
+      }
+    }
+    if(skirt)skirt.mesh.visible=false;
+    if(sleeves)for(const s of sleeves)s.mesh.visible=false;
+    if(lowerLook?.leg==='skirt'){
+      const lower=panels.filter(it=>it.o.visible&&['Shorts','Band','Lime'].includes(it.k));
+      if(lower.length){
+        skirt??=skirtPanel(model);
+        skirt.update(lowerLook,lower);
+      }
+    }
+    if(!transferring&&upperLook?.cut==='tee'&&panels.some(it=>it.k==='Tee'&&it.o.visible)){
+      sleeves??=['L','R'].map(side=>teeSleeve(model,joints,side));
+      for(const s of sleeves)s.update(upperLook);
+    }
+  };
 }

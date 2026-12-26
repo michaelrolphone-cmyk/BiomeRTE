@@ -1,3 +1,4 @@
+import catalog from './objects.json' with {type:'json'};
 import { mountBrush } from './brush.js';
 
 // Screen-space picks share the displayed camera. The Mac always owns the
@@ -566,9 +567,9 @@ function stylePanel(api,getState){
     choices('#looks',{none:'None',coral:'Coral',berry:'Berry'},makeup=>send({makeup}));
     for(const key of Object.keys(state.makeupLayers||{}))amount($('#cosmetics'),key,true);
     const wardrobe=Object.keys(state.wardrobe||{});
-    choices('#outfits',Object.fromEntries(wardrobe.map(k=>[k,k])),target=>send({action:'change',target}));
+    choices('#outfits',state.wardrobe,target=>send({action:'change',target}));
     const menu=$('#instant-outfit');
-    menu.replaceChildren(...wardrobe.map(k=>new Option(k,k)));
+    menu.replaceChildren(...wardrobe.map(k=>new Option(state.wardrobe[k],k)));
     menu.value=state.outfit;
     $('#assist-outfit').onclick=()=>send({action:'assist_outfit',target:menu.value});
     const top=$('#wardrobe-top'),bottom=$('#wardrobe-bottom');
@@ -579,7 +580,12 @@ function stylePanel(api,getState){
       top.value=items.top;bottom.value=items.bottom;
     }
     $('#assist-items').onclick=()=>send({action:'assist_items',top:top.value,bottom:bottom.value});
-    for(const b of $('#outfits').children)b.title=state.wardrobe[b.value];
+    for(const b of $('#outfits').children){
+      const look=catalog['outfit_'+b.value.toLowerCase()]?.look;
+      if(!look)continue;
+      const [top,bottom,trim]=look.colors;
+      b.style.setProperty('--swatch','linear-gradient(110deg,'+top+' 48%,'+bottom+' 48% 85%,'+trim+' 85%)');
+    }
     choices('#hairstyles',{HairBraid:'Braid',HairLoose:'Loose'},target=>send({action:'hair',target}));
   }
   function refresh(){
@@ -610,7 +616,7 @@ function stylePanel(api,getState){
       $('#wardrobe-top').value=items.top;
       $('#wardrobe-bottom').value=items.bottom;
       if(Object.hasOwn(state.wardrobe||{},state.outfit))$('#instant-outfit').value=state.outfit;
-      $('#wardrobe-items-note').textContent=items.onePiece?'This is a full-body preset. Applying items replaces it.':items.label;
+      $('#wardrobe-items-note').textContent=items.onePiece?items.label+'. Applying separate pieces replaces this outfit.':items.label;
     }
     $('#assist-items').disabled=!items||$('#assist-outfit').disabled;
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':

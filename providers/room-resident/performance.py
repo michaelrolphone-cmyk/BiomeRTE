@@ -1,4 +1,5 @@
 """Outfits, performance timings and local angle offsets for the Portrait rig."""
+from grasp import OBJECTS
 
 WARDROBE = {
     'Pink': 'Pink top with patterned wide trousers',
@@ -11,6 +12,10 @@ WARDROBE = {
     'Short': 'Pink top with shorts',
     'Studio': 'Studio kit',
 }
+# Each styled preset belongs to its own physical hanger. Pattern IDs describe
+# contact geometry, not extra items in the mix-and-match controls.
+LOOKS = {item['outfit']: item['look'] for item in OBJECTS.values() if 'look' in item}
+WARDROBE.update({key: look['label'] for key, look in LOOKS.items()})
 OUTFITS = list(WARDROBE)
 
 # The private rig's separately authored garment slots. Full-body garments
@@ -54,9 +59,21 @@ def wardrobe_items(outfit):
 
 
 
+def one_piece(outfit):
+    """The Swim pattern has a single transfer from the feet to the shoulders."""
+    return outfit == 'Swim' or LOOKS.get(outfit, {}).get('top') == 'Swim'
+
+
 def adjustments(outfit):
     """Only list grips supported by the garment currently being worn."""
-    selected=outfit_items(outfit) if isinstance(outfit,str) and outfit.startswith('Custom~') else None
+    look = LOOKS.get(outfit)
+    if look and one_piece(outfit):
+        return ['left_strap', 'right_strap', 'smooth']
+    selected = None
+    if look:
+        selected = look['top'], look['bottom']
+    elif isinstance(outfit, str) and outfit.startswith('Custom~'):
+        selected = outfit_items(outfit)
     if selected:
         top,bottom=selected
         choices=[]

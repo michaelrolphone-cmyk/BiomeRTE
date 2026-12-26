@@ -42,7 +42,7 @@ def plan(s, action):
                 if source.startswith('Custom~') or target.startswith('Custom~'):
                     def slots(key):
                         items=performance.outfit_items(key)
-                        return items or (('none',key) if key=='Swim' else (key,key))
+                        return items or (('none',key) if performance.one_piece(key) else (key,key))
                     oldTop,oldBottom=slots(source);newTop,newBottom=slots(target)
                     shared=oldTop==newTop
                     routes=[]
@@ -53,9 +53,9 @@ def plan(s, action):
                     if not routes:continue
                 else:
                     shared = {source,target}=={'Pink','Short'}
-                    routes = [('upper',False)] if not shared and source!='Swim' else []
+                    routes = [('upper',False)] if not shared and not performance.one_piece(source) else []
                     routes += [('lower',False),('lower',True)]
-                    if not shared and target!='Swim':
+                    if not shared and not performance.one_piece(target):
                         routes.append(('upper',True))
                 model.update(routes=routes, step=0, misses=0, attempt=1, shared=shared)
             action['motor'] = model
@@ -79,7 +79,7 @@ def command(s, a, now):
         route, step = divmod(m['step'], STEPS)
         layer, incoming = m['routes'][route]
         point = STEPS-1-step if incoming else step
-        one_piece = (a['target'] if incoming else s['outfit'])=='Swim'
+        one_piece = performance.one_piece(a['target'] if incoming else s['outfit'])
         if one_piece and point>=4:
             # Additional height along the torso, before gathering at the hips.
             point = point if point<=13 else 13+(point-13)*27/18

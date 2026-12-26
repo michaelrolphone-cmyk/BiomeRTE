@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
+import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
 import {measureTactile} from './body_tactile.js';
@@ -1052,6 +1052,7 @@ async function bindPortrait(gltf,physics,kit){
   const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
   const fabric=garmentControls(kit,sim);
+  const finishClothes=wardrobeFinish(model,list,joints);
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
@@ -1265,6 +1266,10 @@ async function bindPortrait(gltf,physics,kit){
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
       }
       fabric?.finish(state,t,dt,readings);
+      // During a staged swap the incoming top precedes the new lower panel.
+      const mixed=!state.motor?.layer&&action==='change'&&t>=.55&&t<.72&&
+        wardrobe[state.outfit]?.length>1&&wardrobe[target]?.length>1;
+      finishClothes(outfit,mixed?state.outfit:outfit,layers,state.motor?.layer==='upper');
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
