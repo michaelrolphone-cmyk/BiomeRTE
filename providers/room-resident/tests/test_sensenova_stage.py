@@ -100,4 +100,16 @@ class StageRecovery(unittest.TestCase):
     def test_malformed_attempt_rejected(self):
         with self.assertRaises(ValueError):stage.Journal(self.root,"../../../untrusted")
 
+class TransferBoundary(unittest.TestCase):
+    def test_complete_partial_file_is_promoted_without_redownloading(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            good=root/"model.gguf"; part=root/"model.gguf.part";part.write_bytes(b"all published bytes")
+            expected=hashlib.sha256(part.read_bytes()).hexdigest(); j=stage.Journal(root)
+            with patch.object(stage,"run_transfer",side_effect=AssertionError("should not call network")):
+                stage.fetch_one(j,good,"neutral.gguf",expected)
+            self.assertEqual(good.read_bytes(),b"all published bytes")
+            self.assertFalse(part.exists())
+
 if __name__=="__main__":unittest.main()

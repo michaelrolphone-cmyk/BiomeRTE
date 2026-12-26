@@ -150,6 +150,11 @@ def fetch_one(j, name, remote, expected):
         if j.digest(name) == expected: return
         raise RuntimeError(f"Existing model artifact does not match published digest: {name}")
     part = name.with_suffix(".gguf.part")
+    # If transfer completed just before a disconnect/process exit, the remote
+    # server may now reject the requested range as HTTP 416. Publish locally
+    # only when all bytes already match the pinned release digest.
+    if part.is_file() and j.digest(part)==expected:
+        os.replace(part,name); return
     url = "https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8/resolve/"+WEIGHTS_REV+"/"+remote
     run_transfer("curl","--silent","--show-error","--fail","--location","--retry","3","--retry-all-errors","--continue-at","-","-o",part,url)
     if j.digest(part) != expected: raise RuntimeError(f"Published weight SHA mismatch: {name}")
