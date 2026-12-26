@@ -144,4 +144,18 @@ class SharedFloor(unittest.TestCase):
             rows=client.profile_quotes(20,remote.offer_policy())
         self.assertEqual([r["id"] for r in rows],[4,5]);self.assertEqual(request.call_args.args[2]["compute_cap"],{"gte":610});self.assertNotIn("id",request.call_args.args[2])
 
+    def test_optional_dedicated_gpu_name_policy_does_not_match_unified_memory(self):
+        client=vast.Client(self.settings)
+        quote=dict(id=4,gpu_name="RTX PRO 6000 Max-Q",gpu_ram=97887,compute_cap=1200,cuda_max_good=13,cpu_ram=32000,disk_space=40,num_gpus=1,direct_port_count=1,rentable=True,rented=False,dph_total=.45,duration=999999)
+        unified=dict(quote,id=9,gpu_name="GB10",gpu_ram=121856,dph_total=.1)
+        policy=dict(selection="lowest-rate",minGpuRam=95000,minCuda=13,minCpuRam=16000,minComputeCap=1200,gpuNames=["RTX PRO 6000 Max-Q","RTX PRO 6000 WS"])
+        with patch.object(client,"request",return_value={"offers":[unified,quote]}) as request:
+            rows=client.profile_quotes(20,policy)
+        self.assertEqual([r["id"] for r in rows],[4]);self.assertEqual(request.call_args.args[2]["gpu_name"],{"in":policy["gpuNames"]})
+        self.assertFalse(vast.compatible_quote(unified,policy,20))
+        policy.pop("gpuNames")
+        with patch.object(client,"request",return_value={"offers":[unified,quote]}) as request:
+            self.assertEqual([r["id"] for r in client.profile_quotes(20,policy)],[9,4])
+        self.assertNotIn("gpu_name",request.call_args.args[2])
+
 if __name__=="__main__":unittest.main()

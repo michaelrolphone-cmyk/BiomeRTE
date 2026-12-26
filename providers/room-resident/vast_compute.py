@@ -196,10 +196,16 @@ class Client:
     def quote(self,disk):return self.quotes(disk)[0]
     def profile_quotes(self,disk,policy):
         q=dict(num_gpus={"eq":1},gpu_ram={"gte":policy["minGpuRam"]},cuda_max_good={"gte":policy["minCuda"]},verified={"eq":True},rentable={"eq":True},rented={"eq":False},direct_port_count={"gte":1},disk_space={"gte":disk},cpu_ram={"gte":policy["minCpuRam"]},type="on-demand",order=[["dph_total","asc"]],limit=30,allocated_storage=disk)
+        if policy.get("gpuNames") is not None:
+            names=policy["gpuNames"]
+            if not isinstance(names,list) or any(not isinstance(n,str) or not n for n in names):raise ValueError("GPU names must be a list of provider model names")
+            if not names:return []
+            q["gpu_name"]={"in":names}
         if policy.get("minComputeCap") is not None:q["compute_cap"]={"gte":policy["minComputeCap"]}
         if policy.get("quoteId") is not None:q["id"]={"eq":policy["quoteId"]}
         rows=self.request("v0/bundles/","POST",q).get("offers",[])
         rows=[r for r in rows if r.get("dph_total",0)>0 and r.get("duration",0)>0
+                and (policy.get("gpuNames") is None or r.get("gpu_name") in policy["gpuNames"])
                 and (policy.get("quoteId") is None or r["id"]==policy["quoteId"])
                 and (policy.get("maxRate") is None or float(r["dph_total"])<=float(policy["maxRate"])+1e-9)]
         if policy.get("selection")=="lowest-rate":return sorted((r for r in rows if compatible_quote(r,policy,disk)),key=lambda r:float(r["dph_total"]))
@@ -216,6 +222,7 @@ def compatible_quote(row,policy,disk):
                 and float(row["duration"])>0 and float(row["gpu_ram"])>=policy["minGpuRam"]
                 and float(row["cuda_max_good"])>=policy["minCuda"] and float(row["cpu_ram"])>=policy["minCpuRam"]
                 and float(row["compute_cap"])>=policy.get("minComputeCap",0)
+                and (policy.get("gpuNames") is None or row.get("gpu_name") in policy["gpuNames"])
                 and float(row["disk_space"])>=disk and int(row["num_gpus"])==1
                 and int(row["direct_port_count"])>=1 and row["rentable"] is True and row["rented"] is False)
     except (KeyError,TypeError,ValueError,OverflowError):return False
