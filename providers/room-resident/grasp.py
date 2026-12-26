@@ -14,6 +14,10 @@ G = 9.81
 HZ = 120
 DT = 1 / HZ
 PI = math.pi
+# Exact native room collision volume, also used for registered spatial maps.
+ROOM_HALF_X = 3.005
+ROOM_HALF_Z = 2.505
+ROOM_TOP = 2.94
 PAD_CLEARANCES = (.014, .016, .019, .021)
 # Match the neutral sole-to-crown calibration in web/body.js. Only body
 # landmarks scale. Tool dimensions and support elevations stay in metres.
@@ -181,7 +185,7 @@ def _fits(s, key, p, exclude):
     x, y, z, yaw = p
     w, h, d = _size(key, yaw)
     bottom = y-h/2
-    if abs(x)+w/2 > 3.005 or abs(z)+d/2 > 2.505 or bottom < -.002 or y+h/2 > 2.94:
+    if abs(x)+w/2 > ROOM_HALF_X or abs(z)+d/2 > ROOM_HALF_Z or bottom < -.002 or y+h/2 > ROOM_TOP:
         return False
     grounded = abs(bottom) < .015
     for other in OBJECTS:

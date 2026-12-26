@@ -4,6 +4,7 @@ import hashlib,json,math,threading,time,uuid
 import resident_interface as interface
 import sensenova_provider as sp
 import remote_sensenova as remote
+import sensenova_spatial as spatial
 
 # Test scope: physical room/body effects only. Native capability descriptions
 # classify the offered actions; no app or task-specific procedures are added.
@@ -94,6 +95,13 @@ def _variant(available,observation,operation):
 
 def _validate(value,schema,defs):
     if "$ref" in schema:return _validate(value,defs[schema["$ref"].rsplit("/",1)[1]],defs)
+    if "oneOf" in schema:
+        successes=0
+        for branch in schema["oneOf"]:
+            try:_validate(value,branch,defs);successes+=1
+            except ValueError:pass
+        if successes!=1:raise ValueError("Argument does not match exactly one native type")
+        return
     if "enum" in schema and value not in schema["enum"]:raise ValueError("Argument outside native options")
     t=schema.get("type")
     valid={"string":isinstance(value,str),"integer":type(value)==int,"number":type(value) in (int,float) and math.isfinite(value),
@@ -120,6 +128,70 @@ def _destinations(snapshot,target):
         options.append(name)
     return options
 
+class PlacementFeedback(ValueError):
+    def __init__(self,message,stages,operation,feedback):
+        super().__init__(message)
+        self.stages=stages;self.operation=operation;self.feedback=feedback
+
+
+def _ground(provider,snapshot,question,image,metadata,stages):
+    # Upstream structured Box accepts exactly one image. That one image
+    # contains the registered simulator plan together with the actual eye.
+    payload,_=sp.build_request({},question,"bbox",images={"placement":image})
+    views=payload["state"]["observedViews"]
+    payload["state"]={**snapshot["telemetry"],"placementRegistration":metadata,"observedViews":views}
+    response=provider.predict(payload)
+    stage={"question":question,"registration":metadata,"providerMetrics":response.get("providerMetrics"),
+           "transportMetrics":response.get("transportMetrics")}
+    stages.append(stage)
+    stage["advice"]=sp.interpret_response(response,"bbox",{})
+    return stage["advice"]["box"]
+
+
+def _placement(provider,snapshot,goal,operation,stages,optional):
+    import grasp
+    state=snapshot["geometryState"];target=operation["target"]
+    names=snapshot["facts"]["objects"]
+    planes={p.support:p for p in spatial.support_planes(state,target,names)}
+    choices=[]
+    for support,plane in planes.items():
+        choices.append(_option({"field":"destination","spatialSupport":support,"orient":False},
+                               f"Exact placement on {support}: choose any center on its metric surface, preserve orientation"))
+        choices.append(_option({"field":"destination","spatialSupport":support,"orient":True},
+                               f"Exact placement on {support}: choose center and a new facing direction"))
+    for support in _destinations(snapshot,target):
+        choices.append(_option({"field":"destination","value":support},
+                               f"{support!r} (automatic native clear location; no control over its exact position)"))
+    if optional:
+        choices.append(_option({"field":"destination","default":True},"Use native default / leave unspecified"))
+    if not choices:raise ValueError("No native support placement exists")
+    selected=choose(provider,snapshot,"Owner command: "+goal+"; select the destination and placement method for "+target+
+                    ". Exact placement controls where the object goes; automatic placement picks a clear location for you.",choices,stages)
+    if "spatialSupport" not in selected:
+        return selected.get("value")
+    support=selected["spatialSupport"];plane=planes[support]
+    yaw=grasp.pose(state,target)[3];feedback={"support":support,"target":target}
+    try:
+        if selected.get("orient"):
+            image,meta=spatial.make_heading(state,target,snapshot["eye"])
+            box=_ground(provider,snapshot,"Owner command: "+goal+"; for "+target+
+                        ", locate a point on the circular dial in the desired facing direction from its center. The dial is a metric orientation diagram, the adjacent image is the resident eye.",image,meta,stages)
+            yaw=spatial.heading(meta,box);stages[-1]["selectedYawRadians"]=yaw
+        image,reg,meta=spatial.make_plan(state,target,plane,snapshot["eye"],yaw,names)
+        box=_ground(provider,snapshot,"Owner command: "+goal+"; locate the intended center of "+target+
+                    " on the marked "+support+" rectangle in the metric support plan, taking account of the existing object positions. The right-hand image is the resident's actual eye. Ground the proposed placement region, not the object's present position. The bounding-box center is the exact placement point.",image,meta,stages)
+        feedback.update(box=box,roomRevision=meta["roomRevision"])
+        x,z=reg.point(box)
+        feedback["proposedDestination"]=[x,plane.height+grasp.OBJECTS[target]["size"][1]/2,z,yaw]
+        value=spatial.position(state,target,reg,box,yaw)
+        stages[-1]["placement"]={"status":"native-destination-valid",**feedback,"destination":value}
+        return value
+    except ValueError as e:
+        feedback.update(status="not-started",reason=str(e))
+        if stages:stages[-1]["placementFeedback"]=feedback
+        raise PlacementFeedback(str(e),stages,deepcopy(operation),feedback) from e
+
+
 def select(provider,snapshot,goal,arguments=None):
     available=snapshot["available"];stages=[];effects=interface.capability_effects(available)
     if not available:return None,stages
@@ -141,7 +213,10 @@ def select(provider,snapshot,goal,arguments=None):
         if field in supplied:
             _validate(supplied[field],description,defs);operation[field]=supplied[field];continue
         values=description.get("enum")
-        if field=="destination" and action=="move_object":values=_destinations(snapshot,operation["target"])
+        if field=="destination" and action=="move_object":
+            value=_placement(provider,snapshot,goal,operation,stages,field not in variant.get("required",[]))
+            if value is not None:operation[field]=value
+            continue
         if description.get("type")=="boolean":values=[True,False]
         if values:
             choices=[_option({"field":field,"value":v},repr(v)) for v in values]
@@ -182,7 +257,7 @@ def run(service,key,provider):
         row=status(world,key);snapshot=capture(service)
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
-            snapshot["telemetry"]["previousManualEffect"]={k:prior.get(k) for k in ("selected","actualResult","changes","outcome")}
+            snapshot["telemetry"]["previousManualEffect"]={k:prior.get(k) for k in ("selected","actualResult","changes","outcome","meaning","placementFeedback")}
         update(world,key,status="evaluating",before=snapshot["facts"],eyeObservation=snapshot["telemetry"]["eyeObservation"])
         operation,stages=select(provider,snapshot,row["command"],row.get("arguments"))
         if operation is None:
@@ -205,7 +280,11 @@ def run(service,key,provider):
             if current.get("manualRoomCommand")==key:
                 return update(world,key,status="running",operationId=current["id"],executed=True,meaning="Native action started; receipt reconciliation was required",remainingGoal=receipt["command"])
             if receipt.get("status") in TERMINAL:return receipt
-        return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,meaning=str(error),remainingGoal=receipt["command"])
+        evidence={}
+        if isinstance(error,PlacementFeedback):
+            evidence={"selected":error.operation,"decisions":error.stages,"placementFeedback":error.feedback}
+        return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,
+                      meaning=str(error),remainingGoal=receipt["command"],**evidence)
 
 def record_completion(world,activity,now,error):
     key=activity["manualRoomCommand"];row=read(world,key)

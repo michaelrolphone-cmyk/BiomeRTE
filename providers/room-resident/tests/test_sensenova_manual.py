@@ -139,7 +139,7 @@ class ManualRoom(unittest.TestCase):
                 criteria=q["criteria"]
                 if "select the native physical action" in q["instructions"]:choice=next(i for i,v in criteria.items() if v.startswith("move_object:"))
                 elif "select exact native target" in q["instructions"]:choice=next(i for i,v in criteria.items() if v.startswith(target+":"))
-                else:choice=next(i for i,v in criteria.items() if v==repr(dest))
+                else:choice=next(i for i,v in criteria.items() if v.startswith(repr(dest)+" (automatic"))
                 choices.append(criteria[choice]);answers[k]={"choice":choice}
             return {"answers":answers}
         operation,stages=manual.select(SimpleNamespace(predict=predict),snapshot,"Move the chosen fixture object")

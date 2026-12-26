@@ -31,7 +31,7 @@ ROOM_EFFECTS={
     'lie':('Lie down on the bed. No target.','Posture is lying.'),
     'pick_up':('Approach and retain the phone in a hand. No target.','phoneHeld becomes true.'),
     'put_down':('Place and release the held phone. No target.','phoneHeld becomes false; phone placement changes.'),
-    'move_object':('Carry the named object to the destination and release it.','Object placement/support changes.'),
+    'move_object':('Carry the named object to a named support or an exact physical [x,y,z,yaw] center and release it.','Object placement/support changes.'),
     'switch_lamp':('Toggle the vanity lamp. No target.','Lamp on/off state changes.'),
     'open_closet':('Open the closet.','Closet open state.'),
     'close_closet':('Close the closet.','Closet open state.'),
@@ -168,7 +168,10 @@ def schema(available,observation):
                 if target=='pose':args['joints']=ref('joints',{'type':'array','items':obj({'joint':enum(performance.JOINT_SCHEMA['properties']),'angles':{'type':'array','items':{'type':'number'}}},['joint','angles'])})
                 else:args['steps']={'type':'array','minItems':2,'maxItems':8,'items':STR}
                 add(action,[target],args)
-        elif action=='move_object':add(action,targets,{'destination':STR},dynamic_target=True)
+        elif action=='move_object':
+            dest={'oneOf':[STR,{'type':'array','minItems':4,'maxItems':4,'items':{'type':'number'}}],
+                  'description':'Named support for automatic placement, or exact native [x,y,z,yaw]: object center in room metres and yaw radians; must have physical support and clearance.'}
+            add(action,targets,{'destination':dest},dynamic_target=True)
         elif action=='walk':
             extras={'groom':STR} if available.get('groom') else {}
             add(action,targets,extras,dynamic_target=True)
