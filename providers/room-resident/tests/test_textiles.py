@@ -150,3 +150,14 @@ console.log(JSON.stringify(w.snapshot()));
             for x,y in zip(pos,q['holds'][side]['at']):self.assertAlmostEqual(x,y)
         uv=fabric_grounding.select(snap,'hold','take_textile',centre,key,'point')
         self.assertAlmostEqual(uv[0],m['width']/2)
+
+    def test_bedding_uses_moved_mattress_and_original_quilt_survives(self):
+        self.s.setdefault('objects',{})['mattress']=[-.82,.55,-.83,1.5707963267948966]
+        textiles.supply(self.s,dict(kind='bedding',material='jersey',width=.4,length=.25))
+        m=self.s['textiles']['pieces'][-1]
+        self.assertEqual(m['center'][::2],[-.82,-.83])
+        self.render()
+        m=self.s['textiles']['pieces'][-1]
+        self.assertAlmostEqual(m['mass'],.4*.25*textiles.MATERIALS['jersey']['density'])
+        self.assertAlmostEqual(m['p'][0][0],-.82-.125,places=4)
+        self.assertIn('quilt',world.objects(self.s))

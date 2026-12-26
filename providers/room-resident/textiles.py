@@ -58,7 +58,7 @@ def supply(s,opts):
         item['fit']=dict(fit,anchoring=opts.get('anchoring',True) is True)
         keys=[]
     elif kind=='kit':keys=[*TOOLS,'panel']
-    elif kind in (*TOOLS,'roll','panel'):keys=[kind]
+    elif kind in (*TOOLS,'roll','panel','bedding'):keys=[kind]
     else:raise ValueError('Unknown supply')
     for i in range(n):
         for k in keys:
@@ -73,11 +73,18 @@ def supply(s,opts):
                     yaw=0,press=0,pitch=.004,thread=12 if k=='thread' else 2 if k in ('machine','needle') else 0,
                     threadColor=opts.get('threadColor','#b73558')))
             else:
-                width,length=opts.get('width',.42),opts.get('length',.32)
+                bedding=k=='bedding'
+                width=opts.get('width',1.50 if bedding else .42)
+                length=opts.get('length',1.90 if bedding else .32)
                 if not all(number(x) and x>0 for x in (width,length)):raise ValueError('Positive metre dimensions required')
-                point=at or [1.26,.89,1.48]
+                angle=0
+                if bedding:
+                    import grasp
+                    x,y,z,angle=grasp.pose(s,'mattress')
+                    point=at or [x,y+grasp.OBJECTS['mattress']['size'][1]/2+.28,z]
+                else:point=at or [1.26,.89,1.48]
                 stock['pieces'].append(dict(id='cloth-'+str(stock['serial']),width=width,length=length,
-                    material=material(opts),form=k,center=[point[0],point[1]+i*.035,point[2]]))
+                    material=material(opts),form=k,angle=angle,center=[point[0],point[1]+i*.035,point[2]]))
     stock['epoch']=uuid.uuid4().hex
     s['textiles']=stock
     s['roomRevision']=uuid.uuid4().hex

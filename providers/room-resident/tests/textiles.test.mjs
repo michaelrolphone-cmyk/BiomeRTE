@@ -148,3 +148,30 @@ test('two separate grips survive a split and move with their own fragment',()=>{
    assert.ok(restarted.point(hold).distanceTo(V(...hold.intent))<.025);
  }
 });
+test('worn patch follows a measured joint, survives a recut and comes off without a duplicate fitting',()=>{
+ const id='cloth-1',s=new Workshop(state([original(id,.009)])),p=[-.1,.009,.05],uv=[.1,.20];
+ const pose={pads:{right:pad(p,.021)},joints:{HandR:[-.12,.04,.05]},yaw:0};
+ const run=action=>s.step(pose,[table],{action,id,uv,hand:'right',goal:p,joint:'HandR'},1,action);
+ run('take_textile');run('wear_textile');
+ assert.equal(s.piece(id).anchor.joint,'HandR');
+ assert.ok(s.slice(V(-.3,.009,-.02),V(.3,.009,-.02),.007));
+ assert.equal(s.meshes.filter(m=>m.article).length,1);
+ assert.equal(s.meshes.filter(m=>m.anchor).length,1);
+ const a=s.piece(id).anchor;
+ pose.joints.HandR[1]+=.035;
+ pose.pads.right=pad([p[0],p[1]+.035,p[2]],.021);
+ s.step(pose,[table],null,0,'');
+ assert.ok(s.point({id,uv:a.uv}).y>.03);
+ run('remove_textile');
+ assert.ok(s.observation.effect);assert.equal(s.piece(id).anchor,undefined);
+ assert.equal(s.piece(id).article,true);
+});
+test('a single penetration joins three layers only when there is sufficient thread',()=>{
+ const t=tool('needle',[-.032,.018,0]);
+ const shop=new Workshop(state([original('cloth-1',.009),original('cloth-2',.011),original('cloth-3',.013)],[t]));
+ const needle=shop.tools[0];needle.thread=.007;
+ assert.equal(shop.act(needle,1,[]),false);assert.equal(needle.thread,.007);assert.equal(shop.seams.length,0);
+ shop.act(needle,0,[]);needle.thread=.009;
+ assert.equal(shop.act(needle,1,[]),true);assert.equal(shop.seams.length,2);near(needle.thread,.001);
+ assert.deepEqual(shop.seams.map(s=>[s.a.id,s.b.id]),[['cloth-3','cloth-2'],['cloth-2','cloth-1']]);
+});

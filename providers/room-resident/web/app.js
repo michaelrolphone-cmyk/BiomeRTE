@@ -1868,6 +1868,12 @@ async function supplyTextiles(fitting){
   finally{button.disabled=false;}
 }
 if(!source&&$('#workshop')){
+  $('#tx-kind').onchange=()=>{
+    const bedding=$('#tx-kind').value==='bedding';
+    if(bedding||$('#tx-width').value==='150'&&$('#tx-length').value==='190'){
+      $('#tx-width').value=bedding?150:42;$('#tx-length').value=bedding?190:32;
+    }
+  };
   $('#tx-add').onclick=()=>supplyTextiles(false);$('#tx-fit').onclick=()=>supplyTextiles(true);
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
 }

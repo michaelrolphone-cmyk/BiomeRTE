@@ -33,7 +33,7 @@ export function edgesOf(faces){
  }
  return edges;
 }
-export function panel({id,width,length,material,center,form='panel',pitch=.055}){
+export function panel({id,width,length,material,center,form='panel',angle=0,pitch=.055}){
  const nx=Math.max(2,Math.ceil(width/pitch)),ny=Math.max(2,Math.ceil(length/pitch));
  const uv=[],p=[],faces=[];
  for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
@@ -43,6 +43,7 @@ export function panel({id,width,length,material,center,form='panel',pitch=.055})
      const r=.04,theta=z/r,R=r+theta*(material.thickness+.002)/(2*Math.PI);
      v.set(x-width/2,R*Math.cos(theta)+R,R*Math.sin(theta));
    }
+   if(angle)v.applyAxisAngle(V(0,1,0),angle);
    p.push(v.add(V(...center)));
    if(i&&j)faces.push([k-nx-2,k-1,k],[k-nx-2,k,k-nx-1]);
  }

@@ -19,9 +19,9 @@ def qualify(fabricate=False,learn=False):
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         now=100.;costs=[];profiles=[];observed=set();references=[]
-        def step():
+        def step(interval=.072):
             nonlocal now
-            now+=.072
+            now+=interval
             w.tick(now)
             state=w.snapshot(now,room_only=True)
             sense=learn and state['actionId'] and state.get('target')=='needle-3'
@@ -47,6 +47,11 @@ def qualify(fabricate=False,learn=False):
             w.begin(resident_interface.decode({'operation':selected}),now,manual_room_command=key)
             activity=s['activity']
             deadline=now+activity['duration']+1.5
+            # A training pair uses the next frame's phase. Sample the
+            # onset twice to observe the first 10% of even a short squeeze.
+            if learn:
+                step(.036)
+                step(.036)
             while s['activity'] and now<deadline:step()
             assert not s['activity'],'No physical receipt'
             receipt=activity.get('fabricReceipt',{})
@@ -78,6 +83,8 @@ def qualify(fabricate=False,learn=False):
                     print('Measured tool and cloth probes',sorted(observed),flush=True)
                     rows=evidence.examples(w,references)[0]
                     print('Measured samples',len(rows['samples']),rows['outcome']['status'],flush=True)
+                    pairs=learning._trajectory(rows)
+                    print('Observed pairs',len(pairs),'phase',pairs[0]['phase'],pairs[-1]['phase'],flush=True)
                     assert rows['outcome']['status']=='verified'
                     fit=learning.train(w,'Test contact',references)
                     print('Motion fit',fit['status'],fit.get('bodyStatus'),fit.get('directStatus'),flush=True)

@@ -66,7 +66,11 @@ export class Workshop{
        if(!choices.length)throw Error('Cut would orphan a material contact');
        updates.push(()=>{r.id=choices[0].m.id;r.near=p.toArray();});
      }
-     for(const x of fragments)if(x.anchor&&!locate(x,x.anchor.uv))delete x.anchor;
+     // An attachment belongs to just one fragment, even at a duplicated lip.
+     if(m.anchor){
+       const owner=fragments.find(x=>locate(x,m.anchor.uv));
+       for(const x of fragments)if(x!==owner){delete x.anchor;delete x.article;}
+     }else for(const x of fragments.slice(1))delete x.article;
      return fragments;
    });
    const changed=after.filter(m=>!before.includes(m));if(!changed.length)return false;
@@ -75,12 +79,19 @@ export class Workshop{
    return true;
  }
  stitch(t,tip,clip=false){
-   const [a,b]=nearLayers(this.meshes,tip,clip?.012:.009);if(!a||!b)return false;
-   const length=V(...a.near).distanceTo(V(...b.near))+.004;
+   const layers=nearLayers(this.meshes,tip,clip?.012:.009);
+   if(layers.length<2)return false;
+   // A single piercing joins adjacent layers in depth order. Reserve
+   // the entire thread path first so a short spool cannot half-commit.
+   layers.sort((a,b)=>b.near[1]-a.near[1]);
+   const length=layers.slice(1).reduce((sum,b,i)=>sum+V(...layers[i].near).distanceTo(V(...b.near)),.004);
    if(!clip&&!(t.thread>=length))return false;
    if(!clip)t.thread-=length;
-   const seam={id:this.id('join'),a,b,kind:clip?'clip':'stitch',tool:t.id,slack:clip?.002:.001,color:t.threadColor||'#e7d6c3'};
-   this.seams.push(seam);this.record(seam.kind,{id:seam.id,pieces:[a.id,b.id]});
+   for(let i=1;i<layers.length;i++){
+     const a=layers[i-1],b=layers[i];
+     const seam={id:this.id('join'),a:{...a},b:{...b},kind:clip?'clip':'stitch',tool:t.id,slack:clip?.002:.001,color:t.threadColor||'#e7d6c3'};
+     this.seams.push(seam);this.record(seam.kind,{id:seam.id,pieces:[a.id,b.id]});
+   }
    return true;
  }
  act(t,amount,handles){
@@ -211,7 +222,7 @@ export class Workshop{
      if(r&&r.id===cmd.id&&m){
        const point=this.point(r);
        if(cmd.action==='remove_textile'&&m.anchor){delete m.anchor;this.changed=true;}
-       else if(cmd.action==='wear_textile'&&joint&&point.distanceTo(V(...joint))<.19){
+       else if(cmd.action==='wear_textile'&&joint&&m.fit?.anchoring!==false&&point.distanceTo(V(...joint))<.19){
          m.anchor={uv:r.uv,joint:cmd.joint,offset:point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw).toArray()};
          m.article=true;this.changed=true;
        }
