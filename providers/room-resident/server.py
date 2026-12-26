@@ -1194,7 +1194,7 @@ class Handler(BaseHTTPRequestHandler):
                 if verb=='POST' and action=='cuda-runtime':return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.set_cuda_runtime(key,self.data())))
                 if verb=='POST' and action=='resume':
                     spec=self.data()
-                    return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key,spec.get("batchSize"),gpu_name=spec.get("gpuName"),allow_concurrent=spec.get("allowConcurrent"))))
+                    return self.reply(200,service.mflux_jobs.describe(service.mflux_jobs.resume_job(key,spec.get("batchSize"),gpu_name=spec.get("gpuName"),allow_concurrent=spec.get("allowConcurrent"),backend=spec.get("backend"))))
                 if get and action=='adapter':
                     path=service.mflux_jobs.adapter(key)
                     self.connection.settimeout(120)

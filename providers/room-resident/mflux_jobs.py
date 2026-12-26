@@ -40,6 +40,11 @@ class Stopped(Exception):
 class ModelSlotYield(Exception):
     pass
 
+
+def training_backend(job,default):
+    """Actual failure fallback wins; explicit owner preference otherwise wins."""
+    return "local" if job.get("rentedFallback") else job.get("preferredBackend") or default
+
 def check_id(value):
     if not isinstance(value,str) or not ID.fullmatch(value):raise ValueError("Invalid job or dataset identity")
     return value
@@ -130,7 +135,7 @@ class Jobs:
         path=self.folder(job["id"])
         job["stepsCompleted"]=self.completed_steps(job)
         if job["kind"]=="train" and job["status"]=="queued":
-            target="local" if job.get("rentedFallback") else self.compute_settings()["target"]
+            target=training_backend(job,self.compute_settings()["target"])
             job["stage"]="Queued for "+("rented GPU" if target=="rented" else "Mac GPU")+" training"
 
         if job["kind"]=="train":
@@ -283,17 +288,24 @@ class Jobs:
             else:j["stage"]="Stop requested; preserving saved checkpoints"
             j["updated"]=time.time();atomic_json(path/"manifest.json",j);return j
 
-    def resume_job(self,key,batch_size=None,*,gpu_name=None,allow_concurrent=None):
+    def resume_job(self,key,batch_size=None,*,gpu_name=None,allow_concurrent=None,backend=None):
         """Requeue the same immutable training run at its native saved boundary."""
         with self.lock():
             path=self.folder(key);j=self._read(path)
             if j["kind"]!="train":raise ValueError("Choose a training run")
-            if j["status"] in ACTIVE:return j
+            if backend is not None and backend not in ("local","rented","default"):raise ValueError("Choose Mac, rented GPU, or shared default")
+            desired=None if backend=="default" else backend
+            if j["status"] in ACTIVE:
+                if backend is not None and desired!=j.get("preferredBackend"):
+                    raise ValueError("Stop at a native checkpoint before changing this run's backend")
+                return j
             if j["status"] not in ("stopped","failed"):raise ValueError("This training run is not stopped or failed")
             saved=latest_checkpoint(path)
             if not saved and j.get("stepsCompleted",0):
                 raise ValueError("No native checkpoint for recorded progress; existing training data is unchanged")
             step=saved[0] if saved else 0
+            if backend=="default":j.pop("preferredBackend",None)
+            elif backend is not None:j["preferredBackend"]=backend
             if gpu_name is not None or allow_concurrent is not None:
                 profile=dict(j.get("rentalProfile") or {})
                 if gpu_name is not None:
@@ -442,7 +454,7 @@ class Jobs:
 
     def coordinate_compute(self):
         settings=self.compute_settings()
-        if settings["target"]=="local" and not any(j.get("computeHandoff") for j in self._records()):return
+        if settings["target"]=="local" and not any(j.get("computeHandoff") or (j["status"] in ACTIVE and training_backend(j,settings["target"])=="rented") for j in self._records()):return
         # Requeue only after the old detached worker has released its ownership.
         with (self.root/"worker.lock").open("a+") as guard:
             free=True
@@ -451,10 +463,10 @@ class Jobs:
             requeue=False
             with self.lock():
                 for j in self._records():
-                    path=self.folder(j["id"]);h=j.get("computeHandoff")
+                    path=self.folder(j["id"]);h=j.get("computeHandoff");backend_target=training_backend(j,settings["target"])
                     if j["status"]=="stopped" and h and free and not j.get("checkpointTest") and not j.get("mediaHandoff"):
                         j.pop("computeHandoff")
-                        j.update(status="queued",stopRequested=False,error="",stage="Resuming from saved checkpoint on "+settings["target"],executionBackend=None,remoteStepsCompleted=0,updated=time.time())
+                        j.update(status="queued",stopRequested=False,error="",stage="Resuming from saved checkpoint on "+backend_target,executionBackend=None,remoteStepsCompleted=0,updated=time.time())
                         atomic_json(path/"manifest.json",j);requeue=True;continue
                     if j["status"] in ("complete","failed") and h:
                         j.pop("computeHandoff");atomic_json(path/"manifest.json",j);continue
@@ -464,7 +476,7 @@ class Jobs:
                     # Legacy workers lacked backend metadata while actually running.
                     backend=j.get("executionBackend")
                     if j.get("resumeValidationPending") or not (backend=="local" or (backend is None and j["status"]=="running")):continue
-                    if settings["target"]=="local":
+                    if backend_target=="local":
                         if h and not j.get("stopRequested"):
                             j.pop("computeHandoff");atomic_json(path/"manifest.json",j)
                         continue
@@ -598,7 +610,7 @@ def execute_training(jobs,job):
     if jobs.read(key).get("stopRequested"):raise Stopped()
     # Select the backend only after native admission has succeeded. Publish
     # both facts together so the coordinator never sees validation as Mac work.
-    target="local" if job.get("rentedFallback") else settings.read()["target"]
+    target=training_backend(jobs.read(key),settings.read()["target"])
     facts=dict(executionBackend=target,remoteStepsCompleted=0,resumeValidationPending=False)
     if validated:facts["stage"]="Native checkpoint validated"
     jobs.change(key,**facts)

@@ -599,3 +599,111 @@ class TrainingFailureRecoveryTests(unittest.TestCase):
             self.assertEqual(actual["remoteTrainingFailure"]["savedStep"],5088)
             self.assertEqual(actual["remoteCheckpointRecovery"],[{"step":5088,"verified":True}])
             self.assertEqual(Settings(data).read()["target"],"rented")
+
+class PerJobTrainingBackendTests(unittest.TestCase):
+    def test_owner_resume_rented_with_global_local_preserves_native_state(self):
+        from mflux_jobs import training_backend
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("a"*32);p.mkdir()
+            checkpoint=p/"saved.zip";checkpoint.write_bytes(b"native optimizer/iterator/weights")
+            cfg=p/"train.json";cfg.write_bytes(b"frozen")
+            j=dict(id=p.name,kind="train",status="stopped",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,created=1,stopRequested=True,rentalProfile={"gpuName":"RTX 5090"})
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="local")
+            saved=(4240,checkpoint,"adapter")
+            with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch("mflux_jobs.resume_checkpoint_valid",return_value=True),patch.object(jobs,"ensure_worker") as start,patch("vast_compute.guarded_remote") as remote:
+                result=jobs.resume_job(p.name,backend="rented")
+                self.assertEqual(jobs.resume_job(p.name,backend="rented"),result);start.assert_called_once()
+                with self.assertRaises(ValueError):jobs.resume_job(p.name,backend="local")
+                execute_training(jobs,result)
+            remote.assert_called_once()
+            self.assertEqual(result["preferredBackend"],"rented")
+            self.assertEqual(training_backend(result,"local"),"rented")
+            self.assertEqual(result["settings"],j["settings"]);self.assertEqual(result["stepsCompleted"],4240)
+            self.assertEqual(result["rentalProfile"],j["rentalProfile"])
+            self.assertEqual(checkpoint.read_bytes(),b"native optimizer/iterator/weights");self.assertEqual(cfg.read_bytes(),b"frozen")
+            self.assertEqual(Settings(data).read()["target"],"local")
+
+    def test_local_preference_and_explicit_shared_default(self):
+        from mflux_jobs import training_backend
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("b"*32);p.mkdir()
+            j=dict(id=p.name,kind="train",status="stopped",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,created=1,stopRequested=True,preferredBackend="rented")
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            saved=(4240,p/"saved.zip","adapter")
+            with patch("mflux_jobs.latest_checkpoint",return_value=saved),patch.object(jobs,"ensure_worker"):
+                local=jobs.resume_job(p.name,backend="local")
+                self.assertEqual(training_backend(local,"rented"),"local")
+                jobs.change(p.name,status="running",executionBackend="local")
+                jobs.coordinate_compute();self.assertFalse(jobs.read(p.name).get("computeHandoff"))
+                jobs.change(p.name,status="stopped",stopRequested=True)
+                default=jobs.resume_job(p.name,backend="default")
+            self.assertNotIn("preferredBackend",default);self.assertEqual(training_backend(default,"rented"),"rented")
+            self.assertEqual(Settings(data).read()["target"],"rented")
+
+    def test_independent_live_admission_with_video_and_sensenova_peers(self):
+        from vast_compute import training_rental_profile
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);settings.update(target="local")
+            p=data/"mflux-jobs"/"jobs"/("d"*32);p.mkdir(parents=True);(p/"dataset").mkdir()
+            j=dict(id=p.name,kind="train",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,preferredBackend="rented",rentalProfile={"gpuName":"RTX 5090"})
+            fake=FakeClient()
+            chosen=dict(id=4,dph_total=.47,gpu_name="RTX 5090",gpu_ram=32000,cuda_max_good=13.0,cpu_ram=32000,compute_cap=1200,disk_space=99,num_gpus=1,direct_port_count=1,rentable=True,rented=False,duration=999999,inet_up_cost=.005,inet_down_cost=.005)
+            fake.profile_quotes=lambda disk,policy:[chosen]
+            for path,num,purpose in ((data/"Gallery"/".mflux-transforms"/"jobs"/("e"*32),88,"video"),(data/"sensenova-decision"/"runs"/("f"*32),89,"decision")):
+                path.mkdir(parents=True);atomic_json(path/"vast-lease.json",dict(id=num,label="peer"+str(num),purpose=purpose,state="active",rate=.1,deadline=time.time()+1000,networkReserve=.01))
+                fake.rows.append(dict(id=num,label="peer"+str(num)))
+            lease=Lease(settings,p,client=fake)
+            with patch.object(lease,"start_guard"),patch("vast_compute.protect_peers") as protect:
+                row=lease.create(j,training_rental_profile(j))
+            self.assertTrue(row["independentTarget"]);self.assertEqual(row["gpu"],"RTX 5090")
+            self.assertEqual(len(protect.call_args.args[2]),2)
+            self.assertEqual(sum(method=="PUT" for _,method,_ in fake.calls),1)
+            self.assertEqual(settings.read()["target"],"local")
+            self.assertTrue(all(json.loads(x.read_text())["state"]=="active" for x in (data/"Gallery").glob(".mflux-transforms/jobs/*/vast-lease.json")))
+
+    def test_real_controller_independent_launch_and_native_failure_local_fallback(self):
+        from vast_compute import guarded_remote,NativeTrainerFailed,REMOTE
+        from mflux_jobs import training_backend
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="a"*32;path=jobs.jobs/key;path.mkdir()
+            j=dict(id=key,kind="train",status="queued",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,created=1,preferredBackend="rented",rentalProfile={"gpuName":"RTX 5090"})
+            atomic_json(path/"manifest.json",j);Settings(data).update(target="local")
+            remote=REMOTE+"/"+key;events=[]
+            class MockLease:
+                def __init__(self,*args):self.stop=threading.Event();self.guardian=None;self.receipt=path/"lease"
+                def read(self):return None
+                def create(self,job,profile):events.append(("create",profile["independentTarget"]));return {"label":"fixture","gpu":"RTX 5090","id":22,"state":"active","independentTarget":True}
+                def start_guard(self):self.guardian=True
+                def wait_ready(self,independent=False):events.append(("wait",independent));return {"ssh_host":"fixture","ssh_port":22}
+                def finish(self):self.stop.set();events.append(("release",True));return True
+            def ssh(args,cmd,**kw):
+                if "launch.lock" in cmd and cmd.startswith("test -f"):return b""
+                if "ROOM_RECEIPTS" in cmd:return b"5088/8480 [10:01]\nRuntimeError: native failure\nROOM_RECEIPTS\n\nROOM_EXIT\n1"
+                if "for f in " in cmd:return b""
+                return b""
+            def build(path,remote,archive,check,runtime_policy=None):check();return (1,100,"fixture")
+            saved=(4240,path/"saved.zip","adapter")
+            with patch("vast_compute.Lease",MockLease),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.latest_checkpoint",return_value=saved),patch("vast_compute.build_training_bundle",side_effect=build),patch("vast_compute.upload_training_bundle"),patch("mflux_jobs.latest_checkpoint",return_value=saved):
+                execute_training(jobs,j)
+            self.assertEqual(events,[("create",True),("wait",True),("release",True)])
+            actual=jobs.read(key);self.assertEqual(actual["preferredBackend"],"rented");self.assertEqual(actual["status"],"queued")
+            self.assertEqual(actual["rentedFallback"]["savedStep"],4240);self.assertEqual(actual["rentedFallback"]["attemptedStep"],5088)
+            self.assertEqual(training_backend(actual,"rented"),"local");self.assertEqual(Settings(data).read()["target"],"local")
+            jobs.change(key,status="running",executionBackend="local")
+            Settings(data).update(target="rented");jobs.coordinate_compute()
+            self.assertFalse(jobs.read(key).get("computeHandoff"))
+
+    def test_independent_preference_cannot_bypass_shared_floor(self):
+        from vast_compute import training_rental_profile,shared_stop_fact
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);settings=Settings(data);p=data/"mflux-jobs"/"jobs"/("d"*32);p.mkdir(parents=True)
+            j=dict(id=p.name,kind="train",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,preferredBackend="rented")
+            fake=FakeClient();fake.c=1
+            lease=Lease(settings,p,client=fake)
+            with self.assertRaises(CloudUnavailable):lease.create(j,training_rental_profile(j))
+            self.assertIsNotNone(shared_stop_fact(settings));self.assertEqual(settings.read()["target"],"local")
+            self.assertFalse(any(method=="PUT" for _,method,_ in fake.calls))
+            fake.c=10
+            with self.assertRaises(CloudUnavailable):lease.create(j,training_rental_profile(j))
+            self.assertFalse(any(method=="PUT" for _,method,_ in fake.calls))

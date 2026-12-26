@@ -763,8 +763,11 @@ def restart_training_runtime(ssh,remote,checkpoint,policy):
 def training_rental_profile(job):
     """Optional owner selection overlays, never replaces, native training sizing."""
     selection=job.get("rentalProfile") or {}
-    if not selection:return None
+    independent=job.get("preferredBackend")=="rented"
+    if not selection and not independent:return None
     profile={"trainingDefaults":True}
+    if independent:
+        profile["independentTarget"]=True
     if selection.get("gpuName"):
         profile["quotePolicy"]={"gpuNames":[selection["gpuName"]],"minGpuRam":24000,"minCuda":13.0,"minCpuRam":16000,"selection":"lowest-rate"}
     return profile
@@ -772,7 +775,10 @@ def training_rental_profile(job):
 
 def guarded_remote(jobs,job):
     """Execute the exact frozen training job on a rentable GPU; return at a native boundary."""
+    from mflux_jobs import training_backend
     settings=Settings(jobs.data);path=jobs.folder(job["id"]);lease=Lease(settings,path);key=job["id"];inst=None
+    def requested_backend(live=None):
+        return training_backend(live if live is not None else jobs.read(key),settings.read()["target"])
     try:
         row=lease.read()
         if row and row.get("state")=="released":lease.receipt.unlink();row=None
@@ -783,7 +789,7 @@ def guarded_remote(jobs,job):
             jobs.change(key,status="waiting",executionBackend="rented",stage="Selecting budget-qualified rented GPU")
             while row is None:
                 if jobs.read(key).get("stopRequested"):raise Stopped()
-                if settings.read()["target"]=="local":raise Handoff()
+                if requested_backend()=="local":raise Handoff()
                 try:
                     profile=training_rental_profile(jobs.read(key))
                     row=lease.create(job,profile) if profile else lease.create(job)
@@ -791,11 +797,11 @@ def guarded_remote(jobs,job):
                     jobs.change(key,status="waiting",executionBackend="rented",stage=str(error))
                     lease.stop.wait(5)
         if lease.guardian is None:lease.start_guard()
-        inst=lease.wait_ready();ssh=ssh_args(inst,settings)
+        inst=lease.wait_ready(independent=True) if jobs.read(key).get("preferredBackend")=="rented" else lease.wait_ready();ssh=ssh_args(inst,settings)
         jobs.change(key,status="running",executionBackend="rented",stage="Rented GPU: "+row["gpu"]+" · preparing training")
         remote=REMOTE+"/"+key
         while not lease.stop.is_set():
-            if settings.read()["target"]=="local":raise Handoff()
+            if requested_backend()=="local":raise Handoff()
             if jobs.read(key).get("stopRequested"):raise Stopped()
             try:run_ssh(ssh,"mkdir -p "+remote+"/dataset "+remote+"/output");break
             except (CloudUnavailable,subprocess.TimeoutExpired):lease.stop.wait(2)
@@ -805,7 +811,7 @@ def guarded_remote(jobs,job):
         if not started:
             def check_transfer():
                 if jobs.read(key).get("stopRequested"):raise Stopped()
-                if settings.read()["target"]=="local":raise Handoff()
+                if requested_backend()=="local":raise Handoff()
                 if lease.stop.is_set():raise CloudUnavailable("Rental ended during preparation")
             with tempfile.TemporaryDirectory(dir=path) as tmp:
                 archive=Path(tmp)/"training-bundle.tar"
@@ -815,7 +821,7 @@ def guarded_remote(jobs,job):
                     jobs.change(key,stage=phase,transport=dict(files=count,bytesSent=sent,bytesTotal=total,verified=verified))
                 progress(0,total,False)
                 upload_training_bundle(ssh,archive,remote,lease,check_transfer,progress,digest)
-            if settings.read()["target"]=="local":raise Handoff()
+            if requested_backend()=="local":raise Handoff()
             if jobs.read(key).get("stopRequested"):raise Stopped()
             run_ssh(ssh,"cd "+remote+" && (set -C; : > launch.lock) && (nohup bash bootstrap.sh > run.log 2>&1 </dev/null &); echo started")
         else:
@@ -826,7 +832,7 @@ def guarded_remote(jobs,job):
         jobs.change(key,cudaRuntimeApplied=applied_policy)
         def request_boundary():
             while not lease.stop.wait(.5):
-                if jobs.read(key).get("stopRequested") or settings.read()["target"]=="local":
+                if jobs.read(key).get("stopRequested") or requested_backend()=="local":
                     try:run_ssh(ssh,"touch "+remote+"/yield");return
                     except Exception:pass
         threading.Thread(target=request_boundary,daemon=True).start()
@@ -834,7 +840,7 @@ def guarded_remote(jobs,job):
         requested=False;runtime_yield=False;last_remote_checkpoint=None;verified_remote=set()
         while not lease.stop.is_set():
             live=jobs.read(key)
-            want_stop=live.get("stopRequested") or settings.read()["target"]=="local"
+            want_stop=live.get("stopRequested") or requested_backend(live)=="local"
             if want_stop and not requested:
                 run_ssh(ssh,"touch "+remote+"/yield");requested=True
                 jobs.change(key,stage="Rented GPU yielding at next saved checkpoint")
@@ -884,7 +890,7 @@ def guarded_remote(jobs,job):
                 if code==75 and runtime_yield and not requested:
                     live=jobs.read(key)
                     if live.get("stopRequested"):raise Stopped()
-                    if settings.read()["target"]=="local":raise Handoff()
+                    if requested_backend()=="local":raise Handoff()
                     if not last_remote_checkpoint:raise CloudUnavailable("Runtime change lacks a verified native checkpoint")
                     desired_policy=dict(live.get("cudaRuntime") or {})
                     restart_training_runtime(ssh,remote,last_remote_checkpoint,desired_policy)
