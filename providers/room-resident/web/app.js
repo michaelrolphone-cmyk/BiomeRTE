@@ -254,7 +254,7 @@ function memoryControls(){
   $('#note-refresh').onclick=()=>loadNotes();
   $('#note-new').onclick=()=>editMemory(null);
   ownerAppControls();
-  personalityControls();systemPromptControls();
+  personalityControls();systemPromptControls();quinnConfigControls();
   $('#note-cancel').onclick=()=>closeMemoryEditor();
   $('#note-dialog').oncancel=e=>{e.preventDefault();closeMemoryEditor()};
   window.addEventListener('resize',sizeEditor);
@@ -403,9 +403,45 @@ function systemPromptControls(){
   };
 }
 
+function quinnConfigControls(){
+  const button=$('#quinn-config-edit'),dlg=$('#quinn-config-dialog'),field=$('#quinn-config-field'),status=$('#quinn-config-status'),save=$('#quinn-config-save'),close=$('#quinn-config-cancel');
+  if(!button||!dlg)return;
+  let generation=null,busy=false;
+  const call=async payload=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
+  function receipt(r){
+    const a=r.applied;
+    const info=['Desired generation '+r.desired.generation,a?'Applied generation '+a.appliedGeneration:'Not yet applied'];
+    if(a?.native)info.push('Actual '+a.native.backend+' · '+a.native.slots+' native slots · '+a.native.contextPerSlot+' context per slot');
+    if(a?.draining?.length)info.push(a.draining.length+' draining');
+    if(a?.restartRequired?.length)info.push('Native changes pending: '+a.restartRequired.join(', '));
+    if(a?.routeSwitchRequired)info.push('Backend switch pending');
+    if(a?.unresolvedPrompts?.length)info.push('Unresolved prompts: '+a.unresolvedPrompts.join(', '));
+    if(a?.configurationError)info.push(a.configurationError);
+    status.textContent=info.join(' · ');
+  }
+  button.onclick=async()=>{
+    if(busy)return;busy=button.disabled=true;
+    try{const r=await call({operation:'read-quinn-config'});generation=r.desired.generation;field.value=JSON.stringify(r.desired.config,null,2);receipt(r);dlg.showModal();sizeEditor()}
+    catch{$('#note-status').textContent='Could not open thinking configuration.'}
+    finally{busy=button.disabled=false}
+  };
+  close.onclick=()=>{if(!busy)dlg.close()};
+  dlg.oncancel=e=>{e.preventDefault();if(!busy)dlg.close()};
+  $('#quinn-config-form').onsubmit=async e=>{
+    e.preventDefault();if(busy||generation===null)return;
+    let config;try{config=JSON.parse(field.value)}catch{status.textContent='Invalid JSON. Your draft is unchanged.';return}
+    busy=save.disabled=close.disabled=true;
+    try{
+      const r=await call({operation:'save-quinn-config',config,generation});
+      if(!r.desired||r.desired.generation!==generation+1)throw Error(r.error||'Save was not confirmed');
+      generation=r.desired.generation;receipt(r);
+    }catch(e){status.textContent=(e.message||'Save not confirmed')+'. Your draft is unchanged.'}
+    finally{busy=save.disabled=close.disabled=false}
+  };
+}
 let editingMemory=null,memorySaving=false;
 function sizeEditor(){
-  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-instructions-dialog[open],#system-prompt-dialog[open]');
+  const dialog=$('#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-instructions-dialog[open],#system-prompt-dialog[open],#quinn-config-dialog[open]');
   if(!dialog)return;
   const v=window.visualViewport,h=v?.height||window.innerHeight;
   dialog.style.setProperty('--note-space',h+'px');
@@ -1212,9 +1248,9 @@ function renderThoughtStreams(brain,paused){
   const heading=document.createElement('h3');heading.textContent='Concurrent thoughts';root.append(heading);
   for(const thread of threads){
     const card=document.createElement('article');card.className='thought-stream';
-    const title=document.createElement('strong');title.textContent='Thread '+thread.slot+' · '+(paused?'Paused':thread.status==='thinking'?'Thinking':'Idle')+(thread.depth?' · '+({quick:'Quick',reflect:'Reflective',critical:'Critical',deep:'Deep'}[thread.depth]||thread.depth)+(thread.reasoning===false?' (reasoning off)':''):'');card.append(title);
+    const title=document.createElement('strong');title.textContent=(thread.laneId||'Thread '+thread.slot)+(thread.role?' · '+thread.role:'')+' · '+(thread.draining?'Draining':paused?'Paused':thread.status==='thinking'?'Thinking':thread.status==='idle'?'Idle':thread.status)+(thread.depth?' · '+({quick:'Quick',reflect:'Reflective',critical:'Critical',deep:'Deep'}[thread.depth]||thread.depth)+(thread.reasoning===false?' (reasoning off)':''):'');card.append(title);
     const detail=document.createElement('p');detail.textContent=thread.status==='thinking'?(thread.attention||'Considering the world'):(thread.last?.attention||'No thought yet');card.append(detail);
-    const resource=brain.resourceBudget?.active?.[thread.slot]||brain.resourceBudget?.waiting?.[thread.slot];
+    const resourceKey=thread.resourceKey||thread.slot;const resource=brain.resourceBudget?.active?.[resourceKey]||brain.resourceBudget?.waiting?.[resourceKey];
     if(resource){const r=document.createElement('small');r.textContent=resource.state+(resource.reasoning!==undefined?' · '+resource.reasoning+' reasoning tokens reserved':'');card.append(r);}
     if(thread.status==='thinking'&&thread.started){const elapsed=document.createElement('small');elapsed.textContent=Math.max(0,Math.floor(Date.now()/1000-thread.started))+'s elapsed';card.append(elapsed);}
     if(thread.last){const prior=document.createElement('small');const t=thread.last;prior.textContent=[t.intent||t.attention,t.action,t.result||t.status,t.feedback].filter(Boolean).join(' · ');card.append(prior);}

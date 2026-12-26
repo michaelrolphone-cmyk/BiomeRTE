@@ -12,8 +12,8 @@ were byte-for-byte verified against the public Hugging Face release:
 
 `quinn-default.json` is the editable payload. `quinn_config.Store(data)` exposes
 compare-and-swap `read()` / `submit(candidate, expected_generation)` and a separate
-`applied.json` receipt published by the scheduler. Both local and rented backend
-consume the same enumerated logical lanes (arbitrary unique IDs and roles,
+`applied.json` receipt published by the scheduler. The local scheduler and isolated rented provider preparation
+use the same enumerated logical lane schema (arbitrary unique IDs and roles,
 prompt references, optional instruction, context, reasoning/output budget,
 enablement and existing learning/suggestion intent). The default preserves
 quick, reflect, critical and deep learning lanes. A user can remove, add,
@@ -46,8 +46,7 @@ Integrator contract, independent of the cognitive architecture:
    and threads require an explicit graceful server reconfiguration when
    changed; logical lane edits apply independently. No blind in-place native
    resize or auto-fit. The currently running local LM Studio remains untouched.
-   The real scheduler/owner editor integration must be reconciled against
-   the separate cognitive architecture change before operational deployment.
+   The owner editor and logical scheduler share the existing resident cognitive architecture; live native backend activation remains a separately qualified operation.
 
 ## Offline preparation (no Vast request or payment)
 
@@ -142,3 +141,54 @@ Test coverage includes real loopback HTTP native-shaped protocol, stable
 lane generations and draining, exact native context arguments, synthetic
 benchmark matrix, resumable cache verification, explicit schedule/manual
 pause custody, local preflight fallback, and shared floor discovery.
+
+
+## Local logical scheduling and owner configuration
+
+The owner Memory tab "Thinking lanes (JSON)" uses the existing authenticated
+personality-instructions route. Read operation `read-quinn-config` returns the
+desired generation (complete JSON and digest) and applied receipt; save
+operation `save-quinn-config` takes the expected generation and complete
+configuration. A conflicting save fails without replacing either draft or
+configuration. No model admission, change to existing prompts or paid action
+is performed by saving.
+
+The default unsaved configuration retains the four existing cognitive roles
+(quick, reflect, critical, deep/learning), native runtime context and
+parallelism, and the sleep review's single independent learning pass.
+Explicit saved generations define their own per-lane context, reasoning
+effort, reasoning token allocation, optional combined reasoning+answer output
+limit and arbitrary stable lane IDs. Built-in `promptRef` values use the
+existing owner-editable layer of the system prompt; additional named prompt
+references resolve through the JSON `prompts` registry with a built-in base
+and supplemental instruction. Unresolved references are reported, not
+silently substituted. Reasoning suggestions remain advisory when allowed by
+the lane's scheduling fields.
+
+Logical lanes are admitted up to actual native slots with fair rotation across
+additional configured lanes. Removing/disabling/reordering or editing a lane
+does not interrupt its current inference or change the resident's intent.
+The in-flight ticket freezes its generation and selected prompt/configuration;
+a durable scheduler receipt identifies its outcome separately from the
+resident's actual cognitive or world-action evidence. The next admission
+uses the new generation. Current owner prompts, memory, actions, goals,
+sleep configuration, SenseNova routing and physical/phone custody remain
+independent of the compute configuration.
+
+The native LM Studio metadata read attests actual loaded instance context,
+slots, known batch/ubatch and flash-attention settings without loading or
+changing a model. Explicit per-lane requests larger than measured native
+context are not silently reduced. Measured context reservations retain
+requested reasoning/answer space, wait when occupied, and preserve the actual
+native schema, sensory observations, existing context paging and owner
+prompt. Default unbounded answers remain unbounded by arbitrary max_tokens;
+a smaller explicitly selected lane context receives a derived native output
+bound based on measured input. A saved explicit output cap includes both
+reasoning and final response tokens.
+
+The desired server profile, unknown native fields and changes requiring a
+native restart are shown separately from active capacity. Shared settings do
+not imply that the local runtime supports an unverified hot-reconfiguration;
+native model/backend/launch settings await an explicit managed provider
+transition and qualification. No local backend switch, native reload, rental,
+or resident data transfer is implicitly triggered by editing JSON.

@@ -83,11 +83,14 @@ class SharedContext:
                         active={str(k):dict(v) for k,v in self.active.items()},
                         waiting={str(k):dict(v) for k,v in self.waiting.items()})
 
-    def adjust(self,lane,capacity,prompt,wanted):
-        # Reconcile a provisional grant with the exact newly observed payload.
-        # No waiting here: a larger request releases its grant before waiting.
-        base=prompt+FINAL_RESERVE
-        if base>capacity:raise ValueError('Observed input and required answer space do not fit the loaded context')
+    def adjust(self,lane,capacity,prompt,wanted,*,lane_context=None,answer_reserve=None,strict=False):
+        # A lane may request a smaller context/output allocation without
+        # changing the measured shared native cache.
+        answer=FINAL_RESERVE if answer_reserve is None else answer_reserve
+        limit=min(capacity,lane_context) if lane_context is not None else capacity
+        base=prompt+answer
+        if base>limit or (strict and base+wanted>limit):
+            raise ValueError('Measured input and requested reasoning/answer allocation do not fit the configured lane context')
         if type(wanted) is not int or wanted<0:raise ValueError('Invalid chosen reasoning budget')
         with self.cv:
             if lane not in self.active or capacity!=self.capacity:
@@ -107,19 +110,22 @@ class SharedContext:
                 fast=0
             space=remaining-fast
             if space<base:return None
-            allocated=min(wanted,space-base)
+            allocated=min(wanted,space-base,limit-base)
+            if strict and allocated<wanted:return None
             if allocated<wanted and other and wanted<=capacity-fast-base:return None
             self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protected,
-                                   answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
+                                   answerReserve=answer,laneContext=limit,total=base+allocated,state='generating')
             self.publish(self.snapshot());self.cv.notify_all()
             return allocated
 
     @contextlib.contextmanager
-    def reserve(self,lane,capacity,prompt,wanted,*,protect_reasoning=False):
-        # This is a reservation for answer space, not max_tokens; the
-        # provider continues the same inference to its natural final answer.
-        base=prompt+FINAL_RESERVE
-        if base>capacity:raise ValueError('Observed input and required answer space do not fit the loaded context')
+    def reserve(self,lane,capacity,prompt,wanted,*,protect_reasoning=False,lane_context=None,answer_reserve=None,strict=False):
+        # Default answer space is a reservation, never a hidden output cap.
+        answer=FINAL_RESERVE if answer_reserve is None else answer_reserve
+        limit=min(capacity,lane_context) if lane_context is not None else capacity
+        base=prompt+answer
+        if base>limit or (strict and base+wanted>limit):
+            raise ValueError('Measured input and requested reasoning/answer allocation do not fit the configured lane context')
         if type(wanted) is not int or wanted<0:raise ValueError('Invalid chosen reasoning budget')
         with self.cv:
             if self.active and self.capacity!=capacity:raise ValueError('The loaded model context changed during active inference')
@@ -158,13 +164,15 @@ class SharedContext:
                         fast=0
                     space=remaining-fast
                     if space>=base:
-                        allocated=min(wanted,space-base)
+                        allocated=min(wanted,space-base,limit-base)
+                        if strict and allocated<wanted:
+                            self.cv.wait(.3);continue
                         # A nonzero reasoning request should not silently
                         # turn into zero merely while other work occupies KV.
                         if allocated<wanted and self.active and wanted<=capacity-fast-base:
                             self.cv.wait(.3);continue
                         self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protect_reasoning,
-                                               answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
+                                               answerReserve=answer,laneContext=limit,total=base+allocated,state='generating')
                         self.waiting.pop(lane,None);self.publish(self.snapshot())
                         break
                     self.cv.wait(.3)

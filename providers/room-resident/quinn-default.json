@@ -14,6 +14,8 @@
       "outputTokens": null,
       "scheduling": {
         "acceptSuggestions": false,
+        "acceptSuggestedDepth": false,
+        "acceptSuggestedBudget": false,
         "learningPass": false
       }
     },
@@ -28,6 +30,8 @@
       "outputTokens": null,
       "scheduling": {
         "acceptSuggestions": true,
+        "acceptSuggestedDepth": true,
+        "acceptSuggestedBudget": true,
         "learningPass": false
       }
     },
@@ -42,6 +46,8 @@
       "outputTokens": null,
       "scheduling": {
         "acceptSuggestions": true,
+        "acceptSuggestedDepth": true,
+        "acceptSuggestedBudget": true,
         "learningPass": false
       }
     },
@@ -56,13 +62,16 @@
       "outputTokens": null,
       "scheduling": {
         "acceptSuggestions": false,
+        "acceptSuggestedDepth": false,
+        "acceptSuggestedBudget": false,
         "learningPass": true
       }
     }
   ],
+  "prompts": {},
   "servers": {
     "local": {
-      "slots": 1,
+      "slots": 4,
       "contextPerSlot": 32768,
       "batch": 2048,
       "ubatch": 512,

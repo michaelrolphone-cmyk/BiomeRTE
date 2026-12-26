@@ -48,7 +48,7 @@ def write_json(path,value):
 def lane(id,role,prompt_ref,reasoning,*,effort,learning=False,suggestions=True,context=32768):
     return dict(id=id,role=role,promptRef=prompt_ref,enabled=True,contextTokens=context,
                 reasoningEffort=effort,reasoningTokens=reasoning,outputTokens=None,
-                scheduling=dict(acceptSuggestions=suggestions,learningPass=learning))
+                scheduling=dict(acceptSuggestions=suggestions,acceptSuggestedDepth=suggestions,acceptSuggestedBudget=suggestions,learningPass=learning))
 
 def server(slots=1,context=32768):
     return dict(slots=slots,contextPerSlot=context,batch=2048,ubatch=512,cacheK="f16",cacheV="f16",
@@ -61,7 +61,7 @@ def default():
               lane("reflect","reflect","reflect",256,effort="minimal"),
               lane("critical","critical","critical",768,effort="minimal"),
               lane("deep","learning","deep",2048,effort="low",learning=True,suggestions=False)],
-       servers={"local":server(1),"rented":server(2)},
+       prompts={},servers={"local":server(4),"rented":server(2)},
        retention=dict(retainDisk=True,pauseHours=8.,timezone="America/Boise",pauseStart=None))
 
 def _int(v,name,minimum=1,maximum=None):
@@ -94,11 +94,19 @@ def validate(value):
         output=row.get("outputTokens")
         if output is not None:
             _int(output,"lane output",maximum=size)
-            if output<budget:raise ValueError("Output allocation is smaller than its reasoning budget")
+            if output<=budget:raise ValueError("Output allocation leaves no tokens for a final response")
         if "instruction" in row and not isinstance(row["instruction"],str):raise ValueError("Invalid lane instruction")
         scheduling=row.get("scheduling",{})
-        if not isinstance(scheduling,dict) or any(type(scheduling.get(k,False)) is not bool for k in ("learningPass","acceptSuggestions")):
+        if not isinstance(scheduling,dict) or any(type(scheduling.get(k,False)) is not bool for k in
+            ("learningPass","acceptSuggestions","acceptSuggestedDepth","acceptSuggestedBudget")):
             raise ValueError("Invalid lane scheduling")
+    prompts=value.get("prompts",{})
+    if not isinstance(prompts,dict):raise ValueError("Invalid custom prompt registry")
+    for ref,entry in prompts.items():
+        _text(ref,"prompt reference")
+        if ref in ("quick","reflect","critical","deep"):raise ValueError("Edit built-in layers in the owner system prompt")
+        if not isinstance(entry,dict) or entry.get("base") not in ("quick","reflect","critical","deep") or not isinstance(entry.get("instruction"),str):
+            raise ValueError("Custom prompt needs an existing base layer and instruction text")
     for backend in ("local","rented"):
         s=value.get("servers",{}).get(backend)
         if not isinstance(s,dict):raise ValueError("Missing server configuration")
@@ -182,6 +190,9 @@ class Store:
         row=json.loads(self.path.read_text());checked=validate(row["config"])
         if row["sha256"]!=digest(checked):raise ValueError("Quinn config integrity mismatch")
         _int(row["generation"],"config generation",minimum=1);return row
+    def status(self):
+        applied=json.loads(self.applied.read_text()) if self.applied.is_file() else None
+        return dict(desired=self.read(),applied=applied)
     def submit(self,value,expected_generation):
         checked=validate(value);_int(expected_generation,"expected generation",minimum=0)
         self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -223,29 +234,40 @@ class Lanes:
         self.generation=-1;self.rows={};self.order=[];self.running={}
         self.last=deepcopy((prior_receipt or {}).get("priorResults",{}))
         self.cursor=0;self.native=None;self.native_active=set()
-    def reconcile(self,desired,*,backend,actual_slots,actual_context,native_config=None):
+        self.native_desired=None;self.native_pending=set()
+        self.sha=None;self.native_unknown=[];self.native_changes=[];self.native_attested=False
+    def reconcile(self,desired,*,backend,actual_slots,actual_context,native_config=None,implicit_native_context=False):
         c=validate(desired["config"])
         if digest(c)!=desired["sha256"]:raise ValueError("Desired generation integrity mismatch")
         _int(actual_slots,"observed physical slots");_int(actual_context,"observed slot context",maximum=MODEL_CONTEXT)
         if desired["generation"]<self.generation:raise ValueError("Cannot apply older lane generation")
         new={row["id"]:deepcopy(row) for row in c["lanes"]};self.rows.update(new)
         self.order=[r["id"] for r in c["lanes"] if r["enabled"]]
-        self.generation=desired["generation"];self.native=dict(slots=actual_slots,contextPerSlot=actual_context,backend=backend)
+        self.implicit_native_context=implicit_native_context;self.generation=desired["generation"];self.native=dict(slots=actual_slots,contextPerSlot=actual_context,backend=backend)
         self.requested_backend=c["backend"]
         configured=c["servers"][backend]
         # Server changes do not pretend to hot apply. Logical lane edits can
         # still be applied to the actually available slots and contexts.
-        changes=[k for k,v in configured.items() if native_config is not None and native_config.get(k)!=v]
-        if actual_slots!=configured["slots"] and "slots" not in changes:changes.append("slots")
-        if actual_context!=configured["contextPerSlot"] and "contextPerSlot" not in changes:changes.append("contextPerSlot")
-        return self.receipt(desired["sha256"],changes,native_config is not None)
-    def receipt(self,sha,changes=None,native_attested=False):
-        return dict(schema=1,appliedGeneration=self.generation,desiredSHA256=sha,appliedAt=time.time(),
-                    native=self.native,nativeConfigAttested=native_attested,restartRequired=changes or [],
+        known=dict(native_config or {})
+        known.update(slots=actual_slots,contextPerSlot=actual_context)
+        if self.native_desired is not None:
+            self.native_pending.update(k for k,v in configured.items() if self.native_desired.get(k)!=v)
+        self.native_desired=deepcopy(configured)
+        self.native_pending.difference_update(k for k,v in configured.items() if k in known and known[k]==v)
+        changes=[k for k,v in configured.items() if (k in known and known[k]!=v) or k in self.native_pending]
+        self.native_unknown=[k for k in configured if k not in known]
+        self.native_changes=changes
+        self.native_attested=native_config is not None and not self.native_unknown
+        self.sha=desired["sha256"]
+        return self.receipt(self.sha,changes,self.native_attested)
+    def receipt(self,sha=None,changes=None,native_attested=None):
+        return dict(schema=1,appliedGeneration=self.generation,desiredSHA256=sha or self.sha,appliedAt=time.time(),
+                    native=deepcopy(self.native),nativeConfigAttested=self.native_attested if native_attested is None else native_attested,
+                    restartRequired=deepcopy(self.native_changes if changes is None else changes),nativeUnknownFields=deepcopy(self.native_unknown),
                     requestedBackend=self.requested_backend,routeSwitchRequired=self.requested_backend!=self.native["backend"],
                     nativeActive=[dict(id=i,ticket=self.running[i]["ticket"]) for i in sorted(self.native_active)],
                     lanes=[dict(id=i,state=("generating" if i in self.native_active else "waiting-native" if i in self.running else "enabled"),
-                                contextFits=self.rows[i]["contextTokens"]<=self.native["contextPerSlot"]) for i in self.order],
+                                contextFits=self.implicit_native_context or self.rows[i]["contextTokens"]<=self.native["contextPerSlot"]) for i in self.order],
                     draining=[dict(id=i,ticket=t["ticket"]) for i,t in self.running.items() if i not in self.order],
                     priorResults=deepcopy(self.last))
     def available(self):
@@ -253,7 +275,7 @@ class Lanes:
         n=len(self.order)
         if not n:return []
         rotated=self.order[self.cursor%n:]+self.order[:self.cursor%n]
-        return [deepcopy(self.rows[i]) for i in rotated if i not in self.running and self.rows[i]["contextTokens"]<=self.native["contextPerSlot"]]
+        return [deepcopy(self.rows[i]) for i in rotated if i not in self.running and (self.implicit_native_context or self.rows[i]["contextTokens"]<=self.native["contextPerSlot"])]
     def admit(self,ident,ticket=None):
         if ident not in {r["id"] for r in self.available()}:raise ValueError("Lane unavailable in measured server capacity")
         t=dict(ticket=ticket or uuid.uuid4().hex,lane=deepcopy(self.rows[ident]),generation=self.generation,admittedAt=time.time())
@@ -290,5 +312,7 @@ def lane_wire(body,lane,*,prompt_tokens=None,actual_context=None):
     if prompt_tokens is not None:
         capacity=min(lane["contextTokens"],actual_context if actual_context is not None else lane["contextTokens"])
         requested=lane["outputTokens"] if lane.get("outputTokens") is not None else lane["reasoningTokens"]
-        if prompt_tokens+requested>=capacity:raise ValueError("Measured prompt and requested token allocation do not fit lane context")
+        if prompt_tokens+requested>capacity:raise ValueError("Measured prompt and requested token allocation do not fit lane context")
+        if lane.get("outputTokens") is None and actual_context is not None and lane["contextTokens"]<actual_context:
+            selected["max_tokens"]=capacity-prompt_tokens
     return selected

@@ -415,6 +415,7 @@
     <button id="note-tiktok" type="button">App instructions</button>
     <button id="personality-edit" type="button">Personality instructions</button>
     <button id="system-prompt-edit" type="button">System prompt</button>
+    <button id="quinn-config-edit" type="button">Thinking lanes (JSON)</button>
     <button id="reset-resident" type="button">Reset memory…</button>
     <p id="reset-progress" role="status" aria-live="polite"></p>
     <p id="note-status" role="status"></p>
@@ -566,6 +567,22 @@
     </div>
   </form>
 </dialog>
+<dialog id="quinn-config-dialog" aria-labelledby="quinn-config-title">
+  <form id="quinn-config-form">
+    <h2 id="quinn-config-title">Thinking lanes</h2>
+    <div class="note-fields">
+      <p>Stable lane IDs, prompt references, reasoning and output budgets. Current thoughts retain their original settings. Native server changes do not automatically launch or rent a GPU.</p>
+      <label for="quinn-config-field">JSON configuration</label>
+      <textarea id="quinn-config-field" rows="18" spellcheck="false" autocapitalize="off" required></textarea>
+      <p id="quinn-config-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="note-actions">
+      <button id="quinn-config-cancel" type="button">Close</button>
+      <button id="quinn-config-save" type="submit">Save configuration</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="media-dialog" aria-labelledby="media-title">
   <div id="media-top">
     <div>

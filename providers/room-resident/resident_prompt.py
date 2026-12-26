@@ -230,11 +230,16 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
     wanted = body['thinking_budget_tokens']
     night = bool(source.get('sleepWindow'))
     slots = 1 if night else max(1,source.get('availableInferenceSlots') or 1)
+    lane=source.get('quinnLane') or {}
+    explicit=bool(lane.get('explicit'))
+    requested_context=lane.get('contextTokens') if explicit else None
+    output=lane.get('outputTokens')
+    answer=output-wanted if output is not None else thought_budget.FINAL_RESERVE
     def limits(n):
-        reserve = min(wanted,n//3) if night else wanted
-        free = n - thought_budget.FINAL_RESERVE
-        hard = max(0,free - reserve)
-        soft = max(0,n//slots - thought_budget.FINAL_RESERVE - reserve)
+        limit=min(n,requested_context) if requested_context is not None else n
+        reserve = wanted if explicit else min(wanted,n//3) if night else wanted
+        hard = max(0,limit-answer-reserve)
+        soft = max(0,min(limit,n//slots)-answer-reserve)
         return hard,soft
     _,soft = limits(capacity)
     allowance = soft * 3
@@ -242,6 +247,8 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
     while True:
         body,context = wire(body,guide,context,content)
         capacity,prompt = thought_budget.measure(body)
+        if requested_context is not None and requested_context>capacity:
+            raise ValueError('Configured lane context exceeds the measured native context')
         hard,soft = limits(capacity)
         if night:
             import resident_dream

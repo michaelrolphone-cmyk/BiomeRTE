@@ -1267,6 +1267,17 @@ class Handler(BaseHTTPRequestHandler):
                 if get:return self.reply(200,{'instructions':resident_interface.read_personality_instructions(service.data)})
                 if verb=='POST':
                     edit=self.data(131072)
+                    if edit=={'operation':'read-quinn-config'}:
+                        import quinn_config
+                        return self.reply(200,quinn_config.Store(service.data).status())
+                    if set(edit)=={'operation','config','generation'} and edit['operation']=='save-quinn-config':
+                        import quinn_config
+                        store=quinn_config.Store(service.data)
+                        try:
+                            desired=store.submit(edit['config'],edit['generation'])
+                        except ValueError as exc:
+                            return self.reply(409,{'error':str(exc)})
+                        return self.reply(200,dict(desired=desired,applied=store.status()['applied']))
                     if edit=={'operation':'read-owner-app-instructions'}:
                         return self.reply(200,{'apps':resident_interface.read_owner_app_instructions(service.data)})
                     if set(edit)=={'operation','package','instructions'} and edit['operation']=='save-owner-app-instructions':

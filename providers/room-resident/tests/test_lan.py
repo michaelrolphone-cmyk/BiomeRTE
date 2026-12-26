@@ -114,6 +114,23 @@ class ProxyTests(unittest.TestCase):
             response=conn.getresponse()
             return response.status,response.read()
 
+    def test_quinn_config_owner_only_cas_and_no_epoch_change(self):
+        import quinn_config
+        route='/api/personality-instructions';read=json.dumps({'operation':'read-quinn-config'})
+        for role in (None,'phone','renderer'):
+            self.assertEqual(self.call(route,role,read)[0],401)
+        for role in ('phone','renderer'):
+            self.assertEqual(self.local_request('POST',route,role,read)[0],403)
+        before=self.resident.epoch;status,body=self.call(route,body=read)
+        self.assertEqual(status,200);r=json.loads(body);self.assertEqual(r['desired']['generation'],0)
+        config=quinn_config.default();config['lanes'][0]['enabled']=False
+        save=json.dumps(dict(operation='save-quinn-config',config=config,generation=0))
+        status,body=self.call(route,body=save);self.assertEqual(status,200)
+        saved=json.loads(body);self.assertEqual(saved['desired']['generation'],1)
+        self.assertEqual(saved['desired']['config'],config)
+        self.assertEqual(self.call(route,body=save)[0],409)
+        self.assertEqual(self.resident.epoch,before)
+        self.assertEqual(json.loads(self.call(route,body=read)[1])['desired'],saved['desired'])
     def test_observer_is_owner_demand_and_loopback_renderer_only(self):
         route='/api/observer'
         controls=dict(lens='room',yaw=0,pitch=0,zoom=1,aspect=1.5)

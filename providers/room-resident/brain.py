@@ -204,7 +204,7 @@ def _complete(body,headers,*,retry=True):
             raise
         return _complete(compact,headers,retry=False)
 
-def selective_reasoning_body(body,kind):
+def selective_reasoning_body(body,kind,*,configured_output=False):
     # The owner enabled reasoning for deliberation, not every vision frame
     # or measured input. Bounded output includes both think and final tokens.
     name=body.get('response_format',{}).get('json_schema',{}).get('name')
@@ -212,9 +212,9 @@ def selective_reasoning_body(body,kind):
         # Native reasoning-only budget ends thinking, not the response.
         selected=dict(body)
         selected.setdefault('thinking_budget_tokens',0 if selected.get('reasoning_effort')=='none' else 256)
-        # Let the native provider apply its loaded model context. A fixed
-        # output budget cuts off reasoning and wastes the whole thought.
-        selected.pop('max_tokens',None)
+        # Default requests omit output limits. An explicitly configured
+        # (or context-derived) lane limit must not be stripped.
+        if not configured_output:selected.pop('max_tokens',None)
         return selected
     if (kind not in ('plan','owner_report','direct_action') or
             name not in ('plan','owner_report','ordered_owner_intake','direct_action')):
@@ -225,8 +225,8 @@ def selective_reasoning_body(body,kind):
                 messages=[dict(guide,content=prompt),user])
 
 
-def complete_deliberation(body,headers,kind):
-    selected=selective_reasoning_body(body,kind)
+def complete_deliberation(body,headers,kind,*,configured_output=False):
+    selected=selective_reasoning_body(body,kind,configured_output=configured_output)
     if selected is body:return _complete(body,headers)
     if kind=='resident_decision':
         # One genuine resident thought, no retry with reasoning disabled.
@@ -340,7 +340,7 @@ def _infer(body,headers,guide,context,kind,service,attachments=(),*,prepared=Fal
                 with service.thought_budget.reserve(lane,capacity,prompt,wanted) as allowed:
                     body['thinking_budget_tokens']=allowed
                     reply=complete_deliberation(body,headers,kind)
-            else:reply=complete_deliberation(body,headers,kind)
+            else:reply=complete_deliberation(body,headers,kind,configured_output=True) if kind=='resident_decision' and (context.get('quinnLane') or {}).get('explicit') else complete_deliberation(body,headers,kind)
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
@@ -2055,7 +2055,7 @@ def resident_context(observation):
     if o.get('appGuidance'):
         o['appGuidance']={'package':(o.get('android') or {}).get('package'),'notes':o['appGuidance'],'meaning':'Saved app guidance is information for the observed app, not an execution gate.'}
     keep={'available','recentDecisions','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','actionFeedback','android','androidEditor','androidOperation','externalConversation','composerState','appGuidance','mediaCatalog','roomCorrespondence','roomTurns','roomTurnMessages','suggestedTopic','availableInferenceSlots',
-          'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
+          'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','thoughtLaneId','quinnLane','requestedReasoningTokens','resourceBudget',
           'phoneHeld','phoneLocation','phoneAccess','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','recording','lastRecording','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
@@ -2138,10 +2138,17 @@ def resident_learning_context(world,context,topic,depth):
 
 
 def resident_payload(config,observation,eyes,photo,screen,instance,service):
-    import resident_interface,thought_budget,resident_sensorimotor
+    import resident_interface,thought_budget,resident_sensorimotor,quinn_config
+    execution=observation.get('_quinnExecution')
+    lane=execution['row'] if execution else None
     if observation.get('sleepWindow'):
         import resident_dream
-        return resident_dream.payload(config,observation,instance,getattr(service,'data',None),RESIDENT_DEPTHS['deep'][0])
+        clean={k:v for k,v in observation.items() if k!='_quinnExecution'}
+        body,guide,context,content=resident_dream.payload(config,clean,instance,getattr(service,'data',None),RESIDENT_DEPTHS['deep'][0])
+        if lane:
+            guide+='\n'+execution['profile']['instruction'] if execution['profile']['instruction'] else ''
+            body=quinn_config.lane_wire(body,lane)
+        return body,guide,context,content
     observation=resident_context(observation)
     routing=observation.get('sensorimotorRouting') or resident_sensorimotor.route(service)
     observation['sensorimotorRouting']=routing
@@ -2166,6 +2173,8 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     template=resident_interface.read_system_prompt(data,default_resident_prompt(config))
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
+    if execution and execution['profile']['instruction']:
+        guide+='\nOwner-defined lane instruction:\n'+execution['profile']['instruction']
     guide+='\n'+resident_sensorimotor.guidance(routing)
     content=[]
     if config.get('vision'):
@@ -2175,6 +2184,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
     wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
     body=dict(model=instance,temperature=.69,stream=False,reasoning_effort=RESIDENT_DEPTHS[depth][0],thinking_budget_tokens=0 if depth=='quick' else wanted)
+    if lane:body=quinn_config.lane_wire(body,lane)
     if config.get('structured',True):
         body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':resident_interface.schema(actions,observation)}}
     return body,guide,observation,content
@@ -2203,11 +2213,18 @@ def resident_wire(body,guide,context,content):
 
 
 def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,service=None,refresh=None,on_dispatch=None):
-    import resident_interface,thought_budget
+    import resident_interface,thought_budget,quinn_config
+    from contextlib import ExitStack
     from time import monotonic
     started=monotonic()
     slot,headers=model_access(config)
-    with slot as instance:
+    with slot as instance, ExitStack() as admission:
+        execution=observation.get('_quinnExecution')
+        ctl=getattr(service,'quinn_controller',None)
+        if execution and ctl:
+            ticket=observation['thoughtId']
+            ctl.native_enter(execution,ticket,instance,attest=bool(config.get("slot") or config["model"]==quinn_config.MODEL_ALIAS))
+            admission.callback(ctl.native_leave,execution,ticket)
         slot_ms=round((monotonic()-started)*1000)
         if refresh is None:
             body,guide,context,content=resident_payload(config,observation,eyes,photo,screen,instance,service)
@@ -2230,26 +2247,35 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
             candidate=build(bundle)
             while True:
                 body,guide,context,content,capacity,prompt=candidate
-                lane=context.get('thoughtLane',1)
+                lane=execution['resourceKey'] if execution else context.get('thoughtLane',1)
                 wanted=body.get('thinking_budget_tokens',0)
-                with pool.reserve(lane,capacity,prompt,wanted,protect_reasoning=True):
+                config_row=execution['row'] if execution else None
+                lane_context=config_row['contextTokens'] if config_row and execution['explicit'] else None
+                output=config_row.get('outputTokens') if config_row else None
+                answer_reserve=output-wanted if output is not None else None
+                limits=dict(lane_context=lane_context,answer_reserve=answer_reserve,strict=bool(execution and execution["explicit"]))
+                with pool.reserve(lane,capacity,prompt,wanted,protect_reasoning=True,**limits):
                     bundle=refresh()
                     candidate=build(bundle)
                     body,guide,context,content,capacity,prompt=candidate
                     wanted=body.get('thinking_budget_tokens',0)
-                    allowed=pool.adjust(lane,capacity,prompt,wanted)
+                    allowed=pool.adjust(lane,capacity,prompt,wanted,**limits)
                     if allowed is not None:
                         # Same bundle and exact measured body used for the
                         # later action, receipt and working-memory merge.
                         body['thinking_budget_tokens']=allowed
+                        if execution and execution["explicit"]:
+                            body=quinn_config.lane_wire(body,config_row,prompt_tokens=prompt,actual_context=capacity)
                         if on_dispatch and on_dispatch(bundle) is False:continue
                         import model_log
                         from resident_wire_compact import size
                         obs=bundle['observation']
                         metrics=dict(lane=lane,depth=context.get('thinkingDepth'),sleep=bool(context.get('sleepWindow')),
+                            laneId=execution['id'] if execution else None,configGeneration=execution['generation'] if execution else None,
+                            promptRef=config_row['promptRef'] if config_row else None,requestedContext=lane_context,
                             thoughtId=obs.get('thoughtId'),window=capacity,promptReservation=prompt,
                             suggested=obs.get('suggestedReasoningTokens'),requested=wanted,allocated=allowed,
-                            answerReserve=thought_budget.FINAL_RESERVE,outputLimit=body.get('max_tokens'),
+                            answerReserve=answer_reserve if answer_reserve is not None else thought_budget.FINAL_RESERVE,outputLimit=body.get('max_tokens'),
                             windowAfterReasoning=capacity-prompt-allowed,slotWaitMs=slot_ms,
                             preparationAndWaitMs=round((monotonic()-started)*1000),
                             projectedBytes={k:size(v) for k,v in context.items()},
@@ -2946,7 +2972,7 @@ def loop(service):
     import queue
     import threading
     import uuid
-    import resident_dream, resident_nova, resident_spatial, resident_sensorimotor
+    import resident_dream, resident_nova, resident_spatial, resident_sensorimotor, quinn_local
     world=service.world
     world.autonomous_resident=True
     def night_at(now):
@@ -2967,10 +2993,12 @@ def loop(service):
         world.persist()
         resident_nova.ensure_worker(service)
     service.brain.update(status='ready',model=read_config(service.data)['model'])
-    results=queue.Queue();running={};lanes={};pending=[]
+    results=queue.Queue();running={};lanes={};executions={};pending=[]
     config=dict(read_config(service.data),shared_resident_inference=True)
     capacity=resident_parallel_capacity(config)
-    from thought_budget import SharedContext,STARTING
+    controller=quinn_local.Controller(service.data,config['model'],capacity)
+    service.quinn_controller=controller
+    from thought_budget import SharedContext
     from mflux_jobs import local_image_work_pending
     from resident_priority import Priority,Yielded
     if getattr(service,'model_priority',None) is None:service.model_priority=Priority()
@@ -2979,16 +3007,14 @@ def loop(service):
     if getattr(service,'thought_budget',None) is None:
         service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
     day_started=False
-    slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
+    slots=controller.slots
     def publish_threads():
-        service.brain['threads']=copy.deepcopy(slots)
+        service.brain['threads']=controller.threads()
+        service.brain['quinnConfiguration']=copy.deepcopy(controller.last_receipt)
+        if controller.error and service.brain['quinnConfiguration'] is not None:
+            service.brain['quinnConfiguration']['configurationError']=controller.error
     publish_threads()
     detail_pages={}
-    seed_depths=True
-    # On a host with fewer concurrent slots, rotate the cognitive roles missing
-    # from the configured lanes. The runtime still owns actual parallelism.
-    from itertools import cycle
-    shared_roles=cycle(tuple(STARTING)[capacity-1:])
     def think(ticket,topic,settings,metadata,epoch):
         dispatched={}
         night=metadata.get('sleepWindow')
@@ -3034,8 +3060,23 @@ def loop(service):
             results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation'],night))
         except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{},night))
     def deliver(result):
+        ticket=result[0];ident=lanes.pop(ticket);execution=executions.pop(ticket);slot=slots[ident]
+        running.pop(ticket,None)
+        try:
+            deliver_result(result,ident,slot)
+        except Exception:
+            slot.update(last=dict(status='delivery failed',attention=result[1],finished=time.time()))
+            raise
+        finally:
+            last=slot.get('last') or {}
+            status=str(last.get('result') or last.get('status') or 'settled')
+            with world.lock,world.db:
+                receipt=quinn_local.record_result(world.db,execution,ticket,status,time.time())
+            controller.settled(ident,ticket,receipt)
+            publish_threads()
+
+    def deliver_result(result,lane,slot):
         ticket,topic,device,epoch,decision,error,observation,night=result
-        running.pop(ticket,None);lane=lanes.pop(ticket);slot=slots[lane]
         with world.lock,world.db:
             now=time.time()
             slot.update(status='idle',finished=now)
@@ -3069,7 +3110,7 @@ def loop(service):
             world.acknowledge_room_observation([m for m in observation.get('incomingMessages',[]) if visible is None or m.get('id') in visible],thought=ticket,now=now)
             resident_turns.apply(mind,decision,observation)
             import resident_working_memory
-            intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
+            intention=resident_working_memory.apply(mind,decision,observation,lane,ticket,now)
             attention=decision.pop('attention',None)
             focus_change=resident_spatial.apply(world.db,mind,attention,observation,ticket,now)
             goal_change=resident_nova.apply(world,decision.pop('novaGoal',None),observation,ticket,now,intention,decision.get('intent'))
@@ -3221,6 +3262,8 @@ def loop(service):
                 try:deliver(results.get_nowait())
                 except queue.Empty:break
             now=time.time()
+            if controller.refresh():publish_threads()
+            capacity=controller.native['slots']
             with world.lock,world.db:
                 image_pending=local_image_work_pending(service.data)
                 caption_pending=getattr(getattr(service,'training',None),'caption_pending',lambda:False)()
@@ -3248,7 +3291,7 @@ def loop(service):
                     received=False
                     parallel=1
                     done=resident_dream.progress(mind,night).get('finished',False)
-                    launch=[] if running or done else [(0,'Sleep review','deep',None)]
+                    launch=controller.plan(pending,night=True,done=done)
                     service.brain.update(status='sleeping' if done else 'sleep review',
                                          parallelCapacity=1,activeInferences=len(running))
                 else:
@@ -3260,10 +3303,7 @@ def loop(service):
                     received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
                     if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                     parallel=capacity
-                    launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths,learning_lane=3 if capacity>=4 else None)
-                    if capacity<4:
-                        launch=[(i,subject,next(shared_roles) if i==capacity-1 and not subject else role,tokens)
-                                for i,subject,role,tokens in launch]
+                    launch=controller.plan(pending)
                 active_list=list(running.values())
                 changed=received or mind.get('parallelCapacity')!=parallel or mind.get('activeAttentions')!=active_list
                 mind['parallelCapacity']=parallel;mind['activeAttentions']=active_list
@@ -3273,27 +3313,32 @@ def loop(service):
                 epoch=service.epoch
                 service.brain.update(status='sleep review' if night else 'thinking',model=config['model'],parallelCapacity=parallel)
                 world.persist()
-            for lane,suggested,depth,budget in launch:
+            for row,effective,profile,proposal in launch:
                 ticket=uuid.uuid4().hex
-                wanted=reasoning_request(depth,budget)
-                topic=suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
-                metadata=dict(thoughtId=ticket,availableInferenceSlots=parallel,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted)
-                if budget is not None:metadata['suggestedReasoningTokens']=budget
-                if night:
-                    metadata.update(sleepWindow=night,learningPass=True)
-                elif depth=='deep' and (lane==3 or capacity<4):
-                    metadata['learningPass']=True
-                    topic=suggested or 'Retrospective learning from experience'
+                depth=profile['base'];suggested=proposal.get('topic');wanted=effective['reasoningTokens']
+                topic='Sleep review' if night else suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
+                learning=bool(effective.get('scheduling',{}).get('learningPass'))
+                if learning and not night:topic=suggested or 'Retrospective learning from experience'
+                execution=controller.admit(row,effective,profile,proposal,ticket,topic,time.time())
+                if execution is None:
+                    if proposal:pending.insert(0,proposal)
+                    continue
+                lane=execution['id']
+                lane_view={k:effective.get(k) for k in ('id','role','promptRef','contextTokens','reasoningEffort','reasoningTokens','outputTokens')}
+                lane_view.update(generation=execution['generation'],explicit=execution['explicit'])
+                metadata=dict(thoughtId=ticket,availableInferenceSlots=parallel,thinkingDepth=depth,thoughtLane=execution['slot'],
+                              thoughtLaneId=lane,quinnLane=lane_view,_quinnExecution=execution,requestedReasoningTokens=wanted)
+                if proposal.get('budgetTokens') is not None:metadata['suggestedReasoningTokens']=proposal['budgetTokens']
+                if night:metadata.update(sleepWindow=night,learningPass=True)
+                elif learning:metadata['learningPass']=True
                 if suggested and not night:metadata['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
-                running[ticket]=topic
-                lanes[ticket]=lane
-                slots[lane].update(status='thinking',attention=topic,depth=depth,reasoning=RESIDENT_DEPTHS[depth][0]!='none',started=time.time(),ticket=ticket);publish_threads()
+                running[ticket]=topic;lanes[ticket]=lane;executions[ticket]=execution
+                publish_threads()
                 if capacity==1:
                     think(ticket,topic,config,metadata,epoch)
                     deliver(results.get())
                 else:
                     threading.Thread(target=think,args=(ticket,topic,config,metadata,epoch),daemon=True).start()
-            if launch and not night:seed_depths=False
             with world.lock,world.db:
                 world.s.setdefault('residentMind',{})['activeAttentions']=list(running.values())
                 world.persist()
