@@ -403,11 +403,17 @@ function systemPromptControls(){
   };
 }
 
+let quinnConfigurationProgress=()=>{};
 function quinnConfigControls(){
   const button=$('#quinn-config-edit'),dlg=$('#quinn-config-dialog'),field=$('#quinn-config-field'),status=$('#quinn-config-status'),save=$('#quinn-config-save'),close=$('#quinn-config-cancel');
   if(!button||!dlg)return;
-  let generation=null,busy=false;
-  const call=async payload=>(await api('/api/personality-instructions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})).json();
+  let generation=null,busy=false,showProgress=false;
+  const call=async payload=>{
+    const response=await fetch('/api/personality-instructions',{method:'POST',signal:AbortSignal.timeout?.(12000),headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||'HTTP '+response.status);
+    return result;
+  };
   function receipt(r){
     const a=r.applied;
     const info=['Desired generation '+r.desired.generation,a?'Applied generation '+a.appliedGeneration:'Not yet applied'];
@@ -419,9 +425,10 @@ function quinnConfigControls(){
     if(a?.configurationError)info.push(a.configurationError);
     status.textContent=info.join(' · ');
   }
+  quinnConfigurationProgress=applied=>{if(dlg.open&&showProgress&&!busy&&generation!==null&&applied)receipt({desired:{generation},applied})};
   button.onclick=async()=>{
     if(busy)return;busy=button.disabled=true;
-    try{const r=await call({operation:'read-quinn-config'});generation=r.desired.generation;field.value=JSON.stringify(r.desired.config,null,2);receipt(r);dlg.showModal();sizeEditor()}
+    try{const r=await call({operation:'read-quinn-config'});generation=r.desired.generation;field.value=JSON.stringify(r.desired.config,null,2);showProgress=true;receipt(r);dlg.showModal();sizeEditor()}
     catch{$('#note-status').textContent='Could not open thinking configuration.'}
     finally{busy=button.disabled=false}
   };
@@ -429,13 +436,13 @@ function quinnConfigControls(){
   dlg.oncancel=e=>{e.preventDefault();if(!busy)dlg.close()};
   $('#quinn-config-form').onsubmit=async e=>{
     e.preventDefault();if(busy||generation===null)return;
-    let config;try{config=JSON.parse(field.value)}catch{status.textContent='Invalid JSON. Your draft is unchanged.';return}
+    let config;try{config=JSON.parse(field.value)}catch{showProgress=false;status.textContent='Invalid JSON. Your draft is unchanged.';return}
     busy=save.disabled=close.disabled=true;
     try{
       const r=await call({operation:'save-quinn-config',config,generation});
       if(!r.desired||r.desired.generation!==generation+1)throw Error(r.error||'Save was not confirmed');
-      generation=r.desired.generation;receipt(r);
-    }catch(e){status.textContent=(e.message||'Save not confirmed')+'. Your draft is unchanged.'}
+      generation=r.desired.generation;showProgress=true;receipt(r);
+    }catch(e){showProgress=false;status.textContent=(e.message||'Save not confirmed')+'. Your draft is unchanged.'}
     finally{busy=save.disabled=close.disabled=false}
   };
 }
@@ -1269,7 +1276,7 @@ function info(){
   $('#receipt').textContent=s.unread?'Room message · unread':!s.online?'Room chat available · Android offline':'Room chat available · Android connected';
   $('#receipt').classList.toggle('off',!s.online);
   $('#intent').textContent=s.intent;
-  renderThoughtStreams(s.brain,s.paused);
+  renderThoughtStreams(s.brain,s.paused);quinnConfigurationProgress(s.brain?.quinnConfiguration);
   const list=$('dl');
   list.replaceChildren();
   function row(label,value,color){
