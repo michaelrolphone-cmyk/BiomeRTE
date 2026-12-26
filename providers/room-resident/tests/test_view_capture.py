@@ -67,7 +67,7 @@ class OwnerViewCapture(unittest.TestCase):
             jpeg=image_bytes(Image.new("RGB",(32,48),"teal"),"JPEG")
             receipt=view_capture.accept(w,data,dict(id=key,jpeg=jpeg,depth=image_bytes(Image.fromarray(depth),"PNG"),geometry=geo))
             self.assertTrue(receipt["renderQueued"])
-            item=roll.items(w.db,key);self.assertEqual(item["status"],"queued");self.assertFalse(item["rawOnly"])
+            item=roll.items(w.db,key);self.assertEqual(item["status"],"queued");self.assertFalse(item["rawOnly"]);self.assertEqual(item["subjectLightScale"],2.)
             self.assertEqual(view_capture.packet_path(data,key).read_bytes(),packet);self.assertTrue(roll.prioritize(w.db,key))
             raw=roll.gallery(data)/(key+".raw.controls.zip");self.assertTrue(raw.exists());self.assertFalse(roll.control_path(data,item).exists())
             jobs=PhotoJobs(data);opts=jobs.control_options(item)["byVariant"];self.assertTrue(opts["raw"]["available"]);self.assertFalse(opts["rendered"]["available"])
@@ -82,6 +82,7 @@ class OwnerViewCapture(unittest.TestCase):
             @contextlib.contextmanager
             def child(argv,log):
                 self.assertEqual((work/"0.bin").read_bytes(),packet)
+                self.assertEqual(json.loads((work/"plan.json").read_text())["subjectLightScale"],2.)
                 (work/"0.bin").unlink()
                 (work/"000000.jpg").write_bytes(base64.b64decode(jpeg))
                 yield Mock(poll=lambda:0,returncode=0)

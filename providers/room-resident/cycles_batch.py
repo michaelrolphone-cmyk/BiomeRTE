@@ -59,6 +59,7 @@ def main(folder):
     legacy=bool(frames>1 and not plan.get('renderProfile'))
     kwargs={'quality':plan['cyclesQuality']} if 'cyclesQuality' in plan else {}
     if 'controlProjectionSize' in plan:kwargs['control_projection']=plan['controlProjectionSize']
+    kwargs['subject_light_scale']=plan.get('subjectLightScale',1.)
     scene=Studio(plan['width'],plan['height'],plan['samples'],plan['device'],
                  video=frames>1,legacy=legacy,lip_amount=portrait_finish(folder,plan),**kwargs)
     ext='.png' if plan.get('forcePNG') else frame_extension(folder,frames)
@@ -102,7 +103,7 @@ def main(folder):
             maxBounces=settings.max_bounces,glossyBounces=settings.glossy_bounces,
             diffuseBounces=settings.diffuse_bounces,transmissionBounces=settings.transmission_bounces,
             adaptiveThreshold=settings.adaptive_threshold,adaptiveMinimum=settings.adaptive_min_samples,
-            denoise=settings.use_denoising,
+            subjectLightScale=scene.subject_light_scale,denoise=settings.use_denoising,
             denoisePrefilter=settings.denoising_prefilter if settings.use_denoising else None)
         tmp=folder/'cycles-receipt.tmp';tmp.write_text(json.dumps(receipt));tmp.replace(folder/'cycles-receipt.json')
 

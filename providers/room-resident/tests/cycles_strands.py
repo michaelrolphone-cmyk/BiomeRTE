@@ -41,11 +41,12 @@ def frame(path, index, rows=3):
 
 with tempfile.TemporaryDirectory() as folder:
     packet = Path(folder)/'frame.bin'
-    scene = Studio(64, 64, 1, 'CPU', video=True)
+    scene = Studio(64, 64, 1, 'CPU', video=True, subject_light_scale=2.)
     for i in (0, 1):
         frame(packet, i)
         scene.apply_frame(packet, i)
         obj = scene.grooms[9].obj
+        assert set(scene.subject_receivers.objects)=={obj,scene.objects[9]}
         assert obj.matrix_world == scene.objects[9].matrix_world
         assert obj.matrix_world.translation.x == 3+i
         attr = obj.data.attributes

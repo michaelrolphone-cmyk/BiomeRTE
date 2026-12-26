@@ -813,12 +813,18 @@ def _frame_geometry(spec, data, patterns, index):
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
-    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None, quality=None, control_projection=None):
+    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None, quality=None, control_projection=None, subject_light_scale=1.):
         if not bpy.app.background:
             raise RuntimeError("Launch the studio in an independent background process")
         if quality not in (None, 'video', 'photo'):
             raise ValueError("Unknown Cycles quality profile")
         fast_video = video and quality != 'photo'
+        self.subject_light_scale=float(subject_light_scale)
+        if not math.isfinite(self.subject_light_scale) or self.subject_light_scale<1.:
+            raise ValueError("Invalid added subject-light multiplier")
+        self.subject_receivers=None
+        self.subject_lights=[]
+        self.capture_lights=[]
         self.control_projection=tuple(control_projection) if control_projection is not None else (width,height)
         if len(self.control_projection)!=2 or min(self.control_projection)<=0 or self.control_projection[0]*height!=self.control_projection[1]*width:
             raise ValueError("Invalid original control projection dimensions")
@@ -933,6 +939,27 @@ class Studio:
         # the broad photometric proxies from glossy rays prevents a false
         # lamp or rectangular softbox covering the face in mirror captures.
         obj.visible_glossy = False
+        self.capture_lights.append(obj)
+
+    def _add_subject_lights(self, receivers):
+        """One extra copy of captured emitters, linked only to photographed
+        character geometry. The room retains its original lighting, and normal
+        ray occlusion, direction, color, reflections and material shaders apply.
+        Never use a camera-facing flat fill or screen-space exposure mask."""
+        if self.subject_light_scale==1. or not receivers:return
+        collection=bpy.data.collections.new("Photographed subject light receivers")
+        for obj in receivers:collection.objects.link(obj)
+        self.subject_receivers=collection
+        for original in self.capture_lights:
+            extra=original.copy()
+            extra.data=original.data.copy()
+            extra.name=original.name+" · subject light"
+            extra.data.energy=original.data.energy*(self.subject_light_scale-1.)
+            # Native Blender/Cycles light linking; do not make the receiver
+            # collection a second scene root or duplicate any geometry.
+            extra.light_linking.receiver_collection=collection
+            self.scene.collection.objects.link(extra)
+            self.subject_lights.append(extra)
 
     def _view(self, view):
         self.camera.matrix_world = _matrix(view['matrix'])
@@ -947,6 +974,7 @@ class Studio:
             panel = self._add('Phone screen', screen)
             panel.parent = self.camera
             panel.location = (0, -.068, -.009)
+            self.capture_lights.append(panel)
         lens = self.camera.data
         lens.sensor_fit = 'VERTICAL'
         lens.sensor_height = 36
@@ -976,6 +1004,7 @@ class Studio:
             for spec in doc['lights']:
                 self._light(spec)
         self._view(doc['camera'])
+        receivers=[]
         for spec in doc['meshes']:
             key = spec['id']
             xyz, normals = _frame_geometry(spec, data, self.patterns, index)
@@ -987,6 +1016,9 @@ class Studio:
                 if 'strands' in spec:
                     self.grooms[key] = _Strands(self._add, spec['name']+' strands',
                                                  spec['strands'], data, len(xyz))
+                if spec['material'].get('character'):
+                    receivers.append(self.objects[key])
+                    if key in self.grooms:receivers.append(self.grooms[key].obj)
             obj = self.objects[key]
             obj.matrix_world = _matrix(spec['matrix'])
             if xyz is not None:
@@ -1000,6 +1032,7 @@ class Studio:
                     self.grooms[key].update(xyz, spec['toHead'], obj.matrix_world)
                 if normals is not None:
                     mesh.normals_split_custom_set_from_vertices(normals)
+        if index==0:self._add_subject_lights(receivers)
         self.number = index
         return doc
 

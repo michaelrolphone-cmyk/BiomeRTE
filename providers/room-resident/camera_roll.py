@@ -10,6 +10,7 @@ from pathlib import Path
 
 CAPTURES = ('photo', 'video')
 FPS = 24
+SUBJECT_LIGHT_SCALE = 2.
 # Nothing from the conversation, screen, task or inference needs to leave the room.
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
@@ -29,7 +30,7 @@ def exposure(frame, action, digest, models):
     return dict(lens=action.get('target') or 'rear',kind=kind,
                 frames=action['seconds']*FPS if video else 1, fps=FPS,
                 width=1080 if video else 2160,height=1920 if video else 3840,
-                renderProfile='v2',controlData='union-v1',samples=12 if video else 32,state=state,portraitDigest=digest,
+                renderProfile='v2',subjectLightScale=SUBJECT_LIGHT_SCALE,controlData='union-v1',samples=12 if video else 32,state=state,portraitDigest=digest,
                 models=models)
 
 
@@ -58,7 +59,7 @@ def record_frame(record,frame):
 def recording_recipe(record,interrupted=False):
     if not record['timeline']:return None
     return dict(lens=record['lens'],kind='video',fps=FPS,frames=len(record['timeline']),
-                width=1080,height=1920,renderProfile='v2',controlData='union-v1',samples=12,
+                width=1080,height=1920,renderProfile='v2',subjectLightScale=SUBJECT_LIGHT_SCALE,controlData='union-v1',samples=12,
                 state=record['state'],timeline=record['timeline'],
                 portraitDigest=record.get('portraitDigest'),models=record.get('models',[]),
                 recordedStart=record['start'],interrupted=interrupted)
@@ -92,6 +93,7 @@ def describe(row):
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
+                 **({'subjectLightScale':plan['subjectLightScale']} if 'subjectLightScale' in plan else {}),
                 **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','actualPhotoBackend','executionBackend','remoteGPU','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified','wanWindowPolicy','rayKeyframes','wanMemoryMode','wanOomFallback') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
