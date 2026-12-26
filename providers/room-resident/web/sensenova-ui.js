@@ -4,6 +4,14 @@ export function mountSenseNovaRoom(api){
   const panel=$('sensenova'),session=$('sensenova-session'),command=$('sensenova-command'),lane=$('sensenova-lane');
   const send=$('sensenova-send'),advance=$('sensenova-continue'),refresh=$('sensenova-refresh');
   const status=$('sensenova-status'),operation=$('sensenova-operation'),effect=$('sensenova-effect'),changes=$('sensenova-changes');
+  const lastInstruction=$('sensenova-last-instruction'),instructionStatus=$('sensenova-instruction-status');
+  function renderInstruction(state){
+    const goal=state?.residentMind?.novaGoal;
+    const text=typeof goal?.goal==='string'&&goal.goal.trim()?goal.goal:'No instruction issued yet.';
+    if(lastInstruction.textContent!==text)lastInstruction.textContent=text;
+    const detail=goal?.state==='yielded'?'Yielded':'';
+    if(instructionStatus.textContent!==detail)instructionStatus.textContent=detail;
+  }
   let active=false,timer=null,busy=false,sessions=[],current=null,pending=null,checking=false,mode='room',androidReady=null;
   const terminal=new Set(['operation-complete','operation-failed','not-started','no-action-selected','goal-reported-complete','protected-observation','outcome-unknown','error']);
   const endpoint=()=>'/api/sensenova/'+(mode==='android'?'android/':'')+'command';
@@ -100,5 +108,5 @@ export function mountSenseNovaRoom(api){
   session.onchange=()=>{describeSession();buttons()};
   command.oninput=()=>{buttons();store()};
   if(lane)lane.onchange=()=>{store();stopPoll();mode=lane.value;androidReady=null;const prior=saved();current=prior.current?{id:prior.current,status:'checking'}:null;pending=prior.pending||null;command.value=prior.command||'';status.textContent=current?'Checking prior receipt…':'No manual command submitted.';operation.textContent='';effect.textContent='';changes.replaceChildren();buttons();if(active){void loadSessions();if(current?.id)void poll()}};
-  return {setActive(value){active=value;stopPoll();if(active){void loadSessions();if(current?.id)void poll()}},panel};
+  return {renderInstruction,setActive(value,state){active=value;stopPoll();if(active){if(state)renderInstruction(state);void loadSessions();if(current?.id)void poll()}},panel};
 }

@@ -145,6 +145,9 @@
 <form id="compose"><textarea rows="1" placeholder="Message the room…" aria-label="Message the room" required></textarea><button aria-label="Send message">↑</button></form>
 </section>
 <section id="sensenova" hidden aria-label="SenseNova manual tests">
+  <h2>Last instruction</h2>
+  <p id="sensenova-last-instruction" aria-live="polite">No instruction issued yet.</p>
+  <small id="sensenova-instruction-status"></small>
   <h2>SenseNova manual test</h2>
   <label>Control surface<select id="sensenova-lane"><option value="room">Room / body</option><option value="android">Android phone</option></select></label>
   <p id="sensenova-lane-note">Room uses first-person eye and native physical actions. Android uses the authenticated emulator screen and real native input. Qwen is not involved.</p>

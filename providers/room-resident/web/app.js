@@ -101,11 +101,11 @@ async function start(){
     else setTimeout(()=>location.reload(),5000);
   }
 }
-let modelPriority,renderSleep;
+let modelPriority,renderSleep,senseNovaRoom;
 function controls(){
   modelPriority=mountModelPriority(api,()=>s?.brain?.modelWorkPriority,result=>{if(s?.brain)s.brain.modelWorkPriority=result});
   renderSleep=mountSleep(api);
-  const senseNovaRoom=mountSenseNovaRoom(api);
+  senseNovaRoom=mountSenseNovaRoom(api);
   gallery=mountGallery(api);
   training=mountTraining(api,()=>s?.brain?.resourceBudget);
   fit=mountFit(api,()=>s,()=>lens);
@@ -121,7 +121,7 @@ function controls(){
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
     training.setActive(tab==='training');
-    senseNovaRoom.setActive(tab==='sensenova');
+    senseNovaRoom.setActive(tab==='sensenova',s);
     for(const t of document.querySelectorAll('[data-tab]')){
       t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
@@ -1222,6 +1222,7 @@ function renderThoughtStreams(brain,paused){
   }
 }
 function info(){
+  if(tab==='sensenova')senseNovaRoom?.renderInstruction(s);
   refreshPortraitPicker();
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';

@@ -27,11 +27,25 @@ async function api(path,opts){
  throw Error('Unexpected route '+path)
 }
 const drain=()=>new Promise(r=>setImmediate(r));
-const ui=mountSenseNovaRoom(api);ui.setActive(true);await drain();
+const ui=mountSenseNovaRoom(api);
+const fixture={residentMind:{novaGoal:{revision:15,goal:'  Inspect <fixture> & return.\nKeep it in view.  ',state:'yielded',expectedEffect:'Private expectation'}}};
+ui.setActive(true,fixture);await drain();
+assert.equal(get('sensenova-last-instruction').textContent,fixture.residentMind.novaGoal.goal);
+assert.equal(get('sensenova-instruction-status').textContent,'Yielded');
+const before=calls.length;
+ui.renderInstruction({residentMind:{novaGoal:{revision:16,goal:'Look elsewhere.',state:'active'}}});
+assert.equal(get('sensenova-last-instruction').textContent,'Look elsewhere.');
+assert.equal(get('sensenova-instruction-status').textContent,'');
+assert.equal(calls.length,before);
+ui.renderInstruction({residentMind:{}});
+assert.equal(get('sensenova-last-instruction').textContent,'No instruction issued yet.');
+ui.renderInstruction(fixture);
+
 get('sensenova-command').value='  Walk toward fixture.  ';get('sensenova-command').oninput();
 assert.equal(get('sensenova-send').disabled,false);
 get('sensenova-form').onsubmit({preventDefault(){}});await drain();await drain();
 assert.equal(commands[0].command,'  Walk toward fixture.  ');
+assert.equal(get('sensenova-last-instruction').textContent,fixture.residentMind.novaGoal.goal);
 assert.equal(get('sensenova-command').value,commands[0].command);
 assert.equal(get('sensenova-status').textContent,'Native operation finished');
 assert.match(get('sensenova-operation').textContent,/walk/);assert.match(get('sensenova-effect').textContent,/Actual result: arrived/);
