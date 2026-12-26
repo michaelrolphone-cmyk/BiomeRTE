@@ -161,8 +161,15 @@ def child(argv,log):
 
 def command(name,paths=()):
     for candidate in paths:
-        if candidate and Path(candidate).is_file():return str(candidate)
+        if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):return str(candidate)
     exe=shutil.which(name)
+    if not exe and os.path.basename(name)==name:
+        # launchd intentionally provides a minimal PATH. Discover installed
+        # Homebrew/system executables without changing the service environment.
+        for directory in ('/opt/homebrew/bin','/usr/local/bin'):
+            candidate=Path(directory)/name
+            if candidate.is_file() and os.access(candidate,os.X_OK):
+                exe=str(candidate);break
     if not exe:raise CameraError('Missing '+name+' on the rendering host.')
     return exe
 

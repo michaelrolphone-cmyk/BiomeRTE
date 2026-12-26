@@ -307,6 +307,13 @@ class PhotoJobs(Jobs):
             from vast_compute import Lease,Settings
             lease=Lease(Settings(self.data),path);row=lease.read()
             if row and row.get("state")!="released":raise ValueError("Previous rental must be reconciled before retry")
+            from remote_video import saved_remote_output
+            if saved_remote_output(path,job,row):
+                job.update(status="queued",executionBackend="rented",error="",stopRequested=False,
+                           finalizeSavedRemote=True,stage="Queued finalization of verified remote frames",updated=time.time())
+                atomic_json(path/"manifest.json",job)
+                self.ensure_worker()
+                return self.visible(job)
             attempt=len(job.get("remoteAttempts",[]))+1
             history=path/"remote-attempts"/str(attempt)
             history.mkdir(parents=True,exist_ok=True)
@@ -800,6 +807,12 @@ def worker(data,mode="normal"):
             key=job["id"];path=jobs.folder(key)
             try:
                 if job.get("stopRequested"):raise Stopped()
+                if job.get("finalizeSavedRemote"):
+                    from remote_video import finalize_saved_remote
+                    finalize_saved_remote(jobs,job)
+                    publish(jobs,jobs.read(key))
+                    jobs.change(key,finalizeSavedRemote=False,finalizedFromSavedRemote=True)
+                    continue
                 if not (path/("generated/movie.mp4" if job.get("transformKind")=="video" else "result.png")).is_file():
                     while job.get("useControls") and not (mode=="remote" and job.get("productionVideo")) and not control_weights_ready(jobs.data):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
