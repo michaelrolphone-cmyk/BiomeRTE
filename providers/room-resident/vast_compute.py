@@ -87,7 +87,7 @@ class Client:
     @staticmethod
     def _status_snapshot(value):
         # Never cache the instance-scoped credential or raw provider account record.
-        fields=("id","label","actual_status","cur_state","gpu_name","dph_total","gpu_util","gpu_ram","gpu_mem_util","duration","start_date","ssh_host","ssh_port")
+        fields=("id","label","actual_status","intended_status","cur_state","storage_total_cost","storage_cost","gpu_name","dph_total","gpu_util","gpu_ram","gpu_mem_util","duration","start_date","ssh_host","ssh_port")
         if not isinstance(value.get("instances"),list) or value.get("next_token"):return None
         return {"instances":[{k:r[k] for k in fields if k in r} for r in value["instances"]],"next_token":None}
     def request(self,path,method="GET",data=None,key=None,*,cache_status=False):
@@ -139,7 +139,7 @@ class Client:
                             print(message+"; retrying read in "+str(wait)+" seconds",file=sys.stderr,flush=True)
                         else:
                             atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
-                            if method=="PUT" and path.startswith("v0/asks/") and e.code in (400,401,403,404,409,422):
+                            if method=="PUT" and path.startswith(("v0/asks/","v0/instances/")) and e.code in (400,401,403,404,409,422):
                                 raise ProviderRejected(message,e.code) from None
                             raise CloudUnavailable(message) from None
                     except (OSError,ValueError) as error:
@@ -324,7 +324,7 @@ class Lease:
             if other.get("state")!="active" or not other.get("id") or not other.get("rate") or not other.get("deadline"):
                 raise RentalBusy("Previous rental needs a confirmed budget receipt before another allocation")
             peers.append((p,other))
-        other_rate=sum(float(peer["rate"]) for _,peer in peers)
+        other_rate=sum(billing_rate(peer) for _,peer in peers)
         other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
         if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account()
@@ -370,6 +370,9 @@ class Lease:
             if live_selection:
                 row["quoteDetails"]={k:quote[k] for k in ("gpu_name","gpu_ram","compute_cap","cuda_max_good","cpu_ram","dph_total","inet_up_cost","inet_down_cost","duration","storage_cost","machine_id") if k in quote}
                 row["quoteSelection"]="lowest-rate"
+            if (profile or {}).get("retainDisk"):
+                row.update(retainDisk=True,diskGB=disk,computeState="running",
+                           quotedStorageRate=quote.get("storage_total_cost"),quotedStorageCost=quote.get("storage_cost"))
             if profile:
                 row["independentTarget"]=bool(profile.get("independentTarget"))
                 if profile.get("sessionSeconds") is not None:
@@ -428,9 +431,9 @@ class Lease:
             row["state"]="rejected";row["previousRejected"]=failed;self.write(row)
             raise CloudUnavailable("All eligible offers rejected: "+(failed[-1]["error"] if failed else "no budget-qualified offer"))
         raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
-    def start_guard(self):
+    def start_guard(self,*,preserve_marker=False):
         row=self.read();row["controllerPid"]=os.getpid();self.write(row)
-        self.marker.unlink(missing_ok=True)
+        if not preserve_marker:self.marker.unlink(missing_ok=True)
         # Independent process survives worker/service failure; no credential in argv.
         with (self.path/"vast-guardian.log").open("ab") as log:
             self.guardian=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),"guardian",str(self.settings.data),str(self.path),row["label"]],stdout=log,stderr=log,start_new_session=True)
@@ -480,19 +483,30 @@ def protect_peers(settings,client,peers,deadline):
         limit=min(float(current["deadline"]),float(deadline))
         if limit>=float(current["deadline"]):continue
         instance=instances.get(current["id"])
-        if not instance or not instance.get("ssh_host") or not instance.get("ssh_port"):raise RentalBusy("Cannot confirm peer budget timer")
-        # The instance-local scoped key is never copied to the Mac or logged.
-        expiry=int(limit)
-        shell='delay=$(( '+str(expiry)+' - $(date +%s) )); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done'
-        import shlex
-        command="CONTAINER_ID="+shlex.quote(str(current["id"]))+"; if [ -z \"$CONTAINER_API_KEY\" ]; then CONTAINER_API_KEY=$(tr '\\000' '\\n' </proc/1/environ | sed -n 's/^CONTAINER_API_KEY=//p' | head -n1); fi; export CONTAINER_ID CONTAINER_API_KEY; test -n \"$CONTAINER_API_KEY\" && (nohup sh -c "+shlex.quote(shell)+" </dev/null >/dev/null 2>&1 & echo armed)"
-        if run_ssh(ssh_args(instance,settings),command).strip()!=b"armed":
-            raise CloudUnavailable("Could not arm combined budget cutoff on the existing rental")
+        if not instance:raise RentalBusy("Cannot confirm peer rental")
+        if current.get("computeState")=="stopped" and instance and instance.get("actual_status")=="stopped":
+            # A retained disk has no live SSH endpoint. Its local guardian
+            # remains responsible for the storage bill; arm the revised
+            # remote fail-safe when that same contract resumes.
+            current["deadline"]=limit;current["parallelBudgetProtectedAt"]=time.time()
+            atomic_json(receipt,current);continue
+        arm_instance_cutoff(settings,instance,limit)
         current=json.loads(receipt.read_text())
         if current.get("state")=="released":continue
         if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental changed while protecting cutoff")
         current["deadline"]=min(float(current["deadline"]),limit);current["parallelBudgetProtectedAt"]=time.time()
         atomic_json(receipt,current)
+
+def arm_instance_cutoff(settings,instance,limit):
+    if not instance.get("ssh_host") or not instance.get("ssh_port"):raise RentalBusy("Cannot confirm peer budget timer")
+    # The instance-local scoped key is never copied to the Mac or logged.
+    expiry=int(limit)
+    shell='delay=$(( '+str(expiry)+' - $(date +%s) )); [ "$delay" -le 0 ] || sleep "$delay"; for n in 1 2 3 4 5; do curl -fsS --max-time 15 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" "https://console.vast.ai/api/v0/instances/$CONTAINER_ID/" >/dev/null 2>&1 && break; sleep 5; done'
+    import shlex
+    command="CONTAINER_ID="+shlex.quote(str(instance["id"]))+"; if [ -z \"$CONTAINER_API_KEY\" ]; then CONTAINER_API_KEY=$(tr '\\000' '\\n' </proc/1/environ | sed -n 's/^CONTAINER_API_KEY=//p' | head -n1); fi; export CONTAINER_ID CONTAINER_API_KEY; test -n \"$CONTAINER_API_KEY\" && (nohup sh -c "+shlex.quote(shell)+" </dev/null >/dev/null 2>&1 & echo armed)"
+    if run_ssh(ssh_args(instance,settings),command).strip()!=b"armed":
+        raise CloudUnavailable("Could not arm combined budget cutoff on the existing rental")
+
 
 def ssh_args(inst,settings):
     key=Path.home()/".ssh/id_ed25519_vast_room";hosts=Path.home()/".ssh/known_hosts_vast_room"
@@ -764,13 +778,23 @@ def stop_all_rentals(settings,client,reason,*,balance=None):
                 atomic_json(settings.root/"budget-stop.json",current);fact=current
     return fact
 
+def billing_rate(row):
+    # The provider confirms that compute is released before using the
+    # storage-only hourly figure. Unknown stopped pricing is not free.
+    original=max(0.,float(row.get("rate",0) or 0))
+    if row.get("computeState")=="stopped" and row.get("storageHourly") is not None:
+        value=float(row["storageHourly"])
+        if math.isfinite(value) and value>=0:return value
+    return max(original,float(row.get("storageEstimate",0) or 0))
+
+
 def combined_budget(settings,row,verified):
     peers=[row];label=row["label"]
     for path in lease_paths(settings.data):
         other=json.loads(path.read_text())
         if other.get("label")!=label and other.get("state") in ("active","creating","uncertain"):
             peers.append(other)
-    rate=sum(max(0.,float(p.get("rate",0) or 0)) for p in peers)
+    rate=sum(billing_rate(p) for p in peers)
     network=sum(max(0.,float(p.get("networkReserve",0) or 0)) for p in peers)
     rate=max(rate,verified.get("peakRate",0.));network=max(network,verified.get("peakNetwork",0.))
     verified.update(peakRate=rate,peakNetwork=network)
@@ -838,6 +862,11 @@ def guardian(data,path,label):
             settings.update(**patch);delayed=False
             if acct["credit"]<=FLOOR or not estimate["safe"]:
                 reason="Vast balance floor or reserved transfer cost exhausted; stopping rented activity";shared=True
+            elif row.get("retainDisk"):
+                # Read-only proof that this precise replacement guardian is
+                # alive and actually enforcing verified credit and deadline.
+                atomic_json(Path(path)/"guardian-ready.json",dict(guardianPid=os.getpid(),controllerPid=row["controllerPid"],instanceId=row["id"],
+                                label=row["label"],deadline=row["deadline"],credit=acct["credit"],verifiedAt=verified["at"]))
         except TransientCloudUnavailable as error:
             now=time.time();estimate=estimated_budget(combined_budget(settings,row,verified),verified,now)
             if not estimate["safe"]:

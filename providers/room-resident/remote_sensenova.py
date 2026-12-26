@@ -36,7 +36,7 @@ def offer_policy(offer_id=None,rate=None):
 
 def session_profile(offer_id,rate,seconds=None,disk=20,network=10):
     if seconds is not None and seconds<=0:raise ValueError("Explicit session duration must be positive")
-    profile=dict(purpose="decision",networkGB=network,diskGB=disk,quotePolicy=offer_policy(offer_id,rate),
+    profile=dict(purpose="decision",networkGB=network,diskGB=disk,quotePolicy=offer_policy(offer_id,rate),retainDisk=True,
                  image=IMAGE,allowConcurrent=True,independentTarget=True)
     if seconds is not None:profile["sessionSeconds"]=seconds
     return profile
@@ -230,12 +230,13 @@ def await_explicit_repair(ssh,remote,path,check,wait,save,progress):
             return request["newAttempt"]
         wait(2)
 
-def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress):
+def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress,*,ready=None):
     """One lease; successful stage artifacts survive explicitly authorized repairs."""
     while True:
         check()
         try:
-            receipt=await_bootstrap(ssh,remote,check,wait,progress,attempt=attempt)
+            receipt=ready if ready is not None else await_bootstrap(ssh,remote,check,wait,progress,attempt=attempt)
+            ready=None
             save(status="ready",readiness=receipt,reason=None,repairableFailure=None)
             def serving(stage,detail):
                 save(status="ready" if stage=="serving" else "connection-delayed",serviceState=stage,serviceNotice=detail)
@@ -250,6 +251,242 @@ def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress):
                  repairHistory=history,repairNotice="Existing rented instance retained; awaiting explicit verified committed repair.")
             attempt=await_explicit_repair(ssh,remote,path,check,wait,save,setup_progress)
 
+class ComputePause(Exception):pass
+
+
+def control_request(path):
+    file=Path(path)/"compute-control.json"
+    return json.loads(file.read_text()) if file.exists() else None
+
+
+def request_compute(data,key,desired):
+    """Explicit owner-local request; never creates or destroys a rental."""
+    if desired not in ("stopped","running"):raise ValueError("Choose stopped or running")
+    path=sessions(data)/check_id(key);settings=vast.Settings(data)
+    with (path/"compute-control.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        state=json.loads((path/"session.json").read_text());row=vast.Lease(settings,path).read()
+        if not state.get("retainDiskControl") or not row or not row.get("retainDisk") or row.get("state")!="active":
+            raise ValueError("Session is not supervised by the retained-disk controller")
+        if state.get("instanceId")!=row.get("id") or vast.shared_stop_fact(settings) or (path/"stop").exists():
+            raise ValueError("Session contract is no longer authorized")
+        if not state.get("readiness") or state.get("repairableFailure"):
+            raise ValueError("Finish initial qualification or explicit repair first")
+        prior=control_request(path)
+        if desired=="running" and state.get("status") not in ("paused","resume-blocked","resuming","ready"):
+            raise ValueError("Wait for the current provider stop transition to settle before resuming")
+        if desired=="running" and state.get("status")=="ready" and (not prior or prior.get("desired")!="stopped"):
+            return prior or dict(schema=1,desired="running",instanceId=row["id"],alreadyRunning=True)
+        if desired=="running" and state.get("status")=="ready" and prior and prior.get("desired")=="stopped":
+            raise ValueError("Provider stop transition has not settled yet")
+        if prior and prior.get("desired")==desired and state.get("status") not in ("resume-blocked","pause-blocked"):
+            return prior
+        result=dict(schema=1,id=uuid.uuid4().hex,desired=desired,instanceId=row["id"],requestedAt=time.time())
+        atomic_json(path/"compute-control.json",result)
+        return result
+
+
+def save_compute_state(lease,inst,compute_state):
+    # Serialize receipt writes with admission and shared floor sweeps.
+    with (lease.settings.root/"rental-admission.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        row=lease.read()
+        if not row or row["state"]!="active" or row["id"]!=inst["id"] or vast.shared_stop_fact(lease.settings):
+            raise vast.CloudUnavailable("Retained contract no longer authorized")
+        row.update(computeState=compute_state,computeVerifiedAt=time.time())
+        if compute_state=="stopped":
+            # Provider hourly figure is authoritative where returned. Otherwise
+            # expose the quote estimate and keep the conservative full active
+            # rate in aggregate outage forecasts.
+            rate=inst.get("storage_total_cost")
+            try:
+                import math
+                rate=float(rate)
+                row["storageHourly"]=rate if math.isfinite(rate) and rate>=0 else None
+            except (TypeError,ValueError):row["storageHourly"]=None
+            cost=inst.get("storage_cost",row.get("quotedStorageCost"))
+            row["storageEstimate"]=float(cost or 0)*float(row.get("diskGB",0))/720
+        else:
+            row.pop("storageHourly",None);row.pop("storageEstimate",None)
+        lease.write(row);return row
+
+
+def exact_instance(lease):
+    row=lease.read();found=lease.match(row)
+    if len(found)!=1 or found[0].get("id")!=row["id"]:
+        raise vast.CloudUnavailable("Retained SenseNova provider contract missing or ambiguous; no replacement rented")
+    return found[0]
+
+
+def change_compute(lease,path,request,inst,check):
+    """Persist one PUT intent before sending; on lost acknowledgement reconcile
+    the same known contract instead of blindly replaying a paid mutation."""
+    file=Path(path)/"compute-operation.json"
+    prior=json.loads(file.read_text()) if file.exists() else {}
+    desired=request["desired"]
+    if inst.get("id")!=request["instanceId"]:raise ValueError("Compute control identity mismatch")
+    if inst.get("intended_status")==desired or (inst.get("actual_status")==desired and not inst.get("intended_status")):return
+    if prior.get("id")==request["id"]:return
+    check()
+    with (lease.settings.root/"rental-admission.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        check()
+        if desired=="running":
+            acct=lease.client.account()
+            if acct["credit"]<=vast.FLOOR:
+                vast.latch_stop(lease.settings,"Vast balance at or below $1; all rentals stopped",balance=acct["credit"])
+                raise vast.CloudUnavailable("Vast balance at or below $1; all rentals stopped")
+            if not acct["canPay"]:
+                atomic_json(file,dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="rejected",reason="Vast funding unavailable"));return
+            # Reserve as an active compute allocation before a start PUT so
+            # all concurrent guardians/admissions include its full rate.
+            row=lease.read();row["computeState"]="starting";lease.write(row)
+        check()
+        row=dict(id=request["id"],instanceId=inst["id"],desired=desired,issuedAt=time.time(),outcome="unconfirmed")
+        atomic_json(file,row)
+        try:
+            result=lease.client.request("v0/instances/"+str(inst["id"])+"/","PUT",dict(state=desired))
+            row["outcome"]="accepted" if result.get("success") is True else "rejected"
+        except vast.ProviderRejected:
+            row["outcome"]="rejected"
+        except vast.CloudUnavailable:
+            pass # reconcile live state; no duplicate PUT
+        atomic_json(file,row)
+
+
+def restart_marker_command(remote,attempt):
+    # The exact contract has already been observed stopped. Old PIDs/readiness
+    # are invalid after container restart; preserve them as attempt diagnostics.
+    # Repeated transport acknowledgement loss is idempotent.
+    if not repair.ATTEMPT.fullmatch(attempt):raise ValueError("Invalid resume attempt")
+    script="""set -eu
+mkdir -p resume-archives
+exec 9>resume-archives/lock
+flock 9
+archive=resume-archives/"""+attempt+"""
+if [ ! -f "$archive/complete" ]; then
+ mkdir -p "$archive"
+ for f in done ready.json repairable.json bootstrap.log bootstrap.pid bootstrap-started; do
+  if [ -e "$f" ]; then mv "$f" "$archive/$f"; fi
+ done
+ touch "$archive/complete"
+fi
+printf resumed"""
+    return "cd "+shlex.quote(remote)+" && bash -c "+shlex.quote(script)
+
+
+def wait_retained_compute(lease,path,check,wait,save,*,drained=lambda:None):
+    """A single controller keeps the lease/guardian alive across a disk-only
+    pause and an explicit same-contract resume. No scheduling policy here."""
+    paused=False
+    with (path/"inference.lock").open("a+") as lock:
+        while True:
+            check()
+            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+            except BlockingIOError:wait(.5)
+        save(status="pausing",serviceState="draining")
+        drained()
+        while True:
+            check();request=control_request(path)
+            if not request:raise ValueError("Missing explicit compute control")
+            try:inst=exact_instance(lease)
+            except vast.TransientCloudUnavailable as error:
+                save(status="connection-delayed",serviceNotice=str(error));wait(vast.Client.STATUS_INTERVAL);continue
+            actual=inst.get("actual_status");desired=request["desired"]
+            stopped=actual=="stopped" and inst.get("intended_status")!="running" and inst.get("cur_state")!="scheduling"
+            if stopped:
+                # A sent but unconfirmed start can become billable at any
+                # moment. Keep the full-rate forecast until settled.
+                of=path/"compute-operation.json"
+                old_op=json.loads(of.read_text()) if of.exists() else {}
+                start_pending=desired=="running" and old_op.get("id")==request["id"] and old_op.get("outcome")!="rejected"
+                if not start_pending:save_compute_state(lease,inst,"stopped")
+                paused=True
+                if desired=="stopped":
+                    save(status="paused",serviceState="storage-only",connection=None,providerState=actual,serviceNotice="Previous resume failed; explicit resume required" if request.get("reason")=="resume-failed" else None)
+                    # No expensive provider polling while a confirmed stopped
+                    # disk waits overnight. The independent guardian keeps
+                    # checking the actual account/floor/provider deadline.
+                    while True:
+                        check();fresh=control_request(path)
+                        if fresh and fresh["desired"]!="stopped":break
+                        wait(1)
+                    continue
+            if desired=="running" and paused and actual=="running" and inst.get("ssh_host") and inst.get("ssh_port"):
+                save_compute_state(lease,inst,"running")
+                save(status="resuming",providerState=actual,serviceState="authenticating")
+                return inst
+            if desired=="stopped" and actual=="running" and not paused:
+                save(status="pausing",providerState=actual,serviceState="stopping-compute")
+            if desired=="running":
+                if not paused:raise ValueError("Resume requires verified stopped contract")
+                save(status="resuming",providerState=actual,serviceState="waiting-for-same-gpu",serviceNotice=None)
+            if actual in ("offline","unknown","exited") and desired=="running":
+                save(status="resume-blocked",providerState=actual,serviceNotice="Same contract host is unavailable; disk not replaced")
+                wait(vast.Client.STATUS_INTERVAL);continue
+            try:change_compute(lease,path,request,inst,check)
+            except vast.TransientCloudUnavailable as error:
+                save(status="connection-delayed",serviceNotice=str(error));wait(vast.Client.STATUS_INTERVAL);continue
+            opfile=path/"compute-operation.json"
+            op=json.loads(opfile.read_text()) if opfile.exists() else {}
+            if op.get("id")==request["id"] and op.get("outcome") in ("rejected","unconfirmed") and inst.get("intended_status")!=desired:
+                save(status="resume-blocked" if desired=="running" else "pause-blocked",providerState=actual,
+                     serviceNotice="Provider transition rejected or unconfirmed; verifying same contract, explicit request can retry")
+            wait(vast.Client.STATUS_INTERVAL)
+
+
+def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None):
+    ssh=transport["ssh"]
+    def progress(value):
+        if isinstance(value,dict):
+            local_attempt=path/"attempts"/state["currentAttempt"];local_attempt.mkdir(mode=0o700,parents=True,exist_ok=True)
+            atomic_json(local_attempt/("bootstrap-failure.json" if value["state"]=="failed" else "bootstrap-log.json"),value)
+            if value["state"]=="failed":save(bootstrapFailure=value)
+            else:save(bootstrapLog=value)
+        else:save(bootstrapState=value)
+    while True:
+        try:
+            initial=ready;ready=None
+            supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress,ready=initial)
+        except ComputePause:
+            # Drain existing requests before closing their shared transport.
+            def drained():
+                current=transport["ssh"]
+                with contextlib.suppress(OSError,subprocess.SubprocessError):
+                    subprocess.run(current[:-1]+["-O","exit",current[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
+            while True:
+                instance=wait_retained_compute(lease,path,base_check,lease.stop.wait,save,drained=drained)
+                try:
+                    conn=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"],senseNovaSocket=str(Path(control.name)/"s"))
+                    ssh=local_ssh(conn,settings);transport["ssh"]=ssh
+                    save(status="resuming",connection=conn)
+                    authenticated_shell(ssh,base_check,lease.stop.wait,setup_progress)
+                    # Re-arm the current shared financial deadline, which may
+                    # have tightened while this disk was paused.
+                    vast.arm_instance_cutoff(settings,instance,lease.read()["deadline"])
+                    checks="\n".join(state["sourceManifest"]["files"][name]+"  "+name for name in PUBLIC_BUNDLE)+"\n"
+                    checks+=state["sessionConfigSHA256"]+"  session-config.json\n"
+                    verified=public_setup(ssh,"cd "+shlex.quote(remote)+" && sha256sum -c -",base_check,lease.stop.wait,"retained source/config verification",setup_progress,checks.encode())
+                    save(sourceVerifiedAt=time.time(),sourceVerification=verified.decode(errors="replace"))
+                    attempt=uuid.uuid4().hex
+                    marker=public_setup(ssh,restart_marker_command(remote,attempt),base_check,lease.stop.wait,"retained worker restart",setup_progress)
+                    if marker.strip()!=b"resumed":raise vast.CloudUnavailable("Unexpected retained worker restart receipt")
+                    save(status="installing",currentAttempt=attempt,serviceState="reloading-retained-model",readiness=None)
+
+                    break
+                except (SSHHostFailure,RemoteSetupFailure,ValueError) as error:
+                    base_check()
+                    save(status="resume-blocked",serviceNotice=str(error))
+                    # A failed authenticated restart must not destroy qualified
+                    # artifacts or keep idle compute billed. Stop this exact
+                    # contract, then wait for a new explicit owner resume.
+                    with (path/"compute-control.lock").open("a+") as lock:
+                        fcntl.flock(lock,fcntl.LOCK_EX)
+                        request=dict(schema=1,id=uuid.uuid4().hex,desired="stopped",instanceId=instance["id"],requestedAt=time.time(),reason="resume-failed")
+                        atomic_json(path/"compute-control.json",request)
+                    continue
+
+
 def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
@@ -258,19 +495,24 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
     attempt=uuid.uuid4().hex
     path=sessions(data)/key;path.mkdir(mode=0o700,parents=True)
     profile=session_profile(offer_id,rate,seconds,disk,network)
-    state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt)
+    state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt,retainDiskControl=True)
     atomic_json(path/"session.json",state)
     lease=vast.Lease(settings,path)
-    def check():
+    def base_check():
         if lease.stop.is_set() or (path/"stop").exists() or vast.shared_stop_fact(settings):raise vast.CloudUnavailable("SenseNova session stopped")
         row=lease.read()
         if row and state.get("instanceId") is not None and (row.get("state")!="active" or row.get("id")!=state["instanceId"]):raise vast.CloudUnavailable("SenseNova rental no longer active")
         if row and time.time()>=row["deadline"]:
             planned=row.get("sessionDeadline") is not None and row["sessionDeadline"]<=row["deadline"]
             raise vast.CloudUnavailable("Explicit SenseNova session duration ended" if planned else "Verified provider/financial rental deadline reached")
+    def check():
+        base_check()
+        request=control_request(path)
+        if request and request["desired"]=="stopped" and state.get("readiness") and not state.get("repairableFailure"):
+            raise ComputePause()
     def save(**fields):
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
-    control=ssh=None
+    control=ssh=None;transport={}
     try:
         admitted=lease.create(dict(id=key),profile)
         save(status="leased",gpu=admitted["gpu"],rate=admitted["rate"],quoteId=admitted["quoteId"],quoteDetails=admitted.get("quoteDetails"))
@@ -291,24 +533,20 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         verified=public_setup(ssh,"cd "+shlex.quote(remote)+" && sha256sum -c -",check,lease.stop.wait,"public bootstrap source hashes",setup_progress,checks.encode())
         save(sourceVerifiedAt=time.time(),sourceVerification=verified.decode(errors="replace"))
         config=json.dumps(dict(contextTokens=context_tokens,qualifyPersistent=qualify_persistent)).encode()
+        save(sessionConfigSHA256=hashlib.sha256(config).hexdigest())
         save(setupPhase="public session configuration")
         public_setup(ssh,"cd "+remote+" && cat > session-config.json",check,lease.stop.wait,
                      "public session configuration",setup_progress,config)
         save(setupPhase="public model and runtime bootstrap")
-        def progress(value):
-            if isinstance(value,dict):
-                local_attempt=path/"attempts"/state["currentAttempt"];local_attempt.mkdir(mode=0o700,parents=True,exist_ok=True)
-                atomic_json(local_attempt/("bootstrap-failure.json" if value["state"]=="failed" else "bootstrap-log.json"),value)
-                if value["state"]=="failed":save(bootstrapFailure=value)
-                else:save(bootstrapLog=value)
-            else:save(bootstrapState=value)
-        supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress)
+        transport["ssh"]=ssh
+        run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress)
     except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
         save(status="stopping",reason=str(exc) or "Owner stopped session")
     except BaseException:
         save(status="failed",reason="SenseNova qualification failed")
         raise
     finally:
+        ssh=transport.get("ssh",ssh)
         if ssh and control:
             with contextlib.suppress(OSError,subprocess.SubprocessError):
                 subprocess.run(ssh[:-1]+["-O","exit",ssh[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
@@ -318,6 +556,232 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         save(status="released" if released else "release-pending",released=released)
     return key
 
+def process_record(pid):
+    """Stable PID identity, not a process-name substring."""
+    if type(pid) is not int or pid<=1:raise ValueError("Invalid process identity")
+    def field(name):
+        return subprocess.check_output(["/bin/ps","-ww","-p",str(pid),"-o",name+"="],text=True).strip()
+    created=field("lstart");command=field("command");status=field("stat")
+    if created!=field("lstart") or not command:raise ValueError("Process identity changed")
+    cwd=None
+    try:
+        rows=subprocess.check_output(["/usr/sbin/lsof","-a","-p",str(pid),"-d","cwd","-Fn"],text=True,stderr=subprocess.DEVNULL).splitlines()
+        cwd=next((line[1:] for line in rows if line.startswith("n")),None)
+    except (OSError,subprocess.SubprocessError):pass
+    return dict(pid=pid,created=created,command=command,status=status,cwd=cwd)
+
+
+def verified_legacy_scripts(controller,guardian,source):
+    # A matching argv alone cannot authorize retiring an unrelated Python
+    # process; prove the actual old scripts belong to the same pushed repo.
+    def script(record,name):
+        args=shlex.split(record["command"])
+        raw=next((x for x in args if Path(x).name==name),None)
+        if not raw:raise ValueError("Legacy script identity missing")
+        script=Path(raw)
+        if not script.is_absolute():
+            if not record.get("cwd"):raise ValueError("Legacy process working directory unavailable")
+            script=Path(record["cwd"])/script
+        return script.resolve()
+    c=script(controller,"remote_sensenova.py");g=script(guardian,"vast_compute.py")
+    if g.parent!=c.parent:raise ValueError("Legacy controller and guardian releases differ")
+    repo=c.parent.parents[1];commit=repair.git(repo,"rev-parse","HEAD")
+    manifest,contents=repair.verified_source(repo,commit,("remote_sensenova.py","vast_compute.py"))
+    if manifest["originSha256"]!=source["originSha256"] or any((c.parent/name).read_bytes()!=blob for name,blob in contents.items()):
+        raise ValueError("Legacy process scripts do not match exact pushed source")
+    return manifest
+
+
+def legacy_process_matches(record,role,data,path,state,row):
+    args=shlex.split(record["command"])
+    expected="remote_sensenova.py" if role=="controller" else "vast_compute.py"
+    if not args or "python" not in Path(args[0]).name.casefold():return False
+    script=next((i for i,arg in enumerate(args) if Path(arg).name==expected),None)
+    if script is None:return False
+    if role=="controller":
+        # Exact legacy invocation uses public controller script and the data
+        # path recorded by this session's owner. Contract PID comes from receipt.
+        return script+1<len(args) and Path(args[script+1]).resolve()==Path(data).resolve() and record["pid"]==row["controllerPid"]
+    return args[script+1:]==["guardian",str(Path(data)),str(path),row["label"]]
+
+
+def same_process(before,after):
+    return all(before[k]==after[k] for k in ("pid","created","command")) and before.get("cwd")==after.get("cwd")
+
+
+def freeze_legacy(record,check,inspect=process_record,send_signal=os.kill):
+    check()
+    if not same_process(record,inspect(record["pid"])):raise ValueError("Legacy process identity changed")
+    send_signal(record["pid"],signal.SIGSTOP)
+    while True:
+        current=inspect(record["pid"])
+        if not same_process(record,current):raise ValueError("Legacy process identity changed")
+        if "T" in current["status"]:return
+        check();time.sleep(.05)
+
+
+def takeover_legacy(lease,path,state,controller,guardian,check,*,inspect=process_record,send_signal=os.kill,expected=None):
+    """One-time migration from the pre-lifecycle code, whose finally always
+    destroys the rental. Old guardian remains live until new guard has proven
+    fresh account/contract ownership. No remote worker signals are sent."""
+    row=lease.read()
+    if row.get("retainDisk") or state.get("retainDiskControl"):raise ValueError("Not a pre-lifecycle session")
+    c=inspect(controller);g=inspect(guardian)
+    if expected and (not same_process(expected[0],c) or not same_process(expected[1],g)):raise ValueError("Legacy preflight process changed")
+    if controller==guardian or controller==os.getpid() or guardian==os.getpid():raise ValueError("Invalid distinct legacy process identities")
+    if not legacy_process_matches(c,"controller",lease.settings.data,path,state,row) or not legacy_process_matches(g,"guardian",lease.settings.data,path,state,row):
+        raise ValueError("Legacy process command does not match the exact session and lease")
+    receipt=path/"adoption.json";frozen=[];changed=False;committed=False
+    lockfile=path/"adoption.lock"
+    with lockfile.open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        check()
+        began=time.time()
+        atomic_json(receipt,dict(status="preparing",controller=controller,guardian=guardian,newController=os.getpid(),instanceId=row["id"],at=began))
+        try:
+            # Put a potentially interrupted freeze into rollback bookkeeping
+            # BEFORE signaling. The original independent guardian remains live.
+            frozen.append(c);freeze_legacy(c,check,inspect,send_signal)
+            check()
+            with (lease.settings.root/"rental-admission.lock").open("a+") as admission:
+                fcntl.flock(admission,fcntl.LOCK_EX)
+                check();current=lease.read()
+                if current["id"]!=row["id"] or current["controllerPid"]!=controller or current["state"]!="active":
+                    raise ValueError("Legacy lease ownership changed")
+                current.update(controllerPid=os.getpid(),retainDisk=True,diskGB=state["profile"]["diskGB"],computeState="running",
+                               quotedStorageCost=(current.get("quoteDetails") or {}).get("storage_cost"))
+                lease.write(current);changed=True
+            # Old guardian reads the now-new controller PID each iteration;
+            # it continues checking real balance during this overlap.
+            lease.start_guard(preserve_marker=True)
+            heartbeat=path/"guardian-ready.json"
+            while True:
+                check()
+                if lease.guardian.poll() is not None:raise RuntimeError("Replacement guardian exited before ownership verification")
+                if heartbeat.exists():
+                    h=json.loads(heartbeat.read_text())
+                    if (h.get("guardianPid")==lease.guardian.pid and h.get("controllerPid")==os.getpid() and
+                            h.get("instanceId")==row["id"] and h.get("label")==row["label"] and
+                            h.get("credit",0)>vast.FLOOR and h.get("verifiedAt",0)>=began and h.get("deadline",0)<=lease.read()["deadline"]+1e-6):break
+                time.sleep(.25)
+            # There is no guard-free interval: new guardian is billing-verified
+            # before the exact old guardian can be frozen/retired.
+            check();frozen.append(g);freeze_legacy(g,check,inspect,send_signal)
+            check()
+            if lease.guardian.poll() is not None:raise RuntimeError("Replacement guardian not alive")
+            for before in frozen:
+                current=inspect(before["pid"])
+                if not same_process(before,current) or "T" not in current["status"]:
+                    raise RuntimeError("Legacy process unexpectedly changed before guarded transfer")
+            atomic_json(receipt,dict(status="committed",controller=controller,guardian=guardian,newController=os.getpid(),
+                                        newGuardian=lease.guardian.pid,instanceId=row["id"],at=time.time()))
+            committed=True
+            # The old controller's finally destroys the contract, so only
+            # after committed guarded ownership retire these frozen local PIDs.
+            cleanup=[]
+            for before in frozen:
+                try:
+                    current=inspect(before["pid"])
+                    if not same_process(before,current) or "T" not in current["status"]:
+                        raise RuntimeError("Legacy process changed after guarded transfer")
+                    send_signal(before["pid"],signal.SIGKILL)
+                except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                    cleanup.append(dict(pid=before["pid"],error=type(error).__name__))
+            final=json.loads(receipt.read_text());final["cleanupPending"]=cleanup;atomic_json(receipt,final)
+            return final
+        except BaseException:
+            if not committed:
+                # Keep legacy ownership whenever the shared floor has not
+                # already made the lease terminal. No GPU operation to undo.
+                if lease.guardian and lease.guardian.poll() is None:
+                    lease.guardian.kill()
+                if changed:
+                    with (lease.settings.root/"rental-admission.lock").open("a+") as admission:
+                        fcntl.flock(admission,fcntl.LOCK_EX)
+                        current=lease.read()
+                        if current and current.get("state")=="active" and current["id"]==row["id"]:
+                            current["controllerPid"]=controller
+                            for name in ("retainDisk","diskGB","computeState","quotedStorageCost"):
+                                if name in row:current[name]=row[name]
+                                else:current.pop(name,None)
+                            lease.write(current)
+                for before in reversed(frozen):
+                    with contextlib.suppress(OSError,ValueError,subprocess.SubprocessError):
+                        if same_process(before,inspect(before["pid"])):send_signal(before["pid"],signal.SIGCONT)
+                atomic_json(receipt,dict(status="rolled-back",instanceId=row["id"],at=time.time()))
+            raise
+
+
+def adopt(data,key,controller,guardian):
+    """Explicit owner-requested one-time migration; preserve loaded worker."""
+    data=Path(data);settings=vast.Settings(data);key=check_id(key);path=sessions(data)/key
+    source,_=repair.source_bundle(__file__,PUBLIC_BUNDLE)
+    state=json.loads((path/"session.json").read_text());lease=vast.Lease(settings,path);row=lease.read()
+    if not row or row.get("state")!="active" or row.get("id")!=state.get("instanceId") or state.get("status")!="ready":
+        raise ValueError("Adoption requires the exact qualified ready contract")
+    if row.get("retainDisk") or state.get("retainDiskControl"):raise ValueError("Session already has retained-disk supervisor")
+    remote=REMOTE+"/"+key
+    control=tempfile.TemporaryDirectory(prefix="biome-sn-",dir="/tmp")
+    transport={};owned=False
+    def base_check():
+        current=lease.read()
+        if (lease.stop.is_set() or lease.marker.exists() or (path/"stop").exists() or vast.shared_stop_fact(settings)
+                or not current or current.get("state")!="active" or current.get("id")!=row["id"] or time.time()>=current["deadline"]):
+            raise vast.CloudUnavailable("Existing SenseNova contract no longer authorized")
+    def check():
+        base_check()
+        request=control_request(path)
+        if request and request["desired"]=="stopped" and state.get("readiness") and not state.get("repairableFailure"):raise ComputePause()
+    def save(**fields):
+        state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
+    def progress(phase,error):
+        if owned:save(setupPhase=phase,setupTransportDelay=error)
+    try:
+        base_check();expected=(process_record(controller),process_record(guardian))
+        legacy_source=verified_legacy_scripts(*expected,source)
+        inst=exact_instance(lease)
+        if inst.get("actual_status")!="running":raise ValueError("Existing GPU is not running")
+        conn=dict(ssh_host=inst["ssh_host"],ssh_port=inst["ssh_port"],senseNovaSocket=str(Path(control.name)/"s"))
+        ssh=local_ssh(conn,settings);transport["ssh"]=ssh
+        authenticated_shell(ssh,base_check,lease.stop.wait,progress)
+        # Read only the public installation files and existing readiness.
+        checks="\n".join(state["sourceManifest"]["files"][name]+"  "+name for name in PUBLIC_BUNDLE)+"\n"
+        public_setup(ssh,"cd "+shlex.quote(remote)+" && sha256sum -c -",base_check,lease.stop.wait,"legacy source verification",progress,checks.encode())
+        cfg=public_setup(ssh,"cd "+shlex.quote(remote)+" && cat session-config.json",base_check,lease.stop.wait,"legacy public config",progress)
+        config=json.loads(cfg)
+        if set(config)!={"contextTokens","qualifyPersistent"} or config["contextTokens"]!=state.get("contextTokens") or type(config["qualifyPersistent"]) is not bool:
+            raise ValueError("Legacy public configuration cannot be verified")
+        command="cd "+shlex.quote(remote)+' && test ! -f done && kill -0 "$(cat bootstrap.pid)" && bash -c "exec 3<>/dev/tcp/127.0.0.1/18777" && cat ready.json'
+        live=json.loads(public_setup(ssh,command,base_check,lease.stop.wait,"legacy loaded worker",progress))
+        if live!=state["readiness"] or live.get("event")!="ready" or live.get("mode")!=PACKED_MODE:
+            raise ValueError("Existing loaded model readiness differs from local receipt")
+        # No inference or remote start/stop has occurred. Transfer only the
+        # verified local controller/watchdog identities.
+        with (path/"inference.lock").open("a+") as exclusive:
+            while True:
+                base_check()
+                try:fcntl.flock(exclusive,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+                except BlockingIOError:lease.stop.wait(.5)
+            custody=takeover_legacy(lease,path,state,controller,guardian,base_check,expected=expected)
+            owned=True
+            save(retainDiskControl=True,controllerSourceManifest=source,legacyControllerSource=legacy_source,connection=conn,sessionConfigSHA256=hashlib.sha256(cfg).hexdigest(),
+                 adopted=custody,status="ready",serviceNotice=None)
+        run_lifecycle(lease,settings,path,state,state["currentAttempt"],remote,control,transport,base_check,check,save,progress,ready=live)
+    except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
+        if not owned:raise
+        save(status="stopping",reason=str(exc) or "Owner stopped session")
+    finally:
+        if transport.get("ssh"):
+            ssh=transport["ssh"]
+            with contextlib.suppress(OSError,subprocess.SubprocessError):
+                subprocess.run(ssh[:-1]+["-O","exit",ssh[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
+        control.cleanup()
+        if owned:
+            released=lease.finish()
+            save(status="released" if released else "release-pending",released=released)
+    return key
+
+
 class RemoteDecisionProvider:
     """The same predict(payload) contract as LocalDecisionProvider, through SSH only."""
     def __init__(self,data,session_id):
@@ -325,6 +789,15 @@ class RemoteDecisionProvider:
     def state(self):
         return json.loads((self.path/"session.json").read_text())
     def predict(self,payload):
+        state=self.state();request=control_request(self.path)
+        if state.get("status")!="ready" or (request and request["desired"]=="stopped"):
+            raise vast.CloudUnavailable("SenseNova compute is not ready")
+        with (self.path/"inference.lock").open("a+") as lock:
+            fcntl.flock(lock,fcntl.LOCK_SH)
+            request=control_request(self.path)
+            if request and request["desired"]=="stopped":raise vast.CloudUnavailable("SenseNova compute is paused or draining")
+            return self._predict(payload)
+    def _predict(self,payload):
         settings=vast.Settings(self.data);state=self.state();lease=json.loads((self.path/"vast-lease.json").read_text())
         if state.get("status")!="ready" or lease.get("state")!="active" or time.time()>=lease["deadline"] or vast.shared_stop_fact(settings) or (self.path/"stop").exists():
             raise vast.CloudUnavailable("No active authorized SenseNova shadow session")
@@ -369,11 +842,11 @@ def status(data):
     for f in sessions(data).glob("*/session.json"):
         try:
             j=json.loads(f.read_text())
-            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase") if k in j}
+            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase","providerState","serviceNotice","retainDiskControl") if k in j}
             receipt=f.parent/"vast-lease.json"
             if receipt.exists():
                 live=json.loads(receipt.read_text())
-                for k in ("deadline","sessionDeadline"):
+                for k in ("deadline","sessionDeadline","computeState","storageHourly","storageEstimate","computeVerifiedAt"):
                     if k in live:row[k]=live[k]
             rows.append(row)
         except (OSError,ValueError):continue
@@ -382,10 +855,16 @@ def status(data):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true")
+    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     args=parser.parse_args()
+    if args.adopt:
+        if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
+        signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
+        print(adopt(args.data,args.adopt,args.legacy_controller,args.legacy_guardian));return
+    if args.pause_compute or args.resume_compute:
+        print(json.dumps(request_compute(args.data,args.pause_compute or args.resume_compute,"stopped" if args.pause_compute else "running")));return
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
     print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent))
