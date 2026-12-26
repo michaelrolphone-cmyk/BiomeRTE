@@ -604,7 +604,7 @@
           <option value="rented-wan">Rented GPU — native Wan video-to-video (RGB, no Z-Image LoRA)</option>
         </select></label>
         <p class="muted">One rented video renderer at a time. Training and decision rentals can run independently.</p>
-        <p>Rented tests otherwise wait for the active rental to finish. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Production Wan uses the Z-Image stack on generated appearance anchors and its own model for motion. The direct RGB Wan comparison does not generate those anchors. The same LoRA stack applies on Mac fallback.</p>
+        <p>Rented video tests wait only for the active video renderer or unresolved budget admission. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Production Wan uses the Z-Image stack on generated appearance anchors and its own model for motion. The direct RGB Wan comparison does not generate those anchors. The same LoRA stack applies on Mac fallback.</p>
         <div id="media-ray-test" hidden>
           <label><input type="checkbox" id="media-video-ray-first"> Ray trace the captured scene before inference</label>
           <label>Ray quality <select id="media-video-ray-quality"><option value="photo">Photo quality</option><option value="video">Existing video quality</option></select></label>
