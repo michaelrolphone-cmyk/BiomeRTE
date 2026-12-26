@@ -83,7 +83,7 @@ class BootstrapTransport(unittest.TestCase):
             self.assertTrue((p/"done").exists());self.assertEqual((p/"runs").read_text().splitlines(),["started"])
     def test_lost_launch_ack_and_status_read_do_not_abort_work(self):
         import subprocess
-        ready=b'{"event":"ready","mode":"official-split-one-shot"}'
+        ready=b'{"event":"ready","mode":"official-embedded-persistent"}'
         values=[subprocess.TimeoutExpired("launch",30),subprocess.TimeoutExpired("read",30),b"running",ready,b"public setup completed"]
         progress=[]
         with patch("remote_sensenova.send",side_effect=values) as send:
@@ -118,5 +118,45 @@ class RemoteSenseNovaOwnerBoundary(unittest.TestCase):
             shadow.assert_called_once()
         self.assertEqual(self.call("/api/sensenova/rented")[0],200)
         self.assertEqual(self.call("/api/sensenova/shadow",body='{}',Origin="https://foreign.invalid")[0],403)
+
+
+class PackedIntegration(unittest.TestCase):
+    def test_shared_connection_keeps_honest_auth_and_destination(self):
+        row={"ssh_host":"fixture","ssh_port":22,"senseNovaSocket":"/tmp/owned-lease/s"}
+        with patch.object(vast,"ssh_args",return_value=["ssh","-o","StrictHostKeyChecking=accept-new","root@fixture"]):
+            args=remote.local_ssh(row,None)
+        self.assertEqual(args[-1],"root@fixture")
+        self.assertIn("StrictHostKeyChecking=accept-new",args)
+        self.assertIn("ControlMaster=auto",args)
+        self.assertEqual(args[args.index("-S")+1],row["senseNovaSocket"])
+
+    def test_transient_monitor_disconnect_is_not_exit_but_worker_exit_stops(self):
+        events=[]
+        seq=[vast.TransientCloudUnavailable("temporary"),b"serving",b"exited 17"]
+        with patch.object(remote,"send",side_effect=seq):
+            with self.assertRaisesRegex(vast.CloudUnavailable,"exited 17"):
+                remote.monitor_serving([], "/workspace/fixture",lambda:None,lambda _:None,lambda *args:events.append(args))
+        self.assertEqual([x[0] for x in events],["transport-delayed","serving"])
+
+    def test_bundle_has_native_byte_oracle_full_neutral_fixture_and_verified_worker(self):
+        import io,tarfile
+        with tarfile.open(fileobj=io.BytesIO(remote.bootstrap_bundle())) as archive:
+            names=set(archive.getnames())
+            self.assertEqual(names,set(remote.PUBLIC_BUNDLE))
+            fixture=json.load(archive.extractfile("tests/fixtures/sensenova_public_room_capacity.json"))
+            self.assertEqual(fixture["imageDimensions"],[360,640])
+            self.assertEqual(fixture["objectCount"],len(fixture["payload"]["state"]["objects"]))
+            self.assertEqual((fixture["objectCount"],fixture["physicalActionCount"]),(75,18))
+            self.assertNotIn("android",fixture["payload"]["state"])
+            self.assertEqual(set(fixture["payload"]["state"]["observedViews"]),{"room"})
+            boot=archive.extractfile("sensenova_remote_bootstrap.sh").read().decode()
+            self.assertLess(boot.index("native-byte-verification"),boot.index("persistent-worker-load"))
+            self.assertIn("unset SENSENOVA_DECISION_MAX_CTX",boot)
+            self.assertIn("qualifyPersistent",boot)
+
+    def test_reject_one_shot_readiness_and_synthetic_ssh_status(self):
+        old=b'{"event":"ready","mode":"official-split-one-shot"}'
+        with patch.object(remote,"send",side_effect=[b"",old]):
+            with self.assertRaises(ValueError):remote.await_bootstrap([], "/workspace/test",lambda:None,lambda _:None)
 
 if __name__=="__main__":unittest.main()

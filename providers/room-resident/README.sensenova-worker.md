@@ -1,0 +1,22 @@
+# SenseNova: a resident Q8 worker without a vendor fork
+
+## Contract and provenance
+
+Pinned native runtime: OpenSenseNova/SenseNova-Decision `6320962c3725325120cf174a84d2b77f2eb7ddbe`.
+Pinned weights: sensenova/SenseNova-Decision-4B-GGUF-Q8 `24011ff4d5b20d55bdca65e3febbade836070d24`.
+See its [upstream runtime instructions](https://huggingface.co/sensenova/SenseNova-Decision-4B-GGUF-Q8#quick-start).
+The public two-file CLI is the unmodified parity oracle; invoking it once per camera frame reloads the weights. The upstream one-file `--worker` accepts newline-delimited requests and keeps both language and projector weights resident. It does not retain prior request data. It allocates inference context according to each request's token count, not the 256K model maximum.
+
+The original BF16 combined file header (official revision `1630a643fa1cbee2545760ea240ca524f35e1031`) has 701 tensors, the exact union of the 403 quantized language/decision and 298 F16 projector tensors. The GGML logical shapes match (some serialized ranks have trailing unit dimensions). Original projector tensors are named `v.*` and `mm.*`. At the native source pin, `llama-model-loader.cpp` handles `qwen35.decision.embedded_mmproj=true` explicitly and the vision loader consumes the tensors from the same file. All 17 original `clip.*` values match the official projector's serialized values. Six namespaced projector identity fields are restored; tokenizer, decision heads, quantization metadata and model tensors remain the pinned Q8 version, not the BF16 version.
+
+The owner-owned packer verifies published source SHA256s, reads metadata only, copies both whole encoded tensor sections unchanged with correct aligned offsets, writes a deterministic combined file atomically, and refuses to overwrite an unrelated output. The native C++ oracle uses the upstream GGUF reader to compare the entire tensor inventory and bytes to both sources. No re-quantization, vendor patch, or speculative model conversion.
+
+## Qualification versus production
+
+The public benchmark compares stock split and packed output on identical inputs. It runs the split fixtures before opening the persistent service, preventing two models from competing for VRAM. It exercises the official routing question, two images that differ only in which side is red, and a generated full-size manual Room request. The latter comes from a new temporary default World, not the user's Room: 75 virtual objects, 18 physical action categories, body and appearance telemetry, and a 360×640 synthetic first-person JPEG. The fixture builder is in tests; it never opens a live database. The test reports actual input tokens, same-worker reuse, native process attribution and sampled VRAM, load and steady-state timings, and answer differences. A successful benchmark demonstrates transport/model compatibility, not that Sophia can brush her hair. A real action must be initiated by the owner and verified against changes in Room state. No Android or outside planner is used.
+
+A process-wide GPU memory number alone is insufficient. If the container cannot match the native PID to an NVML allocation, report GPU attribution unverified, never declare a proven CUDA smoke. Polling reports sampled peaks, not guaranteed instantaneous maximum allocations. An inference-only worker can be restarted after an explicit fault; never blindly replay a physical operation on reconnect. The Room's command ID and observed world receipt govern execution.
+
+## Startup reuse across rental sessions
+
+Reuse is safe for an exact compatible manifest, not just a GPU marketing name. Keep approved artifact bytes and manifests in the existing private local cache and move them via the existing authenticated transfer service; no paid storage service or permanent remote volume is required. Cache key should cover native source and owner integration commit, CUDA toolkit/glibc/libstdc++ ABI, compiler/build options and target SM(s), native executable and runtime library hashes, and both official input digests and packed artifact digest. Reject mismatches or incomplete transfers and build from the pinned sources on the current host. Verify hashes after transfer and one public vision receipt on new hardware. Include cold provisioning, build, model fetch, pack/check, process load, and warm inference as **separate** metrics when deciding between caching, redownload, or paid persistent disk.

@@ -1,4 +1,5 @@
 """Explicit, read-only SenseNova rental qualification. No resident action routing."""
+import tempfile
 import argparse,contextlib,fcntl,hashlib,io,json,os,shlex,signal,subprocess,tarfile,time,uuid
 from pathlib import Path
 import vast_compute as vast
@@ -9,6 +10,10 @@ REMOTE="/workspace/sensenova-decision"
 MODEL_REV="24011ff4d5b20d55bdca65e3febbade836070d24"
 RUNTIME_REV="6320962c3725325120cf174a84d2b77f2eb7ddbe"
 WEIGHT_BYTES=5174340224
+PACKED_MODE="official-embedded-persistent"
+PUBLIC_BUNDLE=("sensenova_remote_bootstrap.sh","sensenova_gguf_pack.py","sensenova_resident_worker.py",
+               "sensenova_qualify_worker.py","tests/fixtures/sensenova_public_room_capacity.json",
+               "tests/sensenova_gguf_check.cpp")
 PORT=18777
 
 def sessions(data):return Path(data)/"sensenova-decision"/"runs"
@@ -25,7 +30,10 @@ def session_profile(offer_id,rate,seconds,disk=20,network=10):
                 image=IMAGE,sessionSeconds=seconds,allowConcurrent=True,independentTarget=True)
 
 def local_ssh(inst,settings):
-    return vast.ssh_args(inst,settings)
+    args=vast.ssh_args(inst,settings)
+    if socket:=inst.get("senseNovaSocket"):
+        args=args[:-1]+["-o","ControlMaster=auto","-o","ControlPersist=yes","-S",socket,args[-1]]
+    return args
 
 def send(ssh,command,data=None,timeout=30,*,phase=None):
     """Diagnostics for public setup only; never include inference payload/error text."""
@@ -67,8 +75,8 @@ def authenticated_shell(ssh,check,wait,progress):
 def bootstrap_bundle():
     b=io.BytesIO()
     with tarfile.open(fileobj=b,mode="w") as tar:
-        for name in ("sensenova_remote_bootstrap.sh","sensenova_split_server.py"):
-            tar.add(Path(__file__).with_name(name),arcname=name,recursive=False)
+        for name in PUBLIC_BUNDLE:
+            tar.add(Path(__file__).parent/name,arcname=name,recursive=False)
     return b.getvalue()
 
 def bootstrap_launch_command(remote):
@@ -106,7 +114,7 @@ def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
             wait(2);continue
         if output.startswith(b"{"):
             receipt=json.loads(output)
-            if receipt.get("event")!="ready" or receipt.get("mode")!="official-split-one-shot":raise ValueError("Unexpected SenseNova readiness receipt")
+            if receipt.get("event")!="ready" or receipt.get("mode")!=PACKED_MODE:raise ValueError("Unexpected SenseNova readiness receipt")
             progress(dict(state="complete",publicBootstrapLog=public_log()))
             return receipt
         if output.startswith(b"failed ") or output==b"exited":
@@ -124,8 +132,29 @@ def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
             launch()
         wait(2)
 
-def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
+def monitor_serving(ssh,remote,check,wait,progress):
+    # SSH only, same lease. Confirm a terminal process state rather than discarding
+    # a usable worker for a transient disconnected session. No provider API polling.
+    cmd=("cd "+shlex.quote(remote)+" && if [ -f done ]; then printf 'exited '; cat done; "
+         'elif ! kill -0 "$(cat bootstrap.pid)" 2>/dev/null; then printf exited; '
+         "elif [ -f ready.json ]; then printf serving; else printf draining; fi")
+    last=None
+    while True:
+        check()
+        try:status=send(ssh,cmd,timeout=12,phase="persistent model supervision").decode().strip()
+        except vast.TransientCloudUnavailable as error:
+            status="transport-delayed"
+            if last!=status:progress(status,str(error))
+        else:
+            if status.startswith("exited"):raise vast.CloudUnavailable("SenseNova persistent service stopped ("+status+"); no Room action was replayed")
+            if status not in ("serving","draining"):raise ValueError("Invalid persistent service receipt")
+            if status!=last:progress(status,None)
+        last=status
+        wait(10)
+
+def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
+    if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
     path=sessions(data)/key;path.mkdir(mode=0o700,parents=True)
     profile=session_profile(offer_id,rate,seconds,disk,network)
@@ -138,12 +167,16 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
         if row and time.time()>=row["deadline"]:raise vast.CloudUnavailable("Approved SenseNova session ended")
     def save(**fields):
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
+    control=ssh=None
     try:
         admitted=lease.create(dict(id=key),profile)
         save(status="leased",gpu=admitted["gpu"],rate=admitted["rate"],quoteId=admitted["quoteId"],quoteDetails=admitted.get("quoteDetails"))
-        instance=lease.wait_ready(independent=True);ssh=local_ssh(instance,settings)
+        instance=lease.wait_ready(independent=True)
+        control=tempfile.TemporaryDirectory(prefix="biome-sn-",dir="/tmp")
+        conn=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"],senseNovaSocket=str(Path(control.name)/"s"))
+        ssh=local_ssh(conn,settings)
         save(status="installing",gpu=lease.read()["gpu"],rate=lease.read()["rate"],instanceId=instance["id"],
-             connection=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"]))
+             connection=conn)
         remote=REMOTE+"/"+key
         def setup_progress(phase,error):save(setupPhase=phase,setupTransportDelay=error)
         save(setupPhase="authenticated shell readiness")
@@ -151,7 +184,7 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
         save(setupPhase="public bootstrap bundle")
         public_setup(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",check,lease.stop.wait,
                      "public bootstrap bundle",setup_progress,bootstrap_bundle())
-        config=json.dumps(dict(contextTokens=context_tokens)).encode()
+        config=json.dumps(dict(contextTokens=context_tokens,qualifyPersistent=qualify_persistent)).encode()
         save(setupPhase="public session configuration")
         public_setup(ssh,"cd "+remote+" && cat > session-config.json",check,lease.stop.wait,
                      "public session configuration",setup_progress,config)
@@ -163,14 +196,18 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
             else:save(bootstrapState=value)
         receipt=await_bootstrap(ssh,remote,check,lease.stop.wait,progress)
         save(status="ready",readiness=receipt)
-        while True:
-            check();lease.stop.wait(1)
+        monitor_serving(ssh,remote,check,lease.stop.wait,lambda stage,detail:save(serviceState=stage,serviceNotice=detail))
     except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
         save(status="stopping",reason=str(exc) or "Owner stopped session")
     except BaseException:
         save(status="failed",reason="SenseNova qualification failed")
         raise
     finally:
+        if ssh and control:
+            with contextlib.suppress(OSError,subprocess.SubprocessError):
+                subprocess.run(ssh[:-1]+["-O","exit",ssh[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
+        if control:
+            with contextlib.suppress(OSError):control.cleanup()
         released=lease.finish()
         save(status="released" if released else "release-pending",released=released)
     return key
@@ -234,9 +271,10 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true")
-    parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,required=True)
+    parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,required=True);parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
+    parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     args=parser.parse_args()
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
-    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens))
+    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent))
 if __name__=="__main__":main()

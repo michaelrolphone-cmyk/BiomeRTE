@@ -1,0 +1,122 @@
+"""One explicit, public-fixture split vs packed CUDA qualification (no resident data).
+
+Run BEFORE starting the HTTP service, so the split and persistent engines never
+occupy the GPU together. Production service startup does not rerun this benchmark.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import math
+import statistics
+import struct
+import subprocess
+import sys
+import time
+import threading
+import zlib
+from pathlib import Path
+
+from sensenova_resident_worker import NativeWorker, gpu_snapshot
+
+
+def image(left):
+    w,h=256,128
+    colors=[b"\xf8\x0b\x15",b"\x0c\x13\xf2"]
+    if not left:colors.reverse()
+    scan=b"\0"+colors[0]*(w//2)+colors[1]*(w//2)
+    def chunk(k,data):
+        return struct.pack(">I",len(data))+k+data+struct.pack(">I",zlib.crc32(k+data)&0xffffffff)
+    png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(scan*h))+chunk(b"IEND",b"")
+    return {"state":{"eyeView":"frame"},"assets":{"frame":{"type":"image","format":"png",
+            "data_base64":base64.b64encode(png).decode()}},
+            "questions":{"side":{"type":"choice","instructions":"Which side of frame is red?",
+                                 "criteria":{"left":"The left side is red.","right":"The right side is red."}}}}
+
+
+def answer_diff(a,b):
+    if isinstance(a, bool) or isinstance(b,bool):
+        return (a==b and type(a) is type(b)),0.
+    if type(a) in (int,float) and type(b) in (int,float):
+        return math.isfinite(a) and math.isfinite(b),abs(a-b)
+    if isinstance(a,dict) and isinstance(b,dict) and a.keys()==b.keys():
+        items=[answer_diff(a[k],b[k]) for k in a]
+    elif isinstance(a,list) and isinstance(b,list) and len(a)==len(b):
+        items=[answer_diff(x,y) for x,y in zip(a,b)]
+    else:return a==b and type(a) is type(b),0.
+    return all(i[0] for i in items),max((i[1] for i in items),default=0.)
+
+
+def qualify(binary,language,projector,packed,route,room=None):
+    inputs=[("route",route,"review"),("side",image(True),"left"),("side",image(False),"right")]
+    if room is not None:
+        if room["kind"]!="synthetic-room-capacity-v1" or set(room["payload"]["state"]["observedViews"])!={"room"}:
+            raise ValueError("expected the bundled synthetic Room-only capacity fixture")
+        inputs.append((room["question"],room["payload"],room["expected"]))
+    before=gpu_snapshot(-1)
+    split=[];timings=[];digests=[];split_usage=[]
+    for key,req,expected in inputs:
+        wire=json.dumps(req,ensure_ascii=False).encode();digests.append(hashlib.sha256(wire).hexdigest())
+        start=time.monotonic()
+        out=subprocess.run([str(binary),str(language),str(projector)],input=wire,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        timings.append(time.monotonic()-start)
+        if out.returncode:
+            raise RuntimeError(f"official split public fixture {len(split)+1} failed with native exit {out.returncode}")
+        reply=json.loads(out.stdout);split.append(reply["answers"]);split_usage.append(reply.get("usage",{}))
+    worker=NativeWorker([binary,packed,"--worker"])
+    try:
+        loaded=gpu_snapshot(worker.process.pid)
+        rows=[]
+        for i in [*range(len(inputs)),1]:
+            k,req,expected=inputs[i]
+            monitor_stop=threading.Event(); mem=[]
+            def monitor():
+                while not monitor_stop.is_set():
+                    mem.append(gpu_snapshot(worker.process.pid))
+                    monitor_stop.wait(.5)
+            probe=threading.Thread(target=monitor,daemon=True);probe.start()
+            try:result=worker.infer(req)
+            finally:monitor_stop.set();probe.join()
+            a=result["answers"]
+            shape,max_diff=answer_diff(split[i],a)
+            rows.append({"fixtureSha256":digests[i],"expected":expected,
+                         "split":split[i][k]["choice"],"packed":a[k]["choice"],
+                         "decisionMatch":split[i][k]["choice"]==a[k]["choice"],
+                         "expectedMatch":a[k]["choice"]==expected,
+                         "sameStructureAndLabels":shape,"maxAbsNumericDiff":max_diff,
+                         "sampledProcessPeakMiB":max((p["usedMiB"] for snap in mem for p in snap["workerAllocations"]),default=None),
+                         "sampledDevicePeakMiB":max((p["deviceUsedMiB"] for snap in mem for p in snap["devices"]),default=None),
+                         "inputTokens":result.get("usage",{}).get("input_tokens"),"splitInputTokens":split_usage[i].get("input_tokens"),
+                         "identicalAnswers":split[i]==a,"splitSecondsIncludingLoad":timings[i],
+                         **result["providerMetrics"]})
+        final=gpu_snapshot(worker.process.pid)
+        # The Room fixture checks capacity and parity. Whether the model chose the
+        # intended physical decision is a separate quality result, not a hidden gate.
+        match=all(r["decisionMatch"] and r["sameStructureAndLabels"] for r in rows) and all(
+            r["expectedMatch"] for r in rows if room is None or r["fixtureSha256"]!=digests[3])
+        paidGPU=any(a["usedMiB"]>0 for snapshot in [loaded,final] for a in snapshot["workerAllocations"])
+        return {"mode":"split-vs-embedded","fixturePass":match,"gpuAttributionConfirmed":paidGPU,
+                "loadSeconds":worker.load_seconds,
+                "medianPackedWarmSeconds":statistics.median(r["wallSeconds"] for r in rows[1:]),
+                "sameWorkerAllCalls":len(set(r["workerInstance"] for r in rows))==1,
+                "allAnswersIdentical":all(r["identicalAnswers"] for r in rows),
+                "roomCapacity":({**{k:room[k] for k in ("kind","objectCount","physicalActionCount","imageDimensions")},
+                                 "expectedOperationMatched":rows[3]["expectedMatch"],"nativeInputTokens":rows[3]["inputTokens"]} if room else None),
+                "gpuBefore":before,"gpuLoaded":loaded,"gpuAfter":final,"results":rows}
+    finally:worker.close()
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    for key in ("upstream","language","projector","packed","receipt"):p.add_argument(key,type=Path)
+    p.add_argument("--room-fixture",type=Path,default=Path(__file__).parent/"tests/fixtures/sensenova_public_room_capacity.json")
+    args=p.parse_args()
+    sys.path.insert(0,str(args.upstream.resolve()))
+    from serve_sensenova_decision import ROUTING_EXAMPLE
+    r=qualify(args.upstream/"build/cuda/bin/sensenova-decision-infer",args.language,args.projector,args.packed,ROUTING_EXAMPLE,json.loads(args.room_fixture.read_text()))
+    temp=args.receipt.with_suffix(".tmp")
+    temp.write_text(json.dumps(r,sort_keys=True));temp.replace(args.receipt)
+    print(json.dumps({"fixturePass":r["fixturePass"],"gpuAttributionConfirmed":r["gpuAttributionConfirmed"],
+                      "sameWorkerAllCalls":r["sameWorkerAllCalls"],"loadSeconds":r["loadSeconds"],
+                      "medianPackedWarmSeconds":r["medianPackedWarmSeconds"]}))
+    sys.exit(0 if r["fixturePass"] and r["gpuAttributionConfirmed"] and r["sameWorkerAllCalls"] else 1)
