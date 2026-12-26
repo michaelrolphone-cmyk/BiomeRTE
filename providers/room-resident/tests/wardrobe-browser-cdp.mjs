@@ -13,5 +13,6 @@ try{
   await send('Emulation.setDeviceMetricsOverride',{width,height:820,deviceScaleFactor:1,mobile:true});
   await sleep(150);console.log(await evaluate('fixture.check('+width+')'));
  }
+ console.log('current selections',await evaluate('fixture.selection()'));
  console.log(await evaluate('fixture.choose()'));
 }finally{ws.close()}

@@ -1,5 +1,6 @@
 import {mountFit} from '../web/fit.js';
 const state=window.fixtureState,requests=[];
+const views=window.fixtureWardrobeStates;
 const get=id=>document.getElementById(id);
 const assert=(v,m)=>{if(!v)throw Error(m)};
 try{
@@ -28,8 +29,17 @@ try{
      assert(![...get('wardrobe-top').options].some(o=>o.value==='EclipseGymLeotard'),'one piece offered as top');
      return {width,buttons:buttons.length,tops:get('wardrobe-top').options.length,bottoms:get('wardrobe-bottom').options.length};
    },
+   selection(){
+     for(const [outfit,items] of Object.entries(views)){
+       state.outfit=outfit;state.wardrobeItems=items;fit.refresh();
+       for(const slot of ['top','bottom']){const menu=get('wardrobe-'+slot);assert(menu.value===(items.onePiece?'':items[slot]),'worn identity '+outfit+' '+slot);if(items.onePiece)assert(menu.selectedOptions[0].textContent.includes(items.label),'whole outfit not identified')}
+       assert(get('assist-items').disabled===items.onePiece,'whole replacement requires explicit pieces');
+     }
+     return Object.keys(views);
+   },
    async choose(){
      get('wardrobe-top').value='OatmealSweaterJeans';get('wardrobe-bottom').value='LagoonCropSkirt';
+     get('wardrobe-top').dispatchEvent(new Event('change'));get('wardrobe-bottom').dispatchEvent(new Event('change'));
      get('assist-items').click();await new Promise(r=>setTimeout(r,150));
      assert(requests.at(-1).path==='/api/style','native owner style route missing');
      assert(requests.at(-1).body.top==='OatmealSweaterJeans'&&requests.at(-1).body.bottom==='LagoonCropSkirt','wrong identity');

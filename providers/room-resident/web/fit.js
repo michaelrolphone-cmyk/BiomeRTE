@@ -388,6 +388,18 @@ function stylePanel(api,getState){
   const preset=$('#expression-name'),strength=$('#expression-strength');
   const inputs=new Map(),colors=new Map();
   let brush,signature,editing,pending=0,requests=Promise.resolve(),itemsOutfit;
+  function showWardrobeItems(items){
+    for(const [slot,labels] of [['top',items.tops],['bottom',items.bottoms]]){
+      const menu=$('#wardrobe-'+slot);
+      menu.replaceChildren(...Object.entries(labels).map(([key,label])=>new Option(label,key)));
+      if(items.onePiece){
+        const whole=new Option('Whole outfit: '+items.label,'');whole.disabled=true;menu.prepend(whole);menu.value='';
+      }else menu.value=items[slot];
+    }
+  }
+  function canApplyItems(){
+    $('#assist-items').disabled=!getState().wardrobeItems||$('#assist-outfit').disabled||!$('#wardrobe-top').value||!$('#wardrobe-bottom').value;
+  }
   function send(patch){
     pending++;
     status.textContent='Applying…';
@@ -576,11 +588,8 @@ function stylePanel(api,getState){
     $('#assist-outfit').onclick=()=>send({action:'assist_outfit',target:menu.value});
     const top=$('#wardrobe-top'),bottom=$('#wardrobe-bottom');
     const items=state.wardrobeItems;
-    if(items){
-      top.replaceChildren(...Object.entries(items.tops).map(([key,label])=>new Option(label,key)));
-      bottom.replaceChildren(...Object.entries(items.bottoms).map(([key,label])=>new Option(label,key)));
-      top.value=items.top;bottom.value=items.bottom;
-    }
+    if(items)showWardrobeItems(items);
+    top.onchange=bottom.onchange=canApplyItems;
     $('#assist-items').onclick=()=>send({action:'assist_items',top:top.value,bottom:bottom.value});
     for(const b of $('#outfits').children){
       const look=catalog['outfit_'+b.value.toLowerCase()]?.look;
@@ -615,12 +624,11 @@ function stylePanel(api,getState){
     const items=state.wardrobeItems;
     if(items&&itemsOutfit!==state.outfit){
       itemsOutfit=state.outfit;
-      $('#wardrobe-top').value=items.top;
-      $('#wardrobe-bottom').value=items.bottom;
+      showWardrobeItems(items);
       if(Object.hasOwn(state.wardrobe||{},state.outfit))$('#instant-outfit').value=state.outfit;
       $('#wardrobe-items-note').textContent=items.onePiece?items.label+'. Applying separate pieces replaces this outfit.':items.label;
     }
-    $('#assist-items').disabled=!items||$('#assist-outfit').disabled;
+    canApplyItems();
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
     for(const [id,active] of [['#outfits',state.outfit],['#hairstyles',state.hair],
