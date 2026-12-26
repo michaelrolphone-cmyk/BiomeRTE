@@ -150,9 +150,12 @@ class PackedIntegration(unittest.TestCase):
             self.assertNotIn("android",fixture["payload"]["state"])
             self.assertEqual(set(fixture["payload"]["state"]["observedViews"]),{"room"})
             boot=archive.extractfile("sensenova_remote_bootstrap.sh").read().decode()
-            self.assertLess(boot.index("native-byte-verification"),boot.index("persistent-worker-load"))
-            self.assertIn("unset SENSENOVA_DECISION_MAX_CTX",boot)
-            self.assertIn("qualifyPersistent",boot)
+            stage=archive.extractfile("sensenova_stage.py").read().decode()
+            self.assertIn("sensenova_stage.py",boot)
+            self.assertLess(stage.index('j.step("native-byte-verification"'),stage.index('j.event("persistent-worker-load"'))
+            self.assertRegex(stage,r"pop\(.*SENSENOVA_DECISION_MAX_CTX")
+            self.assertIn("qualifyPersistent",stage)
+            self.assertIn("sensenova_verify.cmake",names)
 
     def test_reject_one_shot_readiness_and_synthetic_ssh_status(self):
         old=b'{"event":"ready","mode":"official-split-one-shot"}'

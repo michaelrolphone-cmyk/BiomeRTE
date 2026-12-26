@@ -4,6 +4,7 @@ import argparse,contextlib,fcntl,hashlib,io,json,os,shlex,signal,subprocess,tarf
 from pathlib import Path
 import vast_compute as vast
 from mflux_jobs import atomic_json,check_id
+import sensenova_repair as repair
 
 IMAGE="nvidia/cuda:12.8.1-devel-ubuntu24.04"
 REMOTE="/workspace/sensenova-decision"
@@ -13,7 +14,16 @@ WEIGHT_BYTES=5174340224
 PACKED_MODE="official-embedded-persistent"
 PUBLIC_BUNDLE=("sensenova_remote_bootstrap.sh","sensenova_gguf_pack.py","sensenova_resident_worker.py",
                "sensenova_qualify_worker.py","tests/fixtures/sensenova_public_room_capacity.json",
-               "tests/sensenova_gguf_check.cpp")
+               "tests/sensenova_gguf_check.cpp","sensenova_verify.cmake","sensenova_stage.py")
+REPAIRABLE_STAGES={"native-cuda-build","native-verifier-build","pack-and-hash","native-byte-verification",
+                   "public-split-vs-packed-qualification","persistent-worker-load"}
+TRANSFER_STAGES={"prerequisites","source-checkout","pinned-model-fetch"}
+
+class RepairableStageFailure(vast.CloudUnavailable):
+    def __init__(self,receipt):self.receipt=receipt;super().__init__("Owned SenseNova stage failed: "+receipt["stage"])
+
+class SSHHostFailure(vast.CloudUnavailable):pass
+class RemoteSetupFailure(vast.CloudUnavailable):pass
 PORT=18777
 
 def sessions(data):return Path(data)/"sensenova-decision"/"runs"
@@ -39,7 +49,9 @@ def send(ssh,command,data=None,timeout=30,*,phase=None):
     """Diagnostics for public setup only; never include inference payload/error text."""
     try:r=subprocess.run(ssh+[command],input=data,capture_output=True,timeout=timeout)
     except (subprocess.TimeoutExpired,OSError) as exc:
-        if phase:raise vast.TransientCloudUnavailable(f"{phase}: transport {type(exc).__name__}") from None
+        if phase:
+            if isinstance(exc,(FileNotFoundError,PermissionError)):raise SSHHostFailure(f"{phase}: local SSH {type(exc).__name__}") from None
+            raise vast.TransientCloudUnavailable(f"{phase}: transport {type(exc).__name__}") from None
         raise
     if r.returncode:
         if not phase:raise vast.CloudUnavailable(f"Authenticated SenseNova SSH command failed (exit {r.returncode})")
@@ -54,7 +66,8 @@ def send(ssh,command,data=None,timeout=30,*,phase=None):
         definitive=("host key verification failed","remote host identification has changed","permission denied","no supported authentication methods","bad permissions","unprotected private key file")
         if r.returncode==255 and not any(x in diagnostic.casefold() for x in definitive):
             raise vast.TransientCloudUnavailable(message)
-        raise vast.CloudUnavailable(message)
+        if r.returncode==255:raise SSHHostFailure(message)
+        raise RemoteSetupFailure(message)
     return r.stdout
 
 def public_setup(ssh,command,check,wait,phase,progress,data=None):
@@ -79,24 +92,28 @@ def bootstrap_bundle():
             tar.add(Path(__file__).parent/name,arcname=name,recursive=False)
     return b.getvalue()
 
-def bootstrap_launch_command(remote):
+def bootstrap_launch_command(remote,attempt=None):
     # Do not background "cd && nohup" as a compound command: that shell
     # retains the SSH channel's descriptors. Redirect the entire child.
-    worker='if mkdir bootstrap-started 2>/dev/null; then printf "%s\n" "$$" > bootstrap.pid; exec bash sensenova_remote_bootstrap.sh > bootstrap.log 2>&1; fi'
+    env=""
+    if attempt is not None:
+        if not repair.ATTEMPT.fullmatch(attempt):raise ValueError("Invalid bootstrap attempt")
+        env="export BIOME_SENSENOVA_ATTEMPT="+shlex.quote(attempt)+"; "
+    worker='if mkdir bootstrap-started 2>/dev/null; then '+env+'printf "%s\n" "$$" > bootstrap.pid; exec bash sensenova_remote_bootstrap.sh > bootstrap.log 2>&1; fi'
     return "cd "+shlex.quote(remote)+" && { nohup bash -c "+shlex.quote(worker)+" >/dev/null 2>&1 </dev/null & }"
 
 def bootstrap_status_command(remote):
-    return ("cd "+shlex.quote(remote)+" && if [ -f ready.json ]; then cat ready.json; "
-            "elif [ -f done ]; then printf 'failed '; cat done; "
+    return ("cd "+shlex.quote(remote)+" && if [ -f done ]; then if [ -f repairable.json ]; then cat repairable.json; else printf 'failed '; cat done; fi; "
+            "elif [ -f ready.json ]; then cat ready.json; "
             'elif [ -s bootstrap.pid ]; then if kill -0 "$(cat bootstrap.pid)" 2>/dev/null; then printf running; else printf exited; fi; '
             "elif [ -d bootstrap-started ]; then printf launching; else printf not-started; fi")
 
-def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
+def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None,*,attempt=None):
     """One idempotent public setup job; lost SSH acknowledgement is not build failure."""
     transient=(subprocess.TimeoutExpired,OSError,vast.TransientCloudUnavailable)
     def launch():
         check()
-        try:send(ssh,bootstrap_launch_command(remote),phase="public bootstrap launch")
+        try:send(ssh,bootstrap_launch_command(remote,attempt),phase="public bootstrap launch")
         except transient:pass # inspect durable launch/exit/ready evidence
     def public_log():
         check()
@@ -114,6 +131,11 @@ def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
             wait(2);continue
         if output.startswith(b"{"):
             receipt=json.loads(output)
+            if receipt.get("schema")==1 and "stage" in receipt:
+                try:failure=repair.inspect_failure(receipt,attempt,REPAIRABLE_STAGES,TRANSFER_STAGES)
+                except repair.RepairRejected as error:raise vast.CloudUnavailable(str(error)) from None
+                progress(dict(state="failed",repairable=failure,publicBootstrapLog=public_log()))
+                raise RepairableStageFailure(failure)
             if receipt.get("event")!="ready" or receipt.get("mode")!=PACKED_MODE:raise ValueError("Unexpected SenseNova readiness receipt")
             progress(dict(state="complete",publicBootstrapLog=public_log()))
             return receipt
@@ -132,10 +154,10 @@ def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
             launch()
         wait(2)
 
-def monitor_serving(ssh,remote,check,wait,progress):
+def monitor_serving(ssh,remote,check,wait,progress,*,attempt=None):
     # SSH only, same lease. Confirm a terminal process state rather than discarding
     # a usable worker for a transient disconnected session. No provider API polling.
-    cmd=("cd "+shlex.quote(remote)+" && if [ -f done ]; then printf 'exited '; cat done; "
+    cmd=("cd "+shlex.quote(remote)+" && if [ -f done ]; then if [ -f repairable.json ]; then cat repairable.json; else printf 'exited '; cat done; fi; "
          'elif ! kill -0 "$(cat bootstrap.pid)" 2>/dev/null; then printf exited; '
          "elif [ -f ready.json ]; then printf serving; else printf draining; fi")
     last=None
@@ -146,24 +168,95 @@ def monitor_serving(ssh,remote,check,wait,progress):
             status="transport-delayed"
             if last!=status:progress(status,str(error))
         else:
+            if status.startswith("{"):
+                try:failure=repair.inspect_failure(json.loads(status),attempt,REPAIRABLE_STAGES,TRANSFER_STAGES)
+                except (ValueError,repair.RepairRejected) as error:raise vast.CloudUnavailable("Invalid owned worker failure receipt: "+str(error)) from None
+                raise RepairableStageFailure(failure)
             if status.startswith("exited"):raise vast.CloudUnavailable("SenseNova persistent service stopped ("+status+"); no Room action was replayed")
             if status not in ("serving","draining"):raise ValueError("Invalid persistent service receipt")
             if status!=last:progress(status,None)
         last=status
         wait(10)
 
+def apply_explicit_repair(ssh,remote,request,payload,check,wait,progress):
+    """Apply one immutable, attested repair transaction on this same rental."""
+    rid=request["requestId"];directory=remote+"/repairs/"+rid
+    manifest=repair.canon(repair.remote_manifest(request))
+    public_setup(ssh,"mkdir -p "+shlex.quote(directory)+" && cat > "+shlex.quote(directory+"/owned-repair.tar.part")+" && mv "+shlex.quote(directory+"/owned-repair.tar.part")+" "+shlex.quote(directory+"/owned-repair.tar"),
+                 check,wait,"verified repair archive",progress,payload)
+    public_setup(ssh,"cat > "+shlex.quote(directory+"/manifest.json.part")+" && mv "+shlex.quote(directory+"/manifest.json.part")+" "+shlex.quote(directory+"/manifest.json"),
+                 check,wait,"verified repair manifest",progress,manifest)
+    raw=public_setup(ssh,"cd "+shlex.quote(remote)+" && python3 -c "+shlex.quote(repair.REMOTE_APPLY)+" "+shlex.quote(rid)+" "+repair.sha(manifest),
+                     check,wait,"verified owned repair application",progress)
+    applied=json.loads(raw)
+    if applied.get("requestId")!=rid or applied.get("newAttempt")!=request["newAttempt"] or applied.get("sourceCommit")!=request["source"]["commit"] or applied.get("sourceVerified") is not True:
+        raise repair.RepairRejected("Remote repair application receipt does not match the explicit source")
+    return applied
+
+def await_explicit_repair(ssh,remote,path,check,wait,save,progress):
+    """Billable hold only for an attested owned stage. A git push alone cannot restart it."""
+    spool=path/"repair-requests";spool.mkdir(mode=0o700,exist_ok=True)
+    while True:
+        check()
+        for file in sorted(spool.glob("*/request.json")):
+            check();directory=file.parent;result=directory/"result.json"
+            if result.exists():continue
+            try:
+                state=json.loads((path/"session.json").read_text())
+                request,payload=repair.verify_request(directory,state,PUBLIC_BUNDLE)
+            except (KeyError,ValueError,OSError,tarfile.TarError) as error:
+                atomic_json(result,dict(status="rejected",reason=str(error),at=time.time()))
+                save(repairNotice=str(error));continue
+            atomic_json(result,dict(status="applying",requestId=request["requestId"],at=time.time()))
+            save(status="repairing",repairRequestId=request["requestId"],repairNotice=None)
+            try:
+                applied=apply_explicit_repair(ssh,remote,request,payload,check,wait,progress)
+            except SSHHostFailure:raise
+            except (repair.RepairRejected,RemoteSetupFailure,ValueError) as error:
+                check() # actual floor/stop always terminates, even during a repair
+                atomic_json(result,dict(status="rejected",reason=str(error),at=time.time()))
+                save(status="repair-needed",repairNotice=str(error));continue
+            atomic_json(result,dict(status="applied",receipt=applied,at=time.time()))
+            save(status="installing",sourceManifest=request["source"],currentAttempt=request["newAttempt"],
+                 appliedRepair=applied,repairNotice=None)
+            return request["newAttempt"]
+        wait(2)
+
+def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress):
+    """One lease; successful stage artifacts survive explicitly authorized repairs."""
+    while True:
+        check()
+        try:
+            receipt=await_bootstrap(ssh,remote,check,wait,progress,attempt=attempt)
+            save(status="ready",readiness=receipt,reason=None,repairableFailure=None)
+            def serving(stage,detail):
+                save(status="ready" if stage=="serving" else "connection-delayed",serviceState=stage,serviceNotice=detail)
+            monitor_serving(ssh,remote,check,wait,serving,attempt=attempt)
+        except RepairableStageFailure as error:
+            check()
+            state=json.loads((path/"session.json").read_text())
+            history=list(state.get("repairHistory",[]))+[error.receipt]
+            local_attempt=path/"attempts"/error.receipt["attempt"];local_attempt.mkdir(mode=0o700,parents=True,exist_ok=True)
+            atomic_json(local_attempt/"failure.json",error.receipt)
+            save(status="repair-needed",reason=str(error),repairableFailure=error.receipt,
+                 repairHistory=history,repairNotice="Existing rented instance retained; awaiting explicit verified committed repair.")
+            attempt=await_explicit_repair(ssh,remote,path,check,wait,save,setup_progress)
+
 def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
+    source_manifest,bundle=repair.source_bundle(__file__,PUBLIC_BUNDLE) # committed/pushed bytes, before any rental
+    attempt=uuid.uuid4().hex
     path=sessions(data)/key;path.mkdir(mode=0o700,parents=True)
     profile=session_profile(offer_id,rate,seconds,disk,network)
-    state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time())
+    state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt)
     atomic_json(path/"session.json",state)
     lease=vast.Lease(settings,path)
     def check():
         if lease.stop.is_set() or (path/"stop").exists() or vast.shared_stop_fact(settings):raise vast.CloudUnavailable("SenseNova session stopped")
         row=lease.read()
+        if row and state.get("instanceId") is not None and (row.get("state")!="active" or row.get("id")!=state["instanceId"]):raise vast.CloudUnavailable("SenseNova rental no longer active")
         if row and time.time()>=row["deadline"]:raise vast.CloudUnavailable("Approved SenseNova session ended")
     def save(**fields):
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
@@ -183,7 +276,10 @@ def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qu
         authenticated_shell(ssh,check,lease.stop.wait,setup_progress)
         save(setupPhase="public bootstrap bundle")
         public_setup(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",check,lease.stop.wait,
-                     "public bootstrap bundle",setup_progress,bootstrap_bundle())
+                     "public bootstrap bundle",setup_progress,bundle)
+        checks="\n".join(source_manifest["files"][name]+"  "+name for name in PUBLIC_BUNDLE)+"\n"
+        verified=public_setup(ssh,"cd "+shlex.quote(remote)+" && sha256sum -c -",check,lease.stop.wait,"public bootstrap source hashes",setup_progress,checks.encode())
+        save(sourceVerifiedAt=time.time(),sourceVerification=verified.decode(errors="replace"))
         config=json.dumps(dict(contextTokens=context_tokens,qualifyPersistent=qualify_persistent)).encode()
         save(setupPhase="public session configuration")
         public_setup(ssh,"cd "+remote+" && cat > session-config.json",check,lease.stop.wait,
@@ -191,12 +287,12 @@ def start(data,offer_id,rate,seconds,context_tokens=None,*,disk=20,network=10,qu
         save(setupPhase="public model and runtime bootstrap")
         def progress(value):
             if isinstance(value,dict):
+                local_attempt=path/"attempts"/state["currentAttempt"];local_attempt.mkdir(mode=0o700,parents=True,exist_ok=True)
+                atomic_json(local_attempt/("bootstrap-failure.json" if value["state"]=="failed" else "bootstrap-log.json"),value)
                 if value["state"]=="failed":save(bootstrapFailure=value)
                 else:save(bootstrapLog=value)
             else:save(bootstrapState=value)
-        receipt=await_bootstrap(ssh,remote,check,lease.stop.wait,progress)
-        save(status="ready",readiness=receipt)
-        monitor_serving(ssh,remote,check,lease.stop.wait,lambda stage,detail:save(serviceState=stage,serviceNotice=detail))
+        supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress)
     except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
         save(status="stopping",reason=str(exc) or "Owner stopped session")
     except BaseException:
@@ -263,7 +359,7 @@ def status(data):
     for f in sessions(data).glob("*/session.json"):
         try:
             j=json.loads(f.read_text())
-            rows.append({k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released") if k in j})
+            rows.append({k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase") if k in j})
         except (OSError,ValueError):continue
     return sorted(rows,key=lambda x:x.get("created",0),reverse=True)
 
