@@ -244,15 +244,33 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
     world.persist()
 
 
-def ready_provider(data):
-    """Discover an already-running worker. Never create, start, extend or repair a rental."""
+def ready_provider(data, *, now=None):
+    """Discover existing serving compute under the native local lease contract."""
+    import json
+    from pathlib import Path
     import remote_sensenova as remote
+    now = time.time() if now is None else now
+    # The budget guardian owns the actual stop. Do not query the rental API,
+    # create a provider, or interpret a model/action failure as an outage.
+    if (Path(data)/"vast-compute"/"budget-stop.json").exists():
+        return None
     for candidate in remote.status(data):
-        if candidate.get("status") == "ready" and not candidate.get("released"):
+        if candidate.get("status") != "ready" or candidate.get("released"):
+            continue
+        try:
             p = remote.RemoteDecisionProvider(data, candidate["id"])
             command = remote.control_request(p.path)
-            if not (p.path/"stop").exists() and (command or {}).get("desired") != "stopped":
+            state = p.state()
+            lease = json.loads((p.path/"vast-lease.json").read_text())
+            if (state.get("status") == "ready" and state.get("connection") and
+                not (p.path/"stop").exists() and (command or {}).get("desired") != "stopped" and
+                lease.get("state") == "active" and isinstance(lease.get("deadline"), (int,float)) and
+                now < lease["deadline"] and lease.get("computeState") in (None,"running")):
                 return p
+        except (OSError,ValueError,KeyError,TypeError):
+            # A missing or inconsistent local custody receipt cannot establish
+            # current provider availability. Another valid provider may exist.
+            continue
     return None
 
 

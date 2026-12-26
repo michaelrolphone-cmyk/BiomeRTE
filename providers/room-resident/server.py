@@ -1321,7 +1321,8 @@ class Handler(BaseHTTPRequestHandler):
                     if decision.get('action')=='select_portrait':
                         return self.reply(200,service.select_portrait(decision,time.time()))
                     result=w.style(decision,time.time(),cycle=service.cycle)
-                    service.epoch+=1
+                    import resident_sensorimotor
+                    resident_sensorimotor.style_changed(service,decision)
                 return self.reply(200,result)
             if get and p=='/api/thread':
                 with w.lock: thread=roll.thread(w.db,w.thread())

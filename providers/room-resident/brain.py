@@ -2062,7 +2062,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence'))
+    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','sensorimotorRouting'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2138,12 +2138,14 @@ def resident_learning_context(world,context,topic,depth):
 
 
 def resident_payload(config,observation,eyes,photo,screen,instance,service):
-    import resident_interface,thought_budget
+    import resident_interface,thought_budget,resident_sensorimotor
     if observation.get('sleepWindow'):
         import resident_dream
         return resident_dream.payload(config,observation,instance,getattr(service,'data',None),RESIDENT_DEPTHS['deep'][0])
     observation=resident_context(observation)
-    actions=dict(observation['available'],think=[],context_lookup=[])
+    routing=observation.get('sensorimotorRouting') or resident_sensorimotor.route(service)
+    observation['sensorimotorRouting']=routing
+    actions=dict(resident_sensorimotor.offered(observation['available'],routing),think=[],context_lookup=[])
     if observation.get('thinkingDepth')=='deep' or observation.get('learningPass'):
         actions['review_experience']=[]
     if observation.get('thinkingDepth')=='critical':
@@ -2164,11 +2166,12 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     template=resident_interface.read_system_prompt(data,default_resident_prompt(config))
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
+    guide+='\n'+resident_sensorimotor.guidance(routing)
     content=[]
     if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
             if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
-        if screen and 'phone' in actions:
+        if screen and ('phone' in actions or routing['mode']=='sensenova'):
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
     wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
     body=dict(model=instance,temperature=.69,stream=False,reasoning_effort=RESIDENT_DEPTHS[depth][0],thinking_budget_tokens=0 if depth=='quick' else wanted)
@@ -2943,7 +2946,7 @@ def loop(service):
     import queue
     import threading
     import uuid
-    import resident_dream, resident_nova, resident_spatial
+    import resident_dream, resident_nova, resident_spatial, resident_sensorimotor
     world=service.world
     world.autonomous_resident=True
     def night_at(now):
@@ -3001,7 +3004,11 @@ def loop(service):
                         nova_compute=getattr(service, 'sleep_compute', None))
                     return dict(observation=copy.deepcopy(obs),device=None,eyes=None,screen=None)
                 obs=world.observe(now)
-                device=world.device.current(now) if 'phone' in obs['available'] else None
+                routing=resident_sensorimotor.route(service,now)
+                obs["sensorimotorRouting"]=routing
+                obs["_ownerAppearanceRevision"]=getattr(service,"owner_appearance_revision",0)
+                service.brain["sensorimotorRouting"]=routing
+                device=world.device.current(now) if ('phone' in obs['available'] or (routing['mode']=='sensenova' and obs.get('phoneHeld') and world.device.live_observation())) else None
                 if device and 'android' not in obs:
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
@@ -3014,7 +3021,10 @@ def loop(service):
             with world.lock:
                 if interrupted(epoch,night,time.time()):
                     raise ValueError('Resident thought interrupted before inference')
-                review=(bundle.get("observation",{}).get("experienceReview") or {}).get("history") or {}
+                admitted=bundle.get("observation",{})
+                if not night and admitted["sensorimotorRouting"]["mode"]!=resident_sensorimotor.route(service,time.time())["mode"]:
+                    return False
+                review=(admitted.get("experienceReview") or {}).get("history") or {}
                 if "cursorAtSnapshot" in review and review["cursorAtSnapshot"]!=(world.s.get("residentMind") or {}).get("experienceCursor",0):return False
                 dispatched.update(bundle)
         try:
@@ -3110,6 +3120,12 @@ def loop(service):
             if memory_only:
                 note_decision.update(action='memory',target=decision.get('target',''))
             try:
+                # Revalidate routing at dispatch, not at inference completion.
+                # Independent notes, reviews, replies and goal proposals above
+                # survive rejection of a stale physical selection.
+                resident_sensorimotor.validate(decision.get('action'),observation.get('sensorimotorRouting'),
+                    resident_sensorimotor.route(service,now),
+                    appearance_changed=observation.get('_ownerAppearanceRevision',0)!=getattr(service,'owner_appearance_revision',0))
                 if context_query:
                     reference=decision.get('target')
                     if isinstance(reference,str) and reference.startswith('detail:'):
@@ -3156,6 +3172,7 @@ def loop(service):
                 elif decision['action']=='phone':
                     decision=world.resolve_media_decision(decision)
                     current=world.device.current(now) if world.device.live_observation() and (world.device.ui or {}).get('blocked')!='unavailable' else device
+                    resident_sensorimotor.validate_android_observation(device,current,decision)
                     decision['view']=android.decision_view(device,current,decision,resident=True)
                 if not memory_only and not review_only and not media_query and not context_query and decision['action'] in ('text','read'):
                     # Separate correspondence transport; preserve the actual

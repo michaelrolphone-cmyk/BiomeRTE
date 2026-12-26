@@ -1,0 +1,89 @@
+"""Dynamic resident action ownership. Native owner and SenseNova APIs are unchanged.
+
+Availability is the provider's active serving contract, not the current goal,
+selection result, occupied body, or availability of a particular observation.
+"""
+from copy import deepcopy
+import resident_sleep
+
+# These declare knowledge, preferences, digital configuration, correspondence,
+# or media production rather than directing a sensorimotor interaction.
+NON_MOTOR = {"think", "wait", "context_lookup", "review_experience", "review_progress",
+             "memory", "text", "read", "room_message", "room_read", "decision_assist",
+             "photo", "video", "media_status", "prefer_fit", "style_room"}
+
+def sensorimotor(action):
+    import sensenova_manual
+    return action in ("phone", "phone_result") or (
+        action not in NON_MOTOR and sensenova_manual.is_room_action(action))
+
+def route(service, now=None):
+    import resident_nova
+    if service is None:
+        return {"mode":"direct", "providerAvailable":False}
+    world = getattr(service, "world", None)
+    if world is not None and resident_sleep.asleep(world,now):
+        return {"mode":"sleep", "providerAvailable":False, "reason":"Sleep schedule; physical actions suspended"}
+    data = getattr(service, "data", None)
+    provider = resident_nova.ready_provider(data,now=now) if data is not None else None
+    return {"mode":"sensenova" if provider is not None else "direct",
+            "providerAvailable":provider is not None,
+            "reason":"An existing SenseNova provider is ready" if provider is not None else "No existing SenseNova provider is ready"}
+
+def offered(available, routing):
+    mode=(routing or {}).get("mode","direct")
+    return {k:deepcopy(v) for k,v in available.items()
+            if mode=="direct" or not sensorimotor(k)}
+
+def guidance(routing):
+    mode=(routing or {}).get("mode","direct")
+    if mode=="sensenova":
+        return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "
+                "Physical and Android observations remain evidence for your reasoning; they are not direct-control choices. "
+                "Use the optional novaGoal with a desired real outcome and relevant prerequisites when you choose to act physically or use Android. "
+                "The worker selects its own actions from current perceptions. Keep, revise, pause or end the last instruction as appropriate; "
+                "an action failure, busy worker, missing frame or yielded goal is not a provider outage. "
+                "Use the available direct reasoning, private Room correspondence, knowledge, preference, configuration and media operations normally. "
+                "This current routing and the offered operation schema supersede older descriptions of direct physical controls; no forced goal or retry.")
+    if mode=="direct":
+        return ("Current sensorimotor routing: no existing SenseNova provider is ready. "
+                "Use the actual offered direct body and Android operations if you choose; observe their present preconditions. "
+                "Do not assume that an existing SenseNova instruction has completed or is executing. "
+                "When the provider becomes ready, physical interaction routes through it again.")
+    return ""
+
+def validate(action, observed, current, *, appearance_changed=False):
+    """Reject stale unoffered proposals only; never discard independent cognition."""
+    if not sensorimotor(action):
+        return
+    was=(observed or {}).get("mode","direct")
+    mode=(current or {}).get("mode","direct")
+    if was!="direct" or mode!="direct":
+        raise ValueError("Direct physical/Android action was not available at observation or dispatch; use the current sensorimotor route.")
+    # Instant owner appearance changes do not cancel thought or goals. A body
+    # proposal that depends on the old geometry must instead be re-observed.
+    if appearance_changed and action!="phone":
+        raise ValueError("Appearance changed after the physical observation; the old body proposal was not executed.")
+
+def style_changed(service, decision):
+    """Instant wardrobe assistance changes observation revision, not thought epoch."""
+    if decision.get("action") in ("assist_outfit","assist_items"):
+        service.owner_appearance_revision = getattr(service,"owner_appearance_revision",0)+1
+    else:
+        service.epoch += 1
+
+
+def validate_android_observation(before, after, decision):
+    """Qwen raw coordinate proposals retain their observed screen provenance.
+
+    Owner direct input and the native SenseNova selection/receipt path use their
+    existing atomic validation, independent of the linguistic model's latency.
+    """
+    import phone_control as android
+    if decision.get("target") not in ("tap","hold","swipe"):
+        return
+    a=android.recovery_binding(before,decision);b=android.recovery_binding(after,decision)
+    if not a or not b or any(a[k]!=b[k] for k in ("package","surface","device")):
+        raise ValueError("The observed Android screen is no longer available for this coordinate proposal.")
+    if a["view"]!=b["view"] and not (a["layout"] and a["layout"]==b["layout"] and a["labels"]==b["labels"]):
+        raise ValueError("Android controls changed since observation; the stale coordinate proposal was not executed.")
