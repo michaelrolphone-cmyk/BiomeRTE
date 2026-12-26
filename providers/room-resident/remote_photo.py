@@ -205,8 +205,16 @@ def execute(jobs,job):
             history=path/"released-rentals";history.mkdir(exist_ok=True)
             dest=history/(str(row.get("id") or row["label"])+".json")
             if dest.exists() and json.loads(dest.read_text())!=row:raise ValueError("Prior rental receipt differs")
-            if not dest.exists():lease.receipt.replace(dest)
-            else:lease.receipt.unlink()
+            # Keep diagnostics from every paid attempt before a new owner
+            # request starts the same frozen photo.
+            if not dest.exists():atomic_json(dest,row)
+            attempt=history/dest.stem;attempt.mkdir(exist_ok=True)
+            for name in ("remote-run.log","photo-progress.json"):
+                old=path/name;copy=attempt/name
+                if old.is_file() and not copy.exists():shutil.copy2(old,copy)
+            atomic_json(attempt/"attempt.json",{k:job.get(k) for k in ("remoteFailure","photoProgress","transport","resultTransport","remoteLeaseSeconds","remoteComputeCostEstimate")})
+            lease.receipt.unlink()
+            jobs.change(key,remoteFailure=None,photoProgress=None,transport=None,resultTransport=None,remoteLeaseReleased=None)
             row=None
         if row and job.get("photoRentalLeaseRequestId")!=request:
             raise vast.CloudUnavailable("A different rental receipt is unresolved; preserving existing work")
@@ -240,7 +248,9 @@ def execute(jobs,job):
                 previous=jobs.read(key).get("photoProgress") or {}
                 # Preserve completed steps and peak readings through terminal output.
                 merged={**previous,**current}
-                if merged!=previous:jobs.change(key,photoProgress=merged,stage=merged["stage"],status="running" if merged["phase"] in ("denoise","decode","verifying-output","verified-output") else "waiting")
+                if merged!=previous:
+                    atomic_json(path/"photo-progress.json",merged)
+                    jobs.change(key,photoProgress=merged,stage=merged["stage"],status="running" if merged["phase"] in ("denoise","decode","verifying-output","verified-output") else "waiting")
             if receipt_raw.strip():
                 receipt=json.loads(receipt_raw)
                 if done.strip() and done.strip()!=b"0":raise ValueError("Rented still failed after output")
