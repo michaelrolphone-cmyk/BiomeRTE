@@ -214,7 +214,7 @@ def owner_route(verb, path):
     """An explicit allowlist. A new loopback route always starts private."""
     if verb == 'GET':
         if re.fullmatch(r'/api/view-capture/[a-f0-9]{32}',path):return 'owner'
-        if path=='/api/sensenova/rented' or re.fullmatch(r'/api/sensenova/command/[a-f0-9]{32}',path):return 'owner'
+        if path in ('/api/sensenova/rented','/api/sensenova/android') or re.fullmatch(r'/api/sensenova/(?:android/)?command/[a-f0-9]{32}',path):return 'owner'
         if path in ('/api/training','/api/training/compute','/api/training/rented-captions') or re.fullmatch(r'/api/training/(?:preview/[a-f0-9]{32}/[0-9]+|run/[a-f0-9]{32}/adapter)',path): return 'owner'
         if path in ('/api/roll?work=1','/api/lora','/api/lora/settings','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
         if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|controls|raw))?)?',path):
@@ -226,7 +226,7 @@ def owner_route(verb, path):
         if path=='/api/training/caption-prompt' or path in GET or re.fullmatch(r'/api/image/[1-9][0-9]{0,18}|/model/(rose|sage|indigo)\.glb', path):
             return 'owner'
     if verb=='POST' and (path=='/api/training/groups' or re.fullmatch(r'/api/training/groups/[a-f0-9]{32}(?:/members)?',path)):return 'owner'
-    if verb=='POST' and path in ('/api/sensenova/shadow','/api/sensenova/command'):return 'owner'
+    if verb=='POST' and path in ('/api/sensenova/shadow','/api/sensenova/command','/api/sensenova/android/command'):return 'owner'
     if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train','/api/training/compute','/api/training/caption-prompt','/api/training/recaption-all','/api/training/rented-captions') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/(?:stop|resume|cuda-runtime)',path)): return 'owner'
     if verb == 'POST' and path in ('/api/lora/browse','/api/lora/import','/api/lora/settings','/api/model-work-priority','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'

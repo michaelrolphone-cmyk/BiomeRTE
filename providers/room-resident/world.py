@@ -1148,9 +1148,16 @@ class World:
             return True
 
     def finish(self,now,error=None,*,pending_android=False):
-        self.record_tick(now)
         s=self.s
         a=s['residentPendingAndroid'] if pending_android else s['activity']
+        if a.get('manualAndroidCommand'):
+            import sensenova_android
+            sensenova_android.native_receipt(self,a,now,error,a.get('manualNativeReceipt'))
+            if pending_android:s.pop('residentPendingAndroid',None)
+            else:s['activity']=None
+            self.persist()
+            return
+        self.record_tick(now)
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
@@ -1564,12 +1571,17 @@ class World:
     def manual(self, data, now):
         with self.lock:
             if not self.s['paused']: raise ValueError('Use Take control for manual gestures')
+            if (self.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand'):raise ValueError('Wait for the current native Android input receipt')
             self.device.queue(data,now)
 
     def handset_disconnected(self, session, now):
         with self.lock,self.db:
             if not self.device.detach(session):return False
             self.phone_seen=None
+            manual_pending=self.s.get('residentPendingAndroid') or {}
+            if manual_pending.get('manualAndroidCommand'):
+                import sensenova_android
+                sensenova_android.recovery_event(self,manual_pending,now,'handset disconnected')
             a=self.s['activity']
             if a and a['action']=='phone' and a.get('autonomousResident'):
                 # Preserve the command and receipt lineage, freeing the body.
@@ -1590,7 +1602,7 @@ class World:
         """Resume an undispatched operation only when its original target remains valid."""
         s=self.s;dev=self.device;a=s.get('residentPendingAndroid')
         if not a or not dev.live_observation():return None
-        ui=dev.ui
+        ui=dev.ui;manual_nova=bool(a.get('manualAndroidCommand'))
         if ui.get('blocked')=='unavailable':return None
         if a.get('transportReceipt'):
             reason='Android recovered after input transport interruption; the intended effect is not confirmed'
@@ -1611,17 +1623,35 @@ class World:
                 dev.action_evidence.unresolved_recovery(a,ui,now,reason)
                 self.finish(now,reason,pending_android=True)
                 return None
-        if s['paused'] or dev.manual:return None
+        if (s['paused'] and not manual_nova) or dev.manual:return None
+        if manual_nova and not s['paused']:
+            if not a.get('issued'):self.finish(now,'Owner resumed resident before manual Android input',pending_android=True)
+            return None
         if a.get('manualIntervened'):
             self.finish(now,'Owner took manual control before replay; input not executed',pending_android=True)
             return None
+        if manual_nova:
+            import sensenova_android
+            try:
+                sensenova_android.safe_operation(ui,a['target'],a['input'])
+                if a.get('manualAndroidVisual') and a['view']!=ui['view']:
+                    raise ValueError('Grounded visual target changed')
+                if a.get('manualAndroidControl') and not android.matches_reviewed_control(ui,a['target'],a['input'],a['manualAndroidControl']):
+                    raise ValueError('Named Android control changed')
+            except ValueError:
+                a['notExecuted']=True
+                self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
+                return None
         if not android.recovery_rebind(a,ui):
             self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
             return None
         a.update(issued=True,bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryPending=False)
         event=dev.action_evidence.start(a,ui,now)
-        if event:purpose.resident_event(s,event)
-        resident_feed.dispatched(s,s.get('phoneTask'),a)
+        if manual_nova:
+            sensenova_android.dispatched(self,a,now)
+        else:
+            if event:purpose.resident_event(s,event)
+            resident_feed.dispatched(s,s.get('phoneTask'),a)
         self.persist()
         return dev.dispatch(a)
 
@@ -1632,24 +1662,27 @@ class World:
             self.tick(now)
             dev=self.device
             previous_ui=dev.ui
+            import sensenova_android
+            manual_record=sensenova_android.pending_row(self)
+            manual_nova=bool((self.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand') or (manual_record and manual_record.get('status') in ('pending-input','recovery-pending','awaiting-observation','dispatching')))
             event=dev.update(data,now)
-            if getattr(self,'autonomous_resident',False):
+            if getattr(self,'autonomous_resident',False) and not manual_nova:
                 import resident_experience
                 change=resident_experience.foreground_transition(previous_ui,dev.ui,self.s.get('activity'),now)
                 if change:
                     purpose.resident_event(self.s,change)
                     self.persist()
-            if event and getattr(self,'autonomous_resident',False):
+            if event and getattr(self,'autonomous_resident',False) and not manual_nova:
                 purpose.resident_event(self.s,event)
                 self.vault.experience('phone',event['observation'],event['confidence'],now)
                 self.persist()
-            if not getattr(self,'autonomous_resident',False):resident_feed.restore_assignment(self,now)
+            if not getattr(self,'autonomous_resident',False) and not manual_nova:resident_feed.restore_assignment(self,now)
             if (self.s.get('activity') or {}).get('autonomousResident') and self.s['activity']['action']=='phone' and dev.ui.get('blocked')=='unavailable':
                 self.s['activity']['recoveryPending']=True
                 self.s['residentPendingAndroid']=self.s['activity']
                 self.s['activity']=None
                 self.persist()
-            if self.s.get('residentPendingAndroid') and not self.s['paused']:
+            if self.s.get('residentPendingAndroid') and (not self.s['paused'] or (self.s['residentPendingAndroid'].get('manualAndroidCommand'))):
                 command=self.recovered_android(now)
                 return dict(command=command)
             a=self.s['activity']
@@ -1779,27 +1812,36 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
-                if a.get('autonomousResident') and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
+                if (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
                     # A proven pre-input transport failure is not a terminal receipt.
                     a['issued']=False
                     a['recoveryPending']=True
                     self.s['residentPendingAndroid']=a
+                    if a.get('manualAndroidCommand'):
+                        import sensenova_android
+                        sensenova_android.recovery_event(self,a,now,'proven before-input transport failure')
                     if not pending_android:self.s['activity']=None
                     self.persist()
                     return
-                if a.get('autonomousResident') and data.get('transportInterrupted') is True and data.get('uncertain') is True:
+                if (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('transportInterrupted') is True and data.get('uncertain') is True:
                     # Receive the transport receipt durably but wait for recovered observation.
                     a['transportReceipt']=True
                     a['recoveryPending']=True
                     self.s['residentPendingAndroid']=a
+                    if a.get('manualAndroidCommand'):
+                        import sensenova_android
+                        sensenova_android.recovery_event(self,a,now,'uncertain issued transport receipt')
                     if not pending_android:self.s['activity']=None
                     self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
                     self.persist()
                     return
-                if a.get('autonomousResident'):
+                if a.get('autonomousResident') or a.get('manualAndroidCommand'):
                     self.device.action_evidence.receipt(a,data,now)
                     if data.get('inputStarted') is False:a['notExecuted']=True
                 else:self.device.await_next=True
+            if k=='phone' and a.get('manualAndroidCommand'):
+                a['manualNativeReceipt']={key:data[key] for key in ('ok','inputStarted','uncertain','retryableBeforeInput','transportInterrupted') if key in data}
+                self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160],pending_android=pending_android)
