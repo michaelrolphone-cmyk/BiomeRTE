@@ -26,9 +26,13 @@ async function api(path,opts={}){
   return result;
 }
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
   const button=$('#view-capture'),status=$('#view-capture-status');
-  if(button.disabled)return;button.disabled=true;status.hidden=false;
+  if(button.disabled)return;
+  const generation=++viewCaptureGeneration;
+  clearTimeout(viewCaptureNoticeTimer);
+  button.disabled=true;status.hidden=false;
   const aspect=which==='phone'?9/16:view.aspect;
   const width=Math.max(16,16*Math.round(1024*Math.min(aspect,1)/16)),height=Math.max(16,16*Math.round(1024/Math.max(aspect,1)/16));
   const id=crypto.randomUUID().replaceAll('-','');
@@ -42,6 +46,13 @@ async function requestViewCapture(which,view){
     }
     if(receipt.status!=='ready')throw Error(receipt.error||'Capture did not complete');
     status.textContent=receipt.renderQueued?'Saved raw capture with depth and pose. Ray-trace queued.':('Saved raw capture with depth and pose. '+(receipt.error||'Ray-trace geometry unavailable.'));
+    // This is only the completed shutter acknowledgement. The gallery keeps
+    // the separate live rendering/processing state; failures remain visible.
+    if(receipt.renderQueued)viewCaptureNoticeTimer=setTimeout(()=>{
+      if(generation!==viewCaptureGeneration)return;
+      status.hidden=true;status.textContent='';
+      viewCaptureNoticeTimer=undefined;
+    },15000);
   }catch(e){status.textContent='Capture not confirmed: '+e.message}
   finally{button.disabled=false}
 }
