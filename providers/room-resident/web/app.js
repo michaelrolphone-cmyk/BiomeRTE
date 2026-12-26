@@ -1821,62 +1821,6 @@ async function screen(){
     await wait(phoneVisible()?250:(!source&&observing?120:900));
   }
 }
-function refreshTextiles(force=false){
-  const panel=$('#workshop');if(!panel?.open)return;
-  const stock=s?.textiles,select=$('#tx-inspect');
-  if(!stock){$('#tx-detail').textContent='No materials supplied yet.';return;}
-  const entries=[...stock.pieces,...stock.tools,...stock.seams],ids=entries.map(m=>m.id+(m.article?'*':'')).join(',');
-  if(select.dataset.ids!==ids){
-    const old=select.value;
-    select.replaceChildren(...entries.map(m=>new Option(m.id+(m.article?' · wardrobe':''),m.id)));
-    if(entries.some(m=>m.id===old))select.value=old;select.dataset.ids=ids;
-  }
-  const m=entries.find(m=>m.id===select.value);if(!m)return;
-  const fit=$('#tx-fit');fit.disabled=!m.material;
-  if(force||fit.dataset.piece!==m.id){
-    fit.dataset.piece=m.id;
-    for(const key of ['width','length','depth'])$('#tx-fit-'+key).value=m.fit?.[key]??1;
-    $('#tx-scale').value=m.fit?.scale??1;$('#tx-anchor').checked=m.fit?.anchoring!==false;
-  }
-  const xyz=p=>p?.map(x=>x.toFixed(3)).join(', ')||'awaiting measurement';
-  const seams=stock.seams.filter(t=>[t.a.id,t.b.id].includes(m.id));
-  const article=Object.values(s.constructedWardrobe||{}).find(a=>a.pieces.includes(m.id));
-  $('#tx-detail').textContent=m.material?
-    [m.material.name+' · '+m.material.color+' · '+m.material.pattern,
-     m.p?m.faces.length+' triangles · '+(1000*m.mass).toFixed(2)+' g · '+seams.length+' joins':'Awaiting renderer',
-     'Parent '+(m.parent||'original stock')+' · '+(m.anchor?.joint||'free'),
-     'Peak stretch '+(100*(m.tension||0)).toFixed(1)+'% · contact '+(Object.keys(m.contacts||{}).join(', ')||'none'),
-     ...(article?[(article.worn?'Wearing ':'Wardrobe ')+article.pieces.join(' + ')+' · '+(article.massKg*1000).toFixed(2)+' g']:[]),
-     'First vertex (m) '+xyz(m.p?.[0])].join('\n'):
-    m.a?[m.kind+' · '+m.a.id+' to '+m.b.id,'UV (m) '+xyz(m.a.uv)+' to '+xyz(m.b.uv),'Extension '+(1000*(m.strain||0)).toFixed(2)+' mm'].join('\n'):
-    [m.kind+' · XYZ (m) '+xyz(m.p),'Thread '+m.thread.toFixed(3)+' m',m.reading==null?'':'Tape '+(m.reading*100).toFixed(1)+' cm'].join('\n');
-  $('#tx-log').textContent=[stock.pieces.length+' pieces · '+stock.seams.length+' joins',
-    ...Object.entries(stock.holds).map(([k,r])=>k+' holding '+r.id),
-    ...stock.events.slice(-6).reverse().map(e=>e.kind+' '+(e.id||'')+' '+(e.pieces||[]).join(', '))].join('\n');
-}
-async function supplyTextiles(fitting){
-  const button=$(fitting?'#tx-fit':'#tx-add'),status=$('#tx-status');
-  const data=fitting?{kind:'fit',id:$('#tx-inspect').value,scale:+$('#tx-scale').value,
-    width:+$('#tx-fit-width').value,length:+$('#tx-fit-length').value,depth:+$('#tx-fit-depth').value,anchoring:$('#tx-anchor').checked}:
-    {kind:$('#tx-kind').value,quantity:+$('#tx-count').value,material:$('#tx-mat').value,
-     pattern:$('#tx-pattern').value,color:$('#tx-color').value,threadColor:$('#tx-color').value,width:$('#tx-width').value/100,length:$('#tx-length').value/100};
-  button.disabled=true;status.textContent='Saving…';
-  try{
-    await api('/api/textiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    status.textContent=fitting?'Piece settings saved.':'Supplies added to the room.';
-  }catch(error){status.textContent='Could not save. Check dimensions and any motion in progress. '+error.message;}
-  finally{button.disabled=false;}
-}
-if(!source&&$('#workshop')){
-  $('#tx-kind').onchange=()=>{
-    const bedding=$('#tx-kind').value==='bedding';
-    if(bedding||$('#tx-width').value==='150'&&$('#tx-length').value==='190'){
-      $('#tx-width').value=bedding?150:42;$('#tx-length').value=bedding?190:32;
-    }
-  };
-  $('#tx-add').onclick=()=>supplyTextiles(false);$('#tx-fit').onclick=()=>supplyTextiles(true);
-  $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
-}
 async function nextState(){
   s=await (await api('/api/state')).json();
   if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
@@ -1887,7 +1831,7 @@ async function watchOwner(){
     const start=performance.now();
     try{
       await nextState();
-      fit.refresh();refreshTextiles();
+      fit.refresh();
       refreshRig?.();
       refreshPhone();
       if(start-lastUI>(observing?1500:650)){
@@ -2073,7 +2017,7 @@ async function mount(){
     camera.updateWorldMatrix(true,false);
     scene.updateMatrixWorld();
     const [width,height]=source&&s.observer?observerDimensions(s.observer.aspect):[canvas.width,canvas.height];
-    const hit=observerCutaway(room.root,body,camera,()=>room.textiles.input(command,camera,scene)||ownerFabricInput(body,room.quiltPhysics,
+    const hit=observerCutaway(room.root,body,camera,()=>ownerFabricInput(body,room.quiltPhysics,
       {...command,width,height},camera,scene));
     if(hit||command.phase==='end')clothUntil=performance.now()+2200;
     return hit;
@@ -2101,16 +2045,6 @@ async function mount(){
   // Send body-relative measurements straight from the last solver step.
   // There is only one authoritative rig and no queue of stale readings.
   const vision=eyeFeedback();
-  let sendingTextiles=false;
-  async function senseTextiles(){
-    if(!source||sendingTextiles)return;
-    const packet=room.textiles.pending(s);if(!packet)return;
-    sendingTextiles=true;
-    try{
-      const response=await api('/api/textiles',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet)});
-      if((await response.json()).accepted)room.textiles.ack(packet.state.epoch,packet.state.seq);
-    }catch(e){console.warn(e);}finally{sendingTextiles=false;}
-  }
   let sendingQuilt=false;
   async function senseQuilt(){
     if(!source||sendingQuilt)return;
@@ -2126,7 +2060,7 @@ async function mount(){
     sensing=true;
     try{
       const before=performance.now();
-      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s),room.textiles.layer);
+      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s));
       metrics.senseMs=performance.now()-before;metrics.senses++;
       if(!reading&&!hair&&!tool&&!articulation)return;
       if(reading?.motorReport){
@@ -2393,7 +2327,7 @@ async function mount(){
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
-         s.toolContact||s.fabricOperation||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
+         s.toolContact||s.fabricOperation||room.quiltPhysics.awake()||!drawn||
          s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850)await solve();
       else drawn=s;
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
@@ -2405,13 +2339,13 @@ async function mount(){
       }
       let independent=false;
       if(s.portraitDigest)try{
-        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!s.fabric,room.textiles.shop);
+        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!s.fabric);
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
       if(changed||start-lastEye>1800)camera('eyes',start);
       if(!independent&&d)observe(d);
-      void sense(start);void senseQuilt();void senseTextiles();
+      void sense(start);void senseQuilt();
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
         saving=s.viewCapture.id;
@@ -2423,7 +2357,7 @@ async function mount(){
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const contact=s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric||s.fabricOperation||
-      s.toolContact||s.directArticulation||s.directExpression||room.quiltPhysics.awake()||room.textiles.awake();
+      s.toolContact||s.directArticulation||s.directExpression||room.quiltPhysics.awake();
     const cadence=contact?50:(active||s.observer)?85:180;
     await wait(Math.max(1,start+cadence-performance.now()));
   }
