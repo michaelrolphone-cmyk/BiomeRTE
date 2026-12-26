@@ -680,7 +680,7 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     import training_caption
     key=job["id"];path=jobs.folder(key)
     if jobs.read(key).get("stopRequested"):raise Stopped()
-    jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description")
+    jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description",imageAdmission="preparing")
     if scene_images is not None:
         images=[Path(f).read_bytes() for f in scene_images]
     elif job.get("transformKind")=="video":
@@ -713,6 +713,16 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     prompt=effective_prompt(combined,job.get("trigger",""),job.get("includeTrigger",True))
     return jobs.change(key,sceneDescription=description,prompt=prompt,stage="Scene described; waiting for MFLUX")
 
+def photo_resource_profile(job):
+    """Exact configuration fingerprint for the isolated photo subprocess."""
+    if job.get("transformKind")=="video":return None
+    from model_runtime import workload_profile
+    settings={k:job.get(k) for k in ("width","height","steps","strength","model","useControls","adapterStack","checkpointSteps","depthStrength","poseStrength")}
+    settings["snapshot"]=str(model_snapshot())
+    settings["promptBytes"]=len(job.get("prompt","").encode("utf-8"))
+    return workload_profile("photo",settings)
+
+
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
     if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
@@ -730,10 +740,10 @@ def render_result(jobs,job):
               "--image",str(path/"input.jpg"),"--strength",str(job["strength"]),"--depth",str(path/"depth.png"),"--pose",str(path/"pose.png"),
               "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
         for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
-        run_child(jobs,job,args,path);return
-    render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter)
+        run_child(jobs,job,args,path,resource_profile=photo_resource_profile(job));return
+    render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter,resource_profile=photo_resource_profile(job))
 
-def render_rgb_image(jobs,job,source,result,adapter):
+def render_rgb_image(jobs,job,source,result,adapter,*,resource_profile=None):
     path=jobs.folder(job["id"])
     prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
@@ -742,7 +752,7 @@ def render_rgb_image(jobs,job,source,result,adapter):
           "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(source),str(job["strength"]),
           "--mlx-cache-limit-gb","2","--no-exif","--output",str(result)]
     for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
-    run_child(jobs,job,args,path)
+    run_child(jobs,job,args,path,resource_profile=resource_profile)
 
 @contextlib.contextmanager
 def keyframe_session(jobs,job,adapter,check,*,pinned=None):
@@ -884,13 +894,15 @@ def worker(data,mode="normal"):
                     from model_runtime import ModelRuntime
                     def progress(event):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="waiting",stage="Waiting for existing inference or training and exclusive model memory")
+                        jobs.change(key,status="waiting",stage="Waiting for model memory or inference slot",imageAdmission="ready")
                     progress({})
                     # Actual local cached weights; no remote image service.
                     os.environ["HF_HUB_OFFLINE"]="1"
-                    with ModelRuntime().slot("image",progress=progress):
+                    runtime=ModelRuntime()
+                    with runtime.slot("image",progress=progress,resource_profile=photo_resource_profile(job)):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="running",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
+                        shared_image=any(r["pid"]==os.getpid() and r["kind"]=="image" and r["phase"]=="running" and r["shared"] for r in runtime.state())
+                        jobs.change(key,status="running",imageAdmission="shared" if shared_image else "consuming",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
                         render_result(jobs,job)
                 publish(jobs,job)
             except ModelSlotYield:
