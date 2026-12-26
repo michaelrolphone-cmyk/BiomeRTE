@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "profile": "strand-response-v3",
+  "profile": "strand-response-v2",
   "label": "Enrolled light blonde",
   "density": [
-    0.05,
-    0.16,
-    0.28
+    0.08,
+    0.19,
+    0.32
   ],
   "materials": {
     "fc844e0729aa196f3aec667ae9ff2f85f900890ea813a64eb396711988b3a334": {

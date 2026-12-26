@@ -24,8 +24,9 @@ async function loadCast(body,room,job,load) {
     const script=URL.createObjectURL(new Blob([pack.slice(p)],{type:'text/javascript'}));
     try {
       const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
-      // Legacy frozen renders retain the original source display pigment.
-      await body.loadPortrait(gltf,pack.slice(m,p),{...kit,roomHairPaletteProfile:job.hairOpticsProfile??null});
+      // Offline scene replay retains the original authored vertex buffers.
+      // Native Cycles applies the approved frozen pigment, never a second preview dye.
+      await body.loadPortrait(gltf,pack.slice(m,p),{...kit,roomHairPaletteProfile:null});
       room.usePrivateWardrobe('Portrait');
     } finally { URL.revokeObjectURL(script) }
   } else if(job.state.portrait) {
