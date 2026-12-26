@@ -77,6 +77,15 @@ def ssh_request(ssh,cmd,check,lease):
             raise ValueError("Rented still command exited "+str(result.returncode)+": "+result.stderr.decode(errors="replace")[-300:])
         return result.stdout
 
+def remote_partial_bytes(ssh,remote,size):
+    """Actual bytes written on the rented host; a failed sample is not a transfer failure."""
+    try:
+        r=subprocess.run(ssh+["cd "+shlex.quote(remote)+" && wc -c < bundle.tar.part"],capture_output=True,timeout=3)
+        n=int(r.stdout.strip())
+        if r.returncode==0 and 0<=n<=size:return n
+    except (OSError,ValueError,subprocess.TimeoutExpired):pass
+    return None
+
 def upload_bundle(ssh,remote,archive,sha,lease,check,progress):
     size=archive.stat().st_size
     q=shlex.quote(remote)
@@ -93,8 +102,14 @@ def upload_bundle(ssh,remote,archive,sha,lease,check,progress):
             stream.seek(offset)
             child=subprocess.Popen(ssh+["cd "+q+" && cat >> bundle.tar.part"],stdin=stream,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             try:
+                last=offset;next_sample=time.monotonic()
                 while child.poll() is None:
-                    check();lease.stop.wait(.5)
+                    check()
+                    if time.monotonic()>=next_sample:
+                        n=remote_partial_bytes(ssh,remote,size)
+                        if n is not None and n>last:progress(n,size,False);last=n
+                        next_sample=time.monotonic()+2
+                    lease.stop.wait(.5)
             finally:
                 if child.poll() is None:child.terminate();child.wait()
         if child.returncode not in (0,255):raise ValueError("Rented still upload exited "+str(child.returncode))
@@ -103,7 +118,7 @@ def upload_bundle(ssh,remote,archive,sha,lease,check,progress):
     call("if test -f bundle.sha256 && test \"$(cat bundle.sha256)\" = "+sha+"; then exit 0; fi; echo '"+sha+"  bundle.tar.part' | sha256sum -c - && tar -xf bundle.tar.part && printf '%s\\n' "+sha+" > bundle.sha256.tmp && mv bundle.sha256.tmp bundle.sha256")
     progress(size,size,True)
 
-def fetch_result(ssh,remote,path,receipt,lease,check):
+def fetch_result(ssh,remote,path,receipt,lease,check,progress=None):
     dest=path/"remote-photo.partial.png";meta=path/"remote-photo.partial.json"
     expected=receipt.get("bytes");sha=receipt.get("resultSHA256")
     if type(expected)!=int or expected<=0 or not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha):
@@ -118,13 +133,46 @@ def fetch_result(ssh,remote,path,receipt,lease,check):
             try:
                 while child.poll() is None:
                     check()
+                    if progress:progress(dest.stat().st_size,expected,False)
                     lease.stop.wait(.5)
             finally:
                 if child.poll() is None:child.terminate();child.wait()
         if dest.stat().st_size>expected:raise ValueError("Rented still grew while transferring")
         if child.returncode not in (0,255):raise ValueError("Rented still download exited "+str(child.returncode))
         if child.returncode or dest.stat().st_size<expected:lease.stop.wait(2)
+    if progress:progress(dest.stat().st_size,expected,False)
     return dest
+
+PHOTO_PHASES={"installing-runtime":"Installing native CUDA runtime","fetching-model":"Downloading pinned Z-Image weights","model-ready":"Pinned model ready","loading-model":"Loading native model and ordered adapters","encoding":"Encoding image and prompt","denoise":"Rented Z-Image denoising","decode":"Decoding final latents","verifying-output":"Verifying native still output","verified-output":"Downloading verified still output"}
+
+def native_progress(raw,log):
+    try: value=json.loads(raw)
+    except (ValueError,TypeError):value={}
+    if not isinstance(value,dict) or value.get("phase") not in PHOTO_PHASES:return {}
+    phase=value["phase"];result={"phase":phase,"stage":PHOTO_PHASES[phase]}
+    n,total=value.get("stepsCompleted"),value.get("totalSteps")
+    if type(n)==type(total)==int and 0<=n<=total:
+        result.update(stepsCompleted=n,totalSteps=total)
+    for key in ("memory","memoryBeforeEncoderRelease","memoryBeforeTransformerRelease"):
+        if isinstance(value.get(key),dict):
+            result[key]={k:v for k,v in value[key].items() if k in ("activeBytes","cacheBytes","peakBytes","gpuUsedMiB","gpuFreeMiB","gpuTotalMiB") and type(v)==int and v>=0}
+    for key in ("textEncoderReleased","transformerReleased","nativeFailed"):
+        if type(value.get(key))==bool:result[key]=value[key]
+    if phase=="fetching-model":
+        counts=re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log)
+        if counts:
+            n,total=map(int,counts[-1])
+            if 0<=n<=total:result["stage"]+=f" ({n}/{total} files)"
+    return result
+
+def failure_reason(log,exit_code):
+    # Preserve recognized native allocator facts without copying arbitrary
+    # third-party stderr (which could contain prompts or credentials).
+    if b"cudaMallocAsync" in log and b"out of memory" in log.lower():
+        return f"Native rented still exited {exit_code}: CUDA cudaMallocAsync out of memory; retained remote-run.log"
+    if b"Cache thrashing is happening" in log:
+        return f"Native rented still exited {exit_code}: native CUDA cache thrashing; retained remote-run.log"
+    return f"Native rented still exited {exit_code} without a verified image; retained remote-run.log"
 
 def recover_result(jobs,job):
     path=jobs.folder(job["id"]);receipt=json.loads((path/"remote-photo-receipt.json").read_text())
@@ -183,20 +231,27 @@ def execute(jobs,job):
         while True:
             check()
             ssh_retry(ssh,"cd "+remote+" && nohup bash -c "+shlex.quote(launch)+" >> run.log 2>&1 </dev/null &")
-            raw=ssh_retry(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\\nROOM_EXIT\\n'; cat done 2>/dev/null || true; printf '\\nROOM_PHOTO\\n'; cat photo-result-receipt.json 2>/dev/null || true")
-            log,tail=raw.rsplit(b"\nROOM_EXIT\n",1);done,receipt_raw=tail.rsplit(b"\nROOM_PHOTO\n",1)
+            raw=ssh_retry(ssh,"cd "+remote+"; tail -c 16000 run.log 2>/dev/null; printf '\\nROOM_EXIT\\n'; cat done 2>/dev/null || true; printf '\\nROOM_PROGRESS\\n'; cat photo-progress.json 2>/dev/null || true; printf '\\nROOM_PHOTO\\n'; cat photo-result-receipt.json 2>/dev/null || true")
+            log,tail=raw.rsplit(b"\nROOM_EXIT\n",1);middle,receipt_raw=tail.rsplit(b"\nROOM_PHOTO\n",1)
+            done,progress_raw=middle.rsplit(b"\nROOM_PROGRESS\n",1)
             (path/"remote-run.log").write_bytes(log)
+            current=native_progress(progress_raw,log)
+            if current:
+                previous=jobs.read(key).get("photoProgress") or {}
+                # Preserve completed steps and peak readings through terminal output.
+                merged={**previous,**current}
+                if merged!=previous:jobs.change(key,photoProgress=merged,stage=merged["stage"],status="running" if merged["phase"] in ("denoise","decode","verifying-output","verified-output") else "waiting")
             if receipt_raw.strip():
                 receipt=json.loads(receipt_raw)
                 if done.strip() and done.strip()!=b"0":raise ValueError("Rented still failed after output")
-                out=fetch_result(ssh,remote,path,receipt,lease,check)
+                out=fetch_result(ssh,remote,path,receipt,lease,check,lambda received,total,verified:jobs.change(key,stage="Downloading verified still output",resultTransport=dict(bytesReceived=received,bytesTotal=total,verified=verified)))
                 verify_receipt(path,manifest,receipt,out)
                 atomic_json(path/"remote-photo-receipt.json",receipt)
                 out.replace(path/"result.png");(path/"remote-photo.partial.json").unlink(missing_ok=True)
                 jobs.change(key,executionBackend="rented",actualPhotoBackend="rented-cuda",remotePhotoVerified=True,
-                            remoteDurationSeconds=round(time.time()-started,2),stage="Rented still verified on Mac")
+                            remoteDurationSeconds=round(time.time()-started,2),resultTransport=dict(bytesReceived=receipt["bytes"],bytesTotal=receipt["bytes"],verified=True),stage="Rented still verified on Mac")
                 return
-            if done.strip():raise ValueError("Native rented still exited "+done.decode().strip()+" without a verified image; retained remote-run.log")
+            if done.strip():raise ValueError(failure_reason(log,done.decode().strip()))
             lease.stop.wait(2)
     finally:
         if lease.read() and lease.read().get("state")!="released":

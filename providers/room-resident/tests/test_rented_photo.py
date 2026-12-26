@@ -145,3 +145,28 @@ class RentedStill(unittest.TestCase):
         with patch.object(remote_photo.subprocess,"run",return_value=subprocess.CompletedProcess([],1,b"",b"real failure")) as run:
             with self.assertRaisesRegex(ValueError,"real failure"):remote_photo.ssh_request(["ssh"],"cmd",lambda:None,lease)
             self.assertEqual(run.call_count,1)
+
+    def test_native_progress_distinguishes_model_download_actual_denoise_and_oom(self):
+        progress=remote_photo.native_progress(b'{"phase":"fetching-model"}',b"Fetching 21 files:  100% 21/21 [00:00]")
+        self.assertIn("21/21 files",progress["stage"]);self.assertNotIn("stepsCompleted",progress)
+        progress=remote_photo.native_progress(b'{"phase":"denoise","stepsCompleted":1,"totalSteps":5,"memory":{"peakBytes":123,"ignored":"private"},"textEncoderReleased":true}',b"")
+        self.assertEqual(progress["stepsCompleted"],1);self.assertEqual(progress["memory"],{"peakBytes":123})
+        self.assertTrue(progress["textEncoderReleased"])
+        self.assertEqual(remote_photo.native_progress(b'{"phase":"unknown"}',b""),{})
+        self.assertNotIn("stepsCompleted",remote_photo.native_progress(b'{"phase":"denoise","stepsCompleted":6,"totalSteps":5}',b""))
+        self.assertIn("cudaMallocAsync out of memory",remote_photo.failure_reason(b"RuntimeError: cudaMallocAsync failed: out of memory",1))
+        self.assertNotIn("private",remote_photo.failure_reason(b"private provider failure",1))
+
+    def test_upload_reports_actual_remote_partial_before_final_verification(self):
+        if not shutil.which("sha256sum"):self.skipTest("requires sha256sum")
+        archive=self.folder/"fixture.tar"
+        manifest,count,size,sha=remote_photo.build_bundle(self.folder,self.job,None,archive,lambda:None)
+        remote=self.data/"slow-remote";remote.mkdir()
+        script=self.data/"slow-ssh.py"
+        script.write_text("import sys,subprocess,time,os\ncmd=sys.argv[-1]\nif 'cat >> bundle.tar.part' not in cmd:sys.exit(subprocess.call(['bash','-c',cmd]))\nroot=cmd.split(' && ')[0][3:];root=__import__('shlex').split(root)[0]\nwith open(os.path.join(root,'bundle.tar.part'),'ab',buffering=0) as out:\n while True:\n  chunk=sys.stdin.buffer.read(4096)\n  if not chunk:break\n  out.write(chunk);time.sleep(.15)\n")
+        import sys
+        samples=[]
+        remote_photo.upload_bundle([sys.executable,str(script)],str(remote),archive,sha,Mock(stop=threading.Event()),lambda:None,lambda *args:samples.append(args))
+        self.assertTrue(any(0<n<total and not verified for n,total,verified in samples),samples)
+        self.assertEqual(samples[-1],(size,size,True))
+        self.assertEqual((remote/"bundle.tar.part").read_bytes(),archive.read_bytes())

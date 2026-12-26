@@ -375,7 +375,11 @@ class PhotoJobs(Jobs):
                     metrics["secondsPerFrame"]=round(seconds,1)
                 if times:metrics["lastFrameAt"]=times[-1]
             except OSError:pass
-        if result["status"]=="running":
+        if not video and result.get("executionBackend")=="rented":
+            progress=result.get("photoProgress") or {}
+            if type(progress.get("stepsCompleted"))==type(progress.get("totalSteps"))==int:
+                metrics.update(denoiseCompleted=progress["stepsCompleted"],denoiseTotal=progress["totalSteps"])
+        elif result["status"]=="running":
             try:
                 log=folder/("remote-run.log" if result.get("executionBackend")=="rented" else "run.log")
                 with log.open("rb") as f:

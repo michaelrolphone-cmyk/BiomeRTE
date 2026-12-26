@@ -33,7 +33,7 @@ def merge_residuals(model,latents,t,sigmas,text,controls):
         for key,value in samples.items():merged[key]=merged[key]+value if key in merged else value
     return merged
 
-def generate(model,args):
+def generate(model,args,*,lifecycle=None):
     import mlx.core as mx
     from mflux.models.common.config.config import Config
     from mflux.models.common.latent_creator.latent_creator import Img2Img,LatentCreator
@@ -50,13 +50,16 @@ def generate(model,args):
     mx.eval(latents,text);mx.clear_cache()
     controls=encode_prepared_hints(model.vae,[(args.depth,args.depth_strength),(args.pose,args.pose_strength)],
                                    config.width,config.height,model.controlnet.config.control_in_dim)
+    if lifecycle is not None:lifecycle.call_before_loop(seed=args.seed,prompt=args.prompt,latents=latents,config=config)
     for t in config.time_steps:
         merged=merge_residuals(model,latents,t,config.scheduler.sigmas,text,controls)
         noise=model.transformer(timestep=t,x=latents,cap_feats=text,sigmas=config.scheduler.sigmas,controlnet_block_samples=merged)
         latents=config.scheduler.step(noise=noise,timestep=t,latents=latents)
         mx.eval(latents)
         del merged,noise
+        if lifecycle is not None:lifecycle.call_in_loop(t=t,seed=args.seed,prompt=args.prompt,latents=latents,config=config,time_steps=config.time_steps)
     del controls,text
+    if lifecycle is not None:lifecycle.call_after_loop(seed=args.seed,prompt=args.prompt,latents=latents,config=config)
     mx.clear_cache()
     latents=ZImageLatentCreator.unpack_latents(latents,config.height,config.width)
     decoded=VAEUtil.decode(vae=model.vae,latent=latents,tiling_config=model.tiling_config)

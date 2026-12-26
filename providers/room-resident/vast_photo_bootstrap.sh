@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 trap 'rc=$?; echo "$rc" > done.tmp; mv done.tmp done' EXIT
+printf '%s\n' '{"phase":"installing-runtime"}' > photo-progress.tmp
+mv photo-progress.tmp photo-progress.json
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl libgl1 libglib2.0-0t64 >/dev/null
