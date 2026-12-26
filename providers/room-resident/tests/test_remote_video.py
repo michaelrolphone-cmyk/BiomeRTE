@@ -35,6 +35,44 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(local["videoBackend"],"rented-cuda");self.assertEqual(local["actualVideoBackend"],"local")
         self.assertIn("fixture budget",local["remoteFailure"]);self.assertEqual(local["status"],"queued")
         self.assertEqual((self.jobs.folder(self.key)/"original.mp4").read_bytes(),b"fixture source")
+    def test_completed_remote_frames_finalize_same_job_without_rental_or_model(self):
+        import subprocess,studio,video_transform
+        job=self.queue("rented-wan")
+        job=self.jobs.change(self.key,status="failed",stage="Finalization failed",error="Missing ffmpeg",actualVideoBackend="rented-wan",remoteFramesCompleted=96,frames=96,totalSteps=96,width=64,height=96,fps=24,remoteLeaseReleased=True)
+        path=self.jobs.folder(self.key);native=path/"native-remote-frames";native.mkdir()
+        generated=path/"generated";generated.mkdir(exist_ok=True)
+        for i in range(96):
+            f=native/f"{i:06d}.png";Image.new("RGB",(64,96),(i*2%255,80,110)).save(f);os.link(f,generated/f.name)
+        original=(path/"original.mp4").read_bytes()
+        atomic_json(path/"vast-lease.json",dict(id=123,state="released",label="room-video-fixture",purpose="video"))
+        with patch.object(PhotoJobs,"ensure_worker"),patch("remote_video.execute",side_effect=AssertionError("no remote compute")),patch("photo_transform.prepare_checkpoint",side_effect=AssertionError("no model work")),patch.dict(os.environ,{"PATH":"/usr/bin:/bin:/usr/sbin:/sbin"}):
+            queued=self.jobs.resume_rented_video(self.key,self.source)
+            self.assertTrue(queued["finalizeSavedRemote"])
+            worker(self.data,"remote")
+            receipt=self.jobs.read(self.key)
+            self.assertEqual(receipt["status"],"complete")
+            self.assertTrue(receipt["finalizedFromSavedRemote"])
+            master=roll.gallery(self.data)/(self.key+".mp4")
+            info=json.loads(subprocess.check_output([studio.command("ffprobe"),"-v","error","-count_frames","-select_streams","v:0","-show_entries","stream=width,height,nb_read_frames,duration","-of","json",str(master)]))["streams"][0]
+            self.assertEqual((info["width"],info["height"],int(info["nb_read_frames"]),float(info["duration"])),(64,96,96,4.0))
+            video_transform.publish(self.jobs,receipt)
+        self.assertEqual((path/"original.mp4").read_bytes(),original)
+        self.assertEqual(len(list(native.glob("*.png"))),96)
+        self.assertEqual(json.loads((path/"vast-lease.json").read_text())["id"],123)
+        self.assertFalse((path/"remote-attempts").exists())
+        row=self.db.execute("SELECT status,completed,recipe FROM renders WHERE id=?",(self.key,)).fetchone()
+        self.assertEqual((row["status"],row["completed"]),("ready",96))
+        self.assertEqual(json.loads(row["recipe"])["actualVideoBackend"],"rented-wan")
+    def test_complete_remote_output_with_missing_frame_does_not_rerent(self):
+        job=self.queue("rented-wan")
+        self.jobs.change(self.key,status="failed",actualVideoBackend="rented-wan",remoteFramesCompleted=job["frames"],remoteLeaseReleased=True)
+        path=self.jobs.folder(self.key)
+        atomic_json(path/"vast-lease.json",dict(id=123,state="released",label="room-video-fixture"))
+        with patch.object(PhotoJobs,"ensure_worker") as launch:
+            with self.assertRaisesRegex(ValueError,"Incomplete saved native output"):
+                self.jobs.resume_rented_video(self.key,self.source)
+        launch.assert_not_called()
+        self.assertEqual(self.jobs.read(self.key)["status"],"failed")
     def test_legacy_video_concurrency_toggle_does_not_change_transform_identity(self):
         params=dict(requestId=self.key,variant="rendered",videoBackend="rented-cuda")
         with patch.object(self.jobs,"ensure_worker"):

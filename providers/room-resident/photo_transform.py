@@ -307,6 +307,13 @@ class PhotoJobs(Jobs):
             from vast_compute import Lease,Settings
             lease=Lease(Settings(self.data),path);row=lease.read()
             if row and row.get("state")!="released":raise ValueError("Previous rental must be reconciled before retry")
+            from remote_video import saved_remote_output
+            if saved_remote_output(path,job,row):
+                job.update(status="queued",executionBackend="rented",error="",stopRequested=False,
+                           finalizeSavedRemote=True,stage="Queued finalization of verified remote frames",updated=time.time())
+                atomic_json(path/"manifest.json",job)
+                self.ensure_worker()
+                return self.visible(job)
             attempt=len(job.get("remoteAttempts",[]))+1
             history=path/"remote-attempts"/str(attempt)
             history.mkdir(parents=True,exist_ok=True)
@@ -369,17 +376,7 @@ class PhotoJobs(Jobs):
         reference_fields={"productionVideo":True} if production else {}
         keyframes=spec.get("appearanceKeyframes",False)
         if type(keyframes)!=bool or keyframes and not production:raise ValueError("Appearance keyframes require an automatic production video")
-        if keyframes:
-            reference_fields["appearanceKeyframes"]=True
-            # Derive boundaries from the frozen shutter, never a caller override.
-            recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
-            if "rayKeyframes" in recording:
-                from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
-                policy=recording.get("wanWindowPolicy")
-                if (policy!=BALANCED_WINDOW_POLICY or recording["rayKeyframes"]!=keyframe_indices(count,policy)
-                        or spec.get("referenceMotion")!="depth" or not options.get("renderedControls")):
-                    raise ValueError("Automatic video requires matching saved ray keyframes and depth")
-                reference_fields.update(wanWindowPolicy=policy,rayKeyframes=recording["rayKeyframes"])
+        if keyframes:reference_fields["appearanceKeyframes"]=True
         if reference_job is not None:
             reference_job=check_id(reference_job)
             reference_frame=spec.get("referenceFrame",start)
@@ -707,49 +704,6 @@ def render_rgb_image(jobs,job,source,result,adapter):
     for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
     run_child(jobs,job,args,path)
 
-@contextlib.contextmanager
-def keyframe_session(jobs,job,adapter,check):
-    """Own one MFLUX process for exactly the lifetime of this job's image slot."""
-    from tempfile import TemporaryDirectory
-    path=jobs.folder(job["id"])
-    python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
-    worker=Path(__file__).with_name("mflux_keyframes.py")
-    config={k:job[k] for k in ("prompt","seed","steps","strength","width","height")}
-    config.update(model=str(model_snapshot()),layers=hf_loras.layers(path,job,adapter))
-    with TemporaryDirectory(dir=path) as work,(path/"run.log").open("ab",buffering=0) as log:
-        # A private output path prevents a stale result from an interrupted
-        # process being mistaken for a response after resumption.
-        ready=Path(work).resolve()/"ready.png"
-        child=subprocess.Popen([str(python),str(worker)],cwd=path,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT)
-        def send(value):
-            child.stdin.write((json.dumps(value)+"\n").encode("ascii"))
-            child.stdin.flush()
-        def render(source,result):
-            check()
-            send(str(source.resolve()))
-            while not ready.is_file():
-                check()
-                if child.poll() is not None:
-                    raise ValueError(f"MFLUX keyframe process exited with code {child.returncode}; saved frames retained")
-                time.sleep(.25)
-            check()
-            ready.replace(result)
-        try:
-            send(dict(config,ready=str(ready)))
-            yield render
-            child.stdin.close()
-            if child.wait(timeout=15):raise ValueError(f"MFLUX keyframe process exited with code {child.returncode}")
-        finally:
-            # Reap on stop, a change of execution target, or an invalid frame
-            # before returning the model slot to another job.
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-            with contextlib.suppress(BrokenPipeError):child.stdin.close()
-
 def publish(jobs,job):
     if job.get("transformKind")=="video":
         import video_transform
@@ -800,6 +754,12 @@ def worker(data,mode="normal"):
             key=job["id"];path=jobs.folder(key)
             try:
                 if job.get("stopRequested"):raise Stopped()
+                if job.get("finalizeSavedRemote"):
+                    from remote_video import finalize_saved_remote
+                    finalize_saved_remote(jobs,job)
+                    publish(jobs,jobs.read(key))
+                    jobs.change(key,finalizeSavedRemote=False,finalizedFromSavedRemote=True)
+                    continue
                 if not (path/("generated/movie.mp4" if job.get("transformKind")=="video" else "result.png")).is_file():
                     while job.get("useControls") and not (mode=="remote" and job.get("productionVideo")) and not control_weights_ready(jobs.data):
                         if jobs.read(key).get("stopRequested"):raise Stopped()

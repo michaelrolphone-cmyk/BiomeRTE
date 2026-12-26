@@ -1,5 +1,5 @@
 """Offline capture worker. Chrome supplies current 3D geometry, Cycles integrates
-the selected exposures. Only the winning attempt may publish the master.
+the light for each frame. Only the winning attempt may publish the master.
 """
 import contextlib
 import fcntl
@@ -161,8 +161,14 @@ def child(argv,log):
 
 def command(name,paths=()):
     for candidate in paths:
-        if candidate and Path(candidate).is_file():return str(candidate)
+        if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):return str(candidate)
     exe=shutil.which(name)
+    if not exe and os.path.basename(name)==name:
+        # launchd supplies a minimal PATH; discover installed system tools.
+        for directory in ('/opt/homebrew/bin','/usr/local/bin'):
+            candidate=Path(directory)/name
+            if candidate.is_file() and os.access(candidate,os.X_OK):
+                exe=str(candidate);break
     if not exe:raise CameraError('Missing '+name+' on the rendering host.')
     return exe
 
@@ -238,63 +244,6 @@ def render_owner_packet(data,plan,work,stop,progress):
     progress(1)
     return True
 
-def sparse_progress(work,plan):
-    """Count frames with both their preview and any required ray exposure."""
-    raster=progress_count(work,ext='.png')
-    indices=plan.get('rayKeyframes',[])
-    traced=progress_count(work/'rays',ext='.png')
-    return raster-sum(i<raster for i in indices[traced:])
-
-
-def render_keyframes(data,plan,work,stop,progress,blender):
-    """Solve one continuous timeline, then trace only the compact Cycles stream."""
-    import video_transform
-    from native_video_test import BALANCED_WINDOW_POLICY,keyframe_indices
-    indices=plan['rayKeyframes']
-    n=plan['frames']
-    if (not plan.get('controlData') or plan.get('wanWindowPolicy')!=BALANCED_WINDOW_POLICY
-            or indices!=keyframe_indices(n,BALANCED_WINDOW_POLICY)):
-        raise CameraError('Invalid camera keyframe schedule.')
-    rays=work/'rays';rays.mkdir(exist_ok=True)
-    done=progress_count(rays,ext='.png')
-    if progress_count(work,ext='.png')!=n or not all((rays/f'{i}.bin').exists() for i in range(len(indices))):
-        def stopped():
-            if stop.wait(0):raise Interrupted()
-            return False
-        try:
-            video_transform.raw_frames(data,plan,work,0,n,plan['width'],plan['height'],stopped,
-                trace_indices=indices,progress=lambda i:progress(i-sum(k<i for k in indices[done:])))
-        except ValueError as exc:
-            raise CameraError('Could not replay the shutter for video motion and keyframes.') from exc
-    if stop.wait(0):raise Interrupted()
-    if done==len(indices):return True
-    # Keep the sparse geometry for priority yields and restarts. On resume
-    # Cycles reapplies the saved deltas without re-rendering finished PNGs.
-    settings=dict(plan,frames=len(indices),resume=done,controlData=None,retainPackets=True,
-                  forcePNG=True,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
-    (rays/'plan.json').write_text(json.dumps(settings))
-    (rays/'yield').unlink(missing_ok=True)
-    trace=[blender,'--background','--factory-startup','--disable-autoexec','-t','3',
-           '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(rays)]
-    with (work/'render.log').open('ab') as log,child(trace,log) as process:
-        deadline=time.monotonic()+3600
-        yielding=False
-        while process.poll() is None:
-            if stop.wait(.2):raise Interrupted()
-            new=progress_count(rays,done,ext='.png')
-            if new>done:
-                done=new;deadline=time.monotonic()+3600
-                if progress(n-len(indices)+done) and done<len(indices):
-                    (rays/'yield').touch()
-                    yielding=True
-            if time.monotonic()>deadline:raise CameraError('Keyframe ray tracing timed out.')
-        if process.returncode:raise CameraError('Cycles stopped before finishing the video keyframes.')
-    done=progress_count(rays,ext='.png')
-    if done!=len(indices) and not yielding:raise CameraError('Incomplete ray keyframes.')
-    progress(n-len(indices)+done)
-    return done==len(indices)
-
-
 def render(data,plan,work,stop,progress):
     """Replay the real solver on a fixed timebase. Hold at most three packets
     ahead. A resumed movie rebuilds the cloth solver without retracing frames."""
@@ -311,15 +260,13 @@ def render(data,plan,work,stop,progress):
         for i in range(count):
             if not all(f.is_file() for f in capture_control.frame_files(work/'controls',i)):
                 raise CameraError('Completed frame lacks matching control data.')
-    if count==plan['frames'] and 'rayKeyframes' not in plan:return True
+    if count==plan['frames']:return True
     frame_bytes=plan['width']*plan['height']*3+65536 if ext=='.png' else 3_000_000
     if plan.get('controlData'):
         # Account for the metric-depth sidecars in the existing disk-space check.
         frame_bytes+=plan['width']*plan['height']*3
-    extra=len(plan.get('rayKeyframes',[]))*(plan['width']*plan['height']*3+65536)
-    if shutil.disk_usage(work).free < 500_000_000 + extra + frame_bytes*(plan['frames']-count):
+    if shutil.disk_usage(work).free < 500_000_000 + frame_bytes*(plan['frames']-count):
         raise CameraError('Free some space on the Mac before retrying.')
-    if 'rayKeyframes' in plan:return render_keyframes(data,plan,work,stop,progress,blender)
     for old in work.glob('*.bin'):old.unlink()
     (work/'yield').unlink(missing_ok=True)
     settings=dict(plan,resume=count,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
@@ -416,8 +363,6 @@ def develop(world,data,row,stop):
     stop=CaptureStop(stop,world,uid)
     plan=json.loads(row['recipe'])
     work=roll.gallery(data)/'.frames'/uid
-    def completed():
-        return sparse_progress(work,plan) if 'rayKeyframes' in plan else progress_count(work)
     def update(number,status='rendering',error=''):
         with world.lock,world.db:
             changed=world.db.execute("""UPDATE renders SET completed=?,status=?,error=?
@@ -428,27 +373,23 @@ def develop(world,data,row,stop):
                     (row['priority'],plan['frames']>1,row['priority'])).fetchone())
     try:
         if not render(data,plan,work,stop,update):
-            update(completed(),'queued')
+            update(progress_count(work),'queued')
             return
         master,poster=encode(work,plan)
         controls=None
         if plan.get('controlData'):
             import capture_control
-            if 'rayKeyframes' in plan:
-                with master.open('rb') as stream:
-                    plan.update(sourceCaptureId=uid,sourceSha256=hashlib.file_digest(stream,'sha256').hexdigest())
-                controls=capture_control.bundle(work/'controls',plan,work/'controls.zip',ray_folder=work/'rays')
-            else:controls=capture_control.bundle(work/'controls',plan,work/'controls.zip')
+            controls=capture_control.bundle(work/'controls',plan,work/'controls.zip')
         if stop.is_set():raise Interrupted()
         with world.lock,world.db:
             if not publish(world,data,row,master,poster,controls):return
         shutil.rmtree(work,ignore_errors=True)
     except Interrupted:
-        with contextlib.suppress(Interrupted):update(completed(),'queued')
+        with contextlib.suppress(Interrupted):update(progress_count(work),'queued')
     except Exception as exc:
         error=str(exc) if isinstance(exc,CameraError) else 'Processing failed. Check the local media tools and retry.'
         logging.warning('Camera render failed (%s)',type(exc).__name__)
-        with contextlib.suppress(Interrupted):update(completed(),'failed',error)
+        with contextlib.suppress(Interrupted):update(progress_count(work),'failed',error)
 
 
 class CaptureStop:
