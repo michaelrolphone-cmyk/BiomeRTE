@@ -1,7 +1,8 @@
 """Explicit owner-commanded SenseNova Android decisions over the native bridge.
 No Qwen planning, device-specific workflows, or simulated delivery receipts.
 """
-import hashlib,json,re,threading,time,uuid
+import hashlib,io,json,re,threading,time,uuid
+from PIL import Image
 from copy import deepcopy
 import phone_control as pc
 import remote_sensenova as remote
@@ -64,17 +65,23 @@ def status(service,key):
 def _meta(service,now):
     world=service.world;ui=world.device.current(now) or {};frame=getattr(service,"screen",None)
     stamp=getattr(service,"screen_at",None);view=getattr(service,"screen_view",None)
-    protected=bool(ui.get("sensitive") or ui.get("blocked") not in ("",None,"unavailable"))
+    unavailable=ui.get("blocked")=="unavailable"
+    protected=bool(not unavailable and (ui.get("sensitive") or ui.get("blocked") not in ("",None)))
     # Paired Play bridge assigns the *same timestamp* to UI and JPEG. Do
     # not accept renderer/owner spectator captures or a historical buffer.
     matched=bool(world.device.live_observation() and ui.get("device")=="play" and not ui.get("physical")
                  and not ui.get("sensitive") and not ui.get("blocked") and frame and view==ui.get("view")
                  and stamp==ui.get("observedAt"))
+    size=None
+    if matched:
+        try:
+            with Image.open(io.BytesIO(frame)) as image:size=list(image.size)
+        except (OSError,ValueError):matched=False
     return ui,frame,dict(device=ui.get("device"),package=None if protected else ui.get("package"),
                          view=ui.get("view"),screenView=view,observedAt=ui.get("observedAt"),screenAt=stamp,
                          ageSeconds=max(0,now-stamp) if isinstance(stamp,(int,float)) and stamp else None,
                          connected=world.device.live_observation(),protected=protected,blocked=ui.get("blocked"),matched=matched,
-                         screenSHA256=_hash(frame) if matched else None)
+                         screenSHA256=_hash(frame) if matched else None,screenSize=size,surface=ui.get("surface"))
 
 
 def readiness(service,now=None):
@@ -227,18 +234,22 @@ def admit(service,key,operation,snapshot,now):
     if (not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next
             or (world.s.get("activity") or {}).get("action")=="phone"):
         raise ValueError("Existing native Android input is unresolved")
+    update(world,key,admissionObservation=meta)
     if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
-    # Named controls may bind to the exact unchanged native rectangle even
-    # when animation pixels changed; raw visual coordinates require the
-    # original view and image. Never re-ground to a guessed position.
-    if meta["view"]!=before["view"] or meta["screenSHA256"]!=before["screenSHA256"]:
-        if not operation.get("control") or not pc.matches_reviewed_control(ui,operation["target"],operation["input"],operation["control"]):
-            if operation["target"] not in ("home","recent","back","open","store","browse","install"):
-                raise ValueError("Android observation changed before input; inspect fresh pixels")
+    # The interaction revision, package, surface and actual screenshot
+    # dimensions identify the normalized coordinate mapping. Animated pixels,
+    # loading spinners, clocks or game motion do not by themselves move it.
+    same_mapping=all(meta.get(k)==before.get(k) for k in ("device","package","view","surface","screenSize"))
+    named=bool(operation.get("control") and pc.matches_reviewed_control(ui,operation["target"],operation["input"],operation["control"]))
+    if operation.get("visual") and not same_mapping:
+        raise ValueError("Android interaction view or coordinate mapping changed before visual input")
+    if not same_mapping and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
+        raise ValueError("Android interaction view changed before input")
+    if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
     safe_operation(ui,operation["target"],operation["input"])
     fields=pc.plan(ui,dict(target=operation["target"],input=operation["input"],view=ui["view"]),owner=True)
     row=read(world,key)
-    if not row or row["status"]!="evaluating" or row.get("selected")!=operation:raise ValueError("Exact manual Android command receipt required")
+    if not row or row["status"] not in ("evaluating","dispatching") or row.get("selected")!=operation:raise ValueError("Exact manual Android command receipt required")
     native=dict(id=uuid.uuid4().hex,action="phone",target=operation["target"],**fields,issued=False,
                 manualAndroidCommand=key,manualAndroidVisual=operation.get("visual",False),manualAndroidControl=operation.get("control"),
                 start=now,duration=0,recoveryPending=False)
@@ -262,9 +273,16 @@ def run(service,key,provider):
         if operation["target"] in ("none","done"):
             return update(world,key,status="goal-reported-complete" if operation["target"]=="done" else "no-action-selected",
                           decisions=stages,selected=operation,executed=False,meaning="Model selected no input; goal completion is advisory, not a native execution receipt.")
-        with world.lock,world.db:
-            update(world,key,selected=operation,decisions=stages)
-            admit(service,key,operation,snapshot,time.time())
+        update(world,key,selected=operation,decisions=stages)
+        while True:
+            with world.lock,world.db:
+                _,_,meta=_meta(service,time.time())
+                if meta["matched"] or meta["protected"] or not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:
+                    admit(service,key,operation,snapshot,time.time())
+                    break
+                row=read(world,key)
+                if row["status"]!="dispatching":update(world,key,status="dispatching",meaning="Selected operation retained while the authenticated screen recovers; no input sent.")
+            time.sleep(.2)
         return status(service,key)
     except Exception as error:
         with world.lock,world.db:
@@ -343,8 +361,15 @@ def observe(service,now,raw=None):
     # arbitrary fresh capture. For proven non-input/uncertain recovery, record
     # the recovered screen explicitly as uncorrelated instead of inventing it.
     correlated=bool(isinstance(raw,dict) and raw.get("afterReceipt")==row.get("operationId"))
-    if not correlated and not (outcome.get("uncertain") or outcome.get("notExecuted")):return
+    recovered=bool(row.get("correlatedUnavailableReceipt")==row.get("operationId"))
+    if not correlated and not recovered and not (outcome.get("uncertain") or outcome.get("notExecuted")):return
+    if meta.get("blocked")=="unavailable":
+        if correlated:
+            update(world,row["id"],correlatedUnavailableReceipt=row.get("operationId"),unavailableObservation=meta,
+                   meaning="Native receipt retained; awaiting authenticated screen recovery, without replaying input.")
+        return
     meta["correlatedReceipt"]=row.get("operationId") if correlated else None
+    if recovered and not correlated:meta["recoveredAfterReceipt"]=row.get("operationId")
     if meta["protected"]:
         return update(world,row["id"],status="protected-observation",after=meta,completedAt=now,
                       meaning="Android input resolved; next screen is protected and was not sent to SenseNova.")

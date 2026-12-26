@@ -102,6 +102,50 @@ class AndroidManual(unittest.TestCase):
         self.assertEqual(row["status"],"pending-input",row)
         cmd=self.pair(self.ui,12)
         self.assertEqual(cmd["input"],dict(x=200,y=300,x2=800,y2=700))
+    def raw(self):
+        snapshot=nova.capture(self.svc,11)
+        operation=dict(target="tap",input=dict(x=200,y=300),view=self.ui["view"],control=None,visual=True)
+        self.receipt("d"*32);nova.update(self.world,"d"*32,status="evaluating",selected=operation)
+        return snapshot,operation
+    def test_dynamic_pixels_keep_stable_native_mapping(self):
+        snapshot,operation=self.raw();self.pair(self.ui,12,"blue")
+        op=nova.admit(self.svc,"d"*32,operation,snapshot,12)
+        row=nova.read(self.world,"d"*32)
+        self.assertNotEqual(row["admitted"]["screenSHA256"],snapshot["meta"]["screenSHA256"])
+        self.assertEqual(row["admitted"]["screenSize"],[720,1280])
+        self.assertEqual(self.pair(self.ui,13)["id"],op)
+    def test_raw_changed_mapping_not_executed(self):
+        snapshot,operation=self.raw()
+        for changed in (dict(self.ui,view="c"*64),dict(self.ui,package="org.other.app"),dict(self.ui,surface="c"*64)):
+            self.pair(changed,12)
+            with self.assertRaisesRegex(ValueError,"interaction view or coordinate mapping changed"):
+                nova.admit(self.svc,"d"*32,operation,snapshot,12)
+            self.assertIsNone(self.world.s.get("residentPendingAndroid"))
+        self.pair(self.ui,13)
+        b=io.BytesIO();Image.new("RGB",(1280,720),"gray").save(b,format="JPEG");self.svc.screen=b.getvalue()
+        with self.assertRaisesRegex(ValueError,"coordinate mapping changed"):nova.admit(self.svc,"d"*32,operation,snapshot,13)
+    def test_unavailable_after_model_selection_waits_for_same_mapping(self):
+        self.receipt("e"*32)
+        def choose(provider,snapshot,goal):
+            self.pair(dict(self.ui,blocked="unavailable",sensitive=True),12)
+            return dict(target="tap",input=dict(x=200,y=300),view=self.ui["view"],control=None,visual=True),[]
+        with patch.object(nova,"select",side_effect=choose),patch.object(nova.time,"sleep",side_effect=lambda _:self.pair(self.ui,13,"blue")):
+            row=nova.run(self.svc,"e"*32,SimpleNamespace())
+        self.assertEqual(row["status"],"pending-input")
+        self.assertEqual(self.pair(self.ui,14)["id"],row["operationId"])
+    def test_unavailable_after_accepted_input_retains_receipt_no_replay(self):
+        self.select();op=self.pair(self.ui,12)["id"];self.ack(op)
+        self.assertIsNone(self.pair(dict(self.ui,blocked="unavailable",sensitive=True,afterReceipt=op),14))
+        pending=nova.status(self.svc,"a"*32);self.assertEqual(pending["status"],"awaiting-observation")
+        self.assertEqual(pending["correlatedUnavailableReceipt"],op)
+        self.assertIsNone(self.pair(dict(self.ui,lastOperation=op),15,"blue"))
+        row=nova.status(self.svc,"a"*32);self.assertEqual(row["status"],"operation-complete");self.assertEqual(row["after"]["recoveredAfterReceipt"],op)
+        self.assertEqual(len(row["dispatchHistory"]),1)
+    def test_actual_protected_after_receipt_not_forwarded(self):
+        self.select();op=self.pair(self.ui,12)["id"];self.ack(op)
+        self.assertIsNone(self.pair(dict(self.ui,blocked="authentication",sensitive=True,afterReceipt=op),14))
+        row=nova.status(self.svc,"a"*32)
+        self.assertEqual(row["status"],"protected-observation");self.assertIsNone(row["after"]["screenSHA256"]);self.assertIsNone(row["after"]["package"])
     def test_literal_text_candidates_generic_not_hardcoded(self):
         self.assertIn("blue tiles",nova.text_candidates("Find blue tiles in the catalog"))
         self.assertIn("blue tiles",[x["operation"]["text"] for x in nova.arguments("store",self.ui,"Find blue tiles in the catalog") if "text" in x["operation"]])
