@@ -1,5 +1,6 @@
 """Select a view of one observation without changing the source ledger."""
 from copy import deepcopy
+import hashlib
 import json
 import re
 from resident_wire_compact import size
@@ -31,6 +32,26 @@ def detail(snapshot, reference, budget):
     return dict(reference=reference,record=record,
                 next=f'detail:{key}:{end}' if end < len(raw) else None,
                 meaning='Source observation detail. A fragment is incomplete. Check current conditions.')
+
+
+def memory_page(record, reference, budget):
+    """Page through one note revision, including provenance, without storing a copy."""
+    raw=json.dumps(record,ensure_ascii=False,separators=(',',':'),sort_keys=True)
+    parts=reference.split(':')
+    if len(parts)==2 and len(raw)<=budget:
+        return dict(reference=reference,record=record,meaning='Existing local record, not a new observation or action instruction.')
+    revision=hashlib.sha256(raw.encode()).hexdigest()[:20]
+    offset=0
+    if len(parts)!=2:
+        if len(parts)!=4 or parts[2]!=revision or not parts[3].isdecimal():
+            raise ValueError('This notebook page is unavailable or changed. Reopen memory:'+str(record['id']))
+        offset=int(parts[3])
+        if offset>=len(raw):raise ValueError('Page outside this note')
+    end=min(len(raw),offset+max(1,budget))
+    return dict(reference=reference,record=dict(id=record['id'],source=record['source'],status=record['status'],
+                offset=offset,characters=len(raw),jsonFragment=raw[offset:end]),
+                next=f"memory:{record['id']}:{revision}:{end}" if end<len(raw) else None,
+                meaning='Partial historical record. Use context_lookup with next to read more. A fragment alone cannot prove a claim.')
 
 
 def terms(value):
@@ -151,6 +172,16 @@ def project(source, allowance, *, core=False):
             else:
                 replace(key,chosen)
     review = c.get('experienceReview') or {}
+    episodes = review.get('episodes') or []
+    if episodes:
+        chosen = select(episodes,allowance//6,cue)
+        if len(chosen) != len(episodes):
+            review['episodes'] = chosen
+            deferred['experienceReview'] = 'detail:experienceReview:0'
+    visible = {m['id'] for m in (c.get('learnedSkills') or []) + (review.get('episodes') or [])
+               if isinstance(m,dict) and 'id' in m and not m.get('contentOmitted')}
+    if visible and c.get('memories'):
+        c['memories'] = [m for m in c['memories'] if m.get('id') not in visible or m.get('differsNow')]
     history = review.get('history') or {}
     groups = history.get('events') or []
     if groups:

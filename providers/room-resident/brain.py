@@ -2105,18 +2105,18 @@ def resident_learning_context(world,context,topic,depth):
     # receives the material to compare actual experiences; no fixed topic.
     with world.lock,world.db:
         mind=world.s.get('residentMind') or {}
-        query=' '.join([str(mind.get('spatialAttention',{}).get('topic','')),str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))]).strip()
-        learned=world.vault.learning_skills(query)
-        if learned:
-            import resident_experience
-            context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
-        import resident_experience
+        import resident_experience, resident_nova, resident_spatial
         resident_experience.flush(world.db,world.s)
         capacity=context.get('resourceBudget',{}).get('capacity') or 32768
-        import resident_nova, resident_spatial
         context['novaGoal']=resident_nova.view(mind,time.time(),context.get('_novaStatus'),context.get('androidOperation'))
         goal=context['novaGoal']
         cue=resident_spatial.current_cue(context,topic,goal)
+        fresh=cue.get('query','') if isinstance(cue,dict) else cue
+        query=' '.join(str(v) for v in (fresh,topic,(context.get('lastOutcome') or {}).get('action'),
+            (context.get('android') or {}).get('package'),(mind.get('spatialAttention') or {}).get('topic')) if v).strip()
+        learned=world.vault.learning_skills(query)
+        if learned:
+            context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
         context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
         resident_spatial.attach_knowledge(world.db,context['spatialAttention'],capacity//40)
         context['activityContinuity']=resident_experience.activity_continuity(world.db,(context.get('android') or {}).get('package'),topic,(context.get('lastOutcome') or {}).get('action'),max(1024,capacity//12))
@@ -2132,7 +2132,7 @@ def resident_learning_context(world,context,topic,depth):
             context['experienceReview']=dict(
                 history=resident_experience.paired_review(world.db,cursor,capacity),
                 purpose='Use retrospective learning to connect observations and revise ideas. Compare predictions with effects and notice failures or gaps. You can simply reflect. No note or rehearsal is required.',
-                episodes=world.vault.learning_evidence(query),
+                episodes=world.vault.learning_evidence(query,byte_budget=capacity//8),
                 meaning='experienceRefs cites actual event IDs, links cites note IDs. A reference alone establishes no fact. Prose remains revisable. An exact measured field=JSON value can document a historical observation. learnMotion uses measured native operationIds only.')
     return context
 
@@ -3129,7 +3129,7 @@ def loop(service):
                         if receipt['next']:
                             detail_pages[(epoch,receipt['next'])]={field:source[field]}
                     else:
-                        receipt=world.query_context(reference)
+                        receipt=world.query_context(reference,page_budget=(observation.get('resourceBudget',{}).get('capacity') or 32768)//12)
                     thought.update(result='context recalled',feedback=receipt)
                     purpose.resident_event(world.s,dict(kind='context lookup result',eventId=ticket,thoughtId=ticket,action='context_lookup',observation='Existing local context recalled',confidence='observed',at=now,contextReceipt=receipt))
                 elif media_query:

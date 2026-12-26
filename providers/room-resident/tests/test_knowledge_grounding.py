@@ -163,3 +163,61 @@ class KnowledgeGrounding(unittest.TestCase):
         self.assertEqual(history.observed_fields(event),{'room.deliveredMessageId':receipt['messageId']})
         self.assertFalse(history.observed_fields(dict(event,operation='wrong-operation')))
         self.assertFalse(history.observed_fields(dict(event,kind='decision and dispatch result')))
+
+    def test_oversized_review_and_revision_bound_lookup(self):
+        import brain
+        import resident_prompt
+        body='kiln temperature 🏺 ' * 1800
+        with self.db:
+            ident=self.book.episode('Ceramics',body,12)
+            measured=self.book.experience('inspect','No reading available','observed failure',15)
+        self.world.inbox('What happened with the kiln?', 'ceramics-1',16)
+        observation=self.world.observe(17)
+        observation.update(thinkingDepth='deep',thoughtLane=4)
+        brain.resident_learning_context(self.world,observation,'kiln','deep')
+        review=observation['experienceReview']['episodes']
+        self.assertIn(measured,{n['id'] for n in review})
+        note=next(n for n in review if n['id']==ident)
+        ref=note['contextLookupId']
+        self.assertEqual(ref,'memory:'+str(ident))
+        prompt=resident_prompt.project(brain.resident_context(observation),16128)
+        self.assertNotIn(body,str(prompt))
+        self.assertIn(ref,str(prompt))
+        pieces=[]
+        while ref:
+            page=self.world.query_context(ref,page_budget=2200)
+            pieces.append(page['record']['jsonFragment'])
+            ref=page['next']
+        self.assertGreater(len(pieces),2)
+        original=json.loads(''.join(pieces))
+        self.assertEqual(original,self.world.query_context('memory:'+str(ident))['record'])
+        self.assertEqual(original['note'],body)
+        saved=page['reference']
+        with self.db:
+            self.book.apply(dict(action='memory',target='revise',
+                note=dict(id=ident,body='A corrected interpretation.')),30)
+        with self.assertRaises(ValueError):
+            self.world.query_context(saved,page_budget=2200)
+
+    def test_review_scales_with_space_and_retains_contrary_evidence(self):
+        with self.db:
+            failed=self.book.experience('measure','Meter unavailable','observed failure',11)
+            for i in range(45):
+                self.book.experience('monitor','Display '+str(i),'observed',12+i)
+        small=self.book.learning_evidence('display',byte_budget=2400)
+        large=self.book.learning_evidence('display',byte_budget=9000)
+        self.assertIn(failed,{n['id'] for n in small})
+        self.assertGreater(len(large),len(small))
+        self.assertGreater(len(large),10)
+
+    def test_current_correspondence_cues_candidate_skill_once(self):
+        import brain
+        import resident_prompt
+        ident=self.save('Use a stencil over linen',kind='skill')
+        self.world.inbox('How did you mark the linen?', 'textile-1',50)
+        observation=self.world.observe(51)
+        observation.update(thinkingDepth='reflect')
+        brain.resident_learning_context(self.world,observation,'pigment','reflect')
+        prompt=resident_prompt.project(brain.resident_context(observation),16128)
+        self.assertIn(ident,{n['id'] for n in prompt['learnedSkills']})
+        self.assertNotIn(ident,{n['id'] for n in prompt['memories']})

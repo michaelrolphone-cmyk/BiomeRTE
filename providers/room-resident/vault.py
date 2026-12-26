@@ -86,7 +86,7 @@ def _valid_id(i):
 
 def model_note(note, observation=None):
     """Separate the author's interpretation from what the cited events measured."""
-    result = {k: note[k] for k in ('id','title','kind','note','when','source','status','confidence')
+    result = {k: note[k] for k in ('id','title','kind','note','when','source','status','confidence','contentOmitted','contextLookupId')
               if k in note}
     result.setdefault('status', 'unverified')
     if result.get('kind') == 'fact' and result['status'] != 'historical measurement':
@@ -575,9 +575,17 @@ class Vault:
             if not note:continue
             if note['note'] in bodies:continue
             size=len(json.dumps(model_note(note),ensure_ascii=False,separators=(',',':')).encode())
-            if notes and size>byte_budget:break
+            body=note['note']
+            if size>byte_budget:
+                # A long journal or cited source cannot displace every other
+                # hit. Keep an address instead of turning an excerpt into a claim.
+                if notes:break
+                note={k:note[k] for k in ('id','title','kind','when','source','status')}
+                note.update(links=[],backlinks=[],contentOmitted=True,contextLookupId='memory:'+str(ident))
+                size=len(json.dumps(model_note(note),ensure_ascii=False,separators=(',',':')).encode())
+                if size>byte_budget:break
             notes[ident]=note
-            bodies.add(note['note'])
+            bodies.add(body)
             byte_budget-=size
             if byte_budget<=0:break
         # A related note can use different language. Follow actual outgoing
@@ -615,36 +623,44 @@ class Vault:
         for n in self.search('',limit): add(n)
         return list(notes.values())
 
-    def learning_evidence(self,query='',limit=10):
-        """Source controls confidence. A quotation or reflection can mimic a receipt."""
+    def learning_evidence(self,query='',limit=None,*,byte_budget=4096):
+        """Rank episode matches and contrast with recent feedback, by transport cost."""
         notes={}
-        def add(n):
-            if n and len(notes)<limit:notes[n['id']]=n
-        # Retrieve relevant past experiences and recent evidence of distinct
-        # outcomes. This is selection for context, not deletion or admission.
-        if query:
-            for n in self.search(query,24):
-                if n['kind']=='episode' and len(notes)<3:add(n)
-        for confidence in ('observed failure','not executed','input accepted','observed','observed change',None):
-            rows=self.db.execute("SELECT id FROM vault_notes JOIN vault_provenance ON note_id=id "
-                                 "WHERE archived=0 AND kind='episode' AND writer='action log' "
-                                 "AND (confidence=? OR ? IS NULL) ORDER BY stamp DESC,id DESC LIMIT 4",
-                                 (confidence,confidence)).fetchall()
-            added=0
-            for (i,) in rows:
-                if i in notes:continue
-                before=len(notes);add(self._get(i))
-                added+=len(notes)-before
-                if added==2:break
-        def evidence(n):
-            entry=model_note(n)
-            confidence=entry.get('confidence') if n.get('source')=='action log' else None
+        def add(note):
+            nonlocal byte_budget
+            if not note or note['id'] in notes:return True
+            if limit is not None and len(notes)>=limit:return False
+            entry=model_note(note)
+            confidence=entry.get('confidence') if note.get('source')=='action log' else None
             if confidence:
-                entry['note']=n['note'].removeprefix(confidence+': ')
+                if 'note' in entry:entry['note']=entry['note'].removeprefix(confidence+': ')
             else:
                 entry['confidence']='historical note; outcome unverified'
-            return entry
-        return [evidence(n) for n in notes.values()]
+            cost=len(json.dumps(entry,ensure_ascii=False,separators=(',',':')).encode())+1
+            if cost>byte_budget:return False
+            notes[note['id']]=entry
+            byte_budget-=cost
+            return True
+
+        # Reserve space for contrasting receipts even if one topic has many hits.
+        if _tokens(query):
+            for note in self.relevant(query,byte_budget*2//3,kind='episode'):
+                if not add(note):break
+        # Interleave observed outcome classes. A run of similar submissions
+        # should not remove evidence of prior failures from every review.
+        base=(" FROM vault_notes n JOIN vault_provenance p ON p.note_id=n.id "
+              "WHERE n.archived=0 AND n.kind='episode' AND p.writer='action log'")
+        streams=[iter(self.db.execute("SELECT n.id"+base+" AND p.confidence IS ? ORDER BY n.stamp DESC,n.id DESC",(level,)))
+                 for (level,) in self.db.execute("SELECT DISTINCT p.confidence"+base+" ORDER BY p.confidence")]
+        while streams and byte_budget>0:
+            active=[]
+            for stream in streams:
+                for (ident,) in stream:
+                    if ident in notes:continue
+                    if add(self._get(ident)):active.append(stream)
+                    break
+            streams=active
+        return list(notes.values())
 
     def learning_skills(self,query='',limit=None):
         """Return source-linked candidates, never a claim of mastery."""

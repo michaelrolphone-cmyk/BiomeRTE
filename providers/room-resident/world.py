@@ -1023,7 +1023,7 @@ class World:
         # Persist the observation and its checkpoint atomically.
         if changes:self.persist()
 
-    def query_context(self,selection):
+    def query_context(self,selection,*,page_budget=None):
         import resident_continuity, resident_room_receipts
         if not isinstance(selection,str) or ':' not in selection:raise ValueError('Use an exact context reference')
         kind,_,ident=selection.partition(':')
@@ -1053,7 +1053,9 @@ class World:
             elif kind=='request' and ident.isdecimal():
                 record={key:deepcopy(wm.get(key,{}).get(ident)) for key in ('inputs','requestReports','requestNotes')}
                 if not any(record.values()):record=None
-            elif kind=='memory' and ident.isdecimal():
+            elif kind=='memory':
+                ident,separator,_=ident.partition(':')
+                if not ident.isdecimal() or len(ident)>18:raise ValueError('Use a numeric note ID')
                 row=self.db.execute("SELECT id,stamp,archived FROM vault_notes WHERE id=? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id)",(int(ident),)).fetchone()
                 if row:
                     note=self.vault._get(row[0],-1,include_archived=True)
@@ -1061,6 +1063,9 @@ class World:
                                 links=note['links'],backlinks=note['backlinks'],sources=note['sources'],
                                 relatedEventIds=note['experienceRefs'],unresolvedRefs=note['unresolvedRefs'],
                                 meaning='Sources describe past measurements. Related IDs include previous revisions. Check experience:<id> for the original.')
+                    if page_budget is not None or separator:
+                        import resident_prompt
+                        return resident_prompt.memory_page(record,selection,page_budget if page_budget is not None else 32768//12)
             elif kind=='experience' and ident.isdecimal():
                 row=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE seq=?",(int(ident),)).fetchone()
                 if row:record=dict(json.loads(row[1]),id=row[0])
