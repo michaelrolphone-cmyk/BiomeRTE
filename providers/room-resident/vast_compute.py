@@ -863,7 +863,14 @@ def guarded_remote(jobs,job):
                     profile=training_rental_profile(jobs.read(key))
                     row=lease.create(job,profile) if profile else lease.create(job)
                 except RentalBusy as error:
-                    jobs.change(key,status="waiting",executionBackend="rented",stage=str(error))
+                    # A priced peer may be temporarily absent from the provider
+                    # snapshot. No create PUT has been sent for this attempt.
+                    detail=str(error)
+                    stage=("Waiting to confirm an existing rental’s budget; no new rental started"
+                           if detail in ("Cannot confirm peer rental","Cannot confirm peer budget timer")
+                           else "Waiting for rental admission; no new rental started")
+                    jobs.change(key,status="waiting",executionBackend="rented",stage=stage,
+                                lastRentalAdmissionWait=dict(reason=detail,at=time.time(),newRentalStarted=False))
                     lease.stop.wait(5)
         if lease.guardian is None:lease.start_guard()
         inst=lease.wait_ready(independent=True) if jobs.read(key).get("preferredBackend")=="rented" else lease.wait_ready();ssh=ssh_args(inst,settings)

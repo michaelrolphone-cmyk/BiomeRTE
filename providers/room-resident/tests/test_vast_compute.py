@@ -798,3 +798,25 @@ class PeerAdmissionRaceTests(unittest.TestCase):
                 self.assertEqual(lease.read()["state"],"active")
                 self.assertFalse(results)
             thread.join(2);self.assertEqual(results,[True]);self.assertEqual(lease.read()["state"],"released")
+
+class RentalWaitStatusTests(unittest.TestCase):
+    def test_existing_peer_wait_is_truthful_and_durable_without_create(self):
+        from unittest.mock import Mock
+        from vast_compute import RentalBusy,guarded_remote
+        from mflux_jobs import Stopped
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="a"*32;path=jobs.jobs/key;path.mkdir()
+            job=dict(id=key,status="queued",kind="train",settings={"rank":16},totalSteps=100,stepCompleted=0,stopRequested=False)
+            atomic_json(path/"manifest.json",job);Settings(data).update(target="rented")
+            lease=Mock();lease.read.return_value=None;lease.create.side_effect=RentalBusy("Cannot confirm peer rental");lease.finish.return_value=True
+            lease.stop.wait.side_effect=lambda _:jobs.change(key,stopRequested=True)
+            with patch("vast_compute.Lease",return_value=lease):
+                with self.assertRaises(Stopped):guarded_remote(jobs,job)
+            saved=jobs.read(key);self.assertEqual(saved["status"],"waiting")
+            self.assertEqual(saved["stage"],"Waiting to confirm an existing rental’s budget; no new rental started")
+            self.assertEqual(saved["lastRentalAdmissionWait"]["reason"],"Cannot confirm peer rental")
+            self.assertFalse(saved["lastRentalAdmissionWait"]["newRentalStarted"])
+            self.assertGreater(saved["lastRentalAdmissionWait"]["at"],0)
+            self.assertFalse((path/"vast-lease.json").exists())
+            lease.create.assert_called_once()
+            lease.wait_ready.assert_not_called()
