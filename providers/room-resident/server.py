@@ -1,5 +1,6 @@
 """Private resident service. Run as a user, independently of the primary controller."""
 import argparse
+from collections import deque
 import hmac
 import hashlib
 import json
@@ -20,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+import observer_encoder
 import appearance
 import motor
 import observation
@@ -81,6 +83,40 @@ def token(data,name):
     if len(result)<24: raise ValueError('invalid '+name+' token')
     return result
 
+class AVCRelay:
+    """A short, contiguous run of Annex B frames for a single subscriber."""
+    def __init__(self):
+        self.ready=threading.Event()
+        self.frames=deque(maxlen=4)
+        self.seq=0
+        self.needs_key=True
+        self.deadline=time.monotonic()+8
+
+    def put(self,seq,intra,frame):
+        # An inter frame depends on the preceding frames. If an upload was
+        # lost or a viewer fell behind, resume at the next independent frame.
+        if seq<=self.seq:return False
+        now=time.monotonic()
+        if intra or seq!=self.seq+1 or len(self.frames)==self.frames.maxlen:
+            self.frames.clear()
+            self.needs_key=True
+        self.seq=seq
+        if self.needs_key and not intra:return False
+        self.needs_key=False
+        self.deadline=now+4
+        self.frames.append((now,seq,intra,frame))
+        self.ready.set()
+        return True
+
+    def take(self):
+        if self.frames and time.monotonic()-self.frames[0][0]>.25:
+            self.frames.clear()
+            self.needs_key=True
+        if self.frames:return self.frames.popleft()[1:]
+        self.ready.clear()
+        return None
+
+
 class LiveView:
     """One page's camera. All access is serialized by the resident world lock."""
     def __init__(self,service):
@@ -103,6 +139,7 @@ class LiveView:
         self.observer_ready=threading.Event()
         self.observer_pose=None
         self.observer_outfit=None
+        self.rtc=None
 
     def owns_grip(self):
         return (self.service.fabric and
@@ -118,6 +155,11 @@ class LiveView:
                 self.observer_frame=self.observer_context=None
             elif now-at>2:
                 self.observer_frame=None
+        if self.rtc and (now>=self.rtc['until'] or not self.observer_context or self.observer_context[2]
+                         or ('avc' in self.rtc and now>=self.rtc['avc'].deadline)
+                         or self.observer_context[1]!=self.rtc['revision']
+                         or self.observer_outfit!=self.rtc['outfit']):
+            self.rtc=None
         if self.owns_grip() and (not self.observer or now>=self.service.fabric_until
                 or camera_pose(self.observer)!=json.loads(self.service.fabric[0]['pose'])
                 or self.service.fabric_look!=self.service.look()):
@@ -144,6 +186,7 @@ class LiveView:
             if not current:self.observer_since=time.monotonic()
             if self.owns_grip():self.service.drop_fabric()
             self.observer_frame=self.observer_context=None
+            self.rtc=None
             self.observer_ready.set()
             self.observer_ready=threading.Event()
             generation=secrets.token_hex(16)
@@ -176,6 +219,8 @@ class LiveView:
             pose=json.dumps(values,separators=(',',':'))
         self.observer_pose=pose
         self.observer_outfit=outfit
+        if self.rtc and (view or revision!=self.rtc['revision'] or outfit!=self.rtc['outfit']):
+            self.rtc=None
         self.observer_context=(time.monotonic(),revision,view)
         if (self.healthy_since is None or self.last_observed<self.observer_since
                 or self.observer_context[0]-self.last_observed>2):
@@ -186,6 +231,82 @@ class LiveView:
         self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
         self.observer_ready.set()
         self.observer_ready=threading.Event()
+
+    def accept_avc(self,generation,key,revision,outfit,seq,intra,frame):
+        current=self.observer_demand()
+        if (not current or current['id']!=generation or current['lens'] not in ('room','follow')
+                or not self.rtc or 'avc' not in self.rtc or self.rtc.get('native') or self.rtc['key']!=key
+                or self.rtc['revision']!=revision or self.rtc['outfit']!=outfit):
+            raise ValueError('Expired video upload')
+        # Media alone must never renew the JPEG context or the viewer lease.
+        return self.rtc['avc'].put(seq,intra,frame)
+
+    def render_request(self):
+        # Keep signalling out of the visible controls, saved world and camera
+        # history. Once answered, ordinary polls need only the session binding.
+        if not self.rtc:return self.observer
+        binding={k:self.rtc[k] for k in ('key','revision','outfit')}
+        if 'avc' in self.rtc:
+            binding['avc']=True
+            if self.rtc.get('native'):binding['native']=True
+        elif not self.rtc['answer']:
+            binding.update(offer=self.rtc['offer'],ice=self.rtc['ice'])
+        return dict(self.observer,rtc=binding)
+
+    def signal_video(self,role,msg):
+        """Negotiate only over an existing authorized, screen-free camera."""
+        current=self.observer_demand()
+        action=msg.get('rtc')
+        if (not current or current['id']!=msg.get('id') or current['lens'] not in ('room','follow')
+                or not self.observer_context or self.observer_context[2]
+                or not self.observer_outfit or not isinstance(msg.get('key'),str)
+                or not re.fullmatch('[0-9a-f]{32}',msg['key'])):
+            raise ValueError('Expired video camera')
+        fields={'rtc','id','key'}
+        if role=='owner':fields.add('viewer')
+        elif role!='renderer':raise ValueError('Video role')
+        if action in ('offer','answer'):
+            sdp=msg.get('sdp')
+            fields.add('sdp')
+            if (not isinstance(sdp,str) or not 0<len(sdp)<=14500 or not sdp.startswith('v=0')
+                    or re.findall(r'^m=(\S+)',sdp,re.M)!=['video']):
+                raise ValueError('Expected one video track')
+        if action in ('offer','avc'):fields.update(('outfit','revision'))
+        if action=='avc' and msg.get('native') is True:fields.add('native')
+        if msg.keys()!=fields:raise ValueError('Unexpected video fields')
+        if role=='owner' and action in ('config','offer','avc'):
+            if action!='avc':
+                # Host candidates work on the LAN. Only operator-provisioned
+                # STUN or TURN servers are used for remote connections.
+                ice=json.loads(os.getenv('ROOM_OBSERVER_ICE_SERVERS','[]'))
+                if not isinstance(ice,list):raise ValueError('Invalid ICE configuration')
+                if action=='config':
+                    # RGBA readback can cost more than the hardware encoder
+                    # saves. Offer this path only on a qualified host.
+                    return dict(ice=ice,avc=True,native=observer_encoder.available() and
+                                os.getenv('ROOM_OBSERVER_NATIVE_ENCODER')=='1')
+            if msg['revision']!=self.observer_context[1] or msg['outfit']!=self.observer_outfit:
+                raise ValueError('Stale video offer')
+            transport=dict(avc=AVCRelay()) if action=='avc' else dict(offer=sdp,ice=ice)
+            if action=='avc' and msg.get('native'):
+                if not observer_encoder.available():raise ValueError('Native encoder unavailable')
+                transport['native']=True
+            self.rtc=dict(key=msg['key'],answer=None,until=time.monotonic()+8,
+                          revision=msg['revision'],outfit=msg['outfit'],**transport)
+            return dict(ok=True)
+        if not self.rtc or self.rtc['key']!=msg['key']:raise ValueError('Expired video session')
+        if role=='owner' and action=='poll':
+            self.rtc['until']=time.monotonic()+8
+            return dict(answer=self.rtc['answer'])
+        if role=='owner' and action=='close':
+            self.rtc=None
+            return dict(ok=True)
+        if role=='renderer' and action=='answer' and self.rtc.get('offer'):
+            self.rtc['answer']=sdp
+            self.rtc['offer']=None
+            self.rtc['ice']=None
+            return dict(ok=True)
+        raise ValueError('Invalid video operation')
 
 
 def portrait_catalog(models):
@@ -273,7 +394,7 @@ class Resident(LiveView):
         camera=next((c for c in active if c.owns_grip()),None)
         if camera is None:camera=min(active,key=lambda c:c.last_turn)
         camera.last_turn=time.monotonic()
-        return camera.observer
+        return camera.render_request()
 
     def __init__(self,data):
         self.data=data
@@ -542,7 +663,7 @@ class Resident(LiveView):
             # new renderer's singleton lock or inherit the new tab.
             profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
             args=[exe,'--headless=new','--enable-gpu','--no-first-run','--no-default-browser-check',
-                  '--disable-background-timer-throttling','--disable-renderer-backgrounding',
+                  '--disable-popup-blocking','--disable-background-timer-throttling','--disable-renderer-backgrounding',
                   '--disable-backgrounding-occluded-windows','--disable-sync','--disable-extensions',
                   '--user-data-dir='+profile,addr]
             proc=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -718,21 +839,87 @@ class Handler(BaseHTTPRequestHandler):
         uid=w.inbox(obj['text'],nonce,now,sender=role)
         return self.reply(200,dict(id=uid,sender=role))
 
-    def live_stream(self,camera,token,seconds):
-        """Only the newest safe JPEG. No queued images, never block the world on I/O."""
+    def stream_headers(self,timeout):
         self.close_connection=True
-        self.connection.settimeout(5)
+        self.connection.settimeout(timeout)
         self.send_response(200)
         self.send_header('Content-Type','application/x-room-stream')
         self.send_header('Cache-Control','private, no-store, no-transform')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Connection','close')
         self.end_headers()
+
+    def encode_observer(self,service):
+        # Renderer-only loopback upload. Never relay raw RGBA to a client.
+        h=self.headers
+        if any(len(h.get_all(k,[]))!=1 for k in ('Content-Type','X-Video-Key','X-Video-Width',
+               'X-Video-Height','X-View','X-Observer-Outfit')) or h['X-View']:
+            raise ValueError('Invalid native frame')
+        width,height=int(h['X-Video-Width']),int(h['X-Video-Height'])
+        if min(width,height)<2 or max(width,height)>1280 or width%2 or height%2:
+            raise ValueError('Invalid native dimensions')
+        data=self.body(4*width*height)
+        if len(data)!=4*width*height:raise ValueError('Short native frame')
+        lock=service.world.lock
+        with lock:
+            camera=service.camera_for(h['X-Observer'])
+            session=camera.rtc
+            if (not session or not session.get('native') or session['key']!=h['X-Video-Key']
+                    or session['revision']!=h['X-Room-Revision'] or session['outfit']!=h['X-Observer-Outfit']):
+                raise ValueError('Expired native stream')
+            active=session.get('encoder')
+        if active is None:
+            def emit(seq,intra,frame):
+                with lock:
+                    camera.observer_demand()
+                    if camera.rtc is session:
+                        session['avc'].put(seq,intra,frame)
+            try:candidate=observer_encoder.Encoder(width,height,emit)
+            except OSError as exc:raise ValueError('Native encoder unavailable') from exc
+            with lock:
+                if camera.rtc is session and not session.get('encoder'):
+                    session['encoder']=active=candidate
+                    session['size']=(width,height)
+            if active is None:
+                candidate.close()
+                raise ValueError('Native stream replaced')
+        if session['size']!=(width,height) or not active.submit(data):
+            raise ValueError('Encoder stopped or viewport changed')
+        return self.reply(200,{'framesEncoded':session['avc'].seq})
+
+    def avc_stream(self,camera,controls,session):
+        """The owner control stream and its renewal remain independent of video."""
+        service=self.server.resident
+        relay=session['avc']
+        identity={k:controls[k] for k in ('id','key','revision','outfit')}
+        renderer=service.keys['renderer']
+        self.stream_headers(2)
+        while not service.stop.is_set():
+            with service.world.lock:
+                current=camera.observer_demand()
+                if (camera.rtc is not session or service.viewers.get(controls['viewer']) is not camera
+                        or not current or current['id']!=identity['id'] or current['lens'] not in ('room','follow')
+                        or renderer!=service.keys.get('renderer')
+                        or self.headers['Authorization']!='Bearer '+service.keys.get('owner','')):
+                    return
+                packet=relay.take()
+            if packet is None:
+                relay.ready.wait(.1)
+                continue
+            seq,intra,frame=packet
+            meta=json.dumps(dict(identity,seq=seq,keyFrame=intra),separators=(',',':')).encode()
+            self.wfile.write(struct.pack('!II',4+len(meta)+len(frame),len(meta))+meta+frame)
+            packet=frame=None
+
+    def live_stream(self,camera,token,seconds):
+        """Only the newest safe JPEG. No queued images, never block the world on I/O."""
+        self.stream_headers(5)
         service=self.server.resident
         w=service.world
         heartbeat=0
         seq=0
         sent=last_context=None
+        sent_at=-float('inf')
         end=time.monotonic()+seconds
         while not service.stop.is_set() and time.monotonic()<end:
             with w.lock:
@@ -746,7 +933,8 @@ class Handler(BaseHTTPRequestHandler):
                 frame=camera.observer_frame
                 ctx=camera.observer_context
                 ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
-                fresh=bool(frame and sent!=camera.frame_cursor)
+                # A still scene must renew the authorized client image too.
+                fresh=bool(frame and (sent!=camera.frame_cursor or now-sent_at>=3))
                 if fresh or ctx_key!=last_context or now>=heartbeat:
                     seq+=1
                     meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
@@ -754,6 +942,7 @@ class Handler(BaseHTTPRequestHandler):
                               pose=camera.observer_pose if ctx else None,waiting=not fresh)
                     if fresh:
                         sent=camera.frame_cursor
+                        sent_at=now
                         jpeg=frame[3]
                     else:
                         jpeg=b''
@@ -821,7 +1010,7 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+        if get and p in ('/app.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
                          '/motion.js','/hands.js','/objects.json','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
@@ -874,8 +1063,28 @@ class Handler(BaseHTTPRequestHandler):
                 service.handle_fabric(cmd,role=='renderer')
             return self.reply()
         if p=='/api/observer':
-            if role=='owner' and verb=='POST':
+            if role in ('owner','renderer') and verb=='POST':
                 controls=self.data()
+                if 'rtc' in controls:
+                    avc=controls['rtc']=='avc'
+                    if avc and role!='owner':return self.reply(403,{'error':'owner only'})
+                    with w.lock:
+                        if role=='renderer':camera=service.camera_for(controls.get('id'))
+                        else:
+                            viewer=controls.get('viewer')
+                            if not isinstance(viewer,str) or viewer not in service.viewers:
+                                raise ValueError('Unknown viewer')
+                            camera=service.viewers[viewer]
+                        result=camera.signal_video(role,controls)
+                        session=camera.rtc
+                    if avc:
+                        try:return self.avc_stream(camera,controls,session)
+                        finally:
+                            with w.lock:
+                                if camera.rtc is session:camera.rtc=None
+                            if session.get('encoder'):session['encoder'].close()
+                    return self.reply(200,result)
+                if role!='owner':return self.reply(403,{'error':'owner only'})
                 if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
                 viewer=controls.pop('viewer',None)
@@ -939,7 +1148,22 @@ class Handler(BaseHTTPRequestHandler):
                         any(len(self.headers.get_all(k,[]))!=1 for k in ('X-Observer','X-Room-Revision')) or
                         (view and not re.fullmatch('[0-9a-f]{64}',view))):
                     raise ValueError('Invalid observer frame headers')
+                if self.headers.get_content_type()=='application/x-room-rgba':
+                    return self.encode_observer(service)
                 frame=self.body(1500000)
+                if self.headers.get_content_type()=='video/h264':
+                    required=('Content-Type','X-Video-Key','X-Video-Seq','X-Video-Intra','X-View','X-Observer-Outfit')
+                    if (view or any(len(self.headers.get_all(k,[]))!=1 for k in required)
+                            or self.headers['X-Video-Intra'] not in ('0','1')
+                            or not re.fullmatch('[1-9][0-9]{0,9}',self.headers['X-Video-Seq'])
+                            or len(frame)<5 or not frame.startswith((b'\x00\x00\x01',b'\x00\x00\x00\x01'))):
+                        raise ValueError('Invalid Annex B upload')
+                    with w.lock:
+                        camera=service.camera_for(self.headers['X-Observer'])
+                        accepted=camera.accept_avc(self.headers['X-Observer'],self.headers['X-Video-Key'],
+                            self.headers['X-Room-Revision'],self.headers['X-Observer-Outfit'],
+                            int(self.headers['X-Video-Seq']),self.headers['X-Video-Intra']=='1',frame)
+                    return self.reply(200,dict(accepted=accepted))
                 if not frame.startswith(b'\xff\xd8') or not frame.endswith(b'\xff\xd9'):
                     raise ValueError('JPEG required')
                 with w.lock:
@@ -979,7 +1203,10 @@ class Handler(BaseHTTPRequestHandler):
                 if role=='owner':
                     with w.lock:
                         state['sleep']=resident_sleep.status(service,now)
-                        service.cameras()
+                        # A legacy renderer without an outfit identity cannot
+                        # bind a video session. Leave it on the JPEG stream.
+                        state['observerVideo']=any(bool(c.observer_outfit and c.observer)
+                                                   for c in service.cameras())
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner': state['motionLearning']=dict(getattr(service,'motion_learning',{}))

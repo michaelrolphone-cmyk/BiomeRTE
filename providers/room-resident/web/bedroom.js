@@ -406,8 +406,13 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
   }
 
   const mirrors=[];
+  let viewContext,viewFrame;
+  function reflectionContext(key,frame){viewContext=key;viewFrame=frame}
   function mirror(name,geo,x,y,z,angle=0) {
-    const size=lite?384:896;
+    const live=renderer.domElement.dataset.presentation==='1';
+    const size=lite?384:live?512:896;
+    const phase=mirrors.length;
+    let reflectedContext,lastReflection=-Infinity;
     const surface=new Reflector(geo,{textureWidth:size,textureHeight:size,multisample:0,
       color:0xb5b8ba,clipBias:.001});
     surface.position.set(x,y,z);
@@ -418,6 +423,14 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
       // Only one reflection bounce. A mirror viewing the other cannot induce
       // recursion or sample a texture that is currently being written.
       if(mirrors.some(m=>m.camera===eye)) return;
+      // Reuse a recent one-bounce image only in the observer. Alternate
+      // expensive reflection passes while the main view advances at 30 Hz.
+      if(live){
+        const now=performance.now();
+        if(reflectedContext===viewContext&&now-lastReflection<220&&
+            (now-lastReflection<120||viewFrame%2!==phase))return;
+        reflectedContext=viewContext;lastReflection=now;
+      }
       const others=mirrors.filter(m=>m!==surface && m.visible);
       others.forEach(m=>m.visible=false);
       try { reflect.call(surface,gl,world,eye); }
@@ -1297,7 +1310,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     sunLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, usePrivateWardrobe,quiltPhysics,
+  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

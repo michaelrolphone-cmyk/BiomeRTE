@@ -4,18 +4,19 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
+import {observerCutaway} from '../web/room_fabric.js';
 
 // Run the viewer loop itself with deterministic HTTP, timer and decode events.
 const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
 const loop=src.slice(src.indexOf('function sceneStatus('),src.indexOf('function clearScreen()'));
 function player(){
-  const img={removeAttribute(){this.src=null}}, status={}, view={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
+  const img={removeAttribute(){this.src=null}}, status={}, view={},capture={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
   const world=Object.assign(new EventTarget(),{clientWidth:400,clientHeight:680,hidden:false});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
   const ctx={crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
-    $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world})[id],
+    $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world,'#view-capture':capture})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
     performance:{now:()=>0},setTimeout:fn=>{timer=fn},clearTimeout:()=>{timer=null},
     URL:{createObjectURL:()=>String(++seq),revokeObjectURL:u=>revoked.push(u)},
@@ -207,17 +208,16 @@ test('two fingers translate the view while pinching; a right drag pans without o
 });
 
 test('observer camera pan translates camera and target together',()=>{
-  const helpers=vm.runInNewContext(src.slice(src.indexOf('function observerPan('),src.indexOf('async function mount('))+';({observerPan,observerCutaway})',{T});
+  const pan=vm.runInNewContext(src.slice(src.indexOf('function observerPan('),src.indexOf('async function mount('))+';observerPan',{T});
   const camera=new T.PerspectiveCamera(45,1,.03,40),target=new T.Vector3(0,1,0);
   camera.position.set(0,1,4);camera.lookAt(target);
   const before=camera.position.clone().sub(target);
-  helpers.observerPan(camera,target,.25,-.2,1);
+  pan(camera,target,.25,-.2,1);
   assert.ok(target.x>.8&&target.y<1);
   assert.ok(camera.position.clone().sub(target).distanceTo(before)<1e-9);
 });
 
 test('observer cutaway hides only actual obstructions and restores every scene flag',()=>{
-  const helpers=vm.runInNewContext(src.slice(src.indexOf('function observerPan('),src.indexOf('async function mount('))+';({observerPan,observerCutaway})',{T});
   const scene=new T.Scene(),room=new T.Group(),root=new T.Group(),eyes=new T.Group();scene.add(room,root);root.add(eyes);eyes.position.y=1.5;
   function obstruction(name,x,z,tag='roomObject'){
     const group=new T.Group();group.name=name;group.userData[tag]=true;
@@ -227,11 +227,11 @@ test('observer cutaway hides only actual obstructions and restores every scene f
   const front=obstruction('front wall',0,2,'observerStructure'),side=obstruction('side cabinet',2,1),far=obstruction('far wall',0,-2,'observerStructure');
   const furniture=obstruction('front object',0,1);
   const camera=new T.PerspectiveCamera(50,1,.03,40);camera.position.set(0,1,4);camera.lookAt(0,1,0);scene.updateMatrixWorld(true);
-  helpers.observerCutaway(room,{root,eyes},camera,()=>{
+  observerCutaway(room,{root,eyes},camera,()=>{
     assert.equal(front.visible,false);assert.equal(furniture.visible,false);
     assert.equal(side.visible,true);assert.equal(far.visible,true);assert.equal(root.visible,true);
   });
   for(const x of [front,furniture,side,far])assert.equal(x.visible,true);
-  assert.throws(()=>helpers.observerCutaway(room,{root,eyes},camera,()=>{throw Error('paint failed')}),/paint failed/);
+  assert.throws(()=>observerCutaway(room,{root,eyes},camera,()=>{throw Error('paint failed')}),/paint failed/);
   assert.equal(front.visible,true);assert.equal(furniture.visible,true);
 });

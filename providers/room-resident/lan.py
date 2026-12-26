@@ -41,7 +41,7 @@ LABEL = 'org.biomerte.room-lan'
 PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js','/articulation.js','/body_tactile.js', '/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+PUBLIC = {'/', '/app.js', '/observer_rtc.js','/observer_scene.js','/compute_contact.js', '/bedroom.js', '/body.js','/articulation.js','/body_tactile.js', '/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
           '/motion.js','/hands.js','/objects.json','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
 GET = {'/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/sleep', '/api/phone-control',
@@ -283,8 +283,9 @@ def ws_message(sock):
 
 def camera_post(auth, controls, *, stream):
     android=stream and controls=={'android':True}
+    base={'viewer', 'lens', 'yaw', 'pitch', 'zoom', 'aspect'}
     if not android and (not isinstance(controls, dict)
-            or set(controls) != {'viewer', 'lens', 'yaw', 'pitch', 'zoom', 'aspect'}
+            or set(controls) not in (base,base|{'panX','panY'})
             or not isinstance(controls['viewer'], str)
             or not re.fullmatch('[a-f0-9]{32}', controls['viewer'])):
         raise ValueError

@@ -1,6 +1,7 @@
 """Protocol regressions for the Room mobile viewer."""
 import http.client
 import json
+import struct
 import tempfile
 import threading
 import time
@@ -34,6 +35,221 @@ class ObserverContinuity(unittest.TestCase):
             return response.read(),response.headers
         finally:
             c.close()
+
+    def video(self,role,command):
+        c=http.client.HTTPConnection(*self.httpd.server_address,timeout=3)
+        try:
+            c.request('POST','/api/observer',json.dumps(command),
+                      {'Authorization':'Bearer '+self.r.keys[role]})
+            response=c.getresponse()
+            return response.status,json.loads(response.read())
+        finally:
+            c.close()
+
+    def avc_camera(self):
+        self.cmd['viewer']='a'*32
+        self.poll()
+        camera=self.r.viewers[self.cmd['viewer']]
+        ticket=dict(viewer=self.cmd['viewer'],id=camera.observer['id'],key='b'*32)
+        camera.accept_observer(ticket['id'],self.rev,'',b'jpeg',outfit='top')
+        return camera,ticket,dict(ticket,rtc='avc',revision=self.rev,outfit='top')
+
+    def open_avc(self,command):
+        c=http.client.HTTPConnection(*self.httpd.server_address,timeout=3)
+        self.addCleanup(c.close)
+        c.request('POST','/api/observer',json.dumps(command),
+                  {'Authorization':'Bearer '+self.r.keys['owner']})
+        response=c.getresponse()
+        self.addCleanup(response.close)
+        self.assertEqual(response.status,200)
+        self.assertEqual(response.headers.get_content_type(),'application/x-room-stream')
+        self.assertIn('no-store',response.headers['Cache-Control'])
+        return response
+
+    def upload_avc(self,ticket,seq=1,intra=True,role='renderer',frame=None,**headers):
+        if frame is None:frame=b'\0\0\0\1'+(b'\x65' if intra else b'\x41')+bytes([seq])
+        h={'Content-Type':'video/h264','X-Video-Key':ticket['key'],'X-Video-Seq':str(seq),
+           'X-Video-Intra':str(int(intra)),'X-Observer':ticket['id'],'X-Room-Revision':self.rev,
+           'X-View':'','X-Observer-Outfit':'top','Authorization':'Bearer '+self.r.keys[role]}
+        c=http.client.HTTPConnection(*self.httpd.server_address,timeout=3)
+        try:
+            c.request('PUT','/api/observer',frame,dict(h,**headers))
+            r=c.getresponse()
+            return r.status,json.loads(r.read())
+        finally:c.close()
+
+    @patch('server.observer_encoder.available',return_value=True)
+    @patch('server.observer_encoder.Encoder')
+    def test_native_frames_require_current_screen_free_camera(self,encoder,available):
+        camera,ticket,command=self.avc_camera()
+        stream=self.open_avc(dict(command,native=True))
+        self.assertTrue(camera.render_request()['rtc']['native'])
+        headers={'Content-Type':'application/x-room-rgba','X-Video-Width':'4','X-Video-Height':'2'}
+        def upload(**changes):
+            return self.upload_avc(ticket,frame=bytes(32),**{**headers,**changes})[0]
+        self.assertEqual(upload(role='owner'),403)
+        self.assertEqual(upload(**{'X-View':'f'*64}),409)
+        self.assertEqual(upload(**{'X-Video-Key':'d'*32}),409)
+        self.assertEqual(upload(**{'X-Video-Width':'3'}),409)
+        self.assertEqual(upload(**{'X-Video-Height':'4'}),409)
+        self.assertEqual(self.upload_avc(ticket)[0],409)
+        encoder.assert_not_called()
+        self.assertEqual(upload(),200)
+        encoder.return_value.submit.assert_called_once_with(bytes(32))
+        emit=encoder.call_args.args[2]
+        emit(1,True,b'encoded')
+        size,n=struct.unpack('!II',stream.read(8))
+        self.assertEqual(json.loads(stream.read(n))['seq'],1)
+        self.assertEqual(stream.read(size-4-n),b'encoded')
+        self.assertEqual(self.video('owner',dict(ticket,rtc='close'))[0],200)
+        self.assertEqual(stream.read(),b'')
+        encoder.return_value.close.assert_called_once()
+        self.assertEqual(upload(),409)
+
+    def test_avc_authorized_stream_delivery_and_recovery(self):
+        camera,ticket,command=self.avc_camera()
+        status,config=self.video('owner',dict(ticket,rtc='config'))
+        self.assertEqual(status,200)
+        self.assertTrue(config['avc'])
+        self.assertIn('ice',config)
+        deadline=camera.observer_until
+        stream=self.open_avc(command)
+        self.assertEqual(camera.render_request()['rtc'],dict(key=ticket['key'],revision=self.rev,
+                                                             outfit='top',avc=True))
+        self.assertNotIn('rtc',camera.observer)
+        with self.r.world.lock:camera.rtc['until']=time.monotonic()+2
+        self.assertEqual(self.video('owner',dict(ticket,rtc='poll')),(200,{'answer':None}))
+        self.assertGreater(camera.rtc['until'],time.monotonic()+6)
+        self.assertEqual(camera.observer_until,deadline)
+        # Lose seq 3 and receive a late upload. No dependent slice may escape.
+        for seq,intra,deliver in [(1,True,True),(2,False,True),(4,False,False),(3,False,False),
+                                  (5,False,False),(6,True,True)]:
+            self.assertEqual(self.upload_avc(ticket,seq,intra),(200,{'accepted':deliver}))
+            if not deliver:continue
+            size,n=struct.unpack('!II',stream.read(8))
+            self.assertEqual(json.loads(stream.read(n)),
+                             dict(id=ticket['id'],key=ticket['key'],seq=seq,keyFrame=intra,
+                                  revision=self.rev,outfit='top'))
+            body=stream.read(size-4-n)
+            self.assertEqual(body,b'\0\0\0\1'+(b'\x65' if intra else b'\x41')+bytes([seq]))
+        self.assertEqual(self.video('owner',dict(ticket,rtc='close'))[0],200)
+        self.assertEqual(stream.read(),b'')
+        self.assertEqual(self.upload_avc(ticket)[0],409)
+        self.assertEqual(self.poll()[0],b'jpeg')
+
+    def test_avc_rejects_wrong_role_generation_and_texture(self):
+        camera,ticket,command=self.avc_camera()
+        for role in ('renderer','phone','coach'):
+            self.assertEqual(self.video(role,command)[0],403)
+        for bad in [dict(command,id=self.key),dict(command,viewer='d'*32),dict(command,sdp='x'),
+                    dict(command,revision='old'),dict(command,outfit='other')]:
+            self.assertEqual(self.video('owner',bad)[0],409)
+        stream=self.open_avc(command)
+        for role in ('owner','phone','coach'):
+            self.assertEqual(self.upload_avc(ticket,role=role)[0],403)
+        self.assertEqual(self.upload_avc(ticket,frame=b'jpeg')[0],409)
+        for field,value in [('X-View','a'*64),('X-Observer',self.key),('X-Room-Revision','old'),
+                            ('X-Observer-Outfit','other'),('X-Video-Key','0'*32),
+                            ('X-Video-Seq','0'),('X-Video-Intra','no')]:
+            self.assertEqual(self.upload_avc(ticket,**{field:value})[0],409)
+        answer=dict(id=ticket['id'],key=ticket['key'],rtc='answer',
+                    sdp='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n')
+        self.assertEqual(self.video('renderer',answer)[0],409)
+        with self.r.world.lock,patch.object(self.r,'observer_safe',return_value=True):
+            camera.accept_observer(ticket['id'],self.rev,'d'*64,b'texture',outfit='top')
+            with self.assertRaises(ValueError):camera.signal_video('owner',command)
+        self.assertEqual(stream.read(),b'')
+        self.assertIsNone(camera.rtc)
+
+    def test_avc_stream_revocation_and_replacement(self):
+        camera,ticket,command=self.avc_camera()
+        old=self.open_avc(command)
+        stream=self.open_avc(dict(command,key='c'*32))
+        self.assertEqual(old.read(),b'')
+        self.assertEqual(camera.rtc['key'],'c'*32)
+        self.assertEqual(self.upload_avc(ticket)[0],409)
+        with self.r.world.lock:camera.rtc['avc'].deadline=0
+        self.assertEqual(stream.read(),b'')
+        for reason in ('lease','outfit','revision','camera','lens','role'):
+            with self.subTest(reason=reason):
+                camera,ticket,command=self.avc_camera()
+                stream=self.open_avc(command)
+                with self.r.world.lock:
+                    if reason=='lease':camera.rtc['until']=0
+                    elif reason=='outfit':camera.accept_observer(ticket['id'],self.rev,'',b'new',outfit='other')
+                    elif reason=='revision':self.r.world.s['roomRevision']='next'
+                    elif reason=='camera':camera.observer_until=0
+                    elif reason=='lens':camera.observe(dict(lens='eyes',yaw=0,pitch=0,zoom=1,aspect=1))
+                    elif reason=='role':self.r.keys['owner']='new-owner'
+                self.assertEqual(stream.read(),b'')
+                self.assertIsNone(camera.rtc)
+                self.r.world.s['roomRevision']=self.rev
+
+    def test_avc_backpressure_and_age_require_a_new_intra_frame(self):
+        with patch.object(server,'time',wraps=time) as clock:
+            clock.monotonic.return_value=100
+            relay=server.AVCRelay()
+            self.assertFalse(relay.put(1,False,b'delta'))
+            self.assertTrue(relay.put(2,True,b'key'))
+            for seq in range(3,6):self.assertTrue(relay.put(seq,False,b'delta'))
+            self.assertFalse(relay.put(6,False,b'delta'))
+            self.assertIsNone(relay.take())
+            self.assertTrue(relay.put(7,True,b'key'))
+            clock.monotonic.return_value=101
+            self.assertIsNone(relay.take())
+            self.assertFalse(relay.put(8,False,b'delta'))
+            self.assertTrue(relay.put(9,True,b'new'))
+            self.assertEqual(relay.take(),(9,True,b'new'))
+
+    def test_video_offer_is_bound_to_the_live_camera_and_roles(self):
+        self.cmd['viewer']='a'*32
+        self.poll()
+        camera=self.r.viewers[self.cmd['viewer']]
+        generation=camera.observer['id']
+        sdp='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+        ticket=dict(id=generation,key='c'*32)
+        owner=dict(ticket,viewer=self.cmd['viewer'])
+        offer=dict(owner,rtc='offer',revision=self.rev,outfit='top',sdp=sdp)
+        answer=dict(ticket,rtc='answer',sdp=sdp)
+        self.assertEqual(self.video('owner',offer)[0],409)
+        camera.accept_observer(generation,self.rev,'',b'jpeg',outfit='top')
+        self.assertEqual(self.video('phone',offer)[0],403)
+        self.assertEqual(self.video('renderer',offer)[0],409)
+        for bad in (dict(offer,viewer='b'*32),dict(offer,id=self.key),dict(offer,revision='expired'),
+                    dict(offer,outfit='stale'),dict(offer,sdp=sdp+'m=audio 9 UDP/TLS/RTP/SAVPF 96\r\n')):
+            self.assertEqual(self.video('owner',bad)[0],409)
+        until=camera.observer_until
+        self.assertEqual(self.video('owner',offer)[0],200)
+        self.assertEqual(camera.render_request()['rtc']['offer'],sdp)
+        self.assertNotIn('rtc',camera.observer)
+        self.assertEqual(self.video('owner',dict(answer,viewer=owner['viewer']))[0],409)
+        self.assertEqual(self.video('renderer',dict(answer,key='0'*32))[0],409)
+        self.assertEqual(self.video('renderer',answer)[0],200)
+        self.assertNotIn('offer',camera.render_request()['rtc'])
+        self.assertEqual(self.video('owner',dict(owner,rtc='poll')),(200,{'answer':sdp}))
+        self.assertEqual(camera.observer_until,until)
+        self.cmd.update(lens='follow')
+        self.poll()
+        self.assertNotIn('rtc',camera.render_request())
+        self.assertEqual(self.video('owner',dict(owner,rtc='poll'))[0],409)
+
+    def test_video_drops_on_private_texture_outfit_revision_or_timeout(self):
+        r=self.r
+        offer=dict(rtc='offer',viewer='a'*32,id=self.key,key='b'*32,outfit='top',revision=self.rev,
+                   sdp='v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n')
+        for change in ('outfit','texture','revision','expiry'):
+            r.world.s['roomRevision']=self.rev
+            r.accept_observer(self.key,self.rev,'',b'jpeg',outfit='top')
+            r.signal_video('owner',offer)
+            if change=='outfit':r.accept_observer(self.key,self.rev,'',b'jpeg',outfit='other')
+            elif change=='texture':
+                with patch.object(r,'observer_safe',return_value=True):
+                    r.accept_observer(self.key,self.rev,'f'*64,b'jpeg',outfit='top')
+                    with self.assertRaises(ValueError):r.signal_video('owner',offer)
+            elif change=='revision':r.world.s['roomRevision']='changed'
+            else:r.observer_until=0
+            r.observer_demand()
+            self.assertIsNone(r.rtc)
 
     def test_two_tabs_keep_separate_generations_and_check_each_revision(self):
         r=self.r

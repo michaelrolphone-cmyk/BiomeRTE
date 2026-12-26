@@ -290,7 +290,7 @@ export function buildBody(scene,{preview=false}={}) {
   const pad=mesh(root,new T.CylinderGeometry(.033,.033,.013,20),paint(0xfff3e8));
   let rig=null,lastState={},lastTime=0,measuredFabricHands={};
 
-  function update(state,time=0) {
+  function update(state,time=0,compute=false) {
     lastState=state;lastTime=time;
     const {action:a,posture='standing',x=0,z=0,yaw=0,target}=state;
     const dims=rig?.metrics;
@@ -605,7 +605,8 @@ export function buildBody(scene,{preview=false}={}) {
         measuredFabricHands[h.side===1?'left':'right']=midpoint.toArray();
       }
     }
-    rig?.apply(body,makeup,phone,gripMix*held,tap,state,time,eyes,outfit);
+    const pending=rig?.apply(body,makeup,phone,gripMix*held,tap,state,time,eyes,outfit,compute);
+    if(pending)return pending.then(()=>root.updateMatrixWorld(true));
     root.updateMatrixWorld(true);
   }
 
@@ -685,7 +686,11 @@ export function buildBody(scene,{preview=false}={}) {
     }
     return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing};
   }
-  return {root,phone,screen,eyes,update,loadModel,loadPortrait,posePoints,fabricBody,
+  // The Mac simulation awaits the exact contact result before publishing
+  // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
+  async function updateAsync(state,time=0){await update(state,time,true)}
+  return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
+    refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
     clothingFit(){return rig?.fabric?.fit()??null},
@@ -1057,7 +1062,14 @@ async function bindPortrait(gltf,physics,kit){
   const finishClothes=wardrobeFinish(model,list,joints,sim);
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
-  function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
+  // The same solver drives both paths. Only the optional GPU readback
+  // suspends this generator, retaining the physical-space transform and its
+  // existing finally block until all constraints have been applied.
+  function apply(...args){
+    const pose=solvePose(...args),step=pose.next();
+    if(!step.done)return step.value.then(()=>pose.next(),error=>pose.throw(error));
+  }
+  function* solvePose(body,makeup,phone,hold,tap,state,time,eyes,outfit,compute){
     ensureWardrobeCombination(wardrobe,outfit);
     ensureWardrobeCombination(wardrobe,state.outfit);
     if(state.action==='change')ensureWardrobeCombination(wardrobe,state.target);
@@ -1273,7 +1285,8 @@ async function bindPortrait(gltf,physics,kit){
         const sampled=kit.sampleRoomFace(look).values;
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
       }
-      fabric?.finish(state,t,dt,readings,outfit,lowerKey);
+      const pending=fabric?.finish(state,t,dt,readings,outfit,lowerKey,compute);
+      if(pending)yield pending;
       // During a staged swap the incoming top precedes the new lower panel.
       finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper',state,dt,fabric?.openPanelContact);
       // After native integration, measure true rig geometry; do not report
@@ -1320,7 +1333,7 @@ async function bindPortrait(gltf,physics,kit){
     return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+  return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes)=>{
        if(!articulationReading)return null;

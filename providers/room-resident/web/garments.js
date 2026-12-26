@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {contactRasterizer,rasterCPU,cachedContact} from './compute_contact.js';
 import catalog from './objects.json' with {type:'json'};
 
 const looks=new Map(Object.values(catalog).filter(it=>it.look).map(it=>[it.outfit,it.look]));
@@ -1011,7 +1012,7 @@ export function garmentControls(kit,sim){
         goals=dressingPose(kit,sim,state.motor);
       }else gesture(kit,sim,state,t,plan);
     },
-    finish(state,t,dt,readings,upperKey=outfit,lowerKey=upperKey){
+    finish(state,t,dt,readings,upperKey=outfit,lowerKey=upperKey,compute=false){
       // A reach alone does not establish contact. Retain the solver's
       // matching hand and garment hit so a slower sensor can see it after
       // release, even if the foreground has advanced to a new action.
@@ -1052,41 +1053,45 @@ export function garmentControls(kit,sim){
       const upper=sim.weave?.upper,outer=sim.weave?.outer;
       const longHem=upper?.active?.openHemMaterial&&hemReachesPelvis(sim,upper.P,upper.active.openHemMaterial)||outer?.garments?.some(g=>g.awake&&g.openHemMaterial&&hemReachesPelvis(sim,g.P,g.openHemMaterial));
       const tensileContact=!anchored||topFit.some(v=>v<1)||bottomFit.some(v=>v<1)||longHem;
+      if(compute&&barrier)return barrier.prepareAsync().then(complete);
       if(tensileContact)barrier?.prepare();
-      retain?.(tensileContact,anchored);
-      const m=state.motor;
-      let checkGrip;
-      if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
-      else if(changing&&state.target!==state.outfit)
-        transfer(kit,sim,transit,state,t,dt,separate(state));
-      else transit.clear();
-      barrier?.(transit,tensileContact);
-      if(checkGrip)feedback=checkGrip();
-      if(m?.phase!=null){
-        const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
-        const drift=[0,0];
-        if(stance?.id===state.actionId&&state.clock>stance.time&&state.clock-stance.time<.45){
-          const i=feet[0].y<feet[1].y?0:1,a=feet[i],b=stance.feet[i];
-          if(a.y<.091&&b.y<.091){
-            drift[0]=a.x-b.x;
-            drift[1]=a.z-b.z;
+      complete();
+      function complete(){
+        retain?.(tensileContact,anchored);
+        const m=state.motor;
+        let checkGrip;
+        if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
+        else if(changing&&state.target!==state.outfit)
+          transfer(kit,sim,transit,state,t,dt,separate(state));
+        else transit.clear();
+        barrier?.(transit,tensileContact);
+        if(checkGrip)feedback=checkGrip();
+        if(m?.phase!=null){
+          const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
+          const drift=[0,0];
+          if(stance?.id===state.actionId&&state.clock>stance.time&&state.clock-stance.time<.45){
+            const i=feet[0].y<feet[1].y?0:1,a=feet[i],b=stance.feet[i];
+            if(a.y<.091&&b.y<.091){
+              drift[0]=a.x-b.x;
+              drift[1]=a.z-b.z;
+            }
           }
+          stance={id:state.actionId,time:state.clock,feet};
+          const pose=motorBones.flatMap(k=>sim.joints[k].quaternion.toArray());
+          pose.push(...sim.joints.Pelvis.position.toArray());
+          feedback={serial:m.serial,bin:m.bin,phase:m.phase,drift,pose:pose.map(n=>+n.toFixed(6))};
+          if(m.controls&&readings){
+            feedback.controls=readings;
+            // The separate head policy already applies this residual. Never
+            // teach the base network to apply the same rotation a second time.
+            if(m.controls.head_yaw!=null)feedback.pose.splice(16,4,...m.pose.slice(16,20).map(x=>x/Math.hypot(...m.pose.slice(16,20))));
+          }
+        }else stance=null;
+        if(!changing&&kit.wardrobe[outfit]){
+          regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
+          measured=measure(sim,regions);
+          if(settling)settling--;
         }
-        stance={id:state.actionId,time:state.clock,feet};
-        const pose=motorBones.flatMap(k=>sim.joints[k].quaternion.toArray());
-        pose.push(...sim.joints.Pelvis.position.toArray());
-        feedback={serial:m.serial,bin:m.bin,phase:m.phase,drift,pose:pose.map(n=>+n.toFixed(6))};
-        if(m.controls&&readings){
-          feedback.controls=readings;
-          // The separate head policy already applies this residual. Never
-          // teach the base network to apply the same rotation a second time.
-          if(m.controls.head_yaw!=null)feedback.pose.splice(16,4,...m.pose.slice(16,20).map(x=>x/Math.hypot(...m.pose.slice(16,20))));
-        }
-      }else stance=null;
-      if(!changing&&kit.wardrobe[outfit]){
-        regions??=seamMap(sim,outfit,kit.wardrobe[outfit]);
-        measured=measure(sim,regions);
-        if(settling)settling--;
       }
     }
   };
@@ -1315,9 +1320,32 @@ export function garmentBarrier(sim){
     if(it.k==='Surface'&&it.o.isSkinnedMesh&&!pieces.some(b=>b.it===it))
       include(it,it.o.geometry.attributes.position.count,false);
   }
-  const xyz=new Float32Array(count*3);
+  const xyz=new Float32Array(count*3),previous=new Float32Array(count*3);
+  const raster=contactRasterizer();
+  // Ordered skin topology is fixed on the enrolled rig. Repack changed
+  // indices explicitly so editor mutations cannot reuse an obsolete grid.
+  let triangles,valid=false,lo=new Int32Array(),hi=new Int32Array();
+  function topology(){
+    let length=0;
+    for(const p of pieces){p.ix=p.it.o.geometry.index?.array;length+=p.ix?.length??0}
+    let fresh=!triangles||triangles.length!==length;
+    if(fresh)triangles=new Uint32Array(length);
+    let k=0;
+    for(const {ix,start} of pieces)if(ix){
+      const offset=start/3;
+      for(let i=0;i<ix.length;i++,k++){
+        const v=ix[i]+offset;
+        if(v!==triangles[k]){
+          if(!fresh){triangles=triangles.slice();fresh=true}
+          triangles[k]=v;
+        }
+      }
+    }
+    if(fresh)valid=false;
+  }
   let field=new Uint8Array(),queue=new Int32Array(),nx,ny,nz,slab,ox,oy,oz,scale;
-  function build(){
+  function build(compute=false){
+    topology();
     let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
     for(const {it,n,packed,start} of pieces){
       for(let i=0;i<n;i++){
@@ -1336,6 +1364,15 @@ export function garmentBarrier(sim){
     // unrelated moving extremity does not shift all surface samples.
     if(!Number.isFinite(x+y+z+X+Y+Z)||Math.max(X-x,Y-y,Z-z)>6)
       throw new Error('Invalid posed skin bounds');
+    // Exact equality of all pose samples, including skinned patches. An
+    // unchanged body still receives full cloth, hand and sensing updates.
+    if(valid){
+      let i=0;
+      while(i<xyz.length&&xyz[i]===previous[i])i++;
+      if(i===xyz.length){cachedContact();return}
+    }
+    valid=false;
+    previous.set(xyz);
     scale=1/.006;
     do{
       ox=4-Math.floor(x*scale);oy=4-Math.floor(y*scale);oz=4-Math.floor(z*scale);
@@ -1348,7 +1385,8 @@ export function garmentBarrier(sim){
     if(field.length<size)field=new Uint8Array(Math.ceil(size*1.25));
     field.fill(0,0,size);
     const rows=ny*nz;
-    const lo=new Int32Array(rows).fill(nx),hi=new Int32Array(rows).fill(-1);
+    if(lo.length<rows){lo=new Int32Array(rows);hi=new Int32Array(rows)}
+    lo.fill(nx,0,rows);hi.fill(-1,0,rows);
     function mark(x,y,z){
       const i=(x+.5)|0,j=((y+.5)|0)+ny*((z+.5)|0);
       field[i+nx*j]=255;
@@ -1361,20 +1399,16 @@ export function garmentBarrier(sim){
       xyz[i+2]=xyz[i+2]*scale+oz;
       mark(xyz[i],xyz[i+1],xyz[i+2]);
     }
-    for(const {ix,start} of pieces){
-      if(!ix)continue;
-      for(let i=0;i<ix.length;i+=3){
-        const a=start+3*ix[i],b=start+3*ix[i+1],c=start+3*ix[i+2];
-        const x=xyz[a],y=xyz[a+1],z=xyz[a+2];
-        const u=xyz[b]-x,v=xyz[b+1]-y,w=xyz[b+2]-z;
-        const l=xyz[c]-x,m=xyz[c+1]-y,n=xyz[c+2]-z;
-        const steps=Math.ceil(Math.max(Math.abs(u),Math.abs(v),Math.abs(w),Math.abs(l),Math.abs(m),Math.abs(n),Math.abs(u-l),Math.abs(v-m),Math.abs(w-n))*1.45);
-        for(let j=0;j<steps;j++)for(let k=j?0:1;k<=steps-j;k++){
-          const r=j/steps,t=k/steps;
-          mark(x+r*u+t*l,y+r*v+t*m,z+r*w+t*n);
-        }
-      }
+    function markVoxel(index){
+      const j=Math.floor(index/nx),i=index-j*nx;
+      field[index]=255;
+      if(i<lo[j])lo[j]=i;
+      if(i>hi[j])hi[j]=i;
     }
+    // The CPU can close the authored open rings while WebGPU rasterizes
+    // the independent triangles. Flood only after both paths have joined.
+    const submitted=compute?raster(xyz,triangles,nx,ny,nz,mark,markVoxel):null;
+    if(!submitted)rasterCPU(xyz,triangles,mark);
     // The skin is split into open patches at the shoulders and hips, and
     // has a thin return layer inside each lower leg. Fill its cross sections
     // before flooding to avoid mistaking the hollow interior for free air.
@@ -1400,6 +1434,10 @@ export function garmentBarrier(sim){
       if(/^Covered/.test(it.k)&&n===1600)rings(start,n,80);
       if(/^Skin/.test(it.k)&&n===19680)rings(start,n/2,80);
     }
+    if(submitted)return submitted.then(()=>fill(rows));
+    fill(rows);
+  }
+  function fill(rows){
     // Only the spans between skin samples can enclose the body. Flood the
     // open space between the limbs, then propagate depth from the exterior.
     let capacity=0;
@@ -1436,6 +1474,7 @@ export function garmentBarrier(sim){
       const i=queue[k],d=field[i]+1;
       visit(i-1,d);visit(i+1,d);visit(i-nx,d);visit(i+nx,d);visit(i-slab,d);visit(i+slab,d);
     }
+    valid=true;
   }
   function sample(x,y,z){
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
@@ -1605,6 +1644,12 @@ export function garmentBarrier(sim){
       const x=before[i]-before[j],y=before[i+1]-before[j+1],z=before[i+2]-before[j+2];
       return d>.0001+4*(x*x+y*y+z*z);
     }
+    // Only vertices corrected in the sweeps below can invalidate a clear
+    // triangle. The final trim can reuse every other exact probe result.
+    const changed=work.changed??=new Uint32Array(pos.count);
+    const clear=work.clear??=new Uint32Array(ix.length/3);
+    let edit=1;
+    changed.fill(edit);clear.fill(0);
     // Push a contacting patch together so that a free corner cannot
     // drag the centre of a stretched triangular panel through the skin.
     for(let pass=0;pass<3;pass++){
@@ -1613,9 +1658,14 @@ export function garmentBarrier(sim){
         const a=ix[j],b=ix[j+1],c=ix[j+2];
         if(pass&&moved[a]!==pass+1&&moved[b]!==pass+1&&moved[c]!==pass+1)continue;
         if(!contactFit&&(stretched(a*3,b*3)||stretched(b*3,c*3)||stretched(c*3,a*3)))continue;
-        if(!contact(a*3,b*3,c*3))continue;
+        if(!contact(a*3,b*3,c*3)){
+          clear[j/3]=edit;
+          continue;
+        }
+        edit++;
         for(let h=0;h<3;h++){
           const v=ix[j+h],i=3*v;
+          changed[v]=edit;
           moved[v]=pass+2;
           ar[i]+=probe.x;ar[i+1]+=probe.y;ar[i+2]+=probe.z;
           lift(i);
@@ -1634,9 +1684,13 @@ export function garmentBarrier(sim){
     let count=0,omit=0;
     const remap=work.remap??=new Int32Array(ix.length/3);
     const trim=work.trim??=new ix.constructor(ix.length);
+    // Vertices are shared by many triangles. Their gap is invariant until
+    // the next solve. Store the predicate directly without f32 narrowing.
+    for(let i=0;i<pos.count;i++)moved[i]=gap(3*i)>.35;
     for(let j=0;j<ix.length;j+=3){
-      const a=ix[j]*3,b=ix[j+1]*3,c=ix[j+2]*3;
-      if(gap(a)>.35||gap(b)>.35||gap(c)>.35||contact(a,b,c)){
+      const a=ix[j],b=ix[j+1],c=ix[j+2],stamp=clear[j/3];
+      if(moved[a]||moved[b]||moved[c]||
+          ((changed[a]>stamp||changed[b]>stamp||changed[c]>stamp)&&contact(3*a,3*b,3*c))){
         omit++;continue;
       }
       remap[count/3]=j/3;
@@ -1678,6 +1732,7 @@ export function garmentBarrier(sim){
     for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit,contactFit);
   };
   solve.prepare=()=>{build();prepared=true};
+  solve.prepareAsync=async()=>{await build(true);prepared=true};
   // Apply the same posed-skin contact correction to actual material nodes
   // before rendering. A previous exterior node supplies the continuous
   // collision side; no position is attached to a body point.
@@ -1895,8 +1950,8 @@ function clothTube(model,name,columns,rows){
 // Independent open skirt sewn to its own underlying waistband. The existing
 // authored pleated cut supplies rest material, not a continually imposed
 // shape from the two-leg shorts. Its hem and all lower nodes are free.
-function skirtPanel(model,sim){
-  const columns=72,rows=12,n=(rows+1)*columns,tube=clothTube(model,'Pleated overskirt',columns,rows);
+function skirtPanel(model,sim,tube){
+  const columns=72,rows=12,n=(rows+1)*columns;
   const item={o:tube.mesh,id:'open-skirt',cloth:true,freeWorld:new Float32Array(tube.mesh.geometry.attributes.position.count*3)};
   const bindings=new Map(),ink=new T.Color(),p=new Float32Array(n*3),v=new Float32Array(n*3),prior=new Float32Array(n*3),rest=new Float32Array(n*3);
   const q=vec(),a=vec(),b=vec(),center=vec(),correction=vec(),support=vec();
@@ -2046,7 +2101,10 @@ function teeSleeve(model,joints,side){
 export function wardrobeFinish(model,list,joints,sim){
   const panels=list.filter(it=>it.cloth&&it.source);
   const styled=new Map(),dyes=new WeakMap();
-  let previous,skirt,sleeves;
+  // Stable topology across wardrobe changes. Start the solver lazily.
+  const tube=clothTube(model,'Pleated overskirt',72,12);
+  const sleeves=['L','R'].map(side=>teeSleeve(model,joints,side));
+  let previous,skirt;
   function restore(){
     for(const [o,old] of styled){
       o.material=old.material;
@@ -2068,7 +2126,7 @@ export function wardrobeFinish(model,list,joints,sim){
         if(!look||!o.visible)continue;
         const g=o.geometry,color=g.attributes.color,material=o.material;
         const dyed=material.clone();
-        dyed.map=null;dyed.color.set(0xffffff);dyed.vertexColors=true;
+        dyed.userData.roomDye=true;dyed.map=null;dyed.color.set(0xffffff);dyed.vertexColors=true;
         dyed.roughness=look.cut==='gymnastics'?.43:look.cut==='athletic'?.61:.82;
         // Reuse the GPU buffer across swaps, including same-cut looks.
         let attribute=dyes.get(g);
@@ -2082,16 +2140,15 @@ export function wardrobeFinish(model,list,joints,sim){
       }
     }
     if(skirt)skirt.mesh.visible=false;
-    if(sleeves)for(const s of sleeves)s.mesh.visible=false;
+    for(const s of sleeves)s.mesh.visible=false;
     if(lowerLook?.leg==='skirt'){
       const lower=panels.filter(it=>it.o.visible&&['Shorts','Band','Lime'].includes(it.k));
       if(lower.length){
-        skirt??=skirtPanel(model,sim);
+        skirt??=skirtPanel(model,sim,tube);
         skirt.update(lowerLook,lower,lowerKey,state,dt,contact);
       }
     }
     if(!transferring&&upperLook?.cut==='tee'&&panels.some(it=>it.k==='Tee'&&it.o.visible)){
-      sleeves??=['L','R'].map(side=>teeSleeve(model,joints,side));
       for(const s of sleeves)s.update(upperLook);
     }
   };
