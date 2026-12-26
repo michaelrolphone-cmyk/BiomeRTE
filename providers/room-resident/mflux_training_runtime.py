@@ -9,7 +9,8 @@ import fcntl,hashlib,importlib.metadata as metadata,json,math,os,platform,shutil
 from pathlib import Path
 
 SCHEMA=1
-RUNTIME_FIELDS=('low_ram','cache_limit_gb','gradient_checkpointing','release_frozen_components')
+RUNTIME_FIELDS=('low_ram','cache_limit_gb','gradient_checkpointing','release_frozen_components','cuda_graph_cache_size','cuda_graphs')
+CUDA_LAUNCH_FIELDS=('cuda_graph_cache_size','cuda_graphs')
 
 def digest_file(path):
     with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -33,13 +34,15 @@ def policy_from(value):
         if key=='cache_limit_gb':
             if v is not None and (type(v) not in (int,float) or not math.isfinite(v) or v<=0):
                 raise ValueError('cache_limit_gb must be positive or null for native default')
+        elif key=='cuda_graph_cache_size':
+            if type(v)!=int or v<=0:raise ValueError(key+' must be a positive integer')
         elif type(v)!=bool:raise ValueError(key+' must be boolean')
         result[key]=v
     return result
 
 def validate_policy(value):
     if not isinstance(value,dict) or set(value)-set(RUNTIME_FIELDS):
-        raise ValueError('Only runtime fields low_ram, cache_limit_gb, gradient_checkpointing, release_frozen_components may change')
+        raise ValueError('Only supported runtime fields may change: '+', '.join(RUNTIME_FIELDS))
     return policy_from(value)
 
 def model_digest(path):
@@ -169,7 +172,8 @@ class CachedEncoder:
 def apply_runtime_policy(spec,root,policy_path):
     """Set only native runtime fields on this resolved specification."""
     policy=policy_from(json.loads(Path(policy_path).read_text())) if policy_path else {}
-    for k,v in policy.items():setattr(spec,k,v)
+    for k,v in policy.items():
+        if k not in CUDA_LAUNCH_FIELDS:setattr(spec,k,v)
     if policy:
         atomic_json(Path(root)/'effective-runtime-policy.json',policy)
         print('Native training runtime policy: '+json.dumps(policy,sort_keys=True),flush=True)

@@ -42,6 +42,27 @@ def set_capacity(report,environ=None):
     return dict(report,priorCapacity=existing,capacity=capacity)
 
 PREPARED_ENV='BIOME_MFLUX_CUDA_CONV_PREPARED'
+GRAPH_ENV='MLX_CUDA_GRAPH_CACHE_SIZE'
+GRAPH_ENABLE_ENV='MLX_USE_CUDA_GRAPHS'
+MLX_DEFAULT_GRAPH_CAPACITY=400
+
+def graph_launch(policy_path,environ):
+    # CUDA CommandEncoder captures a per-stream LRU capacity at construction.
+    # In pinned 0.32.2 its guard counts lifetime misses, beyond 2*capacity.
+    # Cache keys include ordered node/subgraph topology and dependency edges,
+    # not merely input shapes. Keep the owner-configured capacity explicit.
+    from mflux_training_runtime import policy_from
+    policy=policy_from(json.loads(Path(policy_path).read_text())) if policy_path else {}
+    prior=environ.get(GRAPH_ENV)
+    capacity=int(prior) if prior is not None else MLX_DEFAULT_GRAPH_CAPACITY
+    if capacity<=0:raise ValueError(GRAPH_ENV+' must be a positive integer')
+    if 'cuda_graph_cache_size' in policy:
+        capacity=policy['cuda_graph_cache_size']
+        environ[GRAPH_ENV]=str(capacity)
+    if 'cuda_graphs' in policy:environ[GRAPH_ENABLE_ENV]='1' if policy['cuda_graphs'] else '0'
+    return dict(graphCacheCapacity=capacity,graphCacheEnvironment=environ.get(GRAPH_ENV),
+                graphCaptureEnvironment=environ.get(GRAPH_ENABLE_ENV))
+
 
 def resolve_budget(config,resume):
     # Only the disposable resolver may initialize MLX at the default capacity.
@@ -60,11 +81,12 @@ def resolve_budget(config,resume):
             previews.add(TrainingTrainer._preview_dimensions(spec,preview_image=preview))
     return descriptor_budget(sizes,previews)
 
-def invocation_key(config,resume,root):
-    values=[str(Path(v).resolve()) if v else None for v in (config,resume,root)]
+def invocation_key(config,resume,root,policy_path=None):
+    values=[str(Path(v).resolve()) if v else None for v in (config,resume,root,policy_path)]
+    if policy_path:values.append(hashlib.sha256(Path(policy_path).read_bytes()).hexdigest())
     return hashlib.sha256(json.dumps(values).encode()).hexdigest()
 
-def configure(config,resume,root):
+def configure(config,resume,root,policy_path=None):
     """Resolve with isolated native APIs; exec a fresh trainer with env set.
 
     CUDA gpu::init eagerly constructs the convolution LRU at scheduler init.
@@ -73,9 +95,12 @@ def configure(config,resume,root):
     process; the actual trainer is exec'd with its final inherited environment.
     """
     if not cuda_backend():return None
-    root=Path(root);receipt=root/'cuda-conv-cache.json';key=invocation_key(config,resume,root)
+    root=Path(root);receipt=root/'cuda-conv-cache.json';key=invocation_key(config,resume,root,policy_path)
     if os.environ.get(PREPARED_ENV)==key:
         result=json.loads(receipt.read_text())
+        for field,env_name in (('graphCacheEnvironment',GRAPH_ENV),('graphCaptureEnvironment',GRAPH_ENABLE_ENV)):
+            if result.get(field)!=os.environ.get(env_name):raise RuntimeError('CUDA graph runtime differs from fresh launch receipt: '+env_name)
+        print('CUDA graph cache inherited before native imports: '+str(result['graphCacheCapacity'])+'; capture environment='+str(result['graphCaptureEnvironment']),flush=True)
         if result.get('supported') is False:return None
         if int(os.environ.get(ENV_NAME,'0'))!=result['capacity']:
             raise RuntimeError('CUDA descriptor capacity differs from fresh process launch receipt')
@@ -89,6 +114,7 @@ def configure(config,resume,root):
     report=json.loads(child.stdout.splitlines()[-1])
     env=os.environ.copy()
     result=set_capacity(report,env) if report is not None else {'supported':False}
+    result.update(graph_launch(policy_path,env))
     result['launchEnvironment']='inherited before process startup'
     tmp=receipt.with_suffix('.tmp');tmp.write_text(json.dumps(result,indent=2));os.replace(tmp,receipt)
     env[PREPARED_ENV]=key

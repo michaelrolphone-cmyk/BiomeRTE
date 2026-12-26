@@ -61,7 +61,7 @@ class VastTests(unittest.TestCase):
             atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
             with patch("vast_compute.guarded_remote",side_effect=CloudUnavailable("budget")) as rp:
                 execute_training(jobs,j)
-            self.assertEqual(Settings(data).read()["target"],"local");self.assertEqual(jobs.read(j["id"])["status"],"queued");rp.assert_called_once()
+            self.assertEqual(Settings(data).read()["target"],"rented");self.assertEqual(jobs.read(j["id"])["status"],"queued");self.assertEqual(jobs.read(j["id"])["rentedFallback"]["reason"],"budget");rp.assert_called_once()
     def test_old_local_worker_handoff_preserves_checkpoint(self):
         with tempfile.TemporaryDirectory() as d:
             data=Path(d);jobs=Jobs(data);p=jobs.jobs/("c"*32);p.mkdir();j=dict(id=p.name,kind="train",status="running",settings={"rank":16,"checkpointEvery":5},totalSteps=10,stepsCompleted=5,created=1)
@@ -512,3 +512,90 @@ class TrainingGpuSelectionTests(unittest.TestCase):
             protect.assert_called_once()
             self.assertEqual(row["gpu"],"RTX 5090");self.assertEqual(row["quoteId"],4)
             self.assertEqual(sum(method=="PUT" for _,method,_ in fake.calls),1)
+
+class TrainingFailureRecoveryTests(unittest.TestCase):
+    def test_checkpoint_transfer_resumes_exact_bytes_after_interruption(self):
+        from vast_compute import fetch_checkpoint
+        from types import SimpleNamespace
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d);source=p/"source.zip";dest=p/"local.zip"
+            with zipfile.ZipFile(source,"w") as z:z.writestr("native",b"fixture-checkpoint-data")
+            raw=source.read_bytes();digest=hashlib.sha256(raw).hexdigest();split=len(raw)//2
+            stop=SimpleNamespace(is_set=lambda:False,wait=lambda seconds:False)
+            lease=SimpleNamespace(stop=stop)
+            calls=[]
+            def child(cmd,stdout,stderr):
+                calls.append(cmd[-1])
+                if len(calls)==1:
+                    stdout.write(raw[:split]);return SimpleNamespace(returncode=1,poll=lambda:1)
+                stdout.write(raw[split:]);return SimpleNamespace(returncode=0,poll=lambda:0)
+            with patch("vast_compute.run_ssh",side_effect=[CloudUnavailable("temporary network"),f"{len(raw)}\n{digest}  -\n".encode()]),patch("vast_compute.subprocess.Popen",side_effect=child):
+                fetch_checkpoint(["ssh"],"/fixture/checkpoint.zip",dest,lease)
+            self.assertEqual(dest.read_bytes(),raw);self.assertIn("tail -c +1 ",calls[0]);self.assertIn("tail -c +"+str(split+1)+" ",calls[1])
+            self.assertFalse(dest.with_suffix(".partial").exists())
+
+    def test_terminal_recovery_accepts_only_new_native_paths(self):
+        from vast_compute import terminal_checkpoint_candidates
+        from types import SimpleNamespace
+        root="/workspace/fixture"
+        listing=(root+"/output/checkpoints/0005088_checkpoint.zip\n"+root+"/output2/checkpoints/0004240_checkpoint.zip\n"+root+"/dataset/checkpoints/0006000_checkpoint.zip\n"+root+"/output/checkpoints/0009999_checkpoint.zip\n").encode()
+        stop=SimpleNamespace(is_set=lambda:False,wait=lambda _:False)
+        with patch("vast_compute.run_ssh",return_value=listing):
+            self.assertEqual(terminal_checkpoint_candidates(["ssh"],root,SimpleNamespace(stop=stop),4240,8480),[(5088,root+"/output/checkpoints/0005088_checkpoint.zip")])
+
+    def test_job_local_fallback_does_not_migrate_independent_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);p=jobs.jobs/("f"*32);p.mkdir()
+            j=dict(id=p.name,kind="train",status="queued",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,remoteStepsCompleted=5088,created=1,trainingTelemetry={"nativeStep":5088})
+            atomic_json(p/"manifest.json",j);Settings(data).update(target="rented")
+            checkpoint=(4240,p/"saved.zip","adapter")
+            def failure(*args):
+                jobs.change(j["id"],remoteStepsCompleted=5088)
+                raise CloudUnavailable("native cache failed")
+            with patch("mflux_jobs.latest_checkpoint",return_value=checkpoint),patch("vast_compute.guarded_remote",side_effect=failure):
+                execute_training(jobs,j)
+            actual=jobs.read(p.name)
+            self.assertEqual(actual["rentedFallback"]["attemptedStep"],5088)
+            self.assertEqual(actual["rentedFallback"]["savedStep"],4240)
+            self.assertEqual(Settings(data).read()["target"],"rented")
+            jobs.change(p.name,status="running",executionBackend="local")
+            with patch("mflux_jobs.latest_checkpoint",return_value=checkpoint),patch("mflux_jobs.resume_checkpoint_valid",return_value=True):
+                jobs.coordinate_compute()
+            self.assertFalse(jobs.read(p.name).get("computeHandoff"))
+            jobs.change(p.name,status="stopped")
+            with patch("mflux_jobs.latest_checkpoint",return_value=checkpoint),patch.object(jobs,"ensure_worker"):
+                retry=jobs.resume_job(p.name)
+            self.assertNotIn("rentedFallback",retry)
+
+    def test_terminal_failure_recovers_complete_unreceipted_native_zip(self):
+        from vast_compute import guarded_remote,REMOTE
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);jobs=Jobs(data);key="a"*32;path=jobs.jobs/key;path.mkdir()
+            j=dict(id=key,kind="train",status="queued",settings={"rank":16,"checkpointEvery":848},totalSteps=8480,stepsCompleted=4240,created=1)
+            atomic_json(path/"manifest.json",j);Settings(data).update(target="rented")
+            remote=REMOTE+"/"+key
+            released=[]
+            class MockLease:
+                def __init__(self,*args):self.stop=threading.Event();self.guardian=None;self.receipt=path/"lease"
+                def read(self):return {"label":"fixture","gpu":"RTX 5090","id":22,"state":"active"}
+                def match(self,row):return [{"id":22}]
+                def start_guard(self):self.guardian=True
+                def wait_ready(self):return {"ssh_host":"fixture","ssh_port":22}
+                def finish(self):self.stop.set();released.append(True);return True
+            def ssh(args,cmd,**kw):
+                if "launch.lock" in cmd:return b"yes"
+                if "runtime-policy.json" in cmd:return b"{}"
+                if "ROOM_RECEIPTS" in cmd:return b"5088/8480 [10:01]\nRuntimeError: Cache thrashing is happening\nROOM_RECEIPTS\n\nROOM_EXIT\n1"
+                if "for f in " in cmd:return (remote+"/output/checkpoints/0005088_checkpoint.zip\n"+remote+"/output/checkpoints/0004240_checkpoint.zip\n").encode()
+                return b""
+            def store(jobs,k,p,args,rp,step,lease):
+                self.assertEqual(step,5088);self.assertFalse(released);jobs.change(k,stepsCompleted=step)
+            with patch("vast_compute.Lease",MockLease),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.latest_checkpoint",return_value=(4240,path/"saved.zip","adapter")),patch("vast_compute.store_remote_checkpoint",side_effect=store) as save:
+                with self.assertRaisesRegex(CloudUnavailable,"Cache thrashing"):guarded_remote(jobs,j)
+            save.assert_called_once();self.assertEqual(released,[True]);actual=jobs.read(key)
+            self.assertEqual(actual["stepsCompleted"],5088)
+            self.assertEqual(actual["remoteTrainingFailure"]["savedStep"],5088)
+            self.assertEqual(actual["remoteCheckpointRecovery"],[{"step":5088,"verified":True}])
+            self.assertEqual(Settings(data).read()["target"],"rented")

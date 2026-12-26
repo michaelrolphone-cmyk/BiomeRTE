@@ -130,7 +130,7 @@ class Jobs:
         path=self.folder(job["id"])
         job["stepsCompleted"]=self.completed_steps(job)
         if job["kind"]=="train" and job["status"]=="queued":
-            target=self.compute_settings()["target"]
+            target="local" if job.get("rentedFallback") else self.compute_settings()["target"]
             job["stage"]="Queued for "+("rented GPU" if target=="rented" else "Mac GPU")+" training"
 
         if job["kind"]=="train":
@@ -312,7 +312,7 @@ class Jobs:
                 # Reconcile the config from the durable job settings before admitting work.
                 cfg=json.loads((path/"train.json").read_text());cfg["training_loop"]["batch_size"]=j["settings"]["batchSize"]
                 cfg["checkpoint"]["save_frequency"]=j["settings"]["checkpointEvery"];atomic_json(path/"train.json",cfg)
-            for k in ("checkpointTest","mediaHandoff","computeHandoff","transport"):j.pop(k,None)
+            for k in ("checkpointTest","mediaHandoff","computeHandoff","transport","rentedFallback"):j.pop(k,None)
             j.update(status="queued",stopRequested=False,error="",stepsCompleted=step,
                      executionBackend=None,remoteStepsCompleted=0,
                      resumeValidationPending=bool(saved),resumeCheckpointStep=step,
@@ -458,7 +458,7 @@ class Jobs:
                         atomic_json(path/"manifest.json",j);requeue=True;continue
                     if j["status"] in ("complete","failed") and h:
                         j.pop("computeHandoff");atomic_json(path/"manifest.json",j);continue
-                    if j["status"] not in ACTIVE or j.get("executionBackend")=="rented" or j.get("checkpointTest") or j.get("mediaHandoff"):continue
+                    if j["status"] not in ACTIVE or j.get("executionBackend")=="rented" or j.get("checkpointTest") or j.get("mediaHandoff") or j.get("rentedFallback"):continue
                     # Unassigned admission/validation is not a local compute
                     # execution. Only an admitted Mac worker can be migrated.
                     # Legacy workers lacked backend metadata while actually running.
@@ -578,7 +578,7 @@ def run_child(jobs,job,args,path,*,yield_for_vision=False):
             if yield_for_vision:marker.unlink(missing_ok=True)
 
 def execute_training(jobs,job):
-    from vast_compute import Settings,guarded_remote,CloudUnavailable,Handoff
+    from vast_compute import Settings,guarded_remote,CloudUnavailable,Handoff,NativeTrainerFailed
     key=job["id"];path=jobs.folder(key);cmd=executable("mflux-train")
     # An owner-selected rented backend is optional; the same immutable job always has a Mac path.
     settings=Settings(jobs.data)
@@ -598,7 +598,7 @@ def execute_training(jobs,job):
     if jobs.read(key).get("stopRequested"):raise Stopped()
     # Select the backend only after native admission has succeeded. Publish
     # both facts together so the coordinator never sees validation as Mac work.
-    target=settings.read()["target"]
+    target="local" if job.get("rentedFallback") else settings.read()["target"]
     facts=dict(executionBackend=target,remoteStepsCompleted=0,resumeValidationPending=False)
     if validated:facts["stage"]="Native checkpoint validated"
     jobs.change(key,**facts)
@@ -611,10 +611,20 @@ def execute_training(jobs,job):
             jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stage="Continuing saved checkpoint on Mac",error="")
             return
         except Exception as error:
-            if jobs.read(key).get("stopRequested"):raise Stopped()
-            settings.update(target="local",reason="Rented GPU unavailable; continuing on Mac: "+str(error))
-            saved=latest_checkpoint(path)
-            jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=saved[0] if saved else 0,stage="Rented GPU fallback; resuming local training",error="")
+            saved=latest_checkpoint(path);live=jobs.read(key)
+            if live.get("stopRequested") and not isinstance(error,NativeTrainerFailed):raise Stopped()
+            lease_id=None
+            if (path/"vast-lease.json").is_file():
+                lease_id=json.loads((path/"vast-lease.json").read_text()).get("id")
+            current_telemetry=(live.get("trainingTelemetry") or {}) if lease_id is not None and live.get("trainingTelemetryLeaseId")==lease_id else {}
+            failure=dict(reason=str(error),errorType=type(error).__name__,at=time.time(),savedStep=saved[0] if saved else 0,
+                         attemptedStep=max(live.get("remoteStepsCompleted",0),saved[0] if saved else 0,current_telemetry.get("nativeStep",0)))
+            if live.get("stopRequested"):
+                jobs.change(key,status="stopped",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
+                            rentedFallback=failure,stage="Rented training failed; stopped with verified checkpoint retained",error=failure["reason"])
+                return
+            jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
+                        rentedFallback=failure,stage="Rented GPU fallback; resuming local training",error="")
             return
     jobs.change(key,executionBackend="local",remoteStepsCompleted=0)
 

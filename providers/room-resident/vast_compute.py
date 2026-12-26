@@ -671,19 +671,82 @@ def upload_training_bundle(ssh,archive,remote,lease,check,progress,digest):
     progress(total,total,True)
 
 
-def fetch_checkpoint(ssh,remote,dest,lease):
-    dest=Path(dest);dest.parent.mkdir(exist_ok=True,parents=True);tmp=dest.with_suffix(".partial")
-    try:
-        with tmp.open("wb") as f:
-            child=subprocess.Popen(ssh+["cat "+remote],stdout=f,stderr=subprocess.DEVNULL)
-            while child.poll() is None:
-                if lease.stop.wait(.5):child.terminate();child.wait();raise CloudUnavailable("Rental ended during checkpoint transfer")
-            if child.returncode:raise CloudUnavailable("Checkpoint transfer interrupted")
-        with zipfile.ZipFile(tmp) as z:
-            if z.testzip() is not None:raise ValueError("Transferred checkpoint CRC failed")
-        os.replace(tmp,dest)
-    finally:tmp.unlink(missing_ok=True)
+class NativeTrainerFailed(CloudUnavailable):
+    pass
 
+
+def retry_training_ssh(ssh,command,lease):
+    """A temporary connection loss cannot discard paid checkpoint work."""
+    while not lease.stop.is_set():
+        try:return run_ssh(ssh,command)
+        except (CloudUnavailable,OSError,subprocess.TimeoutExpired):lease.stop.wait(2)
+    raise CloudUnavailable("Rental ended at its guardian while awaiting checkpoint connection")
+
+
+def fetch_checkpoint(ssh,remote,dest,lease):
+    """Transfer an immutable native ZIP with durable resumable bytes and SHA."""
+    import shlex
+    dest=Path(dest);dest.parent.mkdir(exist_ok=True,parents=True)
+    tmp=dest.with_suffix(".partial");meta=dest.with_suffix(".partial.json")
+    quoted=shlex.quote(remote)
+    raw=retry_training_ssh(ssh,"if test -f "+quoted+"; then stat -c %s "+quoted+"; sha256sum < "+quoted+"; else echo MISSING; fi",lease)
+    if raw.strip()==b"MISSING":raise ValueError("Remote native checkpoint file is missing")
+    rows=raw.decode().splitlines()
+    if len(rows)!=2:raise ValueError("Invalid remote checkpoint metadata")
+    total=int(rows[0]);digest=rows[1].split()[0]
+    if total<=0 or not __import__('re').fullmatch(r"[0-9a-f]{64}",digest):raise ValueError("Invalid remote checkpoint identity")
+    record=dict(file=remote,bytes=total,sha256=digest)
+    previous=json.loads(meta.read_text()) if meta.is_file() else None
+    if previous!=record or (tmp.exists() and tmp.stat().st_size>total):tmp.unlink(missing_ok=True)
+    atomic_json(meta,record)
+    while not lease.stop.is_set():
+        offset=tmp.stat().st_size if tmp.exists() else 0
+        if offset==total:break
+        if shutil.disk_usage(tmp.parent).free<total-offset:raise OSError("Not enough Mac disk space to receive native checkpoint")
+        with tmp.open("ab") as f:
+            child=subprocess.Popen(ssh+["tail -c +"+str(offset+1)+" "+quoted],stdout=f,stderr=subprocess.DEVNULL)
+            while child.poll() is None:
+                if lease.stop.wait(.5):
+                    child.terminate();child.wait();raise CloudUnavailable("Rental ended during checkpoint transfer; partial bytes retained")
+        if tmp.stat().st_size>total:raise ValueError("Remote checkpoint changed during transfer")
+        if child.returncode or tmp.stat().st_size<total:lease.stop.wait(2)
+    if not tmp.is_file() or tmp.stat().st_size!=total:raise CloudUnavailable("Rental ended during checkpoint transfer; partial bytes retained")
+    with tmp.open("rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=digest:raise ValueError("Transferred checkpoint SHA256 failed")
+    with zipfile.ZipFile(tmp) as z:
+        if z.testzip() is not None:raise ValueError("Transferred checkpoint CRC failed")
+    os.replace(tmp,dest);meta.unlink(missing_ok=True)
+
+
+def store_remote_checkpoint(jobs,key,path,ssh,rp,step,lease):
+    """A native checkpoint is admitted only after transfer and exact validation."""
+    target=path/"output-cloud"/"checkpoints"/f"{step:07d}_checkpoint.zip"
+    original=path/f"remote-checkpoint-{step:07d}.zip"
+    fetch_checkpoint(ssh,rp,original,lease)
+    local=json.loads((path/"train.json").read_text())
+    incoming=target.with_name(target.stem+".incoming.zip")
+    try:
+        with zipfile.ZipFile(original) as z:
+            checkpoint_meta=json.loads(z.read("checkpoint.json"));actual=json.loads(z.read(checkpoint_meta["files"]["config"]))
+            for k in ("model","quantize","max_resolution","training_loop","optimizer","lora_layers"):
+                if actual.get(k)!=local.get(k):raise ValueError("Remote checkpoint differs from frozen training configuration: "+k)
+        rebase_checkpoint(original,incoming,dataset=local["data"],model=local["model_path"],output=local["checkpoint"]["output_path"])
+        if not resume_checkpoint_valid((step,incoming,None),path):raise ValueError("Mac cannot validate transferred checkpoint")
+        os.replace(incoming,target)
+    finally:incoming.unlink(missing_ok=True)
+    original.unlink(missing_ok=True)
+    jobs.change(key,stepsCompleted=step)
+
+
+def terminal_checkpoint_candidates(ssh,remote,lease,after,total):
+    """Recover a complete ZIP if the native process died before receipt append."""
+    import re,shlex
+    raw=retry_training_ssh(ssh,"for f in "+shlex.quote(remote)+"/output*/checkpoints/*_checkpoint.zip; do test ! -f \"$f\" || printf '%s\\n' \"$f\"; done",lease)
+    result=[]
+    for name in raw.decode(errors="replace").splitlines():
+        m=re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/(\d+)_checkpoint.zip",name)
+        if m and after<int(m[1])<=total:result.append((int(m[1]),name))
+    return sorted(result,reverse=True)
 
 def restart_training_runtime(ssh,remote,checkpoint,policy):
     """Restart only the native trainer on its existing verified lease."""
@@ -780,42 +843,42 @@ def guarded_remote(jobs,job):
             if runtime_supported and not want_stop and (dict(live.get("cudaRuntime") or {})!=applied_policy or release_pending) and not runtime_yield:
                 run_ssh(ssh,"touch "+remote+"/yield");runtime_yield=True
                 jobs.change(key,stage="Applying CUDA runtime policy at next saved checkpoint")
-            raw=run_ssh(ssh,"cd "+remote+" && (tail -c 50000 run.log 2>/dev/null || true); printf '\\nROOM_RECEIPTS\\n'; (cat receipts.jsonl 2>/dev/null || true); printf '\\nROOM_EXIT\\n'; (cat done 2>/dev/null || true)")
+            raw=retry_training_ssh(ssh,"cd "+remote+" && (tail -c 50000 run.log 2>/dev/null || true); printf '\\nROOM_RECEIPTS\\n'; (cat receipts.jsonl 2>/dev/null || true); printf '\\nROOM_EXIT\\n'; (cat done 2>/dev/null || true)",lease)
             log,receipts=raw.rsplit(b"\nROOM_RECEIPTS\n",1);receipts,exit_code=receipts.rsplit(b"\nROOM_EXIT\n",1)
             # Show actual native progress without treating it as a saved checkpoint.
             (path/"remote-run.log").write_bytes(log)
             import re
             telemetry=re.findall(rb"ROOM_TRAINING_TELEMETRY ([^\r\n]+)",log)
             if telemetry:
-                try:jobs.change(key,trainingTelemetry=json.loads(telemetry[-1]))
+                try:jobs.change(key,trainingTelemetry=json.loads(telemetry[-1]),trainingTelemetryLeaseId=row.get("id"))
                 except (ValueError,TypeError):pass
             progress=[int(n) for n,t in re.findall(rb"(\d+)\s*/\s*(\d+)\s*\[",log) if int(t)==job["totalSteps"]]
             if progress:jobs.change(key,remoteStepsCompleted=max(progress))
             for line in receipts.splitlines():
                 r=json.loads(line);step=int(r["step"])
                 rp=r["file"]
-                if not rp.startswith(remote+"/") or not re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/\d+_checkpoint.zip",rp):raise ValueError("Unexpected remote checkpoint path")
+                matched=re.fullmatch(re.escape(remote)+r"/output[^/]*/checkpoints/(\d+)_checkpoint.zip",rp)
+                if not matched or int(matched[1])!=step or not 0<=step<=job["totalSteps"]:raise ValueError("Unexpected remote checkpoint identity")
                 if step<last_step or (step,rp) in verified_remote:continue
-                original=path/"remote-checkpoint.zip";fetch_checkpoint(ssh,rp,original,lease)
-                target=path/"output-cloud"/"checkpoints"/f"{step:07d}_checkpoint.zip"
-                local=json.loads((path/"train.json").read_text())
-                with zipfile.ZipFile(original) as z:
-                    checkpoint_meta=json.loads(z.read("checkpoint.json"));actual=json.loads(z.read(checkpoint_meta["files"]["config"]))
-                    for k in ("model","quantize","max_resolution","training_loop","optimizer","lora_layers"):
-                        if actual.get(k)!=local.get(k):raise ValueError("Remote checkpoint differs from frozen training configuration: "+k)
-                # Validate a separate file before atomically replacing an
-                # equal-step checkpoint retained from a prior controller.
-                incoming=target.with_name(target.stem+".incoming.zip")
-                try:
-                    rebase_checkpoint(original,incoming,dataset=local["data"],model=local["model_path"],output=local["checkpoint"]["output_path"])
-                    if not resume_checkpoint_valid((step,incoming,None),path):raise ValueError("Mac cannot validate transferred checkpoint")
-                    os.replace(incoming,target)
-                finally:
-                    incoming.unlink(missing_ok=True);original.unlink(missing_ok=True)
+                store_remote_checkpoint(jobs,key,path,ssh,rp,step,lease)
                 verified_remote.add((step,rp))
-                last_step=step;last_remote_checkpoint=rp;jobs.change(key,stepsCompleted=step)
+                last_step=step;last_remote_checkpoint=rp
             if exit_code.strip():
                 code=int(exit_code.strip())
+                if code not in (0,75) or (code==0 and last_step<job["totalSteps"]):
+                    detail=log.decode(errors="replace").splitlines()
+                    failure=next((line.strip() for line in reversed(detail) if re.match(r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception): ",line.strip())), "")
+                    if code!=0:jobs.change(key,remoteTrainingFailure=dict(leaseId=row.get("id"),exitCode=code,savedStep=last_step,attemptedStep=max(progress or [0]),reason=failure))
+                    recovery=[]
+                    for step,rp in terminal_checkpoint_candidates(ssh,remote,lease,last_step,job["totalSteps"]):
+                        try:store_remote_checkpoint(jobs,key,path,ssh,rp,step,lease)
+                        except (ValueError,KeyError,OSError,zipfile.BadZipFile) as error:
+                            recovery.append(dict(step=step,errorType=type(error).__name__,reason=str(error)))
+                            continue
+                        last_step=step;last_remote_checkpoint=rp
+                        recovery.append(dict(step=step,verified=True));break
+                    if recovery:jobs.change(key,remoteCheckpointRecovery=recovery)
+                    if code!=0:jobs.change(key,remoteTrainingFailure=dict(leaseId=row.get("id"),exitCode=code,savedStep=last_step,attemptedStep=max(progress or [0]),reason=failure))
                 if last_step>=job["totalSteps"]:
                     steps=export_adapter(path,job["totalSteps"]);jobs.change(key,status="complete",stage="Final rented-GPU adapter saved on Mac",stepsCompleted=steps);return
                 if code==75 and runtime_yield and not requested:
@@ -830,14 +893,15 @@ def guarded_remote(jobs,job):
                     if applied_release.get("leaseId")==row.get("id"):release_applied=applied_release.get("release")
                     jobs.change(key,cudaRuntimeApplied=applied_policy,stage="Resumed same rented GPU at verified checkpoint")
                     continue
-                if code==75 or requested:
+                if code==75:
                     if jobs.read(key).get("stopRequested"):raise Stopped()
                     raise Handoff()
-                raise CloudUnavailable("Rented GPU trainer exited with code "+str(code))
+                failure=jobs.read(key).get("remoteTrainingFailure") or {}
+                raise NativeTrainerFailed("Rented GPU trainer exited with code "+str(code)+((": "+failure["reason"]) if failure.get("reason") else ""))
             lease.stop.wait(2)
         raise CloudUnavailable("Rented training stopped at budget guard")
     finally:
-        if not lease.finish():settings.update(target="local",reason="Rental teardown pending; no new rental will start")
+        if not lease.finish():jobs.change(key,rentalTeardownPending=True)
 
 def shared_stop_fact(settings):
     file=settings.root/"budget-stop.json"
@@ -1001,7 +1065,8 @@ def guardian(data,path,label):
             reason="Vast controller or billing receipt unavailable; continuing on Mac: "+str(error)
         if not reason:time.sleep(VAST_STATUS_INTERVAL)
     if shared:stop_all_rentals(settings,lease.client,reason,balance=verified.get("credit"))
-    elif not planned and not row.get("independentTarget"):settings.update(target="local",reason=reason)
+    # A per-lease failure never changes the owner's global target; its
+    # controller observes this marker and releases/falls back independently.
     atomic_json(lease.marker,dict(label=label,reason=reason))
     while True:
         if shared:

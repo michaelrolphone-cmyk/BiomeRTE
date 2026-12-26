@@ -96,3 +96,44 @@ print('capacity inherited at interpreter entry')
             child=subprocess.run([sys.executable,'-B',str(fixture),str(Path(runtime.__file__).parent),tmp],env=env,capture_output=True,text=True,timeout=20)
             self.assertEqual(child.returncode,0,child.stderr+child.stdout)
             self.assertIn('capacity inherited at interpreter entry',child.stdout)
+
+class CUDAGraphRuntime(unittest.TestCase):
+    def test_graph_policy_is_inherited_before_actual_interpreter_entry(self):
+        import os,subprocess,sys,tempfile,json
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);fixture=root/'fixture.py';policy=root/'runtime-policy.json'
+            policy.write_text(json.dumps(dict(cuda_graph_cache_size=1024)))
+            fixture.write_text("""import os,sys,json
+startup=os.environ.get('MLX_CUDA_GRAPH_CACHE_SIZE')
+sys.path.insert(0,sys.argv[1])
+import mflux_cuda_runtime as runtime
+from types import SimpleNamespace
+runtime.cuda_backend=lambda:True
+runtime.subprocess.run=lambda *a,**k:SimpleNamespace(stdout=json.dumps(runtime.descriptor_budget([(16*i,768) for i in range(1,26)])))
+result=runtime.configure(None,'fixture.zip',sys.argv[2],sys.argv[3])
+assert startup=='1024',startup
+assert result['graphCacheCapacity']==1024
+assert result['graphCaptureEnvironment'] is None
+assert 'MLX_ENABLE_CACHE_THRASHING_CHECK' not in os.environ
+print('graph cache inherited at interpreter entry')
+""")
+            env=os.environ.copy()
+            for name in (runtime.ENV_NAME,runtime.PREPARED_ENV,runtime.GRAPH_ENV,runtime.GRAPH_ENABLE_ENV,'MLX_ENABLE_CACHE_THRASHING_CHECK'):env.pop(name,None)
+            child=subprocess.run([sys.executable,'-B',str(fixture),str(Path(runtime.__file__).parent),tmp,str(policy)],env=env,capture_output=True,text=True,timeout=20)
+            self.assertEqual(child.returncode,0,child.stderr+child.stdout)
+            self.assertIn('graph cache inherited at interpreter entry',child.stdout)
+
+    def test_graph_policy_explicit_and_no_default_guard_change(self):
+        from pathlib import Path
+        import tempfile,json
+        from mflux_training_runtime import validate_policy
+        self.assertEqual(runtime.graph_launch(None,{})['graphCacheCapacity'],400)
+        self.assertEqual(runtime.graph_launch(None,{runtime.GRAPH_ENV:'2000'})['graphCacheCapacity'],2000)
+        with tempfile.TemporaryDirectory() as tmp:
+            policy=Path(tmp)/'policy.json';policy.write_text(json.dumps(dict(cuda_graph_cache_size=1024,cuda_graphs=False)))
+            env={};facts=runtime.graph_launch(policy,env)
+            self.assertEqual(facts['graphCacheCapacity'],1024);self.assertEqual(env[runtime.GRAPH_ENABLE_ENV],'0')
+            self.assertNotIn('MLX_ENABLE_CACHE_THRASHING_CHECK',env)
+        with self.assertRaises(ValueError):validate_policy(dict(cuda_graph_cache_size=0))
+        with self.assertRaises(ValueError):validate_policy(dict(cuda_graphs="false"))

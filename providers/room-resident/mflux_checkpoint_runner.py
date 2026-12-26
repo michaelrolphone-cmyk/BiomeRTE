@@ -16,7 +16,13 @@ def receipt_state_class(native_state,root):
             file=Path(training_spec.checkpoint.output_path)/"checkpoints"/f"{step:07d}_checkpoint.zip"
             if step==self.last_saved and file.is_file():return
             started=time.monotonic()
-            super().save(adapter,training_spec)
+            try:super().save(adapter,training_spec)
+            except BaseException as error:
+                # Native saver owns its temporary member files. A failed save
+                # is never reported as a checkpoint; keep only truthful facts.
+                from mflux_training_runtime import atomic_json
+                atomic_json(root/"checkpoint-failure.json",dict(step=step,errorType=type(error).__name__,error=str(error),zipExists=file.is_file()))
+                raise
             telemetry=getattr(self,"room_telemetry",None)
             if telemetry is not None:telemetry.checkpoint(time.monotonic()-started)
             if not file.is_file():raise RuntimeError("Native checkpoint not saved")
@@ -31,7 +37,7 @@ def main():
     p.add_argument("--root",required=True);p.add_argument("--config");p.add_argument("--resume");p.add_argument("--adapter");p.add_argument("--cache-root");p.add_argument("--runtime-policy")
     a=p.parse_args();root=Path(a.root)
     from mflux_cuda_runtime import configure
-    configure(a.config,a.resume,root)
+    configure(a.config,a.resume,root,a.runtime_policy)
     from mflux.models.common.training.state.training_state import TrainingState
     from mflux_warm_start import run_training
     run_training(config=a.config,resume=a.resume,parent_adapter=a.adapter,root=root,cache_root=a.cache_root,
