@@ -179,12 +179,12 @@ def upload(ssh,remote,name,file,sha,send,check,wait,progress):
    break
   except vast.TransientCloudUnavailable:wait(2)
 
-def install(data,ssh,remote,compute_cap,*,send,check,wait,progress):
+def install(data,ssh,remote,compute_cap,*,send,check,wait,progress,include_weights=True):
  """Use verified public immutable weights on any GPU; ABI builds are optional."""
  sent=[]
  with lock(data) as lk:
   fcntl.flock(lk,fcntl.LOCK_SH)
-  for name,sha in WEIGHTS.items():
+  for name,sha in (WEIGHTS.items() if include_weights else ()):
    f=weight_file(data,sha)
    if not f.exists():continue
    upload(ssh,remote,name,f,sha,send,check,wait,progress);sent.append(name)

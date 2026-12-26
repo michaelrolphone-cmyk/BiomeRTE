@@ -546,12 +546,13 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
                     continue
 
 
-def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False,migrate_from=None,migration_id=None,min_gpu_ram=None,gpu_names=None,max_rate=None):
+def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False,migrate_from=None,migration_id=None,min_gpu_ram=None,gpu_names=None,max_rate=None,migration_direct_weights=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
     from sensenova_migrate import collect,install,qualified,retire_source,session as migration_source
-    migration=None;admission_lock=None
+    migration=None;admission_lock=None;prior_migration=None
+    if migration_direct_weights and migrate_from is None:raise ValueError("Direct pinned weight transfer mode is for explicit migration")
     if gpu_names is not None and (offer_id is not None or not isinstance(gpu_names,list) or not gpu_names or any(not isinstance(n,str) or not n.strip() for n in gpu_names)):raise ValueError("Choose provider GPU names only for atomic price selection")
     if max_rate is not None:
         import math
@@ -574,8 +575,10 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
             admission_lock.close();raise ValueError("This migration request is already active") from None
         if (path/"vast-lease.json").exists():
             admission_lock.close();raise ValueError("This exact migration already has a rental receipt; no second contract may be created")
-        if (path/"session.json").exists() and json.loads((path/"session.json").read_text()).get("migration")!=migration:
-            admission_lock.close();raise ValueError("Migration request identity conflicts")
+        if (path/"session.json").exists():
+            prior_migration=json.loads((path/"session.json").read_text())
+            if prior_migration.get("migration")!=migration:
+                admission_lock.close();raise ValueError("Migration request identity conflicts")
     profile=session_profile(offer_id,rate,seconds,disk,network)
     if min_gpu_ram is not None:
         if type(min_gpu_ram) is not int or min_gpu_ram<8000:raise ValueError("Invalid authorized GPU memory")
@@ -583,7 +586,9 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
     if gpu_names is not None:profile["quotePolicy"]["gpuNames"]=gpu_names
     if max_rate is not None:profile["quotePolicy"]["maxRate"]=max_rate
     state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt,retainDiskControl=True)
-    if migration:state["migration"]=migration
+    if migration:
+        state["migration"]=migration;state["migrationWeightsMode"]="direct-pinned-download" if migration_direct_weights else "verified-local-cache"
+        if prior_migration:state["migrationPriorStage"]={k:prior_migration[k] for k in ("updated","migrationProgress","migrationWeightsMode","status") if k in prior_migration}
     atomic_json(path/"session.json",state)
     lease=vast.Lease(settings,path)
     def base_check():
@@ -605,7 +610,7 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         if migration:
             save(status="staging-public-cache",setupPhase="Validating public source artifacts before rental admission")
             def staged(name,n,total):save(setupPhase="Staging verified public cache before rental",migrationProgress=dict(artifact=name,bytes=n,total=total))
-            saved=collect(data,migrate_from,send=send,ssh_args=local_ssh,check=base_check,wait=lease.stop.wait,progress=staged)
+            saved=collect(data,migrate_from,send=send,ssh_args=local_ssh,check=base_check,wait=lease.stop.wait,progress=staged,include_weights=not migration_direct_weights)
             save(migrationSourceReceipt=saved)
         admitted=lease.create(dict(id=key),profile)
         save(status="leased",gpu=admitted["gpu"],rate=admitted["rate"],quoteId=admitted["quoteId"],quoteDetails=admitted.get("quoteDetails"))
@@ -633,7 +638,7 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
                      "public session configuration",setup_progress,config)
         save(setupPhase="verified public model/build cache")
         def cache_progress(name,n,total):save(setupPhase="Uploading public immutable cache",migrationProgress=dict(artifact=name,bytes=n,total=total))
-        restored=install(data,ssh,remote,(lease.read().get("quoteDetails") or {}).get("compute_cap"),send=send,check=check,wait=lease.stop.wait,progress=cache_progress)
+        restored=install(data,ssh,remote,(lease.read().get("quoteDetails") or {}).get("compute_cap"),send=send,check=check,wait=lease.stop.wait,progress=cache_progress,include_weights=not migration_direct_weights)
         save(publicCacheRestored=restored,setupPhase="public model and runtime bootstrap")
         transport["ssh"]=ssh
         def migrated_ready(current_ssh,receipt):
@@ -1011,7 +1016,7 @@ def status(data):
     for f in sessions(data).glob("*/session.json"):
         try:
             j=json.loads(f.read_text())
-            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase","providerState","serviceNotice","retainDiskControl","migration","migrationProgress","migrationSourceReceipt","migrationQualified","migrationQualification","migrationSourceRetirement","migrationSourceRetirementPending","publicCacheRestored","publicBuildCacheCaptured","migrationCacheNotice") if k in j}
+            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase","providerState","serviceNotice","retainDiskControl","migration","migrationWeightsMode","migrationPriorStage","migrationProgress","migrationSourceReceipt","migrationQualified","migrationQualification","migrationSourceRetirement","migrationSourceRetirementPending","publicCacheRestored","publicBuildCacheCaptured","migrationCacheNotice") if k in j}
             receipt=f.parent/"vast-lease.json"
             if receipt.exists():
                 live=json.loads(receipt.read_text())
@@ -1027,7 +1032,7 @@ def main():
     selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
-    parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float)
+    parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float);parser.add_argument("--migration-direct-weights",action="store_true",help="Reuse only verified public native build; fetch pinned official weights on destination")
     args=parser.parse_args()
     if args.adopt:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
@@ -1037,5 +1042,5 @@ def main():
         print(json.dumps(request_compute(args.data,args.pause_compute or args.resume_compute,"stopped" if args.pause_compute else "running")));return
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
-    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent,migrate_from=args.migrate_from,migration_id=args.migration_id,min_gpu_ram=args.min_gpu_ram,gpu_names=args.gpu_name,max_rate=args.max_rate))
+    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent,migrate_from=args.migrate_from,migration_id=args.migration_id,min_gpu_ram=args.min_gpu_ram,gpu_names=args.gpu_name,max_rate=args.max_rate,migration_direct_weights=args.migration_direct_weights))
 if __name__=="__main__":main()

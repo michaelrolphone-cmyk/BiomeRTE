@@ -97,6 +97,10 @@ class Migration(unittest.TestCase):
     p=remote.sessions(data)/dest;state=json.loads((p/"session.json").read_text())
     self.assertEqual(state["status"],"migration-blocked");self.assertEqual(state["profile"]["quotePolicy"]["minGpuRam"],12000)
     self.assertEqual(state["profile"]["quotePolicy"]["selection"],"lowest-rate");self.assertEqual(state["profile"]["quotePolicy"]["gpuNames"],["Titan Xp"]);self.assertEqual(state["profile"]["quotePolicy"]["maxRate"],.045)
+    # Same no-lease request can resume with explicitly revised public transfer mode.
+    result=remote.start(data,None,None,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000,gpu_names=["Titan Xp"],max_rate=.045,migration_direct_weights=True)
+    self.assertEqual(result,dest);self.assertFalse(collect.call_args.kwargs["include_weights"]);fake.create.assert_not_called()
+    state=json.loads((p/"session.json").read_text());self.assertEqual(state["migrationWeightsMode"],"direct-pinned-download");self.assertIn("migrationPriorStage",state)
     (p/"vast-lease.json").write_text("{}")
     with self.assertRaisesRegex(ValueError,"no second contract"):
      remote.start(data,None,None,qualify_persistent=True,migrate_from=source,migration_id=dest,min_gpu_ram=12000,gpu_names=["Titan Xp"],max_rate=.045)
