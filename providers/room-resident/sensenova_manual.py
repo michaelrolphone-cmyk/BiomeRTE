@@ -2,7 +2,6 @@
 from copy import deepcopy
 import hashlib,json,math,threading,time,uuid
 import resident_interface as interface
-import resident_sleep
 import sensenova_provider as sp
 import remote_sensenova as remote
 import sensenova_spatial as spatial
@@ -57,7 +56,6 @@ def readiness(service,now=None):
 def capture(service,now=None):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
-        resident_sleep.require_awake(world,now)
         if world.s.get("activity"):raise ValueError("Body is currently performing another action; no movement started")
         eye=getattr(service,"eye",None);rev=getattr(service,"eye_revision",None);current=world.s.get("roomRevision")
         if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
@@ -155,7 +153,6 @@ def _ground(provider,snapshot,question,image,metadata,stages):
 
 def _placement(provider,snapshot,goal,operation,stages,optional):
     import grasp
-    prefix="Your ongoing physical goal: " if snapshot.get("residentGoal") else "Owner command: "
     state=snapshot["geometryState"];target=operation["target"]
     names=snapshot["facts"]["objects"]
     planes={p.support:p for p in spatial.support_planes(state,target,names)}
@@ -171,7 +168,7 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
     if optional:
         choices.append(_option({"field":"destination","default":True},"Use native default / leave unspecified"))
     if not choices:raise ValueError("No native support placement exists")
-    selected=choose(provider,snapshot,prefix+goal+"; select the destination and placement method for "+target+
+    selected=choose(provider,snapshot,"Owner command: "+goal+"; select the destination and placement method for "+target+
                     ". Exact placement controls where the object goes; automatic placement picks a clear location for you.",choices,stages)
     if "spatialSupport" not in selected:
         return selected.get("value")
@@ -180,11 +177,11 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
     try:
         if selected.get("orient"):
             image,meta=spatial.make_heading(state,target,snapshot["eye"])
-            box=_ground(provider,snapshot,prefix+goal+"; for "+target+
+            box=_ground(provider,snapshot,"Owner command: "+goal+"; for "+target+
                         ", locate a point on the circular dial in the desired facing direction from its center. The dial is a metric orientation diagram, the adjacent image is the resident eye.",image,meta,stages)
             yaw=spatial.heading(meta,box);stages[-1]["selectedYawRadians"]=yaw
         image,reg,meta=spatial.make_plan(state,target,plane,snapshot["eye"],yaw,names)
-        box=_ground(provider,snapshot,prefix+goal+"; locate the intended center of "+target+
+        box=_ground(provider,snapshot,"Owner command: "+goal+"; locate the intended center of "+target+
                     " on the marked "+support+" rectangle in the metric support plan, taking account of the existing object positions. The right-hand image is the resident's actual eye. Ground the proposed placement region, not the object's present position. The bounding-box center is the exact placement point.",image,meta,stages)
         feedback.update(box=box,roomRevision=meta["roomRevision"])
         x,z=reg.point(box)
@@ -201,19 +198,14 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
 def select(provider,snapshot,goal,arguments=None):
     available=snapshot["available"];stages=[];effects=interface.capability_effects(available)
     if not available:return None,stages
-    # Resident goals and manual owner commands share the native affordances.
-    # Their authors, dispatch paths and receipts are independent.
-    resident=snapshot.get("residentGoal") is True
-    first="Your ongoing physical goal: " if resident else "Owner's manual room command: "
-    prefix="Your ongoing physical goal: " if resident else "Owner command: "
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
     options.append(_option({"action":None},"No applicable physical operation, or requested effect already observed. Do not pick an unrelated action."))
-    operation=choose(provider,snapshot,first+goal+"; select the native physical action that directly advances it.",options,stages)
+    operation=choose(provider,snapshot,"Owner's manual room command: "+goal+"; select the native physical action that directly advances it.",options,stages)
     action=operation["action"]
     if action is None:return None,stages
     targets=available[action]
     if targets:
-        selected=choose(provider,snapshot,prefix+goal+"; select exact native target for "+action,
+        selected=choose(provider,snapshot,"Owner command: "+goal+"; select exact native target for "+action,
                         [_option({"action":action,"target":v},str(v)+": "+str((effects.get(action) or {}).get(v,"") if isinstance(effects.get(action),dict) else "")) for v in targets],stages)
         operation.update(selected)
     variant,defs=_variant(available,snapshot["nativeObservation"],operation);props=variant["properties"]
@@ -236,7 +228,7 @@ def select(provider,snapshot,goal,arguments=None):
         if values:
             choices=[_option({"field":field,"value":v},repr(v)) for v in values]
             if field not in variant.get("required",[]):choices.append(_option({"field":field,"default":True},"Use native default / leave unspecified"))
-            chosen=choose(provider,snapshot,prefix+goal+"; for "+str(operation)+", select "+field,choices,stages)
+            chosen=choose(provider,snapshot,"Owner command: "+goal+"; for "+str(operation)+", select "+field,choices,stages)
             if "value" in chosen:operation[field]=chosen["value"]
         elif field in variant.get("required",[]):raise ValueError("Selected native action needs an explicit typed "+field+" argument")
     _validate(operation,variant,defs)
@@ -269,7 +261,6 @@ def validate_dispatch(world,key,operation):
 def run(service,key,provider):
     world=service.world
     try:
-        provider=resident_sleep.ManualProvider(service,provider)
         row=status(world,key);snapshot=capture(service)
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
@@ -280,7 +271,6 @@ def run(service,key,provider):
             return update(world,key,status="no-action-selected",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova chose no physical action; command completion is not independently established.")
         with world.lock,world.db:
             # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
-            provider.check()
             current=facts(world,time.time())
             if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
@@ -340,7 +330,6 @@ def submit(service,spec):
             if (existing["command"]!=command or existing.get("arguments")!=(spec.get("arguments") or {}) or
                     existing.get("sessionId")!=spec["sessionId"]):raise ValueError("Command ID already used")
             return existing
-        resident_sleep.require_awake(world)
         session=remote.RemoteDecisionProvider(service.data,spec["sessionId"])
         if session.state().get("status")!="ready":raise ValueError("SenseNova rental is not ready")
         row=dict(id=key,sessionId=session.id,command=command,status="queued",executed=False,createdAt=time.time(),

@@ -16,7 +16,6 @@ import tiktok
 import purpose
 import comfort
 import resident_feed
-import resident_sleep
 import vault
 import phone_control as android
 import app_notes
@@ -2042,7 +2041,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal'))
+    keep.add('continuity')
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2072,7 +2071,6 @@ def default_resident_prompt(config):
     # The editable default explicitly contains every static system instruction.
     def block(name,body):return '{{#'+name+'}}'+body+'{{/'+name+'}}'
     result=RESIDENT_GUIDE+block('phone','\n'+RESIDENT_HANDSET)
-    result+='\nYou can explore spatialAttention by topic or event and teach it what is relevant through attention.feedback. For physical work you can give SenseNova a single outcome via novaGoal alongside think or any other choice. It can keep acting independently while you talk or think. Periodic reviews show observed results. Leave the goal alone, revise, pause or end it as you see fit. Share only a physical goal suitable for the remote worker.'
     for depth,(_,guidance) in RESIDENT_DEPTHS.items():result+=block(depth,'\n'+guidance)
     persona=str(config.get('personality',''))
     if persona:result+='\n'+persona
@@ -2084,8 +2082,7 @@ def resident_learning_context(world,context,topic,depth):
     # Recall existing skills for every kind of thought. Deeper thought also
     # receives the material to compare actual experiences; no fixed topic.
     with world.lock,world.db:
-        mind=world.s.get('residentMind') or {}
-        query=' '.join([str(mind.get('spatialAttention',{}).get('topic','')),str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))]).strip()
+        query=' '.join([str(topic),str((context.get('lastOutcome') or {}).get('action','')),str((context.get('android') or {}).get('package',''))])
         learned=world.vault.learning_skills(query)
         if learned:
             import resident_experience
@@ -2093,12 +2090,6 @@ def resident_learning_context(world,context,topic,depth):
         import resident_experience
         resident_experience.flush(world.db,world.s)
         capacity=context.get('resourceBudget',{}).get('capacity') or 32768
-        import resident_nova, resident_spatial
-        context['novaGoal']=resident_nova.view(mind,time.time(),context.get('_novaStatus'))
-        goal=context['novaGoal']
-        cue=topic or (goal.get('goal') if goal.get('state')=='active' else '') or ''
-        context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
-        resident_spatial.attach_knowledge(world.db,context['spatialAttention'],capacity//40)
         context['activityContinuity']=resident_experience.activity_continuity(world.db,(context.get('android') or {}).get('package'),topic,(context.get('lastOutcome') or {}).get('action'),max(1024,capacity//12))
         if depth=='critical':
             context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
@@ -2117,9 +2108,6 @@ def resident_learning_context(world,context,topic,depth):
 
 def resident_payload(config,observation,eyes,photo,screen,instance,service):
     import resident_interface,thought_budget
-    if observation.get('sleepWindow'):
-        import resident_dream
-        return resident_dream.payload(config,observation,instance,getattr(service,'data',None),RESIDENT_DEPTHS['deep'][0])
     observation=resident_context(observation)
     actions=dict(observation['available'],think=[],context_lookup=[])
     if observation.get('thinkingDepth')=='deep' or observation.get('learningPass'):
@@ -2157,10 +2145,6 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
 
 def resident_wire(body,guide,context,content):
     # Same serialization as _infer, without a late partial sensor refresh.
-    if context.get('sleepWindow'):
-        text=json.dumps(context,ensure_ascii=False,separators=(',',':'))
-        body['messages']=[dict(role='system',content=guide),dict(role='user',content=text)]
-        return body,context
     context=dict(context)
     context.pop('fitMotion',None)
     context.pop('outfitDescription',None)
@@ -2183,11 +2167,7 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
     with slot as instance:
         if refresh is None:
             body,guide,context,content=resident_payload(config,observation,eyes,photo,screen,instance,service)
-            if observation.get('sleepWindow'):
-                body,context=resident_wire(body,guide,context,content)
-                reply=_infer(body,headers,guide,context,'resident_decision',service,content,prepared=True)
-            else:
-                reply=_infer(body,headers,guide,context,'resident_decision',service,content)
+            reply=_infer(body,headers,guide,context,'resident_decision',service,content)
         else:
             # The callback returns one immutable world/controls/frame bundle.
             # First measure after model-slot admission; then rebuild after the
@@ -2200,14 +2180,6 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                 capacity,prompt=thought_budget.measure(body)
                 history=(context.get('experienceReview') or {}).get('history')
                 target=capacity-thought_budget.FINAL_RESERVE
-                if context.get('sleepWindow'):
-                    import resident_dream
-                    # Leave space for reasoning even on a small local context.
-                    target-=min(body['thinking_budget_tokens'],capacity//3)
-                    while prompt>target and resident_dream.trim(context):
-                        body,context=resident_wire(body,guide,context,content)
-                        capacity,prompt=thought_budget.measure(body)
-                    return body,guide,context,content,capacity,prompt
                 if history:
                     entries=history['events']
                     while prompt>target and len(entries)>1:
@@ -2645,7 +2617,7 @@ def routine_turn(service,now):
     """Run under the world lock. Never hold up controls behind an unrelated model call."""
     w=service.world
     s=w.s
-    if s['paused'] or s['activity'] or resident_sleep.asleep(w,now) or not quick_work(w,now):return
+    if s['paused'] or s['activity'] or not quick_work(w,now):return
     t=s.get('phoneTask') or {}
     unread=w.latest()>s['readThrough']
     if unread:
@@ -2717,7 +2689,7 @@ def routine_turn(service,now):
 def comfort_turn(service,now):
     """Independent gestures never invalidate an in-flight decision."""
     w=service.world
-    if (not w.s.get('silk') or resident_sleep.asleep(w,now) or
+    if (not w.s.get('silk') or
             (service.fabric and service.fabric[-1]['phase']!='end')):
         return False
     return w.comfort_turn(now)
@@ -2740,13 +2712,12 @@ def shortcuts(service):
         # A solver or cycle error here must never block an Android routine.
         try:
             with service.world.lock:
-                if resident_sleep.asleep(service.world):continue
                 comfort_turn(service,time.time())
         except Exception as exc:
             print('Clothing adjustment deferred',type(exc).__name__,flush=True)
         try:
             with service.world.lock:
-                if not resident_sleep.asleep(service.world) and routine_allowed(service.world):
+                if routine_allowed(service.world):
                     routine_turn(service,time.time())
         except Exception as exc:
             w=service.world
@@ -2922,17 +2893,9 @@ def loop(service):
     import queue
     import threading
     import uuid
-    import resident_dream, resident_nova, resident_spatial
     world=service.world
-    world.autonomous_resident=True
-    def night_at(now):
-        if resident_sleep.asleep(world,now):
-            return resident_sleep.window(world,now)
-    def interrupted(epoch,night,now):
-        return (service.stop.is_set() or epoch!=service.epoch or world.s['paused'] or
-                night!=night_at(now))
-    def start_day():
-        # Defer even the legacy intake/migration when restarted during sleep.
+    with world.lock,world.db:
+        world.autonomous_resident=True
         purpose.resident_feedback(world.s,retire_unresolved=True)
         old=world.s.get('phoneTask') or {}
         if old and not old.get('residentAutonomous') and not old.get('viewer'):
@@ -2941,7 +2904,6 @@ def loop(service):
             world.s['phoneTask'].update(mode='general',residentAutonomous=True,directed=False)
         purpose.resident_intake(world.s)
         world.persist()
-        resident_nova.ensure_worker(service)
     service.brain.update(status='ready',model=read_config(service.data)['model'])
     results=queue.Queue();running={};lanes={};pending=[]
     config=dict(read_config(service.data),shared_resident_inference=True)
@@ -2954,7 +2916,6 @@ def loop(service):
     prioritize=(caption_priority.is_set if caption_priority is not None else lambda:False)
     if getattr(service,'thought_budget',None) is None:
         service.thought_budget=SharedContext(lambda snapshot:service.brain.update(resourceBudget=snapshot),service.stop,prioritize)
-    day_started=False
     slots=[dict(slot=i+1,status='idle',depth=('quick','reflect','critical','deep')[min(i,3)]) for i in range(capacity)]
     def publish_threads():
         service.brain['threads']=copy.deepcopy(slots)
@@ -2962,29 +2923,23 @@ def loop(service):
     seed_depths=True
     def think(ticket,topic,settings,metadata,epoch):
         dispatched={}
-        night=metadata.get('sleepWindow')
         def refresh():
+            now=time.time()
             with world.lock,world.db:
-                now=time.time()
-                if interrupted(epoch,night,now):
+                if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
                     raise ValueError('Resident thought interrupted before inference')
-                if night:
-                    capacity=service.thought_budget.snapshot().get('capacity') or 32768
-                    obs=resident_dream.context(world,metadata,capacity)
-                    return dict(observation=copy.deepcopy(obs),device=None,eyes=None,screen=None)
                 obs=world.observe(now)
                 device=world.device.current(now) if 'phone' in obs['available'] else None
                 if device and 'android' not in obs:
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
                 eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
-                obs.update(metadata,resourceBudget=service.thought_budget.snapshot(),
-                           _novaStatus=service.brain.get('physicalWorker','available on an existing ready SenseNova session'))
+                obs.update(metadata,resourceBudget=service.thought_budget.snapshot())
                 resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])
                 return dict(observation=copy.deepcopy(obs),device=copy.deepcopy(device),eyes=eyes,screen=screen)
         def mark_dispatch(bundle):
             with world.lock:
-                if interrupted(epoch,night,time.time()):
+                if service.stop.is_set() or epoch!=service.epoch or world.s['paused']:
                     raise ValueError('Resident thought interrupted before inference')
                 review=(bundle.get("observation",{}).get("experienceReview") or {}).get("history") or {}
                 if "cursorAtSnapshot" in review and review["cursorAtSnapshot"]!=(world.s.get("residentMind") or {}).get("experienceCursor",0):return False
@@ -2993,33 +2948,18 @@ def loop(service):
             with service.model_priority.thought() as priority_ticket:
                 decision=choose(settings,metadata,service=service,autonomous=True,refresh=refresh,on_dispatch=mark_dispatch)
                 priority_ticket.finish()
-            results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation'],night))
-        except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{},night))
+            results.put((ticket,topic,dispatched['device'],epoch,decision,None,dispatched['observation']))
+        except Exception as exc:results.put((ticket,topic,None,epoch,None,exc,{}))
     def deliver(result):
-        ticket,topic,device,epoch,decision,error,observation,night=result
-        running.pop(ticket,None);lane=lanes.pop(ticket);slot=slots[lane]
+        ticket,topic,device,epoch,decision,error,observation=result
+        running.pop(ticket,None);now=time.time();lane=lanes.pop(ticket);slot=slots[lane]
+        slot.update(status='idle',finished=now)
         with world.lock,world.db:
-            now=time.time()
-            slot.update(status='idle',finished=now)
-            if interrupted(epoch,night,now):
+            if epoch!=service.epoch or world.s['paused']:
                 slot.update(last=dict(status='interrupted',attention=topic,finished=now));publish_threads();return
             mind=world.s.setdefault('residentMind',{})
             if isinstance(error,Yielded):
                 slot.update(last=dict(status='yielded to owner-priority work',attention=topic,finished=now));publish_threads();return
-            if night:
-                if not error:
-                    try:
-                        thought=resident_dream.apply(world,decision,observation,ticket,now)
-                        slot.update(last=dict(thought,finished=now))
-                    except ValueError as exc:
-                        error=exc
-                if error:
-                    reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
-                    slot.update(last=dict(status='sleep review failed',attention=topic,feedback=reason,finished=now))
-                    mind['sleepReview']=dict(resident_dream.progress(mind,night),feedback=reason)
-                publish_threads()
-                world.persist()
-                return
             if error:
                 reason=str(error)[:180] if isinstance(error,ValueError) else type(error).__name__
                 slot.update(last=dict(status='thought failed',attention=topic,feedback=reason,finished=now));publish_threads()
@@ -3032,9 +2972,6 @@ def loop(service):
             resident_turns.apply(mind,decision,observation)
             import resident_working_memory
             intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
-            attention=decision.pop('attention',None)
-            focus_change=resident_spatial.apply(world.db,mind,attention,observation,ticket,now)
-            goal_change=resident_nova.apply(world,decision.pop('novaGoal',None),observation,ticket,now,intention)
             updates={}
             for field in ('goals','attentions'):
                 value=decision.pop(field,None)
@@ -3064,11 +3001,6 @@ def loop(service):
             import resident_context_data
             thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),target=decision.get('target'),intent=reported_intent,at=now,parameters=resident_context_data.attempted_parameters(decision))
             prediction=decision.pop('expectedEffect',None)
-            if goal_change:thought['physicalGoalUpdate']=goal_change
-            if focus_change:
-                thought['attentionRevised']=True
-                anchor=mind['spatialAttention'].get('eventId')
-                if anchor and attention.get('eventId')==anchor:thought['attentionEventId']=anchor
             if isinstance(prediction,str) and prediction.strip():thought['expectedEffect']=prediction.strip()
             if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
@@ -3143,7 +3075,6 @@ def loop(service):
                 resident_experience.advance(mind,review)
             slot.update(last=dict(thought,finished=now));publish_threads()
             world.persist()
-            resident_nova.ensure_worker(service)
     while not service.stop.wait(.35):
         try:
             while True:
@@ -3170,47 +3101,32 @@ def loop(service):
                     service.brain.update(status='caption priority',captionPriority=True,activeInferences=len(running))
                     continue
                 service.brain['captionPriority']=False
-                now=time.time()
-                night=night_at(now)
+                comfort_turn(service,now)
+                g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
+                received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
+                if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
                 mind=world.s.setdefault('residentMind',{})
-                if night:
-                    received=False
-                    parallel=1
-                    done=resident_dream.progress(mind,night).get('finished',False)
-                    launch=[] if running or done else [(0,'Sleep review','deep',None)]
-                    service.brain.update(status='sleeping' if done else 'sleep review',
-                                         parallelCapacity=1,activeInferences=len(running))
-                else:
-                    if not day_started:
-                        start_day()
-                        day_started=True
-                    comfort_turn(service,now)
-                    g=world.s.get('purpose') or {};t=world.s.get('phoneTask') or {}
-                    received=bool(g.get('incoming')) or bool((t.get('pendingSubmission') or {}).get('cleared') and (t.get('pendingSubmission') or {}).get('newLabel'))
-                    if received:purpose.resident_intake(world.s);purpose.resident_feedback(world.s)
-                    parallel=capacity
-                    launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths,learning_lane=3 if capacity>=4 else None)
+                launch=resident_attention_plan(pending,lanes,running,capacity,seed_depths=seed_depths,learning_lane=3 if capacity>=4 else None)
+                free=capacity-len(running)
                 active_list=list(running.values())
-                changed=received or mind.get('parallelCapacity')!=parallel or mind.get('activeAttentions')!=active_list
-                mind['parallelCapacity']=parallel;mind['activeAttentions']=active_list
-                if not launch:
+                changed=received or mind.get('parallelCapacity')!=capacity or mind.get('activeAttentions')!=active_list
+                mind['parallelCapacity']=capacity;mind['activeAttentions']=active_list
+                if free<=0:
                     if changed:world.persist()
                     continue
                 epoch=service.epoch
-                service.brain.update(status='sleep review' if night else 'thinking',model=config['model'],parallelCapacity=parallel)
+                service.brain.update(status='thinking',model=config['model'],parallelCapacity=capacity)
                 world.persist()
             for lane,suggested,depth,budget in launch:
                 ticket=uuid.uuid4().hex
                 wanted=STARTING[depth] if budget is None else budget
                 wanted=0 if depth=='quick' else wanted
                 topic=suggested or (QUICK_ATTENTION if depth=='quick' else 'Independent thought')
-                metadata=dict(availableInferenceSlots=parallel,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted)
-                if night:
-                    metadata.update(sleepWindow=night,learningPass=True)
-                elif lane==3 and capacity>=4:
+                metadata=dict(availableInferenceSlots=capacity,thinkingDepth=depth,thoughtLane=lane+1,requestedReasoningTokens=wanted)
+                if lane==3 and capacity>=4:
                     metadata['learningPass']=True
                     topic='Retrospective learning from experience'
-                if suggested and not night:metadata['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
+                if suggested:metadata['suggestedTopic']={'topic':suggested,'meaning':'An earlier thought suggested this for consideration. Choose what matters now.'}
                 running[ticket]=topic
                 lanes[ticket]=lane
                 slots[lane].update(status='thinking',attention=topic,depth=depth,reasoning=RESIDENT_DEPTHS[depth][0]!='none',started=time.time(),ticket=ticket);publish_threads()
@@ -3219,11 +3135,11 @@ def loop(service):
                     deliver(results.get())
                 else:
                     threading.Thread(target=think,args=(ticket,topic,config,metadata,epoch),daemon=True).start()
-            if launch and not night:seed_depths=False
+            if launch:seed_depths=False
             with world.lock,world.db:
                 world.s.setdefault('residentMind',{})['activeAttentions']=list(running.values())
                 world.persist()
-            service.brain.update(status='sleep review' if night else ('thinking' if running else 'ready'),activeInferences=len(running),lastTurn=time.time())
+            service.brain.update(status='thinking' if running else 'ready',activeInferences=len(running),lastTurn=time.time())
         except Exception as exc:
             reason=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
             with world.lock,world.db:

@@ -5,7 +5,6 @@ import hashlib,io,json,re,threading,time,uuid
 from PIL import Image
 from copy import deepcopy
 import phone_control as pc
-import resident_sleep
 import resident_phone
 import sensenova_manual as motor
 import remote_sensenova as remote
@@ -107,7 +106,6 @@ def readiness(service,now=None):
 def capture(service,now=None,*,resident=False):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
-        resident_sleep.require_awake(world,now)
         if resident and world.s.get("paused"):raise ValueError("Resident is paused")
         if not resident and not world.s.get("paused"):raise ValueError("Pause Qwen before explicit SenseNova Android test")
         native_busy=bool(world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next)
@@ -286,7 +284,6 @@ def select(provider,snapshot,goal):
 
 
 def validate_input(service,operation,snapshot,now):
-    resident_sleep.require_awake(service.world,now)
     world=service.world;ui,frame,meta=_meta(service,now)
     resident_phone.require(world.s)
     before=snapshot["meta"]
@@ -329,7 +326,6 @@ def admit(service,key,operation,snapshot,now):
 def admit_room(service,key,operation,snapshot,stages,now):
     """One selected physical operation using the existing native room receipt."""
     world=service.world;row=read(world,key);room=snapshot["room"]
-    resident_sleep.require_awake(world,now)
     if not world.s.get("paused") or world.s.get("activity") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:
         raise ValueError("Native activity changed before the physical operation")
     if motor.geometry(motor.facts(world,now))!=motor.geometry(room["facts"]):
@@ -368,7 +364,6 @@ def room_completion(world,physical,now):
 def run(service,key,provider):
     world=service.world
     try:
-        provider=resident_sleep.ManualProvider(service,provider)
         row=status(service,key);snapshot=capture(service)
         with world.lock,world.db:
             past,integrity=episode.ancestry(lambda ident:read(world,ident),row.get("continueFrom"))
@@ -379,7 +374,6 @@ def run(service,key,provider):
         operation,stages=select(provider,snapshot,row["command"])
         if operation.get("domain")=="room":
             with world.lock,world.db:
-                provider.check()
                 return admit_room(service,key,operation["operation"],snapshot,stages,time.time())
         if operation["target"] in ("none","done"):
             return update(world,key,status="goal-reported-complete" if operation["target"]=="done" else "no-action-selected",
@@ -387,7 +381,6 @@ def run(service,key,provider):
         update(world,key,selected=operation,decisions=stages)
         while True:
             with world.lock,world.db:
-                provider.check()
                 _,_,meta=_meta(service,time.time())
                 if meta["matched"] or meta["protected"] or not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or not resident_phone.held(world.s):
                     admit(service,key,operation,snapshot,time.time())
