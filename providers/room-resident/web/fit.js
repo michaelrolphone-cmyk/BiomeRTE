@@ -136,7 +136,8 @@ export const renderedOutfit=s=>s.motor?.layer?(s.motor.incoming?s.target:s.outfi
 // contact solver through intermediate states without drawing extra images.
 export function pinchSteps(previous,current){
   const motion=current.fitMotion;
-  if(!(motion?.fitDelta||current.action==='adjust'&&current.fitDelta)||!previous||current.paused||
+  const adjusting=motion??(current.action==='adjust'?current:null);
+  if(!(adjusting?.fitDelta||adjusting?.target?.endsWith('_strap'))||!previous||current.paused||
       current.outfit!==previous.outfit||current.clock<=previous.clock)return [];
   const same=current.actionId===previous.actionId&&current.action===previous.action&&
     current.target===previous.target&&current.progress>=previous.progress;

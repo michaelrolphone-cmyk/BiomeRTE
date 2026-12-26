@@ -225,3 +225,11 @@ test('a failed pick does not pull material and expired or changed cameras releas
   assert.deepEqual(acks.map(x=>x.hit),[false,true,true]);
   assert.deepEqual(calls,['missstart','astart','aend','bstart','bmove','bend']);
 });
+
+test('an explicit strap adjustment with default travel samples the pinch between frames',()=>{
+  const prev={action:'wait',outfit:'Pink',clock:1,progress:1};
+  const current={action:'adjust',actionId:'pull',target:'left_strap',outfit:'Pink',clock:3,progress:.8};
+  const steps=pinchSteps(prev,current);
+  assert.ok(steps.some(s=>s.progress>.29&&s.progress<.36));
+  assert.ok(steps.some(s=>s.progress>.64&&s.progress<.71));
+});

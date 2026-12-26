@@ -2083,7 +2083,7 @@ async function mount(){
       body:JSON.stringify(message)}).catch(()=>{});
   });
   function advance(){
-    if((s.fitMotion||s.fitDelta)&&!body.fabricHeld){
+    if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))body.update(step,step.clock);
     }
     body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
@@ -2091,7 +2091,7 @@ async function mount(){
   }
   async function solve(){
     const begin=performance.now();
-    if((s.fitMotion||s.fitDelta)&&!body.fabricHeld){
+    if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
     await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
@@ -2405,7 +2405,7 @@ async function mount(){
       }
       let independent=false;
       if(s.portraitDigest)try{
-        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!s.fabric,room.textiles.shop);
+        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop);
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);

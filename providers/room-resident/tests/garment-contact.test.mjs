@@ -6,9 +6,9 @@ import {garmentCorners} from '../web/film.js';
 import {buildBody} from '../web/body.js';
 import {loadRig} from '../train_movement.mjs';
 
-function fixture(){
+function fixture(kind='Surface'){
   const box=new T.BoxGeometry(.09,.09,.09,10,10,10);
-  const body={o:new T.Mesh(box),k:'Surface'};
+  const body={o:new T.Mesh(box),k:kind};
   const n=box.attributes.position.count;
   const B=new Float32Array(n*12);
   for(let i=0;i<n;i++)for(let j=0;j<3;j++)
@@ -24,8 +24,46 @@ function fixture(){
     item.freeWorld.set(p.array.map(x=>x/.0024));
     barrier(sheet?new Map([[item,sheet]]):new Map());
   }
-  return {p,sim,item,cloth,solve,barrier};
+  function moveArm(z,x=0,contactFit=false){
+    for(let i=0;i<n;i++){
+      B[12*i]=(box.attributes.position.getX(i)+x)/.0024;
+      B[12*i+2]=(box.attributes.position.getZ(i)+z)/.0024;
+    }
+    barrier.restore();
+    for(let i=0;i<p.count;i++)p.setZ(i,0);
+    item.freeWorld.set(p.array.map(x=>x/.0024));
+    barrier(new Map(),contactFit);
+  }
+  return {p,sim,item,cloth,solve,barrier,moveArm};
 }
+
+test('an approaching arm carries a stationary panel on its entry side before grip',()=>{
+  for(const sign of [-1,1])for(const path of [[.067],[.025],[-.030,0,.028,.067]]){
+    const {p,sim,item,cloth,moveArm}=fixture('Arms');
+    sim.contact15.reaching=true;
+    const count=cloth.index.count;
+    moveArm(-sign*.067);
+    for(const z of path){
+      moveArm(sign*z);
+      assert.equal(cloth.index.count,count,'preserve the full panel');
+      for(let i=0;i<p.count;i++){
+        assert.ok(sign*p.getZ(i)>=z+.045-1e-6,JSON.stringify({sign,z,i,point:p.getZ(i),path}));
+        assert.ok(Math.abs(item.freeWorld[i*3+2]*.0024-p.getZ(i))<1e-6);
+      }
+    }
+  }
+});
+
+test('arm sweep ignores a near miss, receding skin and reset history',()=>{
+  for(const x of [0,.08]){
+    const {p,barrier,moveArm}=fixture('Arms');
+    moveArm(-.067,x);
+    if(!x)barrier.reset();
+    moveArm(.067,x,true);
+    moveArm(.09,x,true);
+    for(let i=0;i<p.count;i++)assert.equal(p.getZ(i),0);
+  }
+});
 
 test('push fabric outside the posed skin and keep the complete panel, bindings and bounds',()=>{
   const {p,item,cloth,solve}=fixture();
@@ -369,3 +407,81 @@ test('extended open top and independently sized skirt use actual skin collision 
    assert.ok(skirt.geometry.index.count>.98*skirt.geometry.userData.garmentPattern.length,'skirt visible topology lost');
   }
  });
+
+test('dissipate contact jitter without pinning a free panel or suppressing airflow or a grab',()=>{
+  const {sim,item,barrier,p}=fixture();
+  const frame=z=>{
+    barrier.restore();
+    for(let i=0;i<p.count;i++)p.setZ(i,z);
+    item.freeWorld.set(p.array.map(x=>x/.0024));
+    barrier(new Map(),false,1/30);
+    assert.ok(Math.abs(item.freeWorld[2]*.0024-p.getZ(0))<1e-6);
+    return p.getZ(0);
+  };
+  frame(.08);
+  for(let tick=0;tick<30;tick++){
+    const z=frame(tick%2?.078:.082);
+    assert.ok(Math.abs(z-.08)<.0007);
+  }
+  for(let tick=0;tick<45;tick++)frame(.084);
+  assert.ok(Math.abs(p.getZ(0)-.084)<1e-6,'settles into a new drape');
+  sim.fabric.wind=.55;
+  assert.ok(Math.abs(frame(.081)-.081)<1e-6);
+  sim.fabric.wind=0;
+  sim.contact15.pointer={};
+  assert.ok(Math.abs(frame(.078)-.078)<1e-6);
+});
+
+test('relative arm sweep transfers into native particles and does not replay on cached poses',()=>{
+  const {barrier,moveArm}=fixture('Arms');
+  const particle=new Float32Array(3),delta=new T.Vector3();
+  moveArm(-.067);
+  moveArm(.067);
+  barrier.projectParticle(particle,0,delta,particle,true);
+  assert.ok(delta.z*.0024>.112);
+  moveArm(.067);
+  delta.set(0,0,0);
+  barrier.projectParticle(particle,0,delta,particle,true);
+  assert.equal(delta.length(),0);
+});
+
+test('a sparse, fitted strap reach transfers contact to the top, then releases without skin crossings',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());
+    let sim;
+    class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+    await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+    const outfit='Custom~LagoonCropSkirt~CitrusTankShorts';
+    const state={outfit,action:'wait',silk:true,wardrobeFitScales:{whole:{[outfit]:.5}}};
+    let held=0,peak=0,frames=0,activity=0;
+    const prior=new Map();
+    for(let f=0;f<96;f++){
+      const reach=f>=64&&f<=80;
+      body.update(reach?{...state,action:'adjust',actionId:'tug',target:'left_strap',progress:(f-64)/16}:state,1+f*.16);
+      if(reach&&sim.contact15.holds?.R?.id==='tops')held++;
+      if([63,68,70,73,77,80,95].includes(f)){
+        const result=crossings(sim);
+        assert.equal(result.errors,0,'arm/skin intersection at frame '+f);
+      }
+      if(f<24||f>=64)continue;
+      for(const it of sim.list.filter(it=>it.cloth&&it.o.visible&&it.freeWorld)){
+        const g=it.o.geometry,ar=g.attributes.position.array,prev=prior.get(it);
+        const visible=new Set(g.index.array.subarray(0,g.index.count));
+        if(prev){
+          let sum=0,n=0;
+          for(const k of visible)if(prev.visible.has(k)){
+            const i=k*3,d=Math.hypot(ar[i]-prev.ar[i],ar[i+1]-prev.ar[i+1],ar[i+2]-prev.ar[i+2])*1000;
+            sum+=d*d;peak=Math.max(peak,d);n++;
+          }
+          activity+=Math.sqrt(sum/n);frames++;
+        }
+        prior.set(it,{ar:ar.slice(),visible});
+      }
+    }
+    t.diagnostic(JSON.stringify({held,peak,meanPanelRms:activity/frames}));
+    assert.ok(held>0,'the moving hand must actually capture the upper garment');
+    assert.ok(!sim.contact15.holds?.R,'release the grip');
+    assert.ok(activity/frames<1.2,'idle motion over sparse frames');
+    assert.ok(peak<60,'no visible side reversals');
+  });

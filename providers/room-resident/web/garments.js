@@ -195,11 +195,20 @@ function pick(kit,sim,outfit,command,camera,occluders){
 // Solve a two-segment reach with the current limb lengths. A pinch target
 // places the fingers, never a reserved vertex on the garment. Capture and
 // slippage remain entirely with the cloth contact solver.
-function reach(joints,side,target,pole,direction,amount,grip){
+function reach(joints,side,target,pole,direction,amount,grip,inward){
   const sign=side==='L'?1:-1;
   const upper=joints['UpperArm'+side],fore=joints['Forearm'+side],hand=joints['Hand'+side];
   const start=upper.getWorldPosition(vec()),a=fore.position.length(),b=hand.position.length();
   const aim=new T.Quaternion().setFromUnitVectors(vec(0,-1,0),direction.normalize());
+  if(inward){
+    // A finger direction alone leaves wrist roll unspecified. Keep the
+    // palm toward the cloth so the wrist approaches from outside.
+    const y=direction.clone().negate(),x=vec().crossVectors(y,inward);
+    if(x.lengthSq()>1e-8){
+      x.normalize();
+      aim.setFromRotationMatrix(new T.Matrix4().makeBasis(x,y,vec().crossVectors(x,y)));
+    }
+  }
   const center=vec(-sign*(14+2*grip),-40+13*grip,14-3*grip).multiplyScalar(unit).applyQuaternion(aim);
   const v=target.clone().sub(center).sub(start);
   const d=T.MathUtils.clamp(v.length(),Math.abs(a-b)+.002,a+b-.003);
@@ -413,7 +422,7 @@ function correct(kit,sim,state,t,plan){
     const pole=strap?vec(sign*.6,-1,.52):vec(sign,-.4,leg?.4:-.58);
     if(sleeve)direction.set(-sign*.7,-.6,-.3);
     else if(!leg){direction.applyQuaternion(frame);pole.applyQuaternion(frame)}
-    reach(j,hand,goal,pole,direction,weight,grip);
+    reach(j,hand,goal,pole,direction,weight,grip,strap?vec(0,0,-1).applyQuaternion(frame):null);
     const edits=sim.joints.digitEdits;
     const closeDigits=(name,angles)=>{
       const digit=edits[name+hand];
@@ -619,7 +628,8 @@ function retainCloth(sim,barrier){
   const {weave,contact15,skel}=sim;
   if(!weave||!contact15.live||!skel?.boneMatrices)return;
   const leg=vec(),axis=vec(),target=vec(),d=vec(),chest=new T.Matrix4(),changes=new WeakMap();
-  const adjusted=new WeakMap(),previousContact=new WeakMap();
+  const adjusted=new WeakMap();
+  let previousContact=new WeakMap();
 
   // Scatter a particle correction with the same material weights as the
   // solver. Keep the existing fold, seam and thickness offsets on the mesh.
@@ -659,7 +669,11 @@ function retainCloth(sim,barrier){
     }
   }
 
-  return (contactFit=false,anchored=true)=>{
+  return (contactFit=false,anchored=true,dt=0,reset=false)=>{
+    if(reset)previousContact=new WeakMap();
+    // Velocity belongs to the native material. Dissipate its residual
+    // energy between integrations, leaving the active grasp unconstrained.
+    const drag=Math.exp(-dt*8);
     chest.fromArray(skel.boneMatrices,32); // chest bind-to-posed transform
     for(const [key,{p}] of contact15.live){
       const pants=key==='pants'?weave.pants?.current:null;
@@ -668,10 +682,17 @@ function retainCloth(sim,barrier){
       const fit=weave.stretch?.groups.find(c=>c.g?.p===p)?.g;
       const v=pants?.v??upper?.V??coat?.V??fit?.v;
       if(!v||p.length!==v.length)continue;
+      if(!sim.fabric.wind&&!contact15.reaching&&!contact15.pointer&&
+          !contact15.holds?.L&&!contact15.holds?.R){
+        for(let i=0;i<v.length;i++)v[i]*=drag;
+      }
       let delta;
       const material=upper?.active?.openHemMaterial??coat?.openHemMaterial;
       const openHem=material&&material.length>1&&material.topology&&hemReachesPelvis(sim,p,material);
       const nativeStart=(contactFit||openHem)?p.slice():null;
+      let prior=previousContact.get(p);
+      const continuous=!!prior;
+      if(!prior){prior=p.slice();previousContact.set(p,prior)}
       const pointer=contact15.pointer,reach=pointer?.hit?.id===key?pointer.viewerReach||0:0;
       const weights=reach?new Map(pointer.hit.patch.map(q=>[q.i/3,q.weight])):null;
       let allowance=adjusted.get(p);
@@ -736,14 +757,12 @@ function retainCloth(sim,barrier){
         const corrected=anchored&&length>radius&&!(coat&&coat.region[k]!==0);
         if(corrected)d.multiplyScalar(radius/length-1);
         else d.set(0,0,0);
-        if(contactFit){
-          let prior=previousContact.get(p);
-          if(!prior){prior=p.slice();previousContact.set(p,prior)}
-          const contact=barrier.projectParticle(p,i,d,prior);
+        if(contactFit||continuous&&barrier.movingArms()){
+          const contact=barrier.projectParticle(p,i,d,prior,continuous,!contactFit);
           if(contact){const vx=v[i],vy=v[i+1],vz=v[i+2],normalSpeed=vx*contact.x+vy*contact.y+vz*contact.z;
             if(normalSpeed<0){v[i]-=normalSpeed*contact.x;v[i+1]-=normalSpeed*contact.y;v[i+2]-=normalSpeed*contact.z}}
           for(let j=0;j<3;j++)prior[i+j]=p[i+j]+d.getComponent(j);
-        }else previousContact.delete(p);
+        }
         if(!d.lengthSq())continue;
         if(!delta){
           delta=changes.get(p);
@@ -777,6 +796,7 @@ function retainCloth(sim,barrier){
           for(let i=0;i<p.length;i++)delta[i]=p[i]-nativeStart[i];
         }
       }
+      prior.set(p);
       if(delta)scatter(delta,pants?.panels??upper?.active.meshes??coat?.pieces??fit.parts,!!fit);
     }
   };
@@ -886,6 +906,7 @@ export function garmentControls(kit,sim){
   let goals,feedback,stance;
   const barrier=garmentBarrier(sim);
   const retain=barrier&&retainCloth(sim,barrier);
+  let freshCloth=true;
   const fittedPants=new WeakSet(),knits=new WeakSet();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
@@ -966,7 +987,7 @@ export function garmentControls(kit,sim){
     stepTime(elapsed,reset){
       const now=performance.now(),wall=(now-previous)*.001;
       previous=now;
-      if(reset){barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
+      if(reset){freshCloth=true;barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
       // Long render gaps must not turn gravity into a single large impulse.
       return T.MathUtils.clamp(elapsed,1/240,1/30);
@@ -985,6 +1006,7 @@ export function garmentControls(kit,sim){
         }
       }
       if(outfit!==key||state.action==='change'){
+        freshCloth=true;
         measured=null;regions=null;plan=null;
         // The loose trouser hems can start 6 cm above the ankle before
         // gravity seats them. Count actual solves, independent of frame rate.
@@ -1054,17 +1076,18 @@ export function garmentControls(kit,sim){
       const longHem=upper?.active?.openHemMaterial&&hemReachesPelvis(sim,upper.P,upper.active.openHemMaterial)||outer?.garments?.some(g=>g.awake&&g.openHemMaterial&&hemReachesPelvis(sim,g.P,g.openHemMaterial));
       const tensileContact=!anchored||topFit.some(v=>v<1)||bottomFit.some(v=>v<1)||longHem;
       if(compute&&barrier)return barrier.prepareAsync().then(complete);
-      if(tensileContact)barrier?.prepare();
+      barrier?.prepare();
       complete();
       function complete(){
-        retain?.(tensileContact,anchored);
+        retain?.(tensileContact,anchored,dt,freshCloth);
+        freshCloth=false;
         const m=state.motor;
         let checkGrip;
         if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
         else if(changing&&state.target!==state.outfit)
           transfer(kit,sim,transit,state,t,dt,separate(state));
         else transit.clear();
-        barrier?.(transit,tensileContact);
+        barrier?.(transit,tensileContact,dt);
         if(checkGrip)feedback=checkGrip();
         if(m?.phase!=null){
           const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
@@ -1317,10 +1340,71 @@ export function garmentBarrier(sim){
   }
   for(const [it,n] of skin.base)include(it,n,true);
   for(const it of sim.list){
-    if(it.k==='Surface'&&it.o.isSkinnedMesh&&!pieces.some(b=>b.it===it))
+    if((it.k==='Surface'||it.k==='Arms')&&it.o.isSkinnedMesh&&!pieces.some(b=>b.it===it))
       include(it,it.o.geometry.attributes.position.count,false);
   }
   const xyz=new Float32Array(count*3),previous=new Float32Array(count*3);
+  // Measure arm motion in the same local frame as the occupancy field.
+  // Each short section of a bending arm translates independently. Bounds
+  // are only a broad phase: contact still requires entering posed skin.
+  const arms=[];
+  for(const {it,start,n} of pieces)if(it.k==='Arms'){
+    const span=n===4275?45*6:n;
+    for(let i=0;i<n;i+=span)
+      arms.push({start:start+3*i,end:start+3*Math.min(i+span,n)});
+  }
+  let moving=false;
+  function armMotion(){
+    for(const a of arms){
+      let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
+      let dx=0,dy=0,dz=0,cx=0,cy=0,cz=0;
+      for(let k=a.start;k<a.end;k+=3){
+        x=Math.min(x,previous[k],xyz[k]);X=Math.max(X,previous[k],xyz[k]);
+        y=Math.min(y,previous[k+1],xyz[k+1]);Y=Math.max(Y,previous[k+1],xyz[k+1]);
+        z=Math.min(z,previous[k+2],xyz[k+2]);Z=Math.max(Z,previous[k+2],xyz[k+2]);
+        cx+=previous[k];cy+=previous[k+1];cz+=previous[k+2];
+        dx+=xyz[k]-previous[k];dy+=xyz[k+1]-previous[k+1];dz+=xyz[k+2]-previous[k+2];
+      }
+      const f=3/(a.end-a.start);
+      a.dx=dx*f;a.dy=dy*f;a.dz=dz*f;
+      a.active=a.dx*a.dx+a.dy*a.dy+a.dz*a.dz>1e-8;
+      if(!a.active)continue;
+      moving=true;
+      a.cx=cx*f;a.cy=cy*f;a.cz=cz*f;
+      a.r2=0;
+      for(let k=a.start;k<a.end;k+=3){
+        const u=previous[k]-a.cx,v=previous[k+1]-a.cy,w=previous[k+2]-a.cz;
+        a.r2=Math.max(a.r2,u*u+v*v+w*w);
+      }
+      a.r2=(Math.sqrt(a.r2)+.009)**2;
+      a.x=x-.009;a.y=y-.009;a.z=z-.009;
+      a.X=X+.009;a.Y=Y+.009;a.Z=Z+.009;
+    }
+  }
+  // Translate the start of the relative trajectory into this frame.
+  // Use the closest overlapping section so a point near the elbow is
+  // advanced once, even when several swept bounds overlap.
+  function relativeStart(from,to){
+    if(!moving)return false;
+    let best,score=Infinity;
+    for(const a of arms){
+      if(!a.active||from.x<a.x&&to.x<a.x||from.x>a.X&&to.x>a.X||
+          from.y<a.y&&to.y<a.y||from.y>a.Y&&to.y>a.Y||
+          from.z<a.z&&to.z<a.z||from.z>a.Z&&to.z>a.Z)continue;
+      // A broad swept box also includes cloth the arm is moving away
+      // from. Reject receding and tangential misses in the moving frame.
+      const x=from.x-a.cx,y=from.y-a.cy,z=from.z-a.cz;
+      const u=a.dx+from.x-to.x,v=a.dy+from.y-to.y,w=a.dz+from.z-to.z;
+      const approach=x*u+y*v+z*w;
+      if(approach<=0)continue;
+      const t=Math.min(1,approach/(u*u+v*v+w*w));
+      const d=(x-t*u)**2+(y-t*v)**2+(z-t*w)**2;
+      if(d<a.r2&&d<score){best=a;score=d}
+    }
+    if(!best)return false;
+    from.x+=best.dx;from.y+=best.dy;from.z+=best.dz;
+    return true;
+  }
   const raster=contactRasterizer();
   // Ordered skin topology is fixed on the enrolled rig. Repack changed
   // indices explicitly so editor mutations cannot reuse an obsolete grid.
@@ -1346,6 +1430,7 @@ export function garmentBarrier(sim){
   let field=new Uint8Array(),queue=new Int32Array(),nx,ny,nz,slab,ox,oy,oz,scale;
   function build(compute=false){
     topology();
+    moving=false;
     let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
     for(const {it,n,packed,start} of pieces){
       for(let i=0;i<n;i++){
@@ -1371,6 +1456,7 @@ export function garmentBarrier(sim){
       while(i<xyz.length&&xyz[i]===previous[i])i++;
       if(i===xyz.length){cachedContact();return}
     }
+    if(valid)armMotion();
     valid=false;
     previous.set(xyz);
     scale=1/.006;
@@ -1484,7 +1570,7 @@ export function garmentBarrier(sim){
     return (1-w)*((1-v)*((1-u)*field[a]+u*field[a+1])+v*((1-u)*field[b]+u*field[b+1]))+
       w*((1-v)*((1-u)*field[c]+u*field[c+1])+v*((1-u)*field[d]+u*field[d+1]));
   }
-  function resolve(item,transit,contactFit=false){
+  function resolve(item,transit,contactFit=false,dt=0){
     const g=item.o.geometry,ix=g.index.array,pos=g.attributes.position,ar=pos.array;
     let work=cache.get(item);
     if(!work){
@@ -1505,7 +1591,7 @@ export function garmentBarrier(sim){
     const seated=work.carrying&&!carrying;
     work.carrying=carrying;
     if(carrying||seated)work.sweepUntil=0;
-    else if(sim.contact15?.pointer||sim.contact15?.holds?.L||sim.contact15?.holds?.R)
+    else if(sim.contact15?.reaching||sim.contact15?.pointer||sim.contact15?.holds?.L||sim.contact15?.holds?.R)
       work.sweepUntil=frame+4;
     const continuous=!seated&&work.frame===frame-1;
     const swept=continuous&&(carrying||contactFit||frame<=work.sweepUntil);
@@ -1552,21 +1638,48 @@ export function garmentBarrier(sim){
         }
       }
     }
+    // Measure whether the panel as a whole is settling. A few buried
+    // return vertices can alternate between opposite skin exits even as
+    // the material slows. They must not wake the entire garment.
+    let settle=0;
+    if(dt>0&&continuous&&!carrying&&!skin.wind&&!sim.contact15?.reaching&&
+        !sim.contact15?.pointer&&!sim.contact15?.holds?.L&&!sim.contact15?.holds?.R){
+      let energy=0;
+      for(let i=0;i<ar.length;i+=3){
+        const x=before[i]-rawPrior[i],y=before[i+1]-rawPrior[i+1],z=before[i+2]-rawPrior[i+2];
+        energy+=Math.min(.0001,x*x+y*y+z*z);
+      }
+      settle=1-smooth(.000016,.000049,energy/pos.count);
+    }
     rawPrior.set(before);
     // A fast pull can start and finish in air on opposite sides of a
     // limb. Stop at first entry. Rebuilds and newly equipped panels have
     // no valid history. Reproject a moving body's engulfed start below.
-    if(swept)for(let i=0;i<ar.length;i+=3){
-      const u=ar[i]-prior[i],v=ar[i+1]-prior[i+1],w=ar[i+2]-prior[i+2];
+    const start=vec(),end=vec();
+    if(continuous&&(swept||moving))for(let i=0;i<ar.length;i+=3){
+      start.fromArray(prior,i);end.fromArray(ar,i);
+      const relative=relativeStart(start,end);
+      if(!swept&&!relative)continue;
+      const u=ar[i]-start.x,v=ar[i+1]-start.y,w=ar[i+2]-start.z;
       const steps=Math.min(1024,Math.ceil(scale*2*Math.max(Math.abs(u),Math.abs(v),Math.abs(w))));
       if(steps<2)continue;
-      const x=prior[i]*scale+ox,y=prior[i+1]*scale+oy,z=prior[i+2]*scale+oz;
-      if(sample(x,y,z)>.32)continue;
+      const x=start.x*scale+ox,y=start.y*scale+oy,z=start.z*scale+oz;
+      // A previous exterior point can fall just inside the next grid
+      // cell after translating a section. Resolve that small overlap on
+      // the incoming side, before the free endpoint can change sides.
+      const atStart=sample(x,y,z);
+      if(atStart>.32){
+        if(relative&&atStart<1.5){
+          start.toArray(ar,i);
+          touched=true;moved[i/3]=1;
+        }
+        continue;
+      }
       for(let j=1;j<=steps;j++){
         const h=scale*j/steps;
         if(sample(x+h*u,y+h*v,z+h*w)<=.42)continue;
         const t=(j-1)/steps;
-        ar[i]=prior[i]+t*u;ar[i+1]=prior[i+1]+t*v;ar[i+2]=prior[i+2]+t*w;
+        ar[i]=start.x+t*u;ar[i+1]=start.y+t*v;ar[i+2]=start.z+t*w;
         touched=true;
         moved[i/3]=1;
         break;
@@ -1607,6 +1720,24 @@ export function garmentBarrier(sim){
       if(rows.length){
         relaxKnit(rows,ar,offset,lift);
         touched=true;
+      }
+    }
+    // Contact projection and knit relaxation can amplify sub-millimetre
+    // changes into a new fold every frame. Dissipate these small changes
+    // in the material surface, before the final contact and triangle tests.
+    // Full response for manipulation, wind and bulk motion. A moving arm
+    // is an external force even when the underlying panel was at rest.
+    if(settle){
+      const decay=settle*Math.exp(-dt*6);
+      for(let i=0;i<ar.length;i+=3){
+        const x=prior[i]-ar[i],y=prior[i+1]-ar[i+1],z=prior[i+2]-ar[i+2];
+        const d=x*x+y*y+z*z;
+        if(d===0)continue;
+        if(moving&&d>.000025&&relativeStart(start.fromArray(prior,i),end.fromArray(ar,i)))continue;
+        const f=decay;
+        ar[i]+=f*x;ar[i+1]+=f*y;ar[i+2]+=f*z;
+        for(let j=0;j<4;j++)if(!lift(i))break;
+        moved[i/3]=1;touched=true;
       }
     }
     // Check the interior of each panel too. A long edge spanning a crease
@@ -1725,11 +1856,11 @@ export function garmentBarrier(sim){
     }
   }
   let prepared=false;
-  const solve=(transit,contactFit=false)=>{
+  const solve=(transit,contactFit=false,dt=0)=>{
     frame++;
     if(!prepared)build();prepared=false;
     sim.garmentContactObserver?.(sim);
-    for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit,contactFit);
+    for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit,contactFit,dt);
   };
   solve.prepare=()=>{build();prepared=true};
   solve.prepareAsync=async()=>{await build(true);prepared=true};
@@ -1737,10 +1868,20 @@ export function garmentBarrier(sim){
   // before rendering. A previous exterior node supplies the continuous
   // collision side; no position is attached to a body point.
   const candidate=vec(),from=vec(),normal=vec(),original=vec(),intended=vec();
-  solve.projectParticle=(p,i,delta,prior)=>{
+  solve.movingArms=()=>moving;
+  solve.projectParticle=(p,i,delta,prior,relative=false,armsOnly=false)=>{
     const s=scale*unit,depth=v=>sample(v.x*s+ox,v.y*s+oy,v.z*s+oz);
     original.fromArray(p,i);candidate.copy(original).add(delta);intended.copy(candidate);from.fromArray(prior,i);normal.set(0,0,0);
-    if(depth(from)<.24&&from.distanceToSquared(candidate)>1e-6){
+    let arm=false;
+    if(relative&&moving){
+      from.multiplyScalar(unit);candidate.multiplyScalar(unit);
+      arm=relativeStart(from,candidate);
+      if(armsOnly&&!arm)return null;
+      from.divideScalar(unit);candidate.copy(intended);
+    }
+    const entry=depth(from);
+    if(arm&&entry>=.24&&entry<1.5)candidate.copy(from);
+    else if(entry<.24&&from.distanceToSquared(candidate)>1e-6){
       // Analytic occupancy sweep in the same grid as the mesh oracle.
       solve.limit(from,candidate);
     }
@@ -1834,7 +1975,7 @@ export function garmentBarrier(sim){
     const w=cache.get(item),g=item.o.geometry;
     if(w&&g.index!==w.original){g.setIndex(w.original);g.setDrawRange(0,Infinity);delete g.userData.sourceTriangles}
   };
-  solve.reset=()=>{frame++};
+  solve.reset=()=>{frame++;valid=false;moving=false;prepared=false};
   solve.restore=()=>{
     for(const it of sim.list){
       const work=cache.get(it),g=it.o.geometry;
@@ -2003,7 +2144,7 @@ function skirtPanel(model,sim,tube){
       lengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
     }
     if(!lengths.every(x=>Number.isFinite(x))||!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
-    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*1.8);
+    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*8);
     const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
     for(let step=0;step<steps;step++){
       prior.set(p);

@@ -208,3 +208,13 @@ test('the overlay never crouches mid-step or overrides an object or viewer grip'
   controls.prepare({action:'walk',fitMotion:{...motion,id:'cuff',target:'right_trouser_cuff'}},'Pink',.45);
   assert.deepEqual(contact15.intent,{L:null,R:null});
 });
+
+test('either strap can be approached with the wrist outside and the fingers facing in',()=>{
+  for(const [side,hand] of [['left','R'],['right','L']]){
+    const {controls,fit,joints,chest}=fixture();
+    fit(-24,28);
+    controls.prepare({action:'adjust',actionId:1,target:side+'_strap'},'Pink',.33);
+    const wrist=joints['Hand'+hand].getWorldPosition(new T.Vector3());
+    assert.ok(chest.worldToLocal(wrist).z>.075,'wrist clears the front of the strap by 25 mm');
+  }
+});
