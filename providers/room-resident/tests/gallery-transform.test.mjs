@@ -34,6 +34,7 @@ async function api(path,opts={}){
  if(path==='/api/lora/import'){const a={id:'e'.repeat(32),filename:'a.safetensors',repo:'owner/model',status:'ready',stage:'Downloaded',bytes:30};item.importedLoraOptions=[a];return {json:async()=>a}};
  if(path.endsWith('/prompt')){const x=JSON.parse(opts.body);item.imagePrompt=x;return {json:async()=>x}}
  if(path.endsWith('/delete'))return {json:async()=>({id,status:'deleted'})};
+ if(path.endsWith('/transform-rent')){const req=JSON.parse(opts.body),job=item.transformJobs.find(j=>j.id===req.jobId);job.executionBackend='rented';return {json:async()=>job}};
  if(path.endsWith('/transform')){const body=JSON.parse(opts.body),job={id:body.requestId,sourceVariant:body.variant,status:'queued',stage:'Queued'};item.transformJobs.push(job);return {json:async()=>job}}
  return {blob:async()=>new Blob(['neutral'],{type:'image/jpeg'})}
 }
@@ -116,3 +117,10 @@ rows.children[2].children.find(x=>x.tagName==='button'&&x.textContent==='Move up
 await ids['media-transform'].onclick();
 sent=JSON.parse(requests.filter(x=>x.path.endsWith('/transform')).at(-1).opts.body);assert.equal(sent.stackMode,'override');assert.deepEqual(sent.adapterStack.map(v=>v.kind),['primary','trained','imported']);assert.equal(sent.adapterStack[2].scale,.25);assert.equal(sent.adapterStack[2].trigger,'style');assert.equal(requests.filter(x=>x.path==='/api/lora/settings'&&x.opts.method==='POST').length,0);
 console.log('PASS this-job override rows, global default, order, strength and no global save');
+
+ids['media-transform-rent']=new Element('button');
+const rented=mountGallery(api);await rented.setActive(true);
+item.transformJobs=[{id:'f'.repeat(32),sourceVariant:'rendered',status:'waiting',stage:'Waiting for local model',executionBackend:'local'}];rented.open(id);await wait(15);
+assert.equal(ids['media-transform-rent'].hidden,false);await ids['media-transform-rent'].onclick();
+const sentRent=JSON.parse(requests.filter(x=>x.path.endsWith('/transform-rent')).at(-1).opts.body);assert.equal(sentRent.jobId,'f'.repeat(32));assert.match(sentRent.requestId,/^[a-f0-9]{32}$/);assert.equal(ids['media-transform-rent'].hidden,true);
+console.log('PASS owner-selected waiting photo handoff, no duplicate rental control');

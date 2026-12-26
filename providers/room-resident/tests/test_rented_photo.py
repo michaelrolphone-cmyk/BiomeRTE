@@ -37,6 +37,17 @@ class RentedStill(unittest.TestCase):
         with self.assertRaises(PhotoRentalHandoff):self.jobs.local_photo_progress(self.key,{"stage":"queued"})
         self.assertTrue(self.jobs.acknowledge_photo_rental(self.key))
         j=self.jobs.read(self.key);self.assertEqual(j["executionBackend"],"rented");self.assertEqual(j["sceneDescription"],"Neutral panel")
+    def test_remote_failure_requeues_same_photo_locally(self):
+        self.jobs.request_photo_rental(self.key,self.uid,"c"*32)
+        self.jobs.change(self.key,sceneDescription="Neutral panel",prompt="Frozen prompt")
+        import vast_compute
+        with patch.object(remote_photo,"execute",side_effect=vast_compute.CloudUnavailable("fixture native failure")):
+            photo_transform.worker(self.data,"remote-photo")
+        j=self.jobs.read(self.key)
+        self.assertEqual(j["executionBackend"],"local");self.assertEqual(j["status"],"queued")
+        self.assertEqual(j["prompt"],"Frozen prompt");self.assertEqual(j["sceneDescription"],"Neutral panel")
+        self.assertEqual(j["sourceCaptureId"],self.uid);self.assertEqual(j["remoteFailure"],"fixture native failure")
+        self.assertEqual(vast_compute.Settings(self.data).read()["target"],"local")
     def test_running_photo_cannot_duplicate(self):
         self.jobs.change(self.key,status="running")
         with self.assertRaisesRegex(ValueError,"active denoising"):self.jobs.request_photo_rental(self.key,self.uid,"c"*32)
