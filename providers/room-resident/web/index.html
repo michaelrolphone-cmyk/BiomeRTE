@@ -78,6 +78,14 @@
       <label class="style-row">Bottom <select id="wardrobe-bottom"></select></label>
       <button id="assist-items">Apply selected items</button>
       <p id="wardrobe-items-note" role="status"></p>
+      <h3>Fit scale</h3>
+      <p id="wardrobe-scale-note">1.0 is the original size. Smaller makes the cut more fitted; larger makes it oversized. Fabric still drapes and collides naturally.</p>
+      <div id="wardrobe-fit-scale">
+        <label class="style-row">Whole outfit <input id="fit-scale-outfit" type="number" step="any" inputmode="decimal" placeholder="Mixed"><button type="button" data-fit-scale="outfit">Apply</button></label>
+        <label class="style-row" id="fit-scale-top-row">Top <input id="fit-scale-top" type="number" step="any" inputmode="decimal"><button type="button" data-fit-scale="top">Apply</button></label>
+        <label class="style-row" id="fit-scale-bottom-row">Bottom <input id="fit-scale-bottom" type="number" step="any" inputmode="decimal"><button type="button" data-fit-scale="bottom">Apply</button></label>
+      </div>
+      <p id="wardrobe-scale-status" role="status"></p>
       <h3>Hair</h3><div class="style-choices" id="hairstyles"></div>
       <h3>Ask her to adjust</h3><div class="style-choices" id="adjustments"></div>
       <button id="fit-now">Adjust fabric by hand</button>

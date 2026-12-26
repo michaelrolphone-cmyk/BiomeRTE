@@ -15,4 +15,5 @@ try{
  }
  console.log('current selections',await evaluate('fixture.selection()'));
  console.log(await evaluate('fixture.choose()'));
+ console.log(await evaluate('fixture.scale()'));
 }finally{ws.close()}

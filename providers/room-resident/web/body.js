@@ -1272,7 +1272,7 @@ async function bindPortrait(gltf,physics,kit){
         const sampled=kit.sampleRoomFace(look).values;
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
       }
-      fabric?.finish(state,t,dt,readings);
+      fabric?.finish(state,t,dt,readings,outfit,lowerKey);
       // During a staged swap the incoming top precedes the new lower panel.
       finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper');
       // After native integration, measure true rig geometry; do not report
