@@ -115,11 +115,11 @@ function pierces(u,v,[a,b,c]){
 const crosses=([a,b,c],other)=>pierces(a,b,other)||pierces(b,c,other)||pierces(c,a,other)
 const cell=.013
 const code=(i,j,k)=>i+4096*(j+4096*k)
-function visit({o,id},op){
-  const g=o.geometry,idx=g.index?.array,n=g.attributes.position.count
+function visit({o,id},op,full=false){
+  const g=o.geometry,idx=full&&g.userData.garmentPattern?g.userData.garmentPattern:g.index?.array,n=g.attributes.position.count
   const v=Array.from({length:n},(_,i)=>o.getVertexPosition(i,new Vector3()).applyMatrix4(o.matrixWorld))
-  const end=Math.min(g.drawRange.start+g.drawRange.count,idx?.length??n)
-  for(let i=g.drawRange.start;i<end;i+=3){
+  const end=full?(idx?.length??n):Math.min(g.drawRange.start+g.drawRange.count,idx?.length??n)
+  for(let i=full?0:g.drawRange.start;i<end;i+=3){
     const a=v[idx?.[i]??i],b=v[idx?.[i+1]??i+1],c=v[idx?.[i+2]??i+2]
     const x=Math.min(a.x,b.x,c.x),y=Math.min(a.y,b.y,c.y),z=Math.min(a.z,b.z,c.z)
     const X=Math.max(a.x,b.x,c.x),Y=Math.max(a.y,b.y,c.y),Z=Math.max(a.z,b.z,c.z)
@@ -130,7 +130,7 @@ function visit({o,id},op){
     for(let K=Math.floor(z/cell);K<=Math.floor(Z/cell);K++)op(code(I,J,K),tri)
   }
 }
-function crossings(sim){
+function crossings(sim,{full=false,check=true}={}){
   sim.root.updateMatrixWorld(true);
   sim.skel.update();
   const hash=new Map();
@@ -146,7 +146,7 @@ function crossings(sim){
   for(const it of visible.filter(it=>it.cloth)){
     const g=it.o.geometry;
     original+=g.userData.garmentPattern.length;
-    rendered+=g.index.count;
+    rendered+=full?g.userData.garmentPattern.length:g.index.count;
     assert.ok(g.index.count>0,it.id);
     visit(it,(key,a)=>{
       const bucket=hash.get(key);
@@ -157,10 +157,10 @@ function crossings(sim){
         if(a.X<b.x||a.x>b.X||a.Y<b.y||a.y>b.Y||a.Z<b.z||a.z>b.Z)continue;
         if(crosses(a.v,b.v)||crosses(b.v,a.v))errors++;
       }
-    });
+    },full);
   }
-  if(original===0)assert.equal(rendered,0,'unselected garment unexpectedly rendered');
-  else assert.ok(rendered>.95*original,'lost exterior fabric');
+  if(check){if(original===0)assert.equal(rendered,0,'unselected garment unexpectedly rendered');
+  else assert.ok(rendered>.95*original,'lost exterior fabric');}
   return {errors,original:original/3,rendered:rendered/3};
 }
 
@@ -281,3 +281,37 @@ test('scaled native garments retain collision-safe exterior geometry',
       assert.equal(result.errors,0,outfit+' skin intersections');
     }
   });
+
+test('undersized real native fabric stays contiguous and exterior',{skip:!process.env.PORTRAIT_PACK},async t=>{
+ const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+ const body=buildBody(new T.Scene());let sim,clock=1;
+ class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+ await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+ function metrics(){
+  const result=crossings(sim),full=crossings(sim,{full:true,check:false});
+  let total=0,nearZero=0,long=0,edges=0,ratioTotal=0,maxRatio=0,maxLongMM=0,longMM=0;
+  for(const it of sim.list.filter(i=>i.cloth&&i.o.visible)){
+   const g=it.o.geometry,pos=g.attributes.position.array,src=it.fitOriginalSource||it.source,ix=g.userData.garmentPattern??g.index.array;
+   if(!src||src.length!==pos.length)continue;
+   const dist=(p,a,b)=>Math.hypot(p[a*3]-p[b*3],p[a*3+1]-p[b*3+1],p[a*3+2]-p[b*3+2]);
+   for(let i=0;i<ix.length;i+=3){const q=[ix[i],ix[i+1],ix[i+2]];total++;for(let j=0;j<3;j++){
+    const a=q[j],b=q[(j+1)%3],orig=dist(src,a,b);if(orig<1e-6)continue;const r=dist(pos,a,b)/orig;
+    ratioTotal+=r;edges++;maxRatio=Math.max(maxRatio,r);if(r<.08)nearZero++;if(r>5){long++;const mm=dist(pos,a,b)*1000;maxLongMM=Math.max(maxLongMM,mm);if(mm>20)longMM++;}
+   }}
+  }
+  return {...result,fullIntersections:full.errors,retention:result.rendered/result.original,edges,meanEdge:ratioTotal/edges,clumped:nearZero/edges,long:long/edges,maxRatio,maxLongMM,longMM};
+ }
+ for(const [outfit,scales] of [
+  ['Custom~Ivory~PicnicTeeSkirt',{whole:{'Custom~Ivory~PicnicTeeSkirt':.8}}],
+  ['HarborTankJeans',{whole:{HarborTankJeans:.55}}],
+  ['OatmealSweaterJeans',{whole:{OatmealSweaterJeans:.6}}],
+  ['SprintTrackSet',{whole:{SprintTrackSet:.55}}],
+  ['EclipseGymLeotard',{whole:{EclipseGymLeotard:.35}}],
+  ['OatmealSweaterJeans',{topAxes:{OatmealSweaterJeans:{width:.6,length:1.35,depth:.7}}}]
+ ]){
+  for(let i=0;i<6;i++)body.update({outfit,silk:true,action:'wait',posture:'standing'},clock+=1/30);
+  let nativeBefore;sim.garmentContactObserver=()=>{nativeBefore=crossings(sim,{full:true,check:false}).errors;};body.update({outfit,silk:true,action:"wait",posture:"standing"},clock+=1/30);sim.garmentContactObserver=null;const before=metrics();before.nativeIntersections=nativeBefore;
+  for(let i=0;i<15;i++)body.update({outfit,silk:true,action:'wait',wardrobeFitScales:scales,posture:'standing'},clock+=1/30);
+  let nativeAfter;sim.garmentContactObserver=()=>{nativeAfter=crossings(sim,{full:true,check:false}).errors;};body.update({outfit,silk:true,action:"wait",wardrobeFitScales:scales,posture:"standing"},clock+=1/30);sim.garmentContactObserver=null;const after=metrics();after.nativeIntersections=nativeAfter;t.diagnostic(JSON.stringify({outfit,before,after}));assert.equal(after.errors,0);assert.ok(after.retention>=before.retention,'new visible topology loss');assert.ok(after.fullIntersections<=before.fullIntersections,'new full-topology skin intersections');assert.ok(after.nativeIntersections<before.nativeIntersections,'native contact convergence not improved');assert.ok(after.clumped<.005&&after.long<.01,'material collapse');
+ }
+});
