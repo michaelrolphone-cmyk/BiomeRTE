@@ -441,7 +441,7 @@ def wait_retained_compute(lease,path,check,wait,save,*,drained=lambda:None):
                 if not start_pending:save_compute_state(lease,inst,"stopped")
                 paused=True
                 if desired=="stopped":
-                    save(status="paused",serviceState="storage-only",connection=None,providerState=actual,serviceNotice="Previous resume failed; explicit resume required" if request.get("reason")=="resume-failed" else None)
+                    save(status="paused",serviceState="storage-only",connection=None,providerState="stopped",providerActualStatus=actual,serviceNotice="Previous resume failed; explicit resume required" if request.get("reason")=="resume-failed" else None)
                     # No expensive provider polling while a confirmed stopped
                     # disk waits overnight. The independent guardian keeps
                     # checking the actual account/floor/provider deadline.
@@ -781,6 +781,11 @@ def takeover_legacy(lease,path,state,controller,guardian,check,*,inspect=process
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         check()
         began=time.time()
+        if receipt.exists():
+            prior=json.loads(receipt.read_text())
+            if prior.get("status")=="preparing":raise ValueError("Previous custody transfer is unresolved")
+            history=path/"adoptions";history.mkdir(mode=0o700,exist_ok=True)
+            atomic_json(history/(uuid.uuid4().hex+".json"),prior)
         atomic_json(receipt,dict(status="preparing",controller=controller,guardian=guardian,newController=os.getpid(),instanceId=row["id"],at=began))
         try:
             # Put a potentially interrupted freeze into rollback bookkeeping
@@ -928,6 +933,29 @@ def adopt(data,key,controller,guardian):
     return key
 
 
+def reconcile_stopped_receipt(data,key):
+    """Refresh normalized presentation from a fresh stopped-contract proof.
+    No compute mutation and no controller replacement."""
+    data=Path(data);settings=vast.Settings(data);path=sessions(data)/check_id(key)
+    lease=vast.Lease(settings,path)
+    with (path/"compute-control.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        state=json.loads((path/"session.json").read_text());row=lease.read()
+        request=control_request(path)
+        if (not request or request.get("desired")!="stopped" or not row or row.get("state")!="active"
+            or not row.get("retainDisk") or row.get("computeState")!="stopped" or state.get("status")!="paused"
+            or not state.get("retainDiskControl") or row["id"]!=state.get("instanceId")
+            or request.get("instanceId")!=row["id"] or vast.shared_stop_fact(settings)):
+            raise ValueError("No exact paused retained contract to reconcile")
+        inst=exact_instance(lease)
+        if not vast.retained_compute_stopped(inst):raise ValueError("Provider no longer confirms retained stop")
+        if control_request(path)!=request or vast.shared_stop_fact(settings) or lease.read().get("state")!="active":
+            raise ValueError("Contract or compute request changed")
+        state.update(providerState="stopped",providerActualStatus=inst["actual_status"],providerStopVerifiedAt=time.time())
+        atomic_json(path/"session.json",state)
+        return {k:state[k] for k in ("id","instanceId","status","providerState","providerActualStatus","providerStopVerifiedAt")}
+
+
 def recover_stopped_controller(data,key,controller,guardian):
     """Replace an obsolete local controller only after provider-confirmed stop.
     Keep exact existing disk, watchdog, and schedule; do not send a start/stop."""
@@ -975,7 +1003,7 @@ def recover_stopped_controller(data,key,controller,guardian):
                                 expected=expected,retained_instance=inst)
         owned=True
         save_compute_state(lease,inst,"stopped")
-        save(status="paused",serviceState="storage-only",connection=None,providerState=inst["actual_status"],
+        save(status="paused",serviceState="storage-only",connection=None,providerState="stopped",providerActualStatus=inst["actual_status"],
              controllerSourceManifest=source,previousControllerSource=previous,adopted=custody)
         run_lifecycle(lease,settings,path,state,state["currentAttempt"],REMOTE+"/"+key,control,transport,
                       base_check,check,save,progress,initially_paused=True)
@@ -1106,11 +1134,14 @@ def status(data):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");selection.add_argument("--recover-stopped-controller",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
+    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");selection.add_argument("--recover-stopped-controller",metavar="SESSION_ID");selection.add_argument("--reconcile-stopped-receipt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float);parser.add_argument("--migration-direct-weights",action="store_true",help="Reuse only verified public native build; fetch pinned official weights on destination")
     args=parser.parse_args()
+    if args.reconcile_stopped_receipt:
+        repair.source_bundle(__file__,PUBLIC_BUNDLE)
+        print(json.dumps(reconcile_stopped_receipt(args.data,args.reconcile_stopped_receipt)));return
     if args.recover_stopped_controller:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("Recovery requires exact controller and guardian PIDs")
         signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))

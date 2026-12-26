@@ -49,9 +49,18 @@ class RetainedCompute(unittest.TestCase):
         with patch.object(remote,"exact_instance",side_effect=receipts):
             inst=remote.wait_retained_compute(self.lease,self.path,lambda:None,wait,save)
         self.assertEqual(inst["id"],42)
-        self.assertTrue(any(s.get("status")=="paused" and s.get("providerState")=="exited" for s in states))
+        self.assertTrue(any(s.get("status")=="paused" and s.get("providerState")=="stopped" and s.get("providerActualStatus")=="exited" for s in states))
         self.client.request.assert_called_once_with("v0/instances/42/","PUT",{"state":"running"})
         self.client.destroy.assert_not_called()
+    def test_canonical_receipt_reconciliation_from_fresh_provider_stop(self):
+        req=remote.request_compute(self.data,self.key,"stopped")
+        remote.save_compute_state(self.lease,dict(id=42,storage_total_cost=.003),"stopped")
+        atomic_json(self.path/"session.json",dict(id=self.key,instanceId=42,status="paused",providerState="exited",retainDiskControl=True,readiness={"event":"ready"}))
+        with patch.object(vast,"Lease",return_value=self.lease),patch.object(remote,"exact_instance",return_value=dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped")):
+            result=remote.reconcile_stopped_receipt(self.data,self.key)
+        self.assertEqual(result["providerState"],"stopped");self.assertEqual(result["providerActualStatus"],"exited")
+        self.assertEqual(remote.control_request(self.path),req)
+        self.client.request.assert_not_called();self.client.destroy.assert_not_called()
     def test_exited_stopped_peer_does_not_need_ssh(self):
         row=remote.save_compute_state(self.lease,dict(id=42,storage_total_cost=.003),"stopped")
         self.client.instances.return_value=[dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped")]
@@ -208,9 +217,12 @@ class LegacyAdoption(unittest.TestCase):
         row=self.lease.read();row.update(retainDisk=True,computeState="running",watchdogVersion=2,watchdogDeadline=12345,diskGB=20)
         self.lease.write(row)
         inst=dict(id=42,actual_status="exited",cur_state="stopped",intended_status="stopped",storage_total_cost=.003)
+        previous={"status":"committed","newController":self.children[0].pid,"instanceId":42}
+        atomic_json(self.path/"adoption.json",previous)
         with patch.object(self.lease,"start_guard",side_effect=lambda **_:self.fake_guard()):
             result=remote.takeover_legacy(self.lease,self.path,self.state,self.children[0].pid,self.children[1].pid,lambda:None,retained_instance=inst)
         self.assertEqual(result["status"],"committed")
+        self.assertEqual([json.loads(f.read_text()) for f in (self.path/"adoptions").glob("*.json")],[previous])
         remote.save_compute_state(self.lease,inst,"stopped")
         self.assertEqual(self.lease.read()["watchdogDeadline"],12345)
         self.assertEqual(self.lease.read()["computeState"],"stopped")
