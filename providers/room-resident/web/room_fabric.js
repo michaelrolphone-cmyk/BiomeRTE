@@ -300,6 +300,7 @@ function visiblePick(command,camera,scene,radius,pivot){
 export function quiltController(pivot,catalog,items){
  pivot.userData.roomFabric=true;
  let current=null,viewerOnly=false,viewer=null,reportedAwake=false;
+ let contactDiagnostic=null;
  let reached=false,cloth=null,bindings=null,lastClock=null,carry=0,seq=0,lastPacket=null,lastReportAt=-Infinity,lastCmd='',attempt=false,outcome='',gripHand=null,resting=0,signature='',lastMarker='',changed=false;
  const material=uv=>[clamp(uv[0]),clamp(uv[1])];
  function bind(){if(!bindings){bindings=[];pivot.traverse(m=>{if(m.isMesh)bindings.push(bindFabric(m,pivot,catalog.quilt.center));});}}
@@ -314,11 +315,16 @@ export function quiltController(pivot,catalog,items){
    }
    if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));}
  }
- function packet(id,revision,hand){
+ function packet(id,revision,hand,joints){
+   const arms={};for(const [side,suffix] of [['left','L'],['right','R']]){
+     const shoulder=joints?.['UpperArm'+suffix],elbow=joints?.['Forearm'+suffix],wrist=joints?.['Hand'+suffix];
+     if(shoulder&&elbow&&wrist)arms[side]={shoulder,elbow,wrist};
+   }
    return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
      operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
-     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=12};
+     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=12,
+     ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
  }
  return {
  viewerHeld(){return !!viewer;},
@@ -359,16 +365,43 @@ export function quiltController(pivot,catalog,items){
    }
    initialize(state);
    const id=state.actionId||'',progress=state.progress||0,action=cmd?.action,point=cmd?.uv||held?.uv;
-   if(lastCmd!==id){attempt=false;reached=false;outcome='';lastCmd=id;}
+   if(lastCmd!==id){attempt=false;reached=false;outcome='';contactDiagnostic=null;lastCmd=id;}
    const pose=rig?.()||{},side=cmd?.hand||held?.hand||gripHand||'right';
    const suppliedT=cmd?.approachSeconds?clamp((progress*cmd.duration-cmd.approachSeconds)/(cmd.duration-cmd.approachSeconds)):progress;
    const fingers=pose.pads?.[side],measured=pose.hands?.[side],hand=fingers?V(...fingers.thumb).lerp(V(...fingers.index),.5):measured?V(...measured):null;
-   const contact=(uv)=>{if(!hand)return false;
-      if(fingers){const t=V(...fingers.thumb),i=V(...fingers.index),ray=new T.Line3(t,i),m=cloth.at(uv);
-        // Actual opposing pads, with the compressible collision skin. A
-        // visual hand target by itself cannot fix a vertex in mid-air.
-        if(t.distanceTo(i)>.056||ray.closestPointToPoint(m,true,V()).distanceTo(m)>.022)return false;}
-      return cloth.grab(material(uv),hand);
+   const contact=(uv)=>{
+     const m=cloth.at(uv), planned=cmd?.start?V(...cmd.start):null;
+     const mm=(a,b)=>Math.round(a.distanceTo(b)*10000)/10;
+     const row={uv:[...uv],hand:side,progress:suppliedT,target:m.toArray(),
+       ...(planned?{plannedTarget:planned.toArray(),targetDriftMm:mm(m,planned)}:{}),
+       padMeasurement:!!fingers};
+     if(hand){row.actualHand=hand.toArray();row.handToClothMm=mm(hand,m);}
+     const suffix=side==='left'?'L':'R',j=pose.joints||{};
+     const shoulder=j['UpperArm'+suffix],elbow=j['Forearm'+suffix],wrist=j['Hand'+suffix];
+     if(shoulder&&elbow&&wrist){
+       const a=V(...shoulder),b=V(...elbow),c=V(...wrist);
+       row.shoulder=shoulder;row.elbow=elbow;row.wrist=wrist;
+       row.shoulderToClothMm=mm(a,m);
+       if(hand)row.measuredArmPathMm=mm(a,b)+mm(b,c)+mm(c,hand);
+     }
+     let reason='no-hand-measurement',ok=false;
+     if(hand){
+       if(fingers){
+         const t=V(...fingers.thumb),i=V(...fingers.index),ray=new T.Line3(t,i);
+         const separation=t.distanceTo(i),gap=ray.closestPointToPoint(m,true,V()).distanceTo(m);
+         row.thumb=t.toArray();row.index=i.toArray();
+         row.padSeparationMm=Math.round(separation*10000)/10;
+         row.padToClothMm=Math.round(gap*10000)/10;
+         // Original native contact requirements, unchanged.
+         if(separation>.056)reason='pads-not-opposed';
+         else if(gap>.022)reason='cloth-outside-opposing-pads';
+         else {ok=cloth.grab(material(uv),hand);reason=ok?'contact-established':'hand-outside-cloth-grip';}
+       }else {ok=cloth.grab(material(uv),hand);reason=ok?'contact-established':'hand-outside-cloth-grip';}
+     }
+     row.contactTest=reason;
+     const score=r=>r.padToClothMm??r.handToClothMm??Infinity,earlier=contactDiagnostic?.closest;
+     contactDiagnostic={attempts:(contactDiagnostic?.attempts||0)+1,last:row,closest:!earlier||score(row)<score(earlier)?row:earlier};
+     return ok;
    };
    const nearby=pose.joints?.Pelvis&&cloth.p.some(p=>Math.hypot(p.x-pose.joints.Pelvis[0],p.z-pose.joints.Pelvis[2])<1.4);
    const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*150)).join(',')+'|'+
@@ -404,7 +437,7 @@ export function quiltController(pivot,catalog,items){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||resting<12;
      if(authority&&(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
-       lastPacket=packet(id,state.roomRevision,hand);lastReportAt=wall;changed=true;reportedAwake=awake;
+       lastPacket=packet(id,state.roomRevision,hand,pose.joints);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }
  },

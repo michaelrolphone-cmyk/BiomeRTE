@@ -29,8 +29,14 @@ def select(snapshot,goal,action,ground):
     uv=[[0,0],[1,0],[.5,.5],[0,1],[1,1]]
     names=['left/head edge','right/head edge','middle','left/foot fringe','right/foot fringe']
     if action=='grasp_fabric':
-        return list(panel('Choose material point to pinch','Right = u; down = v toward fringe. Labels are room XYZ metres.',lambda p:p,
-          [(p,n+': '+','.join(f'{v:.2f}' for v in room_fabric.surface_point(s,p))) for p,n in zip(uv,names)]))
+        marks=[(p,n+': '+','.join(f'{v:.2f}' for v in room_fabric.surface_point(s,p))) for p,n in zip(uv,names)]
+        current=room_fabric.observe(s).get('armGeometry') or {}
+        if current.get('current'):
+            for side,arm in current['arms'].items():
+                for joint in ('Shoulder','Wrist'):
+                    sample=arm.get('nearestMaterialTo'+joint)
+                    if sample:marks.append((sample['uv'],side+' '+joint.lower()+': '+str(round(sample['distanceMm']))+'mm'))
+        return list(panel('Choose material point to pinch','Right = u; down = v toward fringe. XYZ metres; nearest arm points are measured distances, not limits.',lambda p:p,marks))
     # Two continuous views rather than a fixed handful of destination slots.
     import grasp
     room=[((s['x'],0,s['z']),'resident')]

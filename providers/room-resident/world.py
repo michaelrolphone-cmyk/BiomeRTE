@@ -1277,6 +1277,8 @@ class World:
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
         if tool_receipt is not None:s['lastOutcome']['toolContact']=tool_receipt
+        if a.get('fabricReceipt') and a['fabricReceipt'].get('contactDiagnostic'):
+            s['lastOutcome']['fabricContact']=deepcopy(a['fabricReceipt']['contactDiagnostic'])
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
         if a.get('autonomousResident') and a['action']=='phone':
             s['lastOutcome']['meaning']=('not executed' if a.get('notExecuted') else 'input outcome unknown' if a.get('outcomeUncertain') else 'input reported failure' if error else 'input accepted; intended effect not established')
@@ -1336,6 +1338,7 @@ class World:
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
                 worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
                 observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now)
+            if s['lastOutcome'].get('fabricContact'):result_event['fabricContact']=deepcopy(s['lastOutcome']['fabricContact'])
             if a.get('novaOrigin'):
                 import resident_nova
                 resident_nova.completed(self,a,result_event)

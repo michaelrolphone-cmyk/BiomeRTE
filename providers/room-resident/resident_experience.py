@@ -239,7 +239,7 @@ def recent_for_assessment(db,byte_budget):
     rows=[];used=0
     for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
         obj=json.loads(body)
-        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','feedback','confidence','observation','parameters','before','after') if obj.get(k) is not None}
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','feedback','confidence','observation','parameters','before','after','fabricContact') if obj.get(k) is not None}
         row['id']=seq
         if obj.get('android'):
             d=obj['android'];row['android']={k:d[k] for k in ('package','targetControls','visibleControls') if k in d}
@@ -290,7 +290,7 @@ def _continuity_row(seq,obj):
         if obj.get(k) is not None:row[k]=obj[k]
     feedback=obj.get('feedback')
     if isinstance(feedback,str) and feedback:row['feedback']=feedback
-    for receipt in ('mediaReceipt','conversationReceipt','contextReceipt'):
+    for receipt in ('mediaReceipt','conversationReceipt','contextReceipt','fabricContact'):
         if obj.get(receipt):row[receipt]=obj[receipt]
     params=obj.get('parameters') or {}
     if isinstance(params,dict):

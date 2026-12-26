@@ -139,7 +139,7 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
              "executed":row.get("executed"),"observed":b,"admitted":a,"after":c,"nextObservation":l,
              "beforeInputChange":pre,"observedEffect":effect,"betweenReceiptAndNextObservation":gap,
              "nextObservationAttribution":"unattributed",
-             "nativeOutcome":{k:out[k] for k in ("ok","inputStarted","uncertain","notExecuted") if k in out},
+             "nativeOutcome":{k:out[k] for k in ("ok","inputStarted","uncertain","notExecuted","fabricContact") if k in out},
              "goalOutcome":"model-reported; unverified" if status=="goal-reported-complete" else "unverified"}
         if row.get("actualResult"):rec["nativeResult"]=row["actualResult"]
         if row.get("domain")=="room":

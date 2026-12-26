@@ -77,8 +77,49 @@ def observe(s):
     q=s.get('quiltSurface')
     if not q:return {'status':'awaiting rendered fabric'}
     uv=[[0,0],[1,0],[.5,.5],[0,1],[1,1]]
-    return dict(status='measured',materialAxes='u across quilt, v from head edge to foot/fringe; room positions in metres',landmarks=[dict(uv=p,xyz=surface_point(s,p)) for p in uv],
-                contactNodes=q['contacts'],held=q.get('grip'),shapeSequence=q['seq'])
+    result=dict(status='measured',materialAxes='u across quilt, v from head edge to foot/fringe; room positions in metres',landmarks=[dict(uv=p,xyz=surface_point(s,p)) for p in uv],
+                 contactNodes=q['contacts'],held=q.get('grip'),shapeSequence=q['seq'])
+    if q.get('armGeometry'):
+        arms=deepcopy(q['armGeometry'])
+        for side,arm in arms.items():
+            arm['upperArmMm']=round(math.dist(arm['shoulder'],arm['elbow'])*1000,1)
+            arm['forearmMm']=round(math.dist(arm['elbow'],arm['wrist'])*1000,1)
+            # Facts about nearest sampled nodes; never limit what point the
+            # model can choose or claim a grip before the renderer confirms.
+            for joint in ('shoulder','wrist'):
+                points=q['positions']
+                node=min(range(COLS*ROWS),key=lambda i:math.dist(arm[joint],[v/1000 for v in points[3*i:3*i+3]]))
+                point=[v/1000 for v in points[3*node:3*node+3]]
+                arm['nearestMaterialTo'+joint.title()]={'uv':[node%COLS/(COLS-1),node//COLS/(ROWS-1)],'xyz':point,'distanceMm':round(math.dist(arm[joint],point)*1000,1)}
+        result['armGeometry']={'revision':q['revision'],'current':q['revision']==s.get('roomRevision'),
+            'arms':arms,'meaning':'Measured shoulder, elbow and wrist world points; upper and lower arm lengths are observed. Moving the torso or posture may change reach. Geometry is evidence, not an action restriction.'}
+        for landmark in result['landmarks']:
+            landmark['shoulderDistancesMm']={side:round(math.dist(arm['shoulder'],landmark['xyz'])*1000,1) for side,arm in arms.items()}
+    return result
+def contact_diagnostic(data,cmd):
+    # Optional renderer evidence, not a new action gate.
+    if not isinstance(data,dict) or type(data.get('attempts'))!=int or data['attempts']<1:return None
+    result={'attempts':data['attempts']}
+    for key in ('last','closest'):
+        row=data.get(key)
+        if not isinstance(row,dict) or row.get('hand')!=cmd['hand'] or row.get('uv')!=cmd['uv']:return None
+        if row.get('contactTest') not in ('no-hand-measurement','pads-not-opposed','cloth-outside-opposing-pads','hand-outside-cloth-grip','contact-established'):return None
+        if type(row.get('padMeasurement'))!=bool or not numbers(row.get('target'),3):return None
+        if type(row.get('progress')) not in (int,float) or not math.isfinite(row['progress']) or not 0<=row['progress']<=1:return None
+        clean={k:deepcopy(row[k]) for k in ('uv','hand','progress','target','padMeasurement','contactTest')}
+        for field in ('plannedTarget','actualHand','thumb','index','shoulder','elbow','wrist'):
+            if field in row:
+                if not numbers(row[field],3):return None
+                clean[field]=list(row[field])
+        for field in ('targetDriftMm','handToClothMm','shoulderToClothMm','measuredArmPathMm','padSeparationMm','padToClothMm'):
+            if field in row:
+                v=row[field]
+                if type(v) not in (int,float) or not math.isfinite(v) or v<0:return None
+                clean[field]=v
+        result[key]=clean
+    result['meaning']='Renderer measured physical contact attempts. Distances are millimetres, points are world metres. Measured arm path is an observed reach estimate, not proof of maximum reach or a new action constraint.'
+    return result
+
 def receive(world,data):
     s=world.s;a=s.get('activity') or {};q=data
     if not isinstance(q,dict) or not s.get('silk') or q.get('revision')!=s.get('roomRevision') or q.get('operationId')!=a.get('id',''):return False
@@ -95,6 +136,14 @@ def receive(world,data):
     if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
     # Only copy the validated schema, never arbitrary renderer fields into state.
     s['quiltSurface']={k:deepcopy(q[k]) for k in ('cols','rows','positions','previous','contacts','revision','operationId','seq','grip')}
+    arms=q.get('armGeometry')
+    if isinstance(arms,dict):
+        clean={}
+        for side in ('left','right'):
+            arm=arms.get(side)
+            if isinstance(arm,dict) and all(numbers(arm.get(k),3) for k in ('shoulder','elbow','wrist')):
+                clean[side]={k:list(arm[k]) for k in ('shoulder','elbow','wrist')}
+        if clean:s['quiltSurface']['armGeometry']=clean
     xyz=q['positions'];s['quiltSurface']['center']=[round((max(xyz[i::3])+min(xyz[i::3]))*.0005,4) for i in range(3)]
     cmd=a.get('fabricOperation');out=q.get('outcome')
     if cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach'):
@@ -103,6 +152,8 @@ def receive(world,data):
         if ok and cmd['action'] in ('release_fabric','carry_fabric'):ok=not grip
         if ok and cmd['action']=='move_fabric':ok=math.dist(surface_point(s,cmd['uv']),cmd['goal'])<.09
         a['fabricReceipt']={'ok':ok,'outcome':out}
+        diagnostic=contact_diagnostic(q.get('contactDiagnostic'),cmd)
+        if diagnostic:a['fabricReceipt']['contactDiagnostic']=diagnostic
         if ok and grip:s['fabricHold']={**deepcopy(grip),'handPosition':list(q['hand'])}
         elif not grip:s.pop('fabricHold',None)
     return True

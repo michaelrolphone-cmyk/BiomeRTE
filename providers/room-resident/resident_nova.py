@@ -147,7 +147,7 @@ def completed(world, activity, event):
         g.pop("inFlight")
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalRevision", "at", "action", "target",
-                                 "confidence", "observation") if k in event}
+                                 "confidence", "observation", "fabricContact") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if "energy" in effect:
         row["energy"] = effect["energy"]
