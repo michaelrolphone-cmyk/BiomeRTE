@@ -1,0 +1,74 @@
+name: LaserPecker ESP32 Bluetooth controller
+
+on:
+  push:
+    paths:
+      - 'firmware/laserpecker/**'
+      - '.github/workflows/laserpecker-esp32.yml'
+  pull_request:
+    paths:
+      - 'firmware/laserpecker/**'
+      - '.github/workflows/laserpecker-esp32.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLATFORMIO_SETTING_ENABLE_TELEMETRY: 'no'
+
+jobs:
+  software-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: firmware/laserpecker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Protocol and transfer tests with sanitizers
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          g++ -std=c++11 -O1 -g -Wall -Wextra -Werror -pedantic -Iinclude \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/test_protocol.cpp -o /tmp/lp1-protocol-tests
+          /tmp/lp1-protocol-tests
+          g++ -std=c++11 -O1 -g -Wall -Wextra -Werror -pedantic -Iinclude \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/test_transfer.cpp -o /tmp/lp1-transfer-tests
+          /tmp/lp1-transfer-tests
+      - name: Browser controller logic tests
+        run: node tests/test_ui.cjs
+
+  firmware:
+    needs: software-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [lp1-c3, lp1-s3, lp1-esp32]
+    defaults:
+      run:
+        working-directory: firmware/laserpecker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned PlatformIO
+        run: python -m pip install platformio==6.2.0
+      - name: Build firmware
+        run: python -m platformio run -e ${{ matrix.environment }}
+      - name: Package USB and OTA images
+        run: python tools/package_firmware.py --environment ${{ matrix.environment }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: laserpecker-${{ matrix.environment }}
+          path: firmware/laserpecker/.pio/release/${{ matrix.environment }}/
+          if-no-files-found: error
