@@ -575,7 +575,14 @@
       <a id="media-save" hidden>Download</a>
       <button id="media-controls" hidden>Depth &amp; pose</button>
       <label id="media-lora-label" hidden>Optional LoRA <select id="media-lora"><option value="">No LoRA (base model)</option></select></label>
-      <p id="media-shared-loras" hidden></p>
+      <p id="media-shared-loras" hidden></p><section id="media-adapter-panel" hidden>
+      <label><input id="media-adapter-override" type="checkbox"> Customize LoRA stack for this job</label>
+      <p id="media-adapter-status" role="status">Uses saved Training stack by default.</p>
+      <div id="media-adapter-editor" hidden><div id="media-adapter-rows"></div>
+      <label>Add trained checkpoint or imported adapter <select id="media-adapter-model"></select></label>
+      <button id="media-adapter-add" type="button">Add layer</button>
+      <p>Enabled rows supply their trigger even at strength zero. Changes here do not modify Training defaults.</p></div>
+      </section>
       <div id="media-video-test" hidden>
         <label>Test video source <select id="media-video-source"><option value="raw">Unrendered recording (3D replay)</option><option value="rendered">Ray-traced video</option></select></label>
         <div id="media-video-scope"><span>Output length</span> <button id="media-video-sample" type="button" aria-pressed="false">First 1 second</button> <button id="media-video-full" type="button" aria-pressed="true">Entire video</button></div>

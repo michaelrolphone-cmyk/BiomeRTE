@@ -90,6 +90,39 @@ class PhotoJobs(Jobs):
                 self.processes[mode]=subprocess.Popen([sys.executable,"-B",str(Path(__file__).resolve()),str(self.data),mode],
                     stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 
+    def manual_transform(self,db,source,spec,*,video=False):
+        """Resolve the owner's manual choice once; explicit rows are job-only."""
+        spec=dict(spec)
+        key=check_id(spec.get("requestId"))
+        mode=spec.pop("stackMode",None)
+        if mode not in (None,"global","override"):raise ValueError("Choose shared or this-job LoRA stack")
+        if mode=="override" and "adapterStack" not in spec:raise ValueError("Choose the this-job adapter stack")
+        if mode!="override" and "adapterStack" in spec:raise ValueError("Select this-job stack before editing")
+        if mode is None:
+            return (self.queue_video if video else self.queue_photo)(db,source,spec)
+        settings=self.external_loras.settings()
+        # Explicit checkpoint test still selects its primary model; the
+        # ordinary manual transform follows the exact saved global primary.
+        prior=(self.jobs/key/"manifest.json").is_file()
+        if prior:
+            row=self.read(key)
+            if row.get("manualStackMode")!=mode:raise ValueError("Transform receipt conflict")
+            if mode=="override" and row.get("manualStackRows")!=spec.get("adapterStack"):raise ValueError("Transform receipt conflict")
+            if not spec.get("checkpointTrain"):
+                spec.update(lora=row.get("lora"),checkpointTrain=row.get("checkpointTrain"),
+                            checkpointStep=row.get("requestedCheckpointStep"),checkpointNow=row.get("checkpointNow",False))
+        elif not spec.get("checkpointTrain"):
+            from auto_media_pipeline import adapter_spec
+            rows=(self.external_loras.normalize_stack(spec["adapterStack"]) if mode=="override" else settings.get("adapterStack"))
+            active=rows is None or any(r.get("kind")=="primary" and r.get("enabled",True) for r in rows)
+            spec.update(lora=None,checkpointTrain=None,checkpointNow=False)
+            if active:spec.update(adapter_spec(self.data,settings.get("defaultModel","auto")))
+        # Queue's immutable receipt already includes actual resolved stack,
+        # inputs, prompt and checkpoint. These raw rows distinguish a retry
+        # from an edited payload even when current catalog choices moved.
+        spec["manualStackMode"]=mode
+        return (self.queue_video if video else self.queue_photo)(db,source,spec,owner_settings=settings)
+
     def adapter_configuration(self,key,spec,owner_settings=None):
         """Resolve one atomic owner setting snapshot, preserving accepted receipts."""
         old=self.jobs/key/"manifest.json"
@@ -98,6 +131,11 @@ class PhotoJobs(Jobs):
             selection=self.external_loras.selection(spec["importedLoras"]) if "importedLoras" in spec else prior.get("importedLoras",[])
             return selection,prior.get("trainedAdapterWeight",1.),prior.get("adapterStack")
         settings=self.external_loras.settings() if owner_settings is None else owner_settings
+        if spec.get("manualStackMode")=="override":
+            rows=self.external_loras.normalize_stack(spec["adapterStack"])
+            selection=self.external_loras.selection([r for r in rows if r["kind"]=="imported" and r["enabled"]])
+            weight=next((r["scale"] for r in rows if r["kind"]=="primary"),1.)
+            return selection,weight,self.external_loras.resolve_stack(selection,weight,settings=dict(settings,adapterStack=rows),imported_override=False)
         override="importedLoras" in spec
         selection=self.external_loras.selection(spec["importedLoras"] if override else settings["importedLoras"])
         weight=settings["trainedAdapterWeight"]
@@ -415,7 +453,7 @@ class PhotoJobs(Jobs):
         now=time.time()
         selection,trained_weight,stack=self.adapter_configuration(key,spec,owner_settings)
         trigger=hf_loras.combined_trigger(trigger,stack)
-        spec_fields=dict(**ray_fields,**reference_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
+        spec_fields=dict(**({"manualStackMode":spec["manualStackMode"],"manualStackRows":spec.get("adapterStack")} if "manualStackMode" in spec else {}),**ray_fields,**reference_fields,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),transformKind="video",videoBackend=selected_backend,sourceCaptureId=source_id,sourceVariant=variant,startFrame=start,frames=count,fps=item["fps"],width=width,height=height,lens=item["lens"],lora=lora,checkpointTrain=checkpoint_train,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,useControls=use_controls,depthStrength=depth,poseStrength=pose,temporalStrength=temporal,sampleOneSecond=sample)
         with self.lock():
             path=self.jobs/key
             if path.exists():
@@ -537,7 +575,7 @@ class PhotoJobs(Jobs):
                                 if hint.size!=(item["width"],item["height"]):raise ValueError("Control map dimensions mismatch")
                                 hint.verify()
                             (path/name).write_bytes(content)
-                now=time.time();job=dict(id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
+                now=time.time();job=dict(**({"manualStackMode":spec["manualStackMode"],"manualStackRows":spec.get("adapterStack")} if "manualStackMode" in spec else {}),id=key,kind="transform",sourceCaptureId=source_id,sourceVariant=variant,
                     sourceWidth=original_size[0],sourceHeight=original_size[1],lens=item["lens"],
                     width=width,height=height,seed=42,steps=9,strength=.45,totalSteps=5,stepsCompleted=0,
                     model="Z-Image Turbo 4-bit + Union ControlNet 2.1" if use_controls else "Z-Image Turbo 4-bit",lora=lora,importedLoras=selection,trainedAdapterWeight=trained_weight,adapterStack=stack,autoPipeline=bool(spec.get("autoPipeline",False)),trigger=trigger,triggerPrefix=trigger if include_trigger else "",useControls=use_controls,depthStrength=depth_strength,poseStrength=pose_strength,faceCount=bundle["faceCount"] if use_controls else 0,promptText=prompt_text,includeTrigger=include_trigger,scenePrompt=scene_prompt,prompt=effective_prompt(prompt_text,trigger,include_trigger),checkpointTrain=checkpoint_train,checkpointTarget=checkpoint_target,checkpointNow=checkpoint_now,requestedCheckpointStep=requested,describeScene=(variant=="rendered"),created=now,updated=now,status="queued",
@@ -632,7 +670,7 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     import training_caption
     key=job["id"];path=jobs.folder(key)
     if jobs.read(key).get("stopRequested"):raise Stopped()
-    jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description")
+    jobs.change(key,status="waiting",stage="Preparing ray-traced source for scene description",imageAdmission="preparing")
     if scene_images is not None:
         images=[Path(f).read_bytes() for f in scene_images]
     elif job.get("transformKind")=="video":
@@ -665,6 +703,16 @@ def prepare_scene_description(jobs,job,*,priority=False,scene_images=None):
     prompt=effective_prompt(combined,job.get("trigger",""),job.get("includeTrigger",True))
     return jobs.change(key,sceneDescription=description,prompt=prompt,stage="Scene described; waiting for MFLUX")
 
+def photo_resource_profile(job):
+    """Exact configuration fingerprint for the isolated photo subprocess."""
+    if job.get("transformKind")=="video":return None
+    from model_runtime import workload_profile
+    settings={k:job.get(k) for k in ("width","height","steps","strength","model","useControls","adapterStack","checkpointSteps","depthStrength","poseStrength")}
+    settings["snapshot"]=str(model_snapshot())
+    settings["promptBytes"]=len(job.get("prompt","").encode("utf-8"))
+    return workload_profile("photo",settings)
+
+
 def render_result(jobs,job):
     key=job["id"];path=jobs.folder(key)
     if job.get("checkpointTrain"):adapter=path/"checkpoint-adapter.safetensors"
@@ -682,10 +730,10 @@ def render_result(jobs,job):
               "--image",str(path/"input.jpg"),"--strength",str(job["strength"]),"--depth",str(path/"depth.png"),"--pose",str(path/"pose.png"),
               "--depth-strength",str(job["depthStrength"]),"--pose-strength",str(job["poseStrength"]),"--output",str(path/"result.png")]
         for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
-        run_child(jobs,job,args,path);return
-    render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter)
+        run_child(jobs,job,args,path,resource_profile=photo_resource_profile(job));return
+    render_rgb_image(jobs,job,path/"input.jpg",path/"result.png",adapter,resource_profile=photo_resource_profile(job))
 
-def render_rgb_image(jobs,job,source,result,adapter):
+def render_rgb_image(jobs,job,source,result,adapter,*,resource_profile=None):
     path=jobs.folder(job["id"])
     prompt=job.get("prompt",effective_prompt(DEFAULT_PROMPT,job.get("trigger",""),True))
     # Exact cached model path avoids a second default model download.
@@ -694,7 +742,7 @@ def render_rgb_image(jobs,job,source,result,adapter):
           "--width",str(job["width"]),"--height",str(job["height"]),"--image",str(source),str(job["strength"]),
           "--mlx-cache-limit-gb","2","--no-exif","--output",str(result)]
     for file,scale in hf_loras.layers(path,job,adapter):args.extend(["--lora",file,str(scale)])
-    run_child(jobs,job,args,path)
+    run_child(jobs,job,args,path,resource_profile=resource_profile)
 
 def publish(jobs,job):
     if job.get("transformKind")=="video":
@@ -788,13 +836,15 @@ def worker(data,mode="normal"):
                     from model_runtime import ModelRuntime
                     def progress(event):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="waiting",stage="Waiting for existing inference or training and exclusive model memory")
+                        jobs.change(key,status="waiting",stage="Waiting for model memory or inference slot",imageAdmission="ready")
                     progress({})
                     # Actual local cached weights; no remote image service.
                     os.environ["HF_HUB_OFFLINE"]="1"
-                    with ModelRuntime().slot("image",progress=progress):
+                    runtime=ModelRuntime()
+                    with runtime.slot("image",progress=progress,resource_profile=photo_resource_profile(job)):
                         if jobs.read(key).get("stopRequested"):raise Stopped()
-                        jobs.change(key,status="running",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
+                        shared_image=any(r["pid"]==os.getpid() and r["kind"]=="image" and r["phase"]=="running" and r["shared"] for r in runtime.state())
+                        jobs.change(key,status="running",imageAdmission="shared" if shared_image else "consuming",stage="MFLUX converting the selected clip" if job.get("transformKind")=="video" else "MFLUX converting the selected photo")
                         render_result(jobs,job)
                 publish(jobs,job)
             except ModelSlotYield:

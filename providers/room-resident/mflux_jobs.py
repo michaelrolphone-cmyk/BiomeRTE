@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
+import tempfile
 import sys
 import time
 import uuid
@@ -21,15 +23,20 @@ MODEL_REPO="models--filipstrand--Z-Image-Turbo-mflux-4bit"
 SNAPSHOT="b3a8f31115a11f2f9e2fa0bfbc8d78dcc3e6568b"
 ACTIVE=("queued","waiting","running")
 
-def local_image_work_pending(data):
-    """Durable owner-requested local ML workload, across trainer and test workers."""
+def local_image_work_pending(data,*,exclusive=False):
+    """Only actual or denoise-ready local ML work, not ray/VLM preparation."""
     data=Path(data)
     for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs"):
         for manifest in root.glob("*/manifest.json"):
             if not ID.fullmatch(manifest.parent.name) or manifest.parent.is_symlink():continue
             try:job=json.loads(manifest.read_text())
             except (OSError,ValueError):continue
-            if (job.get("status") in ACTIVE and job.get("executionBackend")!="rented") or job.get("checkpointTest") or job.get("mediaHandoff"):return True
+            if job.get("checkpointTest") or job.get("mediaHandoff"):return True
+            if job.get("status") not in ACTIVE or job.get("executionBackend")=="rented":continue
+            phase=job.get("imageAdmission")
+            if phase=="preparing" or (phase is None and job.get("describeScene") and not job.get("sceneDescription")):continue
+            if exclusive and phase=="shared":continue
+            return True
     return False
 
 
@@ -564,20 +571,34 @@ def export_adapter(path,total):
     if not result or result[0]<total:raise ValueError("Training exited without the final checkpoint")
     return extract_checkpoint_adapter(result,path/"adapter.safetensors")
 
-def run_child(jobs,job,args,path,*,yield_for_vision=False):
+def run_child(jobs,job,args,path,*,yield_for_vision=False,resource_profile=None):
     marker=Path(path)/"yield-model-slot"
-    runtime=None
+    runtime=None;meter=None;peak=None
+    if resource_profile:
+        sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
+        from model_runtime import ModelRuntime,physical_peak
+        meter=ModelRuntime().resources
     if yield_for_vision:
         sys.path.insert(0,str(Path.home()/".local/share/biome-model-runtime"))
         from model_runtime import ModelRuntime
         runtime=ModelRuntime()
+    measurement=None
+    if meter and sys.platform=="darwin":
+        fd,measurement=tempfile.mkstemp(prefix=".physical-footprint-",dir=path);os.close(fd)
+        args=["/usr/bin/time","-l","-o",measurement,*args]
     with (path/"run.log").open("ab",buffering=0) as log:
-        child=subprocess.Popen(args,cwd=path,stdout=log,stderr=subprocess.STDOUT)
+        child=subprocess.Popen(args,cwd=path,stdout=log,stderr=subprocess.STDOUT,start_new_session=bool(measurement))
         stop=False
         try:
-            while child.poll() is None:
+            while True:
+                if meter:
+                    sample=physical_peak(child.pid)
+                    if sample is not None:peak=max(peak or 0,sample)
+                if child.poll() is not None:break
                 if jobs.read(job["id"]).get("stopRequested") and not stop:
-                    child.send_signal(signal.SIGINT);stop=True
+                    if measurement:os.killpg(child.pid,signal.SIGINT)
+                    else:child.send_signal(signal.SIGINT)
+                    stop=True
                 if runtime is not None:
                     waiting=any(r["kind"]=="llm" and r["phase"]=="queued" and r.get("priority") for r in runtime.state())
                     if waiting:marker.touch(exist_ok=True)
@@ -587,6 +608,19 @@ def run_child(jobs,job,args,path,*,yield_for_vision=False):
             if yield_for_vision and child.returncode==75:raise ModelSlotYield()
             if child.returncode:raise ValueError("MFLUX exited with code "+str(child.returncode)+"; saved checkpoints retained")
         finally:
+            if meter:
+                # A sampled lifetime high-water is evidence, not by itself a
+                # qualified upper bound. Do not auto-promote incomplete runs.
+                try:
+                    exact=False
+                    if measurement:
+                        match=re.search(r"(?m)^\s*(\d+)\s+peak memory footprint\s*$",Path(measurement).read_text())
+                        if match:peak=max(peak or 0,int(match[1]));exact=True
+                    exclusive=jobs.read(job["id"]).get("imageAdmission")!="shared"
+                    meter.record(resource_profile,peak,child.returncode==0 and not stop,exact=exact,exclusive=exclusive)
+                except (OSError,ValueError,sqlite3.Error):pass
+                finally:
+                    if measurement:Path(measurement).unlink(missing_ok=True)
             if yield_for_vision:marker.unlink(missing_ok=True)
 
 def execute_training(jobs,job):
@@ -638,7 +672,7 @@ def execute_training(jobs,job):
             jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
                         rentedFallback=failure,stage="Rented GPU fallback; resuming local training",error="")
             return
-    jobs.change(key,executionBackend="local",remoteStepsCompleted=0)
+    jobs.change(key,executionBackend="local",remoteStepsCompleted=0,imageAdmission="preparing")
 
     if checkpoint:args=[cmd,"--resume",str(checkpoint[1])]
     elif job.get("parentRun"):
@@ -654,11 +688,11 @@ def execute_training(jobs,job):
     from model_runtime import ModelRuntime
     def progress(event):
         if jobs.read(key).get("stopRequested"):raise Stopped()
-        jobs.change(key,status="waiting",stage="Waiting for existing inference and exclusive model memory")
+        jobs.change(key,status="waiting",stage="Waiting for existing inference and exclusive model memory",imageAdmission="ready")
     progress({})
     with ModelRuntime().slot("image",progress=progress):
         if jobs.read(key).get("stopRequested"):raise Stopped()
-        jobs.change(key,status="running",stage="Loading model, encoding samples, then training")
+        jobs.change(key,status="running",stage="Loading model, encoding samples, then training",imageAdmission="consuming")
         # Preserve the native dry-run above. At actual Mac admission the
         # wrapper uses the original Mac runtime fields, even when resuming
         # a native checkpoint created under a different CUDA memory policy.
