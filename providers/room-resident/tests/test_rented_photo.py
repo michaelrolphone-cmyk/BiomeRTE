@@ -37,6 +37,36 @@ class RentedStill(unittest.TestCase):
         with self.assertRaises(PhotoRentalHandoff):self.jobs.local_photo_progress(self.key,{"stage":"queued"})
         self.assertTrue(self.jobs.acknowledge_photo_rental(self.key))
         j=self.jobs.read(self.key);self.assertEqual(j["executionBackend"],"rented");self.assertEqual(j["sceneDescription"],"Neutral panel")
+    def test_real_runtime_waiter_drops_ticket_while_llm_keeps_running(self):
+        from model_runtime import ModelRuntime
+        from test_parallel_admission import FakeModels
+        from test_resource_admission import Budget
+        runtime=ModelRuntime(self.data/"independent-runtime",FakeModels(),alive=lambda pid:"alive",resources=Budget(available=10))
+        self.jobs.change(self.key,status="waiting",localPhotoClaim="fixture",imageAdmission="ready",sceneDescription="Neutral panel")
+        admitted=threading.Event();finished=threading.Event();error=[]
+        def local_waiter():
+            try:
+                with runtime.slot("image",progress=lambda event:self.jobs.local_photo_progress(self.key,event)):
+                    admitted.set()
+            except PhotoRentalHandoff:
+                # The runtime context actually removed its waiting ticket.
+                self.assertEqual([r["kind"] for r in runtime.state()],["llm"])
+                self.jobs.acknowledge_photo_rental(self.key)
+            except BaseException as exc:error.append(exc)
+            finally:finished.set()
+        with runtime.slot("llm","resident",shared=True,resource_profile="llm-profile"):
+            worker=threading.Thread(target=local_waiter);worker.start()
+            try:
+                import time
+                deadline=time.monotonic()+3
+                while time.monotonic()<deadline and not any(r["kind"]=="image" for r in runtime.state()):time.sleep(.02)
+                self.assertTrue(any(r["kind"]=="image" and r["phase"]=="queued" for r in runtime.state()))
+                self.jobs.request_photo_rental(self.key,self.uid,"c"*32)
+                self.assertTrue(finished.wait(3));self.assertFalse(admitted.is_set());self.assertFalse(error)
+                self.assertEqual(self.jobs.read(self.key)["executionBackend"],"rented")
+                self.assertEqual(runtime.models.prepared,[("llm","resident")]);self.assertEqual(runtime.models.released,[])
+                self.assertEqual([(r["kind"],r["phase"]) for r in runtime.state()],[("llm","running")])
+            finally:worker.join(3)
     def test_remote_failure_requeues_same_photo_locally(self):
         self.jobs.request_photo_rental(self.key,self.uid,"c"*32)
         self.jobs.change(self.key,sceneDescription="Neutral panel",prompt="Frozen prompt")
