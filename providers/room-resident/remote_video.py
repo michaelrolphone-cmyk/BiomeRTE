@@ -354,7 +354,7 @@ def execute(jobs,job):
             if job.get("rayTraceFirst") and not job.get("raySourceJob"):
                 model_bytes+=remote_cycles.BLENDER_BYTES
                 output_bytes+=job["frames"]*job["rayWidth"]*job["rayHeight"]*3*(3 if job.get("useControls") else 1)
-            profile=dict(purpose="video",allowConcurrent=job.get("concurrentRental",False),networkGB=(model_bytes+total+output_bytes)/1e9,
+            profile=dict(purpose="video",networkGB=(model_bytes+total+output_bytes)/1e9,
                          diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
             row=lease.read()
             if row and row["state"]=="released":
@@ -372,8 +372,8 @@ def execute(jobs,job):
                 if job.get("productionVideo") and caption_priority(jobs,job):return False
                 try:
                     row=lease.create(job,profile)
-                except vast.RentalBusy:
-                    jobs.change(key,status="waiting",stage="Waiting for active rental to release; no additional rental started")
+                except vast.RentalBusy as error:
+                    jobs.change(key,status="waiting",stage=str(error)+"; no additional rental started")
                     lease.stop.wait(5)
             if lease.guardian is None:lease.start_guard()
             jobs.change(key,status="waiting",stage="Vast provisioning rented "+str(row.get("gpu","GPU")))

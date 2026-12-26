@@ -35,6 +35,13 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(local["videoBackend"],"rented-cuda");self.assertEqual(local["actualVideoBackend"],"local")
         self.assertIn("fixture budget",local["remoteFailure"]);self.assertEqual(local["status"],"queued")
         self.assertEqual((self.jobs.folder(self.key)/"original.mp4").read_bytes(),b"fixture source")
+    def test_legacy_video_concurrency_toggle_does_not_change_transform_identity(self):
+        params=dict(requestId=self.key,variant="rendered",videoBackend="rented-cuda")
+        with patch.object(self.jobs,"ensure_worker"):
+            a=self.jobs.queue_video(self.db,self.source,dict(params,concurrentRental=False))
+            b=self.jobs.queue_video(self.db,self.source,dict(params,concurrentRental=True))
+        self.assertEqual(a["id"],b["id"])
+        self.assertNotIn("concurrentRental",self.jobs.read(self.key))
     def test_actual_clip_windows_cover_entire_video_and_native_padding(self):
         for count in (1,2,24,81,82,144,242):
             indices=[]
@@ -359,6 +366,49 @@ class RentedVideo(unittest.TestCase):
         self.assertEqual(receipt["status"],"complete");self.assertEqual(receipt["actualVideoBackend"],"rented-cuda")
         self.assertTrue(receipt["remoteLeaseReleased"]);self.assertTrue((roll.gallery(self.data)/(self.key+".mp4")).is_file())
         self.assertEqual((roll.gallery(self.data)/(self.source+".mp4")).read_bytes(),b"fixture source")
+
+    def test_video_entry_waits_only_for_existing_video_not_training_or_decision(self):
+        import shutil, time, video_transform
+        from test_rental_admission import CohortClient
+        job=self.queue("rented-cuda");job=self.jobs.change(self.key,width=64,height=96,frames=3,totalSteps=3,describeScene=False)
+        path=self.jobs.folder(self.key);source=path/"source";source.mkdir()
+        for i in range(3):Image.new("RGB",(64,96),(20+i*30,50,90)).save(source/f"{i:06d}.png")
+        atomic_json(source/"prepared.json",dict(frames=3,startFrame=0))
+        settings=vast.Settings(self.data);settings.update(target="rented")
+        fake=CohortClient()
+        peers=[]
+        for root,key,kind,id in (("mflux-jobs/jobs","d","lora",71),("sensenova-decision/runs","e","decision",72),
+                                 ("Gallery/.mflux-transforms/jobs","f","video",73)):
+            p=self.data/root/(key*32);p.mkdir(parents=True);peer=vast.Lease(settings,p,fake)
+            label="room-"+kind+"-legacy"
+            peer.write(dict(state="active",label=label,id=id,rate=.47,deadline=time.time()+3600))
+            fake.rows.append(dict(id=id,label=label,actual_status="running",ssh_host="fixture",ssh_port=22))
+            peers.append(peer)
+        active_video=peers[-1]
+        original=vast.Lease.create;waits=[]
+        def create(lease,j,profile=None):
+            self.assertNotIn("allowConcurrent",profile)
+            try:return original(lease,j,profile)
+            except vast.RentalBusy as error:
+                self.assertIn("Another video render",str(error))
+                self.assertEqual(fake.calls,[])
+                self.assertTrue(active_video.finish());waits.append(True);raise
+        def ssh(args,cmd,**kw):
+            if "ROOM_EXIT" in cmd:return b"FRAME 1/3\nFRAME 2/3\nFRAME 3/3\nROOM_EXIT\n0"
+            if "curl" in cmd:return b"armed"
+            return b""
+        def fetch(ssh,remote,folder,start,end,j,lease,check):
+            for i in range(start,end):
+                file=f"{i:06d}.png";shutil.copyfile(source/file,folder/file)
+        with patch("vast_compute.Client",return_value=fake),patch.object(vast.Lease,"create",create),patch.object(vast.Lease,"start_guard"),patch("vast_compute.run_ssh",side_effect=ssh),patch("vast_compute.upload_training_bundle"),patch("remote_video.receive_batch",side_effect=fetch),patch.object(self.jobs,"change",wraps=self.jobs.change) as changes:
+            rv.execute(self.jobs,job);video_transform.publish(self.jobs,self.jobs.read(self.key))
+        self.assertEqual(waits,[True])
+        self.assertTrue(any("Another video render" in k.kwargs.get("stage","") for k in changes.call_args_list))
+        self.assertEqual(self.jobs.read(self.key)["status"],"complete")
+        self.assertEqual(set(x["id"] for x in fake.rows),{71,72})
+        self.assertEqual([x.read()["state"] for x in peers[:2]],["active","active"])
+        self.assertEqual(len(fake.calls),1)
+        self.assertEqual(json.loads((path/"vast-lease.json").read_text())["purpose"],"video")
 
     def test_explicit_parallel_rental_accounts_for_peer_rate_and_protects_cutoff(self):
         import time

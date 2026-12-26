@@ -535,7 +535,7 @@
           <option value="rented-cuda">Rented GPU — Z-Image frame pipeline (same adapter)</option>
           <option value="rented-wan">Rented GPU — native Wan video-to-video (RGB, no Z-Image LoRA)</option>
         </select></label>
-        <label><input type="checkbox" id="media-video-concurrent"> Allow this test to rent alongside another GPU</label>
+        <p class="muted">One rented video renderer at a time. Training and decision rentals can run independently.</p>
         <p>Rented tests otherwise wait for the active rental to finish. If rental is unavailable or the budget is exhausted, the existing Mac frame pipeline resumes. Native Wan does not use Z-Image LoRAs; the selected LoRA and controls apply on Mac fallback.</p>
         <div id="media-ray-test" hidden>
           <label><input type="checkbox" id="media-video-ray-first"> Ray trace the captured scene before inference</label>

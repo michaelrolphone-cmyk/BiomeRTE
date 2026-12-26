@@ -27,6 +27,16 @@ def lease_paths(data):
         yield from root.glob("*/vast-lease.json")
 
 
+def video_lease(receipt,row):
+    """Recognize the video slot including receipts written before purpose was persisted."""
+    purpose=row.get("purpose")
+    if purpose:return purpose=="video"
+    label=str(row.get("label") or "")
+    if label.startswith("room-"):return label.startswith("room-video-")
+    path=Path(receipt)
+    return path.parent.parent.name=="jobs" and path.parent.parent.parent.name==".mflux-transforms"
+
+
 class Settings:
     def __init__(self,data):
         self.data=Path(data);self.root=self.data/"vast-compute";self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -307,8 +317,8 @@ class Lease:
     def write(self,row):atomic_json(self.receipt,row)
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
     def create(self,job,profile=None):
-        # Serialize budget admission even when the owner explicitly permits
-        # concurrent jobs. A second allocation uses the combined spend rate.
+        # Independent workloads share one serialized financial admission. Only
+        # the video render slot is exclusive.
         try:
             with (self.settings.root/"rental-admission.lock").open("a+") as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
@@ -320,14 +330,16 @@ class Lease:
     def _create(self,job,profile=None):
         if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
         if shared_stop_fact(self.settings):raise CloudUnavailable("Vast budget stop is latched; owner must explicitly re-enable rentals after funding")
+        purpose="lora" if profile is None or profile.get("trainingDefaults") is True else profile["purpose"]
         peers=[]
         for p in lease_paths(self.settings.data):
             if p==self.receipt:continue
             other=json.loads(p.read_text())
             if other.get("state")=="released":continue
-            if not profile or not profile.get("allowConcurrent"):raise RentalBusy("Previous rental is not released")
             if other.get("state")!="active" or not other.get("id") or not other.get("rate") or not other.get("deadline"):
                 raise RentalBusy("Previous rental needs a confirmed budget receipt before another allocation")
+            if purpose=="video" and video_lease(p,other):
+                raise RentalBusy("Another video render rental is active; waiting for its release")
             peers.append((p,other))
         other_rate=sum(billing_rate(peer) for _,peer in peers)
         other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
@@ -349,9 +361,8 @@ class Lease:
             remaining=max(1,math.ceil((job["totalSteps"]-(existing[0] if existing else 0))/job["settings"]["checkpointEvery"]))
             network=(8e9+data_bytes+incoming+remaining*checkpoint_bytes)/1e9
             disk=math.ceil((data_bytes+incoming+remaining*checkpoint_bytes)/1e9+35)
-            purpose="lora"
         else:
-            network,disk,purpose=profile["networkGB"],profile["diskGB"],profile["purpose"]
+            network,disk=profile["networkGB"],profile["diskGB"]
         policy=(profile or {}).get("quotePolicy")
         quotes=self.client.profile_quotes(disk,policy) if policy else self.client.quotes(disk)
         live_selection=bool(policy and policy.get("selection")=="lowest-rate" and policy.get("quoteId") is None)
@@ -371,7 +382,7 @@ class Lease:
             now=time.time();financial_deadline=now+financial_seconds(acct,quote,network,other_rate=other_rate,other_network=other_network)
             session_seconds=(profile or {}).get("sessionSeconds")
             deadline=min(now+seconds,now+session_seconds) if session_seconds is not None else now+seconds
-            row=dict(label=label,state="creating",id=None,created=now,deadline=deadline,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
+            row=dict(label=label,purpose=purpose,state="creating",id=None,created=now,deadline=deadline,rate=quote["dph_total"],gpu=quote["gpu_name"],quoteId=quote["id"],monthlyStart=month,spendStart=acct["spent"],creditStart=acct["credit"],networkReserve=network*max(float(quote.get("inet_up_cost") or 0),float(quote.get("inet_down_cost") or 0)),month=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m"),controllerPid=os.getpid(),previousRejected=failed[:],**month_meta)
             if live_selection:
                 row["quoteDetails"]={k:quote[k] for k in ("gpu_name","gpu_ram","compute_cap","cuda_max_good","cpu_ram","dph_total","inet_up_cost","inet_down_cost","duration","storage_cost","machine_id") if k in quote}
                 row["quoteSelection"]="lowest-rate"
@@ -690,7 +701,7 @@ def training_rental_profile(job):
     """Optional owner selection overlays, never replaces, native training sizing."""
     selection=job.get("rentalProfile") or {}
     if not selection:return None
-    profile={"trainingDefaults":True,"allowConcurrent":selection.get("allowConcurrent",False)}
+    profile={"trainingDefaults":True}
     if selection.get("gpuName"):
         profile["quotePolicy"]={"gpuNames":[selection["gpuName"]],"minGpuRam":24000,"minCuda":13.0,"minCpuRam":16000,"selection":"lowest-rate"}
     return profile
@@ -713,8 +724,8 @@ def guarded_remote(jobs,job):
                 try:
                     profile=training_rental_profile(jobs.read(key))
                     row=lease.create(job,profile) if profile else lease.create(job)
-                except RentalBusy:
-                    jobs.change(key,status="waiting",executionBackend="rented",stage="Waiting for active rental to release")
+                except RentalBusy as error:
+                    jobs.change(key,status="waiting",executionBackend="rented",stage=str(error))
                     lease.stop.wait(5)
         if lease.guardian is None:lease.start_guard()
         inst=lease.wait_ready();ssh=ssh_args(inst,settings)
