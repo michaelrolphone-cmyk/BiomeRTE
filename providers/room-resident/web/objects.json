@@ -1,6 +1,7 @@
 {
   "phone": {"name":"Android phone","center":[-0.1,0.786,-2.04],"size":[0.075,0.012,0.153],"mass":0.192,"support":"vanity","grip":0.075},
   "brush": {"name":"Makeup brush","center":[0.225,0.88,-1.962],"size":[0.035,0.2,0.035],"mass":0.022,"support":"vanity","grip":0.016},
+  "hairbrush": {"name":"Paddle hairbrush","center":[-0.19,0.803,-2.24],"size":[0.078,0.046,0.236],"mass":0.082,"support":"vanity","grip":0.023,"friction":0.76,"tool":{"handle":[0,-0.008,-0.066],"shaft":[0,0,1],"contact":{"kind":"bristle","surface":"hair","center":[0,0.011,0.044],"halfExtent":[0.032,0.012,0.056],"friction":0.38}}},
   "lipstick": {"name":"Lipstick","center":[0.32,0.84,-1.97],"size":[0.028,0.12,0.028],"mass":0.026,"support":"vanity","grip":0.028},
   "pad": {"name":"Cotton pad","center":[0.424,0.818,-1.972],"size":[0.066,0.013,0.066],"mass":0.003,"support":"pads","grip":0.013},
   "pads": {"name":"Cotton pad stack","center":[0.424,0.795,-1.972],"size":[0.07,0.03,0.07],"mass":0.012,"support":"vanity","grip":0.07},

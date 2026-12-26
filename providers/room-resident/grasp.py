@@ -82,7 +82,19 @@ def _local(body, x, y, z):
     return [bx+x*b+z*a, y, bz+z*b-x*a]
 
 
+def rotate_local(v,yaw,pitch=0.):
+    x,y,z=v;a,b=math.sin(pitch),math.cos(pitch);y,z=y*b-z*a,y*a+z*b
+    a,b=math.sin(yaw),math.cos(yaw)
+    return [x*b+z*a,y,z*b-x*a]
+
+
+def tool_point(key,p,local,pitch=0.):
+    q=rotate_local(local,p[3],pitch)
+    return [p[i]+q[i] for i in range(3)]
+
+
 def _edge(key, p, body):
+    if "tool" in OBJECTS[key]:return tool_point(key,p,OBJECTS[key]["tool"]["handle"])
     w, h, d = _size(key, p[3])
     x, y, z = p[:3]
     if max(w, d) > .28 or key=='closet_plant':
@@ -283,9 +295,11 @@ def _arc(a, b, t, height=0.):
     return v
 
 
-def _handle(key, p, body, axis, count):
+def _handle(key, p, body, axis, count,pitch=0.):
     # Project each contact site into the actual moving object's bounds. A
     # wide arm span cannot confer a grip outside a thin edge or small handle.
+    if "tool" in OBJECTS[key]:
+        return tool_point(key,p,OBJECTS[key]["tool"]["handle"],pitch)
     x,y,z = _edge(key,p,body)
     if count == 2:
         w, _, d = _size(key,p[3])
@@ -293,6 +307,18 @@ def _handle(key, p, body, axis, count):
         x = p[0]+_clamp(x-p[0]+axis[0]*spread,-w*.48,w*.48)
         z = p[2]+_clamp(z-p[2]+axis[2]*spread,-d*.48,d*.48)
     return [x,y,z]
+
+
+def _tool_axes(key,p,body,side,pitch):
+    shaft=rotate_local(OBJECTS[key]["tool"]["shaft"],p[3],pitch)
+    axis=[side*math.cos(body[2]),0.,-side*math.sin(body[2])]
+    dot=sum(a*b for a,b in zip(axis,shaft))
+    axis=[a-b*dot for a,b in zip(axis,shaft)]
+    norm=math.hypot(*axis)
+    if norm<1e-6:
+        axis=[shaft[2],0.,-shaft[0]];norm=math.hypot(*axis)
+    if norm<1e-6:axis=[float(side),0.,0.];norm=1.
+    return [a/norm for a in axis],shaft
 
 
 def _hands(key, body, target, close, weight, held, pitch, force, count):
@@ -307,9 +333,10 @@ def _hands(key, body, target, close, weight, held, pitch, force, count):
     hands = []
     for side in ((1, -1) if count == 2 else ((1,) if key == 'phone' else (-1,))):
         axis = [side*b, 0., -side*a]
-        x,y,z = _handle(key, target, body, axis, count)
-        c = [x, y, z]
         fan = ([-a,0,-b] if span >= .036 else [a,0,b]) if h < .057 else [0,1,0]
+        if "tool" in OBJECTS[key]:axis,fan=_tool_axes(key,target,body,side,pitch)
+        x,y,z = _handle(key, target, body, axis, count,pitch)
+        c = [x, y, z]
         if key == "phone":
             beta = PI*.5-2.31*held
             fan = [-a*math.sin(beta),math.cos(beta),-b*math.sin(beta)]
@@ -360,7 +387,9 @@ def _opposition(key, body, obj, hands, held, pitch, count, floor):
             return False
         side = hand['side']
         axis = (side*b,0.,-side*a)
-        x,y,z = _handle(key,obj,body,axis,count)
+        is_tool="tool" in OBJECTS[key]
+        if is_tool:axis,_=_tool_axes(key,obj,body,side,pitch)
+        x,y,z = _handle(key,obj,body,axis,count,pitch)
         if key=='brush':
             y = obj[1]-.02*math.cos(pitch)
             x -= .02*math.sin(pitch)*a
@@ -376,12 +405,13 @@ def _opposition(key, body, obj, hands, held, pitch, count, floor):
         gap = width*.5+.006
         def touches(p, sign):
             u,v,w = p[0]-x,p[1]-y,p[2]-z
-            normal = sign*side*(u*b-w*a)
+            normal = sign*sum(q*r for q,r in zip((u,v,w),axis)) if is_tool else sign*side*(u*b-w*a)
+            tangential=u*u+v*v+w*w-normal*normal if is_tool else v*v+(u*a+w*b)**2
             # During the roll a thumb can move from the case edge across
             # the bezel; at least one finger must remain on the other edge.
             tolerance = .012+(.004*held if key=='phone' else 0)
             return (normal>0 and abs(normal-gap)<=tolerance and
-                    v*v+(u*a+w*b)**2 <= .037**2)
+                    tangential <= .037**2)
         if not touches(hand['thumb'],1) or not any(touches(p,-1) for p in hand['fingers']):
             return False
     return True
@@ -430,7 +460,7 @@ def _learn(prior, mass, count, friction, drag):
     return force, probes
 
 
-def _instructions(s, key, dest, mode, path, drag):
+def _instructions(s, key, dest, mode, path, drag,tool_path=None):
     body = [s['x'], s['z'], s['yaw']]
     src = pose(s,key)
     floor = platform(s,body[0],body[1])
@@ -441,7 +471,7 @@ def _instructions(s, key, dest, mode, path, drag):
             src = hand
         else:
             dest = hand
-    if mode in ('apply','remove'):
+    if mode in ('apply','remove','tool_contact'):
         dest = src[:]
     dest = list(dest or pose(s,key))
     if mode == 'move' and drag and abs(dest[1]-src[1]) > .01:
@@ -453,6 +483,18 @@ def _instructions(s, key, dest, mode, path, drag):
         way.append((sec,list(p),list(b),lift,held,pitch))
     if mode in ('pick','release'):
         add(.91, dest, lift=.076, held=float(mode=='pick'))
+    elif mode=='tool_contact':
+        if not tool_path:raise ValueError("No observed contact stroke")
+        last=src[:3]
+        for index,point in enumerate(tool_path):
+            # The measured guide determines exact points; speed is the
+            # physical stroke or approach pace rather than a task routine.
+            contact=0<index<len(tool_path)-1
+            speed=.15 if contact else .45
+            gap=math.dist(last,point[:3])
+            add(max(.2,gap/speed),point[:4],pitch=point[4])
+            last=point[:3]
+        add(max(.8,math.dist(last,src[:3])/.45),src)
     elif mode in ('apply','remove'):
         def tip(x,y,z):
             return [*_local(body,x*scale,(y-.001)*scale-.04+floor,z*scale+.092), body[2]]
@@ -508,14 +550,14 @@ def _transport(p, src, linked):
             for k,(x,y,z,angle) in linked.items()}
 
 
-def plan(s, key, destination=None, *, mode='move', path=(), free=None):
+def plan(s, key, destination=None, *, mode='move', path=(), free=None,tool_path=None):
     """Plan with trial contacts. Learning is committed only by finish()."""
     if mode == 'move' and destination is None:
         raise ValueError('Object transport requires a supported destination')
-    if mode not in ('move','apply','remove','pick','release'):
+    if mode not in ('move','apply','remove','pick','release','tool_contact'):
         raise ValueError('Unknown grip operation')
     drag = heavy(key)
-    src,dest,way = _instructions(s,key,destination,mode,path,drag)
+    src,dest,way = _instructions(s,key,destination,mode,path,drag,tool_path)
     linked = {}
     for child in supported(s,key) if mode=='move' else ():
         x,y,z,a = pose(s, child)
@@ -652,7 +694,7 @@ def sample(result, track, progress):
     body, target, pos = row[:3],row[4:8],row[8:12]
     held,pitch,close,weight,force,speed = row[12:]
     hands = _hands(key,body,target,close,weight,held,pitch,force,track['hands'])
-    if key == 'brush':
+    if key == 'brush' or 'tool' in OBJECTS[key]:
         pos.append(pitch)
     if key not in ('bed','bench','ladder','vanity'):
         result['platform'] = platform(result,body[0],body[1])

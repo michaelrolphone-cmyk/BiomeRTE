@@ -11,7 +11,7 @@ import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
-import {preparePortraitHair,measureHair,bindLocks} from './portrait_hair.js';
+import {preparePortraitHair,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -665,6 +665,7 @@ export function buildBody(scene,{preview=false}={}) {
     get fabricHeld(){return !!rig?.fabric?.held},
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
+    toolSense(state){return rig?.toolSense?.(state)??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1141,6 +1142,10 @@ async function bindPortrait(gltf,physics,kit){
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
     // including the face, hair, hand probes and clothing have been solved.
+    // Preserve the actual actor transform before the private rig enters
+    // its local physics frame. Tool geometry belongs to the room frame.
+    let physicalModelMatrix;
+    if(state.toolContact){model.updateWorldMatrix(true,false);physicalModelMatrix=model.matrixWorld.clone();}
     const auto=model.matrixWorldAutoUpdate;
     if(fabric){
       model.matrixWorldAutoUpdate=false;
@@ -1184,7 +1189,7 @@ async function bindPortrait(gltf,physics,kit){
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
       sim.deform(true,coat);
-      settleHair?.(hairState,dt,reset);
+      settleHair?.(hairState,dt,reset,physicalModelMatrix);
       const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
       facial?.apply(look,time);
       if(detail&&kit.sampleRoomFace){
@@ -1206,5 +1211,6 @@ async function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply,fabric,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair)};
+  return {...skin,wardrobe,apply,fabric,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+    toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null})};
 }

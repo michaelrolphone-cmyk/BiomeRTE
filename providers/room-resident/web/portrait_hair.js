@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {toolFrame,contactParticle} from './tool_contact.js';
 
 // Sample the solved ribbons that guide the rendered strands. Ignore the
 // crown and express the drape below each shoulder in her own torso frame.
@@ -297,6 +298,40 @@ function upload(group,hair){
   strandLine.needsUpdate=true;
 }
 
+// An observed anatomical surface curve, sampled directly from visible
+// solved hair guide particles. Coordinates are metres in the body frame,
+// so approaching an object does not hard-code its room location.
+export function hairContactSites(sim,state){
+  if(!sim?.hair?.groups||!sim.joints?.Head||!sim.root||!Number.isFinite(state.yaw))return [];
+  const origin=new T.Vector3(state.x??0,state.platform??0,state.z??0);
+  const inverseYaw=new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),-state.yaw);
+  const world=p=>new T.Vector3().fromArray(p).multiplyScalar(unit).applyMatrix4(sim.root.matrixWorld);
+  const head=sim.joints.Head.getWorldPosition(new T.Vector3());
+  const byRegion=new Map();
+  for(const group of sim.hair.groups){
+    if(!group.on||!group.it.o.visible)continue;
+    for(const guide of group.groom.guides){
+      if(guide.parent||guide.m<3)continue;
+      const {side,section}=sectionOf(guide),id='hair:'+side+'_'+section;
+      const points=[];let radial=0;
+      for(let j=1;j<guide.m;j++){
+        const point=world(guide.p.slice(3*j,3*j+3));
+        const normal=point.clone().sub(head);normal.y=0;
+        const radius=normal.length();radial=Math.max(radial,radius);
+        if(radius<1e-6)continue;
+        normal.normalize().applyQuaternion(inverseYaw);
+        const local=point.sub(origin).applyQuaternion(inverseYaw);
+        if(!points.length||j===guide.m-1||local.distanceTo(new T.Vector3().fromArray(points.at(-1)))>.022){
+          points.push([...local.toArray(),...normal.toArray()].map(x=>Math.round(x*1e5)/1e5));
+        }
+      }
+      if(points.length<2)continue;
+      if(!byRegion.has(id)||radial>byRegion.get(id).radial)byRegion.set(id,{id,kind:'hair',points,radial});
+    }
+  }
+  return [...byRegion.values()].map(({radial,...row})=>row);
+}
+
 // One per actor. No shared gesture history between a live resident, an
 // appearance measurement, a camera recording or an out-of-order seek.
 export function bindLocks(sim,point){
@@ -304,10 +339,25 @@ export function bindLocks(sim,point){
   if(!h?.groups||!h.contact?.project)return;
   const a=new T.Vector3(),b=new T.Vector3(),down=new T.Vector3(),temp=new T.Vector3();
   const cache=new WeakMap();
-  let grasp=null;
-  return (state,dt,reset)=>{
+  let grasp=null,priorTool=null,record=null,touched=null;
+  const solve=(state,dt,reset,physicalModelMatrix)=>{
     const {action,target,progress=0,hairSet={}}=state;
     const active=action==='groom';
+    if(state.actionId!==record?.actionId){
+      record=null;touched=null;priorTool=null;
+    }
+    const op=state.toolContact;
+    if(op&&(!record||record.tool!==op.tool)){
+      record={actionId:state.actionId,tool:op.tool,surface:op.surface,
+              frames:0,contacts:0,engagedGuides:0,travelMm:0,displacementMm:0,gripFrames:0};
+      touched=new Set();priorTool=null;
+    }
+    const tool=toolFrame(state,sim,reset?null:priorTool,physicalModelMatrix);
+    priorTool=tool;
+    if(record&&tool){
+      record.frames++;if(tool.gripVerified)record.gripFrames++;
+      record.gripErrorMetres=tool.gripError;
+    }
     const [hand,area,move]=active?String(target).split('_'):[];
     const grip=active?ease(.26,.34,progress)*(1-ease(.69,.76,progress)):0;
     const transition=active?ease(.34,.72,progress):0;
@@ -325,7 +375,7 @@ export function bindLocks(sim,point){
     const pins=Array.isArray(state.hairPins)?state.hairPins:[];
     if(reset||!palm||grasp?.key!==target)grasp=null;
     const resample=Array.isArray(state.hairPins);
-    if(!bed&&!active&&!resample&&!Object.keys(hairSet||{}).length){
+    if(!bed&&!active&&!tool&&!resample&&!Object.keys(hairSet||{}).length){
       h.stats.support={pressed:0,moving:0,stretched:0};
       return;
     }
@@ -349,7 +399,7 @@ export function bindLocks(sim,point){
         const fixed=valid.has(current)?current:null,tip=valid.has(low)?low:null;
         const pin=pins.find(v=>v?.layer===group.it.k&&v.guide===g.id&&v.xyz?.length===3&&
           v.xyz.every(Number.isFinite)&&Number.isFinite(v.at));
-        if(!bed&&!fixed&&!tip&&!selected&&!pin&&!(g.parent&&dirty))continue;
+        if(!bed&&!fixed&&!tip&&!selected&&!pin&&!tool&&!(g.parent&&dirty))continue;
         let mem=cache.get(g);
         if(!mem){mem={before:p.slice()};cache.set(g,mem)}
         const {before}=mem;
@@ -412,6 +462,9 @@ export function bindLocks(sim,point){
             moving++;
           }
         }
+        // A bristle tool can engage any visible guide it physically intersects;
+        // an anatomical target is an intention, never a contact whitelist.
+        if(tool)for(let j=1;j<m;j++)contactParticle(tool,g,p,3*j);
         const id=pin?Math.max(1,Math.round(sat(pin.at)*(m-1))):0;
         if(pin)temp.fromArray(pin.xyz).applyQuaternion(h.q).add(h.o);
         for(let pass=0;pass<(reset?7:3);pass++){
@@ -473,9 +526,24 @@ export function bindLocks(sim,point){
             prev[r]=p[r]-velocity;
           }
         }
+        if(tool?.guides.has(g)){
+          let displacement=0;
+          for(let j=3;j<p.length;j+=3)displacement=Math.max(displacement,
+            Math.hypot(p[j]-before[j],p[j+1]-before[j+1],p[j+2]-before[j+2]));
+          tool.displaced=Math.max(tool.displaced,displacement*unit*1000);
+        }
       }
       if(dirty||resample)upload(group,h);
     }
     h.stats.support={pressed,moving,stretched};
+    if(record&&tool?.contacts){
+      record.contacts+=tool.contacts;
+      for(const guide of tool.guides)touched.add(guide);
+      record.engagedGuides=touched.size;
+      record.travelMm+=tool.travel*1000;
+      record.displacementMm=Math.max(record.displacementMm,tool.displaced);
+    }
   };
+  solve.evidence=()=>record?{...record}:null;
+  return solve;
 }

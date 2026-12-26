@@ -85,6 +85,13 @@ def layers(track,progress):
     return result
 
 
+def intervention_label(a):
+    for phase in a.get('phases',[{'motion':a}]):
+        tool=phase['motion'].get('toolContact')
+        if tool:return ' '.join(str(tool[k]) for k in ('tool','surface','direction'))
+    return a.get('groom') or a['target']
+
+
 def finish(world,a,now,error):
     s=world.s
     if error:return
@@ -103,14 +110,14 @@ def finish(world,a,now,error):
             end=track['samples'][-1]
             for i,ax in enumerate('xyz'):
                 update(s,'place '+track['id']+' '+ax,[1.,end[4+i]-track['src'][i]],end[8+i]-track['src'][i])
-    if a['action'] in ('groom','hair','adjust','change') or a.get('groom'):
-        world.pending_effect=(s['roomRevision'],now,a.get('groom') or a['target'],
+    if a['action'] in ('groom','hair','adjust','change','tool_contact') or a.get('groom'):
+        world.pending_effect=(s['roomRevision'],now,intervention_label(a),
                               getattr(world,'effect_before',None))
 
 
 def start(world,a,now):
     if not a:return
-    if a['action'] in ('groom','hair','adjust','change') or a.get('groom'):
+    if a['action'] in ('groom','hair','adjust','change','tool_contact') or a.get('groom'):
         world.effect_before=(deepcopy(getattr(world,'hair_sample',None)) if now-getattr(world,'hair_at',-100)<2 else None,
                             deepcopy(world.fit.offsets) if world.fit.fresh(world.s,now) else {},a['action'],world.s.get('outfit'))
 

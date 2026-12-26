@@ -55,7 +55,7 @@ MAKEUP = ['coral','berry']
 LOOK_ACTIONS = ('express', 'apply', 'remove')
 STYLE_ACTIONS = (*LOOK_ACTIONS, 'adjust', 'change', 'hair', 'groom')
 PRACTICE = ('practice','routine','explore')
-HANDS = ('move_object','pick_up','put_down','apply','remove')
+HANDS = ('move_object','pick_up','put_down','apply','remove','tool_contact')
 
 
 def objects(s):
@@ -113,6 +113,8 @@ def _physical(s,online=True,render=True):
         a['express'] = [*EXPRESSIONS, 'custom']
         a['prefer_fit'] = comfort.regions(s['outfit'])
         a['groom'] = appearance.groom_targets(s)
+        import tool_contact
+        if tool_contact.tools(s):a['tool_contact']=tool_contact.tools(s)
         a['ring_light']=['set','move','unmount' if ring_light.mounted(s) else 'mount']
         if ring_light.mounted(s) and online and render:
             a.update(photo=['front','rear'],video=['front','rear'])
@@ -264,7 +266,7 @@ def _routine(s,decision,now):
         elif k in ('apply','remove'): approach('brush')
         elif k=='hair': go('vanity')
         elif k in ('pick_up','put_down'): approach('phone')
-        elif k=='move_object': approach(target)
+        elif k in ('move_object','tool_contact'): approach(target)
         elif k=='dance' or k in PRACTICE: go('rug')
         elif k=='pose' and 'pose' not in _physical(sim): go('mirror')
         add(decision)
@@ -370,7 +372,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         poses.append((x,z,yaw,max(.25,abs(angle(yaw-h))/2.9),0.))
     if s.get('silk') and k in HANDS:
         mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
-        key=arg if k=='move_object' else 'brush' if k in ('apply','remove') else 'phone'
+        key=arg if k in ('move_object','tool_contact') else 'brush' if k in ('apply','remove') else 'phone'
         dest,path=None,[]
         if mode=='move':
             if key=='cushion' and s['ringLight']['support']=='bench':
@@ -379,7 +381,17 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
             if not grasp.heavy(key):
                 goal=room_paths.approach(s,key,dest)
                 path=[step[:4] for step in room_paths.walk(s,goal)]
-        planned=grasp.plan(s,key,dest,mode=mode,path=path,free=room_paths.free)
+        tool_path=None
+        if mode=='tool_contact':
+            import tool_contact
+            surface=decision.get('_toolSurface')
+            if not surface or surface.get('id')!=decision.get('surface'):raise ValueError('No matching observed body contact surface')
+            direction=decision.get('direction')
+            tool_path=tool_contact.trajectory(s,key,surface,direction)
+            style['toolContact']=dict(tool=key,surface=surface['id'],direction=direction)
+            # A single stroke is a motion primitive. Actual hair contact is
+            # measured by the authenticated renderer, not inferred here.
+        planned=grasp.plan(s,key,dest,mode=mode,path=path,free=room_paths.free,tool_path=tool_path)
         dur=planned['duration']
         style['grasp']=planned['grasp']
         if mode in ('apply','remove'):
@@ -451,6 +463,7 @@ def sample(s,now):
     if a.get('directRoom'):result['directRoom']=True
     if 'groom' in a:
         result['hairMotion']=dict(target=a['groom'],progress=min(1.,elapsed/DURATION['groom']))
+    if 'toolContact' in a:result['toolContact']=deepcopy(a['toolContact'])
     if 'fitDelta' in a:
         result.update(fitDelta=a['fitDelta'].copy(),fitHand=a['fitHand'])
     if a['action'] in roll.CAPTURES:
@@ -719,8 +732,19 @@ class World:
         self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
         self.db.execute('DELETE FROM journal WHERE id <= (SELECT max(id)-384 FROM journal)')
 
+    def tool_surfaces(self):
+        import tool_contact
+        if getattr(self,'tool_sites_revision',None)!=self.s.get('roomRevision'):return {}
+        sites=getattr(self,'tool_sites',{})
+        return {k:names for k in tool_contact.tools(self.s)
+                if (names:=tool_contact.eligible_sites(k,sites))}
+
     def choices(self,now,*,room_only=False):
         a=affordances(self.s,False if room_only else self.online(now),self.fresh(now))
+        if 'tool_contact' in a:
+            offered=list(self.tool_surfaces())
+            if offered:a['tool_contact']=offered
+            else:a.pop('tool_contact')
         if 'prefer_fit' in a:
             if self.fit.fresh(self.s,now) and not self.fit.held and not self.fit.motion and now>=self.fit.rest_until:
                 a['prefer_fit']=list(self.fit.offsets)
@@ -1004,6 +1028,11 @@ class World:
             room_only = manual_room_command is not None or nova_origin is not None
             ui=None if room_only else observed_android if offline else self.device.current(now) if self.device.live_observation() else None
             online=False if room_only else self.online(now) or bool(offline and ui)
+            if d.get('action')=='tool_contact':
+                target=d.get('target');surface=d.get('surface')
+                if surface not in self.tool_surfaces().get(target,[]):
+                    raise ValueError('Current measured contact surface is unavailable or not compatible with this tool')
+                d=dict(d,_toolSurface=deepcopy(self.tool_sites[surface]))
             a=motion(s,d,now,online,self.fresh(now),ui,phone_independent=resident)
             if not resident and manual_room_command is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
@@ -1185,7 +1214,7 @@ class World:
                 s['last']=a['action']+(' not executed — ' if a.get('autonomousResident') and a.get('notExecuted') else ' outcome unknown — ' if a.get('outcomeUncertain') else ' failed — ')+error
             if a.get('limitedPose'):
                 s['last']+=' (joint limits applied)'
-            if a['action'] in ('groom','hair') or 'groom' in a:
+            if a['action'] in ('groom','hair','tool_contact') or 'groom' in a:
                 # The last observation predates release. Wait for the solved
                 # drape with the new revision before reporting placement.
                 self.hair_sample=None
@@ -1198,10 +1227,22 @@ class World:
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']
             self.frame_seen=self.frame_action=None
+        tool_receipt=None
+        if a['action']=='tool_contact':
+            evidence=getattr(self,'observed_tool_contact',None) or {}
+            if evidence.get('actionId')!=a['id']:evidence={}
+            verified=bool(evidence.get('contacts',0)>0 and evidence.get('gripFrames',0)>0
+                          and evidence.get('travelMm',0)>0 and evidence.get('displacementMm',0)>0)
+            tool_receipt=dict(verification='observed-contact' if verified else 'contact-unverified',
+                              measurement=deepcopy(evidence))
+            if not verified and not error:
+                error='Tool stroke executed; no renderer-confirmed surface movement'
+                s['last']=error
         # The readable journal may use a display label such as "Android
         # browse". Bind workflow completion to the same durable ID instead.
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if tool_receipt is not None:s['lastOutcome']['toolContact']=tool_receipt
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
         if a.get('autonomousResident') and a['action']=='phone':
             s['lastOutcome']['meaning']=('not executed' if a.get('notExecuted') else 'input outcome unknown' if a.get('outcomeUncertain') else 'input reported failure' if error else 'input accepted; intended effect not established')
@@ -1857,6 +1898,7 @@ class World:
             if s['silk']:
                 p['repertoire']=repertoire.summary(s)
                 p['objectNames']=objects(p)
+                p['toolContactSurfaces']=self.tool_surfaces()
                 p['movements']=repertoire.choices(s)
                 p['observedMovements']=motor.observed(s)
                 p['expressionNames']=list(EXPRESSIONS)
@@ -1892,7 +1934,11 @@ class World:
 
     def appearance(self,now):
         with self.lock:
-            return dict(clothingFit=self.fit.observe(self.s,now),hairFit=appearance.hair(self,now))
+            observed=self.tool_surfaces()
+            return dict(clothingFit=self.fit.observe(self.s,now),hairFit=appearance.hair(self,now),
+                        toolContactSurfaces=observed,
+                        toolSurfaceObservations={k:dict(kind=row['kind'],start=row['points'][0],end=row['points'][-1],sampleCount=len(row['points'])) for k,row in getattr(self,'tool_sites',{}).items()} if observed else {},
+                        lastToolContact=deepcopy(getattr(self,'observed_tool_contact',None)))
 
     def observe(self,now):
         with self.lock:

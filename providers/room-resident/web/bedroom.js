@@ -788,6 +788,25 @@ export function buildBedroom(scene, renderer, {legacy=false}={}) {
     cylinder(brush,0,.042,0,.012,.034,gold,.008,brass);
     oval(brush,0,.076,0,.035,.048,.035,walnut);
   }
+  // A separate, metrically registered paddle hairbrush, not a cosmetic
+  // brush. Its back rests on the table and the teeth face local +Y.
+  if(!legacy){
+    const paddle=item('hairbrush',root,...catalog.hairbrush.center);
+    const shell=0x51313a,cushion=0x2a2933,pin=0x2b2530,tip=0xe0bdad;
+    box(paddle,0,-.015,.043,.078,.016,.150,shell,.007);
+    oval(paddle,0,-.008,.043,.076,.024,.144,shell);
+    oval(paddle,0,.005,.044,.069,.012,.126,cushion);
+    box(paddle,0,-.008,-.065,.023,.023,.105,shell,.009);
+    box(paddle,0,-.006,-.067,.020,.015,.071,0x76515b,.006);
+    for(let i=-3;i<=3;i++)for(let j=-6;j<=6;j++){
+      const x=i*.009,z=.044+j*.0085;
+      if((x/.031)**2+((z-.044)/.055)**2>.97)continue;
+      cylinder(paddle,x,.014,z,.0012,.014,pin,.0017);
+      oval(paddle,x,.021,z,.0038,.004,.0038,tip);
+    }
+    // A small recessed hanging eye, leaving the contact handle accessible.
+    disc(paddle,0,-.008,-.111,.004,.0016,0x2c242b).rotation.x=-PI/2;
+  }
   const lipstick=item('lipstick',root,.32,.78,-1.97);
   lipstick.name='Lipstick';
   cylinder(lipstick,0,.036,0,.014,.072,ink);

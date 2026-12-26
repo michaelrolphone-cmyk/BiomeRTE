@@ -1,5 +1,6 @@
 """Short-lived sensory observations from the resident's authenticated rig."""
 import json
+import math
 import motor
 import effects
 from pathlib import Path
@@ -37,12 +38,12 @@ def receive(world, data, now, source='renderer'):
     s = world.s
     action = s['activity'] or {}
     clock = data.get('clock')
-    if (not s.get('silk') or s['paused'] or data.get('revision') != s['roomRevision']
+    if (not s.get('silk') or data.get('revision') != s['roomRevision']
             or data.get('actionId') != action.get('id', '')
             or data.get('outfit') != s['outfit'] or type(clock) not in (int, float)
             or data.get('fitMotionId', '') != (world.fit.motion or {}).get('id', '')):
         return False
-    lag = s['clock'] + max(0., now - s['time']) - clock
+    lag = s['clock'] + (0. if s['paused'] else max(0., now - s['time'])) - clock
     if not -.05 <= lag <= 1.5:
         return False
     prior = getattr(world, 'fit_source', None)
@@ -53,6 +54,7 @@ def receive(world, data, now, source='renderer'):
     if world.fit.motion and prior and prior != source:
         return False
     if 'motorReport' in data:
+        if s['paused'] and not action.get('manualRoomCommand'):return False
         with world.db:
             if not motor.report(world,data['motorReport'],now):
                 return False
@@ -60,7 +62,9 @@ def receive(world, data, now, source='renderer'):
                 world.renderer_fit_at=now
             world.persist()
         return True
-    cloth = world.fit.report(s, data, now)
+    # Hair and physical contact measurements are passive, independent of
+    # the brain pause. Existing autonomous cloth work remains frozen.
+    cloth = False if s['paused'] else world.fit.report(s, data, now)
     if cloth:
         if source == 'renderer':
             world.renderer_fit_at = world.fit.at
@@ -69,14 +73,37 @@ def receive(world, data, now, source='renderer'):
         world.fit_source = source
         world.fit_samples = getattr(world, 'fit_samples', 0) + 1
     if cloth: effects.sense(world,now,True)
+    tool=data.get('tool')
+    tool_ok=False
+    if source=='renderer' and isinstance(tool,dict):
+        import tool_contact
+        try:
+            sites=tool_contact.validate_sites(tool.get('sites',[]))
+            world.tool_sites=sites;world.tool_sites_revision=s['roomRevision']
+            tool_ok=bool(sites)
+        except ValueError:pass
+        observed=tool.get('contact')
+        fields=('frames','contacts','engagedGuides','travelMm','displacementMm','gripFrames')
+        if (isinstance(observed,dict) and action.get('action')=='tool_contact'
+                and observed.get('actionId')==action.get('id') and observed.get('tool')==action.get('target')
+                and all(type(observed.get(k)) in (int,float) and math.isfinite(observed[k]) and observed[k]>=0 for k in fields)):
+            prior=getattr(world,'observed_tool_contact',None) or {}
+            if prior.get('actionId')!=action['id'] or observed['frames']>=prior.get('frames',0):
+                world.observed_tool_contact={k:observed[k] for k in fields}
+                world.observed_tool_contact.update(actionId=action['id'],tool=observed['tool'],surface=observed.get('surface'),
+                                                   revision=s['roomRevision'],observedAt=now)
+                tool_ok=True
     sample = data.get('hair')
     if (not isinstance(sample, dict) or sample.get('style') != s.get('hair')
             or action.get('action') == 'hair'
             or any(type(sample.get(k)) is not int or not 0 <= sample[k] <= 100 for k in ZONES)
             or sum(sample[k] for k in ZONES) != 100
-            or clock <= getattr(world, 'hair_clock', -1)):
-        return cloth
+            or (getattr(world,'hair_revision',None)==s['roomRevision']
+                and (clock < getattr(world,'hair_clock',-1) or
+                     not s['paused'] and clock==getattr(world,'hair_clock',-1)))):
+        return cloth or tool_ok
     world.hair_clock = clock
+    world.hair_revision=s['roomRevision']
     world.hair_at = now - max(0., lag)
     world.hair_sample = {k: sample[k] for k in ('style', *ZONES)}
     world.hair_samples = getattr(world, 'hair_samples', 0) + 1
@@ -92,7 +119,7 @@ def hair(world, now):
     if not sample or sample['style'] != style or (s['activity'] or {}).get('action') == 'hair':
         return reading
     age = now - world.hair_at
-    if not s['paused'] and 0 <= age <= 2.6:
+    if 0 <= age <= 2.6:
         return dict(sample, status='measured')
     if age >= 0:
         reading.update(lastMeasured=sample.copy(), ageSeconds=round(age, 1))

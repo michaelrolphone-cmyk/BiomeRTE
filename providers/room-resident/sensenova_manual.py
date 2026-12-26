@@ -62,7 +62,7 @@ def capture(service,now=None):
         telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":measured["appearance"],
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available)}
         return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
-                "nativeObservation":{k:observed[k] for k in ("lipRig",) if k in observed},
+                "nativeObservation":{k:observed[k] for k in ("lipRig","toolContactSurfaces") if k in observed},
                 "geometryState":deepcopy(world.s)}
 
 def _option(value,description):

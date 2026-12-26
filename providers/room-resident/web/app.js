@@ -1897,12 +1897,12 @@ async function mount(){
   const vision=eyeFeedback();
   let sensing=false,lastSense=-Infinity;
   async function sense(start){
-    if(!s.silk||s.paused||sensing||drawn!==s)return;
+    if(!s.silk||sensing||drawn!==s)return;
     if(!s.fitMotion&&start-lastSense<180)return;
     sensing=true;
     try{
-      const reading=body.clothingFit?.(),hair=body.hairFit?.();
-      if(!reading&&!hair)return;
+      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s);
+      if(!reading&&!hair&&!tool)return;
       if(reading?.motorReport){
         const visual=vision.take(s);
         if(visual)reading.motorReport.visual=visual;
@@ -1910,7 +1910,7 @@ async function mount(){
       lastSense=start;
       await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...reading,hair,clock:s.clock,revision:s.roomRevision,
+        body:JSON.stringify({...reading,hair,tool,clock:s.clock,revision:s.roomRevision,
           outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
     }catch(e){
       // A new sample supersedes this one. Never retry a previous pose.

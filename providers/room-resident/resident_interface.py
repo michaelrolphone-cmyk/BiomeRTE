@@ -38,7 +38,8 @@ ROOM_EFFECTS={
     'change':('Change to the named wardrobe item or outfit.','Outfit changes after the dressing motion.'),
     'adjust':('Physically adjust the named garment region.','Measured placement and action result.'),
     'prefer_fit':('Store a desired fit for the named region.','Fit preference changes; physical placement may differ.'),
-    'groom':('Perform the named hair adjustment.','Hair motion/placement changes.'),
+    'groom':('Perform the named hair adjustment with fingers.','Hair motion/placement changes.'),
+    'tool_contact':('Approach and grip the named physical tool, make one contact stroke on a selected observed body surface in a chosen direction, then release it at its original support.','Native grip trajectory and actual renderer-measured contact; no presumed grooming completion.'),
     'hair':('Change to the named hairstyle.','Hair style changes.'),
     'express':('Change facial expression or specified face channels only.','Expression/face channels change; no other action occurs.'),
     'apply':('Apply the selected makeup or custom layer.','Makeup layer/appearance changes.'),
@@ -168,6 +169,11 @@ def schema(available,observation):
                 if target=='pose':args['joints']=ref('joints',{'type':'array','items':obj({'joint':enum(performance.JOINT_SCHEMA['properties']),'angles':{'type':'array','items':{'type':'number'}}},['joint','angles'])})
                 else:args['steps']={'type':'array','minItems':2,'maxItems':8,'items':STR}
                 add(action,[target],args)
+        elif action=='tool_contact':
+            import tool_contact
+            for target in targets:
+                surfaces=(observation.get('toolContactSurfaces') or {}).get(target,[])
+                if surfaces:add(action,[target],{'surface':enum(surfaces),'direction':enum(list(tool_contact.DIRECTIONS))},('surface','direction'))
         elif action=='move_object':
             dest={'oneOf':[STR,{'type':'array','minItems':4,'maxItems':4,'items':{'type':'number'}}],
                   'description':'Named support for automatic placement, or exact native [x,y,z,yaw]: object center in room metres and yaw radians; must have physical support and clearance.'}
