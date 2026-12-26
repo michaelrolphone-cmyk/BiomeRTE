@@ -218,11 +218,6 @@ def finish(s,a,error):
         parts = m['rows'] if m['dress'] else {'body':list(m['rows'].values())}
         nets = skill.get('nets',{})
         trained = {k:nn.fit(rows,nets.get(k),m['dress']) for k,rows in parts.items()}
-        if name not in book and len(book)>=48:
-            victim=next((k for k,v in book.items() if not v.get('observed') and k not in ('dance Steps','dance Dance')),None)
-            if victim is None:
-                return
-            del book[victim]
         skill.pop('bins',None)
         book[name] = skill
         skill.update(runs=skill.get('runs',0)+1,retries=skill.get('retries',0)+m['retries'])
@@ -280,7 +275,7 @@ def enroll(world,path,digest):
     with world.lock,world.db:
         book = world.s.setdefault('motorSkills',{})
         for label,nets in ready.items():
-            if book.get(label,{}).get('version') or len(book)>=48:
+            if book.get(label,{}).get('version'):
                 continue
             item = book.setdefault(label,dict(runs=0,retries=0))
             item.pop('bins',None)

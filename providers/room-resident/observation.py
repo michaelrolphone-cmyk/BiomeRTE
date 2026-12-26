@@ -246,12 +246,10 @@ def learn(book,seq,lines,source):
             weight=1/min(8,meta['views']+1)
             poses=[blend(a,b,weight) for a,b in zip(ref,aligned)]
             seconds=meta['seconds']*(1-weight)+seconds*weight
-            aliases=list(dict.fromkeys(meta['labels']+([name] if name else [])))[:6]
-            sources=list(dict.fromkeys(meta['sources']+[source]))[-12:]
+            aliases=list(dict.fromkeys(meta['labels']+([name] if name else [])))
+            sources=list(dict.fromkeys(meta['sources']+[source]))
             views=meta['views']+1
         else:
-            if len(book)>=48 and not any(v.get('observed') and not v.get('runs') for v in book.values()):
-                continue
             base='dance '+(name or 'observed')+'_'+kind
             key=base
             j=1
@@ -369,15 +367,7 @@ class Collector:
             for k,v in changes.items():
                 if k==active or current.get(k,{}).get('version')!=versions.get(k):
                     continue
-                if k not in current and (len(current)>=48 or sum('observed' in x for x in current.values())>=32):
-                    candidates=[name for name,x in current.items() if x.get('observed') and not x.get('runs')
-                                and name!=active and name not in changes and name in versions
-                                and versions[name]==x.get('version')]
-                    if not candidates:
-                        continue
-                    victim=min(candidates,key=lambda name:imitation.priority(current[name]))
-                    if imitation.priority(current[victim])>imitation.priority(v):continue
-                    del current[victim]
+                # Ranking controls retrieval, never retention of a different skill.
                 current[k]=v
             w.persist()
 

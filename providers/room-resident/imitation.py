@@ -184,8 +184,8 @@ def decorate(book,changes,frames,lines,source,name,scenes):
         if key:
             skill=dict(book[key])
             meta=skill['observed'].copy()
-            meta.update(views=meta['views']+1,sources=list(dict.fromkeys(meta['sources']+[source]))[-12:],
-                        labels=list(dict.fromkeys(meta['labels']+([name] if name else [])))[:6])
+            meta.update(views=meta['views']+1,sources=list(dict.fromkeys(meta['sources']+[source])),
+                        labels=list(dict.fromkeys(meta['labels']+([name] if name else []))))
         else:
             base='dance '+(name or 'observed')+'_'+kind
             key=base
