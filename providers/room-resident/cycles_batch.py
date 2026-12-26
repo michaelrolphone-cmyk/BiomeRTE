@@ -104,7 +104,7 @@ def main(folder):
             maxBounces=settings.max_bounces,glossyBounces=settings.glossy_bounces,
             diffuseBounces=settings.diffuse_bounces,transmissionBounces=settings.transmission_bounces,
             adaptiveThreshold=settings.adaptive_threshold,adaptiveMinimum=settings.adaptive_min_samples,
-            subjectLightScale=scene.subject_light_scale,hairOpticsProfile=scene.hair_optics_profile,hairOpticsReceivers=scene.hair_optics_receivers,denoise=settings.use_denoising,
+            subjectLightScale=scene.subject_light_scale,hairOpticsProfile=scene.hair_optics_profile,hairOpticsReceivers=scene.hair_optics_receivers,hairPigmentReceivers=scene.hair_pigment_receivers,denoise=settings.use_denoising,
             denoisePrefilter=settings.denoising_prefilter if settings.use_denoising else None)
         tmp=folder/'cycles-receipt.tmp';tmp.write_text(json.dumps(receipt));tmp.replace(folder/'cycles-receipt.json')
 

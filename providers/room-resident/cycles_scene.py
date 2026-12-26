@@ -5,6 +5,7 @@ the room's Y-up basis. Both Three cameras and Blender cameras look along -Z,
 with local +Y up. No position, room color or joint values are inferred from RGB.
 """
 
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -299,13 +300,52 @@ def _relief(tree, inputs, images, kind, pixel_angle, wetness):
 
 
 HAIR_OPTICS_PROFILE = "strand-response-v1"
+HAIR_PIGMENT_PROFILE = "strand-response-v2"
+# Measured source materials of the enrolled light-blonde portrait. The asset
+# has no named colour palette or dye control; its glTF COLOR_0 is baked linear
+# pigment. Content fingerprints identify the exact pigment fields across the
+# resident's face/wardrobe/style versions, without recolouring another avatar
+# or a different authored dye.  The braid's three named Hair tie ranges are
+# not hair (verified glTF extras/ranges); leave their colours unchanged.
+# Optical-density factors lighten the actual reflecting material, not pixels,
+# keeping variation, darker roots, strand geometry and genuine shadows.
+HAIR_PIGMENT_CALIBRATION = {
+    "fc844e0729aa196f3aec667ae9ff2f85f900890ea813a64eb396711988b3a334": ("HairCommon", (.08,.19,.32), ()),
+    "9d2194209af476fad15cce2e272ef57ace78bc77645315aa490051576f58aa7f": ("HairLoose", (.08,.19,.32), ()),
+    "70cd47fed28c3ddd213447f7b76e5130e629e3818e5c262dafbe8e8ed298ddb8": ("HairBraid", (.08,.19,.32), ((44256,44760),)),
+    "9e2df512e77e80a499d04e49be3d51572c3613a9e2e77d02194fe3d2d7dc6f0b": ("HairCommon", (.08,.19,.32), ()),
+}
+
+
+def _pigment_calibration(spec,data,profile):
+    m=spec["material"]
+    if profile!=HAIR_PIGMENT_PROFILE or not m.get("character") or not m.get("system","").startswith("Hair") or "color" not in spec:return None
+    start,size=spec["color"]
+    key=hashlib.sha256(data[start:start+size]).hexdigest()
+    record=HAIR_PIGMENT_CALIBRATION.get(key)
+    if record is None or record[0]!=m["system"]:return None
+    return record[1:]
+
+
+def _pigment_response(colors, calibration, *, accessory=True):
+    exponent,exclude=calibration
+    colors=np.asarray(colors,dtype=np.float32)
+    if not np.isfinite(colors).all() or np.any(colors<0) or np.any(colors>1):
+        raise ValueError("Hair pigment must be linear reflectance in [0,1]")
+    calibrated=colors.copy()
+    calibrated[:,:3]=np.power(colors[:,:3],np.asarray(exponent,dtype=np.float32))
+    if accessory:
+        for start,end in exclude:
+            if not 0<=start<end<=len(colors):raise ValueError("Hair pigment accessory range differs")
+            calibrated[start:end]=colors[start:end]
+    return calibrated
 
 
 def _hair_optics(spec,data,vertices,profile):
     """Read authored relative light response separately from linear pigment."""
     optics=spec.get("hairOptics")
-    if profile!=HAIR_OPTICS_PROFILE or optics is None:return None
-    if optics.get("profile")!=profile:raise ValueError("Captured hair optical profile differs")
+    if profile not in (HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE) or optics is None:return None
+    if optics.get("profile")!=HAIR_OPTICS_PROFILE:raise ValueError("Captured hair optical profile differs")
     gain=_array(data,optics["gain"],width=1).ravel()
     mask=_array(data,optics["mask"],width=1).ravel()
     if len(gain)!=vertices or len(mask)!=vertices or not np.isfinite(gain).all() or np.any(gain<1) or not np.isin(mask,(0.,1.)).all():
@@ -360,7 +400,7 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=N
     base = None
     if 'color' in spec:
         vertex = new('ShaderNodeVertexColor')
-        vertex.layer_name = 'filmColor'
+        vertex.layer_name = 'filmHairPigment' if 'filmHairPigment' in mesh.color_attributes else 'filmColor'
         base = vertex.outputs['Color']
     texture = None
     if m['map'] is not None:
@@ -621,7 +661,7 @@ def _view_sidedness(mat, side):
     return mat
 
 
-def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optics_profile=None):
+def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optics_profile=None, pigment_calibration=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
                else np.arange(len(xyz), dtype=np.int32))
@@ -642,6 +682,12 @@ def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optic
         rgba[:, :3] = colors
         attr = mesh.color_attributes.new(name='filmColor', type='FLOAT_COLOR', domain='POINT')
         attr.data.foreach_set('color', rgba.ravel())
+        # Keep source material evidence intact; the selected dye response is
+        # a separate scene-linear reflectance attribute before native shading.
+        if pigment_calibration is not None:
+            calibrated=_pigment_response(rgba,pigment_calibration)
+            attr=mesh.color_attributes.new(name='filmHairPigment',type='FLOAT_COLOR',domain='POINT')
+            attr.data.foreach_set('color',calibrated.ravel())
     optics=_hair_optics(spec,data,len(xyz),hair_optics_profile)
     if optics is not None:
         for name,values in zip(("filmHairGain","filmHairMask"),optics):
@@ -746,7 +792,7 @@ class _Strands:
     Cycles traces actual curves so a reflected view sees the same strands.
     """
 
-    def __init__(self, add, name, recipe, data, vertices, optics=None):
+    def __init__(self, add, name, recipe, data, vertices, optics=None, pigment_calibration=None):
         points = recipe['points']
         guide = _array(data, recipe['guide'], 4)
         variation = _array(data, recipe['variation'], 4)
@@ -794,6 +840,7 @@ class _Strands:
         curves.attributes.new('pigment', 'FLOAT_COLOR', 'CURVE').data.foreach_set(
             'color', color.ravel())
         response="pigment"
+        calibrated=_pigment_response(color,pigment_calibration,accessory=False) if pigment_calibration is not None else color.copy()
         if optics is not None:
             # Source pigment24 uses the parent ribbon around 43% along its
             # guide. Sample the same authored relative response at that point.
@@ -802,8 +849,9 @@ class _Strands:
             col=np.floor(column).astype(np.int32)
             idx=(start+row*width+col).astype(np.int32)
             factor=gains[idx]+(gains[idx+1]-gains[idx])*(column-col)
-            peak=np.maximum(color[:,:3].max(axis=1),1.e-6)
-            calibrated=color.copy();calibrated[:,:3]*=np.minimum(factor,1./peak)[:,None]
+            peak=np.maximum(calibrated[:,:3].max(axis=1),1.e-6)
+            calibrated[:,:3]*=np.minimum(factor,1./peak)[:,None]
+        if optics is not None or pigment_calibration is not None:
             response="pigmentResponse"
             curves.attributes.new(response,'FLOAT_COLOR','CURVE').data.foreach_set('color',calibrated.ravel())
         material = bpy.data.materials.new(name)
@@ -885,9 +933,10 @@ class Studio:
         if quality not in (None, 'video', 'photo'):
             raise ValueError("Unknown Cycles quality profile")
         fast_video = video and quality != 'photo'
-        if hair_optics_profile not in (None,HAIR_OPTICS_PROFILE):raise ValueError('Unknown hair optical profile')
+        if hair_optics_profile not in (None,HAIR_OPTICS_PROFILE,HAIR_PIGMENT_PROFILE):raise ValueError('Unknown hair optical profile')
         self.hair_optics_profile=hair_optics_profile
         self.hair_optics_receivers=0
+        self.hair_pigment_receivers=0
         self.subject_light_scale=float(subject_light_scale)
         if not math.isfinite(self.subject_light_scale) or self.subject_light_scale<1.:
             raise ValueError("Invalid added subject-light multiplier")
@@ -1080,13 +1129,15 @@ class Studio:
             if index == 0:
                 if key in self.objects or xyz is None:
                     raise ValueError("Missing or duplicated mesh")
-                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount,self.hair_optics_profile)
+                pigment_calibration=_pigment_calibration(spec,data,self.hair_optics_profile)
+                if pigment_calibration is not None:self.hair_pigment_receivers+=1
+                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount,self.hair_optics_profile,pigment_calibration)
                 optics=_hair_optics(spec,data,len(xyz),self.hair_optics_profile)
                 if optics is not None:self.hair_optics_receivers+=1
                 self.objects[key] = self._add(spec['name'], mesh)
                 if 'strands' in spec:
                     self.grooms[key] = _Strands(self._add, spec['name']+' strands',
-                                                 spec['strands'], data, len(xyz), optics)
+                                                 spec['strands'], data, len(xyz), optics,pigment_calibration)
                 if spec['material'].get('character'):
                     receivers.append(self.objects[key])
                     if key in self.grooms:receivers.append(self.grooms[key].obj)
