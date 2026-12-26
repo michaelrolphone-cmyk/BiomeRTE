@@ -38,3 +38,36 @@ Validation includes FIFO ordering, competing model unloads, custom-model warm
 retention, default restoration, dead-owner recovery, isolated failures, request
 privacy, exact delegated model selection, adapters holding admission during work,
 and preservation of image instructions and explicit generation parameters.
+
+## Measured resource admission
+
+Legacy image engines and model switches keep exclusive preparation/cleanup.
+The isolated photo adapter may identify its immutable workload configuration
+with a metadata-only fingerprint. No user toggle is required. A normal
+exclusive run captures macOS process peak physical footprint; incomplete or
+sampled-only results raise the known high-water but cannot qualify a new
+profile. An initial exact complete measurement plus two independent complete
+confirmations establishes an empirical envelope: highest observed footprint
+plus observed run-to-run range. Later higher observations raise that envelope.
+The compact resource-evidence SQLite ledger records no input, prompt or image.
+An explicitly qualified external measurement may supply a stronger bound.
+
+LLM evidence is attributable only when the LM Studio catalog confirms one
+loaded instance with exact context/parallel settings and one corresponding
+native server process. Independent server lifetimes are independent samples;
+multiple calls in one process are not. Once calibrated, the resident server's
+remaining measured growth is reserved once across its configured parallel slots.
+The OS lock still guards all work, and FIFO/owner priority order is unchanged.
+A calibrated isolated photo may join an active same-model cohort only with
+normal OS memory pressure, no observed swap-in/out churn between observations,
+and actual free/speculative physical page headroom covering all reservations.
+Unknown profile, pressure, or insufficient headroom uses normal exclusive
+unload/inference/reload. Existing swap allocation alone is not a veto. No
+arbitrary fixed GB limit, and remote compute does not acquire this local slot.
+
+This conservative empirical admission is not a mathematical OOM guarantee
+under unrelated external allocations. No model-loading switch is attempted
+while an independent image is active. Blender remains governed by the owner's
+existing safe yield policy; stage-ready denoise (not ray or VLM preparation)
+is now the relevant signal. Additional Blender memory calibration is required
+before sharing it with local denoise under a single measured reservation.

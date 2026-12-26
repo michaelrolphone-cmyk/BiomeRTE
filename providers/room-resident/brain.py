@@ -3180,7 +3180,7 @@ def loop(service):
                 # Image work owns the model resource; allow already launched
                 # thoughts to drain, but do not queue new ones between a
                 # checkpoint test and training resumption.
-                if image_pending:
+                if image_pending and local_image_work_pending(service.data,exclusive=True):
                     service.brain.update(status='image model priority',imagePriority=True,captionPriority=False,activeInferences=len(running))
                     continue
                 service.brain['imagePriority']=False

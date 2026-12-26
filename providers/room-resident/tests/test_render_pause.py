@@ -49,3 +49,17 @@ class RenderPause(unittest.TestCase):
             atomic_json(photo/"manifest.json",{"status":"complete","kind":"transform"})
             self.assertFalse(local_image_work_pending(data))
             self.assertFalse(owner_render_paused(data))
+
+    def test_preparation_does_not_pause_ray_or_drain_llm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data=Path(tmp);photo=data/"Gallery"/".mflux-transforms"/"jobs"/("c"*32);photo.mkdir(parents=True)
+            def set_stage(status,**kw):
+                atomic_json(photo/"manifest.json",dict(status=status,kind="transform",executionBackend="local",**kw))
+            set_stage("queued",describeScene=True)
+            self.assertFalse(local_image_work_pending(data));self.assertFalse(owner_render_paused(data))
+            set_stage("running",imageAdmission="preparing",describeScene=True)
+            self.assertFalse(local_image_work_pending(data));self.assertFalse(owner_render_paused(data))
+            set_stage("waiting",imageAdmission="ready",describeScene=True,sceneDescription="fixture")
+            self.assertTrue(local_image_work_pending(data,exclusive=True));self.assertTrue(owner_render_paused(data))
+            set_stage("running",imageAdmission="shared",describeScene=True,sceneDescription="fixture")
+            self.assertTrue(local_image_work_pending(data));self.assertFalse(local_image_work_pending(data,exclusive=True))

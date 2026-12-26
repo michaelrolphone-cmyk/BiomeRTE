@@ -31,7 +31,9 @@ class RentedVideo(unittest.TestCase):
         with patch("photo_transform.prepare_scene_description",side_effect=lambda j,k,**kwargs:k),patch("remote_video.execute",side_effect=vast.CloudUnavailable("fixture budget")),patch.object(PhotoJobs,"ensure_worker"):
             worker(self.data,"remote")
         local=self.jobs.read(self.key)
-        self.assertEqual(worker_mode(local),"normal");self.assertTrue(local_image_work_pending(self.data))
+        self.assertEqual(worker_mode(local),"normal");self.assertFalse(local_image_work_pending(self.data))
+        self.jobs.change(self.key,sceneDescription="fixture prepared",imageAdmission="ready")
+        self.assertTrue(local_image_work_pending(self.data))
         self.assertEqual(local["videoBackend"],"rented-cuda");self.assertEqual(local["actualVideoBackend"],"local")
         self.assertIn("fixture budget",local["remoteFailure"]);self.assertEqual(local["status"],"queued")
         self.assertEqual((self.jobs.folder(self.key)/"original.mp4").read_bytes(),b"fixture source")
