@@ -20,10 +20,10 @@ REVIEW_SECONDS = 60
 def schema():
     return {
         "type": "object", "additionalProperties": False,
-        "description": ("Optional ongoing physical delegation. Give SenseNova an outcome in your own "
-                        "words. It sees the room and independently chooses successive movements. "
-                        "Only send the physical goal suitable for the remote worker. Omit to leave "
-                        "work alone. You can revise, pause, resume or end it while doing other things."),
+        "description": ("Delegate an outcome, including unmet prerequisites, to SenseNova. It chooses "
+                        "movements and held-phone inputs from live views. Avoid assuming a control or "
+                        "prior effect exists. Share only a remote-safe goal. Omit to leave work alone "
+                        "or revise, pause, resume or end it while doing other things."),
         "properties": {
             "goal": {"type": "string"},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
@@ -38,24 +38,55 @@ def _goal(world):
     return world.s.get("residentMind", {}).get("novaGoal") or {}
 
 
-def view(mind, now, availability=None):
+def _results(mind, device=None):
+    """Join late device evidence only by native operation ID, never by goal or timing."""
+    g = mind.get("novaGoal") or {}
+    rows = deepcopy(g.get("recent", []))
+    receipts = {r["operation"]: r for r in mind.get("observations", [])
+                if r.get("kind") == "device observation" and r.get("operation")}
+    current = (device or {}).get("lastReceipt") or {}
+    if current.get("operation"):
+        receipts[current["operation"]] = current
+    for row in rows:
+        receipt = receipts.get(row.get("operation"))
+        if not receipt or row.get("action") != "phone":
+            continue
+        row["deviceEvidence"] = {k: receipt[k] for k in
+                ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation")
+                if k in receipt}
+        if receipt.get("status") == "post-input change observed" or receipt.get("confidence") == "observed change":
+            row["effect"] = "post-input change observed"
+    return rows
+
+
+def view(mind, now, availability=None, device=None):
     g = mind.get("novaGoal") or {}
     result = dict(revision=g.get("revision", 0), worker=availability or "no worker observed",
-                  meaning="Optional ongoing physical work. Omission continues it. Reviews are observations, "
-                          "not required approvals. A movement or a yield cannot establish goal success.")
+                  meaning="Goal is the latest delegation. Intent and prediction are subjective. An input, "
+                          "change, yield or model completion report alone cannot establish success. "
+                          "Don't repeat a submission merely because confirmation is missing.")
     if not g:
         return result
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
-              "updated", "intentionId", "inFlight", "attentionEventId", "mapStatus"):
+              "updated", "intentionId", "inFlight", "pendingOperation", "attentionEventId", "mapStatus",
+              "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts"):
         if k in g:
             result[k] = deepcopy(g[k])
     pending = g["outcomes"] - g["reportedThrough"]
     due = pending and (pending >= g["reviewEvery"] or now-g["lastReportAt"] >= g["reviewSeconds"]
                        or g["state"] != "active")
-    if g.get("recent"):
-        result["latest"] = deepcopy(g["recent"][-1])
+    rows = _results(mind, device)
+    if rows:
+        result["latest"] = rows[-1]
+        # An advisory yield must never erase the preceding actual operation.
+        if not rows[-1].get("operation"):
+            previous = next((r for r in reversed(rows) if r.get("operation")), None)
+            if previous:
+                result["lastOperation"] = previous
     if due:
-        batch = [deepcopy(r) for r in g["recent"] if r["ordinal"] > g["reportedThrough"]]
+        batch = [r for r in rows if r["ordinal"] > g["reportedThrough"]]
+        if any(r is result.get("lastOperation") for r in batch):
+            result.pop("lastOperation")
         result["review"] = dict(through=g["outcomes"], newOutcomes=pending, results=batch,
                                 earlierInHistory=pending-len(batch),
                                 meaning="Compare actual changes with your aim. You may reconsider it. "
@@ -64,7 +95,7 @@ def view(mind, now, availability=None):
     return result
 
 
-def apply(world, update, observation, ticket, now, intention=None):
+def apply(world, update, observation, ticket, now, intention=None, intent=None):
     """Observe review delivery once. Only explicit resident edits change a goal."""
     g = _goal(world)
     observed = observation.get("novaGoal") or {}
@@ -93,8 +124,27 @@ def apply(world, update, observation, ticket, now, intention=None):
     new = dict(g) if not replacing else dict(id=uuid.uuid4().hex, outcomes=0, recent=[],
             reportedThrough=0, lastReportAt=now, reviewEvery=REVIEW_EVERY, reviewSeconds=REVIEW_SECONDS)
     new.update(goal=goal, state=state)
-    if replacing and intention:
-        new["intentionId"] = intention
+    if replacing:
+        mind = world.s.get("residentMind", {})
+        linked = mind.get("workingMemory", {}).get("intentions", {}).get(intention) or {}
+        if intention:
+            new["intentionId"] = intention
+        if intention and intention == g.get("intentionId") and g.get("originalIntent"):
+            new.update({k:g[k] for k in ("originalIntent", "intentSource", "sourceMessageIds") if k in g})
+        elif linked.get("description"):
+            new.update(originalIntent=linked["description"], intentSource="resident intention",
+                       sourceMessageIds=linked.get("sources", []))
+        elif isinstance(intent, str) and intent.strip():
+            new.update(originalIntent=intent.strip(), intentSource="resident decision")
+        else:
+            new.update(originalIntent=goal, intentSource="initial delegation")
+        if g:
+            previous = _results(mind, observation.get("androidOperation"))
+            prior = dict(id=g["id"], goal=g["goal"], state=g["state"])
+            if previous:
+                prior["latest"] = {k:previous[-1][k] for k in
+                        ("operation", "action", "target", "at", "status", "effect", "observation") if k in previous[-1]}
+            new["priorWork"] = prior
     if isinstance(update.get("expectedEffect"), str):
         new["expectedEffect"] = update["expectedEffect"]
     for key in ("reviewEvery", "reviewSeconds"):
@@ -105,7 +155,8 @@ def apply(world, update, observation, ticket, now, intention=None):
     new.update(revision=g.get("revision", 0)+1, thoughtId=ticket, updated=now)
     world.s.setdefault("residentMind", {})["novaGoal"] = new
     history.put(world.db, dict(kind="resident physical goal", thoughtId=ticket, at=now, goalId=new["id"],
-                goalRevision=new["revision"], intent=goal, expectedEffect=new.get("expectedEffect"),
+                goalRevision=new["revision"], intent=goal, originalIntent=new.get("originalIntent"),
+                intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"),
                 previousGoalId=g.get("id"), outcome=state))
     return "Physical goal " + state
 
@@ -117,6 +168,9 @@ def _record(g, row):
     counts = g.setdefault("measurements", {})
     key = row.get("effect") or row.get("confidence") or "no operation"
     counts[key] = counts.get(key, 0) + 1
+    statuses = g.setdefault("statusCounts", {})
+    status = row.get("status", "unspecified")
+    statuses[status] = statuses.get(status, 0) + 1
     g["recent"].append(dict(row, ordinal=g["outcomes"]))
     # The full trace lives in the indexed experience journal. Keep only a
     # compact rolling excerpt in the state serialized on every world tick.
@@ -130,34 +184,59 @@ def started(world, activity, origin, now):
     activity["novaOrigin"] = origin
     op = activity["id"]
     g["inFlight"] = op
+    parameters = _parameters(activity)
+    g["pendingOperation"] = dict(operation=op, action=activity["action"], target=activity.get("target"),
+                                 parameters=parameters, at=now, status="started, awaiting receipt")
     memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"])
     history.put(world.db, dict(kind="decision and dispatch result", source="resident SenseNova",
                 at=now, operation=op, action=activity["action"], target=activity.get("target"),
-                intent=g["goal"], outcome="started", expectedEffect=g.get("expectedEffect"), **origin))
+                intent=g["goal"], parameters=parameters, outcome="started", expectedEffect=g.get("expectedEffect"), **origin))
+
+
+def _parameters(activity):
+    # Keep the actual gesture, without copying composed text or URLs.
+    data = activity.get("input") or {}
+    return {k:data[k] for k in ("x", "y", "x2", "y2", "package") if k in data}
 
 
 def completed(world, activity, event):
     """Attach the original identity, including after a revision or a restart."""
     origin = activity["novaOrigin"]
     event.update(origin)
+    confidence = event.get("confidence")
+    if confidence == "not executed":
+        status, executed = "not-started", False
+    elif confidence == "unknown":
+        status, executed = "outcome-unknown", None
+    elif confidence == "observed failure":
+        status, executed = "operation-failed", None if activity["action"] == "phone" else True
+    elif confidence in ("input accepted", "observed"):
+        status, executed = "operation-complete", True
+    else:
+        status, executed = "outcome-unknown", None
+    event.update(status=status, executed=executed, goalOutcome="unverified", parameters=_parameters(activity))
     g = _goal(world)
     if not g or g["id"] != origin["goalId"]:
         return
     if g.get("inFlight") == activity["id"]:
         g.pop("inFlight")
+        g.pop("pendingOperation", None)
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalRevision", "at", "action", "target",
-                                 "confidence", "observation", "fabricContact") if k in event}
+                                 "confidence", "observation", "fabricContact", "status", "executed",
+                                 "goalOutcome", "parameters") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if "energy" in effect:
         row["energy"] = effect["energy"]
     _record(g, row)
 
 
-def _notice(world, g, origin, status, now, operation=None, placement=None):
-    row = dict(at=now, goalRevision=origin["goalRevision"], observation=status)
+def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started"):
+    row = dict(at=now, goalRevision=origin["goalRevision"], observation=status, status=outcome,
+               executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
     if operation:
-        row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed")
+        row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
+                   parameters=_parameters(operation))
     if placement:
         row["placementFeedback"] = placement
     _record(g, row)
@@ -202,11 +281,18 @@ class _ObservedProvider:
         return self.provider.predict(payload)
 
 
-def _feedback(g):
+def _feedback(rows):
     # Only motor telemetry. No internal dialogue, private notes, identity
     # bindings, images from other apps or linguistic review are exported.
-    return [{k: r[k] for k in ("action", "target", "effect", "changes", "confidence", "ordinal", "placementFeedback") if k in r}
-            for r in g["recent"] if "action" in r]
+    steps = []
+    for r in rows:
+        item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
+                                 "confidence", "changes", "placementFeedback") if k in r}
+        device = r.get("deviceEvidence") or {}
+        if device:
+            item["device"] = {k:device[k] for k in ("status", "changed", "before", "after") if k in device}
+        steps.append(item)
+    return steps
 
 
 def step(service, provider=None):
@@ -225,7 +311,7 @@ def step(service, provider=None):
             return "idle"
         if w.s.get("activity"):
             return "body busy"
-        if not motor.readiness(service)["eyeMatchesRoom"]:
+        if not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
             return "awaiting matching eye"
         stamp = (service.epoch, g["id"], g["revision"], w.s["roomRevision"])
     if provider is None:
@@ -237,14 +323,22 @@ def step(service, provider=None):
             return "superseded"
         mixed=hybrid.capture(service,resident=True)
         snap=mixed.get("room")
-        if not snap:return "awaiting matching eye"
+        if not snap and not mixed.get("ui"):
+            return "awaiting matching eye or Android view"
         goal = g["goal"]
-        snap["residentGoal"] = True
-        snap["telemetry"]["previousPhysicalEffects"] = _feedback(g)
-        chart = resident_spatial.view(w.db, w.s["residentMind"], goal)
-        evidence = resident_atlas.focused_evidence(chart)
-        if evidence:
-            snap["telemetry"]["recalledPhysicalEvidence"] = evidence
+        mind = w.s["residentMind"]
+        steps = _feedback(_results(mind, w.device.action_evidence.context(w.s.get("activity"))))
+        mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
+                priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
+                goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
+        chart = {}
+        if snap:
+            snap["residentGoal"] = True
+            snap["telemetry"]["previousPhysicalEffects"] = steps
+            chart = resident_spatial.view(w.db, mind, goal)
+            evidence = resident_atlas.focused_evidence(chart)
+            if evidence:
+                snap["telemetry"]["recalledPhysicalEvidence"] = evidence
         origin = dict(goalId=g["id"], goalRevision=g["revision"], thoughtId=g["thoughtId"])
         if g.get("intentionId"):
             origin["intentionId"] = g["intentionId"]
@@ -253,7 +347,7 @@ def step(service, provider=None):
     try:
         selected, _ = hybrid.select(advisor,mixed,goal)
         operation=selected.get("operation") if selected.get("domain")=="room" else (
-            None if selected.get("target") in ("none","done") else dict(action="phone",target=selected["target"],input=selected["input"],view=selected.get("view")))
+            None if selected.get("target") in ("none","done","unavailable") else dict(action="phone",target=selected["target"],input=selected["input"],view=selected.get("view")))
     except Superseded:
         return "superseded"
     except motor.PlacementFeedback as rejection:
@@ -268,7 +362,7 @@ def step(service, provider=None):
         if not _current(service, stamp):
             return "superseded"
         now = time.time()
-        if motor.geometry(motor.facts(w, now)) != motor.geometry(snap["facts"]):
+        if snap and motor.geometry(motor.facts(w, now)) != motor.geometry(snap["facts"]):
             return "scene changed"
         g["mapStatus"] = advisor.status
         if advisor.selection is not None:
@@ -279,12 +373,19 @@ def step(service, provider=None):
                 origin["attentionEventId"] = advisor.selection
         if operation is None:
             g["state"] = "yielded"
-            _notice(w, g, origin, "No further physical operation selected. Outcome unverified.", now)
+            status, observation = {
+                "none": ("no-action-selected", "No physical operation selected. Outcome unverified."),
+                "done": ("goal-reported-complete", "SenseNova reports completion. Outcome unverified."),
+                "unavailable": ("action-unavailable", "Selected action unavailable. Outcome unverified.")
+            }[selected["target"]]
+            _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status)
             return "yielded"
         android_action=operation.get("action")=="phone"
         available=w.choices(now,room_only=not android_action)
         if (operation["action"] not in available or
                 (available[operation["action"]] and operation.get("target") not in available[operation["action"]])):
+            _notice(w, g, origin, "Action no longer available before execution.", now, operation,
+                    outcome="action-unavailable")
             return "scene changed"
         decision = resident_interface.decode({"operation": operation, "intent": goal})
         try:
@@ -323,7 +424,7 @@ def _run(service):
                         and at_start == (g["id"], g["revision"], service.epoch)
                         and previous_fault != (at_start, status)):
                     _notice(w, g, dict(goalId=g["id"], goalRevision=g["revision"],
-                            thoughtId=g["thoughtId"]), status, time.time())
+                            thoughtId=g["thoughtId"]), status, time.time(), outcome="selection-unavailable")
                     previous_fault = (at_start, status)
             delay = min(30., max(1., delay*2))
         service.brain["physicalWorker"] = status

@@ -49,6 +49,10 @@ def resolve(text, ui, task, previous=''):
 
 
 def teach(book, text, package, now):
+    # An explicit credential value is not reusable app guidance. This
+    # applies only to automatic teaching, never the owner's note editor.
+    if re.search(r'\b(?:password|passcode|PIN|verification code)\s*(?:is\s+|[:=]\s*)\S+',text,re.I):
+        return False
     if re.match(r'^(?:please )?(?:search|look up|find|type|post|send|write)\b',text,re.I):
         return False
     if not package or not TEACH.search(text) or SETUP.search(text):

@@ -39,8 +39,11 @@ class CapabilityEffects(unittest.TestCase):
         with patch.object(brain,'_infer',return_value=dict(operation=dict(action='pick_up'))) as infer:
             result=brain.resident_choose(cfg,o)
         args=infer.call_args.args
-        self.assertEqual(args[3]['available'],o['available'])
-        self.assertEqual(args[3]['capabilityEffects'],resident_interface.capability_effects(o['available']))
-        self.assertEqual(args[0]['response_format']['json_schema']['schema'],resident_interface.schema(o['available'],args[3]))
+        # The world offers physical operations. The resident adds its native
+        # cognitive operations before generating both descriptions and schema.
+        offered=dict(o['available'],think=[],context_lookup=[])
+        self.assertEqual(args[3]['available'],offered)
+        self.assertEqual(args[3]['capabilityEffects'],resident_interface.capability_effects(offered))
+        self.assertEqual(args[0]['response_format']['json_schema']['schema'],resident_interface.schema(offered,args[3]))
         self.assertEqual(result['action'],'pick_up')
         self.assertIn('phoneHeld becomes true',args[3]['capabilityEffects']['pick_up'][1])

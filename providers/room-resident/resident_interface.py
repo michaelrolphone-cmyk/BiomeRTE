@@ -20,7 +20,7 @@ def obj(props,required=()):
 ROOM_EFFECTS={
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
     'think':('Consider or reflect without a physical operation.','No physical action or delivery claimed.'),
-    'context_lookup':('Recall an exact local reference: message:<id>, continuity:<id>, intention:<id>, request:<id>, memory:<id>, experience:<id>, operation:<id> or catalog:message:<afterId>/catalog:memory:<afterId> (start at 0, use nextAfter for more).','Returns the actual original local record; no external action.'),
+    'context_lookup':('Read a detailLookup reference or next page, message:<id>, continuity:<id>, intention:<id>, request:<id>, memory:<id>, experience:<id>, operation:<id> or catalog:message:<afterId>/catalog:memory:<afterId> (start at 0, use nextAfter for more).','Returns the actual original local record; no external action.'),
     'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
     'review_progress':('Compare intended outcomes with actual effects and consider alternatives.','An advisory critical assessment is shared with other thoughts; no physical action or approval is needed.'),
     'sleep':('Rest while lying down.','Energy and clock change.'),
@@ -29,7 +29,7 @@ ROOM_EFFECTS={
     'sit':('Approach the bed if needed and sit, or sit up from lying. No target.','Posture is sitting.'),
     'stand':('Stand up from sitting. No target.','Posture is standing.'),
     'lie':('Lie down on the bed. No target.','Posture is lying.'),
-    'pick_up':('Approach and retain the phone in a hand. No target.','A successful physical grasp makes phoneHeld true, allowing native Android input when connected.'),
+    'pick_up':('Approach and retain the phone in a hand. No target.','On a successful grasp phoneHeld becomes true. Native Android input also needs a live connection.'),
     'put_down':('Place and release the held phone. No target.','phoneHeld becomes false; phone placement changes and resident Android input is no longer physically available.'),
     'grasp_fabric':('Pinch a material point [u,v] on the quilt with an articulated hand.','A renderer-measured cloth grip or a missed reach.'),
     'move_fabric':('Move a held patch of cloth continuously towards [x,y,z] metres.','Measured hand and fabric position.'),
@@ -162,8 +162,7 @@ def schema(available,observation):
         elif action=='express':
             channels=look['faceChannels']['properties']
             face=obj({'channel':enum(channels),'value':{'type':'number'}},['channel','value'])
-            for target in targets:
-                add(action,[target],{'expressionStrength':look['expressionStrength'],'faceChannels':{'type':'array','items':face,'minItems':1}},())
+            add(action,targets,{'expressionStrength':look['expressionStrength'],'faceChannels':{'type':'array','items':face,'minItems':1}},())
         elif action in ('apply','remove'):
             areas=look['makeupLayers']['properties']
             layer=obj({'area':enum(areas),'color':STR,'amount':{'type':'number','minimum':0,'maximum':1}},['area','color','amount'])

@@ -1044,6 +1044,8 @@ class World:
                         rows=self.db.execute("SELECT id,title,kind,archived FROM vault_notes WHERE id>? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id) ORDER BY id",(int(cursor),)).fetchall()
                         items=[dict(id=r[0],title=r[1],kind=r[2],archived=bool(r[3])) for r in rows]
                     record=dict(namespace=namespace,items=items,totalCount=len(items),nextAfter=None,remainingCount=0)
+                    if namespace=='memory':
+                        record['meaning']='Author categories only. Retrieve memory:<id> for source, date and evidence status.'
             elif kind=='continuity':record=resident_continuity.lookup(mind,ident)
             elif kind=='intention':
                 if ident in wm.get('intentions',{}):
@@ -1052,8 +1054,13 @@ class World:
                 record={key:deepcopy(wm.get(key,{}).get(ident)) for key in ('inputs','requestReports','requestNotes')}
                 if not any(record.values()):record=None
             elif kind=='memory' and ident.isdecimal():
-                row=self.db.execute("SELECT id,title,kind,body,stamp,archived FROM vault_notes WHERE id=? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id)",(int(ident),)).fetchone()
-                if row:record=dict(id=row[0],title=row[1],kind=row[2],note=row[3],time=row[4],archived=bool(row[5]))
+                row=self.db.execute("SELECT id,stamp,archived FROM vault_notes WHERE id=? AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id)",(int(ident),)).fetchone()
+                if row:
+                    note=self.vault._get(row[0],-1,include_archived=True)
+                    record=dict(vault.model_note(note),time=row[1],archived=bool(row[2]),
+                                links=note['links'],backlinks=note['backlinks'],sources=note['sources'],
+                                relatedEventIds=note['experienceRefs'],unresolvedRefs=note['unresolvedRefs'],
+                                meaning='Sources describe past measurements. Related IDs include previous revisions. Check experience:<id> for the original.')
             elif kind=='experience' and ident.isdecimal():
                 row=self.db.execute("SELECT seq,body FROM resident_experience_events WHERE seq=?",(int(ident),)).fetchone()
                 if row:record=dict(json.loads(row[1]),id=row[0])
@@ -2190,13 +2197,15 @@ class World:
                 if self.owner_read()!=task.get('request') or p['conversation'] and p['conversation'][-1]['from']=='resident':
                     p['conversation']=[m for m in p['conversation'] if m['id']!=task.get('request')]
                 if app_notes.SETUP.search(p['intent']):p['intent']=''
-            p['memories']=self.vault.recall(query)
             if getattr(self,'autonomous_resident',False):
-                # Preserve selected relevance order, expose remaining active
-                # memory as candidate detail for real token-budget projection.
-                included={x['id'] for x in p['memories']}
-                for row in self.db.execute("SELECT id,title,kind,body FROM vault_notes WHERE archived=0 AND NOT EXISTS(SELECT 1 FROM app_guides WHERE note_id=vault_notes.id) ORDER BY stamp DESC,id DESC"):
-                    if row[0] not in included:p['memories'].append(dict(id=row[0],title=row[1],kind=row[2],note=row[3]))
+                # Use current cues first. Other notes remain accessible through
+                # explicit recall, graph edges, and the paged memory catalogue.
+                incoming=' '.join(m.get('text','') for m in reversed(p['incomingMessages']))
+                attention=(self.s.get('residentMind') or {}).get('spatialAttention') or {}
+                query=' '.join([incoming,attention.get('topic') or '',query,package or '']).strip()
+                p['memories']=self.vault.relevant(query)
+            else:
+                p['memories']=self.vault.recall(query)
             here=min(layout,key=lambda n:math.hypot(layout[n][0]-p['x'],layout[n][1]-p['z']))
             p['near']=here
             p['waitingForReply']=bool(p['conversation'] and p['conversation'][-1]['from']=='resident' and not p['unread'])

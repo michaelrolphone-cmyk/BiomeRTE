@@ -16,7 +16,7 @@ BODY=("x","z","yaw","distance","posture","energy","outfit","hair","hairSet","mak
       "phoneLocation","phoneAccess","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
 GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLayers","expression",
           "faceChannels","joints","jointAngles","jointOffsets","nativeBodyPose","nativeBodyPosture","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
-TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","error"}
+TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","error"}
 
 def is_room_action(action):
     return isinstance(action,str) and action not in OUTSIDE and (action in interface.ROOM_EFFECTS or action in interface.ROOM_VARIANT_EFFECTS)
@@ -209,9 +209,11 @@ def select(provider,snapshot,goal,arguments=None):
     first="Your ongoing physical goal: " if resident else "Owner's manual room command: "
     prefix="Your ongoing physical goal: " if resident else "Owner command: "
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
-    options.append(_option({"action":None},"No applicable physical operation, or requested effect already observed. Do not pick an unrelated action."))
-    operation=choose(provider,snapshot,first+goal+"; select the native physical action that directly advances it.",options,stages)
+    options.append(_option({"action":None},"No applicable physical operation. Goal completion is not established."))
+    options.append(_option({"action":None,"done":True},"The observed scene supports the entire requested outcome. No further action."))
+    operation=choose(provider,snapshot,first+goal+"; select the native physical action that advances it, including a needed prerequisite. Rely on the actual scene.",options,stages)
     action=operation["action"]
+    if operation.get("done"):stages[-1]["reportedComplete"]=True
     if action is None:return None,stages
     targets=available[action]
     if targets:
@@ -303,6 +305,8 @@ def run(service,key,provider):
         update(world,key,status="evaluating",before=snapshot["facts"],eyeObservation=snapshot["telemetry"]["eyeObservation"])
         operation,stages=select(provider,snapshot,row["command"],row.get("arguments"))
         if operation is None:
+            if stages and stages[-1].get("reportedComplete"):
+                return update(world,key,status="goal-reported-complete",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova reports completion. No physical action taken. Outcome unverified.")
             return update(world,key,status="no-action-selected",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova chose no physical action; command completion is not independently established.")
         with world.lock,world.db:
             # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.

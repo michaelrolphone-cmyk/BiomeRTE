@@ -115,7 +115,12 @@ def capture(service,now=None,*,resident=False):
         activity=world.s.get("activity") or {}
         if activity.get("action")=="phone":raise ValueError("An existing native Android input is active")
         ui,frame,meta=_meta(service,now)
-        result={"meta":meta}
+        result={"meta":meta,"residentGoal":resident}
+        if resident:
+            # A matched image from before the bridge receipt cannot inform
+            # the next input. Keep independent room capabilities available.
+            receipt=world.device.action_evidence.current or {}
+            native_busy = native_busy or (ui.get("observedAt") or 0) < (receipt.get("receiptAt") or 0)
         # Room and Android are independent observed resources. Holding the
         # phone supplies a new capability; it does not replace bodily choices.
         eye=motor.readiness(service,now)
@@ -125,7 +130,7 @@ def capture(service,now=None,*,resident=False):
             result["room"]=room
         if resident_phone.held(world.s) and meta["matched"] and not native_busy:
             result.update(ui=deepcopy(ui),frame=bytes(frame))
-        if "room" not in result and "ui" not in result:
+        if not resident and "room" not in result and "ui" not in result:
             raise ValueError("No current matched physical view or physically available authenticated Android viewport")
         return result
 
@@ -144,7 +149,7 @@ def options(ui):
         if verb=="compose":continue
         value=deepcopy(entry)
         result.append(_option(value,label))
-    result.extend([_option(dict(verb="done",index=-1),"Visible evidence establishes the entire owner goal is completed; no physical input."),
+    result.extend([_option(dict(verb="done",index=-1),"Visible evidence establishes the entire goal is completed; no physical input."),
                    _option(dict(verb="none",index=-1),"No physical input is appropriate on this observed screen; goal completion is not established.")])
     return result
 
@@ -170,13 +175,22 @@ def arguments(verb,ui,goal):
         packages=apps if verb=="open" else [x for x in catalog if x not in apps] if verb=="install" else list(dict.fromkeys([*apps,*catalog]))
         values.extend(_option({"package":x},f"{verb} exact package {x}") for x in packages)
     if verb in ("store","type","replace"):
-        values.extend(_option({"text":x},f"Exact owner-supplied literal {x}") for x in text_candidates(goal))
+        values.extend(_option({"text":x},f"Exact literal from the goal {x}") for x in text_candidates(goal))
     if verb=="browse":
         for value in re.findall(r"https://[^\s<>]+",goal):
             try:clean=pc.clean_input("browse",{"url":value.strip('.,!?;')},ui)
             except ValueError:continue
-            values.append(_option(clean,"Exact owner-supplied public URL "+clean["url"]))
+            values.append(_option(clean,"Exact public URL from the goal "+clean["url"]))
     return values
+
+
+def inventory(ui,goal):
+    """Exact relevant package names only. A text search cannot certify absence."""
+    terms=set(re.findall(r"[^\W_]+",goal.casefold()))
+    def matches(field):
+        return [package for package in ui.get(field,()) if terms.intersection(re.findall(r"[^\W_]+",package.casefold()))]
+    return dict(launcherMatches=matches("apps"),installerMatches=matches("catalog"),
+                meaning="Package words matching the goal. Installer entries are not installation evidence. A name miss is inconclusive.")
 
 
 def payload(snapshot,question,kind="bbox"):
@@ -186,11 +200,12 @@ def payload(snapshot,question,kind="bbox"):
     controls=[{k:n[k] for k in ("label","hint","bounds","x","y","clickable","editable","focused","selected","checked") if k in n} for n in ui.get("nodes",[])]
     body["state"]={"observedViews":body["state"]["observedViews"],"android":{"package":ui.get("package"),"view":ui["view"],"controls":controls},
                    "goalEpisode":snapshot.get("goalEpisode"),"phoneAccess":snapshot["meta"].get("phoneAccess")}
+    if snapshot.get("inventory"):body["state"]["android"]["inventory"]=snapshot["inventory"]
     return body
 
 
 def choose(provider,snapshot,question,values,stages):
-    if not values:raise ValueError("No genuine literal native input options in the owner goal/observation")
+    if not values:raise ValueError("No literal native input options in the goal or observation")
     while True:
         candidates={r["id"]:r for r in values}
         body=payload(snapshot,question,"choice")
@@ -243,7 +258,7 @@ def choose_domain(provider,snapshot,goal,stages):
     body["state"]={"observedViews":body["state"]["observedViews"],
                    "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
                    "roomCapabilities":resident_interface.capability_effects(room["available"]),
-                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui)},
+                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory")},
                    "goalEpisode":snapshot.get("goalEpisode")}
     options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
              _option({"domain":"android"},"Choose an actual Android touch, key or app control while the phone is held."),
@@ -259,29 +274,46 @@ def choose_domain(provider,snapshot,goal,stages):
 
 
 def select(provider,snapshot,goal):
+    if snapshot.get("ui"):snapshot["inventory"]=inventory(snapshot["ui"],goal)
     stages=[];domain=choose_domain(provider,snapshot,goal,stages)
     if domain in ("none","done"):return dict(target=domain),stages
     if domain=="room":
         room=snapshot["room"]
-        room["telemetry"]["goalEpisode"]=snapshot.get("goalEpisode")
+        # The room-only resident trace is already in previousPhysicalEffects.
+        if not snapshot.get("residentGoal"):room["telemetry"]["goalEpisode"]=snapshot.get("goalEpisode")
         operation,physical_stages=motor.select(provider,room,goal)
+        if not operation and physical_stages and physical_stages[-1].get("reportedComplete"):
+            return dict(target="done"),stages+physical_stages
         return (dict(domain="room",operation=operation) if operation else dict(target="none")),stages+physical_stages
     ui=snapshot["ui"]
-    question=("Owner goal: "+goal+". Select the next genuinely available Android action from this actual screen. "
-              "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. "
+    resident=snapshot.get("residentGoal")
+    prefix=("Resident's desired outcome: " if resident else "Owner goal: ")+goal
+    scope=("Use observed prerequisites and prior effects. Do not repeat input solely because confirmation is missing. "
+           "This worker cannot purchase, log in, post or message. " if resident else
+           "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
+    question=(prefix+". Select the next genuinely available Android action from this actual screen. "+scope+
               "Choose completion only when the visible effect supports the entire goal.")
     entry=choose(provider,snapshot,question,options(ui),stages);verb=entry["verb"]
     if verb in ("none","done"):return dict(target=verb),stages
     index=entry.get("index",-1)
     if verb in ("open","install","store","type","replace","browse"):
-        data=choose(provider,snapshot,"Owner goal: "+goal+". Select the exact available literal input for "+verb+".",arguments(verb,ui,goal),stages)
+        values=arguments(verb,ui,goal)
+        if resident and not values:
+            return dict(target="unavailable", attempt=dict(action="phone",target=verb),
+                        reason="No eligible literal or package for the selected Android action."),stages
+        data=choose(provider,snapshot,prefix+". Select the exact available literal input for "+verb+".",values,stages)
     elif verb in pc.TOUCH and index<0:
-        data=ground(provider,snapshot,"Owner goal: "+goal+". Ground the next "+verb+" precisely on the observed Android screenshot.",verb=="swipe",stages)
+        data=ground(provider,snapshot,prefix+". Ground the next "+verb+" precisely on the observed Android screenshot.",verb=="swipe",stages)
     else:data={}
     if index>=0:data,binding=pc.direct_action_input(ui,entry,data)
     else:
         data=pc.clean_input(verb,data,ui);binding=None
-    safe_operation(ui,verb,data)
+    try:
+        safe_operation(ui,verb,data)
+    except ValueError as exc:
+        if not resident:raise
+        return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
+                    reason=str(exc)),stages
     return dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0)),stages
 
 

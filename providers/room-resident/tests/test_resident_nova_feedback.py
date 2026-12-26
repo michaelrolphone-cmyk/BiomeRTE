@@ -1,0 +1,147 @@
+"""Offline paired handset and world, using the native receipt paths."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+import resident_nova as nova
+import resident_working_memory
+import sensenova_android as android
+from world import World
+
+
+class Delegation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = 100.
+        for module in (nova, android):
+            clock = patch.object(module, "time", SimpleNamespace(time=lambda:self.now))
+            clock.start()
+            self.addCleanup(clock.stop)
+        self.w = World(Path(tmp.name)/"room.sqlite", self.now, portrait=True, silk=True)
+        self.addCleanup(self.w.db.close)
+        self.w.autonomous_resident = True
+        self.w.s["phoneHeld"] = True
+        self.w.device.attach("isolated-handset")
+        self.mind = self.w.s.setdefault("residentMind", {})
+        screen = io.BytesIO()
+        Image.new("RGB", (240, 320), "gray").save(screen, "JPEG")
+        self.s = SimpleNamespace(world=self.w, data=Path(tmp.name), epoch=0, stop=threading.Event(),
+                                 brain={}, screen=screen.getvalue(), eye=None)
+        self.ui = dict(device="play", package="org.sample.reader", apps=["org.sample.reader"],
+                       catalog=["org.sample.puzzle"], internet=True, physical=False, sensitive=False,
+                       view="a"*64, surface="c"*64, blocked="", bridgeInstance="isolated-handset",
+                       nodes=[dict(label="Explore", clickable=True, x=250, y=350, bounds=[50, 150, 450, 550])])
+        self.pair(self.ui)
+        self.calls = []
+
+    def pair(self, ui):
+        self.now += 1
+        now = self.now
+        out = self.w.handset(ui, now)
+        self.s.screen_at = now
+        self.s.screen_view = ui["view"]
+        android.observe(self.s, now, ui)
+        return out["command"]
+
+    def view(self):
+        return nova.view(self.mind, self.now, None, self.w.device.action_evidence.context(self.w.s.get("activity")))
+
+    def delegate(self, goal, intention=None):
+        with self.w.lock, self.w.db:
+            nova.apply(self.w, {"goal":goal}, {"novaGoal":self.view()}, "thought", self.now, intention)
+            self.w.persist()
+
+    def choose(self, prefix):
+        def predict(payload):
+            self.calls.append(payload)
+            answers = {}
+            for key, question in payload["questions"].items():
+                criteria = question["criteria"]
+                answers[key] = dict(choice=next(k for k,v in criteria.items() if v.startswith(prefix)))
+            return {"answers":answers}
+        return nova.step(self.s, SimpleNamespace(predict=predict))
+
+    def test_android_without_room_eye_then_receipt_change_and_yield(self):
+        self.delegate("Explore the puzzle collection")
+        self.assertEqual(self.choose("tap #"), "started")
+        body = self.calls[-1]
+        self.assertNotIn("Owner goal", json.dumps(body))
+        inventory = body["state"]["android"]["inventory"]
+        self.assertEqual(inventory["launcherMatches"], [])
+        self.assertEqual(inventory["installerMatches"], ["org.sample.puzzle"])
+        self.assertEqual(self.view()["pendingOperation"]["parameters"], {"x":250, "y":350})
+        cmd = self.pair(self.ui)
+        self.assertEqual(cmd["input"], {"x":250, "y":350})
+        self.now += 1
+        self.w.ack({"id":cmd["id"], "ok":True}, self.now)
+        accepted = self.view()["latest"]
+        self.assertTrue(accepted["executed"])
+        self.assertEqual(accepted["effect"], "unknown")
+        self.assertEqual(accepted["goalOutcome"], "unverified")
+        # No re-use of a frame which predates input confirmation.
+        self.assertIn("awaiting", self.choose("tap #"))
+        self.assertEqual(len(self.calls), 1)
+        changed = dict(self.ui, view="b"*64, nodes=[dict(label="Collections", x=500, y=760, clickable=True)])
+        self.assertIsNone(self.pair(dict(changed, afterReceipt="different")))
+        self.assertEqual(self.view()["latest"]["effect"], "unknown")
+        self.assertIsNone(self.pair(dict(changed, afterReceipt=cmd["id"])))
+        self.assertEqual(self.view()["latest"]["effect"], "post-input change observed")
+        self.assertEqual(self.choose("No physical input"), "yielded")
+        prior = self.calls[-1]["state"]["goalEpisode"]["steps"][-1]
+        self.assertEqual(prior["parameters"], cmd["input"])
+        self.assertIn("labels", prior["device"]["changed"])
+        results = self.view()["review"]["results"]
+        self.assertEqual([r["status"] for r in results], ["operation-complete", "no-action-selected"])
+        self.assertFalse(results[-1]["executed"])
+        self.assertEqual(self.choose("tap #"), "idle")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_claim_and_unavailable_are_distinct_from_execution(self):
+        self.delegate("Find the selected article")
+        self.assertEqual(self.choose("Visible evidence"), "yielded")
+        report = self.view()["review"]["results"][-1]
+        self.assertEqual(report["status"], "goal-reported-complete")
+        self.assertFalse(report["executed"])
+        self.assertIn("unverified", report["goalOutcome"])
+        self.delegate("Open the reference")
+        self.assertEqual(self.choose("browse"), "yielded")
+        rejected = self.view()["review"]["results"][-1]
+        self.assertEqual(rejected["status"], "action-unavailable")
+        self.assertEqual(rejected["target"], "browse")
+        self.assertFalse(rejected["executed"])
+        self.assertIsNone(self.pair(self.ui))
+
+    def test_source_bound_revision_without_exporting_private_intention(self):
+        wm = resident_working_memory.get(self.mind)
+        wm["intentions"]["i"] = dict(description="Local private intention", sources=[11])
+        self.delegate("Compare two articles", "i")
+        self.delegate("Check publication years", "i")
+        self.assertEqual(self.view()["originalIntent"], "Local private intention")
+        self.assertEqual(self.view()["sourceMessageIds"], [11])
+        self.assertEqual(self.view()["priorWork"]["goal"], "Compare two articles")
+        self.assertEqual(self.view()["goal"], "Check publication years")
+        self.assertEqual(self.choose("No physical input"), "yielded")
+        self.assertNotIn("Local private intention", json.dumps(self.calls))
+        self.delegate("Arrange the room")
+        self.assertEqual(self.view()["originalIntent"], "Arrange the room")
+
+    def test_room_report_requires_separate_evidence(self):
+        self.w.s["phoneHeld"] = False
+        self.s.eye = self.s.screen
+        self.s.eye_at = self.now
+        self.s.eye_revision = self.w.s["roomRevision"]
+        self.delegate("Rest the brush on the vanity")
+        self.assertEqual(self.choose("The observed scene supports"), "yielded")
+        self.assertEqual(self.view()["review"]["results"][-1]["status"], "goal-reported-complete")
+        self.assertIsNone(self.w.s.get("activity"))
+
+
+if __name__ == "__main__":
+    unittest.main()

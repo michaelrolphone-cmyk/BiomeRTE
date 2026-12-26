@@ -1,5 +1,6 @@
 """Owner-only flight log of Room model HTTP bodies. Never record headers."""
 import base64
+import json
 from contextlib import closing
 from contextvars import ContextVar
 import sqlite3
@@ -22,12 +23,16 @@ def init(db):
         status INTEGER, elapsed INTEGER, error TEXT, request BLOB, response BLOB)""")
 
 
+    db.execute('CREATE TABLE IF NOT EXISTS resident_call_metrics(call_id INTEGER PRIMARY KEY, metrics TEXT)')
+
+
 def trim(db):
     total = 0
     for n, (i, size) in enumerate(db.execute(
             'SELECT id,length(request)+ifnull(length(response),0) FROM model_calls ORDER BY id DESC')):
         total += size
         if n and (n >= LIMIT or total > BUDGET):
+            db.execute('DELETE FROM resident_call_metrics WHERE call_id<=?', (i,))
             db.execute('DELETE FROM model_calls WHERE id<=?', (i,))
             break
 
@@ -84,8 +89,17 @@ def complete(client, req, model, decode):
         raise
     finally:
         if ident is not None:
+            elapsed = round((time.monotonic()-started)*1000)
             write(data, 'UPDATE model_calls SET status=?,elapsed=?,error=?,response=? WHERE id=?',
-                  (status, round((time.monotonic()-started)*1000), error, raw, ident))
+                  (status, elapsed, error, raw, ident))
+            metrics = accounting.get()
+            if metrics is not None:
+                try:
+                    metrics.update(usage(raw,model),executionMs=elapsed,status=status)
+                    write(data,'INSERT OR REPLACE INTO resident_call_metrics VALUES(?,?)',
+                          (ident,json.dumps(metrics,separators=(',',':'))))
+                except Exception as exc:
+                    print('Resident metric unavailable',type(exc).__name__,flush=True)
 
 
 def review(data, query):
@@ -93,10 +107,10 @@ def review(data, query):
         init(db)
         db.row_factory = sqlite3.Row
         if query == {'operation':'model-log'}:
-            rows = db.execute("""SELECT id,started,kind,model,status,elapsed,error,
+            rows = db.execute("""SELECT id,started,kind,model,status,elapsed,error,metrics,
                 length(request) AS inputBytes,length(response) AS outputBytes
-                FROM model_calls ORDER BY id DESC LIMIT ?""", (LIMIT,))
-            return {'calls':[dict(row) for row in rows]}
+                FROM model_calls LEFT JOIN resident_call_metrics ON call_id=id ORDER BY id DESC LIMIT ?""", (LIMIT,))
+            return {'calls':[dict(row,metrics=json.loads(row['metrics'] or 'null')) for row in rows]}
         field = query.get('field')
         ident, offset = query.get('id'), query.get('offset')
         if (field not in ('request','response') or type(ident) != int or
@@ -107,3 +121,25 @@ def review(data, query):
         if not row or row[0] is None:
             return {'missing':True}
         return {'bytes':base64.b64encode(row[0]).decode('ascii')}
+
+# Counts are correlated with the exact HTTP request, including failed calls.
+accounting = ContextVar('room_admission', default=None)
+
+
+def usage(raw, model):
+    data = json.loads(raw or b'{}')
+    counts = data.get('usage') or {}
+    reasoning = (counts.get('completion_tokens_details') or {}).get('reasoning_tokens')
+    if reasoning is None:
+        reasoning = counts.get('reasoning_tokens')
+    source = 'provider' if reasoning is not None else None
+    if reasoning is None and data.get('choices'):
+        msg = data['choices'][0].get('message',{})
+        field = msg.get('reasoning_content',msg.get('reasoning'))
+        if isinstance(field,str):
+            import thought_budget
+            reasoning = thought_budget.count_generated(model,field) if field else 0
+            if reasoning is not None:
+                source = 'tokenized returned field'
+    return dict(inputTokens=counts.get('prompt_tokens'),completionTokens=counts.get('completion_tokens'),
+                reasoningTokens=reasoning,reasoningSource=source)

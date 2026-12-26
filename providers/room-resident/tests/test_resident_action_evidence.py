@@ -38,7 +38,7 @@ class CausalReceipt(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             w=World(Path(t)/'room.sqlite',0,portrait=True)
             try:
-                w.autonomous_resident=True;w.handset(ui(1,FEED),1)
+                w.autonomous_resident=True;w.s['phoneHeld']=True;w.handset(ui(1,FEED),1)
                 uid=w.begin(dict(action='phone',target='tap',view=ui(1,FEED)['view'],input={'x':800,'y':500}),2,resident=True)
                 queued=brain.resident_context(w.observe(2))['androidOperation']
                 self.assertEqual(queued['activeInput']['status'],'selected; not yet dispatched')
@@ -59,7 +59,7 @@ class CausalReceipt(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             w=World(Path(t)/'room.sqlite',0,portrait=True)
             try:
-                w.autonomous_resident=True;w.handset(ui(1,FEED),1)
+                w.autonomous_resident=True;w.s['phoneHeld']=True;w.handset(ui(1,FEED),1)
                 uid=w.begin(dict(action='phone',target='tap',view=ui(1,FEED)['view'],input={'x':800,'y':500}),2,resident=True)
                 self.assertEqual(w.handset(ui(1,FEED),3)['command']['id'],uid)
                 w.ack({'id':uid,'ok':False,'inputStarted':False,'error':'Foreground changed before input'},4)

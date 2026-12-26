@@ -12,7 +12,7 @@ import traceback
 # Reset saved knowledge, not trained skills or the physical world.
 CATEGORIES = ('notes', 'conversation', 'thoughts', 'logs', 'context')
 NOTE_TABLES = ('app_guides', 'memories', 'vault_links', 'vault_files',
-               'vault_retired', 'vault_fts', 'vault_unresolved_refs', 'vault_notes')
+               'vault_retired', 'vault_fts', 'vault_unresolved_refs', 'vault_provenance', 'vault_notes')
 TABLES = NOTE_TABLES + ('messages', 'journal', 'receipts')
 THOUGHT_KEYS = ('lastStarted', 'lastOutcome', 'lastRoomOutcome', 'phoneTask', 'photoSource',
                 'pendingReview', 'residentMind', 'residentSubmissionHistory', 'residentPendingAndroid',
@@ -43,7 +43,11 @@ def clear_history(data, selected=None):
         if 'conversation' in chosen: tables.extend(('messages','room_reply_links','room_message_provenance','room_perception','room_perception_legacy','room_operation_receipts'))
         if 'thoughts' in chosen: tables.append('receipts')
         if 'notes' in chosen or 'thoughts' in chosen: tables.extend(('resident_experience_skill_links','resident_experience_events'))
-        if 'logs' in chosen: tables.extend(('journal','model_calls'))
+        if 'thoughts' in chosen and 'notes' not in chosen:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='vault_provenance'").fetchone():
+                db.execute("UPDATE vault_provenance SET refs='[]'")
+                db.execute('UPDATE vault_files SET dirty=1')
+        if 'logs' in chosen: tables.extend(('journal','model_calls','resident_call_metrics'))
         for name in tables:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(name,)).fetchone():
                 continue

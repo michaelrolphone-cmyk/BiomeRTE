@@ -316,8 +316,14 @@ def recall(book,ui):
     related=[dict(id=n['id'],title=n['title'],note=n['note'][:220])
              for n in relevant if n['id'] not in used and not book.db.execute(
                  'SELECT 1 FROM app_guides WHERE note_id=?',(n['id'],)).fetchone()][:2]
-    return dict(criteria=criteria[:4],feedback=feedback[:3]+more_feedback,
+    result=dict(criteria=criteria[:4],feedback=feedback[:3]+more_feedback,
                 experience=experience[:2]+more_experience,related=other_notes+related)
+    for group in result.values():
+        for item in group:
+            record=book._get(item['id'])
+            if record:
+                item.update({key:record[key] for key in ('source','status','when')})
+    return result
 
 
 def record_feedback(book,message,now):

@@ -4,8 +4,10 @@ from copy import deepcopy
 
 import resident_experience as experience
 import resident_interface
+import resident_nova
 import resident_spatial
 import resident_working_memory
+import vault
 
 
 ACTIONS = {'think': [], 'review_experience': [], 'memory': ['save', 'revise', 'recall', 'archive']}
@@ -26,7 +28,13 @@ Return one JSON object with operation {action: think, review_experience or memor
 include a reflection or leave a continuityNote for your waking self. For memory set target to save, revise, recall or
 archive and supply note. Save with body and optional title, kind (fact, skill, person,
 preference, goal, project, episode), links to notebook IDs and experienceRefs to history
-event IDs. Revise by id with the corrected body. Recall by query or id. Never store
+event IDs. A link locates evidence. It does not validate a conclusion. Notes and skill
+suggestions are interpretations. Only a single measured field in exact field=JSON
+form with a matching event is classified as a historical measurement. Write naturally
+when exploring a possibility. Look for exceptions and surprising changes across the
+day. Separate what might work in another situation from what was observed here.
+Revise by id with the corrected body and relevant sources. Recall by query or id.
+Use memory recall with experienceRefs to revisit earlier daytime evidence. Never store
 passwords, codes, account identifiers, raw messages or screen contents.
 Pages are for coverage. You choose your subject. By default another page follows if
 there is more evidence, and recall returns to this page. Set review to stay for another
@@ -40,6 +48,17 @@ def progress(mind, night):
     return dict(id=night['id'], start=night['start'], through=0, pages=0)
 
 
+def _event(seq, event):
+    row = resident_spatial._record(seq, event)
+    for key in ('status', 'ok', 'feedback', 'error', 'inputStarted'):
+        if isinstance(event.get(key), (str, int, float)):
+            row[key] = event[key]
+    fields = experience.observed_fields(event)
+    if fields:
+        row['measured'] = fields
+    return row
+
+
 def _page(db, night, after, budget):
     # Sequence order is stable across restarts, including late-arriving receipts.
     # Filter on occurrence time so tonight's own conclusions never feed this scan.
@@ -51,10 +70,7 @@ def _page(db, night, after, budget):
     used = 0
     for seq, body in rows:
         event = json.loads(body)
-        row = resident_spatial._record(seq, event)
-        for key in ('status', 'ok', 'feedback', 'error', 'inputStarted'):
-            if isinstance(event.get(key), (str, int, float)):
-                row[key] = event[key]
+        row = _event(seq, event)
         size = len(experience.encode(row).encode())
         if events and used + size > budget:
             break
@@ -67,7 +83,8 @@ def _page(db, night, after, budget):
 
 def _outcome(event):
     row = {k: deepcopy(event[k]) for k in ('operation','goalId','goalRevision','at','action',
-           'target','confidence','observation','effect','changes','ordinal','physicalEffect') if k in event}
+           'target','confidence','observation','effect','changes','ordinal','physicalEffect',
+           'status','executed','goalOutcome','deviceEvidence') if k in event}
     if 'effect' not in row:
         measured = experience.physical_effect(event)
         if measured:
@@ -93,12 +110,14 @@ def nova_context(world, worker=None, compute=None, *, since=None):
     if not g.get('id') or not g.get('goal'):
         return None
     summary = {k: deepcopy(g[k]) for k in ('id','revision','state','expectedEffect',
-               'updated','inFlight','outcomes','measurements') if k in g}
+               'updated','inFlight','outcomes','measurements','sourceMessageIds') if k in g}
+    if g.get('originalIntent') and g['originalIntent']!=g['goal']:
+        summary.update(originalIntent=g['originalIntent'],intentSource=g.get('intentSource'))
     summary.update(instruction=g['goal'], worker=worker or 'No current worker status observed',
                    physicalAvailable=False, meaning='Last activity: retrospective, not an ongoing assignment. A yield or changed state is not verified accomplishment.')
     if isinstance(compute, dict):
         summary['compute'] = {k:compute[k] for k in ('status','summary') if isinstance(compute.get(k),str)}
-    recent = g.get('recent') or []
+    recent = resident_nova._results(world.s.get('residentMind') or {})
     if recent:
         summary['latest'] = dict(_outcome(recent[-1]), goalId=g['id'])
     summary['review'] = {k:g[k] for k in ('reportedThrough','lastReportAt') if k in g}
@@ -123,17 +142,28 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     saved = progress(mind, night)
     experience.flush(world.db, world.s)
     page = _page(world.db, night, saved['through'], capacity)
-    query = saved.get('reflection') or mind.get('focus', '')
-    notes = [{k:n[k] for k in ('id', 'title', 'kind', 'note', 'links') if k in n}
-             for n in world.vault.recall(query)]
-    skills = [experience.skill_sources(world.db, s) for s in world.vault.learning_skills(query)]
+    # The page, not the final waking goal, should cue retrieval. Include both
+    # earlier interpretations and observed outcomes when reconsidering a topic.
+    cues = [str(row[k]) for row in page['events'] for k in ('target','action','intent','observedApp','measured','observation')
+            if row.get(k)]
+    query = ' '.join([*cues,saved.get('reflection') or '']).strip() or mind.get('focus','')
+    recalled = world.vault.relevant(query,capacity//8)
+    notes = [dict(vault.model_note(n), links=[edge['id'] for edge in n['links']]) for n in recalled]
+    seen = {n['id'] for n in notes}
+    skills = [n for n in world.vault.learning_skills(query) if n['id'] not in seen]
     result = dict(metadata, available=ACTIONS, history=page, notebook=notes, learnedSkills=skills,
                   residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
-                  priorReview=saved, wakingThoughts={k:mind[k] for k in
+                  priorReview=deepcopy(saved), wakingThoughts={k:mind[k] for k in
                       ('focus', 'attentions', 'goals', 'reflection') if k in mind})
     delegated = nova_context(world, nova_status, nova_compute, since=night['previousEnd'])
     if delegated:
         result['lastThingBeingWorkedOn'] = delegated
+    if saved.get('recallEvents'):
+        # A lookup does not advance the coverage cursor or consult live senses.
+        rows=world.db.execute("SELECT seq,body FROM resident_experience_events WHERE seq IN "
+                              "(SELECT value FROM json_each(?)) AND json_extract(body,'$.at')<? ORDER BY seq",
+                              (experience.encode(saved['recallEvents']),night['start']))
+        result['recalledEvents']=[_event(seq,json.loads(body)) for seq,body in rows]
     return result
 
 
@@ -162,12 +192,12 @@ def trim(context):
         return True
     for key in ('lastObservedEffect','latest'):
         row = delegated.get(key) or {}
-        for field in ('changes','physicalEffect'):
+        for field in ('changes','physicalEffect','deviceEvidence'):
             if field in row:
                 row.pop(field)
                 delegated['detailOmitted'] = True
                 return True
-    for obj, fields in ((delegated,('instruction','expectedEffect')),
+    for obj, fields in ((delegated,('instruction','expectedEffect','originalIntent')),
                         (delegated.get('latest') or {},('observation',)),
                         (delegated.get('lastObservedEffect') or {},('observation',))):
         for field in fields:
@@ -178,11 +208,14 @@ def trim(context):
                 return True
     history = context['history']
     rows = history['events']
+    if delegated:
+        context.pop('lastThingBeingWorkedOn')
+        return True
     if len(rows) > 1:
         del rows[len(rows)//2:]
         history['more'] = True
         return True
-    for key in ('notebook', 'learnedSkills', 'wakingThoughts'):
+    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents'):
         if context.get(key):
             if isinstance(context[key], list):
                 del context[key][len(context[key])//2:]
@@ -216,14 +249,22 @@ def apply(world, decision, observation, ticket, now):
         raise ValueError('Only reflection and notebook work are available while asleep')
     thought = dict(id=ticket, depth='deep', attention='Sleep review', at=now, action=action,
                    intent=str(decision.get('intent', ''))[:220], result='reflection')
-    if action == 'memory' or decision.get('note') or decision.get('remember'):
-        result = world.vault.apply(decision, now)
+    note = decision.get('note') or {}
+    event_ids = note.get('experienceRefs') if isinstance(note,dict) else None
+    requested = [x for x in event_ids if type(x) is int and 0<x<2**63] if isinstance(event_ids,list) else []
+    recall = action == 'memory' and target == 'recall'
+    if recall and requested and not (note.get('query') or note.get('id') or note.get('title')):
+        thought.update(result='experience lookup')
+    elif action == 'memory' or note or decision.get('remember'):
+        result = world.vault.apply(decision, now, writer='sleep review')
         experience.link_note(world.db, result, decision.get('note'))
         thought.update(result='memory operation', feedback=result)
     reflection = decision.get('reflection')
     if isinstance(reflection, str) and reflection.strip():
         mind['reflection'] = reflection
-        world.vault.episode('Sleep reflection', reflection, now)
+        # Keep subjective reflection in the thought record. Only intentional
+        # notebook operations should create entries during consolidation.
+        thought['reflection'] = reflection
     note = decision.get('continuityNote')
     if isinstance(note, str):
         resident_working_memory.merge_shared(mind, {'continuityNote':note.strip()}, observation, ticket, now)
@@ -231,6 +272,9 @@ def apply(world, decision, observation, ticket, now):
     stay = choice == 'stay' or (not choice and action == 'memory' and target == 'recall')
     state = dict(saved, updated=now, feedback=thought.get('feedback', thought['result']),
                  finished=choice == 'rest' or (not stay and not page['more']))
+    state.pop('recallEvents',None)
+    if recall and requested:
+        state['recallEvents']=requested
     if not stay:
         if page['events']:
             state['through'] = page['events'][-1]['id']

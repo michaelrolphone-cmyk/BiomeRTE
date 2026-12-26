@@ -1,7 +1,7 @@
 """Resident-directed, local attention over the real experience journal.
 
-Signed feature hashing gives a sparse 128-dimensional first representation,
-not a pretrained language encoder. Selections learn cue -> episode associations.
+Signed feature hashing gives a sparse 128-dimensional first representation.
+Exact terms, observed relationships and resident feedback refine retrieval.
 Similarity and learned associations only change the view. They never bind people,
 dispatch operations, classify success or choose an objective.
 
@@ -18,6 +18,8 @@ _EVENTS = 'resident_spatial_events'
 _BINS = 'resident_spatial_bins'
 _TERMS = 'resident_spatial_terms'
 _LINKS = 'resident_spatial_links'
+_TRACE = 'resident_spatial_trace'
+_IDENTITIES = ('goalId', 'intentionId', 'thoughtId')
 _STATE = 'spatialAttention'
 
 
@@ -37,7 +39,7 @@ def schema_fields():
 def reset(db, mind):
     """Drop derived data, even on databases predating this feature."""
     mind.pop(_STATE, None)
-    for name in (_LINKS, _TERMS, _BINS, _EVENTS):
+    for name in (_TRACE, _LINKS, _TERMS, _BINS, _EVENTS):
         if db.execute('SELECT 1 FROM sqlite_master WHERE type="table" AND name=?', (name,)).fetchone():
             db.execute('DELETE FROM ' + name)
 
@@ -71,9 +73,14 @@ def _record(seq, event):
             'intentionId', 'thoughtId', 'intent', 'expectedEffect', 'outcome',
             'observation', 'confidence', 'observedApp')
     item = {k: row[k] for k in keys if isinstance(row.get(k), (str, int, float))}
-    for k in ('source', 'from', 'actor', 'actorId', 'messageId', 'channel', 'goalId', 'goalRevision', 'attentionEventId'):
+    for k in ('source', 'from', 'actor', 'actorId', 'messageId', 'channel', 'goalId', 'goalRevision',
+              'attentionEventId', 'status', 'goalOutcome'):
         if isinstance(event.get(k), (str, int, float)):
             item[k] = event[k]
+    if 'executed' in event and (type(event['executed']) is bool or event['executed'] is None):
+        item['executed'] = event['executed']
+    if 'screenChange' in row:
+        item['screenChange'] = row['screenChange']
     if 'physicalEffect' in row:
         effect = row['physicalEffect']
         item['physicalEffect'] = {'status': effect['status'], 'changes': effect['changes']}
@@ -96,6 +103,30 @@ def _episode(seq, obj):
     return 'event:' + str(seq)
 
 
+def _trace(db, seq, obj):
+    """Journal-derived associations, separate from explicit relevance ratings.
+
+    Only an actual lookup receipt can associate a choice with another episode.
+    A request, prediction or guessed ID is insufficient. A common goal or
+    intention indexes siblings without inferring success or merging episodes.
+    """
+    def identity(key):
+        value = obj.get(key)
+        return value if isinstance(value, str) and value else None
+
+    recalled = None
+    if obj.get('action') == 'context_lookup' and obj.get('outcome') == 'context recalled':
+        receipt = obj.get('feedback')
+        if isinstance(receipt, dict) and receipt.get('reference') == obj.get('target'):
+            record = receipt.get('record')
+            ref = record.get('id') if isinstance(record, dict) else None
+            if type(ref) is int and 0 < ref < seq and receipt.get('reference') == f'experience:{ref}':
+                if db.execute(f'SELECT 1 FROM {_EVENTS} WHERE seq=?', (ref,)).fetchone():
+                    recalled = ref
+    db.execute(f'INSERT INTO {_TRACE} VALUES(?,?,?,?,?)',
+               (seq, *(identity(k) for k in _IDENTITIES), recalled))
+
+
 def _index(db, page_size):
     db.execute(f'CREATE TABLE IF NOT EXISTS {_EVENTS}(seq INTEGER PRIMARY KEY, episode TEXT NOT NULL)')
     db.execute(f'CREATE INDEX IF NOT EXISTS resident_spatial_episode ON {_EVENTS}(episode,seq)')
@@ -109,6 +140,15 @@ def _index(db, page_size):
         cue TEXT, seq INTEGER, value REAL, revision INTEGER, PRIMARY KEY(cue,seq)) WITHOUT ROWID''')
     db.execute(f'CREATE INDEX IF NOT EXISTS resident_spatial_ratings ON {_LINKS}(cue,value,seq)')
     db.execute(f'CREATE INDEX IF NOT EXISTS resident_spatial_link_seq ON {_LINKS}(seq)')
+    db.execute(f'''CREATE TABLE IF NOT EXISTS {_TRACE}(
+        seq INTEGER PRIMARY KEY, goalId TEXT, intentionId TEXT, thoughtId TEXT, recalled INTEGER)''')
+    for key in (*_IDENTITIES, 'recalled'):
+        db.execute(f'CREATE INDEX IF NOT EXISTS spatial_{key} ON {_TRACE}({key},seq) WHERE {key} IS NOT NULL')
+    db.execute(f'''CREATE TRIGGER IF NOT EXISTS resident_spatial_trace_remove AFTER DELETE ON {history.TABLE}
+        BEGIN
+            DELETE FROM {_TRACE} WHERE seq=old.seq;
+            UPDATE {_TRACE} SET recalled=NULL WHERE recalled=old.seq;
+        END''')
     db.execute(f'''CREATE TRIGGER IF NOT EXISTS resident_spatial_remove AFTER DELETE ON {history.TABLE}
         BEGIN
             DELETE FROM {_EVENTS} WHERE seq=old.seq;
@@ -118,15 +158,21 @@ def _index(db, page_size):
         END''')
     # Journal sequence numbers are immutable. Derived state can be rebuilt
     # offline from the journal without copying the source text into the index.
-    through = db.execute(f'SELECT coalesce(max(seq),0) FROM {_EVENTS}').fetchone()[0]
+    indexed = db.execute(f'SELECT coalesce(max(seq),0) FROM {_EVENTS}').fetchone()[0]
+    # Backfill existing indexes incrementally, preserving ratings and their
+    # tombstones. Already-indexed episodes stay available during migration.
+    through = db.execute(f'SELECT coalesce(max(seq),0) FROM {_TRACE}').fetchone()[0]
     # Bound initial migration work per observation instead of rebuilding the
     # entire journal while holding the world lock. New pages continue in order.
     for seq, body in db.execute(f'SELECT seq,body FROM {history.TABLE} WHERE seq>? ORDER BY seq LIMIT ?',
                                 (through, page_size)):
         obj = json.loads(body)
+        _trace(db, seq, obj)
+        through = seq
+        if seq <= indexed:
+            continue
         text = _features(_record(seq, obj))
         vector = _vector(text)
-        through = seq
         db.executemany(f'INSERT INTO {_TERMS} VALUES(?,?)', ((cue, seq) for cue in _cues(text, None)))
         episode = _episode(seq, obj)
         db.execute(f'INSERT INTO {_EVENTS} VALUES(?,?)', (seq, episode))
@@ -161,39 +207,114 @@ def _coordinates(vector, center):
     return [round(.5 + radius * f(angle), 5) for f in (math.cos, math.sin)]
 
 
-def _neighbors(db, center, cues, count):
-    # Shortlist by postings (including exact token fingerprints to resolve
-    # hash collisions) and learned links. Each indexed range contributes its
-    # own candidates, so a frequent action cannot crowd out a rare subject.
+def _associations(db, seeds, count):
+    """One hop from matched episodes. No propagation from hash collisions.
+
+    Store membership rather than a quadratic set of pairwise edges. Join the
+    original records even if a delayed receipt was the one that carried an ID.
+    """
+    shared = {}
+    related = {}
+    for episode, first, relevance in seeds:
+        for *identities, recalled in db.execute(f"""
+            SELECT t.goalId,t.intentionId,t.thoughtId,t.recalled FROM {_EVENTS} e
+            JOIN {_TRACE} t USING(seq) WHERE e.episode=?""", (episode,)):
+            if recalled:
+                related[recalled] = max(related.get(recalled, ()), (relevance, first, 'lookup'))
+            for field, value in zip(_IDENTITIES, identities):
+                if value:
+                    key = (field, value)
+                    shared[key] = max(shared.get(key, ()), (relevance, first, field))
+    for (field, value), origin in shared.items():
+        for seq, in db.execute(f'SELECT seq FROM {_TRACE} WHERE {field}=? ORDER BY seq DESC LIMIT ?',
+                               (value, count)):
+            related[seq] = max(related.get(seq, ()), origin)
+    return related
+
+
+def _neighbors(db, center, cues, count, anchor=None):
     def ids(sql, *args):
         return {r[0] for r in db.execute(sql + ' LIMIT ?', (*args, count))}
 
     pool = ids(f'SELECT seq FROM {_EVENTS} ORDER BY seq DESC')
+    if anchor:
+        pool.add(anchor)
+    weights = {}
+    total = db.execute(f'SELECT count(*) FROM {_EVENTS}').fetchone()[0]
     for cue in cues:
-        pool.update(ids(f'SELECT seq FROM {_TERMS} WHERE cue=? ORDER BY seq DESC', cue))
+        if cue.startswith('t:'):
+            freq = db.execute(f'SELECT count(*) FROM {_TERMS} WHERE cue=?', (cue,)).fetchone()[0]
+            if freq:
+                weights[cue] = math.log1p(total / freq)
+                pool.update(ids(f'SELECT seq FROM {_TERMS} WHERE cue=? ORDER BY seq DESC', cue))
         pool.update(ids(f'SELECT seq FROM {_LINKS} WHERE cue=? AND value>0 ORDER BY value DESC,seq DESC', cue))
-    for axis in center:
-        pool.update(ids(f'SELECT seq FROM {_BINS} WHERE axis=? ORDER BY seq DESC', axis))
+    # A selected episode supports neighborhood exploration. For unseen words
+    # only, a matching axis is a hash collision. Prefer recent history then.
+    if anchor:
+        for axis in center:
+            pool.update(ids(f'SELECT seq FROM {_BINS} WHERE axis=? ORDER BY seq DESC', axis))
 
-    # Resolve full operations only for shortlisted items. The first seq is
-    # the persistent region ID even when later receipts add new observations.
-    groups = {}
-    for episode, first, last in db.execute(f"""
-        SELECT DISTINCT e.episode,
-               (SELECT min(seq) FROM {_EVENTS} WHERE episode=e.episode),
-               (SELECT max(seq) FROM {_EVENTS} WHERE episode=e.episode)
-        FROM json_each(?) c CROSS JOIN {_EVENTS} e ON e.seq=c.value""", (history.encode(sorted(pool)),)):
-        groups[episode] = (first, last)
-    ratings = dict(db.execute(f"""SELECT l.seq,avg(l.value)
-        FROM json_each(?) q CROSS JOIN json_each(?) c CROSS JOIN {_LINKS} l
-        ON l.cue=q.value AND l.seq=c.value WHERE l.value!=0 GROUP BY l.seq""",
-        (history.encode(cues), history.encode([first for first, last in groups.values()]))))
+    def groups(sequences):
+        return db.execute(f"""
+            SELECT e.seq,e.episode,
+                   (SELECT min(seq) FROM {_EVENTS} WHERE episode=e.episode),
+                   (SELECT max(seq) FROM {_EVENTS} WHERE episode=e.episode)
+            FROM json_each(?) c CROSS JOIN {_EVENTS} e ON e.seq=c.value""",
+                          (history.encode(sorted(sequences)),))
+
+    episodes = {ep: (first, last) for _, ep, first, last in groups(pool)}
+    norm = sum(weights.values()) or 1
+    overlap = {}
+    if weights:
+        for episode, cue in db.execute(f"""
+            SELECT DISTINCT e.episode,t.cue FROM json_each(?) c
+            CROSS JOIN {_EVENTS} e ON e.episode=c.value
+            CROSS JOIN {_TERMS} t ON t.seq=e.seq
+            WHERE t.cue IN (SELECT value FROM json_each(?))""",
+            (history.encode(sorted(episodes)), history.encode(sorted(weights)))):
+            overlap[episode] = overlap.get(episode, 0.) + weights[cue] / norm
+
+    def ratings():
+        return dict(db.execute(f"""SELECT l.seq,coalesce(avg(nullif(l.value,0)),0)
+            FROM {_LINKS} l WHERE l.cue IN (SELECT value FROM json_each(?))
+            AND l.seq IN (SELECT value FROM json_each(?)) GROUP BY l.seq""",
+            (history.encode(cues), history.encode([first for first, _ in episodes.values()]))))
+
+    feedback = ratings()
+    seeds = []
+    for ep, (first, _) in episodes.items():
+        relevance = (1. if first == anchor else overlap.get(ep, 0.)) + feedback.get(first, 0.)
+        if relevance > 0:
+            seeds.append((ep, first, relevance))
+    related = _associations(db, seeds, count)
+    via = {}
+    if related:
+        for seq, ep, first, last in groups(related):
+            episodes[ep] = (first, last)
+            if first != related[seq][1]:
+                via[ep] = max(via.get(ep, ()), related[seq])
+        feedback = ratings()
+
     scores = []
-    for episode, (first, last) in groups.items():
-        vector = _episode_vector(db, episode) if center else {}
+    for episode, (first, last) in episodes.items():
+        # Leave unused space for new observations instead of filling up a
+        # known-topic search with unrelated history. Feedback remains visible
+        # for reconsideration. Unfocused and event exploration are still open.
+        if weights and not anchor and episode not in overlap and episode not in via and first not in feedback:
+            continue
+        vector = _episode_vector(db, episode) if center and (weights or anchor) else {}
         similarity = sum(value * vector.get(k, 0) for k, value in center.items())
-        scores.append((episode, first, last, similarity + ratings.get(first, 0)))
-    scores.sort(key=lambda x: (x[3], x[2]), reverse=True)
+        direct = overlap.get(episode, 0.)
+        reason = None
+        # One intervening edge discounts relevance. An explicit rating (even
+        # a tombstone) takes precedence over an inferred association.
+        if episode in via and first not in feedback:
+            relevance, origin, field = via[episode]
+            if relevance / 2 > direct:
+                direct = relevance / 2
+                reason = dict(eventId=origin, via=field)
+        scores.append((episode, first, last, direct + feedback.get(first, 0.), similarity, reason))
+    scores.sort(key=lambda x: (x[3], x[4], x[2]), reverse=True)
     return scores[:count]
 
 
@@ -213,46 +334,88 @@ def _size(obj):
     return len(history.encode(obj).encode())
 
 
+def _fit_region(region, available):
+    """Keep the latest receipt and its exact identity if a long episode spills."""
+    if _size(region) <= available:
+        return True
+    records = region['records']
+    region.update(recordCount=len(records), records=[])
+    space = available - _size(region)
+    if space < 0:
+        return False
+    for record in reversed(records):
+        # Preserve the actual classification, even when verbose endpoint
+        # changes and earlier predictions have to stay in the journal.
+        if _size(record) + 1 > space:
+            record = {k:record[k] for k in ('id', 'kind', 'at', 'operation', 'action', 'status',
+                      'executed', 'confidence', 'goalOutcome') if k in record}
+        size = _size(record) + 1
+        if size > space:
+            break
+        region['records'].append(record)
+        space -= size
+    region['records'].reverse()
+    return True
+
+
+def current_cue(context, topic='', goal=None):
+    """Use a fresh turn as a local search cue without assigning a new focus.
+
+    Only an ID is projected back into the prompt. A message can prompt recall
+    without copying its text into notes, the spatial map or a remote request.
+    """
+    messages = [m for m in context.get('incomingMessages', []) if isinstance(m, dict)
+                and type(m.get('id')) is int and isinstance(m.get('text'), str)]
+    if messages:
+        latest = max(messages, key=lambda m: m['id'])
+        return {'messageId': latest['id'], 'query': latest['text']}
+    if topic:
+        return topic
+    if goal and goal.get('state') == 'active':
+        return goal.get('goal') or ''
+    return ''
+
+
 def view(db, mind, topic='', byte_budget=3072):
     """Independent snapshots share resident-authored focus across lanes."""
     pending = _index(db, max(128, byte_budget//16))
     state = mind.get(_STATE, {})
-    topic = state.get('topic') or (topic if isinstance(topic, str) else '')
-    anchor = state.get('eventId')
+    message = topic if (isinstance(topic, dict) and type(topic.get('messageId')) is int
+                        and isinstance(topic.get('query'), str)) else None
+    saved = state.get('eventTopic', state.get('topic', ''))
+    topic = message['query'] if message else (topic if isinstance(topic, str) and topic else saved)
+    # A different cue can temporarily shift attention. It never erases a
+    # deliberate focus, nor does an older event pin the new result set.
+    anchor = state.get('eventId') if not message and topic == saved else None
     match = db.execute(f'SELECT episode FROM {_EVENTS} WHERE seq=?', (anchor,)).fetchone() if anchor else None
-    focus = {'topic': topic}
+    focus = {'messageId': message['messageId']} if message else {'topic': topic}
     if match:
         focus['eventId'] = anchor
     center = _episode_vector(db, match[0]) if match else _vector(topic)
     regions = []
     view = dict(revision=state.get('revision', 0), focus=focus, regions=regions,
-                meaning='Local episode neighborhoods. Positions approximate. IDs bind records. '
-                        'Use context_lookup experience:<id> for originals. Similarity implies no obligation.')
+                meaning='Historical associations and linked notes suggest relevance only. '
+                        'Predictions and selections are not effects. Recall originals via context_lookup experience:<id>.')
     if pending is not None:
         view['indexedThrough'] = pending
     # Each transmitted region takes at least this many bytes. Candidate count
     # scales with actual context allowance, not a limit on stored experience.
-    candidates = _neighbors(db, center, _cues(topic, anchor) or ['unfocused'], max(1, byte_budget//40))
+    candidates = _neighbors(db, center, _cues(topic, anchor) or ['unfocused'], max(1, byte_budget//40), anchor)
     if match:
-        candidates.insert(0, (match[0], anchor, None, None))
+        candidates.insert(0, (match[0], anchor, None, None, None, None))
     seen = set()
     used = _size(view)
-    for episode, ident, _, _ in candidates:
+    for episode, ident, _, _, _, reason in candidates:
         if episode in seen:
             continue
         seen.add(episode)
         region = _region(db, episode, ident, center)
+        if reason:
+            region['association'] = reason
         if not region['records']:
             continue
-        if used + _size(region) + 1 > byte_budget:
-            if regions:
-                break
-            # Oversized episodes remain accessible by immutable event ID.
-            region['recordCount'] = len(region['records'])
-            region['records'] = [{k: r[k] for k in ('id', 'kind', 'operation') if k in r}
-                                 for r in region['records']]
-            if used + _size(region) + 1 > byte_budget:
-                region['records'] = []
+        if not _fit_region(region, byte_budget - used - 1):
+            break
         regions.append(region)
         used += _size(region) + 1
         if used >= byte_budget:
@@ -267,7 +430,7 @@ def attach_knowledge(db, view, byte_budget):
     archive edits take effect immediately without retraining the spatial index.
     """
     for region in view['regions']:
-        ids = [row['id'] for row in region['records']] or [region['eventId']]
+        ids = [region['eventId'], *(row['id'] for row in region['records'])]
         rows = db.execute('''SELECT DISTINCT n.id,n.title,n.kind
             FROM json_each(?) src JOIN resident_experience_skill_links l ON l.event_id=src.value
             JOIN vault_notes n ON n.id=l.note_id WHERE n.archived=0 ORDER BY n.id''',
@@ -301,6 +464,16 @@ def apply(db, mind, update, observation, thought, now):
             f'SELECT 1 FROM {history.TABLE} WHERE seq=?', (seq,)).fetchone() is not None
     focus = snapshot.get('focus') or {}
     cues = _cues(focus.get('topic', ''), focus.get('eventId')) or ['unfocused']
+    if 'messageId' in focus:
+        # Omitted correspondence must not teach an association to words the
+        # thinking lane never received, or spill over into unfocused recall.
+        visible_ids = observation.get('transportObservedMessageIds')
+        cues = []
+        if visible_ids is None or focus['messageId'] in visible_ids:
+            for m in observation.get('incomingMessages', []):
+                if m.get('id') == focus['messageId'] and isinstance(m.get('text'), str):
+                    cues = _cues(m['text'], None)
+                    break
     new = dict(state)
     changes = {}
     if stale:
@@ -309,6 +482,7 @@ def apply(db, mind, update, observation, thought, now):
         pass
     elif update.get('clear') is True:
         new.pop('eventId', None)
+        new.pop('eventTopic', None)
         new.pop('topic', None)
     elif 'eventId' in update and not seen(update['eventId']):
         return False
@@ -316,9 +490,11 @@ def apply(db, mind, update, observation, thought, now):
         if isinstance(update.get('topic'), str):
             new['topic'] = update['topic'].strip()
             new.pop('eventId', None)
+            new.pop('eventTopic', None)
         if 'eventId' in update:
             seq = update['eventId']
             new['eventId'] = seq
+            new['eventTopic'] = new.get('topic', '') if 'topic' in update else focus.get('topic', '')
             if seq != focus.get('eventId'):
                 changes[seq] = 1.
     ratings = update.get('feedback')

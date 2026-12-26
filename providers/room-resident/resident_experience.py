@@ -93,11 +93,14 @@ def attempted_context(observation,decision):
             result['android']=dict(package=ui['package'],targetControls=relevant,visibleControls=len(controls))
     return result
 
+WORLD_FIELDS=('posture','phoneHeld','lamp','closetOpen','x','z','yaw','jointOffsets','nativeBodyPose','nativeBodyPosture',
+              'phoneLocation','ringLight','placement','objects','energy','outfit','hair','hairSet','makeup')
+
+
 def state_facts(s):
     # World.begin/finish supply raw state. Its object map contains only pose
     # overrides. "placement" is supplied separately by some observations.
-    return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw','jointOffsets','nativeBodyPose','nativeBodyPosture',
-            'phoneLocation','ringLight','placement','objects','energy','outfit','hair','hairSet','makeup') if k in s}
+    return {k:deepcopy(s[k]) for k in WORLD_FIELDS if k in s}
 
 
 def _object_endpoint(state,key):
@@ -164,16 +167,67 @@ def physical_effect(obj):
     return result
 
 
+def observed_fields(event):
+    """Only typed measurements. Never infer an intended result from a decision or text."""
+    kind = event.get('kind')
+    if kind == 'action result':
+        receipt = event.get('conversationReceipt') or {}
+        if (event.get('action') == 'text' and receipt.get('transport') == 'room-direct'
+                and receipt.get('ok') is True and receipt.get('id') == event.get('operation')
+                and receipt.get('id') and type(receipt.get('messageId')) is int):
+            return {'room.deliveredMessageId': receipt['messageId']}
+        # Compare actual endpoints even when the goal failed. An endpoint is
+        # a historical measurement, not attribution of cause or task success.
+        if event.get('confidence') not in ('observed','observed failure','observed change'):
+            return {}
+        if event.get('action') in ('phone','text','read','memory','phone_result'):
+            return {}
+        before = event.get('worldBefore') or event.get('before') or {}
+        after = event.get('worldAfter') or event.get('after') or {}
+        if isinstance(before,dict) and isinstance(after,dict):
+            return {key: after[key] for key in WORLD_FIELDS if key in before and key in after
+                    and type(after[key]) in (bool,str,int,float) and before[key]!=after[key]}
+    if kind in ('device observation', 'foreground transition'):
+        after = event.get('after') or {}
+        if (event.get('confidence') in ('observed', 'observed change')
+                and (kind=='foreground transition' or event.get('operation') and event.get('receiptAt') is not None)
+                and isinstance(after, dict) and isinstance(after.get('package'), str)):
+            return {'android.package': after['package']}
+    return {}
+
+
+def source_summaries(db, ids):
+    """Project actual source records, including failed or unrelated citations."""
+    if not ids:
+        return []
+    rows = db.execute('SELECT seq,body FROM resident_experience_events WHERE seq IN '
+                      '(SELECT value FROM json_each(?)) ORDER BY seq', (encode(ids),))
+    sources = []
+    for seq, text in rows:
+        event = json.loads(text)
+        item = {k: event[k] for k in ('kind', 'at', 'action', 'target', 'confidence')
+                if isinstance(event.get(k), (str, int, float))}
+        item['id'] = seq
+        fields = observed_fields(event)
+        if fields:
+            item['measured'] = fields
+        sources.append(item)
+    return sources
+
+
 def link_note(db,result,note):
     import re
     if not isinstance(note,dict) or not isinstance(result,str):return
     match=re.search(r'^(?:Saved|Revised) note #(\d+)',result)
     if not match:return
-    for seq in note.get('experienceRefs') or []:
-        if type(seq) is int and db.execute('SELECT 1 FROM '+TABLE+' WHERE seq=?',(seq,)).fetchone():
+    refs=note.get('experienceRefs')
+    for seq in refs if isinstance(refs,list) else ():
+        if type(seq) is int and 0<seq<2**63 and db.execute('SELECT 1 FROM '+TABLE+' WHERE seq=?',(seq,)).fetchone():
             db.execute('INSERT OR IGNORE INTO resident_experience_skill_links VALUES(?,?)',(int(match[1]),seq))
 
 def skill_sources(db,skill):
+    if 'experienceRefs' in skill:
+        return skill  # Already scoped to the current revision by the vault.
     return dict(skill,experienceRefs=[r[0] for r in db.execute('SELECT event_id FROM resident_experience_skill_links WHERE note_id=? ORDER BY event_id',(skill['id'],))])
 
 def decision_record(db,thought,observation,decision):
@@ -183,6 +237,7 @@ def decision_record(db,thought,observation,decision):
                 expectedEffect=thought.get('expectedEffect'),intentionId=thought.get('intentionId'),
                 attentionEventId=thought.get('attentionEventId'),physicalGoalUpdate=thought.get('physicalGoalUpdate'),
                 outcome=thought.get('result'),feedback=thought.get('feedback'),
+                **({'reflection':thought['reflection']} if thought.get('reflection') else {}),
                 **attempted_context(observation,decision)))
 
 def review(db,cursor,byte_budget):
@@ -290,8 +345,14 @@ def _continuity_row(seq,obj):
         if obj.get(k) is not None:row[k]=obj[k]
     feedback=obj.get('feedback')
     if isinstance(feedback,str) and feedback:row['feedback']=feedback
-    for receipt in ('mediaReceipt','conversationReceipt','contextReceipt','fabricContact'):
+    for receipt in ('mediaReceipt','conversationReceipt','fabricContact'):
         if obj.get(receipt):row[receipt]=obj[receipt]
+    # The immediate lookup result already arrives in actionFeedback. Historical
+    # projections must not reassert an obsolete answer after a note revision,
+    # or replay an entire nested catalogue each time this event is retrieved.
+    lookup=obj.get('contextReceipt')
+    if isinstance(lookup,dict) and lookup.get('reference'):
+        row['contextReceipt']={'reference':lookup['reference']}
     params=obj.get('parameters') or {}
     if isinstance(params,dict):
         safe={k:v for k,v in params.items() if k not in ('note','text','remember','reflection','intent','joints','faceChannels','makeupLayers','room','steps')}

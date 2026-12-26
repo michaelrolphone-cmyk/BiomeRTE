@@ -47,6 +47,7 @@ def model_action(decision):
         data={'text':value}
     elif value:
         raise ValueError('Phone '+str(target)+' does not use text; leave it empty')
+    if 'text' not in decision and data==decision.get('input',{}):return decision
     return dict(decision,text='',input=data) if 'input' in decision or data else dict(decision,text='')
 
 # App-neutral conversation perception. This is an observation, never a device

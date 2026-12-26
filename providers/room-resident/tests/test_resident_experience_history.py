@@ -31,7 +31,10 @@ class ExperienceHistory(unittest.TestCase):
    w=World(pathlib.Path(td)/'room.sqlite',10,portrait=True);w.autonomous_resident=True
    try:
     ui=dict(package='org.example.reader',device='play',apps=['org.example.reader'],internet=True,view='a'*64,nodes=[dict(label='Open',clickable=True,x=200,y=300,bounds=[100,200,300,400])])
-    w.handset(ui,11);obs=w.observe(11)
+    w.handset(ui,11)
+    self.assertNotIn('phone',w.observe(11)['available'])
+    w.s['phoneHeld']=True
+    obs=w.observe(11)
     d=dict(action='phone',target='tap',input=dict(x=200,y=300),view=ui['view'],intent='Open control')
     op=w.begin(d,12,resident=True)
     with w.db:history.decision_record(w.db,dict(id='thought',operation=op,at=12,action='phone',target='tap',result='started',intent='Open control'),obs,d)
@@ -80,10 +83,11 @@ class ExperienceHistory(unittest.TestCase):
    w=World(pathlib.Path(td)/'room.sqlite',10,portrait=True);w.autonomous_resident=True
    try:
     before=dict(package='org.example.editor',device='play',apps=['org.example.editor','org.biomerte.room'],internet=True,view='a'*64,nodes=[dict(label='Next',clickable=True,x=200,y=300,bounds=[100,200,300,400])])
+    w.s['phoneHeld']=True  # Perceive the editor before attempting to interact.
     w.handset(before,11);obs=w.observe(11)
     d=dict(action='phone',target='tap',input=dict(x=200,y=300),view=before['view'],intent='Continue editing')
     with w.db:history.decision_record(w.db,dict(id='editor',at=11,action='phone',target='tap',result='not executed',feedback='Android view changed',intent='Continue editing'),obs,d)
-    w.s['phoneHeld']=True;w.phone_seen=11;w.frame_seen=11
+    w.phone_seen=11;w.frame_seen=11
     op=w.begin(dict(action='photo',target='front'),12,resident=True)
     self.assertEqual(w.handset(before,12.1)['command'],{'action':'return'})
     self.assertEqual(w.handset(before,12.2)['command'],{'action':'return'})

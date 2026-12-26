@@ -19,7 +19,7 @@ const c=new sdk.LMStudioClient({baseUrl:'ws://127.0.0.1:1234',apiToken});
 try{
  const m=(await c.llm.listLoaded()).find(x=>x.identifier===input.model);
  if(!m)throw Error('The requested inference instance is not loaded');
- const template=await m.applyPromptTemplate(sdk.Chat.from(input.messages));
+ const template=input.generated ?? await m.applyPromptTemplate(sdk.Chat.from(input.messages));
  console.log(JSON.stringify({context:await m.getContextLength(),textTokens:await m.countTokens(template)}));
 }finally{await c[Symbol.asyncDispose]();}
 '''
@@ -45,13 +45,25 @@ def measure(body):
                     visual+=math.ceil(w/grid)*math.ceil(h/grid)+16
             c='\n'.join(text)
         messages.append(dict(role=m['role'],content=c))
+    out=_tokenize(dict(model=body['model'],messages=messages))
+    return int(out['context']),int(out['textTokens'])+visual+16
+
+def count_generated(model, text):
+    try:
+        return int(_tokenize(dict(model=model,generated=text))['textTokens'])
+    except (OSError,ValueError,KeyError,IndexError,subprocess.SubprocessError):
+        return None
+
+
+def _tokenize(args):
     node=(shutil.which('node') or next((str(p) for p in (Path('/usr/local/bin/node'),Path.home()/'.lmstudio/.internal/utils/node') if p.is_file()),None))
     if not node:raise ValueError('Native token measurement is unavailable: Node runtime not found')
-    args=dict(root=str(Path(__file__).parent),model=body['model'],messages=messages)
+    args['root']=str(Path(__file__).parent)
     result=subprocess.run([node,'--input-type=module','-e',SDK_SCRIPT],input=json.dumps(args),text=True,capture_output=True)
     if result.returncode:raise ValueError('Native model token measurement failed; check the provider')
     out=json.loads(result.stdout.strip().splitlines()[-1])
-    return int(out['context']),int(out['textTokens'])+visual+16
+    return out
+
 
 class SharedContext:
     """Conservative actual token reservations, not task or action priority.
@@ -87,17 +99,23 @@ class SharedContext:
             if lane!=1 and 1 not in other:
                 fast=self.quick_need or base
                 if base+fast>capacity and not other and 1 not in self.waiting:fast=0
+            protected=self.active[lane].get('protectReasoning',False)
+            if protected:
+                # A refreshed thought may need the full cache. Let active
+                # work drain rather than borrowing the requested reasoning.
+                if other and remaining < min(capacity,base+wanted):return None
+                fast=0
             space=remaining-fast
             if space<base:return None
             allocated=min(wanted,space-base)
             if allocated<wanted and other and wanted<=capacity-fast-base:return None
-            self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,
+            self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protected,
                                    answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
             self.publish(self.snapshot());self.cv.notify_all()
             return allocated
 
     @contextlib.contextmanager
-    def reserve(self,lane,capacity,prompt,wanted):
+    def reserve(self,lane,capacity,prompt,wanted,*,protect_reasoning=False):
         # This is a reservation for answer space, not max_tokens; the
         # provider continues the same inference to its natural final answer.
         base=prompt+FINAL_RESERVE
@@ -107,7 +125,7 @@ class SharedContext:
             if self.active and self.capacity!=capacity:raise ValueError('The loaded model context changed during active inference')
             self.capacity=capacity
             if lane==1:self.quick_need=base
-            self.waiting[lane]=dict(prompt=prompt,requested=wanted,state='waiting for shared cache')
+            self.waiting[lane]=dict(prompt=prompt,requested=wanted,protectReasoning=protect_reasoning,state='waiting for shared cache')
             self.publish(self.snapshot());self.cv.notify_all()
             try:
                 while True:
@@ -131,6 +149,13 @@ class SharedContext:
                     if lane!=1 and 1 not in self.active and not (priority and lane=='training-caption'):
                         fast=self.quick_need or base
                         if base+fast>capacity and not self.active and 1 not in self.waiting:fast=0
+                    if protect_reasoning:
+                        # FIFO for the resident lanes. A stream of small
+                        # admissions must not starve an older, larger request.
+                        first=next((k for k,v in self.waiting.items() if v.get('protectReasoning')),lane)
+                        if first!=lane or remaining < min(capacity,base+wanted):
+                            self.cv.wait(.3);continue
+                        fast=0
                     space=remaining-fast
                     if space>=base:
                         allocated=min(wanted,space-base)
@@ -138,7 +163,7 @@ class SharedContext:
                         # turn into zero merely while other work occupies KV.
                         if allocated<wanted and self.active and wanted<=capacity-fast-base:
                             self.cv.wait(.3);continue
-                        self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,
+                        self.active[lane]=dict(prompt=prompt,reasoning=allocated,requested=wanted,protectReasoning=protect_reasoning,
                                                answerReserve=FINAL_RESERVE,total=base+allocated,state='generating')
                         self.waiting.pop(lane,None);self.publish(self.snapshot())
                         break
