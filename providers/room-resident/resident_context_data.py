@@ -92,13 +92,14 @@ def request_projection(view,depth):
     r['unclassifiedOwnerMessageIds']=r.pop('unreportedRequestIds',[])
     # Raw owner messages are provided separately. Prior interpretations remain
     # retrievable in deep review but are not repeated as current facts.
-    r['other']=[{k:item[k] for k in (('ids','source','time','goal') if depth=='deep' else ('ids','source','time')) if k in item} for item in view.get('other',[])]
+    r['other']=[{k:v for k,v in item.items() if depth=='deep' or k!='goal'} for item in view.get('other',[])]
     r['olderInterpretations']=[{k:item[k] for k in ('messageId','kind','from','time','revisesMessageIds') if k in item}
          for item in view.get('interpretations',[]) ]
     current=set((view.get('current') or {}).get('ids',[]))
     r['interpretations']=[dict(item,provenance='resident interpretation; not a verbatim owner message')
         for item in view.get('interpretations',[]) if item.get('messageId') in current or depth=='deep']
-    r['meaning']='Current is the resident-understood latest activity request; greetings, questions and ordinary conversation are separate from activity requests. Source IDs refer to actual messages. Older reports are model interpretations and may be reconsidered. No source determines the action.'
+    if not r.get('lastSetAside'):r.pop('lastSetAside',None)
+    r['meaning']='Current describes the latest open interpretation, never an assigned focus. A retired approach or your own perspective cannot prove a result. Questions and conversation are separate.'
     return r
 
 def action_evidence(mind):

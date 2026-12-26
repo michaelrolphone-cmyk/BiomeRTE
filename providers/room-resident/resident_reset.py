@@ -57,6 +57,16 @@ def clear_history(data, selected=None):
         if 'conversation' in chosen:
             state['readThrough']=0
             state.pop('lastRoomOutcome',None)
+            # SQLite can reuse message IDs after a selective transcript reset.
+            # Preserve independent intentions without rebinding old sources.
+            mind=state.get('residentMind') or {}
+            for key in ('ownerInputs','roomThreads','roomRecallAfter'):
+                mind.pop(key,None)
+            wm=mind.get('workingMemory') or {}
+            for key in ('inputs','requestReports','requestNotes','requestHistory','interpretationHistory'):
+                wm.pop(key,None)
+            if wm:wm['inputs']={}
+            for item in wm.get('intentions',{}).values():item.pop('sources',None)
         if 'thoughts' in chosen:
             for key in THOUGHT_KEYS: state.pop(key,None)
             state.update(activity=None, intent='', last='', turns=0, photoId=None, time=time.time())

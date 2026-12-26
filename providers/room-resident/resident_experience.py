@@ -93,7 +93,56 @@ def attempted_context(observation,decision):
     return result
 
 def state_facts(s):
-    return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw','phoneLocation','ringLight','placement','energy','outfit','hair','makeup') if k in s}
+    # World.begin/finish supply raw state. Its object map contains only pose
+    # overrides. "placement" is supplied separately by some observations.
+    return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw',
+            'phoneLocation','ringLight','placement','objects','energy','outfit','hair','hairSet','makeup') if k in s}
+
+
+def _object_endpoint(state,key):
+    """Resolve a sparse scene pose, including the first move from its authored position."""
+    import grasp
+    import math
+    pose=state['objects'].get(key)
+    if key not in grasp.OBJECTS:return pose
+    if key=='phone':
+        if state.get('phoneHeld'):return {'on':'hand'}
+        if (state.get('ringLight') or {}).get('mounted'):return {'on':'ringLight'}
+    if key not in state['objects']:pose=grasp.pose(state,key)
+    def valid(p):
+        return isinstance(p,(tuple,list)) and len(p)>=4 and all(type(v) in (int,float) for v in p[:4])
+    if not valid(pose):return pose
+    # A brush sample includes pitch. Authored poses omit a neutral pitch.
+    if len(pose)==5 and pose[4]==0:pose=pose[:4]
+    # Match the support test in World.observe. A move command's destination
+    # says nothing about where the item landed after a failed grip.
+    support=next((base for base in grasp.OBJECTS if base!=key
+                  and (base not in state['objects'] or valid(state['objects'][base]))
+                  and grasp._supports(state,base,key)),None)
+    if not support and math.isclose(pose[1],grasp.OBJECTS[key]['size'][1]/2):support='floor'
+    return dict(pose=list(pose),on=support or 'unresolved')
+
+
+def _endpoint_changes(before,after,measured):
+    changes={}
+    for key in measured:
+        old,new=before[key],after[key]
+        if old==new:continue
+        if key in ('objects','placement','hairSet') and isinstance(old,dict) and isinstance(new,dict):
+            # Only changed IDs go into the prompt, including additions and
+            # releases. Keep section choices separate from sensed hair drape.
+            left,right={},{}
+            for item in sorted(old.keys() | new.keys()):
+                a,b=old.get(item),new.get(item)
+                if a==b:continue
+                if key=='objects':
+                    a,b=_object_endpoint(before,item),_object_endpoint(after,item)
+                    if a==b:continue
+                left[item],right[item]=a,b
+            if not left:continue
+            old,new=left,right
+        changes[key]=dict(before=old,after=new)
+    return changes
 
 def physical_effect(obj):
     if obj.get('kind')!='action result' or obj.get('action') in ('phone','text','read','memory','phone_result'):
@@ -101,11 +150,17 @@ def physical_effect(obj):
     before=obj.get('worldBefore') or obj.get('before') or {}
     after=obj.get('worldAfter') or obj.get('after') or {}
     if not isinstance(before,dict) or not isinstance(after,dict):return None
-    measured=sorted(before.keys() & after.keys())
-    changed={k:{'before':before[k],'after':after[k]} for k in measured if before[k]!=after[k]}
-    return dict(status='changed' if changed else 'unchanged' if measured else 'unknown',
+    common=before.keys() & after.keys()
+    measured=sorted(common-{'energy'})
+    changed=_endpoint_changes(before,after,measured)
+    result=dict(status='changed' if changed else 'unchanged' if measured else 'unknown',
                 measured=measured,changes=changed,
-                meaning='Measured endpoints only; intermediate movement and intended outcomes are not inferred.')
+                meaning='Endpoint differences only. Energy is separate. No cause or success inferred.')
+    if 'energy' in common and before['energy']!=after['energy']:
+        result['energy']=dict(before=before['energy'],after=after['energy'])
+    if 'objects' in changed:result['poseUnits']='x,y,z metres, yaw and optional pitch radians'
+    if 'hairSet' in changed:result['hairSetMeaning']='Section settings only. See hairFit for sensed drape.'
+    return result
 
 
 def link_note(db,result,note):
@@ -124,6 +179,7 @@ def decision_record(db,thought,observation,decision):
     put(db,dict(kind='decision and dispatch result',source='actual resident decision',
                 thoughtId=thought['id'],operation=thought.get('operation'),at=thought['at'],
                 action=thought.get('action'),target=thought.get('target'),intent=thought.get('intent'),
+                expectedEffect=thought.get('expectedEffect'),intentionId=thought.get('intentionId'),
                 outcome=thought.get('result'),feedback=thought.get('feedback'),
                 **attempted_context(observation,decision)))
 
@@ -181,7 +237,7 @@ def recent_for_assessment(db,byte_budget):
     rows=[];used=0
     for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
         obj=json.loads(body)
-        row={k:obj[k] for k in ('kind','source','operation','thoughtId','at','action','target','intent','outcome','feedback','confidence','observation','parameters','before','after') if k in obj}
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','feedback','confidence','observation','parameters','before','after') if obj.get(k) is not None}
         row['id']=seq
         if obj.get('android'):
             d=obj['android'];row['android']={k:d[k] for k in ('package','targetControls','visibleControls') if k in d}
@@ -189,7 +245,8 @@ def recent_for_assessment(db,byte_budget):
             d=obj['screenChanges'];row['screenChanges']={k:[v for v in d.get(k,[]) if v.get('editable') or v.get('checked') is not None or v.get('selected') is not None] for k in ('added','removed')}
             row['screenChanges'].update({k:d[k] for k in ('beforePackage','afterPackage') if k in d})
         old=obj.get('worldBefore') or {};new=obj.get('worldAfter') or {}
-        if old and new:row['worldChanges']={k:{'before':old[k],'after':new[k]} for k in old.keys() & new.keys() if old[k]!=new[k]}
+        if old and new:row['worldChanges']={k:{'before':old[k],'after':new[k]} for k in old.keys() & new.keys()
+                                            if k not in ('placement','objects','hairSet','energy') and old[k]!=new[k]}
         effect=physical_effect(obj)
         if effect:row['physicalEffect']=effect
         size=len(encode(row).encode())
@@ -225,7 +282,7 @@ def _continuity_row(seq,obj):
     # Only causal facts, avoiding full screenshots, body state, duplicated
     # editor text, or treating old intentions as present assignments.
     row={'id':seq}
-    for k in ('kind','at','operation','thoughtId','action','target','intent','outcome','confidence','observation','activeAction','activeOperation'):
+    for k in ('kind','at','operation','thoughtId','intentionId','action','target','intent','expectedEffect','outcome','confidence','observation','activeAction','activeOperation'):
         if obj.get(k) is not None:row[k]=obj[k]
     feedback=obj.get('feedback')
     if isinstance(feedback,str) and feedback:row['feedback']=feedback
@@ -249,7 +306,7 @@ def _continuity_row(seq,obj):
     before=obj.get('worldBefore') or {};after=obj.get('worldAfter') or {}
     changed={}
     for key in before.keys() & after.keys():
-        if key=='placement':continue  # full object layout remains in original evidence
+        if key in ('placement','objects','hairSet','energy'):continue  # sparse comparisons are in physicalEffect
         old,new=before[key],after[key]
         if old==new:continue
         if isinstance(old,dict) and isinstance(new,dict):

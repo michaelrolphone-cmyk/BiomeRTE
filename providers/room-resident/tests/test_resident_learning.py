@@ -85,7 +85,10 @@ class ResidentLearning(unittest.TestCase):
                 brain.resident_learning_context(w,o,'Sit','deep')
                 review=brain.resident_context(o)['experienceReview']
                 self.assertIn('posture=standing → sitting',str(review['episodes']))
-                self.assertEqual(review['history']['events'][-1]['after']['posture'],'sitting')
+                result,=[r for group in review['history']['events'] for r in group['records']
+                         if r.get('kind')=='action result' and r.get('operation')==event['operation']]
+                self.assertEqual(result['physicalEffect']['changes']['posture'],
+                                 {'before':'standing','after':'sitting'})
             finally:w.db.close()
 
     def test_quick_self_orientation_remains_owner_editable_and_independent(self):
@@ -93,14 +96,14 @@ class ResidentLearning(unittest.TestCase):
         cfg={'personality':'Private persona text'}
         default=brain.default_resident_prompt(cfg)
         quick=resident_interface.render_system_prompt(default,'quick',True,'Owner custom text')
-        self.assertIn('What are my goals and intentions?',quick)
-        self.assertIn('What should I be doing now?',quick)
+        self.assertIn('What has changed?',quick)
+        self.assertIn('What matters to me now?',quick)
         self.assertIn('Private persona text',quick)
         self.assertIn('Owner custom text',quick)
-        self.assertNotIn('What are my goals and intentions?',resident_interface.render_system_prompt(default,'deep',True,''))
-        custom=default.replace('What are my goals and intentions?','Owner-edited quick question')
+        self.assertNotIn('What has changed?',resident_interface.render_system_prompt(default,'deep',True,''))
+        custom=default.replace('What has changed?','Owner-edited quick question')
         self.assertIn('Owner-edited quick question',resident_interface.render_system_prompt(custom,'quick',True,''))
-        self.assertNotIn('What are my goals and intentions?',resident_interface.render_system_prompt(custom,'quick',True,''))
+        self.assertNotIn('What has changed?',resident_interface.render_system_prompt(custom,'quick',True,''))
         self.assertIn('goals',resident_interface.schema({'wait':[]},{})['properties'])
         self.assertIn('intention',resident_interface.schema({'wait':[]},{})['properties'])
         self.assertEqual(resident_interface.schema({'wait':[]},{})['required'],['operation'])
@@ -115,7 +118,7 @@ class ResidentLearning(unittest.TestCase):
                 o=w.observe(12);o.update(thinkingDepth='critical',thoughtLane=3)
                 brain.resident_learning_context(w,o,'','critical')
                 body,guide,ctx,content=brain.resident_payload(dict(model='local',vision=False,personality=''),o,None,None,None,'local',None)
-                self.assertIn('Should I be embarrassed by this?',guide)
+                self.assertIn('What did I expect? What actually happened?',guide)
                 self.assertEqual(ctx['criticalEvidence']['events'][0]['parameters']['textCharacters'],25)
                 variants=body['response_format']['json_schema']['schema']['properties']['operation']['oneOf']
                 actions={a for v in variants for a in v['properties']['action']['enum']}

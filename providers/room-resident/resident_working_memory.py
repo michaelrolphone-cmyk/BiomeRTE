@@ -37,8 +37,8 @@ def source_events(observation):
     return result
 
 
-def request_view(mind,observation):
-    wm=mind.get('workingMemory',{})
+def _requests(wm):
+    """Interpretation of each source, independent of plans and results."""
     classifications=wm.get('inputs',{})
     requests={}
     for r in classifications.values():
@@ -69,20 +69,83 @@ def request_view(mind,observation):
     # redundant categorical interpretation. Apply later source clarifications
     # after the original reports, not in completion order.
     for r in sorted(classifications.values(),key=lambda x:x['messageId']):
-        if r.get('kind')!='correction' or not r.get('requestMeaning'):continue
+        # A coach may suggest something different. Preserve that suggestion
+        # under its own author rather than rewriting the owner's words.
+        if r.get('from')!='owner' or r.get('kind')!='correction' or not r.get('requestMeaning'):continue
         for mid in r.get('revisesMessageIds',[]):
             prior=classifications.get(str(mid),{})
             if mid>=r['messageId'] or not (prior.get('from')=='owner' or str(mid) in reports):continue
             requests[mid]=dict(goal=r['requestMeaning'],ids=[mid,r['messageId']],
                 source='resident interpreted correction',time=r.get('time'))
-    ordered=[requests[i] for i in sorted(requests,reverse=True)]
-    return dict(current=ordered[0] if ordered else None,other=ordered[1:8],
+    return requests
+
+
+def request_view(mind,observation):
+    wm=mind.get('workingMemory',{})
+    classifications=wm.get('inputs',{})
+    reports=wm.get('requestReports',{})
+    requests=_requests(wm)
+    linked={}
+    for ident,record in wm.get('intentions',{}).items():
+        for mid in record.get('sources',[]):
+            linked.setdefault(mid,{})[ident]=bool(record.get('retired'))
+    for mid,item in requests.items():
+        plan_ids={i:v for source in item['ids'] for i,v in linked.get(source,{}).items()}
+        if plan_ids:
+            item['intentionIds']=list(plan_ids)
+        note=wm.get('requestNotes',{}).get(str(mid))
+        # Notes describe an interpretation as of a particular clarification.
+        # Keep a new clarification distinct from the prior disposition.
+        if note and note['ids']==item['ids'] and note['goal']==item['goal']:
+            item['perspective']={k:note[k] for k in ('state','note','at') if k in note}
+        # An approach tied only to the original wording says nothing about
+        # the disposition of a subsequent clarification.
+        elif linked.get(item['ids'][-1]) and all(plan_ids.values()):
+            item['planStatus']='linked intentions retired, outcome unspecified'
+    ordered=sorted(requests.values(),key=lambda r:r['ids'][-1],reverse=True)
+    latest=ordered[0] if ordered else None
+    # An interruption, resolution or abandoned approach never selects another
+    # request on her behalf. Keep the original source available for reflection.
+    current=latest
+    if latest and (latest.get('planStatus') or
+                   latest.get('perspective',{}).get('state') in ('resolved','set_aside')):
+        current=None
+    return dict(current=current,other=ordered[1:8],lastSetAside=latest if latest and not current else None,
                 uninterpretedIds=[i for i in source_events(observation) if str(i) not in classifications],
                 unreportedRequestIds=[i for i,e in source_events(observation).items()
                                       if e['from']=='owner' and str(i) not in reports and str(i) not in classifications],
                 interpretations=[r for r in sorted(classifications.values(),key=lambda r:r['messageId'],reverse=True)[:8]],
                 interpretationKinds={'request':'asks for an activity or change to the world','question':'asks for information or a conversational answer','conversation':'social exchange or remark','correction':'changes or clarifies an earlier meaning','other':'another event','uncertain':'not enough evidence'},
-                meaning='Current is your latest understood request, including your own interpretation of any clarification. It is information, not a required focus or an action gate. You may revise any interpretation of visible input.')
+                meaning='Current is your latest understood open request. Requests and personal notes describe your understanding. You choose your focus.')
+
+
+def _annotate_requests(wm,notes,snapshot,sources,thought,now):
+    """Merge optional, per-source self-assessments without inventing receipts."""
+    if not isinstance(notes,list) or not notes:return
+    requests=_requests(wm)
+    previous=_requests(snapshot or {})
+    saved=wm.setdefault('requestNotes',{})
+    for note in notes:
+        if not isinstance(note,dict):continue
+        mid=note.get('messageId')
+        if type(mid) is not int or mid not in requests:continue
+        if mid not in sources and mid not in previous:continue
+        state=note.get('state')
+        if state not in ('open','set_aside','resolved'):continue
+        key=str(mid)
+        if snapshot is not None and saved.get(key)!=snapshot.get('requestNotes',{}).get(key):continue
+        current=requests[mid]
+        # A slow thought cannot settle a request its author has since changed.
+        if previous.get(mid)!=current and not set(current['ids']).issubset(sources):continue
+        if snapshot is not None and previous.get(mid)!=current:
+            changes=[wm.get(field,{}).get(str(i),{}) for i in current['ids']
+                     for field in ('inputs','requestReports')
+                     if wm.get(field,{}).get(str(i))!=snapshot.get(field,{}).get(str(i))]
+            if any(r.get('thoughtId')!=thought for r in changes):continue
+        entry=dict(ids=current['ids'],goal=current['goal'],state=state,at=now,thoughtId=thought)
+        if isinstance(note.get('note'),str):entry['note']=note['note'].strip()
+        if key in saved:wm.setdefault('requestHistory',[]).append(saved[key])
+        saved[key]=entry
 
 def view(mind,lane=None):
     # The lane is a compute resource, not a cognitive identity. All thoughts
@@ -101,16 +164,18 @@ def inference_view(mind,depth):
     from resident_action_evidence import historical_event
     recent={d.get('intentionId') for d in mind.get('decisions',[]) if d.get('intentionId')}
     intentions=mind.get('workingMemory',{}).get('intentions',{})
-    active=[];history=[]
+    active=[];history=[];reminders=[]
     for ident,r in intentions.items():
         base=dict(id=ident,sources=r.get('sources',[]),created=r.get('created'),
                   updated=r.get('updated',r.get('created')),outcomeCount=r.get('outcomeCount',0),retired=r.get('retired'))
-        if ident in recent and not r.get('retired'):
-            active.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])[-3:]])))
+        if (ident in recent or r.get('continuation')) and not r.get('retired'):
+            if r.get('continuation'):base['continuation']=r['continuation']
+            section=active if ident in recent else reminders
+            section.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])[-3:]])))
         elif depth=='deep':
             history.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])[-3:]])))
         else:history.append(base)
-    return dict(currentlySelectedIntentions=active,historicalIntentions=history,
+    return dict(currentlySelectedIntentions=active,historicalIntentions=history,personalReminders=reminders,
                 meaning='These are observations of your recent selections and older saved intentions, not assignments. Historical records are retained, not presumed active. Deep thoughts can review their descriptions and evidence. Any thought can adopt, revise, retire or create an intention, or act without one.')
 
 
@@ -119,11 +184,17 @@ def schema_fields():
     item={'type':'object','properties':{'messageId':source,'kind':{'type':'string','enum':list(KINDS)},
            'meaning':{'type':'string'},'revisesMessageIds':{'type':'array','items':source},'requestMeaning':{'type':'string'}},'required':['messageId','kind','meaning'],'additionalProperties':False}
     intention={'type':'object','properties':{'id':{'type':'string'},'description':{'type':'string'},
+           'continuation':{'type':'string','description':'Optional reminder to yourself across interruptions. Empty clears the reminder.'},
            'new':{'type':'boolean'},'sourceMessageIds':{'type':'array','items':source},
            'relatedIntentions':{'type':'array','items':{'type':'string'}}},
            'additionalProperties':False}
     return dict(inputInterpretations={'type':'array','items':item,
                   'description':'Optionally interpret actual visible messages. A greeting or remark is conversation; a question seeks an answer; a request asks for an activity or change. For a correction, optionally name the source message and corrected meaning. These are observations, not assignments or action requirements.'},
+                requestNotes={'type':'array','description':'Your view of a request by original owner message ID. No action or proof implied.',
+                    'items':{'type':'object','additionalProperties':False,'required':['messageId','state'],
+                        'properties':{'messageId':source,'state':{'type':'string','enum':['open','set_aside','resolved']},'note':{'type':'string'}}}},
+                continuityNote={'type':'string','description':'Optional shared note to yourself about interests, uncertainty or context worth carrying forward. Empty clears it.'},
+                expectedEffect={'type':'string','description':'Optional prediction for this attempt, distinct from what actually happens.'},
                 intention=intention,retireIntentions={'type':'array','items':{'type':'string'}})
 
 
@@ -132,7 +203,7 @@ def apply(mind,decision,observation,lane,thought,now):
     wm=get(mind);sources=source_events(observation);inputs=wm['inputs']
     # Old persisted slot bindings are obsolete, not a reason to erase history.
     wm.pop('lanes',None)
-    snapshot=(observation.get('residentMind') or {}).get('workingMemory')
+    snapshot=(observation.get('residentMind') or {}).get('workingMemory',{}) if 'residentMind' in observation else None
     snapshot_inputs=snapshot.get('inputs',{}) if isinstance(snapshot,dict) else None
     snapshot_intents=snapshot.get('intentions',{}) if isinstance(snapshot,dict) else None
     reports=wm.setdefault('requestReports',{})
@@ -172,6 +243,10 @@ def apply(mind,decision,observation,lane,thought,now):
                 continue
             if previous is not None:wm.setdefault('interpretationHistory',[]).append(previous)
             inputs[str(mid)]=record
+    _annotate_requests(wm,decision.pop('requestNotes',None),snapshot,sources,thought,now)
+    note=decision.pop('continuityNote',None)
+    if isinstance(note,str):
+        merge_shared(mind,{'continuityNote':note.strip()},observation,thought,now)
     intentions=wm['intentions'];choice=decision.pop('intention',None);current=None
     if isinstance(choice,dict):
         proposed=choice.get('id');desc=choice.get('description')
@@ -188,10 +263,11 @@ def apply(mind,decision,observation,lane,thought,now):
             # Action/outcome bookkeeping is independent of intellectual
             # revision: only reconcile another thought's changed description/
             # links, not its physical outcome timestamps.
-            fields=('description','sources','related','retired')
+            fields=('description','sources','related','retired','continuation')
             conflict=(old is not None and any(record.get(k)!=old.get(k) for k in fields))
             if not conflict:
                 if isinstance(desc,str) and desc.strip():record['description']=desc.strip()
+                if isinstance(choice.get('continuation'),str):record['continuation']=choice['continuation'].strip()
                 links=choice.get('sourceMessageIds')
                 if isinstance(links,list):
                     record['sources']=list(dict.fromkeys(i for i in links if type(i) is int and (i in sources or str(i) in inputs)))
@@ -205,7 +281,7 @@ def apply(mind,decision,observation,lane,thought,now):
         for ident in retired:
             if not isinstance(ident,str) or ident not in intentions:continue
             record=intentions[ident];old=snapshot_intents.get(ident) if snapshot_intents is not None else None
-            if old is not None and any(record.get(k)!=old.get(k) for k in ('description','sources','related','retired')):
+            if old is not None and any(record.get(k)!=old.get(k) for k in ('description','sources','related','retired','continuation')):
                 wm.setdefault('intentionHistory',[]).append(dict(id=ident,retire=True,thoughtId=thought,at=now))
                 continue
             record['retired']=now

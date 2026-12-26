@@ -132,6 +132,8 @@ def schema(available,observation):
             add(action,(),dynamic_target=True)
         elif action=='room_message':
             fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
+            fields['replyToMessageIds']={'type':'array','items':{'type':'integer','minimum':1},
+                'description':'Optional incoming Room IDs this answer addresses. Omit to initiate conversation. The audience remains the Room.'}
             if (observation.get('roomAttachment') or {}).get('id'):
                 fields['attach']={'type':'boolean','description':'Optionally attach the specific existing capture in roomAttachment. Text delivery is independent of attachment availability.'}
             add(action,(),fields,['text'])
@@ -198,7 +200,10 @@ def schema(available,observation):
         'attentions':{'type':'array','items':STR},
         'thoughtSuggestions':{'type':'array','items':obj({'topic':STR,'depth':enum(['quick','reflect','critical','deep']),'budgetTokens':{'type':'integer','minimum':0}},['topic','depth'])}}
     import resident_working_memory
+    import resident_turns
     cognitive=resident_working_memory.schema_fields()
+    if not observation.get('learningPass'):
+        cognitive['turnUpdates']=resident_turns.schema()
     # Current request is a separate informational report, not a task
     # assignment, classification gate, or required focus for the action.
     required=[]

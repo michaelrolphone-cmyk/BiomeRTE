@@ -1233,30 +1233,41 @@ class World:
             through=max((turns.get(k) or 0 for k in ('latestOwnerMessageId','latestCoachMessageId')),default=0)
             wanted=action=='text' and d.get('attach') is True
             capture=(observation.get('roomAttachment') or {}).get('id') if wanted else None
+            import resident_turns
+            ids=resident_turns.reply_ids(observation,d.get('replyToMessageIds')) if action=='text' else []
             payload=dict(id=operation,action=action,text=text,through=through,attach=wanted,capture=capture)
+            if ids:payload['replyToMessageIds']=ids
             digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
             old=self.db.execute('SELECT digest FROM receipts WHERE id=?',(operation,)).fetchone()
             if old:
                 if old[0]!=digest:raise ValueError('Room delivery receipt conflict')
                 row=self.db.execute('SELECT id,photo FROM messages WHERE nonce=?',(operation,)).fetchone()
-                return dict(id=operation,ok=True,transport='room-direct',messageId=row[0] if row else None,
+                replay=dict(id=operation,ok=True,transport='room-direct',messageId=row[0] if row else None,
                             attachment='delivered' if row and row[1] else 'unavailable' if wanted else 'not requested')
+                if ids:replay['replyToMessageIds']=ids
+                return replay
             error=None;message_id=None;photo=None
             if action=='text':
-                if self.latest()>through:error='New Room message arrived after this thought observed the conversation'
-                last=self.db.execute('SELECT sender,body,stamp FROM messages ORDER BY id DESC LIMIT 1').fetchone()
-                if not error and last and last[0]=='resident' and last[1]==text and now-last[2]<3600:
+                if ids:
+                    error=resident_turns.conflict(self.db,s.get('residentMind',{}),observation,ids)
+                elif self.latest()>through:error='New Room message arrived after this thought observed the conversation'
+                last=self.db.execute('SELECT sender,body,id FROM messages ORDER BY id DESC LIMIT 1').fetchone()
+                # Avoid racing copies of the same utterance. An observed
+                # repeat is a new choice, independent of elapsed time.
+                if not ids and not error and last and last[0]=='resident' and last[1]==text and last[2]!=turns.get('latestResidentMessageId'):
                     error='already sent that message'
                 if not error:
                     if capture and self.db.execute('SELECT 1 FROM photos WHERE id=?',(capture,)).fetchone():photo=capture
                     row=self.db.execute("INSERT INTO messages(sender,body,stamp,photo,nonce) VALUES('resident',?,?,?,?)",(text,now,photo,operation))
                     message_id=row.lastrowid
+                    if ids:resident_turns.delivered(s.setdefault('residentMind',{}),ids,message_id)
             else:
                 # Only the originating observation can acknowledge its input.
                 self.acknowledge_room_observation(observation.get('incomingMessages',[]))
             attachment='delivered' if photo else 'unavailable' if wanted else 'not requested'
             outcome=dict(id=operation,action=action,ok=not bool(error),transport='room-direct',messageId=message_id,
                          attachment=attachment,through=through)
+            if ids:outcome['replyToMessageIds']=ids
             if error:outcome['error']=error
             else:self.db.execute('INSERT INTO receipts VALUES(?,?)',(operation,digest))
             s['lastRoomOutcome']=outcome
@@ -1818,6 +1829,8 @@ class World:
                 p['inputEvents']=resident_working_memory.events(self.db,self.s.get('residentMind',{}),p['incomingMessages'])
                 ids=(self.s.get('residentMind') or {}).get('ownerInputs',[])[-8:]
                 p['ownerInputHistory']=[dict(id=i,text=r[0]) for i in ids for r in self.db.execute("SELECT body FROM messages WHERE sender='owner' AND id=?",(i,))]
+                import resident_turns
+                resident_turns.project(self.db,self.s.get('residentMind',{}),p)
             goal=purpose.context(self)
             if goal and not p['unread']:p['purpose']=goal
             task=self.s.get('phoneTask') or {}

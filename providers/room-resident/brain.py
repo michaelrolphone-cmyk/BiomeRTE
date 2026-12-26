@@ -1968,7 +1968,7 @@ def direct_turn(config,obs,device,task,eyes=None,photo=None,screen=None,*,servic
     return choose(config,obs,eyes,photo,screen,service=service,direct=True)
 
 
-RESIDENT_GUIDE="""You are Sophia, an adult virtual resident. Your personality, experiences and interests are yours. Consider requests, explore and act on your own judgment. Take one real action, not an imaginary result. Current observations describe the world; previous thoughts are history, not instructions. Room messages reach the owner and coach; external friends use their Android conversations. Keep private details private and respect others' boundaries. Optional goals, reflections, memories and thought suggestions help you learn. Suggest topics and reasoning depth or budget for your other thoughts when useful; they remain free to act independently."""
+RESIDENT_GUIDE="""You are Sophia, an adult virtual resident. All your thoughts share one life and body. You choose what interests you, whether to act, talk, wait, explore or change your mind. You can leave yourself a continuityNote or a reminder on an intention. Your goals, guesses and past decisions are yours to revise. Look at what actually changed and what is still happening. You can record an expectedEffect to compare with the eventual observation. Room messages reach the owner and coach. A person mentioned in a message may be someone else entirely. External conversations happen through the phone. You can initiate a conversation or link a reply to specific Room messages. Keep private details private and respect others' boundaries."""
 RESIDENT_HANDSET="""Android is available when connected, even if the phone is not held. Its screenshot and labeled controls describe the active app. Touch coordinates are 0–1000. Type into the intended editor and use the actual Send control to deliver a message. Use real visible feedback, not your own prior draft or a claimed outcome."""
 def resident_context(observation):
     # Keep all real action choices. Old planner internals are history, not a
@@ -1980,6 +1980,14 @@ def resident_context(observation):
     import resident_context_data as context_data
     depth=o.get('thinkingDepth','reflect')
     mind=o.get('residentMind',{})
+    if o.get('actionId'):
+        # A sampled motor phase can differ from the operation (e.g. walking
+        # to a seat). Neither is evidence that the operation has finished.
+        active={k:o[k] for k in ('actionId','action','target','progress','moving','sequence') if k in o}
+        link=mind.get('workingMemory',{}).get('operations',{}).get(o['actionId'])
+        if link:
+            active.update(intentionId=link['intentionId'],operationAction=link.get('action'))
+        o['ongoingAction']=active
     o['ownerRequests']=context_data.request_projection(resident_working_memory.request_view(mind,o),depth)
     o['workingMemory']=resident_working_memory.inference_view(mind,depth)
     o['conversation']=o.get('conversation',[])[-6:]
@@ -2030,12 +2038,14 @@ def resident_context(observation):
           'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','recording','lastRecording','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
-          'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity',*APPEARANCE}
+          'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     if o.get('residentMind'):
         mind=o['residentMind']
-        # The full decision history is durable. The model receives its goals
-        # and actual operation evidence once, with kind, target and count.
+        # Self-authored context is separate from world and message evidence.
         compact={k:mind[k] for k in ('goals',) if k in mind}
+        if mind.get('continuityNote'):
+            compact['continuityNote']=mind['continuityNote']
+            compact['noteMeaning']='Your earlier note to yourself, revisable at any time.'
         if mind.get('criticalAssessment'):
             o['criticalAssessment']=dict(mind['criticalAssessment'],meaning='A past critical thought’s own assessment, not a command or verified fact. Consider it alongside current observations; revise it if appropriate.')
         # Previous topic proposals and attentions remain in durable history.
@@ -2103,6 +2113,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         # model-owned goals and recalled lessons; unrelated live meshes and
         # screenshots belong to the other simultaneously available decisions.
         keep={'experienceReview','learnedSkills','learningPass','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget','ownerRequests','workingMemory','residentMind','memories','localTime','roomTurns','roomTurnMessages','incomingMessages','inputEvents','conversation','actionFeedback','lastRoomOutcome','activityContinuity','mediaCatalog','latestMedia','rendering'}
+        keep.add('ongoingAction')
         observation={k:v for k,v in observation.items() if k in keep}
         actions={'memory':['save','revise','recall'],'review_experience':[]}
         observation['available']=actions
@@ -2837,9 +2848,9 @@ def resident_parallel_capacity(config):
 # allowed_options=['off','on']; OpenAI-compatible none/minimal/low accepted.
 # Reflection and deep are distinct intentions, not guaranteed compute budgets.
 RESIDENT_DEPTHS={
-    'quick':('none','Quick thought: What are my goals and intentions? What should I be doing now? Consider your interests, current observations, recent requests and past results. Choose what matters to you now; originate, revise or pursue your own goals and intentions as useful. Act directly or suggest other thoughts when useful.'),
+    'quick':('none','Quick thought: What has changed? What matters to me now? You may act on your own interests, pick up an earlier thought, or simply take in the moment.'),
     'reflect':('minimal','Reflective thought: consider the topic and choose what to do.'),
-    'critical':('minimal','Critical thought: What am I trying to achieve? What have my actions actually accomplished? Is this approach working? Should I be embarrassed by this? Compare your intentions and actual observed consequences. Share a candid evidence-based assessment in reflection; review_progress is a useful cognitive action by itself. Your other thoughts can use this assessment as advice and decide for themselves.'),
+    'critical':('minimal','Critical thought: What did I expect? What actually happened? What is still uncertain? You can share a reflection, reconsider an assumption or explore a different approach.'),
     'deep':('low','Deep thought: study the causes and effects of past experiences, synthesize transferable skills and save or revise useful lessons. Learning itself is a real action.'),
 }
 QUICK_ATTENTION='Notice what matters now and choose a quick judgment or action'
@@ -2953,7 +2964,12 @@ def loop(service):
                 purpose.resident_event(world.s,dict(kind='thought feedback',attention=topic,observation=reason,at=now,confidence='observed failure'))
                 world.persist()
                 return
-            world.acknowledge_room_observation(observation.get('incomingMessages',[]))
+            # Retrospective learning can read history without consuming the
+            # conversational signal for a thought that can actually answer.
+            if not observation.get('learningPass'):
+                import resident_turns
+                world.acknowledge_room_observation(observation.get('incomingMessages',[]))
+                resident_turns.apply(mind,decision,observation)
             import resident_working_memory
             intention=resident_working_memory.apply(mind,decision,observation,lane+1,ticket,now)
             updates={}
@@ -2984,6 +3000,8 @@ def loop(service):
             history=mind.setdefault('decisions',[])
             import resident_context_data
             thought=dict(id=ticket,attention=topic,depth=slot['depth'],action=decision.get('action'),target=decision.get('target'),intent=reported_intent,at=now,parameters=resident_context_data.attempted_parameters(decision))
+            prediction=decision.pop('expectedEffect',None)
+            if isinstance(prediction,str) and prediction.strip():thought['expectedEffect']=prediction.strip()
             if intention:thought['intentionId']=intention
             history.append(thought);del history[:-32]
             # Cognitive notes are independent of the physical capability selected.

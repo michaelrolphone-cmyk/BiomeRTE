@@ -1,4 +1,5 @@
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
+import {watchThread} from "./room_thread.js";
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -70,6 +71,7 @@ async function start(){
   if(!source){
     $('#home').hidden=false;
     controls();
+    watchThread(thread,wait,()=>observing);
     watchOwner();
   }
   screen();
@@ -1649,7 +1651,7 @@ async function nextState(){
   if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
 }
 async function watchOwner(){
-  let lastUI=-1e4,pollingThread=false;
+  let lastUI=-1e4;
   while(true){
     const start=performance.now();
     try{
@@ -1659,10 +1661,6 @@ async function watchOwner(){
       refreshPhone();
       if(start-lastUI>(observing?1500:650)){
         info();lastUI=start;
-        if(!pollingThread){
-          pollingThread=true;
-          thread().catch(()=>{$('#receipt').textContent='Refreshing messages…'}).finally(()=>{pollingThread=false});
-        }
       }
     }catch(e){
       fit.finish();

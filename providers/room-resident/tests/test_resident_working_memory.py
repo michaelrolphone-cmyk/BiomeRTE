@@ -81,7 +81,8 @@ class WorkingMemory(unittest.TestCase):
             bundle=kwargs['refresh']();kwargs['on_dispatch'](bundle);observation=bundle['observation']
             calls.append(observation)
             if len(calls)>1:stop.set();return {'action':'wait','target':''}
-            return {'action':'sit','target':'','intent':'Sit to rest',
+            return {'action':'sit','target':'','intent':'Sit to rest','expectedEffect':'I might gain energy.',
+                    'continuityNote':'I am curious about the lamp.',
                     'inputInterpretations':[{'messageId':mid,'kind':'request','meaning':'Sit down.'}],
                     'intention':{'description':'Sit down to rest','sourceMessageIds':[mid]}}
         with patch.object(brain,'resident_parallel_capacity',return_value=1),patch.object(brain,'choose',side_effect=model):
@@ -104,6 +105,17 @@ class WorkingMemory(unittest.TestCase):
         self.assertEqual(own['description'],'Sit down to rest')
         self.assertTrue(any(r.get('operation') for r in own['outcomes']))
         self.assertEqual(w.s['readThrough'],mid)
+        self.assertEqual(context['residentMind']['continuityNote'],'I am curious about the lamp.')
+        import resident_experience
+        groups=resident_experience.paired_review(w.db,0,100000)['events']
+        paired=next(g['records'] for g in groups if g['reference']=='operation:'+own['outcomes'][0]['operation'])
+        dispatch=next(r for r in paired if r['kind']=='decision and dispatch result')
+        settled=next(r for r in paired if r['kind']=='action result')
+        self.assertEqual(dispatch['expectedEffect'],'I might gain energy.')
+        self.assertEqual(dispatch['intentionId'],own['id'])
+        self.assertEqual(dispatch['outcome'],'started')
+        self.assertNotIn('expectedEffect',settled)
+        self.assertEqual(settled['physicalEffect']['changes']['posture']['after'],'sitting')
         service.cycle.ready.assert_not_called()
         service.cycle.record.assert_not_called()
 
@@ -184,7 +196,11 @@ class WorkingMemory(unittest.TestCase):
         b=wm.apply(mind,{'inputInterpretations':[{'messageId':2,'kind':'correction','meaning':'Correction to the earlier request.',
                          'revisesMessageIds':[1],'requestMeaning':'Inspect the lamp instead.'}],
                          'intention':{'description':'Inspect a lamp'}},second,2,'new',4)
-        self.assertEqual(wm.request_view(mind,second)['current']['goal'],'Inspect the lamp instead.')
+        view=wm.request_view(mind,second)
+        self.assertEqual(view['current']['goal'],'Inspect the book.')
+        self.assertEqual(view['interpretations'][0]['from'],'coach')
+        self.assertEqual(view['interpretations'][0]['requestMeaning'],'Inspect the lamp instead.')
+        self.assertEqual(wm.get(mind)['intentions'][b]['description'],'Inspect a lamp')
         self.assertNotEqual(a,b)
         self.assertIsNone(wm.apply(mind,{},second,1,'unrelated',5))
         self.assertEqual(wm.view(mind,1),wm.view(mind,4))
@@ -255,7 +271,7 @@ class WorkingMemory(unittest.TestCase):
                 if categorical:decision['inputInterpretations']=[{'messageId':1,'kind':'request','meaning':'Inspect book.'}]
                 wm.apply(mind,decision,first,1,'original',2)
                 correction={'inputEvents':[{'id':1,'from':'owner','text':'Inspect book.','time':1},
-                    {'id':2,'from':'coach','text':'Correction: inspect lamp.','time':3}],
+                    {'id':2,'from':'owner','text':'Correction: inspect lamp.','time':3}],
                     'residentMind':copy.deepcopy(mind)}
                 wm.apply(mind,{'inputInterpretations':[{'messageId':2,'kind':'correction','meaning':'Inspect lamp.',
                     'revisesMessageIds':[1],'requestMeaning':'Inspect lamp.'}]},correction,2,'clarified',4)
