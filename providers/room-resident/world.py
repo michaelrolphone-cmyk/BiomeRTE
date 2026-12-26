@@ -888,6 +888,19 @@ class World:
                 self.frame_seen=self.frame_action=None
                 self.persist()
                 return dict(ok=True,roomRevision=self.s['roomRevision'])
+            if data=={'action':'reset_character_location'}:
+                # Reposition only the resident. Furniture, held items,
+                # appearance, Android, learned movements and memories remain.
+                # Do not leave a pending movement that can restore an old pose.
+                if current or self.s.get('residentRecording'):
+                    raise ValueError('Finish the current body activity or capture before relocating')
+                x,z,yaw=places(self.s)['rug']
+                if not room_paths.free(self.s,x,z) or grasp.platform(self.s,x,z) > .02:
+                    raise ValueError('No unobstructed floor placement is currently available')
+                self.s.update(x=x,z=z,yaw=angle(yaw),posture='standing',roomRevision=uuid.uuid4().hex)
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'],position=dict(x=x,z=z,yaw=self.s['yaw'],posture='standing'))
             if data=={'action':'reset_item_locations'}:
                 if current in roll.CAPTURES:
                     raise ValueError('Finish the capture before resetting item locations')
