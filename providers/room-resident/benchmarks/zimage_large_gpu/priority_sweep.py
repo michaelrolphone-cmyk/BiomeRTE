@@ -12,6 +12,34 @@ def choose_followup(row, capacity):
     if row["status"]=="passed" and row.get("nvidiaPeakMiB") and row["nvidiaPeakMiB"]*2 < capacity*.95:return 32
     return None
 
+def ws_power_ok(identity):
+    name, memory, cap, default, maximum, sm, mem = identity
+    return ("RTX PRO 6000" in name and "Workstation Edition" in name and "Max-Q" not in name
+            and int(memory)>=95000 and 400 <= float(cap) <= float(maximum))
+
+def ws_next(row, capacity):
+    if row.get("status")!="passed":return None
+    peak=row.get("nvidiaPeakMiB")
+    if peak is None:return None
+    # Conservative linear memory projection (no assumed fixed-memory offset).
+    # Four times the observed B16 peak upper-bounds a simple batch-linear estimate.
+    if 4*peak < .95*capacity:return 64
+    if 2*peak < .95*capacity:return 32
+    return None
+
+def ws_hardware(root):
+    fields="name,memory.total,power.limit,power.default_limit,power.max_limit,clocks.max.sm,clocks.max.memory"
+    rows=subprocess.check_output(["nvidia-smi","--query-gpu="+fields,"--format=csv,noheader,nounits"],text=True).strip().splitlines()
+    if len(rows)!=1:raise RuntimeError("Expected one qualified dedicated GPU")
+    identity=[x.strip() for x in rows[0].split(",")]
+    if len(identity)!=7:raise RuntimeError("incomplete GPU power receipt")
+    keys=("name","memoryMiB","powerLimitW","defaultPowerW","maxPowerW","maxSmMHz","maxMemoryMHz")
+    emit(root,dict(hardware=dict(zip(keys,identity)),started=time.time()))
+    if not ws_power_ok(identity):
+        emit(root,dict(status="hardware-rejected",reason="Not an RTX PRO 6000 WS with a demonstrated >=400W power cap",hardware=dict(zip(keys,identity))))
+        return None
+    return int(identity[1])
+
 def proc_info(pid):
     p=Path("/proc")/str(pid)
     try:
@@ -50,6 +78,20 @@ def summarize(x,mode,batch,rc,elapsed=None):
             if n.endswith("jsonl"):out[k]=[json.loads(l) for l in p.read_text().splitlines()]
             else:out[k]=json.loads(p.read_text())
     if status!="passed":out["tail"]=raw[-1600:]
+    d=x/"device.csv"
+    if d.exists():
+        rows=[z.split(",") for z in d.read_text().splitlines() if len(z.split(","))==10]
+        if rows:
+            import statistics
+            def values(i):
+                out=[]
+                for r in rows:
+                    try:out.append(float(r[i]))
+                    except ValueError:pass
+                return dict(mean=statistics.mean(out),min=min(out),max=max(out)) if out else None
+            out["deviceSamples"]={k:values(i) for i,k in enumerate(("timestamp","gpuPercent","memoryBusyPercent","watts","capWatts","smMHz","memoryMHz","memoryMiB"),0) if i}
+            out["deviceSampleCount"]=len(rows)
+            out["deviceWindow"]="entire trial incl preparation and warmup"
     return out
 
 def emit(root,row):
@@ -71,8 +113,12 @@ def trial(root,b,beat=None,graph_capture=True):
     start=time.perf_counter()
     with (x/"gpu.csv").open("w") as gpu,(x/"run.log").open("wb") as log:
         smi=subprocess.Popen(["nvidia-smi","--query-gpu=timestamp,memory.used","--format=csv,noheader,nounits","--loop-ms=200"],stdout=gpu,stderr=log)
-        try:rc=subprocess.run(argv,stdout=log,stderr=subprocess.STDOUT,check=False,env=capture_environment(graph_capture)).returncode
-        finally:smi.terminate();smi.wait(timeout=10)
+        with (x/"device.csv").open("w") as dev:
+            mon=subprocess.Popen(["nvidia-smi","--query-gpu=timestamp,utilization.gpu,utilization.memory,power.draw,power.limit,clocks.sm,clocks.mem,memory.used,pcie.link.gen.current,pcie.link.width.current","--format=csv,noheader,nounits","--loop-ms=1000"],stdout=dev,stderr=log)
+            try:rc=subprocess.run(argv,stdout=log,stderr=subprocess.STDOUT,check=False,env=capture_environment(graph_capture)).returncode
+            finally:
+                for monitor in (smi,mon):
+                    monitor.terminate();monitor.wait(timeout=10)
     row=summarize(x,"optimized",b,rc,time.perf_counter()-start)
     row["cudaGraphCapture"]=graph_capture;emit(root,row);return row
 
@@ -83,15 +129,18 @@ def run_with_recovery(root,b,beat=None,*,graph_capture=True,run_trial=trial):
         return run_trial(root,b,beat,graph_capture=False)
     return first
 
-def direct(root,graph_off_first=False,batch16_only=False):
+def direct(root,graph_off_first=False,batch16_only=False,full_power_ws=False):
+    cap=ws_hardware(root) if full_power_ws else None
+    if full_power_ws and cap is None:return 1
     plan=dict(handoff="batch16-start",at=time.time(),policy=POLICY,cudaGraphCapture=not graph_off_first)
     emit(root,plan)
     first=run_with_recovery(root,16,graph_capture=not graph_off_first)
     if batch16_only:return 0 if first["status"]=="passed" else 1
-    cap=int(subprocess.check_output(["nvidia-smi","--query-gpu=memory.total","--format=csv,noheader,nounits"],text=True).strip())
-    nxt=choose_followup(first,cap)
+    if cap is None:cap=int(subprocess.check_output(["nvidia-smi","--query-gpu=memory.total","--format=csv,noheader,nounits"],text=True).strip())
+    nxt=ws_next(first,cap) if full_power_ws else choose_followup(first,cap)
+    emit(root,dict(handoff="next-high-batch",selected=nxt,observedPeakMiB=first.get("nvidiaPeakMiB"),capacityMiB=cap))
     if nxt is None:return 0 if first["status"]=="passed" else 1
-    final=run_with_recovery(root,nxt,first.get("secPerImage"),graph_capture=first["cudaGraphCapture"])
+    final=run_with_recovery(root,nxt,None if nxt==64 else first.get("secPerImage"),graph_capture=first["cudaGraphCapture"])
     return 0 if first["status"]=="passed" or final["status"]=="passed" else 1
 
 def handoff(root):
@@ -148,7 +197,7 @@ def handoff(root):
                 except ProcessLookupError:pass
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--direct",action="store_true");p.add_argument("--graph-off-first",action="store_true");p.add_argument("--batch16-only",action="store_true");a=p.parse_args()
-    if a.direct:raise SystemExit(direct(Path.cwd().resolve(),a.graph_off_first,a.batch16_only))
-    if a.graph_off_first or a.batch16_only:p.error("These settings require direct mode")
+    p=argparse.ArgumentParser();p.add_argument("--direct",action="store_true");p.add_argument("--graph-off-first",action="store_true");p.add_argument("--batch16-only",action="store_true");p.add_argument("--full-power-ws",action="store_true");a=p.parse_args()
+    if a.direct:raise SystemExit(direct(Path.cwd().resolve(),a.graph_off_first,a.batch16_only,a.full_power_ws))
+    if a.graph_off_first or a.batch16_only or a.full_power_ws:p.error("These settings require direct mode")
     handoff(Path.cwd().resolve())

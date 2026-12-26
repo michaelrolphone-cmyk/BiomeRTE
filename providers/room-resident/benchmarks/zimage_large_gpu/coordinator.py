@@ -27,7 +27,7 @@ def jpeg_dimensions(path):
             if a[1] in (192,193,194):
                 b=f.read(5);return int.from_bytes(b[3:5],"big"),int.from_bytes(b[1:3],"big")
             f.seek(length-2,1)
-def recovery_gpu(root,prior):
+def recovery_gpu(root,prior,full_power_ws=False):
     historical=json.loads((prior/"vast-lease.json").read_text())
     if historical.get("state")!="released" or historical.get("gpu") not in GPU_NAMES:
         raise ValueError("Require the released exact hardware from the earlier benchmark")
@@ -41,9 +41,9 @@ def recovery_gpu(root,prior):
         for name in FILES+("probe.py",):
             file=(ROOT if name=="probe.py" else PROVIDER)/name
             if tar.extractfile(name).read()!=file.read_bytes():raise ValueError("Cold setup native dependency changed: "+name)
-    return historical["gpu"]
+    return "RTX PRO 6000 WS" if full_power_ws else historical["gpu"]
 
-def setup(root,source,prior=None):
+def setup(root,source,prior=None,full_power_ws=False):
     cfg=json.loads((source/"train.json").read_text())
     keep=("model","seed","steps","guidance","quantize","max_resolution","low_ram","gradient_checkpointing","cache_limit_gb","training_loop","optimizer","lora_layers")
     cfg={k:cfg[k] for k in keep}
@@ -60,11 +60,19 @@ def setup(root,source,prior=None):
     ln=[len(p.read_text().split()) for p in (source/"dataset").glob("*.txt")]
     assert ln and len(ln)==sum(sizes.values())
     atomic(root/"dimensions.json",dict(sizes=dict(sizes),meanWords=round(sum(ln)/len(ln)),captionWords=dict(collections.Counter(ln)),count=len(ln)))
-    gpu_names=[recovery_gpu(root,prior)] if prior is not None else GPU_NAMES
+    gpu_names=[recovery_gpu(root,prior,full_power_ws)] if prior is not None else GPU_NAMES
     atomic(root/"gpu-names.json",gpu_names)
     before=(PROVIDER/"vast_bootstrap.sh").read_text().split("if [ -f resume.zip ]; then")[0]
     assert "mflux==0.25.0" in before and "snapshot_download" in before
-    script="priority_sweep.py --direct --graph-off-first --batch16-only" if prior is not None else "sweep.py"
+    if full_power_ws:
+        marker='trap \'rc=$?; echo "$rc" > done\' EXIT\n'
+        assert marker in before
+        guard="""hardware=$(nvidia-smi --query-gpu=name,memory.total,power.limit,power.default_limit,power.max_limit,clocks.max.sm,clocks.max.memory --format=csv,noheader,nounits)
+printf 'Initial WS hardware: %s\\n' "$hardware"
+printf '%s\\n' "$hardware" | awk -F, 'NR==1 {if ($1 ~ /RTX PRO 6000/ && $1 ~ /Workstation Edition/ && $1 !~ /Max-Q/ && $2+0 >= 95000 && $3+0 >= 400 && $3+0 <= $5+0) ok=1} END {exit !(NR==1 && ok)}' || { echo "WS power or hardware mismatch; stopping before downloads"; exit 1; }
+"""
+        before=before.replace(marker,marker+guard,1)
+    script=("priority_sweep.py --direct --graph-off-first "+("--full-power-ws" if full_power_ws else "--batch16-only")) if prior is not None else "sweep.py"
     (root/"bootstrap.sh").write_text(before+'env/bin/python -B probe.py fixture "$PWD"\nenv/bin/python -B '+script+"\n")
     with tarfile.open(root/"bundle.tar","w") as tar:
         for n in FILES:tar.add(PROVIDER/n,arcname=n,recursive=False)
@@ -145,7 +153,7 @@ def run(root,id,digest,max_rate,allow_concurrent,gpu_names):
                 atomic(root/"metrics-cost.json",[{**v,"steadyComputeUsdPer1000Images":v["secPerImage"]*row["rate"]/3.6} for v in valid if v.get("status")=="passed"])
             if rc.strip():
                 atomic(root/"remote-exit.json",dict(code=int(rc),ending=time.time()))
-                for p in ("updates.jsonl","gpu.csv","training-telemetry.json","metrics.json","started.json","run.log"):
+                for p in ("updates.jsonl","gpu.csv","training-telemetry.json","metrics.json","started.json","run.log","device.csv"):
                     raw=read_remote("cd "+shlex.quote(remote)+" && for f in */"+p+"; do [ ! -f \"$f\" ] || { printf 'ROOM_FILE %s\\n' \"$f\"; cat \"$f\"; printf '\\n'; }; done")
                     (root/f"evidence-{p}").write_bytes(raw)
                 break
@@ -158,18 +166,19 @@ def main():
     p.add_argument("operation",choices=("prepare","run"))
     p.add_argument("id",type=str);p.add_argument("--max-rate",type=float)
     p.add_argument("--allow-concurrent",action="store_true");p.add_argument("--source-job",required=True);p.add_argument("--prepare-dir",type=Path)
-    p.add_argument("--from-graph-cache-benchmark",help="Prior released benchmark with a verified B16 graph-cache abort")
+    p.add_argument("--full-power-ws",action="store_true");p.add_argument("--from-graph-cache-benchmark",help="Prior released benchmark with a verified B16 graph-cache abort")
     o=p.parse_args()
     if any(not re.fullmatch("[a-f0-9]{32}",i) for i in (o.id,o.source_job,o.from_graph_cache_benchmark) if i is not None):p.error("Expected 32-hex job and benchmark IDs")
     if o.source_job==o.id:p.error("Benchmark cannot use the production job path")
     if o.operation=="prepare" and o.prepare_dir is None:p.error("--prepare-dir is required for read-only rental preflight")
+    if o.full_power_ws and not o.from_graph_cache_benchmark:p.error("--full-power-ws requires a prior matching graph-cache receipt")
     source=DATA/"mflux-jobs/jobs"/o.source_job
     root=(o.prepare_dir/o.id if o.operation=="prepare" else DATA/"mflux-jobs/jobs"/o.id)
     if root.resolve()==source.resolve():p.error("Benchmark path must be distinct")
     if o.operation=="run":runtime_qualified()
     root.mkdir(mode=0o700)
     prior=DATA/"mflux-jobs/jobs"/o.from_graph_cache_benchmark if o.from_graph_cache_benchmark else None
-    digest,names=setup(root,source,prior);print(json.dumps(dict(digest=digest,root=str(root),gpuNames=names,graphOffFirst=prior is not None)),flush=True)
+    digest,names=setup(root,source,prior,o.full_power_ws);print(json.dumps(dict(digest=digest,root=str(root),gpuNames=names,graphOffFirst=prior is not None)),flush=True)
     if o.operation=="run":
         if o.max_rate is None or not 0<o.max_rate<float("inf"):p.error("Explicit bounded max rate required")
         run(root,o.id,digest,o.max_rate,o.allow_concurrent,names)
