@@ -12,8 +12,6 @@ use a trusted local tunnel instead. Recheck after a DHCP or hostname change.
 The proxy never installs a CA, opens the firewall, or registers public DNS.
 """
 import argparse
-import base64
-from collections import deque
 import json
 import secrets
 import time
@@ -26,11 +24,9 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import select
 import shutil
 import socket
 import ssl
-import struct
 import subprocess
 import sys
 import tempfile
@@ -42,7 +38,7 @@ PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 PUBLIC = {'/', '/app.js', '/bedroom.js', '/body.js', '/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/optics.js',
-          '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
+          '/motion.js','/hands.js','/objects.json','/garments.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
 GET = {'/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
 POST = {'/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/phone-control',
         '/api/observer','/api/fabric','/api/style','/api/memory','/api/personality-instructions'}
@@ -217,7 +213,7 @@ def owner_route(verb, path):
         if path in ('/api/sensenova/rented','/api/sensenova/android') or re.fullmatch(r'/api/sensenova/(?:android/)?command/[a-f0-9]{32}',path):return 'owner'
         if path in ('/api/training','/api/training/compute','/api/training/rented-captions') or re.fullmatch(r'/api/training/(?:preview/[a-f0-9]{32}/[0-9]+|run/[a-f0-9]{32}/adapter)',path): return 'owner'
         if path in ('/api/roll?work=1','/api/lora','/api/lora/settings','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
-        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|controls|raw))?)?',path):
+        if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|raw))?)?',path):
             return 'owner'
         if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
             return 'static'
@@ -233,150 +229,6 @@ def owner_route(verb, path):
     if verb == 'POST' and (path=='/api/view-capture' or path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|delete|prompt|prioritize)',path)):
         return 'owner'
     return None
-
-
-def ws_send(sock, opcode, data):
-    n = len(data)
-    size = (bytes([n]) if n < 126 else
-            b'\x7e' + struct.pack('!H', n) if n <= 65535 else b'\x7f' + struct.pack('!Q', n))
-    sock.sendall(bytes([128 | opcode]) + size + data)
-
-
-def ws_message(sock):
-    """One masked, bounded browser message. No compression or continuation frames."""
-    end = time.monotonic() + 5
-
-    def read(n):
-        data = bytearray()
-        while len(data) < n:
-            if time.monotonic() >= end:
-                raise TimeoutError
-            chunk = sock.recv(n - len(data))
-            if not chunk:
-                raise EOFError
-            data.extend(chunk)
-        return data
-
-    kind, length = read(2)
-    if kind not in (0x81, 0x88, 0x89, 0x8a) or not length & 128:
-        raise ValueError
-    n = length & 127
-    if n == 127 or (kind != 0x81 and n > 125):
-        raise ValueError
-    if n == 126:
-        n = int.from_bytes(read(2), 'big')
-        if not 126 <= n <= 4096:
-            raise ValueError
-    mask = read(4)
-    data = bytes(b ^ mask[i % 4] for i, b in enumerate(read(n)))
-    if kind == 0x88:
-        raise EOFError
-    if kind == 0x89:
-        ws_send(sock, 10, data)
-    if kind == 0x81:
-        value = json.loads(data.decode('utf-8'))
-        if not isinstance(value, dict):
-            raise ValueError
-        return value
-    return None
-
-
-def camera_post(auth, controls, *, stream):
-    android=stream and controls=={'android':True}
-    if not android and (not isinstance(controls, dict)
-            or set(controls) != {'viewer', 'lens', 'yaw', 'pitch', 'zoom', 'aspect'}
-            or not isinstance(controls['viewer'], str)
-            or not re.fullmatch('[a-f0-9]{32}', controls['viewer'])):
-        raise ValueError
-    body = dict(controls) if android else dict(controls, waitForFrame=True)
-    body['stream' if stream else 'control'] = True
-    conn = http.client.HTTPConnection(*UPSTREAM, timeout=10 if stream else 2)
-    try:
-        conn.request('POST', '/api/observer', json.dumps(body),
-                     {'Authorization': auth, 'Content-Type': 'application/json'})
-        response = conn.getresponse()
-        if response.status != 200 or (stream and
-                response.headers.get_content_type() != 'application/x-room-stream'):
-            response.close()
-            raise OSError('Observer unavailable')
-        return response
-    finally:
-        # The HTTP/1.0 response owns its file object until the reader closes it.
-        conn.close()
-
-
-def camera_records(response):
-    with response:
-        while True:
-            header = response.read(4)
-            size = int.from_bytes(header, 'big')
-            if len(header) != 4 or not 6 <= size <= 4504100:
-                return
-            body = response.read(size)
-            if len(body) != size or not 2 <= int.from_bytes(body[:4], 'big') <= min(size-4, 4096):
-                return
-            yield header + body
-
-
-def verify_camera(server, bearer, auth):
-    if (server.moved or not hmac.compare_digest(check_key(server.data), auth)
-            or not (hmac.compare_digest(bearer.encode('ascii'), auth) or paired(server.data, bearer))):
-        raise ValueError
-
-
-def relay_camera(sock, server, hello):
-    """Only the TLS thread touches the browser socket. Never queue old pictures."""
-    if set(hello) != {'auth', 'controls'} or not isinstance(hello['auth'], str):
-        raise ValueError
-    bearer = hello['auth']
-    auth = check_key(server.data)
-    verify_camera(server, bearer, auth)
-    response = camera_post(auth, hello['controls'], stream=True)
-    viewer = hello['controls'].get('viewer')
-    latest = deque(maxlen=1)
-    ready, done = threading.Event(), threading.Event()
-
-    def receive():
-        try:
-            for record in camera_records(response):
-                if done.is_set():
-                    break
-                latest.append(record)
-                ready.set()
-        except (OSError, http.client.HTTPException):
-            pass
-        finally:
-            done.set()
-            ready.set()
-
-    threading.Thread(target=receive, daemon=True).start()
-    pending, next_update = None, 0
-    try:
-        while not done.is_set() or latest:
-            for _ in range(8):
-                if not sock.pending() and not select.select([sock], [], [], 0)[0]:
-                    break
-                message = ws_message(sock)
-                if message is None:
-                    continue
-                if viewer and set(message) == {'controls'} and isinstance(message['controls'], dict):
-                    pending = message['controls']
-                    if pending.get('viewer') != viewer:
-                        raise ValueError
-                elif set(message) != {'ack'} or type(message['ack']) is not int:
-                    raise ValueError
-            if pending is not None and time.monotonic() >= next_update:
-                verify_camera(server, bearer, auth)
-                camera_post(auth, pending, stream=False).close()
-                pending = None
-                next_update = time.monotonic() + .06
-            if ready.wait(.005):
-                ready.clear()
-                if latest:
-                    verify_camera(server, bearer, auth)
-                    ws_send(sock, 2, latest.pop())
-    finally:
-        done.set()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -400,38 +252,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(417)
         return False
 
-    def live(self):
-        h = self.headers
-        key = h.get('Sec-WebSocket-Key', '')
-        if (self.request_version != 'HTTP/1.1' or len(h.get_all('Origin', [])) != 1
-                or h.get('Upgrade', '').lower() != 'websocket'
-                or 'upgrade' not in {t.strip().lower() for t in h.get('Connection', '').split(',')}
-                or h.get_all('Sec-WebSocket-Version') != ['13']
-                or h.get_all('Sec-WebSocket-Key') != [key]
-                or not re.fullmatch('[A-Za-z0-9+/]{22}==', key)
-                or 'Content-Length' in h or 'Transfer-Encoding' in h):
-            return self.send_error(400)
-        self.close_connection = True
-        digest = hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()
-        self.send_response_only(101)
-        self.send_header('Upgrade', 'websocket')
-        self.send_header('Connection', 'Upgrade')
-        self.send_header('Sec-WebSocket-Accept', base64.b64encode(digest).decode())
-        self.end_headers()
-        sock = self.connection
-        sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-        sock.settimeout(3)
-        code = 1000
-        try:
-            relay_camera(sock, self.server, ws_message(sock))
-        except EOFError:
-            pass
-        except (ValueError, TypeError, RecursionError):
-            code = 1008
-        except (OSError, http.client.HTTPException):
-            code = 1011
-        ws_send(sock, 8, struct.pack('!H', code))
-
     def do_GET(self):
         h = self.headers
         host = h.get('Host', '').lower()
@@ -441,8 +261,6 @@ class Handler(BaseHTTPRequestHandler):
                 or any(origin.lower() != 'https://' + host for origin in h.get_all('Origin', []))
                 or (not landing and h.get('Sec-Fetch-Site') == 'cross-site')):
             return self.send_error(403)
-        if self.command == 'GET' and self.requestline.split()[1] == self.path == '/api/live':
-            return self.live()
         route = owner_route(self.command, self.path)
         if route is None or self.requestline.split()[1] != self.path:
             return self.send_error(404)
@@ -495,9 +313,7 @@ class Handler(BaseHTTPRequestHandler):
             response = upstream.getresponse()
             if response.status != 200:
                 return self.send_error(response.status if response.status in (401, 403, 404, 409, 503) else 502)
-            streaming = (self.command == 'POST' and self.path == '/api/observer'
-                         and response.headers.get_content_type() == 'application/x-room-stream')
-            if response.length is None and not streaming:
+            if response.length is None:
                 return self.send_error(502)
             self.send_response_only(200)
             started = True
@@ -509,17 +325,6 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
             self.send_header('Referrer-Policy', 'no-referrer')
             self.send_header('Cache-Control', 'no-store')
-            if streaming:
-                # A browser may allow the enrolled HTTPS leaf but reject WSS.
-                # Forward immediately, without copyfileobj's 64 KiB buffering.
-                self.close_connection = True
-                self.connection.settimeout(3)
-                self.send_header('Connection', 'close')
-                self.end_headers()
-                for record in camera_records(response):
-                    verify_camera(self.server, h['Authorization'], auth)
-                    self.wfile.write(record)
-                return
             self.end_headers()
             shutil.copyfileobj(response, self.wfile)
             if response.length:
