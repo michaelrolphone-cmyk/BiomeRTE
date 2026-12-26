@@ -55,6 +55,24 @@ def display_frame(png):
         return small
 
 
+def snapshot_jpeg(png):
+    """Encode the exact safe Play snapshot at its original dimensions.
+    The paired endpoint accepts JPEG, unlike legacy screen.png.
+    """
+    if not png or not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(PNG_END):
+        return None
+    try:
+        frame=subprocess.run([
+            "ffmpeg","-nostdin","-loglevel","error","-f","image2pipe","-c:v","png",
+            "-i","pipe:0","-frames:v","1","-threads","1","-c:v","mjpeg","-q:v","3",
+            "-f","image2pipe","pipe:1"
+        ],input=png,timeout=5,capture_output=True,check=True).stdout
+    except (OSError,subprocess.SubprocessError):
+        return None
+    if frame.startswith(b"\xff\xd8") and frame.endswith(b"\xff\xd9") and len(frame)<=DISPLAY_LIMIT:
+        return frame
+
+
 class API(http.client.HTTPConnection):
     def connect(self):
         if HOST_PORT is not None:
@@ -336,6 +354,26 @@ class Handset:
             raise OSError(f"Room rejected handset update with HTTP {code}")
         return json.loads(data)
 
+    def publish_play(self,state,frame):
+        """One authenticated observation packet for stream and fallback.
+        Protected/unavailable captures carry metadata only. Receipt lineage
+        is attached once here; no input is retried on observation failure.
+        """
+        if self.mode!="play" or self.physical:
+            raise ValueError("Paired capture requires the local Play emulator")
+        if state.get("sensitive") or state.get("blocked"):
+            frame=b""
+        if frame and (not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9") or len(frame)>DISPLAY_LIMIT):
+            raise ValueError("Invalid paired Android JPEG")
+        state=dict(state,device="play",physical=False,rawTouch=self.raw_worker is not None,
+                   afterReceipt=getattr(self,"last_observed_receipt",None),**self.operation_lineage())
+        if self.lifecycle:state["sessionId"]=self.lifecycle.ident
+        meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
+        payload=len(meta).to_bytes(4,"big")+meta+(frame or b"")
+        code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
+        if code!=200:raise OSError("Room rejected Android snapshot")
+        return json.loads(data)
+
     def acknowledge(self):
         # If the reply is lost, retry the receipt, never the touch.
         self.pending = True
@@ -489,15 +527,7 @@ class Handset:
                          canCompose=not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
                          catalog=catalog.apps() if catalog else [])
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
-            if self.lifecycle:state['sessionId']=self.lifecycle.ident
-            state['rawTouch']=self.raw_worker is not None
-            state['afterReceipt']=getattr(self,'last_observed_receipt',None)
-            state.update(self.operation_lineage())
-            meta=json.dumps(state,separators=(",",":"),ensure_ascii=False).encode()
-            payload=len(meta).to_bytes(4,"big")+meta+frame
-            code,_,data=call(self.token,"POST","/api/handset",payload,"application/x-room-android")
-            if code!=200:raise OSError("Room rejected Android snapshot")
-            reply=json.loads(data)
+            reply=self.publish_play(state,frame)
             cmd=reply.get("command")
             ticket=reply.get("ownerPreview")
             if (ticket and not cmd and state["sensitive"] and capture[4]
@@ -528,15 +558,19 @@ class Handset:
                      internet=os.getenv("ROOM_INTERNET") == "1",
                      catalog=catalog.apps() if catalog and not self.physical else [])
         frame=None
-        if not state["sensitive"]:
-            frame=display_frame(png)
+        paired=self.mode=="play" and not self.physical
+        if not state["sensitive"] and not state.get("blocked"):
+            frame=snapshot_jpeg(png) if paired else display_frame(png)
             if frame is not None:
-                self.screen(frame, state["view"])
+                if not paired:self.screen(frame,state["view"])
             else:
-                # Invalidate any preceding PNG while retaining accessible
-                # labels and their coordinates on a high-resolution phone.
+                # Preserve the actual accessible controls, but do not attach
+                # an earlier screenshot to nodes-only observation.
                 state["view"]=hashlib.sha256(("nodes/"+state["view"]).encode()).hexdigest()
-        cmd = self.post("/api/handset", state).get("command")
+        if paired:
+            cmd=self.publish_play(state,frame).get("command")
+        else:
+            cmd=self.post("/api/handset",state).get("command")
         if frame is not None and getattr(self,"capture_fallback_pending",False):
             self.capture_fallback_pending=False
             print("Checked snapshot restored after persistent capture loss",flush=True)

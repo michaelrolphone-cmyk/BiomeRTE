@@ -1,3 +1,4 @@
+import json
 import io
 import struct
 import unittest
@@ -130,10 +131,10 @@ class CaptureTests(unittest.TestCase):
         phone.adb=Mock(side_effect=AssertionError)
         phone.capture_stream=Mock()
         for name in (bridge.handset.APP+"/.Activity","", "example/.Main"):
-            phone.capture_stream.take.return_value=(name,720,1280,b"invalid",b"pixels")
+            phone.capture_stream.take.return_value=(name,720,1280,b"invalid",b"\xff\xd8pixels\xff\xd9")
             phone.poll()
             payload=call.call_args.args[3]
-            self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"pixels" if name.startswith(bridge.handset.APP) else b"")
+            self.assertEqual(payload[4+int.from_bytes(payload[:4],"big"):],b"\xff\xd8pixels\xff\xd9" if name.startswith(bridge.handset.APP) else b"")
 
     def test_window_focus_matches_stream_component(self):
         for activity in (".Home", "com.example.Home", "com.other.Home"):
@@ -233,13 +234,21 @@ class CaptureTests(unittest.TestCase):
         with patch.object(bridge.handset,"focus",return_value=component), \
              patch.object(bridge.handset,"observation",return_value=state), \
              patch.object(phone,"capture",return_value=b"fresh"), \
-             patch.object(bridge,"display_frame",return_value=b"fresh-image"), \
+             patch.object(bridge,"snapshot_jpeg",return_value=b"\xff\xd8fresh-image\xff\xd9"), \
              patch.object(phone,"screen") as screen, \
-             patch.object(phone,"post",return_value={"command":{"id":"gesture"}}) as post, \
+             patch.object(phone,"post") as post, \
+             patch.object(bridge,"call",return_value=(200,None,b'{"command":{"id":"gesture"}}')) as call, \
              patch.object(phone,"dispatch") as dispatch:
+            phone.last_observed_receipt="previous"
             phone.poll_snapshot()
-            screen.assert_called_once_with(b"fresh-image","a"*64)
-            post.assert_called_once_with("/api/handset",state)
+            screen.assert_not_called();post.assert_not_called();call.assert_called_once()
+            self.assertEqual(call.call_args.args[1:3],("POST","/api/handset"))
+            self.assertEqual(call.call_args.args[4],"application/x-room-android")
+            body=call.call_args.args[3];size=int.from_bytes(body[:4],"big")
+            meta=json.loads(body[4:4+size])
+            self.assertEqual(meta["view"],"a"*64);self.assertEqual(meta["afterReceipt"],"previous")
+            self.assertEqual(meta["bridgeInstance"],phone.bridge_instance)
+            self.assertEqual(body[4+size:],b"\xff\xd8fresh-image\xff\xd9")
             dispatch.assert_called_once_with({"id":"gesture"},state,component)
             self.assertFalse(phone.capture_fallback_pending)
 

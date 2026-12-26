@@ -450,13 +450,15 @@ class TikTokComposer(unittest.TestCase):
             self.addCleanup(phone.worker.shutdown)
             phone.adb = self.device
             phone.post = Mock(return_value={})
+            phone.publish_play = Mock(return_value={})
             phone.screen = Mock()
             apps = [self.name] if installed else []
             component = "com.google.android.gms/.Login" if private else ACTIVITY
             with patch.object(handset, "packages", return_value=apps), patch.object(
                     handset, "focus", return_value=component):
                 phone.poll()
-            self.assertIs(phone.post.call_args.args[1]["canCompose"], expected)
+            actual=phone.publish_play.call_args.args[0] if mode=="play" else phone.post.call_args.args[1]
+            self.assertIs(actual["canCompose"],expected)
 
 
 class Controller(unittest.TestCase):
@@ -528,12 +530,13 @@ class Controller(unittest.TestCase):
         self.assertIn(b'--es camera room',phone.adb.call_args.kwargs['stdin'])
         phone.capture=Mock()
         phone.screen=Mock()
-        phone.post=Mock(return_value={'command':None})
+        phone.publish_play=Mock(return_value={'command':None})
         with patch.object(handset,'focus',return_value='com.google.android.gms/.auth.LoginActivity'):
             phone.poll()
         phone.capture.assert_not_called()
         phone.screen.assert_not_called()
-        snapshot=phone.post.call_args.args[1]
+        snapshot,frame=phone.publish_play.call_args.args
+        self.assertIsNone(frame)
         self.assertEqual(snapshot["device"],"play")
         self.assertEqual(snapshot["blocked"],"authentication")
         self.assertEqual(snapshot["nodes"],[])
