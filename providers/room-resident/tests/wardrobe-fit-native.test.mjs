@@ -4,7 +4,7 @@ import * as T from 'three';
 import {loadRig} from '../train_movement.mjs';
 import {buildBody} from '../web/body.js';
 import {bakeVertices,garmentCorners,encode} from '../web/film.js';
-import {createNativeFitSizer,outfitIdentities,outfitSlots,fitScales} from '../web/garments.js';
+import {createNativeFitSizer,outfitIdentities,outfitSlots,fitScales,fitDimensions} from '../web/garments.js';
 const path=process.env.PORTRAIT_PACK;
 function area(mesh){
  const g=mesh.geometry,p=g.attributes.position,idx=g.index;
@@ -25,11 +25,16 @@ test('native rest constraints scale independently, no change to body or mass',{s
  assert.equal(resize({wardrobeFitScales:{top:{Pink:1.2},bottom:{Pink:.9}}},'Pink'),true);
  assert.ok(Math.abs(upper.edges[2]/ue[2]-1.2)<1e-5);assert.ok(Math.abs(pants.dist[2]/pd[2]-.9)<1e-5);
  assert.deepEqual(pants.mass,mass);assert.deepEqual(sim.joints.Pelvis.position.toArray(),pose);
- assert.notDeepEqual(upper.rest,ur);assert.notDeepEqual(pants.P,pr);
+ assert.notDeepEqual(upper.rest,ur);assert.deepEqual(pants.P,pr); // authored contact frame stays outside the body
  assert.equal(resize({wardrobeFitScales:{top:{Pink:1.2},bottom:{Pink:.9}}},'Pink'),false);
  const composed={top:{Pink:1.2},bottom:{Pink:.9},whole:{Pink:1.1,'Custom~Pink~Short':.8}};
  assert.equal(resize({wardrobeFitScales:composed},'Pink'),true);
  assert.ok(Math.abs(upper.edges[2]/ue[2]-1.32)<1e-5);assert.ok(Math.abs(pants.dist[2]/pd[2]-.99)<1e-5);
+ const axis=[.65,1.25,.8];const cfg={wardrobeFitScales:{topAxes:{Pink:{width:axis[0],length:axis[1],depth:axis[2]}}}};
+ assert.equal(resize(cfg,'Pink'),true);
+ const original=upper.constraint.slice();resize({},'Pink');const cc=upper.constraint.slice();resize(cfg,'Pink');
+ const dr=(p,i,j)=>[p[j]-p[i],p[j+1]-p[i+1],p[j+2]-p[i+2]];
+ for(let i=0;i<cc.length;i+=6){const v=dr(ur,cc[i],cc[i+1]),a=Math.hypot(...v);if(a>1e-5)assert.ok(Math.abs(upper.constraint[i+2]/cc[i+2]-Math.hypot(...v.map((x,j)=>x*axis[j]))/a)<1e-4);}
  assert.equal(resize({},'Pink'),true);assert.deepEqual(upper.rest,ur);assert.deepEqual(pants.P,pr);assert.deepEqual(upper.edges,ue);assert.deepEqual(pants.dist,pd);
 });
 test('enrolled rig renders altered physical garment area and preserves all native layer geometry',{skip:!path},async()=>{
@@ -58,7 +63,7 @@ test('enrolled rig renders altered physical garment area and preserves all nativ
 test('native scaled material geometry reaches Cycles packet without another scale transform',{skip:!path},async()=>{
  const {gltf,kit,physics}=await loadRig(path),scene=new T.Scene(),body=buildBody(scene);
  await body.loadPortrait(gltf,physics,kit);
- for(let i=0;i<12;i++)body.update({outfit:'HarborTankJeans',silk:true,action:'wait',wardrobeFitScales:{top:{HarborTankJeans:1.2},whole:{HarborTankJeans:1.1}}},1+i/30);
+ for(let i=0;i<12;i++)body.update({outfit:'HarborTankJeans',silk:true,action:'wait',wardrobeFitScales:{defaults:{top:{HarborTankJeans:{uniform:1,width:.85,length:1.15,depth:.9}}},whole:{HarborTankJeans:1.1}}},1+i/30);
  scene.updateMatrixWorld(true);
  const item=kit.parts(gltf.scene).find(it=>it.k==='Ivory'&&it.o.visible),mesh=item.o;
  const part={id:0,mesh,name:'fixture scaled top',character:true,mat:mesh.material,group:null};
@@ -75,4 +80,28 @@ test('native scaled material geometry reaches Cycles packet without another scal
 test('look multiplier independent of shared articles and canonical preset aliases',()=>{
  const data={top:{HarborTankJeans:1.2},bottom:{LagoonCropSkirt:.9},whole:{'Custom~HarborTankJeans~LagoonCropSkirt':1.4,HarborTankJeans:1.1}};
  for(const [look,top,bottom] of [['Custom~HarborTankJeans~LagoonCropSkirt',1.68,1.26],['Custom~HarborTankJeans~CitrusTankShorts',1.2,1],['HarborTankJeans',1.32,1.1],['Custom~HarborTankJeans~HarborTankJeans',1.32,1.1]]){const fit=fitScales(data,look,outfitIdentities(look));assert.ok(Math.abs(fit.top-top)<1e-10);assert.ok(Math.abs(fit.bottom-bottom)<1e-10);}
+});
+
+test('anisotropic defaults and look factors multiply independently',()=>{
+const data={defaults:{top:{Pink:{uniform:1.2,width:.8,length:1.1,depth:.9}}},topAxes:{Pink:{width:.7}},wholeAxes:{Pink:{length:1.3}},whole:{Pink:.9}};
+const f=fitDimensions(data,'Pink',outfitIdentities('Pink'));assert.deepEqual(f.top.map(v=>+v.toFixed(5)),[.756,1.5444,.972]);assert.deepEqual(f.bottom.map(v=>+v.toFixed(5)),[.9,1.17,.9]);
+});
+
+test('narrower and longer sweater has actual longer torso coverage while body stays unchanged',{skip:!path},async()=>{
+ const {gltf,kit,physics}=await loadRig(path),scene=new T.Scene(),body=buildBody(scene);
+ await body.loadPortrait(gltf,physics,kit);let clock=1;const outfit='OatmealSweaterJeans';
+ const parts=kit.parts(gltf.scene),item=parts.find(p=>p.k==='Pullover'&&p.labels?.some(([label])=>label==='Pullover body'));
+ assert.ok(item);
+ function bounds(){
+  let first=0,count=0;for(const [label,,n] of item.labels){if(label==='Pullover body'){count=n;break}first+=n}
+  const a=item.o.geometry.attributes.position.array,ys=[];
+  for(let i=first;i<first+count;i++)ys.push(a[3*i+1]);
+  ys.sort((a,b)=>a-b);return {hem:ys[Math.floor(ys.length*.04)],top:ys[Math.floor(ys.length*.96)],area:area(item.o)};
+ }
+ const step=fit=>body.update({outfit,silk:true,posture:'standing',action:'wait',wardrobeFitScales:fit},clock+=1/30);
+ for(let i=0;i<12;i++)step({});const normal=bounds();
+ for(let i=0;i<20;i++)step({topAxes:{[outfit]:{width:.6,length:1.35,depth:.7}}});
+ const narrow=bounds();console.log('torso coverage metres',normal,narrow);
+ assert.ok(narrow.hem<normal.hem-.015,'longer material should cover further downward');
+ assert.ok(narrow.top-narrow.hem>normal.top-normal.hem,'actual vertical extent');
 });

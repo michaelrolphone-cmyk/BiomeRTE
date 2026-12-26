@@ -481,11 +481,11 @@ function supportTrouserDrape(pattern){
 // The visible mesh is an interpolated copy. Keep the actual particles on
 // their original pattern as well, or the next substep (including release)
 // will simply reproduce a crossing. All distances here are in Silk units.
-function retainCloth(sim){
+function retainCloth(sim,barrier){
   const {weave,contact15,skel}=sim;
   if(!weave||!contact15.live||!skel?.boneMatrices)return;
   const leg=vec(),axis=vec(),target=vec(),d=vec(),chest=new T.Matrix4(),changes=new WeakMap();
-  const adjusted=new WeakMap();
+  const adjusted=new WeakMap(),previousContact=new WeakMap();
 
   // Scatter a particle correction with the same material weights as the
   // solver. Keep the existing fold, seam and thickness offsets on the mesh.
@@ -525,7 +525,7 @@ function retainCloth(sim){
     }
   }
 
-  return ()=>{
+  return (contactFit=false)=>{
     chest.fromArray(skel.boneMatrices,32); // chest bind-to-posed transform
     for(const [key,{p}] of contact15.live){
       const pants=key==='pants'?weave.pants?.current:null;
@@ -535,6 +535,7 @@ function retainCloth(sim){
       const v=pants?.v??upper?.V??coat?.V??fit?.v;
       if(!v||p.length!==v.length)continue;
       let delta;
+      const nativeStart=contactFit?p.slice():null;
       const pointer=contact15.pointer,reach=pointer?.hit?.id===key?pointer.viewerReach||0:0;
       const weights=reach?new Map(pointer.hit.patch.map(q=>[q.i/3,q.weight])):null;
       let allowance=adjusted.get(p);
@@ -561,7 +562,7 @@ function retainCloth(sim){
           }
           radius=37-22*band;
         }else if(upper||coat){
-          if(coat&&coat.region[k]!==0)continue; // sleeves and drawcords
+          if(coat&&coat.region[k]!==0&&!contactFit)continue; // sleeve contacts only
           const rest=coat?coat.S:upper.active.rest;
           target.fromArray(rest,i).multiplyScalar(unit).applyMatrix4(chest).divideScalar(unit);
           radius=27-9*smooth(454,502,rest[i+1]);
@@ -596,16 +597,41 @@ function retainCloth(sim){
           }
         }
         const length=d.length();
-        if(length<=radius)continue;
+        const corrected=length>radius&&!(coat&&coat.region[k]!==0);
+        if(corrected)d.multiplyScalar(radius/length-1);
+        else d.set(0,0,0);
+        if(contactFit){
+          let prior=previousContact.get(p);
+          if(!prior){prior=p.slice();previousContact.set(p,prior)}
+          const contact=barrier.projectParticle(p,i,d,prior);
+          if(contact){const vx=v[i],vy=v[i+1],vz=v[i+2],normalSpeed=vx*contact.x+vy*contact.y+vz*contact.z;
+            if(normalSpeed<0){v[i]-=normalSpeed*contact.x;v[i+1]-=normalSpeed*contact.y;v[i+2]-=normalSpeed*contact.z}}
+          for(let j=0;j<3;j++)prior[i+j]=p[i+j]+d.getComponent(j);
+        }else previousContact.delete(p);
+        if(!d.lengthSq())continue;
         if(!delta){
           delta=changes.get(p);
           if(delta)delta.fill(0);
           else changes.set(p,delta=new Float32Array(p.length));
         }
-        d.multiplyScalar(radius/d.length()-1).toArray(delta,i);
+        d.toArray(delta,i);
         for(let a=i;a<i+3;a++){
           p[a]+=delta[a];
-          v[a]=0; // don't launch the panel on release
+          if(corrected)v[a]=0;
+        }
+      }
+      if(contactFit){
+        // The independent contact projections can locally stretch adjoining
+        // material nodes. Reconcile the actual authored edges with skin as
+        // an inequality constraint, not a position target. If a proposed
+        // correction crosses skin, permit the remaining tensile strain.
+        const group=pants??upper?.active??coat??fit;
+        const constraint=group?.fitContactEdges;
+        const prior=previousContact.get(p);
+        if(constraint&&prior){
+          barrier.reconcileParticles(p,constraint,prior);
+          if(!delta){delta=changes.get(p);if(!delta)changes.set(p,delta=new Float32Array(p.length));}
+          for(let i=0;i<p.length;i++)delta[i]=p[i]-nativeStart[i];
         }
       }
       if(delta)scatter(delta,pants?.panels??upper?.active.meshes??coat?.pieces??fit.parts,!!fit);
@@ -716,7 +742,7 @@ export function garmentControls(kit,sim){
   const transit=new Map();
   let goals,feedback,stance;
   const barrier=garmentBarrier(sim);
-  const retain=barrier&&retainCloth(sim);
+  const retain=barrier&&retainCloth(sim,barrier);
   const fittedPants=new WeakSet(),knits=new WeakSet();
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   function release(){
@@ -877,14 +903,18 @@ export function garmentControls(kit,sim){
         sim.contact15.begin(sim,dt,false);sim.weave.step(sim,dt,false);sim.contact15.end();
         measured=null;regions=null;settling=7;
       }
-      retain?.();
+      const topFit=fitDimensions(state.wardrobeFitScales||{},upperKey,outfitIdentities(upperKey)).top;
+      const bottomFit=fitDimensions(state.wardrobeFitScales||{},lowerKey,outfitIdentities(lowerKey)).bottom;
+      const tensileContact=topFit.some(v=>v<1)||bottomFit.some(v=>v<1);
+      if(tensileContact)barrier?.prepare();
+      retain?.(tensileContact);
       const m=state.motor;
       let checkGrip;
       if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
       else if(changing&&state.target!==state.outfit)
         transfer(kit,sim,transit,state,t,dt,separate(state));
       else transit.clear();
-      barrier?.(transit);
+      barrier?.(transit,tensileContact);
       if(checkGrip)feedback=checkGrip();
       if(m?.phase!=null){
         const feet=['FootL','FootR'].map(k=>sim.joints[k].getWorldPosition(vec()));
@@ -1269,7 +1299,7 @@ export function garmentBarrier(sim){
     return (1-w)*((1-v)*((1-u)*field[a]+u*field[a+1])+v*((1-u)*field[b]+u*field[b+1]))+
       w*((1-v)*((1-u)*field[c]+u*field[c+1])+v*((1-u)*field[d]+u*field[d+1]));
   }
-  function resolve(item,transit){
+  function resolve(item,transit,contactFit=false){
     const g=item.o.geometry,ix=g.index.array,pos=g.attributes.position,ar=pos.array;
     let work=cache.get(item);
     if(!work){
@@ -1293,7 +1323,7 @@ export function garmentBarrier(sim){
     else if(sim.contact15?.pointer||sim.contact15?.holds?.L||sim.contact15?.holds?.R)
       work.sweepUntil=frame+4;
     const continuous=!seated&&work.frame===frame-1;
-    const swept=continuous&&(carrying||frame<=work.sweepUntil);
+    const swept=continuous&&(carrying||contactFit||frame<=work.sweepUntil);
     work.frame=frame;
     const prior=work.prior??=new Float32Array(ar.length);
     before.set(ar);
@@ -1436,7 +1466,7 @@ export function garmentBarrier(sim){
       for(let j=0;j<ix.length;j+=3){
         const a=ix[j],b=ix[j+1],c=ix[j+2];
         if(pass&&moved[a]!==pass+1&&moved[b]!==pass+1&&moved[c]!==pass+1)continue;
-        if(stretched(a*3,b*3)||stretched(b*3,c*3)||stretched(c*3,a*3))continue;
+        if(!contactFit&&(stretched(a*3,b*3)||stretched(b*3,c*3)||stretched(c*3,a*3)))continue;
         if(!contact(a*3,b*3,c*3))continue;
         for(let h=0;h<3;h++){
           const v=ix[j+h],i=3*v;
@@ -1494,10 +1524,55 @@ export function garmentBarrier(sim){
       }
     }
   }
-  const solve=transit=>{
+  let prepared=false;
+  const solve=(transit,contactFit=false)=>{
     frame++;
-    build();
-    for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit);
+    if(!prepared)build();prepared=false;
+    sim.garmentContactObserver?.(sim);
+    for(const it of sim.list)if(it.cloth&&it.o.visible&&it.freeWorld&&it.o.geometry.index)resolve(it,transit,contactFit);
+  };
+  solve.prepare=()=>{build();prepared=true};
+  // Apply the same posed-skin contact correction to actual material nodes
+  // before rendering. A previous exterior node supplies the continuous
+  // collision side; no position is attached to a body point.
+  const candidate=vec(),from=vec(),normal=vec(),original=vec(),intended=vec();
+  solve.projectParticle=(p,i,delta,prior)=>{
+    const s=scale*unit,depth=v=>sample(v.x*s+ox,v.y*s+oy,v.z*s+oz);
+    original.fromArray(p,i);candidate.copy(original).add(delta);intended.copy(candidate);from.fromArray(prior,i);normal.set(0,0,0);
+    if(depth(from)<.24&&from.distanceToSquared(candidate)>1e-6){
+      // Analytic occupancy sweep in the same grid as the mesh oracle.
+      solve.limit(from,candidate);
+    }
+    let touched=candidate.distanceToSquared(intended)>1e-8;
+    for(let j=0;j<16;j++){
+      const d=depth(candidate);if(d<=.20)break;
+      const x=candidate.x*s+ox,y=candidate.y*s+oy,z=candidate.z*s+oz,h=d>1?Math.min(d,3):.92;
+      normal.set(sample(x-h,y,z)-sample(x+h,y,z),sample(x,y-h,z)-sample(x,y+h,z),sample(x,y,z-h)-sample(x,y,z+h));
+      if(normal.lengthSq()<1e-8)break;
+      candidate.addScaledVector(normal.normalize(),Math.min(2,(d-.12)*1.05)/s);touched=true;
+    }
+    if(!touched)return null;
+    delta.copy(candidate.sub(original));
+    return normal.lengthSq()>.5?normal:null;
+  };
+  const da=vec(),db=vec(),axis=vec();
+  solve.reconcileParticles=(p,config,prior)=>{
+    const {edges,stride,extension}=config;
+    // The original numeric extension bound is available only on knit,
+    // outer and fitted native fabrics; trousers have no rigid strain cap.
+    // A single symmetric pass reconciles tensile outliers against contact.
+    const cap=extension??1;
+    for(let pass=0;pass<2;pass++)for(let k=pass?edges.length-stride:0;k>=0&&k<edges.length;k+=pass?-stride:stride){
+      const a=edges[k],b=edges[k+1],target=edges[k+2]*cap;
+      if(!(target>0)||!edges[k+3])continue;
+      const dx=p[b]-p[a],dy=p[b+1]-p[a+1],dz=p[b+2]-p[a+2],length=Math.hypot(dx,dy,dz);
+      if(length<=target)continue;
+      const gain=Math.min(1,Math.abs(edges[k+3]))*(extension===null?.15:.5);
+      axis.set(dx,dy,dz).multiplyScalar(gain*(length-target)/length);
+      da.copy(axis);db.copy(axis).negate();
+      solve.projectParticle(p,a,da,prior);solve.projectParticle(p,b,db,prior);
+      for(let j=0;j<3;j++){p[a+j]+=da.getComponent(j);p[b+j]+=db.getComponent(j);prior[a+j]=p[a+j];prior[b+j]=p[b+j]}
+    }
   };
   // Reject a pointer target at first entry, before any drag, stick or
   // warp constraints get to pull the pattern through to the opposite side.
@@ -1786,12 +1861,23 @@ export function wardrobeFinish(model,list,joints){
 // seams, particle mass, collision thickness and contact topology.
 const fitUnit=.0024;
 const validFitFactor=n=>Number.isFinite(n)&&n>0&&Number.isFinite(Math.fround(n))&&Math.fround(n)>0;
-const fitFactor=(stored,slot,id)=>validFitFactor(stored?.[slot]?.[id])?stored[slot][id]:1;
+const validOr=(n,d=1)=>validFitFactor(n)?n:d;
+const fitFactor=(stored,slot,id)=>validOr(stored?.[slot]?.[id],validOr(stored?.defaults?.[slot]?.[id]?.uniform));
+const fitAxes=(stored,slot,id)=>['width','length','depth'].map(axis=>fitFactor(stored,slot,id)*validOr(stored?.[slot+'Axes']?.[id]?.[axis],validOr(stored?.defaults?.[slot]?.[id]?.[axis])));
+const fitKey=(outfit,identities)=>identities?(identities.top===identities.bottom&&identities.top!=='none'?identities.top:identities.top==='Pink'&&identities.bottom==='Short'?'Short':'Custom~'+identities.top+'~'+identities.bottom):outfit;
 export function fitScales(stored,outfit,identities){
-  const key=identities?(identities.top===identities.bottom&&identities.top!=='none'?identities.top:identities.top==='Pink'&&identities.bottom==='Short'?'Short':'Custom~'+identities.top+'~'+identities.bottom):outfit;
-  const s=fitFactor(stored,'whole',key);
-  if(identities)return {top:fitFactor(stored,'top',identities.top)*s,bottom:fitFactor(stored,'bottom',identities.bottom)*s};
-  return {top:s,bottom:s};
+  const s=fitFactor(stored,'whole',fitKey(outfit,identities));
+  return identities?{top:fitFactor(stored,'top',identities.top)*s,bottom:fitFactor(stored,'bottom',identities.bottom)*s}:{top:s,bottom:s};
+}
+const neutralFit=()=>[1,1,1];
+const sameFit=(a,b)=>a.every((v,i)=>v===b[i]);
+const neutralSize=s=>sameFit(s,[1,1,1]);
+const placed=s=>s.map(v=>Math.max(1,v));
+export function fitDimensions(stored,outfit,identities){
+  const w=fitAxes(stored,'whole',fitKey(outfit,identities));
+  if(!identities)return {top:w,bottom:w};
+  const scale=id=>id.map((v,i)=>v*w[i]);
+  return {top:scale(fitAxes(stored,'top',identities.top)),bottom:scale(fitAxes(stored,'bottom',identities.bottom))};
 }
 function fitAnchor(rest,role=null,roles=null,pants=false){
   let lo=Infinity,hi=-Infinity,minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
@@ -1806,86 +1892,102 @@ function fitAnchor(rest,role=null,roles=null,pants=false){
 }
 function fitScaled(base,origin,s){
   const a=base.slice();
-  if(s===1)return a;
-  for(let i=0;i<a.length;i++)a[i]=origin[i%3]+(base[i]-origin[i%3])*s;
+  if(neutralSize(s))return a;
+  for(let i=0;i<a.length;i++)a[i]=origin[i%3]+(base[i]-origin[i%3])*s[i%3];
   if(!a.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth coordinates');
   return a;
 }
-function fitLengths(base,stride,scale,rest,configured){
+function fitLengths(base,stride,rest,configured){
   const out=base.slice();
   for(let i=0;i<out.length;i+=stride){
     const a=base[i],b=base[i+1];
-    if(rest&&configured){
+    {
       const d=(v)=>Math.hypot(v[a]-v[b],v[a+1]-v[b+1],v[a+2]-v[b+2]);
       const old=d(rest),next=d(configured);
       if(old>0)out[i+2]=base[i+2]*(next/old);
-    }else out[i+2]=base[i+2]*scale;
+    }
   }
   if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth constraints');
   return out;
 }
-function fitScaledVector(base,s){const out=base.map(x=>x*s);if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth geometry');return out;}
+function fitScaledVector(base,s){const out=base.map((x,i)=>x*s[i%3]);if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth geometry');return out;}
 function fitCopy(a,b){if(a&&b)a.set(b)}
 export function createNativeFitSizer(sim,identities,slots,upperPanel){
   const originals=new WeakMap(),sources=new WeakMap(),activeSources=new Set();
   const remember=(obj,build)=>{let row=originals.get(obj);if(!row){row=build();originals.set(obj,row)}return row};
   function upper(g,s){
-    if(s===1&&!originals.has(g))return false;
-    const o=remember(g,()=>({rest:g.rest.slice(),edges:g.edges.slice(),constraint:g.constraint.slice(),meshes:g.meshes.map(m=>[m,m.rest.slice()]),scale:1}));
-    if(o.scale===s)return false;
-    const center=fitAnchor(o.rest),rest=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,s),constraints=fitLengths(o.constraint,6,s),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,s)]);
-    fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
+    if(neutralSize(s)&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.rest.slice(),edges:g.edges.slice(),constraint:g.constraint.slice(),meshes:g.meshes.map(m=>[m,m.rest.slice()]),scale:neutralFit()}));
+    if(sameFit(o.scale,s))return false;
+    // Native hard post-contact strainLimit uses G.edges, independent of its
+    // elastic G.constraint. Keep the authored contact envelope when the
+    // relaxed cloth is undersized, but use exact reduced rest lengths for
+    // elastic relaxation; it can stretch against skin instead of tearing.
+    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,o.rest,rest),constraints=fitLengths(o.constraint,6,o.rest,relaxed),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,placement)]);
+    g.fitContactEdges={edges,stride:5,extension:1.17};fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
   }
   function pants(g,s){
-    if(s===1&&!originals.has(g))return false;
-    const o=remember(g,()=>({rest:g.P.slice(),dist:g.dist.slice(),sewn:g.sewn.slice(),panels:g.panels.map(p=>[p,p.attr.slice()]),scale:1}));
-    if(o.scale===s)return false;
-    const rest=fitScaled(o.rest,fitAnchor(o.rest,null,null,true),s),dist=fitLengths(o.dist,5,s),sewn=fitLengths(o.sewn,4,s);
-    const panels=o.panels.map(([p,a])=>{const n=a.slice();for(let k=0;k<n.length;k+=4){if(p.data[k*2+7]===2)continue;n[k]*=s;n[k+1]*=s}if(!n.every(Number.isFinite))throw RangeError('Fit scale exceeds native binding');return [p,n]});
-    fitCopy(g.P,rest);fitCopy(g.dist,dist);fitCopy(g.sewn,sewn);for(const [p,a] of panels)fitCopy(p.attr,a);o.scale=s;return true;
+    if(neutralSize(s)&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.P.slice(),dist:g.dist.slice(),sewn:g.sewn.slice(),panels:g.panels.map(p=>[p,p.attr.slice()]),scale:neutralFit()}));
+    if(sameFit(o.scale,s))return false;
+    const center=fitAnchor(o.rest,null,null,true),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),dist=fitLengths(o.dist,5,o.rest,relaxed),sewn=fitLengths(o.sewn,4,o.rest,relaxed);
+    const panels=o.panels.map(([p,a])=>{const n=a.slice();for(let k=0;k<n.length;k+=4){if(p.data[k*2+7]===2)continue;n[k]*=Math.max(placement[0],placement[2]);n[k+1]*=placement[1]}if(!n.every(Number.isFinite))throw RangeError('Fit scale exceeds native binding');return [p,n]});
+    g.fitContactEdges={edges:fitLengths(o.dist,5,o.rest,rest),stride:5,extension:null};fitCopy(g.P,rest);fitCopy(g.dist,dist);fitCopy(g.sewn,sewn);for(const [p,a] of panels)fitCopy(p.attr,a);o.scale=s;return true;
   }
   function outer(g,s){
-    if(s===1&&!originals.has(g))return false;
-    const o=remember(g,()=>({rest:g.S.slice(),edges:g.E.slice(),span:g.span.slice(),pieces:g.pieces.map(p=>[p,p.src?.slice(),p.d?.slice()]),scale:1}));
-    if(o.scale===s)return false;
-    const center=fitAnchor(o.rest),rest=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,4,s),span=fitLengths(o.span,3,s);
-    const pieces=o.pieces.map(([p,a,d])=>[p,a&&fitScaled(a,center,s),d&&fitScaledVector(d,s)]);
-    fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
+    if(neutralSize(s)&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.S.slice(),edges:g.E.slice(),span:g.span.slice(),pieces:g.pieces.map(p=>[p,p.src?.slice(),p.d?.slice()]),scale:neutralFit()}));
+    if(sameFit(o.scale,s))return false;
+    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,4,o.rest,relaxed),span=fitLengths(o.span,3,o.rest,rest);
+    // Outer solver shares its elastic edge and strain-limit arrays. Its
+    // documented native hard projection applies only to gain >= .7.
+    // For contracted edges, increase compliance by the measured required
+    // material extension; opt out of that rigid cap using its own threshold.
+    for(let i=0;i<edges.length;i+=4)if(edges[i+2]<o.edges[i+2]&&edges[i+3]>=.7)
+      edges[i+3]=Math.min(.699999,edges[i+3]*edges[i+2]/o.edges[i+2]);
+    const pieces=o.pieces.map(([p,a,d])=>[p,a&&fitScaled(a,center,placement),d&&fitScaledVector(d,placement)]);
+    g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest),stride:4,extension:1.29};fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
   }
   function source(it){
     let o=sources.get(it);
-    if(!o){o={rest:it.source.slice(),scale:1};sources.set(it,o);it.fitOriginalSource=o.rest}
+    if(!o){o={rest:it.source.slice(),scale:neutralFit()};sources.set(it,o);it.fitOriginalSource=o.rest}
     return o;
   }
   function stretch(g,top,bottom,whole,used){
-    if(top===1&&bottom===1&&!originals.has(g))return false;
+    if(neutralSize(top)&&neutralSize(bottom)&&!originals.has(g))return false;
     const o=remember(g,()=>{
       const roles=new Uint8Array(g.n);
       // Sheet parts describe actual independent native jersey/shorts nodes.
       // A swimsuit is one continuous article and uses one fit frame.
       for(const p of g.parts)roles.fill(whole?0:p.s.part==='Body'?0:1,p.start,p.start+p.s.sites.length);
-      return {rest:g.rest.slice(),offset:g.offset.slice(),edges:g.edges.slice(),radius:g.radius,roles,top:1,bottom:1};
+      return {rest:g.rest.slice(),offset:g.offset.slice(),edges:g.edges.slice(),radius:g.radius,mat:g.mat,roles,top:neutralFit(),bottom:neutralFit()};
     });
     const topCenter=fitAnchor(o.rest,0,o.roles),bottomCenter=fitAnchor(o.rest,1,o.roles);
-    const need=top!==o.top||bottom!==o.bottom;
+    const need=!sameFit(top,o.top)||!sameFit(bottom,o.bottom);
     if(need){
       const rest=o.rest.slice(),offset=o.offset.slice();
       for(let i=0;i<rest.length;i+=3){
-        const role=o.roles[i/3],s=role?bottom:top,c=role?bottomCenter:topCenter;
-        for(let j=0;j<3;j++){rest[i+j]=c[j]+(o.rest[i+j]-c[j])*s;offset[i+j]=o.offset[i+j]+rest[i+j]-o.rest[i+j]}
+        const role=o.roles[i/3],s=placed(role?bottom:top),c=role?bottomCenter:topCenter;
+        for(let j=0;j<3;j++){rest[i+j]=c[j]+(o.rest[i+j]-c[j])*s[j];offset[i+j]=o.offset[i+j]+rest[i+j]-o.rest[i+j]}
       }
       if(!rest.every(Number.isFinite)||!offset.every(Number.isFinite))throw RangeError('Fit scale exceeds native fitted pattern');
-      const edges=fitLengths(o.edges,4,1,o.rest,rest);
-      fitCopy(g.rest,rest);fitCopy(g.offset,offset);fitCopy(g.edges,edges);
+      const relaxed=o.rest.slice();for(let i=0;i<relaxed.length;i+=3){const role=o.roles[i/3],s=role?bottom:top,c=role?bottomCenter:topCenter;for(let j=0;j<3;j++)relaxed[i+j]=c[j]+(o.rest[i+j]-c[j])*s[j];}
+      const edges=fitLengths(o.edges,4,o.rest,relaxed);
+      let required=1;for(let i=0;i<edges.length;i+=4)if(edges[i+2]>0)required=Math.max(required,o.edges[i+2]/edges[i+2]);
+      // Preserve the native fitted solver's tensile energy and friction.
+      // Expand only its post-contact hard extension limit by the measured
+      // ratio needed to retain the original fitted surface.
+      g.mat=required===1?o.mat:{...o.mat,stretch:o.mat.stretch*required};
+      g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest),stride:4,extension:o.mat.stretch};fitCopy(g.rest,rest);fitCopy(g.offset,offset);fitCopy(g.edges,edges);
       if(g.casing.length)g.radius=g.casing.reduce((sum,i)=>sum+Math.hypot(rest[i],rest[i+2]),0)/g.casing.length;
       else g.radius=o.radius;
       o.top=top;o.bottom=bottom;
     }
     let changed=need;
     for(const {it} of g.meshes){
-      const upper=whole||upperPanel(it),s=upper?top:bottom,c=upper?topCenter:bottomCenter;
-      if(s===1&&!sources.has(it))continue;
-      used.add(it);const src=source(it);if(src.scale===s)continue;
+      const upper=whole||upperPanel(it),s=placed(upper?top:bottom),c=upper?topCenter:bottomCenter;
+      if(neutralSize(s)&&!sources.has(it))continue;
+      used.add(it);const src=source(it);if(sameFit(src.scale,s))continue;
       fitCopy(it.source,fitScaled(src.rest,c.map(x=>x*fitUnit),s));src.scale=s;changed=true;
     }
     return changed;
@@ -1893,7 +1995,7 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
   return (state,upperKey,lowerKey=upperKey)=>{
     const weave=sim.weave;if(!weave)return false;
     const stored=state.wardrobeFitScales||{};
-    const t=fitScales(stored,upperKey,identities(upperKey)).top,b=fitScales(stored,lowerKey,identities(lowerKey)).bottom;
+    const t=fitDimensions(stored,upperKey,identities(upperKey)).top,b=fitDimensions(stored,lowerKey,identities(lowerKey)).bottom;
     const up=slots(upperKey).top,low=slots(lowerKey).bottom;
     let changed=false;const used=new Set();
     if(weave.upper?.active)changed=upper(weave.upper.active,t)||changed;
@@ -1903,11 +2005,11 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
       const whole=c.key==='Swim';
       const shared=c.key==='Sport'||c.key==='Base';
       const name=c.key==='Base'?'Studio':c.key;
-      const ts=whole?t:shared&&up===name?t:1,bs=whole?t:shared&&low===name?b:!shared?b:1;
+      const ts=whole?t:shared&&up===name?t:neutralFit(),bs=whole?t:shared&&low===name?b:!shared?b:neutralFit();
       changed=stretch(c.g,ts,bs,whole,used)||changed;
     }
     for(const it of activeSources)if(!used.has(it)){
-      const o=source(it);if(o.scale!==1){fitCopy(it.source,o.rest);o.scale=1;changed=true}
+      const o=source(it);if(!neutralSize(o.scale)){fitCopy(it.source,o.rest);o.scale=neutralFit();changed=true}
     }
     activeSources.clear();for(const it of used)activeSources.add(it);
     return changed;

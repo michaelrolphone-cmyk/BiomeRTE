@@ -556,7 +556,11 @@ def reduce_motion(s,now):
     a=s['activity']
     k,t=a['action'],a.get('performed',a['target'])
     if a.get('phases'):
-        before=s['posture'];s.update(a['endState'])
+        before=s['posture']
+        if a['endState'].get('outfit',s['outfit'])!=s['outfit']:
+            import wardrobe_fit
+            wardrobe_fit.select_state(s,a['endState']['outfit'])
+        s.update(a['endState'])
         if s['posture']!=before:s.pop('nativeBodyPose',None);s.pop('nativeBodyPosture',None)
         return (k+' '+t).strip()
     p=sample(s,now)
@@ -581,7 +585,10 @@ def reduce_motion(s,now):
         s.pop('nativeBodyPose',None);s.pop('nativeBodyPosture',None)
         s['yaw']=PI/2
     elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
-    elif k=='change': s['outfit']=t
+    elif k=='change':
+        import wardrobe_fit
+        wardrobe_fit.select_state(s,t)
+        s['outfit']=t
     elif k=='hair':
         s['hair']=t
         if 'hairSet' in s: s['hairSet']={}
@@ -869,12 +876,14 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
-            if data.get('action')=='fit_scale':
+            if data.get('action') in ('fit_scale','fit_default'):
                 import wardrobe_fit
-                if not {'action','scope','scale'}<=set(data) or set(data)-{'action','scope','scale','outfit'}:raise ValueError('Choose garment and scale')
+                if data['action']=='fit_scale':
+                    if not {'action','scope','scale'}<=set(data) or set(data)-{'action','scope','scale','outfit','axis'}:raise ValueError('Choose garment and scale')
+                elif not {'action','scope','operation'}<=set(data) or set(data)-{'action','scope','operation','outfit'}:raise ValueError('Choose garment default action')
                 outfit=data.get('outfit',self.s['outfit'])
                 if not isinstance(outfit,str):raise ValueError('Choose a valid outfit')
-                updated=wardrobe_fit.change(outfit,self.s.get('wardrobeFitScales'),data['scope'],data['scale'])
+                updated=wardrobe_fit.change(outfit,self.s.get('wardrobeFitScales'),data['scope'],data['scale'],data.get('axis','uniform')) if data['action']=='fit_scale' else wardrobe_fit.default(outfit,self.s.get('wardrobeFitScales'),data['scope'],data['operation'])
                 self.fit.cancel(now)
                 self.s.update(wardrobeFitScales=updated,roomRevision=uuid.uuid4().hex)
                 self.frame_seen=self.frame_action=None
@@ -896,6 +905,8 @@ class World:
                     raise ValueError('Wait for this movement to finish')
                 self.fit.cancel(now)
                 self.fit=comfort.Fit(self.fit.history)
+                import wardrobe_fit
+                wardrobe_fit.select_state(self.s,target)
                 self.s.update(outfit=target,roomRevision=uuid.uuid4().hex)
                 self.frame_seen=self.frame_action=None
                 self.persist()

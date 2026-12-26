@@ -61,3 +61,48 @@ class FitScale(unittest.TestCase):
         data=wardrobe_fit.change("Pink",{},"outfit",1e25)
         with self.assertRaises(ValueError):wardrobe_fit.change("Custom~Pink~Short",data,"top",1e10)
         self.assertEqual(wardrobe_fit.change("Custom~Pink~Pink",{},"outfit",1.4)["whole"],{"Pink":1.4})
+    def test_axis_default_persistence_and_restore(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"room.sqlite";w=World(p,0,silk=True)
+            first=performance.custom_outfit("OatmealSweaterJeans","LagoonCropSkirt")
+            second=performance.custom_outfit("OatmealSweaterJeans","CitrusTankShorts")
+            w.style({"action":"assist_items","top":"OatmealSweaterJeans","bottom":"LagoonCropSkirt"},1)
+            for axis,value in (("uniform",1.1),("width",.7),("length",1.35),("depth",.85)):
+                w.style({"action":"fit_scale","scope":"top","axis":axis,"scale":value},1)
+            w.style({"action":"fit_default","scope":"top","operation":"save"},1)
+            f=w.snapshot(1)["wardrobeFit"]
+            self.assertEqual(f["savedDefaults"]["top"],dict(uniform=1.1,width=.7,length=1.35,depth=.85))
+            w.style({"action":"fit_scale","scope":"top","axis":"width","scale":1.},1)
+            self.assertEqual(w.snapshot(1)["wardrobeFit"]["dimensions"]["top"]["width"],1.)
+            w.style({"action":"fit_scale","scope":"outfit","axis":"depth","scale":.9},1)
+            f=w.snapshot(1)["wardrobeFit"];self.assertAlmostEqual(f["effectiveDimensions"]["top"]["depth"],1.1*.85*.9)
+            w.style({"action":"fit_default","scope":"top","operation":"restore"},1)
+            self.assertEqual(w.snapshot(1)["wardrobeFit"]["dimensions"]["top"]["width"],.7)
+            frozen=camera_roll.exposure(w.snapshot(1),{"action":"photo"},"fixture",[])
+            w.style({"action":"assist_items","top":"OatmealSweaterJeans","bottom":"CitrusTankShorts"},1)
+            f=w.snapshot(1)["wardrobeFit"];self.assertEqual(f["outfit"],second)
+            self.assertEqual(f["dimensions"]["top"]["length"],1.35)
+            self.assertEqual(f["dimensions"]["outfit"]["depth"],1.)
+            w.db.close();w=World(p,2,silk=True);self.addCleanup(w.db.close)
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["savedDefaults"]["top"]["width"],.7)
+            w.style({"action":"fit_scale","scope":"top","axis":"length","scale":1.5},2)
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["savedDefaults"]["top"]["length"],1.35)
+            w.style({"action":"assist_items","top":"OatmealSweaterJeans","bottom":"LagoonCropSkirt"},2)
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["dimensions"]["top"]["length"],1.5)
+            w.style({"action":"assist_outfit","target":"Pink"},2)
+            w.style({"action":"assist_items","top":"OatmealSweaterJeans","bottom":"LagoonCropSkirt"},2)
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["dimensions"]["top"]["length"],1.35)
+            self.assertEqual(frozen["state"]["wardrobeFitScales"]["wholeAxes"][first]["depth"],.9)
+            self.assertEqual(frozen["state"]["wardrobeFitScales"]["defaults"]["top"]["OatmealSweaterJeans"]["length"],1.35)
+            with self.assertRaises(ValueError):w.style({"action":"fit_default","scope":"outfit","operation":"save"},2)
+            w.style({"action":"assist_outfit","target":"EclipseGymLeotard"},2)
+            w.style({"action":"fit_scale","scope":"outfit","axis":"length","scale":1.2},2)
+            w.style({"action":"fit_default","scope":"outfit","operation":"save"},2)
+            self.assertEqual(w.snapshot(2)["wardrobeFit"]["savedDefaults"]["outfit"]["length"],1.2)
+
+    def test_completed_native_change_restores_saved_default(self):
+        from world import reduce_motion
+        s={"outfit":"Pink","posture":"standing","wardrobeFitScales":{"defaults":{"top":{"Ivory":{"uniform":1.3,"width":.8,"length":1.2,"depth":1.}}},"top":{"Ivory":1.7}}}
+        s["activity"]={"action":"change","target":"Ivory","phases":[{}],"endState":{"outfit":"Ivory"}}
+        reduce_motion(s,1)
+        self.assertEqual(wardrobe_fit.current(s["outfit"],s["wardrobeFitScales"])["top"],1.3)

@@ -593,10 +593,16 @@ function stylePanel(api,getState){
     top.onchange=bottom.onchange=canApplyItems;
     $('#assist-items').onclick=()=>send({action:'assist_items',top:top.value,bottom:bottom.value});
     for(const b of document.querySelectorAll('[data-fit-scale]'))b.onclick=async()=>{
-      const scope=b.dataset.fitScale,input=$('#fit-scale-'+scope),scale=Number(input.value),notice=$('#wardrobe-scale-status');
+      const scope=b.dataset.fitScale,axis=b.dataset.fitAxis||'uniform',input=$('#fit-scale-'+scope+(axis==='uniform'?'':'-'+axis)),scale=Number(input.value),notice=$('#wardrobe-scale-status');
       if(!Number.isFinite(scale)||scale<=0){notice.textContent='Enter a positive fit scale.';return}
       b.disabled=true;notice.textContent='Resizing native fabric…';
-      try{notice.textContent=await send({action:'fit_scale',scope,scale,outfit:getState().wardrobeFit.outfit})?'Fit scale saved. Fabric settles in its new size.':'Fit scale not confirmed.'}
+      try{notice.textContent=await send({action:'fit_scale',scope,scale,outfit:getState().wardrobeFit.outfit,...(axis==='uniform'?{}:{axis})})?'Fit scale saved. Fabric settles in its new size.':'Fit scale not confirmed.'}
+      finally{b.disabled=false}
+    };
+    for(const b of document.querySelectorAll('[data-fit-default]'))b.onclick=async()=>{
+      const scope=b.dataset.fitDefault,operation=b.dataset.fitOperation,notice=$('#wardrobe-scale-status');
+      b.disabled=true;
+      try{notice.textContent=await send({action:'fit_default',scope,operation,outfit:getState().wardrobeFit.outfit})?(operation==='save'?'Article default saved.':'Saved fit restored.'):'Article default not confirmed.'}
       finally{b.disabled=false}
     };
     for(const b of $('#outfits').children){
@@ -640,8 +646,20 @@ function stylePanel(api,getState){
     const fit=state.wardrobeFit;
     if(fit){
       const effective=n=>Number(n.toPrecision(6))+'×';
-      $('#wardrobe-scale-effective').textContent=fit.onePiece?'Effective size: '+effective(fit.whole):'Effective size: '+[['Top',fit.effectiveTop],['Bottom',fit.effectiveBottom]].filter(([,n])=>n!==null).map(([label,n])=>label+' '+effective(n)).join(' · ');
-      for(const [scope,value] of [['outfit',fit.whole],['top',fit.top],['bottom',fit.bottom]]){const input=$('#fit-scale-'+scope);if(document.activeElement!==input)input.value=value??'';if(scope!=='outfit')$('#fit-scale-'+scope+'-row').hidden=value===null;}
+      const dimensions=(v)=>v?['width','length','depth'].map(axis=>effective(v[axis])).join(' / '):'';
+      $('#wardrobe-scale-effective').textContent='Effective width / length / depth: '+Object.entries(fit.effectiveDimensions||{}).filter(([,v])=>v).map(([k,v])=>k[0].toUpperCase()+k.slice(1)+' '+dimensions(v)).join(' · ');
+      for(const scope of ['outfit','top','bottom']){
+        const values=fit.dimensions?.[scope]??null;
+        $('#fit-scale-'+scope+'-row').hidden=!values;
+        if(!values)continue;
+        for(const axis of ['uniform','width','length','depth']){
+          const input=$('#fit-scale-'+scope+(axis==='uniform'?'':'-'+axis));
+          if(document.activeElement!==input)input.value=values[axis];
+        }
+        const defaults=$('#fit-default-'+scope),saved=fit.savedDefaults?.[scope];
+        defaults.hidden=scope==='outfit'&&!fit.onePiece;
+        if(!defaults.hidden)$('#fit-default-status-'+scope).textContent=saved?'Saved: '+['uniform','width','length','depth'].map(k=>k+' '+effective(saved[k])).join(' · '):'No custom article default saved.';
+      }
     }
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
