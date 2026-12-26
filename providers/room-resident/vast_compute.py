@@ -102,6 +102,27 @@ class Settings:
         except CloudUnavailable as error:return self.update(target="local",credit=account["credit"],monthlySpend=monthly,reason=str(error))
         return self.update(target="rented",credit=account["credit"],monthlySpend=monthly,reason="Rented GPU selected for next training checkpoint",**month_meta)
 
+def redacted_provider_error(body):
+    """Retain provider's structured rejection semantics, never its raw response."""
+    import re
+    try:doc=json.loads(body)
+    except (ValueError,UnicodeError,TypeError):return ""
+    if not isinstance(doc,dict):return ""
+    values=[]
+    for group in (doc,doc.get("error") if isinstance(doc.get("error"),dict) else {}):
+        for name in ("error_code","code","type","error","message","msg","detail"):
+            text=group.get(name)
+            if not isinstance(text,str) or not text.strip():continue
+            # Request echoes, authentication values, provider URLs and opaque
+            # credentials must never become a durable job receipt.
+            text=re.sub(r"(?i)\bBearer\s+[^\s,;]+","Bearer [redacted]",text)
+            text=re.sub(r"(?i)(?:api[-_ ]?key|access[-_ ]?token|secret|password|authorization|credential)\s*[:=]\s*[^\s,;]+","[credential redacted]",text)
+            text=re.sub(r"https?://[^\s,;]+","[URL redacted]",text)
+            text=re.sub(r"[A-Za-z0-9_+=/.-]{32,}","[opaque value redacted]",text)
+            text=re.sub(r"[\x00-\x1f\x7f]+"," ",text).strip()
+            if text and text not in values:values.append(text)
+    return "; ".join(values)
+
 class Client:
     # Vast documents an endpoint-specific minimum interval, without Retry-After.
     # Share pacing across the worker, guardian and owner status readers.
@@ -176,6 +197,9 @@ class Client:
                         else:
                             atomic_json(state_path,{"interval":interval,"next":time.time()+interval})
                             if method=="PUT" and path.startswith(("v0/asks/","v0/instances/")) and e.code in (400,401,403,404,409,422):
+                                try:detail=redacted_provider_error(e.read())
+                                except OSError:detail=""
+                                if detail:message+="; provider rejection: "+detail
                                 raise ProviderRejected(message,e.code) from None
                             raise CloudUnavailable(message) from None
                     except (OSError,ValueError) as error:

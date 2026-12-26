@@ -3,6 +3,16 @@ from unittest.mock import patch
 from vast_compute import Settings,Client,Lease,budget_seconds,rebase_checkpoint,FLOOR,MONTHLY_BUDGET,CloudUnavailable
 from mflux_jobs import Jobs,atomic_json,execute_training,checkpoints
 from pathlib import Path
+class ProviderErrorFidelity(unittest.TestCase):
+    def test_structured_provider_reason_is_preserved_and_secrets_removed(self):
+        from vast_compute import redacted_provider_error
+        body=json.dumps(dict(error_code="invalid_disk",message="Requested disk exceeds host capacity",api_key="not-for-logs",request=dict(token="secret"))).encode()
+        self.assertEqual(redacted_provider_error(body),"invalid_disk; Requested disk exceeds host capacity")
+        body=json.dumps(dict(error=dict(code="invalid",message="Bearer aaaa api_key=private_token https://example.com/?key=secret"))).encode()
+        text=redacted_provider_error(body);self.assertIn("invalid",text);self.assertNotIn("private_token",text);self.assertNotIn("aaaa",text);self.assertNotIn("example.com",text)
+        self.assertEqual(redacted_provider_error(b"private token"),"")
+
+
 class FakeClient:
     def __init__(self):self.c=10.;self.releases=[];self.rows=[];self.calls=[]
     def account(self):return dict(credit=self.c,spent=10-self.c,canPay=True)
