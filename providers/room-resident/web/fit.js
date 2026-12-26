@@ -639,6 +639,8 @@ function stylePanel(api,getState){
     canApplyItems();
     const fit=state.wardrobeFit;
     if(fit){
+      const effective=n=>Number(n.toPrecision(6))+'×';
+      $('#wardrobe-scale-effective').textContent=fit.onePiece?'Effective size: '+effective(fit.whole):'Effective size: '+[['Top',fit.effectiveTop],['Bottom',fit.effectiveBottom]].filter(([,n])=>n!==null).map(([label,n])=>label+' '+effective(n)).join(' · ');
       for(const [scope,value] of [['outfit',fit.whole],['top',fit.top],['bottom',fit.bottom]]){const input=$('#fit-scale-'+scope);if(document.activeElement!==input)input.value=value??'';if(scope!=='outfit')$('#fit-scale-'+scope+'-row').hidden=value===null;}
     }
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':

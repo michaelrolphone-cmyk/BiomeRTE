@@ -1788,8 +1788,10 @@ const fitUnit=.0024;
 const validFitFactor=n=>Number.isFinite(n)&&n>0&&Number.isFinite(Math.fround(n))&&Math.fround(n)>0;
 const fitFactor=(stored,slot,id)=>validFitFactor(stored?.[slot]?.[id])?stored[slot][id]:1;
 export function fitScales(stored,outfit,identities){
-  if(identities)return {top:fitFactor(stored,'top',identities.top),bottom:fitFactor(stored,'bottom',identities.bottom)};
-  const s=fitFactor(stored,'whole',outfit);return {top:s,bottom:s};
+  const key=identities?(identities.top===identities.bottom&&identities.top!=='none'?identities.top:identities.top==='Pink'&&identities.bottom==='Short'?'Short':'Custom~'+identities.top+'~'+identities.bottom):outfit;
+  const s=fitFactor(stored,'whole',key);
+  if(identities)return {top:fitFactor(stored,'top',identities.top)*s,bottom:fitFactor(stored,'bottom',identities.bottom)*s};
+  return {top:s,bottom:s};
 }
 function fitAnchor(rest,role=null,roles=null,pants=false){
   let lo=Infinity,hi=-Infinity,minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;

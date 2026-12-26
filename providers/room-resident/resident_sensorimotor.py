@@ -67,7 +67,7 @@ def validate(action, observed, current, *, appearance_changed=False):
 
 def style_changed(service, decision):
     """Instant wardrobe assistance changes observation revision, not thought epoch."""
-    if decision.get("action") in ("assist_outfit","assist_items"):
+    if decision.get("action") in ("assist_outfit","assist_items","fit_scale"):
         service.owner_appearance_revision = getattr(service,"owner_appearance_revision",0)+1
     else:
         service.epoch += 1

@@ -33,7 +33,7 @@ try{
    selection(){
      for(const [outfit,items] of Object.entries(views)){
        state.outfit=outfit;state.wardrobeItems=items;state.wardrobeFit=window.fixtureFitStates?.[outfit];fit.refresh();
-       if(state.wardrobeFit){const v=state.wardrobeFit;assert(get('fit-scale-top-row').hidden===(v.top===null),'wrong top sizing visibility');assert(get('fit-scale-bottom-row').hidden===(v.bottom===null),'wrong bottom sizing visibility');assert(get('fit-scale-outfit').value===String(v.whole??''),'wrong whole size');}
+       if(state.wardrobeFit){const v=state.wardrobeFit;assert(get('fit-scale-top-row').hidden===(v.top===null),'wrong top sizing visibility');assert(get('fit-scale-bottom-row').hidden===(v.bottom===null),'wrong bottom sizing visibility');assert(get('fit-scale-outfit').value===String(v.whole??''),'wrong whole size');assert(get('wardrobe-scale-effective').textContent.includes('Effective size:'),'missing effective sizing');if(v.effectiveTop!==null)assert(get('wardrobe-scale-effective').textContent.includes('Top '+Number(v.effectiveTop.toPrecision(6))+'×'),'wrong effective top');}
        for(const slot of ['top','bottom']){const menu=get('wardrobe-'+slot);assert(menu.value===(items.onePiece?'':items[slot]),'worn identity '+outfit+' '+slot);if(items.onePiece)assert(menu.selectedOptions[0].textContent.includes(items.label),'whole outfit not identified')}
        assert(get('assist-items').disabled===items.onePiece,'whole replacement requires explicit pieces');
      }

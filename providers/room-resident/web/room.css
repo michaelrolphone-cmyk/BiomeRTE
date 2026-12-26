@@ -469,4 +469,4 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #sensenova-effect,#sensenova-operation,#sensenova-changes{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 #sensenova-changes section{border-top:1px solid var(--line);padding:.3rem 0}
 
-#wardrobe-fit-scale .style-row{gap:8px;margin:5px 0;min-height:44px}#wardrobe-fit-scale .style-row[hidden]{display:none}#wardrobe-fit-scale input{min-width:0;max-width:100%;width:0;flex:1;font-size:16px}#wardrobe-fit-scale button{min-height:44px;flex:none}#wardrobe-scale-note,#wardrobe-scale-status{overflow-wrap:anywhere;font-size:13px}
+#wardrobe-fit-scale .style-row{gap:8px;margin:5px 0;min-height:44px}#wardrobe-fit-scale .style-row[hidden]{display:none}#wardrobe-fit-scale input{min-width:0;max-width:100%;width:0;flex:1;font-size:16px}#wardrobe-fit-scale button{min-height:44px;flex:none}#wardrobe-scale-note,#wardrobe-scale-status,#wardrobe-scale-effective{overflow-wrap:anywhere;font-size:13px}
