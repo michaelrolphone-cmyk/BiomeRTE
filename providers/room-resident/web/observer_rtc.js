@@ -143,8 +143,8 @@ function nativeSource(api,peer,rtc,failed){
 }
 function hardwareSource(api,peer,rtc,failed){
   let stopped=false,configuring=false,encoder,uploading=false,index=0;
-  const queue=[],stats={codec:'video/H264',path:'WebCodecs',hardwarePreference:'prefer-hardware',
-    framesEncoded:0,bytesSent:0,submitted:0,skipped:0};
+  const queue=[],stats={codec:'video/H264',path:'WebCodecs',hardwarePreference:'no-preference',
+    framesEncoded:0,framesAccepted:0,bytesSent:0,submitted:0,skipped:0};
   const auth={'Content-Type':'video/h264','X-Observer':peer.id,'X-Video-Key':rtc.key,
     'X-View':'','X-Room-Revision':rtc.revision,'X-Observer-Outfit':rtc.outfit};
   async function drain(){
@@ -153,8 +153,9 @@ function hardwareSource(api,peer,rtc,failed){
     try{
       while(!stopped&&queue.length){
         const {data,seq,key}=queue.shift();
-        await api('/api/observer',{method:'PUT',body:data,headers:{...auth,
+        const response=await api('/api/observer',{method:'PUT',body:data,headers:{...auth,
           'X-Video-Seq':String(seq),'X-Video-Intra':key?'1':'0'},signal:AbortSignal.timeout?.(2000)});
+        if((await response.json()).accepted)stats.framesAccepted++;
         stats.bytesSent+=data.length;
       }
     }catch(e){failed(e)}
@@ -168,8 +169,8 @@ function hardwareSource(api,peer,rtc,failed){
     const result=await VideoEncoder.isConfigSupported(config);
     if(stopped)return;
     if(!result.supported){
-      if(stats.hardwarePreference==='prefer-hardware'){
-        stats.hardwarePreference='no-preference';
+      if(stats.hardwarePreference==='no-preference'){
+        stats.hardwarePreference='prefer-software';
         return configure(width,height);
       }
       throw Error('H.264 unavailable');
@@ -177,10 +178,10 @@ function hardwareSource(api,peer,rtc,failed){
     stats.frameWidth=width;stats.frameHeight=height;
     encoder=new VideoEncoder({error:error=>{
       if(stopped)return;
-      if(!stats.framesEncoded&&stats.hardwarePreference==='prefer-hardware'){
-        // A busy VideoToolbox session may advertise support but fail on
-        // configure. Let Chrome select an alternate implementation once.
-        stats.hardwarePreference='no-preference';encoder=null;index=0;
+      if(!stats.framesEncoded&&stats.hardwarePreference==='no-preference'){
+        // The browser's normal choice can still fail initialization.
+        // Try its explicitly supported software implementation once.
+        stats.hardwarePreference='prefer-software';encoder=null;index=0;
         configure(width,height).catch(failed);
       }else failed(error);
     },output:chunk=>{
@@ -204,11 +205,11 @@ function hardwareSource(api,peer,rtc,failed){
         return false;
       }
       if(width!==stats.frameWidth||height!==stats.frameHeight){failed();return false}
-      if(encoder.encodeQueueSize>=3||queue.length>=3){stats.skipped++;return true}
+      if(encoder.encodeQueueSize>=3||queue.length>=3){stats.skipped++;return stats.framesAccepted>0}
       const frame=new VideoFrame(canvas,{timestamp:Math.round(now()*1000),alpha:'discard'});
       try{encoder.encode(frame,{keyFrame:index++%15===0});stats.submitted++}
       finally{frame.close()}
-      return stats.bytesSent>0;
+      return stats.framesAccepted>0;
     },
     stop(){
       stopped=true;queue.length=0;
@@ -289,6 +290,14 @@ export function observerSender(api) {
   function sweep() {
     for (const peer of peers.values()) {
       if (now() - peer.lastDemand > 3500 || peer.pc?.connectionState === 'failed') drop(peer);
+      else if(peer.sender&&!peer.encoded&&!peer.checking){
+        // ICE connected is not delivery. Keep the independent JPEG stream
+        // at full cadence until the browser reports a real encoded frame.
+        peer.checking=true;
+        peer.sender.getStats().then(report=>{
+          peer.encoded=[...report.values()].some(r=>r.type==='outbound-rtp'&&r.kind==='video'&&r.framesEncoded>0);
+        }).catch(()=>{}).finally(()=>{peer.checking=false});
+      }
     }
   }
   async function answer(peer, offer) {
@@ -356,7 +365,7 @@ export function observerSender(api) {
       peer.lastDemand = now();
       if (!peer.source || peer.pc.connectionState !== 'connected') return false;
       peer.source.send(canvas);
-      return true;
+      return !!peer.encoded;
     } catch {
       if (peer) drop(peer);
       return false;
