@@ -37,6 +37,31 @@ def video_lease(receipt,row):
     return path.parent.parent.name=="jobs" and path.parent.parent.parent.name==".mflux-transforms"
 
 
+def admission_peers(settings,own_receipt,purpose):
+    """Snapshot only confirmed live liabilities under rental admission lock."""
+    peers=[]
+    for receipt in lease_paths(settings.data):
+        if receipt==own_receipt:continue
+        row=json.loads(receipt.read_text())
+        if row.get("state")=="released":continue
+        if row.get("state")!="active" or not row.get("id") or not row.get("rate") or not row.get("deadline"):
+            raise RentalBusy("Previous rental needs a confirmed budget receipt before another allocation")
+        if purpose=="video" and video_lease(receipt,row):
+            raise RentalBusy("Another video render rental is active; waiting for its release")
+        peers.append((receipt,row))
+    return peers
+
+
+def peer_liability(receipt,row):
+    return (str(receipt),row.get("id"),row.get("state"),billing_rate(row),float(row.get("networkReserve",0)),row.get("computeState"))
+
+
+def peer_budget_signature(peers):
+    # Deadline may legitimately tighten while protecting the same cohort;
+    # identity and actual financial liability must not change silently.
+    return sorted(peer_liability(receipt,row) for receipt,row in peers)
+
+
 class Settings:
     def __init__(self,data):
         self.data=Path(data);self.root=self.data/"vast-compute";self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -331,18 +356,9 @@ class Lease:
         if self.read():raise CloudUnavailable("Previous rented instance requires reconciliation")
         if shared_stop_fact(self.settings):raise CloudUnavailable("Vast budget stop is latched; owner must explicitly re-enable rentals after funding")
         purpose="lora" if profile is None or profile.get("trainingDefaults") is True else profile["purpose"]
-        peers=[]
-        for p in lease_paths(self.settings.data):
-            if p==self.receipt:continue
-            other=json.loads(p.read_text())
-            if other.get("state")=="released":continue
-            if other.get("state")!="active" or not other.get("id") or not other.get("rate") or not other.get("deadline"):
-                raise RentalBusy("Previous rental needs a confirmed budget receipt before another allocation")
-            if purpose=="video" and video_lease(p,other):
-                raise RentalBusy("Another video render rental is active; waiting for its release")
-            peers.append((p,other))
-        other_rate=sum(billing_rate(peer) for _,peer in peers)
-        other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
+        # Fail early on unresolved admission/duplicate video slot; refresh
+        # again after potentially slow account and offer discovery.
+        admission_peers(self.settings,self.receipt,purpose)
         if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
         acct=self.client.account()
         if acct["credit"]<=FLOOR:
@@ -376,6 +392,12 @@ class Lease:
         row=None
         failed=[]
         for quote in quotes:
+            # A peer can finish while account/quote I/O is in progress.
+            # Price the actual current cohort, not the earlier snapshot.
+            peers=admission_peers(self.settings,self.receipt,purpose)
+            signature=peer_budget_signature(peers)
+            other_rate=sum(billing_rate(peer) for _,peer in peers)
+            other_network=sum(float(peer.get("networkReserve",0)) for _,peer in peers)
             seconds=budget_seconds(acct,month,quote,network,other_rate=other_rate,other_network=other_network)
             if seconds<=0:continue
             if not (profile or {}).get("independentTarget") and self.settings.read()["target"]!="rented":raise Handoff()
@@ -402,6 +424,8 @@ class Lease:
                 # contract. Existing jobs keep running; only budget deadline
                 # is reconciled so the aggregate worst-case stays within cap.
                 protect_peers(self.settings,self.client,peers,financial_deadline)
+            if peer_budget_signature(admission_peers(self.settings,self.receipt,purpose))!=signature:
+                raise RentalBusy("Rental peer cohort changed during budget admission; recalculating")
             self.write(row)
             if self.guardian is None:self.start_guard()
 
@@ -450,6 +474,8 @@ class Lease:
         if row:
             row["state"]="rejected";row["previousRejected"]=failed;self.write(row)
             raise CloudUnavailable("All eligible offers rejected: "+(failed[-1]["error"] if failed else "no budget-qualified offer"))
+        if peer_budget_signature(admission_peers(self.settings,self.receipt,purpose))!=signature:
+            raise RentalBusy("Rental peer cohort changed during pricing; recalculating")
         raise CloudUnavailable("Remaining credit cannot cover safe rental and checkpoint transfer")
     def start_guard(self,*,preserve_marker=False):
         row=self.read();row["controllerPid"]=os.getpid();self.write(row)
@@ -461,7 +487,7 @@ class Lease:
             while not self.stop.wait(.5):
                 if self.marker.exists() or self.guardian.poll() is not None:self.stop.set();return
         threading.Thread(target=follow,daemon=True).start()
-    def release(self):
+    def release(self,*,admission_locked=False):
         row=self.read()
         if not row or row.get("state")=="released":return True
         try:
@@ -471,7 +497,18 @@ class Lease:
                 return False
             for i in found:
                 if not self.client.destroy(i["id"]):return False
-            row["state"]="released";self.write(row);return True
+            # Destroy/verify first, then publish the terminal receipt under
+            # admission lock so a new contract cannot price a cohort whose
+            # confirmed release changes while its timers are being armed.
+            def publish():
+                current=self.read()
+                if not current or current.get("state")=="released":return True
+                if current.get("label")!=row.get("label") or current.get("id")!=row.get("id"):return False
+                current["state"]="released";self.write(current);return True
+            if admission_locked:return publish()
+            with (self.settings.root/"rental-admission.lock").open("a+") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                return publish()
         except Exception:return False
     def finish(self):
         self.stop.set()
@@ -496,10 +533,18 @@ class Lease:
 
 def protect_peers(settings,client,peers,deadline):
     instances={r["id"]:r for r in client.instances(fresh=True)}
+    # Validate the entire priced cohort before modifying any fail-safe timer.
+    # A successful release during provider I/O requires repricing, not keeping
+    # its stale rate while quietly skipping the released receipt.
     for receipt,previous in peers:
         current=json.loads(receipt.read_text())
-        if current.get("state")=="released":continue
-        if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental receipt changed during budget admission")
+        if peer_liability(receipt,current)!=peer_liability(receipt,previous):
+            raise RentalBusy("Peer rental receipt changed during budget admission; recalculating")
+        if current["id"] not in instances:raise RentalBusy("Cannot confirm peer rental")
+    for receipt,previous in peers:
+        current=json.loads(receipt.read_text())
+        if peer_liability(receipt,current)!=peer_liability(receipt,previous):
+            raise RentalBusy("Peer rental receipt changed during budget admission; recalculating")
         limit=min(float(current["deadline"]),float(deadline))
         if limit>=float(current["deadline"]):continue
         instance=instances.get(current["id"])
@@ -514,8 +559,8 @@ def protect_peers(settings,client,peers,deadline):
             renewable_watchdog_update(Lease(settings,receipt.parent,client),instance,limit)
         else:arm_instance_cutoff(settings,instance,limit)
         current=json.loads(receipt.read_text())
-        if current.get("state")=="released":continue
-        if current.get("id")!=previous["id"] or current.get("state")!="active":raise RentalBusy("Peer rental changed while protecting cutoff")
+        if peer_liability(receipt,current)!=peer_liability(receipt,previous):
+            raise RentalBusy("Peer rental changed while protecting cutoff; recalculating")
         current["deadline"]=min(float(current["deadline"]),limit);current["parallelBudgetProtectedAt"]=time.time()
         atomic_json(receipt,current)
 
@@ -937,7 +982,7 @@ def stop_all_rentals(settings,client,reason,*,balance=None):
         for receipt in lease_paths(settings.data):
             row=json.loads(receipt.read_text())
             if row.get("state")!="released":
-                Lease(settings,receipt.parent,client).release()
+                Lease(settings,receipt.parent,client).release(admission_locked=True)
             current=json.loads(receipt.read_text())
             states.append(dict(label=current["label"],state=current.get("state")))
         with (settings.root/"budget-stop.lock").open("a+") as guard:

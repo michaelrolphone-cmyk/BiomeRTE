@@ -707,3 +707,72 @@ class PerJobTrainingBackendTests(unittest.TestCase):
             fake.c=10
             with self.assertRaises(CloudUnavailable):lease.create(j,training_rental_profile(j))
             self.assertFalse(any(method=="PUT" for _,method,_ in fake.calls))
+
+class PeerAdmissionRaceTests(unittest.TestCase):
+    def peer(self,data,key,id,purpose,rate=.1):
+        p=data/"mflux-jobs"/"jobs"/key;p.mkdir(parents=True)
+        row=dict(id=id,label="peer"+str(id),purpose=purpose,state="active",rate=rate,deadline=time.time()+99999,networkReserve=.01)
+        atomic_json(p/"vast-lease.json",row);return p/"vast-lease.json",row
+
+    def test_peer_released_during_quote_is_not_in_budget_deadline(self):
+        from vast_compute import budget_seconds
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data)
+            gone,wan=self.peer(data,"a"*32,11,"video",.47)
+            stay,sense=self.peer(data,"b"*32,12,"decision",.05)
+            job=data/"mflux-jobs"/"jobs"/("c"*32);job.mkdir()
+            fake=FakeClient()
+            def quotes(disk):
+                atomic_json(gone,dict(wan,state="released"))
+                return [fake.quote(disk)]
+            fake.quotes=quotes;lease=Lease(s,job,client=fake)
+            with patch.object(lease,"start_guard"),patch("vast_compute.protect_peers") as protect:
+                row=lease.create(dict(id=job.name),dict(purpose="decision",independentTarget=True,networkGB=1,diskGB=20))
+            expected=budget_seconds(fake.account(),0,fake.quote(20),1,other_rate=sense["rate"],other_network=sense["networkReserve"])
+            self.assertAlmostEqual(row["deadline"]-row["created"],expected,places=4)
+            self.assertEqual([p for p,_ in protect.call_args.args[2]],[stay])
+            self.assertEqual(sum(method=="PUT" for _,method,_ in fake.calls),1)
+
+    def test_release_during_provider_inventory_reprices_before_any_timer(self):
+        from vast_compute import protect_peers,RentalBusy
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data)
+            stay,sense=self.peer(data,"a"*32,11,"decision",.05)
+            gone,wan=self.peer(data,"b"*32,12,"video",.47)
+            fake=FakeClient()
+            def instances(**kw):
+                atomic_json(gone,dict(wan,state="released"))
+                return [dict(id=11,ssh_host="fixture",ssh_port=22)]
+            fake.instances=instances
+            with patch("vast_compute.arm_instance_cutoff") as arm:
+                with self.assertRaisesRegex(RentalBusy,"recalculating"):
+                    protect_peers(s,fake,[(stay,sense),(gone,wan)],time.time()+1000)
+            arm.assert_not_called();self.assertEqual(json.loads(stay.read_text())["deadline"],sense["deadline"])
+
+    def test_cohort_change_after_protection_does_not_purchase_stale_quote(self):
+        from vast_compute import RentalBusy
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);gone,wan=self.peer(data,"a"*32,11,"video",.47)
+            job=data/"mflux-jobs"/"jobs"/("c"*32);job.mkdir();fake=FakeClient();lease=Lease(s,job,client=fake)
+            def release(*args):atomic_json(gone,dict(wan,state="released"))
+            with patch("vast_compute.protect_peers",side_effect=release),patch.object(lease,"start_guard"):
+                with self.assertRaisesRegex(RentalBusy,"cohort changed"):
+                    lease.create(dict(id=job.name),dict(purpose="decision",independentTarget=True,networkGB=1,diskGB=20))
+            self.assertFalse(any(method=="PUT" for _,method,_ in fake.calls));self.assertFalse(lease.receipt.exists())
+
+    def test_release_publication_serialized_but_provider_destroy_not_delayed(self):
+        import fcntl,threading
+        with tempfile.TemporaryDirectory() as d:
+            data=Path(d);s=Settings(data);f,row=self.peer(data,"a"*32,11,"video")
+            fake=FakeClient();fake.rows=[dict(id=11,label=row["label"])]
+            destroyed=threading.Event();original=fake.destroy
+            def destroy(id):
+                result=original(id);destroyed.set();return result
+            fake.destroy=destroy;lease=Lease(s,f.parent,client=fake);results=[]
+            with (s.root/"rental-admission.lock").open("a+") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                thread=threading.Thread(target=lambda:results.append(lease.release()),daemon=True);thread.start()
+                self.assertTrue(destroyed.wait(2))
+                self.assertEqual(lease.read()["state"],"active")
+                self.assertFalse(results)
+            thread.join(2);self.assertEqual(results,[True]);self.assertEqual(lease.read()["state"],"released")
