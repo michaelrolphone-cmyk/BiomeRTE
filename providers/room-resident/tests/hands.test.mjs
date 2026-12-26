@@ -70,6 +70,13 @@ with tempfile.TemporaryDirectory() as d:
         state=dict(w.s,outfit='Berry' if key=='outfit_pink' else 'Pink')
         activity=world.motion(state,dict(action='move_object',target=key),0)
         assert not activity.get('failure'), (key,activity.get('failure'))
+        if 'fabricOperation' in activity:
+            # A loose quilt has no rigid two-hand trajectory or object pivot.
+            # Its real opposed pads and held material are exercised together
+            # by qualify_room_fabric.py through the same native world path.
+            assert key=='quilt' and activity['fabricOperation']['action']=='carry_fabric'
+            assert not activity.get('grasp') and not activity.get('fabricReceipt')
+            continue
         step=activity['phases'][-1]['motion']
         for dt in (.72,step['duration']*.49,step['duration']-1.01):
             snap=world.sample(dict(state,activity=activity),step['start']+dt)

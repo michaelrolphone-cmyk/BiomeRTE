@@ -32,10 +32,13 @@ def facts(world,now,measured=None):
     for key,name in names.items():
         position=grasp.pose(s,key)
         placement[key]={"name":name,"position":list(position),"support":next((other for other in grasp.OBJECTS if other!=key and grasp._supports(s,other,key)),None)}
+    if 'quilt' in placement:
+        import room_fabric
+        placement['quilt']['fabric']=room_fabric.observe(s)
     return {"body":body,"objects":placement,"appearance":deepcopy(world.appearance(now))}
 
 def geometry(f):
-    return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":f["objects"]}
+    return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":{k:({name:v for name,v in obj.items() if name!='fabric'} if k!='quilt' else {'name':obj.get('name'),'holding':(obj.get('fabric') or {}).get('held')}) for k,obj in f['objects'].items()}}
 
 def readiness(service,now=None):
     """Read-only owner diagnostics: no image, task, model call or phone feed."""
@@ -219,6 +222,10 @@ def select(provider,snapshot,goal,arguments=None):
         if field in supplied:
             _validate(supplied[field],description,defs);operation[field]=supplied[field];continue
         values=description.get("enum")
+        if (field=='point' and action=='grasp_fabric') or (field=='destination' and action=='move_fabric'):
+            import fabric_grounding
+            operation[field]=fabric_grounding.select(snapshot,goal,action,lambda question,image,meta:_ground(provider,snapshot,question,image,meta,stages))
+            continue
         if field=="destination" and action=="move_object":
             value=_placement(provider,snapshot,goal,operation,stages,field not in variant.get("required",[]))
             if value is not None:operation[field]=value

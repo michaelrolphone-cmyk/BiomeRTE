@@ -13,7 +13,7 @@ FPS = 24
 # Nothing from the conversation, screen, task or inference needs to leave the room.
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
-          'objects','grip','platform','motionTrack','ringLight','roomInventoryVersion','toolContact',
+          'objects','grip','quiltSurface','platform','motionTrack','ringLight','roomInventoryVersion','toolContact',
           'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')
 
 

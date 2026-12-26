@@ -286,7 +286,7 @@ export function buildBody(scene,{preview=false}={}) {
   loft(lipstick,paint(0xe7bf82,.3,.7),[[.008,.011,.011],[.039,.011,.011]]);
   loft(lipstick,lipstickColor,[[.039,.009,.009],[.057,.009,.009],[.063,.005,.005]]);
   const pad=mesh(root,new T.CylinderGeometry(.033,.033,.013,20),paint(0xfff3e8));
-  let rig=null,lastState={},lastTime=0;
+  let rig=null,lastState={},lastTime=0,measuredFabricHands={};
 
   function update(state,time=0) {
     lastState=state;lastTime=time;
@@ -589,6 +589,19 @@ export function buildBody(scene,{preview=false}={}) {
       index.visible=(s===-1&&tap>.55)||(s===(state.phoneHeld?-1:1)&&switching&&envelope()>.55);
       hand.visible=!index.visible&&!(s===1&&grip.visible);
     }
+    measuredFabricHands={};
+    if(state.grip?.id==='quilt'){
+      root.updateMatrixWorld(true);
+      for(const h of tools){
+        const limb=limbs.find(l=>l.s===h.side),command=state.grip.hands.find(a=>a.side===h.side);
+        if(!limb||!command)continue;
+        // The solved wrist, NOT its IK target: residual reach error moves
+        // the opposition point equally. An unreachable attempt cannot stick.
+        const offset=root.localToWorld(limb.hand.position.clone()).sub(root.localToWorld(h.wrist.clone()));
+        const midpoint=V(...command.thumb).lerp(V(...command.fingers[0]),.5).add(offset);
+        measuredFabricHands[h.side===1?'left':'right']=midpoint.toArray();
+      }
+    }
     rig?.apply(body,makeup,phone,gripMix*held,tap,state,time,eyes,outfit);
     root.updateMatrixWorld(true);
   }
@@ -631,7 +644,7 @@ export function buildBody(scene,{preview=false}={}) {
     return rig.names;
   }
   update({});
-  function posePoints(){
+  function posePoints(surfaceDetail=true){
     // The same evaluated joints used by the actual renderer; do not infer
     // the body from its RGB image or use a different animation clock.
     if(rig?.poseJoints){
@@ -641,7 +654,7 @@ export function buildBody(scene,{preview=false}={}) {
       // landmarks, after lips, jaw, eyes, contacts and dermis have deformed them.
       // No detector is substituted when this rig is absent.
       let surface;
-      rig.model.traverse(o=>{if(o.isMesh&&o.material?.name==='Silk face.png'&&o.geometry?.attributes.position?.count>=468)surface=o});
+      if(surfaceDetail)rig.model.traverse(o=>{if(o.isMesh&&o.material?.name==='Silk face.png'&&o.geometry?.attributes.position?.count>=468)surface=o});
       if(surface){
         surface.updateWorldMatrix(true,false);
         for(let i=0;i<468;i++){
@@ -660,7 +673,16 @@ export function buildBody(scene,{preview=false}={}) {
     }
     return points;
   }
-  return {root,phone,screen,eyes,update,loadModel,loadPortrait,posePoints,
+  function fabricBody(){
+    const all=posePoints(false), joints={};
+    for(const key of ['Pelvis','Spine','Neck','Head','Nose',...['L','R'].flatMap(s=>['Thigh','Shin','Foot','UpperArm','Forearm','Hand'].map(k=>k+s))])if(all[key])joints[key]=all[key];
+    if(!joints.Neck&&joints.UpperArmL&&joints.UpperArmR)joints.Neck=V(...joints.UpperArmL).lerp(V(...joints.UpperArmR),.5).toArray();
+    const pads={};if(lastState.grip?.id==='quilt'&&rig?.quiltPads)for(const side of ['left','right']){
+      const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
+    }
+    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing};
+  }
+  return {root,phone,screen,eyes,update,loadModel,loadPortrait,posePoints,fabricBody,
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
     clothingFit(){return rig?.fabric?.fit()??null},
@@ -1211,6 +1233,24 @@ async function bindPortrait(gltf,physics,kit){
     const p=parent.worldToLocal(head.getWorldPosition(V()));
     setPose(eyes,offset(p,q,0,.057,.103),q.multiply(rot(0,PI)));
   }
-  return {...skin,wardrobe,apply,fabric,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+  function quiltClothing(add){
+    // These buffers are the posed, deformed particles, not the rest mesh or
+    // the native IK target. The rig's solved local metres enter room space once.
+    const point=V();model.parent.updateWorldMatrix(true,false);const m=model.parent.matrixWorld;
+    for(const it of sim.list){
+      const a=it.freeWorld;if(!it.cloth||!it.o.visible||!a)continue;
+      const n=Math.floor(a.length/3),stride=Math.max(1,Math.floor(n/1400));
+      for(let i=0;i<n;i+=stride){point.fromArray(a,i*3).multiplyScalar(.0024).applyMatrix4(m);add(point.x,point.y,point.z);}
+    }
+  }
+  function quiltPads(side){
+    const h=sim.contact15?.hands?.[side==='left'?'L':'R'];
+    if(!h?.index||!h.thumb)return null;
+    // contact15 records solved pads in the same pre-room metric frame as hair
+    // and clothing. Apply the actor transform only after sim.deform completed.
+    return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
+      thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
+  }
+  return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null})};
 }

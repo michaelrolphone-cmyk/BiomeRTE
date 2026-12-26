@@ -1890,11 +1890,19 @@ async function mount(){
       for(const step of pinchSteps(drawn,s))body.update(step,step.clock);
     }
     body.update(s.action==='video'?{...s,action:'photo'}:s,s.clock);
-    room.update(s,s.clock);setLens(phone,body,s);drawn=s;
+    room.update(s,s.clock,body.fabricBody,source&&s.silk);setLens(phone,body,s);drawn=s;
   }
   // Send body-relative measurements straight from the last solver step.
   // There is only one authoritative rig and no queue of stale readings.
   const vision=eyeFeedback();
+  let sendingQuilt=false;
+  async function senseQuilt(){
+    if(!source||sendingQuilt)return;
+    const data=room.quiltPhysics.pending();if(!data)return;
+    sendingQuilt=true;
+    try{await api('/api/room-fabric',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});room.quiltPhysics.acknowledge(data.seq);}
+    catch(e){console.warn(e);}finally{sendingQuilt=false;}
+  }
   let sensing=false,lastSense=-Infinity;
   async function sense(start){
     if(!s.silk||sensing||drawn!==s)return;
@@ -2122,10 +2130,10 @@ async function mount(){
     try{
       await nextState();if(await dress()===false)return;
       replay.expire(s.observer?.id,performance.now());
-      if(s.silk&&!s.paused&&drawn!==s&&(!capturing||s.fitMotion||s.fitDelta||s.fabric)){
+      if(s.silk&&drawn!==s&&(!s.paused||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())&&(!capturing||s.fitMotion||s.fitDelta||s.fabric||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())){
         advance();
-        void sense(start);
       }
+      void sense(start);void senseQuilt();
       if(!capturing)void cameras(start);
     }catch(e){
       replay.release();
@@ -2135,10 +2143,11 @@ async function mount(){
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
     const next=s.observer ? start+100 : lastPhone+cadence;
-    const physics=s.silk&&!s.paused?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric?50:active?85:180):Infinity;
+    const quiltActive=room.quiltPhysics.awake()||s.fabricOperation,contactActive=quiltActive||s.toolContact;
+    const physics=s.silk&&(!s.paused||contactActive)?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric||contactActive?50:active?85:180):Infinity;
     // Do not solve more full-body poses while a frame is being encoded.
     // A drag or autonomous adjustment keeps its independent physics clock.
-    const movingFabric=s.fitMotion||s.fitDelta||s.fabric;
+    const movingFabric=s.fitMotion||s.fitDelta||s.fabric||contactActive;
     const wake=capturing?Math.min(movingFabric?physics:Infinity,start+(s.observer?85:cadence)):Math.min(physics,next);
     await wait(Math.max(5,wake-performance.now()));
   }

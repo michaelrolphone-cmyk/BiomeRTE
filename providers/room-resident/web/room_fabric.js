@@ -1,0 +1,331 @@
+// Detached cloth in room metres. Material coordinates survive every fold.
+// There are no attitude, bed-anchor or rest-position springs.
+import * as T from 'three';
+export const COLS=17, ROWS=19;
+const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
+const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const ri=(i,j)=>j*COLS+i;
+// Shared authored material grid, including the fringe and hanging sides.
+import pattern from './room_fabric_rest.json' with {type:'json'};
+export function initialSheet(){return Array.from({length:N},(_,i)=>V(...pattern.xyz.slice(3*i,3*i+3)));}
+const rest=initialSheet();
+function weights(uv){
+  const x=clamp(uv[0])*(COLS-1),y=clamp(uv[1])*(ROWS-1);
+  const i=Math.min(COLS-2,Math.floor(x)),j=Math.min(ROWS-2,Math.floor(y)),a=x-i,b=y-j;
+  return [[ri(i,j),(1-a)*(1-b)],[ri(i+1,j),a*(1-b)],[ri(i,j+1),(1-a)*b],[ri(i+1,j+1),a*b]];
+}
+const blend=(p,w)=>w.reduce((v,[i,k])=>v.addScaledVector(p[i],k),V());
+const links=[];
+for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)
+ for(const [di,dj,k] of [[1,0,.94],[0,1,.94],[1,1,.64],[-1,1,.64],[2,0,.05],[0,2,.05]]){
+   if(i+di<0||i+di>=COLS||j+dj>=ROWS)continue;
+   const a=ri(i,j),b=ri(i+di,j+dj);links.push([a,b,rest[a].distanceTo(rest[b]),k]);
+ }
+export class Sheet {
+ constructor(points=initialSheet(),prior){
+   this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.contacts={};this.contactNodes=new Set();this.scratch=V();
+ }
+ at(uv){return blend(this.p,weights(uv));}
+ grab(uv,actualHand){
+   const w=weights(uv),at=blend(this.p,w);if(at.distanceTo(actualHand)>.065)return false;
+   this.grip={uv:[...uv],w,at:actualHand.clone(),offset:at.sub(actualHand)};return true;
+ }
+ step(colliders,hand){
+   const delta=this.scratch,norm=V(),tangent=V(),beforeProjection=V(); this.contacts={}; this.contactNodes.clear();
+   for(let i=0;i<N;i++){
+     const p=this.p[i],old=this.prev[i];delta.subVectors(p,old).multiplyScalar(.974);
+     old.copy(p);p.add(delta);p.y-=9.81*H*H;
+   }
+   // Broad phase includes rest, predicted and previous positions and the actual grip trajectory.
+   // A nearby furniture assembly then tests only its own overlapping pieces.
+   const swept=new T.Box3().setFromPoints(this.p);
+   for(const p of this.prev)swept.expandByPoint(p);
+   if(hand)swept.expandByPoint(hand);
+   swept.expandByScalar(.12);colliders=colliders.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
+   // Follow only the contacted material point. A barycentric constraint
+   // moves its four surrounding particles according to their true weights.
+   const grip=this.grip,goal=grip&&hand?hand.clone().add(grip.offset):null;
+   for(let n=0;n<5;n++){
+     for(const [a,b,len,k] of links){
+       const A=this.p[a],B=this.p[b];delta.subVectors(B,A);
+       const d=delta.length();if(d<1e-8)continue;
+       delta.multiplyScalar(.5*k*(d-len)/d);A.add(delta);B.sub(delta);
+     }
+     if(goal){
+       const dp=goal.clone().sub(blend(this.p,grip.w)),sum=grip.w.reduce((s,[,k])=>s+k*k,0);
+       for(const [i,k] of grip.w)this.p[i].addScaledVector(dp,.94*k/sum);
+     }
+     if(n===2||n===4)this.selfContact();
+     for(let i=0;i<N;i++){
+       const p=this.p[i],old=this.prev[i];
+       if(p.y<SKIN){p.y=SKIN;this.touch(i,'floor');}
+       for(const shape of colliders){
+         if(shape.bounds&&!intersectsSegmentBox(shape.bounds,p,old))continue;
+         beforeProjection.copy(p);
+         if(shape.project(p,old)){
+           this.touch(i,shape.id);
+           norm.subVectors(p,beforeProjection);const depth=norm.length();if(depth<1e-10)continue;
+           norm.multiplyScalar(1/depth);tangent.subVectors(p,old);tangent.addScaledVector(norm,-tangent.dot(norm));
+           const len=tangent.length();if(len>1e-8)p.addScaledVector(tangent,-Math.min(1,.64*depth/len));
+         }
+       }
+     }
+   }
+   // Tangential contact friction, not an attraction towards the authored bed.
+   for(const i of this.contactNodes)this.prev[i].lerp(this.p[i],.65);
+ }
+ touch(i,id){this.contactNodes.add(i);(this.contacts[id]??=new Set()).add(i);}
+ selfContact(){
+   const bins=new Map(),cell=.035,dist=.020,d=this.scratch;
+   for(let i=0;i<N;i++){
+     const a=this.p[i],x=Math.floor(a.x/cell),y=Math.floor(a.y/cell),z=Math.floor(a.z/cell);
+     for(let u=x-1;u<=x+1;u++)for(let v=y-1;v<=y+1;v++)for(let w=z-1;w<=z+1;w++){
+       for(const j of bins.get(u+','+v+','+w)||[]){
+         if(Math.abs(i%COLS-j%COLS)<=1&&Math.abs((i/COLS|0)-(j/COLS|0))<=1)continue;
+         const b=this.p[j];d.subVectors(a,b);const len=d.length();if(len<=1e-7||len>=dist)continue;
+         d.multiplyScalar((dist-len)*.5/len);a.add(d);b.sub(d);
+       }
+     }
+     const key=x+','+y+','+z;let bin=bins.get(key);if(!bin)bins.set(key,bin=[]);bin.push(i);
+   }
+ }
+}
+export function capsule(id,a,b,r){
+ const axis=b.clone().sub(a),len=axis.lengthSq(),q=V(),delta=V(),R=r+SKIN,vel=V(),probe=V();
+ const near=(p)=>{q.copy(axis).multiplyScalar(len?clamp(delta.subVectors(p,a).dot(axis)/len):0).add(a);return delta.subVectors(p,q).length();};
+ return {id,project(p,prev){
+   const length=vel.subVectors(p,prev).length(),oldDist=near(prev);
+   // Start-side is authoritative even if a fast pull ends *inside* the
+   // opposite half rather than entirely beyond it.
+   if(length>R*.50&&oldDist>=R-.00001){
+     vel.multiplyScalar(1/length);let l=0;
+     for(let n=0;n<32&&l<=length;n++){
+       probe.copy(prev).addScaledVector(vel,l);const clearance=near(probe)-R;
+       if(clearance<.00002){
+         const normal=delta.normalize(),inward=normal.dot(p.clone().sub(probe));
+         if(inward<0){p.addScaledVector(normal,-inward+.00002);return true;}
+         break;
+       }
+       l+=clearance;
+     }
+   }
+   const d=near(p);if(d>=R)return false;
+   if(d<1e-7){delta.subVectors(prev,q);if(!delta.lengthSq())delta.set(0,1,0);}
+   p.copy(q).addScaledVector(delta.normalize(),R);return true;
+ }};
+}
+export function box(id,center,size,yaw=0){
+ const cs=C(yaw),sn=S(yaw),half=size.map(n=>n*.5+SKIN);
+ const hw=half[0]*Math.abs(cs)+half[2]*Math.abs(sn),hd=half[2]*Math.abs(cs)+half[0]*Math.abs(sn);
+ const bounds=new T.Box3(V(center[0]-hw,center[1]-half[1],center[2]-hd),V(center[0]+hw,center[1]+half[1],center[2]+hd));
+ return {id,bounds,project(p,prev){
+   const x=p.x-center[0],z=p.z-center[2],q=[x*cs-z*sn,p.y-center[1],x*sn+z*cs];
+   const depth=half.map((v,k)=>v-Math.abs(q[k]));
+   const dx=prev.x-center[0],dz=prev.z-center[2],old=[dx*cs-dz*sn,prev.y-center[1],dx*sn+dz*cs];
+   let k=depth.indexOf(Math.min(...depth));
+   if(old.some((v,j)=>Math.abs(v)>=half[j])){
+     // Use the actual first face hit, not the first axis outside the old AABB.
+     let enter=-Infinity,exit=Infinity,hit=-1;
+     for(let j=0;j<3;j++){
+       const v=q[j]-old[j];if(Math.abs(v)<1e-9){if(Math.abs(old[j])>half[j])return false;continue;}
+       const t0=(-half[j]-old[j])/v,t1=(half[j]-old[j])/v,first=Math.min(t0,t1);
+       if(first>=enter){enter=first;hit=j;}exit=Math.min(exit,Math.max(t0,t1));
+       if(enter>exit)return false;
+     }
+     if(hit<0||enter<-.000001||enter>=1||exit<=0)return false;k=hit;
+   }else if(depth.some(v=>v<=0))return false;
+   q[k]=half[k]*Math.sign(old[k]||q[k]||1);p.set(center[0]+q[0]*cs+q[2]*sn,center[1]+q[1],center[2]+q[2]*cs-q[0]*sn);return true;
+ }};
+}
+// Actual visible Silk garment particles, in room coordinates. Their upper
+// envelope supplements (not replaces) the continuous skeleton barriers.
+// Only a patch approaching from above is supported: a resident can still
+// slide above a quilt already lying under her.
+export function garmentSurface(take){
+ const pitch=.035,cells=new Map(),key=(i,j)=>i*32768+j;let samples=0;
+ take((x,y,z)=>{if(!Number.isFinite(x+y+z))return;const i=Math.floor(x/pitch),j=Math.floor(z/pitch),k=key(i,j),p=cells.get(k);
+   if(!p||p[1]<y)cells.set(k,[x,y,z]);samples++;});
+ return {id:'clothing',samples,project(p,prev){
+   const i=Math.floor(p.x/pitch),j=Math.floor(p.z/pitch);let best=-Infinity;
+   for(let a=i-1;a<=i+1;a++)for(let b=j-1;b<=j+1;b++){const s=cells.get(key(a,b));if(!s)continue;
+     const d=(s[0]-p.x)**2+(s[2]-p.z)**2;if(d>pitch*pitch*.67)continue;
+     const top=s[1]+.007-d/pitch*.12;
+     if(top>p.y&&top<=prev.y+.020&&top>best)best=top;}
+   if(best===-Infinity)return false;p.y=best;return true;
+ }};
+}
+function intersectsSegmentBox(b,p,q){
+   return Math.max(p.x,q.x)>=b.min.x&&Math.min(p.x,q.x)<=b.max.x&&Math.max(p.y,q.y)>=b.min.y&&Math.min(p.y,q.y)<=b.max.y&&Math.max(p.z,q.z)>=b.min.z&&Math.min(p.z,q.z)<=b.max.z;
+}
+// Capture bounds of actual authored components before material batching. An
+// empty space between table legs must stay empty. Boxes are in pivot space;
+// the moving root inverse includes pitch/yaw/roll and inherited placement.
+export function authoredCollider(id,pivot,parts){
+ pivot.updateWorldMatrix(true,true);const toRoot=pivot.matrixWorld.clone().invert(),components=[],union=new T.Box3(),m=new T.Matrix4();
+ parts.traverse(o=>{if(!o.isMesh||o.isReflector||!o.visible)return;
+   const g=o.geometry;if(!g.boundingBox)g.computeBoundingBox();
+   if(!g.boundingBox||g.boundingBox.isEmpty())return;
+   const b=g.boundingBox.clone().applyMatrix4(m.multiplyMatrices(toRoot,o.matrixWorld));
+   const component=box(id,b.getCenter(V()).toArray(),b.getSize(V()).toArray());
+   components.push(component);union.union(component.bounds);
+ });
+ if(!components.length)return null;
+ const aa=V(),bb=V(),inverse=new T.Matrix4(),last=new T.Matrix4(),bounds=new T.Box3();
+ let cold=true;
+ return {id,bounds,refresh(){
+    pivot.updateWorldMatrix(true,false);if(cold||!last.equals(pivot.matrixWorld)){
+      last.copy(pivot.matrixWorld);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
+    }return this;
+ },project(p,prev){
+    aa.copy(p).applyMatrix4(inverse);bb.copy(prev).applyMatrix4(inverse);let hit=false;
+    for(const shape of components){
+      if(intersectsSegmentBox(shape.bounds,aa,bb)&&shape.project(aa,bb))hit=true;
+    }
+    if(hit)p.copy(aa).applyMatrix4(last);return hit;
+ }}.refresh();
+}
+const softBed=k=>k==='bed'||k==='mattress'||k==='pillow'||k.startsWith('pillow_');
+export function collisionShapes(catalog,poses,joints={},items=null){
+ const list=[];
+ for(const [key,def] of Object.entries(catalog)){
+   if(key==='quilt')continue;
+   if(items){
+     const item=items.get(key);if(!item||!item.pivot.visible)continue;
+     if(!softBed(key)&&item.fabricCollider){list.push(item.fabricCollider.refresh());continue;}
+     if(!item.fabricCollider&&!softBed(key))continue; // no registered source geometry
+   }
+   const pos=poses[key]||def.center;let size=def.size,center=pos;
+   if(key==='bed'){const top=pos[1]+def.surface;size=[size[0],top,size[2]];center=[pos[0],top/2,pos[2]];}
+   list.push(box(key,center,size,pos[3]||0));
+ }
+ for(const [a,b,r] of [['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
+                      ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],
+                      ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],['UpperArm'+s,'Forearm'+s,.056],['Forearm'+s,'Hand'+s,.044]])]){
+   if(joints[a]&&joints[b])list.push(capsule('resident',V(...joints[a]),V(...joints[b]),r));
+ }
+ if(joints.Head)list.push(capsule('resident',V(...joints.Head),V(...(joints.Nose||joints.Head)),.11));
+ return list;
+}
+// Binding after geometry packing preserves the actual authored stripes, piping,
+// fringe, vertex colour controls and normals in both live and capture renderers.
+export function bindFabric(mesh,pivot,base){
+ const geo=mesh.geometry,a=geo.attributes.position,original=a.array.slice(),inv=new T.Matrix4(),tmp=V(),p=V(),tri=new T.Triangle(),bindings=[];
+ mesh.updateWorldMatrix(true,false);
+ const authored=new T.Matrix4().makeTranslation(...base).multiply(pivot.matrixWorld.clone().invert()).multiply(mesh.matrixWorld);
+ const triangles=[];for(let j=0;j<ROWS-1;j++)for(let i=0;i<COLS-1;i++){let x=ri(i,j);triangles.push([x,x+1,x+COLS],[x+COLS+1,x+COLS,x+1]);}
+ const projection=triangles.map(ids=>({ids,t:new T.Triangle(rest[ids[0]],rest[ids[1]],rest[ids[2]])}));
+ const cache=new Map();
+ for(let i=0;i<a.count;i++){
+   p.fromBufferAttribute(a,i).applyMatrix4(authored);const key=p.x+','+p.y+','+p.z;
+   if(cache.has(key)){bindings.push(cache.get(key));continue;}
+   let best=Infinity,winner,nearest=V();for(const {ids,t} of projection){
+     t.closestPointToPoint(p,tmp);const d=tmp.distanceToSquared(p);
+     if(d<best){best=d;winner=ids;nearest.copy(tmp);}
+   }
+   const [A,B,D]=winner.map(n=>rest[n]);tri.set(A,B,D);const bary=tri.getBarycoord(nearest,V())||V(1,0,0);
+   const right=B.clone().sub(A).normalize(),normal=tri.getNormal(V()),up=normal.clone().cross(right),off=p.clone().sub(nearest);
+   const bind=[...winner,bary,off.dot(right),off.dot(up),off.dot(normal)];cache.set(key,bind);bindings.push(bind);
+ }
+ let last=null;
+ return (points)=>{
+   if(!points){if(last){a.array.set(original);a.needsUpdate=true;geo.computeVertexNormals();geo.computeBoundingSphere();last=null;}return;}
+   mesh.updateWorldMatrix(true,false);inv.copy(mesh.matrixWorld).invert();
+   const right=V(),normal=V(),up=V();
+   for(let i=0;i<bindings.length;i++){
+     const [ai,bi,ci,w,dx,dy,dz]=bindings[i],A=points[ai],B=points[bi],D=points[ci];
+     right.subVectors(B,A).normalize();normal.crossVectors(right,tmp.subVectors(D,A)).normalize();up.crossVectors(normal,right);
+     p.copy(A).multiplyScalar(w.x).addScaledVector(B,w.y).addScaledVector(D,w.z).addScaledVector(right,dx).addScaledVector(up,dy).addScaledVector(normal,dz).applyMatrix4(inv);
+     a.setXYZ(i,p.x,p.y,p.z);
+   }
+   a.needsUpdate=true;geo.computeVertexNormals();geo.computeBoundingSphere();geo.computeBoundingBox();last=points;
+ };
+}
+const quant=p=>p.flatMap(v=>v.toArray().map(n=>Math.round(1000*n)));
+const vectors=a=>Array.from({length:N},(_,i)=>V(...a.slice(3*i,3*i+3)).multiplyScalar(.001));
+export {H,quant,vectors};
+
+// No second solver in the viewer or an offline capture: replay the frame that
+// the authoritative source renderer actually measured.
+export function quiltController(pivot,catalog,items){
+ let reached=false,cloth=null,bindings=null,lastClock=null,carry=0,seq=0,lastPacket=null,lastReportAt=-Infinity,lastCmd='',attempt=false,outcome='',gripHand=null,resting=0,signature='',lastMarker='',changed=false;
+ const material=uv=>[clamp(uv[0]),clamp(uv[1])];
+ function bind(){if(!bindings){bindings=[];pivot.traverse(m=>{if(m.isMesh)bindings.push(bindFabric(m,pivot,catalog.quilt.center));});}}
+ function apply(points){bind();for(const update of bindings)update(points);}
+ function packet(id,revision,hand){
+   return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
+     contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
+     operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null};
+ }
+ return {
+ update(state,rig,authority,wall=performance.now()/1000){
+   const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
+   if(!authority){
+     const mark=saved&&[saved.revision,saved.seq,saved.operationId].join(':');
+     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;apply(saved?vectors(saved.positions):null);}
+     return;
+   }
+   if(!cloth){
+     if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous));seq=saved.seq||0;}
+     else {
+       const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
+       cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
+     }
+     if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));}
+   }
+   const id=state.actionId||'',progress=state.progress||0,action=cmd?.action,point=cmd?.uv||held?.uv;
+   if(lastCmd!==id){attempt=false;reached=false;outcome='';lastCmd=id;}
+   const pose=rig?.()||{},side=cmd?.hand||held?.hand||gripHand||'right';
+   const suppliedT=cmd?.approachSeconds?clamp((progress*cmd.duration-cmd.approachSeconds)/(cmd.duration-cmd.approachSeconds)):progress;
+   const fingers=pose.pads?.[side],measured=pose.hands?.[side],hand=fingers?V(...fingers.thumb).lerp(V(...fingers.index),.5):measured?V(...measured):null;
+   const contact=(uv)=>{if(!hand)return false;
+      if(fingers){const t=V(...fingers.thumb),i=V(...fingers.index),ray=new T.Line3(t,i),m=cloth.at(uv);
+        // Actual opposing pads, with the compressible collision skin. A
+        // visual hand target by itself cannot fix a vertex in mid-air.
+        if(t.distanceTo(i)>.056||ray.closestPointToPoint(m,true,V()).distanceTo(m)>.022)return false;}
+      return cloth.grab(material(uv),hand);
+   };
+   const nearby=pose.joints?.Pelvis&&cloth.p.some(p=>Math.hypot(p.x-pose.joints.Pelvis[0],p.z-pose.joints.Pelvis[2])<1.4);
+   const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*150)).join(',')+'|'+
+      JSON.stringify(state.objects||{});
+   const key=poseSig+'|'+(nearby?state.outfit:'');
+   if(signature!==key)resting=0; // keep awake across the next fixed step after a furniture move
+   const needs=cmd||cloth.grip||nearby&&(state.fitMotion||state.fabric)||resting<12;signature=key;
+   if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);lastClock=wall;
+   if(!needs){carry=0;return;}
+   if(action==='carry_fabric'){
+     if(!attempt&&suppliedT>.16&&suppliedT<.8&&contact(point)){gripHand=side;attempt=true;outcome='';}
+     if(cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07&&cloth.at(point).distanceTo(V(...cmd.goal))<.09)reached=true;
+     if(suppliedT>=.88){if(cloth.grip||attempt){cloth.grip=null;gripHand=null;outcome=reached?'carried':'out-of-reach';}else outcome='missed';}
+   }else if(action==='grasp_fabric'&&suppliedT>=.65&&!attempt){
+     if(contact(point)){gripHand=side;outcome='held';attempt=true;}
+     else if(progress>=.99){outcome='missed';attempt=true;}
+   }else if(action==='release_fabric'&&progress>=.45&&!attempt){
+     cloth.grip=null;gripHand=null;outcome='released';attempt=true;
+   }else if(action==='move_fabric'&&progress>=.99){
+     outcome=cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07?'moved':'out-of-reach';attempt=true;
+   }else if(!action&&cloth.grip&&!held){
+     cloth.grip=null;gripHand=null;outcome='';
+   }
+   if(cloth.grip&&!hand&&cmd&&progress>=.99){outcome='lost-contact';attempt=true;cloth.grip=null;gripHand=null;}
+   const poses={};for(const [k,item] of items){if(!softBed(k))continue;
+     const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
+   const shapes=collisionShapes(catalog,poses,pose.joints,items);
+   if(nearby&&pose.garmentSurface){const shell=garmentSurface(pose.garmentSurface);if(shell.samples)shapes.push(shell);}
+   let simulated=false;while(carry>=H){cloth.step(shapes,hand);carry-=H;simulated=true;}
+   if(simulated||attempt){
+     let speed=0;for(let i=0;i<N;i++)speed=Math.max(speed,cloth.p[i].distanceToSquared(cloth.prev[i]));
+     resting=speed<.000002?resting+1:0;
+     apply(cloth.p);
+     if(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome){
+       lastPacket=packet(id,state.roomRevision,hand);lastReportAt=wall;changed=true;
+     }
+   }
+ },
+ pending(){return changed?lastPacket:null;},
+ acknowledge(seq){if(seq===lastPacket?.seq)changed=false;},
+ read(){if(!changed||!lastPacket)return null;changed=false;return lastPacket;},
+ awake(){return !cloth||!!cloth.grip||resting<12;},
+ state(){return cloth;}
+ };
+}

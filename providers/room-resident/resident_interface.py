@@ -31,6 +31,9 @@ ROOM_EFFECTS={
     'lie':('Lie down on the bed. No target.','Posture is lying.'),
     'pick_up':('Approach and retain the phone in a hand. No target.','phoneHeld becomes true.'),
     'put_down':('Place and release the held phone. No target.','phoneHeld becomes false; phone placement changes.'),
+    'grasp_fabric':('Pinch a material point [u,v] on the quilt with an articulated hand.','A renderer-measured cloth grip or a missed reach.'),
+    'move_fabric':('Move a held patch of cloth continuously towards [x,y,z] metres.','Measured hand and fabric position.'),
+    'release_fabric':('Open the holding hand and let the free cloth settle.','The measured fabric grip ends, gravity and collisions remain.'),
     'move_object':('Carry the named object to a named support or an exact physical [x,y,z,yaw] center and release it.','Object placement/support changes.'),
     'switch_lamp':('Toggle the vanity lamp. No target.','Lamp on/off state changes.'),
     'open_closet':('Open the closet.','Closet open state.'),
@@ -174,6 +177,11 @@ def schema(available,observation):
             for target in targets:
                 surfaces=(observation.get('toolContactSurfaces') or {}).get(target,[])
                 if surfaces:add(action,[target],{'surface':enum(surfaces),'direction':enum(list(tool_contact.DIRECTIONS))},('surface','direction'))
+        elif action=='grasp_fabric':
+            point={'type':'array','items':{'type':'number','minimum':0,'maximum':1},'minItems':2,'maxItems':2}
+            add(action,targets,{'point':point,'hand':enum(['left','right'])},['point'])
+        elif action=='move_fabric':
+            add(action,targets,{'destination':{'type':'array','items':{'type':'number'},'minItems':3,'maxItems':3}},['destination'])
         elif action=='move_object':
             dest={'oneOf':[STR,{'type':'array','minItems':4,'maxItems':4,'items':{'type':'number'}}],
                   'description':'Named support for automatic placement, or exact native [x,y,z,yaw]: object center in room metres and yaw radians; must have physical support and clearance.'}

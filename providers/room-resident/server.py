@@ -798,7 +798,7 @@ class Handler(BaseHTTPRequestHandler):
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
         if get and p in ('/app.js','/body.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/garments.js','/portrait_hair.js','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
+                         '/motion.js','/hands.js','/objects.json','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -816,6 +816,19 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/room-fabric':
+            if role!='renderer' or verb!='PUT':return self.reply(403,{'error':'renderer only'})
+            import room_fabric
+            packet=self.data(65536)
+            with w.lock,w.db:
+                ok=room_fabric.receive(w,packet)
+                if ok:
+                    # Periodic passive settling survives a renderer or server restart.
+                    # This is a write cadence only, not a deadline on a resident action.
+                    stamp=time.monotonic()
+                    if (w.s.get('activity') or {}).get('fabricReceipt') or stamp-getattr(w,'fabric_checkpoint',0)>=2:
+                        w.persist();w.fabric_checkpoint=stamp
+            return self.reply(200,{'accepted':ok})
         if p=='/api/appearance':
             if role!='renderer' or verb!='PUT': return self.reply(403,{'error':'renderer only'})
             data=self.data(65536)

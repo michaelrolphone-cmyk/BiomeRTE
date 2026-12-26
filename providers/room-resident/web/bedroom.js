@@ -215,6 +215,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
+import {quiltController,authoredCollider} from './room_fabric.js';
 export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
   renderer.shadowMap.enabled=!lite;
@@ -1039,7 +1040,9 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
   // their independent animation (hands, lights, door, switch, reflected view).
   for(const [id,node] of source) movable(id,root).attach(node);
   source.clear();
-  for(const [id,{parts}] of items){
+  for(const [id,item] of items){
+    const {parts,pivot}=item;
+    if(id!=='quilt')item.fabricCollider=authoredCollider(id,pivot,parts);
     pack(parts);
     register(id);
   }
@@ -1169,8 +1172,10 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     sunLight.color.copy(moon).lerp(sunshine,day);
     fill.intensity=(.17+day*.35)*transmission+.57*indirect;
   }
-  function update(state) {
+  const quiltPhysics=quiltController(items.get('quilt').pivot,catalog,items);
+  function update(state,clock,body=null,authoritative=false) {
     placeObjects(state.objects);
+    quiltPhysics.update(state,body,authoritative,typeof clock==='object'?clock.wall:undefined);
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
@@ -1228,7 +1233,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     sunLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, usePrivateWardrobe,
+  return {root, update, dispose, mirrors, usePrivateWardrobe,quiltPhysics,
     object:id=>items.get(id)?.pivot};
 }
 

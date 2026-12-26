@@ -27,6 +27,8 @@ PORTRAIT_SCALE = 1.3716 / 1.54102
 def pose(s, key):
     if key not in OBJECTS:
         raise ValueError('Unknown room object')
+    if key=='quilt' and (s.get('quiltSurface') or {}).get('center'):
+        return [*s['quiltSurface']['center'],s.get('objects',{}).get(key,[0,0,0,0])[3]]
     return list(s.get('objects', {}).get(key, [*OBJECTS[key]['center'], 0])[:4])
 
 
@@ -128,6 +130,8 @@ def platform(s, x, z):
             continue
         y = _top(key,p)
         for pad in ('mattress','cushion','quilt'):
+            # A raised sheet isn't a new platform under the resident's feet.
+            if pad=='quilt' and s.get('quiltSurface'):continue
             if _supports(s,key,pad) or key=='bed' and pad=='quilt' and _supports(s,'mattress',pad):
                 y = max(y,_top(pad, pose(s,pad)))
         level = max(level, y*_ease((clearance+.1)/.27))
@@ -234,7 +238,7 @@ def destination(s, key, support=None):
     if support == 'bench' and _supports(s,'bench','cushion'):
         support = 'cushion'
     if support == 'bed' and _supports(s,'bed','mattress'):
-        support = 'quilt' if _supports(s,'mattress','quilt') else 'mattress'
+        support = 'quilt' if not s.get('quiltSurface') and _supports(s,'mattress','quilt') else 'mattress'
     if isinstance(support, (tuple, list)):
         if len(support) != 4 or any(type(v) not in (int, float) or not math.isfinite(v)
                                     for v in support) or abs(support[3]) > 2*PI:

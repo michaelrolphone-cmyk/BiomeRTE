@@ -14,6 +14,7 @@ import performance
 import appearance
 import comfort
 import grasp
+import room_fabric
 import repertoire
 import motor
 import imitation
@@ -119,6 +120,7 @@ def _physical(s,online=True,render=True):
         if ring_light.mounted(s) and online and render:
             a.update(photo=['front','rear'],video=['front','rear'])
     if s.get('priorStyle'): a['style_room'].append('previous')
+    a.update(room_fabric.choices(s))
     if s['posture']=='lying':
         if s['phoneHeld']:
             a.pop('sleep',None)
@@ -299,7 +301,8 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     if style: arg = style['target']
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
     routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','ring_light',*PRACTICE,*HANDS))
-    if not _direct and s.get('portrait') and routine:
+    cloth_carry=k=='move_object' and arg=='quilt' and bool(s.get('silk'))
+    if not _direct and s.get('portrait') and routine and not cloth_carry:
         return _routine(s,decision,now)
     dur=DURATION.get(k,0)
     poses=[]
@@ -313,6 +316,14 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
             if k=='remove': patch['makeupStrokes']=[]
             if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
         style['lookTarget']=appearance_patch(s,patch)
+    if k in room_fabric.ACTIONS or cloth_carry:
+        dur,cmd=room_fabric.plan(s,decision)
+        poses=room_fabric.approach(s,cmd)
+        travel=sum(step[3] for step in poses)
+        if poses and (k=='grasp_fabric' or cloth_carry):cmd['approachSeconds']=travel;dur+=travel
+        elif poses:dur=max(dur,travel)
+        cmd['duration']=dur
+        style['fabricOperation']=cmd
     elif k=='ring_light':
         dur,poses,style['ringTarget']=ring_light.plan(s,decision)
     elif k in PRACTICE:
@@ -370,7 +381,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         # camera or rotating the stand away from its selected composition.
         yaw=ring_light.facing(s,x,z)
         poses.append((x,z,yaw,max(.25,abs(angle(yaw-h))/2.9),0.))
-    if s.get('silk') and k in HANDS:
+    if s.get('silk') and k in HANDS and not cloth_carry:
         mode={'pick_up':'pick','put_down':'release','move_object':'move'}.get(k,k)
         key=arg if k in ('move_object','tool_contact') else 'brush' if k in ('apply','remove') else 'phone'
         dest,path=None,[]
@@ -448,6 +459,7 @@ def sample(s,now):
     if not a:
         if result.get('silk'):
             result['platform']=grasp.platform(result,result['x'],result['z'])
+        room_fabric.apply_sample(result)
         return result
     if 'motionTrack' in a:
         result['motionTrack']=deepcopy(a['motionTrack'])
@@ -497,6 +509,7 @@ def sample(s,now):
         ring_light.follow(s,result,a['grasp'])
     if result.get('silk'):
         result['platform']=grasp.platform(result,result['x'],result['z'])
+    room_fabric.apply_sample(result,a)
     return result
 
 def reduce_motion(s,now):
@@ -517,6 +530,7 @@ def reduce_motion(s,now):
     if k=='prefer_fit':
         s.setdefault('fitPreferences',{}).setdefault(s['outfit'],{})[t]=a['fitGoal']
         return 'Preferred fit saved for '+t
+    if 'fabricOperation' in a:return k+' '+str((a.get('fabricReceipt') or {}).get('outcome','unconfirmed'))
     if k=='memory': return 'memory '+a.get('noteResult',t)
     if k in ('sit','stand','lie'):
         s['posture']={'sit':'sitting','stand':'standing','lie':'lying'}[k]
@@ -1220,7 +1234,7 @@ class World:
                 # drape with the new revision before reporting placement.
                 self.hair_sample=None
             if ('groom' in a or a['action'] in ('style_room', 'switch_lamp','ring_light')
-                    or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
+                    or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
         if a.get('manualRoomCommand') or a.get('novaOrigin'):
@@ -1466,7 +1480,13 @@ class World:
                         self.finish(now,m.get('failed','Lost clothing contact feedback'))
                     return
             if a and now>=a['start']+a['duration']:
-                if a.get('directRoom') and a['action'] in ROOM_CHAT:self.direct_correspondence(a,now)
+                if a.get('fabricOperation'):
+                    # The renderer owns garment and bedding contact. Never mark
+                    # a move complete solely because the reach animation ended.
+                    receipt=a.get('fabricReceipt')
+                    if not receipt:return
+                    self.finish(now,None if receipt['ok'] else 'Measured fabric contact: '+receipt['outcome'])
+                elif a.get('directRoom') and a['action'] in ROOM_CHAT:self.direct_correspondence(a,now)
                 elif a['action'] not in PHONE: self.finish(now)
                 elif a['action']=='phone':
                     timeout=300 if a['target']=='install' else 45
@@ -1964,6 +1984,8 @@ class World:
                     if key not in self.s.get('objects',{}) and not entry.get('support'):continue
                     base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
                     p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
+            if 'quiltSurface' in p:
+                p.pop('quiltSurface');p['quilt']=room_fabric.observe(s=self.s)
             p.update(self.appearance(now))
             p["energySense"]=comfort.energy_sense(self.s)
             p.pop('movements',None)
