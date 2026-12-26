@@ -341,3 +341,31 @@ test('anchor on/off both use actual skin contact under independent extreme scale
       }
     }
   });
+
+test('extended open top and independently sized skirt use actual skin collision with both anchor settings',
+ {skip:!process.env.PORTRAIT_PACK},async t=>{
+  const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+  const body=buildBody(new T.Scene());let sim,clock=1;
+  class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+  await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+  const outfit='Custom~OrchidCropJeans~CourtTennisSkirt';
+  const step=fit=>body.update({outfit,silk:true,posture:'standing',action:'wait',wardrobeFitScales:fit},clock+=1/30);
+  for(const [name,fit] of [
+   ['normal',{}],
+   ['pure length anchored',{topAxes:{OrchidCropJeans:{length:2}},bottomAxes:{CourtTennisSkirt:{length:2}},bodyAnchoring:true}],
+   ['same off',{topAxes:{OrchidCropJeans:{length:2}},bottomAxes:{CourtTennisSkirt:{length:2}},bodyAnchoring:false}],
+   ['tight long owner',{topAxes:{OrchidCropJeans:{width:.5,length:2,depth:.5}},bottom:{CourtTennisSkirt:.8},bodyAnchoring:false}]
+  ]){
+   for(let i=0;i<20;i++)step(fit);
+   const skirt=gltf.scene.getObjectByName('Pleated overskirt');
+   assert.ok(skirt?.visible&&skirt.geometry.userData.garmentPattern);
+   const entry={o:skirt,id:'actual-open-skirt',k:'Skirt',cloth:true};
+   sim.list.push(entry);
+   let rendered,full;
+   try{rendered=crossings(sim,{check:false});full=crossings(sim,{full:true,check:false});}
+   finally{sim.list.pop();}
+   t.diagnostic(JSON.stringify({name,rendered,fullIntersections:full.errors,skirtOriginal:skirt.geometry.userData.garmentPattern.length/3,skirtRendered:skirt.geometry.index.count/3}));
+   assert.equal(rendered.errors,0,name+' actual visible cloth penetrates skin');
+   assert.ok(skirt.geometry.index.count>.98*skirt.geometry.userData.garmentPattern.length,'skirt visible topology lost');
+  }
+ });

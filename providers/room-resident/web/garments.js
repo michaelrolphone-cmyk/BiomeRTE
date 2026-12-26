@@ -478,6 +478,139 @@ function supportTrouserDrape(pattern){
   }
 }
 
+// Recover the native knit's closed transverse rings from its sewn edge
+// graph. The first tape attachment marks the end of the continuous tube.
+// This is the enrolled material layout, not an outfit-name assumption.
+function upperTubeTopology(g){
+  const count=Math.min(...g.seams.map(s=>s[0]))/3;
+  let wrap=-1,first=0;
+  for(let i=0;i<g.edges.length;i+=5){
+    const a=g.edges[i],b=g.edges[i+1],gain=g.edges[i+3];
+    if(a===0&&b===3)first=gain;
+    if(b===0&&gain===first&&a>3){wrap=a;break}
+  }
+  const width=wrap/3+1;
+  if(!Number.isInteger(width)||width<3||count%width)return null;
+  return {start:0,width,rows:count/width};
+}
+function outerTubeTopology(g){
+  const a=g.panels?.[0];
+  return a&&a.region===0&&a.w>=3&&a.h>=2?{start:a.start,width:a.w,rows:a.h}:null;
+}
+function hull2(points){
+  if(points.length<3)return [];
+  points.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+  const lo=[],hi=[];
+  for(const p of points){while(lo.length>1&&cross(lo.at(-2),lo.at(-1),p)<=0)lo.pop();lo.push(p)}
+  for(let i=points.length-1;i>=0;i--){const p=points[i];while(hi.length>1&&cross(hi.at(-2),hi.at(-1),p)<=0)hi.pop();hi.push(p)}
+  return lo.slice(0,-1).concat(hi.slice(0,-1));
+}
+// One open tube encloses both legs. Tension around an actual cross-section
+// spans its convex outer support rather than threading between two limbs.
+// The only correction is unilateral contact for the ring; the hem is open
+// and has no prescribed radius, world-space anchor, or fixed dress pose.
+function hemReachesPelvis(sim,p,material){
+  const t=material.topology;
+  if(!t||material.length<=1||!p||t.start+t.rows*t.width*3>p.length)return false;
+  const y=(a,row)=>{let sum=0;for(let c=0;c<t.width;c++)sum+=a[t.start+3*(row*t.width+c)+1];return sum/t.width;};
+  const a=y(material.rest,0),b=y(material.rest,t.rows-1);
+  const high=y(p,a>b?0:t.rows-1),length=Math.abs(b-a)*material.length;
+  const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
+  return high-length<pelvis.y;
+}
+function settleOpenHem(sim,p,v,material,group){
+  const {start,width,rows}=material.topology,rest=material.rest,factors=material.factors;
+  if(rows<2||start+rows*width*3>p.length)return false;
+  const row=(r,c)=>start+3*(r*width+c),mean=(a,r)=>{let y=0;for(let c=0;c<width;c++)y+=a[row(r,c)+1];return y/width;};
+  // Derive native ring orientation from the authored material.
+  const reversed=mean(rest,0)>mean(rest,rows-1),at=(r,c)=>row(reversed?rows-1-r:r,c);
+  const center=(a,r)=>{const q=[0,0,0];for(let c=0;c<width;c++)for(let j=0;j<3;j++)q[j]+=a[at(r,c)+j]/width;return q};
+  const high=center(p,rows-1),requested=(center(rest,rows-1)[1]-center(rest,0)[1])*factors[1];
+  const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
+  // Only the actual newly extended material beyond the posed pelvis needs
+  // this open-lower-body contact model. Normal shirts use their native solve.
+  if(high[1]-requested>=pelvis.y)return false;
+  const gravity=vec(0,1,0).transformDirection(sim.root.matrixWorld.clone().invert());
+  const axis=vec(0,1,0).transformDirection(sim.joints.Chest.matrixWorld).transformDirection(sim.root.matrixWorld.clone().invert());
+  const support=Math.max(0,axis.dot(gravity));
+  if(!support)return false; // lying sideways uses native gravity/contact.
+  // A ring's requested drop is actual material length, not a fixed anatomical
+  // pose. Resist excessive compression along the gravity direction between
+  // material neighbours, distributing the reaction across both endpoints.
+  for(let pass=0;pass<5;pass++){
+    for(let k=0;k<rows-1;k++){
+      const r=rows-2-k;
+      for(let c=0;c<width;c++){
+        const a=at(r,c),b=at(r+1,c);
+        const dx=p[b]-p[a],dy=p[b+1]-p[a+1],dz=p[b+2]-p[a+2];
+        const length=Math.hypot((rest[b]-rest[a])*factors[0],(rest[b+1]-rest[a+1])*factors[1],(rest[b+2]-rest[a+2])*factors[2]);
+        const axial=dx*gravity.x+dy*gravity.y+dz*gravity.z;
+        const transverse=dx*dx+dy*dy+dz*dz-axial*axial;
+        const drop=Math.sqrt(Math.max(0,length*length-transverse));
+        if(axial>=drop)continue;
+        // Gravity unloads a compressed hanging panel downward; do
+        // not push the supported shoulder/neckline upward to stretch it.
+        const correction=(drop-axial)*.8*support;
+        for(let j=0;j<3;j++)p[a+j]-=gravity.getComponent(j)*correction;
+      }
+    }
+  }
+  supportOpenRows(sim,p,v,rest,at,rows,width,pelvis.y,group.gaps?.panel??1);
+  return true;
+}
+
+function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap){
+  const center=(a,r)=>{const q=[0,0,0];for(let c=0;c<width;c++)for(let j=0;j<3;j++)q[j]+=a[at(r,c)+j]/width;return q};
+  const centers=Array.from({length:rows},(_,r)=>center(p,r));
+  const B=sim.fabric.B,panels=sim.fabric.base,bands=Array.from({length:rows},()=>[]),sides=new Uint8Array(rows);
+  const activeRows=centers.map((c,r)=>c[1]<pelvisY?r:-1).filter(r=>r>=0);
+  if(!activeRows.length)return;
+  const intervals=centers.map((center,r)=>{const above=centers[Math.min(rows-1,r+1)][1],below=centers[Math.max(0,r-1)][1];return [center[1]-Math.max(2,Math.abs(center[1]-below)*.5),center[1]+Math.max(2,Math.abs(above-center[1])*.5)]});
+  let offset=0;
+  // Actual posed skin cross section (native units); no invented body radius.
+  for(const [it,n] of panels){
+    let first=0;
+    for(const [label,,count] of it.labels??[]){
+      const match=/^(?:Skin|Covered|Pelvic foundation)\.([LR])(?: upper)?$/.exec(label);
+      const side=match?.[1]==='L'?1:match?.[1]==='R'?2:0;
+      if(side)for(let i=first;i<first+count;i++){const q=12*(offset+i),y=B[q+1];if(y>pelvisY+4)continue;
+        for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1]){bands[r].push([B[q],B[q+2]]);sides[r]|=side;}
+      }
+      first+=count;
+    }
+    offset+=n;
+  }
+  // Preserve clothing layers: lower garments provide a real outer support.
+  for(const it of sim.list)if(it.cloth&&it.o.visible&&!upperPanel(it)&&it.freeWorld){
+    const xyz=it.freeWorld;
+    for(let i=0;i<xyz.length;i+=3){const y=xyz[i+1];if(y>pelvisY+4)continue;
+      for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1])bands[r].push([xyz[i],xyz[i+2]]);
+    }
+  }
+  for(let r=0;r<rows;r++){
+    if(centers[r][1]>=pelvisY||sides[r]!==3)continue;
+    const hull=hull2(bands[r]);if(hull.length<3)continue;
+    const x=hull.reduce((a,b)=>a+b[0],0)/hull.length,z=hull.reduce((a,b)=>a+b[1],0)/hull.length;
+    const restCenter=center(rest,r);
+    for(let c=0;c<width;c++){
+      const i=at(r,c);let dx=p[i]-x,dz=p[i+2]-z;const old=Math.hypot(dx,dz);let direction=old;
+      if(direction<1e-5){dx=rest[i]-restCenter[0];dz=rest[i+2]-restCenter[2];direction=Math.hypot(dx,dz)}
+      if(!direction)continue;dx/=direction;dz/=direction;
+      let outer=0;
+      for(let j=0;j<hull.length;j++){
+        const a=hull[j],b=hull[(j+1)%hull.length],ex=b[0]-a[0],ez=b[1]-a[1],ax=a[0]-x,az=a[1]-z,det=dx*ez-dz*ex;
+        if(Math.abs(det)<1e-9)continue;
+        const t=(ax*ez-az*ex)/det,u=(ax*dz-az*dx)/det;
+        if(t>=0&&u>=0&&u<=1)outer=Math.max(outer,t);
+      }
+      if(old<outer+gap){const d=outer+gap-old;p[i]+=dx*d;p[i+2]+=dz*d;
+        const normal=v[i]*dx+v[i+2]*dz;if(normal<0){v[i]-=normal*dx;v[i+2]-=normal*dz}}
+    }
+  }
+
+}
+
 // The visible mesh is an interpolated copy. Keep the actual particles on
 // their original pattern as well, or the next substep (including release)
 // will simply reproduce a crossing. All distances here are in Silk units.
@@ -535,7 +668,9 @@ function retainCloth(sim,barrier){
       const v=pants?.v??upper?.V??coat?.V??fit?.v;
       if(!v||p.length!==v.length)continue;
       let delta;
-      const nativeStart=contactFit?p.slice():null;
+      const material=upper?.active?.openHemMaterial??coat?.openHemMaterial;
+      const openHem=material&&material.length>1&&material.topology&&hemReachesPelvis(sim,p,material);
+      const nativeStart=(contactFit||openHem)?p.slice():null;
       const pointer=contact15.pointer,reach=pointer?.hit?.id===key?pointer.viewerReach||0:0;
       const weights=reach?new Map(pointer.hit.patch.map(q=>[q.i/3,q.weight])):null;
       let allowance=adjusted.get(p);
@@ -618,6 +753,13 @@ function retainCloth(sim,barrier){
         for(let a=i;a<i+3;a++){
           p[a]+=delta[a];
           if(corrected)v[a]=0;
+        }
+      }
+      if(openHem){
+        const group=upper?.active??coat;
+        if(settleOpenHem(sim,p,v,material,group)){
+          if(!delta){delta=changes.get(p);if(!delta)changes.set(p,delta=new Float32Array(p.length));}
+          for(let i=0;i<p.length;i++)delta[i]=p[i]-nativeStart[i];
         }
       }
       if(contactFit){
@@ -751,6 +893,7 @@ export function garmentControls(kit,sim){
     c.drop();
   }
   return {
+    openPanelContact:barrier?{project:barrier.projectParticle,resolve:barrier.openPanel,restore:barrier.restorePanel}:null,
     upperPanel,
     layers(state,key){
       if(state.motor?.layer)return kit.wardrobe[key];
@@ -906,7 +1049,9 @@ export function garmentControls(kit,sim){
       const topFit=fitDimensions(state.wardrobeFitScales||{},upperKey,outfitIdentities(upperKey)).top;
       const bottomFit=fitDimensions(state.wardrobeFitScales||{},lowerKey,outfitIdentities(lowerKey)).bottom;
       const anchored=state.wardrobeFitScales?.bodyAnchoring!==false;
-      const tensileContact=!anchored||topFit.some(v=>v<1)||bottomFit.some(v=>v<1);
+      const upper=sim.weave?.upper,outer=sim.weave?.outer;
+      const longHem=upper?.active?.openHemMaterial&&hemReachesPelvis(sim,upper.P,upper.active.openHemMaterial)||outer?.garments?.some(g=>g.awake&&g.openHemMaterial&&hemReachesPelvis(sim,g.P,g.openHemMaterial));
+      const tensileContact=!anchored||topFit.some(v=>v<1)||bottomFit.some(v=>v<1)||longHem;
       if(tensileContact)barrier?.prepare();
       retain?.(tensileContact,anchored);
       const m=state.motor;
@@ -1629,6 +1774,11 @@ export function garmentBarrier(sim){
     }
     to.copy(current);
   };
+  solve.openPanel=item=>resolve(item,null,true);
+  solve.restorePanel=item=>{
+    const w=cache.get(item),g=item.o.geometry;
+    if(w&&g.index!==w.original){g.setIndex(w.original);g.setDrawRange(0,Infinity);delete g.userData.sourceTriangles}
+  };
   solve.reset=()=>{frame++};
   solve.restore=()=>{
     for(const it of sim.list){
@@ -1683,12 +1833,12 @@ function dye(look,upper,source,attribute){
 function skirtBindings(items,columns,rows){
   const bins=Array.from({length:rows+1},()=>[]);
   let low=Infinity,high=-Infinity;
-  for(const {source} of items)for(let i=1;i<source.length;i+=3){
+  for(const it of items)for(let i=1,source=it.fitOriginalSource??it.source;i<source.length;i+=3){
     low=Math.min(low,source[i]);high=Math.max(high,source[i]);
   }
-  for(const {source,o} of items)for(let i=0;i<source.length;i+=3){
+  for(const it of items)for(let i=0,source=it.fitOriginalSource??it.source,o=it.o;i<source.length;i+=3){
     const row=Math.round(rows*(high-source[i+1])/(high-low||1));
-    bins[row].push({position:o.geometry.attributes.position,index:i/3,x:source[i],z:source[i+2]});
+    bins[row].push({position:o.geometry.attributes.position,index:i/3,x:source[i],y:source[i+1],z:source[i+2]});
   }
   return bins.map((bin,r)=>{
     let samples=bin;
@@ -1742,38 +1892,128 @@ function clothTube(model,name,columns,rows){
   }};
 }
 
-function skirtPanel(model){
-  const columns=72,rows=12,bindings=new Map();
-  const tube=clothTube(model,'Pleated overskirt',columns,rows);
-  const center=vec(),v=vec(),w=vec(),drop=vec(),point=vec(),ink=new T.Color();
-  return {mesh:tube.mesh,update(look,lower){
-    if(!bindings.has(look.bottom))bindings.set(look.bottom,skirtBindings(lower,columns,rows));
-    const rings=bindings.get(look.bottom),base=new T.Color(look.colors[1]),trim=new T.Color(look.colors[2]);
-    const sample=(ring,i)=>{
-      const {a,b,weight}=ring[(i+columns)%columns];
-      return v.fromBufferAttribute(a.position,a.index).lerp(w.fromBufferAttribute(b.position,b.index),weight);
-    };
-    tube.draw((i,r,c,t,a,p,color)=>{
-      const ring=rings[r];
-      if(!c){
-        center.setScalar(0);
-        for(let n=0;n<columns;n++)center.add(sample(ring,n));
-        center.divideScalar(columns);
+// Independent open skirt sewn to its own underlying waistband. The existing
+// authored pleated cut supplies rest material, not a continually imposed
+// shape from the two-leg shorts. Its hem and all lower nodes are free.
+function skirtPanel(model,sim){
+  const columns=72,rows=12,n=(rows+1)*columns,tube=clothTube(model,'Pleated overskirt',columns,rows);
+  const item={o:tube.mesh,id:'open-skirt',cloth:true,freeWorld:new Float32Array(tube.mesh.geometry.attributes.position.count*3)};
+  const bindings=new Map(),ink=new T.Color(),p=new Float32Array(n*3),v=new Float32Array(n*3),prior=new Float32Array(n*3),rest=new Float32Array(n*3);
+  const q=vec(),a=vec(),b=vec(),center=vec(),correction=vec(),support=vec();
+  const edges=[],index=(r,c)=>3*(r*columns+(c+columns)%columns);
+  for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
+    const i=index(r,c);
+    edges.push([i,index(r,c+1),.85],[i,index(r,c+2),.10]);
+    if(r){edges.push([i,index(r-1,c),.90],[i,index(r-1,c+1),.32],[i,index(r-1,c-1),.32])}
+    if(r>1)edges.push([i,index(r-2,c),.10]);
+  }
+  let previousKey,previousFactors,lengths;
+  function sample(ring,c,live){
+    const {a:aa,b:bb,weight}=ring[(c+columns)%columns];
+    if(live)return a.fromBufferAttribute(aa.position,aa.index).lerp(b.fromBufferAttribute(bb.position,bb.index),weight);
+    return a.set(aa.x,aa.y,aa.z).lerp(b.set(bb.x,bb.y,bb.z),weight);
+  }
+  function material(rings){
+    // Reconstruct the existing authored skirt cut once in its material
+    // reference space, including pleats, using the shorts only as a source
+    // of initial design dimensions and the real sewn waistband.
+    for(let r=0;r<=rows;r++){
+      center.set(0,0,0);
+      for(let c=0;c<columns;c++)center.add(sample(rings[r],c,false));
+      center.divideScalar(columns);
+      const t=r/rows;
+      for(let c=0;c<columns;c++){
+        const angle=c*2*Math.PI/columns,fold=.5+.5*Math.cos(angle*18);
+        q.copy(sample(rings[r],c,false)).sub(center).multiplyScalar(1.045+t*(.17+fold*.10)).add(center);
+        if(r===0)q.addScaledVector(support.copy(sample(rings[r],c,false)).sub(sample(rings[1],c,false)),.25);
+        if(t>.5)q.addScaledVector(support.copy(sample(rings[r],c,false)).sub(sample(rings[0],c,false)),(t-.5)*.25);
+        q.divideScalar(unit).toArray(rest,index(r,c));
       }
-      point.copy(sample(ring,c));
-      if(r>0&&r<rows){
-        point.multiplyScalar(.5).addScaledVector(sample(rings[r-1],c),.25).addScaledVector(sample(rings[r+1],c),.25);
+    }
+  }
+  function solve(rings,factors,dt,contact){
+    const waistCenter=vec();for(let c=0;c<columns;c++)waistCenter.add(sample(rings[0],c,true));waistCenter.divideScalar(columns).divideScalar(unit);
+    const restCenter=vec();for(let c=0;c<columns;c++)restCenter.add(q.fromArray(rest,index(0,c)));restCenter.divideScalar(columns);
+    const change=!previousFactors||!sameFit(previousFactors,factors);
+    if(change){
+      const before=previousFactors||neutralFit();
+      // Resize in the skirt's existing material frame on the current pose,
+      // leaving future shape to the actual contact and elastic solver.
+      for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
+        const i=index(r,c);
+        if(!previousFactors){for(let j=0;j<3;j++)p[i+j]=waistCenter.getComponent(j)+(rest[i+j]-restCenter.getComponent(j))*factors[j];}
+        else for(let j=0;j<3;j++)p[i+j]+= (rest[i+j]-restCenter.getComponent(j))*(factors[j]-before[j]);
       }
-      const fold=.5+.5*Math.cos(a*18);
-      point.sub(center).multiplyScalar(1.045+t*(.17+fold*.10)).add(center);
-      // Extend the hem along the local drop of the underlying leg panels.
-      if(r===0)point.addScaledVector(drop.copy(sample(ring,c)).sub(sample(rings[1],c)),.25);
-      if(t>.5)point.addScaledVector(drop.copy(sample(ring,c)).sub(sample(rings[0],c)),(t-.5)*.25);
-      p.setXYZ(i,point.x,point.y,point.z);
+      v.fill(0);prior.set(p);previousFactors=factors.slice();
+      lengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
+    }
+    if(!lengths.every(x=>Number.isFinite(x))||!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
+    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*1.8);
+    const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
+    for(let step=0;step<steps;step++){
+      prior.set(p);
+      for(let i=columns*3;i<p.length;i+=3){v[i]*=damp;v[i+1]=v[i+1]*damp-gravity*h;v[i+2]*=damp;for(let j=0;j<3;j++)p[i+j]+=v[i+j]*h}
+      for(let c=0;c<columns;c++)sample(rings[0],c,true).divideScalar(unit).toArray(p,index(0,c));
+      for(let pass=0;pass<4;pass++){
+        for(let k=0;k<edges.length;k++){
+          const e=pass&1?edges.length-1-k:k,[a,b,gain]=edges[e],len=lengths[e];
+          const dx=p[b]-p[a],dy=p[b+1]-p[a+1],dz=p[b+2]-p[a+2],d=Math.hypot(dx,dy,dz);
+          if(d<1e-7)continue;
+          const freeA=a>=columns*3,freeB=b>=columns*3,weight=(freeA?1:0)+(freeB?1:0);if(!weight)continue;
+          const stretch=(1-len/d)*gain/weight;
+          if(freeA){p[a]+=dx*stretch;p[a+1]+=dy*stretch;p[a+2]+=dz*stretch}
+          if(freeB){p[b]-=dx*stretch;p[b+1]-=dy*stretch;p[b+2]-=dz*stretch}
+        }
+        if(contact)for(let i=columns*3;i<p.length;i+=3){correction.set(0,0,0);contact.project(p,i,correction,prior);for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j)}
+      }
+      for(let i=columns*3;i<p.length;i++)v[i]=(p[i]-prior[i])/h;
+    }
+    // The posed cross-sections need one actual sample per displayed step,
+    // not one full scan per spring iteration. The ordinary skin collision
+    // above still runs on every substep.
+    supportOpenRows(sim,p,v,rest,(r,c)=>index(rows-r,c),rows+1,columns,pelvis.y,1);
+  }
+  return {mesh:tube.mesh,update(look,lower,key,state,dt,contact){
+    const bindingKey=look.bottom;
+    if(!bindings.has(bindingKey))bindings.set(bindingKey,skirtBindings(lower,columns,rows));
+    const rings=bindings.get(bindingKey),base=new T.Color(look.colors[1]),trim=new T.Color(look.colors[2]);
+    if(previousKey!==key){previousKey=key;previousFactors=null;material(rings)}
+    const factors=fitDimensions(state.wardrobeFitScales||{},key,outfitIdentities(key)).bottom;
+    solve(rings,factors,dt,contact);
+    contact?.restore(item);
+    tube.draw((i,r,c,t,a,p0,color)=>{
+      const k=index(r,c),fold=.5+.5*Math.cos(a*18);p0.setXYZ(i,p[k]*unit,p[k+1]*unit,p[k+2]*unit);
+      item.freeWorld.set(p.subarray(k,k+3),3*i);
       const check=look.pattern==='check'?.28*(Math.floor(c/3)%2+r%2):0;
       ink.copy(base).lerp(trim,r===0||r===rows-1?.74:check).multiplyScalar(.91+.09*fold);
       color.setXYZ(i,ink.r,ink.g,ink.b);
     });
+    if(contact){
+      contact.resolve(item);
+      // Here the render grid is the material grid (the last column is the
+      // duplicate seam). Feed the resolved surface back to the actual
+      // particles, preserving tangential velocity and a continuous seam.
+      for(let row=0;row<=rows;row++)for(let col=0;col<columns;col++){
+        const k=index(row,col),i=3*(row*(columns+1)+col);
+        correction.fromArray(item.freeWorld,i);
+        if(col===0)correction.add(q.fromArray(item.freeWorld,i+columns*3)).multiplyScalar(.5);
+        q.fromArray(p,k);support.copy(correction).sub(q);
+        if(support.lengthSq()>1e-10){
+          correction.toArray(p,k);support.normalize();
+          const normal=v[k]*support.x+v[k+1]*support.y+v[k+2]*support.z;
+          if(normal<0){v[k]-=normal*support.x;v[k+1]-=normal*support.y;v[k+2]-=normal*support.z;}
+        }
+        if(col===0){
+          correction.set(0,0,0);contact.project(p,k,correction,prior);
+          for(let j=0;j<3;j++)p[k+j]+=correction.getComponent(j);
+          item.freeWorld.set(p.subarray(k,k+3),i);item.freeWorld.set(p.subarray(k,k+3),i+columns*3);
+          const pos=tube.mesh.geometry.attributes.position;
+          pos.setXYZ(i/3,p[k]*unit,p[k+1]*unit,p[k+2]*unit);
+          pos.setXYZ(i/3+columns,p[k]*unit,p[k+1]*unit,p[k+2]*unit);
+        }
+      }
+      const g=tube.mesh.geometry;g.attributes.position.needsUpdate=true;g.computeVertexNormals();g.boundingBox=g.boundingSphere=null;
+    }
   }};
 }
 
@@ -1803,7 +2043,7 @@ function teeSleeve(model,joints,side){
   }};
 }
 
-export function wardrobeFinish(model,list,joints){
+export function wardrobeFinish(model,list,joints,sim){
   const panels=list.filter(it=>it.cloth&&it.source);
   const styled=new Map(),dyes=new WeakMap();
   let previous,skirt,sleeves;
@@ -1816,7 +2056,7 @@ export function wardrobeFinish(model,list,joints){
     }
     styled.clear();
   }
-  return (key,lowerKey=key,layers,transferring=false)=>{
+  return (key,lowerKey=key,layers,transferring=false,state={},dt=1/30,contact=null)=>{
     const upperLook=looks.get(outfitIdentities(key)?.top??key),lowerLook=looks.get(outfitIdentities(lowerKey)?.bottom??lowerKey);
     const signature=key+'|'+lowerKey+'|'+layers;
     if(previous!==signature){
@@ -1846,8 +2086,8 @@ export function wardrobeFinish(model,list,joints){
     if(lowerLook?.leg==='skirt'){
       const lower=panels.filter(it=>it.o.visible&&['Shorts','Band','Lime'].includes(it.k));
       if(lower.length){
-        skirt??=skirtPanel(model);
-        skirt.update(lowerLook,lower);
+        skirt??=skirtPanel(model,sim);
+        skirt.update(lowerLook,lower,lowerKey,state,dt,contact);
       }
     }
     if(!transferring&&upperLook?.cut==='tee'&&panels.some(it=>it.k==='Tee'&&it.o.visible)){
@@ -1929,7 +2169,7 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
     // relaxed cloth is undersized, but use exact reduced rest lengths for
     // elastic relaxation; it can stretch against skin instead of tearing.
     const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,o.rest,rest,placement),constraints=fitLengths(o.constraint,6,o.rest,relaxed,s),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,placement)]);
-    g.fitContactEdges={edges,stride:5,extension:1.17};fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
+    g.openHemMaterial={rest:o.rest,factors:s,length:s[1],topology:upperTubeTopology(g)};g.fitContactEdges={edges,stride:5,extension:1.17};fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
   }
   function pants(g,s){
     if(neutralSize(s)&&!originals.has(g))return false;
@@ -1951,7 +2191,7 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
     for(let i=0;i<edges.length;i+=4)if(edges[i+2]<o.edges[i+2]&&edges[i+3]>=.7)
       edges[i+3]=Math.min(.699999,edges[i+3]*edges[i+2]/o.edges[i+2]);
     const pieces=o.pieces.map(([p,a,d])=>[p,a&&fitScaled(a,center,placement),d&&fitScaledVector(d,placement)]);
-    g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest,placement),stride:4,extension:1.29};fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
+    g.openHemMaterial={rest:o.rest,factors:s,length:s[1],topology:outerTubeTopology(g)};g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest,placement),stride:4,extension:1.29};fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
   }
   function source(it){
     let o=sources.get(it);
@@ -2003,7 +2243,12 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
   return (state,upperKey,lowerKey=upperKey)=>{
     const weave=sim.weave;if(!weave)return false;
     const stored=state.wardrobeFitScales||{};
-    const t=fitDimensions(stored,upperKey,identities(upperKey)).top,b=fitDimensions(stored,lowerKey,identities(lowerKey)).bottom;
+    const t=fitDimensions(stored,upperKey,identities(upperKey)).top,requestedBottom=fitDimensions(stored,lowerKey,identities(lowerKey)).bottom;
+    // A skirt's loose open panel has its own material length. Its sewn
+    // two-leg liner supports the waistband and retains uniform sizing, but
+    // the skirt-only vertical axis does not lengthen the separate lining.
+    const lowerLook=looks.get(identities(lowerKey)?.bottom??lowerKey);
+    const b=lowerLook?.leg==='skirt'?[requestedBottom[0],fitScales(stored,lowerKey,identities(lowerKey)).bottom,requestedBottom[2]]:requestedBottom;
     const up=slots(upperKey).top,low=slots(lowerKey).bottom;
     let changed=false;const used=new Set();
     if(weave.upper?.active)changed=upper(weave.upper.active,t)||changed;

@@ -1053,7 +1053,7 @@ async function bindPortrait(gltf,physics,kit){
   const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
   const fabric=garmentControls(kit,sim);
-  const finishClothes=wardrobeFinish(model,list,joints);
+  const finishClothes=wardrobeFinish(model,list,joints,sim);
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
@@ -1274,7 +1274,7 @@ async function bindPortrait(gltf,physics,kit){
       }
       fabric?.finish(state,t,dt,readings,outfit,lowerKey);
       // During a staged swap the incoming top precedes the new lower panel.
-      finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper');
+      finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper',state,dt,fabric?.openPanelContact);
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
