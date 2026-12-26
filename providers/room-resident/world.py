@@ -927,9 +927,13 @@ class World:
             if receipt is None:raise ValueError('No capture with that exact identity')
             return receipt
 
-    def begin(self,d,now,*,resident=False,observed_android=None):
+    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None):
         with self.lock,self.db:
             s=self.s
+            if manual_room_command is not None:
+                import sensenova_manual
+                if resident or not sensenova_manual.is_room_action(d.get('action')):raise ValueError('Owner manual command requires a physical room action')
+                sensenova_manual.validate_dispatch(self,manual_room_command,d)
             if resident and d.get('action')=='video' and not s['paused']:
                 return self.start_recording(d,now)
             self.record_tick(now)
@@ -946,7 +950,8 @@ class World:
             if resident:d=self.resolve_media_decision(d)
             ui=observed_android if offline else self.device.current(now) if self.device.live_observation() else None
             a=motion(s,d,now,self.online(now) or bool(offline and ui),self.fresh(now),ui,phone_independent=resident)
-            if not resident:purpose.guard(s,d,a)
+            if not resident and manual_room_command is None:purpose.guard(s,d,a)
+            if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
             if resident:
                 import resident_working_memory
                 a['autonomousResident']=True
@@ -1055,7 +1060,7 @@ class World:
                 a['limitedPose']=True
             if a['action']=='move_object' and isinstance(d.get('destination'),str):
                 a['destinationLabel']=d['destination']
-            tasks.begin(s,d,a,ui if offline else self.device.current(now),now)
+            if manual_room_command is None:tasks.begin(s,d,a,ui if offline else self.device.current(now),now)
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             effects.start(self,a,now)
@@ -1066,7 +1071,7 @@ class World:
             self.fit.tick(s,now)  # A new grasp or support pose takes priority.
             s["lastStarted"]={"id":a["id"],"action":a["action"]}
             intent=d.get('intent')
-            if isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
+            if manual_room_command is None and isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
             self.persist()
             return a['id']
 
@@ -1186,8 +1191,8 @@ class World:
                 before=a.get('residentBefore',{}),after=resident_working_memory.physical_facts(s),
                 worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
                 observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now))
-        else:purpose.finished(s,a,error)
-        if tasks.finish(s,a,now,error):
+        elif not a.get('manualRoomCommand'):purpose.finished(s,a,error)
+        if not a.get('manualRoomCommand') and tasks.finish(s,a,now,error):
             if not a.get('autonomousResident'):purpose.observe_phone(s,s.get('phoneTask'))
             tasks.learn(s.get('phoneTask'),self.vault,now)
         if a.get('autonomousResident') and a['action']!='memory':
@@ -1196,7 +1201,7 @@ class World:
             observation=error or (a['action']+' '+str(a.get('target','')) if a['action'] in ('text','read') else s['last'])
             confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed'
             self.vault.experience(a['action'],observation,confidence,now,before=a.get('residentBefore'),after=resident_working_memory.physical_facts(s))
-        elif not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
+        elif not a.get('manualRoomCommand') and not error and a['action'] in ('change','dance','hair','groom','style_room','pose','adjust','apply','remove',*PRACTICE,'move_object','ring_light'):
             self.vault.episode('In my room',s['last'],now)
         self.journal(now,s['last'])
         if a['action'] in roll.CAPTURES:
@@ -1204,7 +1209,10 @@ class World:
             self.frame_recipe=self.frame_jpeg=None
         if pending_android:s.pop('residentPendingAndroid',None)
         else:s['activity']=None
-        if not pending_android and self.review_after_activity:
+        if a.get('manualRoomCommand'):
+            import sensenova_manual
+            sensenova_manual.record_completion(self,a,now,error)
+        if not a.get('manualRoomCommand') and not pending_android and self.review_after_activity:
             self.review_after_activity=False
             purpose.restore(self)
         self.persist()

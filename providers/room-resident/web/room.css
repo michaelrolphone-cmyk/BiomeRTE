@@ -439,3 +439,18 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 .training-video-upload-row {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;padding:.4rem 0;border-bottom:1px solid var(--line, #444)}
 .training-video-upload-row p {flex:1 1 12rem;min-width:0;overflow-wrap:anywhere;margin:0}
 .training-video-upload-row button {flex:0 0 auto}
+
+/* Owner room-only SenseNova test uses the same compact mobile workspace. */
+.tabs{flex-wrap:wrap;overflow-x:visible}
+#sensenova{flex:1;min-width:0;min-height:0;overflow:auto;padding:12px;overflow-wrap:anywhere}
+#sensenova[hidden]{display:none}
+#sensenova h2{font-size:1.15rem;margin:.4rem 0}
+#sensenova h3{font-size:1rem;margin:.65rem 0}
+#sensenova h4{font-size:.9rem;margin:.4rem 0}
+#sensenova label{display:block;margin:.6rem 0}
+#sensenova select,#sensenova textarea{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+#sensenova textarea{resize:vertical}
+.sensenova-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:stretch}
+.sensenova-actions button{white-space:normal;max-width:100%;flex:1 1 140px}
+#sensenova-effect,#sensenova-operation,#sensenova-changes{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
+#sensenova-changes section{border-top:1px solid var(--line);padding:.3rem 0}

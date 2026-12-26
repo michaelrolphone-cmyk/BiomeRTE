@@ -132,6 +132,7 @@
 </section>
 <div class="tabs">
   <button class="selected" data-tab="thread" aria-pressed="true">Messages</button>
+  <button data-tab="sensenova" aria-pressed="false">SenseNova</button>
   <button data-tab="display" aria-pressed="false">Android</button>
   <button data-tab="roll" aria-pressed="false">Gallery</button>
   <button data-tab="training" aria-pressed="false">Training</button>
@@ -142,6 +143,24 @@
 <div id="conversation" role="log" aria-label="Room messages" aria-live="polite"></div>
 <div id="receipt"></div>
 <form id="compose"><textarea rows="1" placeholder="Message the room…" aria-label="Message the room" required></textarea><button aria-label="Send message">↑</button></form>
+</section>
+<section id="sensenova" hidden aria-label="SenseNova room-only manual test">
+  <h2>SenseNova room test</h2>
+  <p>Manual physical room/body commands only. Uses her first-person eye camera and measured room state, not Android or Qwen.</p>
+  <label>Existing rented session<select id="sensenova-session"></select></label>
+  <button id="sensenova-refresh" type="button">Refresh session / result</button>
+  <p id="sensenova-session-status" role="status"></p>
+  <form id="sensenova-form">
+    <label>Manual room command<textarea id="sensenova-command" rows="3" placeholder="Describe the physical action or goal"></textarea></label>
+    <div class="sensenova-actions">
+      <button id="sensenova-send" type="submit" disabled>Send manual command</button>
+      <button id="sensenova-continue" type="button" disabled>Continue previous goal</button>
+    </div>
+  </form>
+  <p id="sensenova-status" role="status" aria-live="polite">No manual command submitted.</p>
+  <p id="sensenova-operation"></p>
+  <p id="sensenova-effect"></p>
+  <h3>Measured state changes</h3><div id="sensenova-changes"></div>
 </section>
 <section id="display" hidden aria-label="Android handset">
 <div class="phone-status"><span id="foreground">Android</span><span id="device-kind"></span></div>

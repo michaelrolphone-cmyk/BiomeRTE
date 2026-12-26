@@ -1132,6 +1132,12 @@ class Handler(BaseHTTPRequestHandler):
                 key,action=match.groups()
                 return self.reply(200,service.training.edit_group(key,self.data()) if action else service.training.rename_group(key,self.data()))
             if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings(),rentedCaptions=service.rented_captions.status()))
+            if verb=='POST' and p=='/api/sensenova/command':
+                import sensenova_manual
+                return self.reply(200,sensenova_manual.submit(service,self.data()))
+            if get and re.fullmatch(r'/api/sensenova/command/[a-f0-9]{32}',p):
+                import sensenova_manual
+                return self.reply(200,sensenova_manual.status(w,p.rsplit('/',1)[1]))
             if get and p=='/api/sensenova/rented':
                 import remote_sensenova
                 return self.reply(200,dict(sessions=remote_sensenova.status(service.data)))

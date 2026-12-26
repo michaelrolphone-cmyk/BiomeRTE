@@ -1,0 +1,238 @@
+"""Explicit owner-commanded SenseNova room actions, separate from the resident planner."""
+from copy import deepcopy
+import hashlib,json,math,threading,time,uuid
+import resident_interface as interface
+import sensenova_provider as sp
+import remote_sensenova as remote
+
+# Test scope: physical room/body effects only. Native capability descriptions
+# classify the offered actions; no app or task-specific procedures are added.
+OUTSIDE={"phone","phone_result","read","text","room_read","room_message","memory",
+         "review_experience","review_progress","decision_assist","photo","video","media_status"}
+BODY=("x","z","yaw","distance","posture","energy","outfit","hair","hairSet","makeup","makeupLayers",
+      "expression","expressionStrength","faceChannels","joints","jointAngles","pose","phoneHeld",
+      "phoneLocation","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
+GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLayers","expression",
+          "faceChannels","joints","jointAngles","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
+TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","error"}
+
+def is_room_action(action):
+    return isinstance(action,str) and action not in OUTSIDE and (action in interface.ROOM_EFFECTS or action in interface.ROOM_VARIANT_EFFECTS)
+
+def available_room(available):
+    return {k:deepcopy(v) for k,v in available.items() if is_room_action(k)}
+
+def facts(world,now):
+    import world as native
+    import grasp
+    s=world.s; measured=world.snapshot(now)
+    body={k:deepcopy(measured[k] if k in measured else s[k]) for k in BODY if k in measured or k in s}
+    names=native.objects(s);placement={}
+    for key,name in names.items():
+        position=grasp.pose(s,key)
+        placement[key]={"name":name,"position":list(position),"support":next((other for other in grasp.OBJECTS if other!=key and grasp._supports(s,other,key)),None)}
+    return {"body":body,"objects":placement,"appearance":deepcopy(world.appearance(now))}
+
+def geometry(f):
+    return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":f["objects"]}
+
+def capture(service,now=None):
+    now=time.time() if now is None else now;world=service.world
+    with world.lock,world.db:
+        if world.s.get("paused"):raise ValueError("Room is paused; no movement started")
+        if world.s.get("activity"):raise ValueError("Body is currently performing another action; no movement started")
+        eye=getattr(service,"eye",None);rev=getattr(service,"eye_revision",None);current=world.s.get("roomRevision")
+        if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
+        observed=world.snapshot(now);measured=facts(world,now);available=available_room(observed.get("available",{}))
+        metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":getattr(service,"eye_at",None)}
+        if isinstance(metadata["observedAt"],(int,float)):metadata["ageSeconds"]=max(0,now-metadata["observedAt"])
+        telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":measured["appearance"],
+                   "eyeObservation":metadata,"capabilities":interface.capability_effects(available)}
+        return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
+                "nativeObservation":{k:observed[k] for k in ("lipRig",) if k in observed},
+                "geometryState":deepcopy(world.s)}
+
+def _option(value,description):
+    key="a_"+hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
+    return {"id":key,"operation":value,"description":description}
+
+def choose(provider,snapshot,question,options,stages):
+    if not options:raise ValueError("No native options for this decision")
+    # Respect the provider's actual choice protocol, not an arbitrary task cap.
+    while True:
+        candidates={row["id"]:row for row in options}
+        payload,_=sp.build_request({},"Room observation","verify",images={"room":snapshot["eye"]})
+        views=payload["state"]["observedViews"]
+        payload["state"]={**snapshot["telemetry"],"observedViews":views}
+        payload["questions"]={f"choice_{i//sp.MAX_OPTIONS}":{"type":"choice","instructions":question,
+             "criteria":{r["id"]:r["description"] for r in options[i:i+sp.MAX_OPTIONS]}} for i in range(0,len(options),sp.MAX_OPTIONS)}
+        result=provider.predict(payload);advice=sp.interpret_response(result,"choice",candidates)
+        stages.append({"question":question,"advice":advice,"providerMetrics":result.get("providerMetrics"),"transportMetrics":result.get("transportMetrics")})
+        if advice.get("selected"):return advice["selected"]["operation"]
+        options=[v["candidate"] for v in advice["finalists"]]
+
+def _variant(available,observation,operation):
+    schema=interface.schema(available,observation);action=operation["action"];target=operation.get("target")
+    for variant in schema["properties"]["operation"]["oneOf"]:
+        props=variant["properties"]
+        if action not in props["action"]["enum"]:continue
+        if "target" in props and "enum" in props["target"] and target not in props["target"]["enum"]:continue
+        return variant,schema.get("$defs",{})
+    raise ValueError("No native typed schema for selected operation")
+
+def _validate(value,schema,defs):
+    if "$ref" in schema:return _validate(value,defs[schema["$ref"].rsplit("/",1)[1]],defs)
+    if "enum" in schema and value not in schema["enum"]:raise ValueError("Argument outside native options")
+    t=schema.get("type")
+    valid={"string":isinstance(value,str),"integer":type(value)==int,"number":type(value) in (int,float) and math.isfinite(value),
+           "boolean":type(value)==bool,"array":isinstance(value,list),"object":isinstance(value,dict)}
+    if isinstance(t,str) and t in valid and not valid[t]:raise ValueError("Argument does not match native type")
+    if t in ("integer","number"):
+        if "minimum" in schema and value<schema["minimum"] or "maximum" in schema and value>schema["maximum"]:raise ValueError("Argument outside native range")
+    if t=="object":
+        props=schema.get("properties",{})
+        if any(k not in value for k in schema.get("required",[])) or (schema.get("additionalProperties") is False and set(value)-set(props)):raise ValueError("Missing or unexpected native argument")
+        for k,v in value.items():
+            if k in props:_validate(v,props[k],defs)
+    if t=="array":
+        if len(value)<schema.get("minItems",0) or "maxItems" in schema and len(value)>schema["maxItems"]:raise ValueError("Argument outside native array contract")
+        for item in value:_validate(item,schema.get("items",{}),defs)
+
+def _destinations(snapshot,target):
+    import world as native,grasp
+    s=snapshot["geometryState"];options=[]
+    for name in dict.fromkeys([*native.places(s),*native.objects(s),"floor"]):
+        if name==target:continue
+        try:grasp.destination(s,target,name)
+        except (ValueError,KeyError):continue
+        options.append(name)
+    return options
+
+def select(provider,snapshot,goal,arguments=None):
+    available=snapshot["available"];stages=[];effects=interface.capability_effects(available)
+    if not available:return None,stages
+    options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
+    options.append(_option({"action":None},"No applicable physical operation, or requested effect already observed. Do not pick an unrelated action."))
+    operation=choose(provider,snapshot,"Owner's manual room command: "+goal+"; select the native physical action that directly advances it.",options,stages)
+    action=operation["action"]
+    if action is None:return None,stages
+    targets=available[action]
+    if targets:
+        selected=choose(provider,snapshot,"Owner command: "+goal+"; select exact native target for "+action,
+                        [_option({"action":action,"target":v},str(v)+": "+str((effects.get(action) or {}).get(v,"") if isinstance(effects.get(action),dict) else "")) for v in targets],stages)
+        operation.update(selected)
+    variant,defs=_variant(available,snapshot["nativeObservation"],operation);props=variant["properties"]
+    supplied=arguments or {}
+    if not isinstance(supplied,dict) or set(supplied)-(set(props)-{"action","target"}):raise ValueError("Arguments do not belong to selected native action")
+    for field,description in props.items():
+        if field in ("action","target"):continue
+        if field in supplied:
+            _validate(supplied[field],description,defs);operation[field]=supplied[field];continue
+        values=description.get("enum")
+        if field=="destination" and action=="move_object":values=_destinations(snapshot,operation["target"])
+        if description.get("type")=="boolean":values=[True,False]
+        if values:
+            choices=[_option({"field":field,"value":v},repr(v)) for v in values]
+            if field not in variant.get("required",[]):choices.append(_option({"field":field,"default":True},"Use native default / leave unspecified"))
+            chosen=choose(provider,snapshot,"Owner command: "+goal+"; for "+str(operation)+", select "+field,choices,stages)
+            if "value" in chosen:operation[field]=chosen["value"]
+        elif field in variant.get("required",[]):raise ValueError("Selected native action needs an explicit typed "+field+" argument")
+    _validate(operation,variant,defs)
+    return operation,stages
+
+def _table(world):
+    world.db.execute("CREATE TABLE IF NOT EXISTS sensenova_manual_commands (id TEXT PRIMARY KEY,receipt TEXT NOT NULL)")
+def read(world,key):
+    key=remote.check_id(key);_table(world);row=world.db.execute("SELECT receipt FROM sensenova_manual_commands WHERE id=?",(key,)).fetchone()
+    return json.loads(row[0]) if row else None
+def write(world,row):
+    _table(world);world.db.execute("INSERT OR REPLACE INTO sensenova_manual_commands VALUES(?,?)",(row["id"],json.dumps(row,ensure_ascii=False,allow_nan=False)))
+def update(world,key,**values):
+    with world.lock,world.db:
+        row=read(world,key)
+        if not row:raise ValueError("Unknown manual command")
+        row.update(values,updatedAt=time.time());write(world,row);return row
+def status(world,key):
+    with world.lock,world.db:
+        row=read(world,key)
+        if not row:raise ValueError("Unknown manual command")
+        return row
+
+def validate_dispatch(world,key,operation):
+    row=read(world,key)
+    selected=(row or {}).get("selected") or {}
+    if not row or row.get("status")!="dispatching" or selected.get("action")!=operation.get("action") or selected.get("target","")!=operation.get("target",""):
+        raise ValueError("Manual movement requires its exact owner command dispatch receipt")
+
+def run(service,key,provider):
+    world=service.world
+    try:
+        row=status(world,key);snapshot=capture(service)
+        if row.get("continueFrom"):
+            prior=status(world,row["continueFrom"])
+            snapshot["telemetry"]["previousManualEffect"]={k:prior.get(k) for k in ("selected","actualResult","changes","outcome")}
+        update(world,key,status="evaluating",before=snapshot["facts"],eyeObservation=snapshot["telemetry"]["eyeObservation"])
+        operation,stages=select(provider,snapshot,row["command"],row.get("arguments"))
+        if operation is None:
+            return update(world,key,status="no-action-selected",decisions=stages,executed=False,remainingGoal=row["command"],meaning="SenseNova chose no physical action; command completion is not independently established.")
+        with world.lock,world.db:
+            # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
+            current=facts(world,time.time())
+            if world.s.get("paused") or world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
+                return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
+            available=available_room(world.choices(time.time()))
+            if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
+                return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Native action no longer available.")
+            update(world,key,status="dispatching",selected=operation,decisions=stages,executed=False)
+            action=world.begin(interface.decode({"operation":operation}),time.time(),manual_room_command=key)
+            service.epoch+=1
+            return update(world,key,status="running",operationId=action,executed=True,remainingGoal=row["command"])
+    except Exception as error:
+        with world.lock,world.db:
+            current=world.s.get("activity") or {};receipt=status(world,key)
+            if current.get("manualRoomCommand")==key:
+                return update(world,key,status="running",operationId=current["id"],executed=True,meaning="Native action started; receipt reconciliation was required",remainingGoal=receipt["command"])
+            if receipt.get("status") in TERMINAL:return receipt
+        return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,meaning=str(error),remainingGoal=receipt["command"])
+
+def record_completion(world,activity,now,error):
+    key=activity["manualRoomCommand"];row=read(world,key)
+    if not row:return
+    observation_error=None
+    try:after=facts(world,now)
+    except Exception as exc:
+        after={};observation_error=type(exc).__name__
+    before=row.get("before") or {}
+    changes={}
+    for group in ("body","objects","appearance") if not observation_error else ():
+        a=before.get(group,{});b=after.get(group,{})
+        if isinstance(a,dict) and isinstance(b,dict):
+            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys() if a.get(k)!=b.get(k)}
+            if delta:changes[group]=delta
+    row.update(status="operation-failed" if error else "operation-complete",operationId=activity["id"],executed=True,
+               outcome=deepcopy(world.s.get("lastOutcome")),actualResult=world.s.get("last"),after=after,changes=changes,
+               completedAt=now,remainingGoal=row["command"],meaning="Native operation result only; review the measured effect before continuing the manual goal.")
+    if observation_error:row["meaning"]+=" Detailed post-action telemetry could not be collected: "+observation_error
+    write(world,row)
+
+def submit(service,spec):
+    world=service.world;key=remote.check_id(spec.get("commandId") or uuid.uuid4().hex)
+    command=spec.get("command");previous=spec.get("continueFrom")
+    if previous:
+        prior=status(world,previous)
+        if prior.get("status") not in TERMINAL:raise ValueError("Previous manual operation has not resolved")
+        if command is None:command=prior["command"]
+    if not isinstance(command,str) or not command.strip():raise ValueError("Manual room command required")
+    with world.lock,world.db:
+        existing=read(world,key)
+        if existing:
+            if (existing["command"]!=command or existing.get("arguments")!=(spec.get("arguments") or {}) or
+                    existing.get("sessionId")!=spec["sessionId"]):raise ValueError("Command ID already used")
+            return existing
+        session=remote.RemoteDecisionProvider(service.data,spec["sessionId"])
+        if session.state().get("status")!="ready":raise ValueError("SenseNova rental is not ready")
+        row=dict(id=key,sessionId=session.id,command=command,status="queued",executed=False,createdAt=time.time(),
+                 arguments=spec.get("arguments") or {},continueFrom=previous,remainingGoal=command)
+        write(world,row)
+    threading.Thread(target=run,args=(service,key,session),daemon=True).start()
+    return row

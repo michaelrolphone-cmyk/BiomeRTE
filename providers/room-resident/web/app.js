@@ -1,3 +1,4 @@
+import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -89,6 +90,7 @@ async function start(){
 let modelPriority;
 function controls(){
   modelPriority=mountModelPriority(api,()=>s?.brain?.modelWorkPriority,result=>{if(s?.brain)s.brain.modelWorkPriority=result});
+  const senseNovaRoom=mountSenseNovaRoom(api);
   gallery=mountGallery(api);
   training=mountTraining(api,()=>s?.brain?.resourceBudget);
   fit=mountFit(api,()=>s,()=>lens);
@@ -104,6 +106,7 @@ function controls(){
     tab=b.dataset.tab;
     gallery.setActive(tab==='roll');
     training.setActive(tab==='training');
+    senseNovaRoom.setActive(tab==='sensenova');
     for(const t of document.querySelectorAll('[data-tab]')){
       t.setAttribute('aria-pressed',String(t===b));
       t.classList.toggle('selected',t===b);$('#'+t.dataset.tab).hidden=t!==b;
@@ -122,7 +125,7 @@ function controls(){
   };
   $('#compose').onsubmit=async e=>{
     e.preventDefault();
-    const el=$('textarea'),text=el.value.trim();
+    const el=$('#compose textarea'),text=el.value.trim();
     if(!text||el.disabled)return;
     if(!pendingId||pendingId.text!==text)pendingId={id:Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),text};
     el.disabled=true;
@@ -130,7 +133,7 @@ function controls(){
     catch{$('#receipt').textContent='Send unconfirmed. Retry to check.'}
     finally{el.disabled=false;el.focus()}
   };
-  $('textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#compose').requestSubmit()}};
+  $('#compose textarea').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('#compose').requestSubmit()}};
 }
 
 // Owner-only. Bind the separate agreement review and install click to the
