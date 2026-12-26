@@ -78,6 +78,16 @@ class RentedStill(unittest.TestCase):
         self.assertEqual(j["prompt"],"Frozen prompt");self.assertEqual(j["sceneDescription"],"Neutral panel")
         self.assertEqual(j["sourceCaptureId"],self.uid);self.assertEqual(j["remoteFailure"],"fixture native failure")
         self.assertEqual(vast_compute.Settings(self.data).read()["target"],"local")
+    def test_owner_deferred_choice_keeps_exact_job_without_local_admission(self):
+        from mflux_jobs import local_image_work_pending
+        hold=self.jobs.hold_photo_backend_choice(self.key,self.uid)
+        self.assertEqual(hold["status"],"waiting");self.assertTrue(hold["ownerBackendChoicePending"])
+        self.assertEqual(photo_transform.worker_mode(hold),"owner-choice");self.assertFalse(local_image_work_pending(self.data))
+        self.assertEqual(hold["prompt"],self.job["prompt"]);self.assertEqual(hold["adapterStack"],self.job["adapterStack"])
+        j=self.jobs.resume_photo_local(self.key,self.uid);self.assertFalse(j["ownerBackendChoicePending"]);self.assertEqual(j["executionBackend"],"local")
+        self.jobs.hold_photo_backend_choice(self.key,self.uid)
+        j=self.jobs.request_photo_rental(self.key,self.uid,"c"*32);self.assertFalse(j["ownerBackendChoicePending"]);self.assertEqual(j["executionBackend"],"rented")
+        self.assertEqual(j["id"],self.key)
     def test_running_photo_cannot_duplicate(self):
         self.jobs.change(self.key,status="running")
         with self.assertRaisesRegex(ValueError,"active denoising"):self.jobs.request_photo_rental(self.key,self.uid,"c"*32)
