@@ -47,6 +47,74 @@ def answer_diff(a,b):
     return all(i[0] for i in items),max((i[1] for i in items),default=0.)
 
 
+def kernel_trace_csv(raw, tool):
+    import csv, io
+    rows=list(csv.reader(io.StringIO(raw)))
+    header=None; kernels=[]
+    for row in rows:
+        values=[v.strip() for v in row]
+        lower=[v.lower() for v in values]
+        if "name" in lower and ("calls" in lower or "instances" in lower):
+            header=lower;continue
+        if not header or len(values)!=len(header):continue
+        o=dict(zip(header,values));name=o.get("name","")
+        if tool=="nvprof" and o.get("type","").lower()!="gpu activities":continue
+        if not name or name.startswith("[") or name.lower().startswith(("memcpy","memset")):continue
+        count=o.get("calls",o.get("instances",""))
+        duration_key=next((k for k in header if k in {"time","time (ms)","total time (ns)","total time (ms)"}),None)
+        if not duration_key:continue
+        try:
+            n=int(count.replace(",",""));dt=float(o[duration_key].replace(",",""))
+        except ValueError:continue
+        if n>0 and dt>0:kernels.append((n,dt,name))
+    return {"kernelCalls":sum(n for n,_,_ in kernels),"kernelKinds":len(kernels),
+            "examples":[v[2][:180] for v in kernels[:3]]}
+
+def trace_public_cuda(binary,packed,request,key,expected):
+    """Separate diagnostic run, never counted as warm latency or process VRAM."""
+    import os, shutil, tempfile
+    names=[t for t in ("nsys","nvprof") if shutil.which(t)]
+    reasons=[]
+    for tool in names:
+        with tempfile.TemporaryDirectory(prefix="public-cuda-proof-") as tmp:
+            root=Path(tmp);binary=Path(binary).resolve();packed=Path(packed).resolve()
+            if tool=="nvprof":
+                report=root/"kernels.csv"
+                argv=[tool,"--csv","--normalized-time-unit","ms","--print-gpu-summary","--log-file",str(report)]
+            else:
+                report=root/"worker-trace"
+                argv=[tool,"profile","--trace=cuda","--sample=none","--cpuctxsw=none","--force-overwrite=true","-o",str(report)]
+            wire=json.dumps(request,ensure_ascii=False).encode()+b"\n"
+            # One known packed binary and one public request. Require that actual
+            # inference succeeded AND that the profiler observed device kernels.
+            proc=subprocess.run([*argv,str(binary),str(packed),"--worker"],input=wire,capture_output=True)
+            records=[]
+            for line in proc.stdout.splitlines():
+                try:val=json.loads(line)
+                except (ValueError,UnicodeError):continue
+                if isinstance(val,dict):records.append(val)
+            answer_ok=any(v.get("answers",{}).get(key,{}).get("choice")==expected for v in records)
+            ready=any(v.get("ready") is True for v in records)
+            raw=""
+            if tool=="nvprof" and report.exists():raw=report.read_text(errors="replace")
+            elif tool=="nsys" and proc.returncode==0:
+                rep=report.with_suffix(".nsys-rep")
+                if rep.is_file():
+                    q=subprocess.run([tool,"stats","--report","cuda_gpu_kern_sum","--format","csv","--output","-",str(rep)],capture_output=True,text=True)
+                    if q.returncode==0:raw=q.stdout
+            facts=kernel_trace_csv(raw,tool)
+            if proc.returncode==0 and answer_ok and ready and facts["kernelCalls"]:
+                return {"verified":True,"method":"process-scoped-"+tool+"-cuda-kernel-activity",
+                        "binary":binary.name,"mode":"packed --worker","fixtureSHA256":hashlib.sha256(wire.rstrip(b"\n")).hexdigest(),
+                        "expected":expected,**facts}
+            diag=(proc.stderr.decode("utf-8","replace")+"\n"+raw)
+            evidence=[x for x in diag.splitlines() if any(s in x.lower() for s in ("warning","error","permission","support","profiling result"))]
+            reasons.append({"tool":tool,"returnCode":proc.returncode,"answerConfirmed":answer_ok,"ready":ready,
+                            "kernelCalls":facts["kernelCalls"],"diagnostics":evidence[-4:]})
+    return {"verified":False,"method":"process-scoped-kernel-trace","attempts":reasons,
+            "reason":"No process-attributed GPU kernels measured" if names else "No NVIDIA kernel profiler available"}
+
+
 def qualify(binary,language,projector,packed,route,room=None):
     inputs=[("route",route,"review"),("side",image(True),"left"),("side",image(False),"right")]
     if room is not None:
@@ -104,7 +172,13 @@ def qualify(binary,language,projector,packed,route,room=None):
         match=all(r["decisionMatch"] and r["sameStructureAndLabels"] for r in rows) and all(
             r["expectedMatch"] for r in rows if room is None or r["fixtureSha256"]!=digests[3])
         paidGPU=any(a["usedMiB"]>0 for snapshot in [loaded,final] for a in snapshot["workerAllocations"])
-        return {"mode":"split-vs-embedded","fixturePass":match,"gpuAttributionConfirmed":paidGPU,
+        proof={"verified":paidGPU,"method":"nvml-worker-pid"} if paidGPU else None
+        if not paidGPU:
+            # Never start a second model while the measured persistent process
+            # holds its weights. A device-wide usage delta is NOT attribution.
+            worker.close()
+            proof=trace_public_cuda(binary,packed,inputs[1][1],inputs[1][0],inputs[1][2])
+        return {"mode":"split-vs-embedded","fixturePass":match,"gpuAttributionConfirmed":proof["verified"],"gpuProof":proof,
                 "loadSeconds":worker.load_seconds,
                 "medianPackedWarmSeconds":statistics.median(r["wallSeconds"] for r in rows[1:]),
                 "sameWorkerAllCalls":len(set(r["workerInstance"] for r in rows))==1,

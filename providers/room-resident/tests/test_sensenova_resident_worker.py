@@ -115,6 +115,28 @@ class Durable(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"native exit 13: neutral CUDA allocation failed allocating 512 MiB"):
                 q.qualify(self.fake,"unused","unused","unused",{"questions":{"route":{}}})
 
+    def test_process_scoped_trace_rejects_allocations_transfers_and_api_calls(self):
+        sample='''"Type","Time(%)","Time","Calls","Avg","Min","Max","Name"
+"","%","ms","","ms","ms","ms",""
+"GPU activities","50","18.2","8","1.0","0.1","2.0","void ggml_cuda_op_mul_mat_kernel(...)"
+"GPU activities","20","4.2","4","1.0","0.1","2.0","[CUDA memcpy HtoD]"
+"API calls","30","4.2","4","1.0","0.1","2.0","cudaLaunchKernel"
+'''
+        self.assertEqual(q.kernel_trace_csv(sample,"nvprof")["kernelCalls"],8)
+        self.assertEqual(q.kernel_trace_csv(sample.replace("GPU activities","API calls"),"nvprof")["kernelCalls"],0)
+        nsys='Time (%),Total Time (ns),Instances,Avg (ns),Name\n100,888,4,222,my_kernel\n'
+        self.assertEqual(q.kernel_trace_csv(nsys,"nsys")["kernelCalls"],4)
+
+    def test_fallback_requires_real_inference_and_process_kernel_evidence(self):
+        def native(args,input,capture_output):
+            Path(args[args.index("--log-file")+1]).write_text('Type,Time,Calls,Name\nGPU activities,42,3,ggml_quantized_matmul\n')
+            return type("P",(),{"returncode":0,"stderr":b"","stdout":b'{"ready":true}\n{"answers":{"side":{"choice":"left"}}}\n'})()
+        with patch("shutil.which",side_effect=lambda name:"/usr/bin/nvprof" if name=="nvprof" else None),patch.object(q.subprocess,"run",side_effect=native):
+            proof=q.trace_public_cuda(self.fake,"neutral",q.image(True),"side","left")
+            self.assertTrue(proof["verified"])
+            self.assertEqual(proof["kernelCalls"],3)
+            self.assertFalse(q.trace_public_cuda(self.fake,"neutral",q.image(True),"side","right")["verified"])
+
     def test_cannot_claim_cuda_without_process_attributed_memory(self):
         with patch.object(q,"gpu_snapshot",return_value={"devices":[{"deviceUsedMiB":800}],"workerAllocations":[]}):
             out=q.qualify(self.fake,"neutral","neutral","neutral",{"questions":{"route":{}}})
