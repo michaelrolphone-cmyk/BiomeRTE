@@ -3,6 +3,8 @@ import {drawAdapterRows} from './training.js';
 // appear in the DOM, and leaving a view releases its images and video.
 const $=id=>document.getElementById(id);
 const valid=id=>typeof id==='string' && /^[a-f0-9]{32}$/.test(id);
+// getRandomValues also works on Android's non-secure LAN contexts; randomUUID is secure-context-only.
+export const mediaRequestId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
 const day=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric'});
 const clock=new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'});
 const title=item=>item.variant==='view-capture'?'3D view capture':item.variant==='photorealistic'?(item.pipelineFinal?'Photorealistic '+item.kind:item.actualVideoBackend==='rented-wan'?(item.anchorInferenceVerified?'Wan VACE '+item.referenceMotion+'-anchored video':item.referenceReceipt?'Wan VACE reference-guided video':'Wan video-to-video test'):item.checkpointSteps?'MFLUX checkpoint '+item.checkpointSteps+' test':'MFLUX photorealistic copy'):item.kind==='video'?'Video':item.lens==='front'?'Selfie':'Photo';
@@ -76,13 +78,14 @@ export function transformDetail(job,now=Date.now()/1000){
   if(Number.isFinite(p.etaSeconds)&&job.status==='running')parts.push('~'+Math.ceil(p.etaSeconds/60)+' min remaining');
   if(Number.isFinite(p.nativeDenoiseStep))parts.push('Native window '+(p.nativeWindowStart+1)+'–'+p.nativeWindowEnd+' · step '+p.nativeDenoiseStep);
   if(Number.isFinite(job.remoteComputeCostEstimate))parts.push('Estimated rental compute $'+job.remoteComputeCostEstimate.toFixed(3));
+  if(job.remoteFailure&&!(job.stage||'').includes(job.remoteFailure))parts.push('Rental failure: '+job.remoteFailure);
   if(job.error)parts.push(job.error);
   return parts.join(' · ');
 }
 
 function transformTitle(job){
   const media=job.transformKind==='video'?(job.sampleOneSecond?'Video sample':'Video'):'Photo';
-  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':'Ray-traced');
+  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':job.sourceVariant==='result'?'Photorealistic input':'Ray-traced');
 }
 
 export function mountGallery(api){
@@ -101,6 +104,43 @@ export function mountGallery(api){
 
 
   const sharedLoras=$('media-shared-loras');
+  const photoInference=$('media-photo-inference'),photoSource=$('media-photo-source'),photoBackend=$('media-photo-backend'),photoBackendNote=$('media-photo-backend-note');
+  function photoChoices(item,original=null){
+    const out=[];
+    function add(src,prefix=''){
+      if(!src||src.kind!=='photo'||src.status==='cancelled')return;
+      const variants=mediaVariants(src);
+      if(variants.raw)out.push({id:src.id,variant:'raw',item:src,label:prefix+'Raw shutter preview'});
+      if(src.status==='ready'&&variants.rendered)out.push({id:src.id,variant:'rendered',item:src,label:prefix+'Ray-traced photo'});
+      if(src.status==='ready'&&variants.result)out.push({id:src.id,variant:'result',item:src,label:prefix+'Photorealistic result'});
+    }
+    add(item);if(original&&original.id!==item.id)add(original,'Original — ');
+    return out;
+  }
+  const choiceKey=o=>o.id+':'+o.variant;
+  function currentPhotoChoice(view,item){
+    const options=photoChoices(item,view.originalItem);
+    if(!options.length)return null;
+    const selected=options.find(o=>choiceKey(o)===view.photoChoiceKey)||
+      options.find(o=>o.id===item.id&&o.variant===view.variant)||
+      options.find(o=>o.id===item.id&&o.variant===mainVariant(item))||options[0];
+    view.photoChoiceKey=choiceKey(selected);
+    if(photoSource){
+      const sig=JSON.stringify(options.map(o=>[choiceKey(o),o.label]));
+      if(view.photoChoiceSignature!==sig){view.photoChoiceSignature=sig;photoSource.replaceChildren(...options.map(o=>{const el=document.createElement('option');el.value=choiceKey(o);el.textContent=o.label;return el}))}
+      photoSource.value=view.photoChoiceKey;
+    }
+    return selected;
+  }
+  async function getOriginalPhoto(view,item){
+    if(!photoSource||!valid(item.sourceCaptureId)||item.sourceCaptureId===item.id||view.originalRequested)return;
+    view.originalRequested=true;
+    try{const original=await (await api(mediaPath(item.sourceCaptureId))).json();if(session===view&&original?.id===item.sourceCaptureId){view.originalItem=original;showTransform(view,item)}}
+    catch{} // The current result remains a valid explicit source if its original was deleted.
+  }
+  if(photoSource)photoSource.onchange=()=>{if(session?.item){session.photoChoiceKey=photoSource.value;showTransform(session,session.item)}};
+  if(photoBackend)photoBackend.onchange=()=>{if(session?.item){session.photoBackend=photoBackend.value;showTransform(session,session.item)}};
+
   const adapterPanel=$('media-adapter-panel'),adapterOverride=$('media-adapter-override'),adapterEditor=$('media-adapter-editor'),adapterRows=$('media-adapter-rows'),adapterModel=$('media-adapter-model'),adapterAdd=$('media-adapter-add'),adapterStatus=$('media-adapter-status');
   function drawManualStack(view){
     if(!adapterPanel||session!==view||!view.manualStack)return;
@@ -451,14 +491,18 @@ export function mountGallery(api){
         videoSummary.textContent=(selectedFrames/item.fps).toFixed(2)+' s · '+item.fps+' fps · '+selectedFrames+' frames. '+(view.sampleOneSecond?'First-second sample; original video stays unchanged.':'Converts the entire video.');
       }
     }
-    const variant=isVideo&&hasVideo?videoSource.value:view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(raw?mediaVariants(item).raw:item.status==='ready'&&(mediaVariants(item).rendered||mediaVariants(item).result));
+    const photoChoice=!isVideo&&photoInference?currentPhotoChoice(view,item):null;
+    if(!isVideo&&photoInference)getOriginalPhoto(view,item);
+    const sourceItem=photoChoice?.item||item,variant=isVideo&&hasVideo?videoSource.value:photoChoice?.variant||view.variant,raw=variant==='raw',eligible=hasVideo||item.kind==='photo'&&(photoInference?!!photoChoice:(raw?mediaVariants(item).raw:item.status==='ready'&&(mediaVariants(item).rendered||mediaVariants(item).result)));
+    if(photoInference){photoInference.hidden=isVideo||!eligible;photoBackend.value=view.photoBackend||'local';photoBackendNote.textContent=photoBackend.value==='rented-cuda'?'Paid GPU: selected when you submit. Resident can continue; on native rental failure or shared $1 floor, falls back to Mac.':'Mac is the default. Choose rented GPU before submitting a variation.';}
+
     transform.hidden=!eligible;loraLabel.hidden=!eligible||!!adapterPanel;if(adapterPanel){adapterPanel.hidden=!eligible;if(eligible&&!view.manualStack)loadManualStack(view)}
-    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':'Photorealistic transform of rendered photo');
+    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':variant==='result'?'Photorealistic transform of this result':'Photorealistic transform of rendered photo')+(photoBackend&&photoBackend.value==='rented-cuda'?' on rented GPU':'');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(sharedLoras){sharedLoras.hidden=!eligible;const count=item.sharedImportedLoras?.length||0;sharedLoras.textContent=count+' shared imported LoRA layers · edit in Training.';}
     if(inferenceControls){
-      inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],weightsReady:item.controlOptions?.weightsReady,faceCount:0}:item.controlOptions?.byVariant?.[variant]||item.controlOptions||{available:false};
-      if(isVideo){if(!view.videoControlInitialized){view.videoControlInitialized=true;useControls.checked=false}if(!option.available)useControls.checked=false;}else if(view.controlAvailable!==option.available){view.controlAvailable=option.available;useControls.checked=false}
+      inferenceControls.hidden=!eligible;const option=isVideo?{available:!!vopt[variant+'Controls'],weightsReady:item.controlOptions?.weightsReady,faceCount:0}:sourceItem.controlOptions?.byVariant?.[variant]||sourceItem.controlOptions||{available:false};
+      if(isVideo){if(!view.videoControlInitialized){view.videoControlInitialized=true;useControls.checked=false}if(!option.available)useControls.checked=false;}else if(view.controlAvailable!==option.available||view.controlSource!==sourceItem.id+":"+variant){view.controlAvailable=option.available;view.controlSource=sourceItem.id+":"+variant;useControls.checked=false}
       useControls.disabled=!option.available;depthStrength.disabled=poseStrength.disabled=!option.available||!useControls.checked;
       controlStatus.textContent=option.available?(option.faceCount?'Aligned depth + body pose + '+option.faceCount+' facial landmarks.':'Aligned depth + body pose; this older capture has no dense facial geometry.')+(option.weightsReady?'':' Union weights are installing; guided requests wait.'): 'No aligned pose/depth on this capture. RGB-only.';
       if(isVideo&&hasVideo)controlStatus.textContent=useControls.checked?'Frame-matched depth and pose enabled.':'RGB-only video inference (previous model settings). No ControlNet. Temporal guidance remains adjustable.';
@@ -481,18 +525,18 @@ export function mountGallery(api){
     }
     const opts=item.transformOptions||[],signature=JSON.stringify(opts);
     if(view.optionSignature!==signature){const previous=lora.value;view.optionSignature=signature;lora.replaceChildren();const none=document.createElement('option');none.value='';none.textContent='No LoRA (base model)';lora.append(none);for(const option of opts){const o=document.createElement('option');o.value=option.id;o.textContent=option.label;lora.append(o)}lora.value=opts.some(x=>x.id===previous)?previous:''}
-    const jobs=(item.transformJobs||[]).filter(j=>j.sourceVariant===variant&&(!isVideo||!!j.sampleOneSecond===!!view.sampleOneSecond));
+    const jobs=(sourceItem.transformJobs||[]).filter(j=>j.sourceVariant===variant&&(!isVideo||!!j.sampleOneSecond===!!view.sampleOneSecond));
     const activeJob=jobs.find(transforming),latest=activeJob||jobs[0];
-    transform.disabled=!!activeJob||!!view.requesting;
+    transform.disabled=!!view.requesting||(!photoInference||isVideo)&&!!activeJob;
     const checkpoint=(item.checkpointOptions||[]).find(x=>x.active)||(item.checkpointOptions||[])[0];
     view.checkpointOption=checkpoint;view.transformOptions=opts;updatePromptPreview();checkpointTest.hidden=!checkpoint?.active;checkpointNow.hidden=!checkpoint?.savedSteps;
-    checkpointNow.disabled=checkpointTest.disabled=!!activeJob||!!view.requesting;
+    checkpointNow.disabled=checkpointTest.disabled=!!view.requesting||(!photoInference||isVideo)&&!!activeJob;
     if(checkpoint){const scope=isVideo?(view.sampleOneSecond?' 1-second sample':' full video'):'';checkpointTest.textContent='Test'+scope+' next checkpoint ('+checkpoint.targetSteps+'/'+checkpoint.totalSteps+')';checkpointNow.textContent='Test'+scope+' saved checkpoint now ('+checkpoint.savedSteps+'/'+checkpoint.totalSteps+')'}
     if(transformLocal){
       transformLocal.hidden=!activeJob?.ownerBackendChoicePending;transformLocal.disabled=!!view.requesting;
-      transformLocal.onclick=async()=>{if(!activeJob?.ownerBackendChoicePending||view.requesting)return;view.requesting=true;transformLocal.disabled=true;
-        try{await api(mediaPath(view.id)+'/transform-local',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:activeJob.id})});view.requesting=false;await inspect(view)}
-        catch(e){view.requesting=false;transformLocal.disabled=false;transformStatus.textContent='Local selection not confirmed: '+e.message}
+      transformLocal.onclick=async()=>{if(!activeJob?.ownerBackendChoicePending||view.requesting)return;view.requesting=true;transformLocal.disabled=true;view.actionFeedback='Requesting local Mac inference…';transformStatus.textContent=view.actionFeedback;
+        try{const receipt=await (await api(mediaPath(sourceItem.id)+'/transform-local',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({jobId:activeJob.id})})).json();view.actionFeedback='';view.requesting=false;transformStatus.textContent=receipt.stage;await inspect(view)}
+        catch(e){view.requesting=false;transformLocal.disabled=false;view.actionFeedback='Local selection not confirmed: '+e.message;transformStatus.textContent=view.actionFeedback}
       };
     }
     if(transformRent){
@@ -500,10 +544,12 @@ export function mountGallery(api){
       transformRent.hidden=!rent;transformRent.disabled=!!view.requesting;
       transformRent.title='Paid GPU while the resident continues; on failure or the shared balance floor, returns to local processing.';
       transformRent.onclick=async()=>{if(!rent||view.requesting)return;
-        if(view.rentRequest?.jobId!==activeJob.id)view.rentRequest={jobId:activeJob.id,requestId:crypto.randomUUID().replaceAll('-','')};
-        view.requesting=true;transformRent.disabled=true;
-        try{await api(mediaPath(view.id)+'/transform-rent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(view.rentRequest)});view.rentRequest=null;view.requesting=false;await inspect(view)}
-        catch(e){view.requesting=false;transformRent.disabled=false;transformStatus.textContent='Rental handoff not confirmed: '+e.message}
+        view.requesting=true;transformRent.disabled=true;view.actionFeedback='Requesting rented GPU for this photo…';transformStatus.textContent=view.actionFeedback;
+        try{if(view.rentRequest?.jobId!==activeJob.id)view.rentRequest={jobId:activeJob.id,requestId:mediaRequestId()};
+          const receipt=await (await api(mediaPath(sourceItem.id)+'/transform-rent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(view.rentRequest)})).json();
+          if(receipt.id!==activeJob.id)throw Error('Unexpected rental receipt');
+          view.rentRequest=null;view.actionFeedback='';view.requesting=false;transformStatus.textContent=receipt.stage;await inspect(view)
+        }catch(e){view.requesting=false;transformRent.disabled=false;view.actionFeedback='Rental handoff not confirmed: '+e.message+' — retry uses the same receipt.';transformStatus.textContent=view.actionFeedback}
       };
     }
     const retry=jobs.find(j=>['failed','stopped'].includes(j.status)&&['rented-cuda','rented-wan'].includes(j.videoBackend));
@@ -515,8 +561,8 @@ export function mountGallery(api){
         catch(e){view.requesting=false;transformResume.disabled=false;transformStatus.textContent='Resume not confirmed: '+e.message}
       };
     }
-    transformResult.hidden=!latest?.resultId&&!item.finalCaptureId;
-    transformResult.onclick=()=>{if(latest?.resultId||item.finalCaptureId)open(latest?.resultId||item.finalCaptureId)};
+    transformResult.hidden=!latest?.resultId&&!sourceItem.finalCaptureId;
+    transformResult.onclick=()=>{if(latest?.resultId||sourceItem.finalCaptureId)open(latest?.resultId||sourceItem.finalCaptureId)};
     if(view.requesting)return;
     if(item.pipelineStage==='queued'&&!jobs.some(j=>j.id===item.autoPipelineJob)){
       transformStatus.textContent='Final inference queued with current saved settings.';
@@ -524,6 +570,7 @@ export function mountGallery(api){
       transformStatus.textContent=transformDetail(latest);
     }else if(checkpoint?.active&&checkpoint.backend==='rented')transformStatus.textContent=checkpoint.savedSteps?'Test received checkpoints locally while rented GPU training continues.':'The next checkpoint becomes available when received on the Mac; remote training continues.';else if(checkpoint?.active&&checkpoint.savedSteps)transformStatus.textContent='Test saved checkpoint now: replay '+Math.max(0,checkpoint.completedSteps-checkpoint.savedSteps)+' completed unsaved updates plus any in-progress update when training resumes. Test next checkpoint avoids that replay.';
     else transformStatus.textContent=checkpoint?.active?'Checkpoint tests wait for a saved training boundary, then resume training automatically. Original captures stay unchanged.':'Test only: fixed model, seed and strength. Original captures stay unchanged.';
+    if(view.actionFeedback)transformStatus.textContent+=' · '+view.actionFeedback;
   }
   function updatePromptPreview(){
     if(!promptPreview||!session)return;
@@ -549,7 +596,7 @@ export function mountGallery(api){
   };
   async function submitTransform(checkpointTrain=null,now=false){
     const view=session;if(!view||transform.hidden||view.requesting||(checkpointTrain?(now?checkpointNow.disabled:checkpointTest.disabled):transform.disabled))return;
-    view.requesting=true;transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
+    view.requesting=true;view.actionFeedback='';transform.disabled=checkpointTest.disabled=checkpointNow.disabled=true;
     transformStatus.textContent=checkpointTrain?'Queueing checkpoint test…':'Queueing photorealistic test…';
     const selected=checkpointTrain||adapterPanel?null:lora.value;
     const custom=promptText?promptOverride(view.promptBaseline,promptText.value,promptTrigger.checked):{};
@@ -557,15 +604,16 @@ export function mountGallery(api){
 
 
     if(useControls)Object.assign(custom,{useControls:useControls.checked&&!useControls.disabled,depthStrength:Number(depthStrength.value),poseStrength:Number(poseStrength.value)});
-    const isVideo=view.item?.kind==='video',variant=isVideo?videoSource.value:view.variant;
+    const isVideo=view.item?.kind==='video',choice=!isVideo&&photoInference?currentPhotoChoice(view,view.item):null,variant=isVideo?videoSource.value:choice?.variant||view.variant,sourceId=choice?.id||view.id;
+    if(!isVideo&&photoInference)custom.photoBackend=view.photoBackend||'local';
     if(isVideo){Object.assign(custom,{sampleOneSecond:!!view.sampleOneSecond,temporalStrength:Number(videoTemporal.value),videoBackend:videoBackend?.value||'local'});if(rayFirst&&variant==='raw'&&rayFirst.checked)Object.assign(custom,{rayTraceFirst:true,rayQuality:rayQuality.value,raySamples:Number(raySamples.value),rayScale:Number(rayScale.value)});}
-    const signature=JSON.stringify({selected,checkpointTrain,now,variant,...custom});
-    if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:crypto.randomUUID().replaceAll('-',''),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
+    const signature=JSON.stringify({sourceId,selected,checkpointTrain,now,variant,...custom});
+    if(!view.transformRequest||view.transformRequest.signature!==signature)view.transformRequest={id:mediaRequestId(),lora:selected,checkpointTrain,checkpointNow:now,signature,...custom};
     try{
-      const result=await (await api(mediaPath(view.id)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now,...custom})})).json();
+      const result=await (await api(mediaPath(sourceId)+'/transform',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId:view.transformRequest.id,variant,lora:view.transformRequest.lora||null,checkpointTrain,checkpointNow:now,...custom})})).json();
       if(session!==view)return;
-      view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;await inspect(view);
-    }catch(e){if(session===view)transformStatus.textContent='Request not confirmed. Retry to reuse this receipt. '+e.message}
+      view.transformRequest=null;view.requesting=false;transformStatus.textContent='Test accepted: '+result.stage;if(sourceId!==view.id){open(sourceId,variant);return}await inspect(view);
+    }catch(e){if(session===view){view.actionFeedback='Request not confirmed. Retry to reuse this receipt. '+e.message;transformStatus.textContent=view.actionFeedback}}
     finally{if(session===view){view.requesting=false;if(view.transformRequest)transform.disabled=checkpointTest.disabled=checkpointNow.disabled=false}}
   }
   if(videoTest)for(const el of [videoSource,videoTemporal])el.oninput=()=>{if(session?.item)showTransform(session,session.item)};
@@ -585,7 +633,7 @@ export function mountGallery(api){
     release();
     clearTimeout(listTimer);listTicket++;
     session={id,ticket:0,variant};
-    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;if(transformResume)transformResume.hidden=true;if(transformRent)transformRent.hidden=true;if(transformLocal)transformLocal.hidden=true;transformStatus.textContent='';if(promptPanel)promptPanel.hidden=true;if(sharedLoras)sharedLoras.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
+    checkpointNow.hidden=checkpointTest.hidden=transform.hidden=transformResult.hidden=loraLabel.hidden=true;if(transformResume)transformResume.hidden=true;if(transformRent)transformRent.hidden=true;if(transformLocal)transformLocal.hidden=true;transformStatus.textContent='';if(photoInference)photoInference.hidden=true;if(promptPanel)promptPanel.hidden=true;if(sharedLoras)sharedLoras.hidden=true;if(inferenceControls)inferenceControls.hidden=true;if(videoTest)videoTest.hidden=true;if(deleteButton)deleteButton.hidden=true;if(prioritizeButton)prioritizeButton.hidden=true;
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';

@@ -6,6 +6,7 @@ import vast_compute as vast
 import vast_watchdog as watchdog
 from mflux_jobs import atomic_json,check_id
 import sensenova_repair as repair
+from sensenova_resident_worker import request_shape, persist_receipt, usage_metadata
 
 IMAGE="nvidia/cuda:12.8.1-devel-ubuntu24.04"
 REMOTE="/workspace/sensenova-decision"
@@ -15,7 +16,7 @@ WEIGHT_BYTES=5174340224
 PACKED_MODE="official-embedded-persistent"
 PUBLIC_BUNDLE=("sensenova_remote_bootstrap.sh","sensenova_gguf_pack.py","sensenova_resident_worker.py",
                "sensenova_qualify_worker.py","tests/fixtures/sensenova_public_room_capacity.json",
-               "tests/sensenova_gguf_check.cpp","sensenova_verify.cmake","sensenova_stage.py")
+               "tests/sensenova_gguf_check.cpp","sensenova_verify.cmake","sensenova_stage.py","sensenova_cache.py")
 REPAIRABLE_STAGES={"native-cuda-build","native-verifier-build","pack-and-hash","native-byte-verification",
                    "public-split-vs-packed-qualification","persistent-worker-load"}
 TRANSFER_STAGES={"prerequisites","source-checkout","pinned-model-fetch"}
@@ -231,13 +232,14 @@ def await_explicit_repair(ssh,remote,path,check,wait,save,progress):
             return request["newAttempt"]
         wait(2)
 
-def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress,*,ready=None):
+def supervise(ssh,remote,path,attempt,check,wait,save,progress,setup_progress,*,ready=None,on_ready=None):
     """One lease; successful stage artifacts survive explicitly authorized repairs."""
     while True:
         check()
         try:
             receipt=ready if ready is not None else await_bootstrap(ssh,remote,check,wait,progress,attempt=attempt)
             ready=None
+            if on_ready is not None:on_ready(ssh,receipt)
             save(status="ready",readiness=receipt,reason=None,repairableFailure=None)
             def serving(stage,detail):
                 save(status="ready" if stage=="serving" else "connection-delayed",serviceState=stage,serviceNotice=detail)
@@ -491,7 +493,7 @@ def ensure_renewable_watchdog(lease,instance,ssh,check,wait,progress):
         wait(2)
 
 
-def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None):
+def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,*,ready=None,on_ready=None):
     ssh=transport["ssh"]
     def progress(value):
         if isinstance(value,dict):
@@ -503,7 +505,7 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
     while True:
         try:
             initial=ready;ready=None
-            supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress,ready=initial)
+            supervise(ssh,remote,path,attempt,check,lease.stop.wait,save,progress,setup_progress,ready=initial,**({"on_ready":on_ready} if on_ready is not None else {}))
         except ComputePause:
             # Drain existing requests before closing their shared transport.
             def drained():
@@ -544,15 +546,49 @@ def run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,bas
                     continue
 
 
-def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False):
+def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=10,qualify_persistent=False,migrate_from=None,migration_id=None,min_gpu_ram=None,gpu_names=None,max_rate=None,migration_direct_weights=False):
     """Explicit CLI only; no automatic jobs or automatic rebids."""
     if context_tokens is not None and (type(context_tokens) is not int or context_tokens<1):raise ValueError("Explicit context size must be positive")
     data=Path(data);settings=vast.Settings(data);key=uuid.uuid4().hex
+    from sensenova_migrate import collect,install,qualified,retire_source,session as migration_source
+    migration=None;admission_lock=None;prior_migration=None
+    if migration_direct_weights and migrate_from is None:raise ValueError("Direct pinned weight transfer mode is for explicit migration")
+    if gpu_names is not None and (offer_id is not None or not isinstance(gpu_names,list) or not gpu_names or any(not isinstance(n,str) or not n.strip() for n in gpu_names)):raise ValueError("Choose provider GPU names only for atomic price selection")
+    if max_rate is not None:
+        import math
+        if offer_id is not None or type(max_rate) not in (int,float) or not math.isfinite(max_rate) or max_rate<=0:raise ValueError("Invalid authorized GPU price")
+    if migrate_from is not None:
+        if migration_id is None or (offer_id is None and (gpu_names is None or max_rate is None)) or not qualify_persistent:raise ValueError("Migration needs a durable ID, exact offer or explicitly authorized model/price selection, and full public qualification")
+        old_path,old_state,old_lease=migration_source(data,migrate_from)
+        if context_tokens is not None and context_tokens!=old_state.get("contextTokens"):raise ValueError("Migration cannot silently change the authorized context size")
+        context_tokens=old_state.get("contextTokens");key=check_id(migration_id)
+        if key==migrate_from:raise ValueError("Source and destination session must differ")
+        migration=dict(sourceSession=migrate_from,sourceInstance=old_lease["id"],requestId=key,offerId=offer_id,rate=rate,gpuNames=gpu_names,maxRate=max_rate)
+    elif migration_id is not None:raise ValueError("Migration request ID needs a source session")
     source_manifest,bundle=repair.source_bundle(__file__,PUBLIC_BUNDLE) # committed/pushed bytes, before any rental
     attempt=uuid.uuid4().hex
-    path=sessions(data)/key;path.mkdir(mode=0o700,parents=True)
+    path=sessions(data)/key;path.mkdir(mode=0o700,parents=True,exist_ok=migration is not None)
+    if migration is not None:
+        admission_lock=(path/"migration-admission.lock").open("a+")
+        try:fcntl.flock(admission_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            admission_lock.close();raise ValueError("This migration request is already active") from None
+        if (path/"vast-lease.json").exists():
+            admission_lock.close();raise ValueError("This exact migration already has a rental receipt; no second contract may be created")
+        if (path/"session.json").exists():
+            prior_migration=json.loads((path/"session.json").read_text())
+            if prior_migration.get("migration")!=migration:
+                admission_lock.close();raise ValueError("Migration request identity conflicts")
     profile=session_profile(offer_id,rate,seconds,disk,network)
+    if min_gpu_ram is not None:
+        if type(min_gpu_ram) is not int or min_gpu_ram<8000:raise ValueError("Invalid authorized GPU memory")
+        profile["quotePolicy"]["minGpuRam"]=min_gpu_ram
+    if gpu_names is not None:profile["quotePolicy"]["gpuNames"]=gpu_names
+    if max_rate is not None:profile["quotePolicy"]["maxRate"]=max_rate
     state=dict(id=key,status="starting",profile=profile,contextTokens=context_tokens,modelRevision=MODEL_REV,runtimeRevision=RUNTIME_REV,created=time.time(),sourceManifest=source_manifest,currentAttempt=attempt,retainDiskControl=True)
+    if migration:
+        state["migration"]=migration;state["migrationWeightsMode"]="direct-pinned-download" if migration_direct_weights else "verified-local-cache"
+        if prior_migration:state["migrationPriorStage"]={k:prior_migration[k] for k in ("updated","migrationProgress","migrationWeightsMode","status") if k in prior_migration}
     atomic_json(path/"session.json",state)
     lease=vast.Lease(settings,path)
     def base_check():
@@ -571,6 +607,11 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         state.update(fields,updated=time.time());atomic_json(path/"session.json",state)
     control=ssh=None;transport={}
     try:
+        if migration:
+            save(status="staging-public-cache",setupPhase="Validating public source artifacts before rental admission")
+            def staged(name,n,total):save(setupPhase="Staging verified public cache before rental",migrationProgress=dict(artifact=name,bytes=n,total=total))
+            saved=collect(data,migrate_from,send=send,ssh_args=local_ssh,check=base_check,wait=lease.stop.wait,progress=staged,include_weights=not migration_direct_weights)
+            save(migrationSourceReceipt=saved)
         admitted=lease.create(dict(id=key),profile)
         save(status="leased",gpu=admitted["gpu"],rate=admitted["rate"],quoteId=admitted["quoteId"],quoteDetails=admitted.get("quoteDetails"))
         instance=lease.wait_ready(independent=True)
@@ -595,9 +636,41 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
         save(setupPhase="public session configuration")
         public_setup(ssh,"cd "+remote+" && cat > session-config.json",check,lease.stop.wait,
                      "public session configuration",setup_progress,config)
-        save(setupPhase="public model and runtime bootstrap")
+        save(setupPhase="verified public model/build cache")
+        def cache_progress(name,n,total):save(setupPhase="Uploading public immutable cache",migrationProgress=dict(artifact=name,bytes=n,total=total))
+        restored=install(data,ssh,remote,(lease.read().get("quoteDetails") or {}).get("compute_cap"),send=send,check=check,wait=lease.stop.wait,progress=cache_progress,include_weights=not migration_direct_weights)
+        save(publicCacheRestored=restored,setupPhase="public model and runtime bootstrap")
         transport["ssh"]=ssh
-        run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress)
+        def migrated_ready(current_ssh,receipt):
+            if not migration:
+                if state.get("publicBuildCacheCaptured") or not restored:return
+                # The existing public weight cache was used on this rental.
+                # Cache only the native build missing for this target ABI.
+                save(status="ready",readiness=receipt)
+                try:
+                    saved=collect(data,key,send=send,ssh_args=local_ssh,check=check,wait=lease.stop.wait,progress=cache_progress,include_weights=False)
+                    save(publicBuildCacheCaptured=saved)
+                except (OSError,ValueError,vast.CloudUnavailable) as error:
+                    check();save(migrationCacheNotice="Ready; native public build cache capture pending: "+str(error))
+                return
+            if state.get("migrationQualified"):return
+            proof=json.loads(public_setup(current_ssh,"cd "+shlex.quote(remote)+" && cat qualification.json",check,lease.stop.wait,"verify migration full CUDA qualification",setup_progress))
+            qualified(proof)
+            atomic_json(path/"migration-qualification.json",proof)
+            save(migrationQualified=True,migrationQualification=proof.get("fullArticulationCapacity"))
+            try:
+                retired=retire_source(data,migrate_from,migration["sourceInstance"],key,proof)
+                save(migrationSourceRetirement=retired)
+            except (OSError,ValueError,vast.CloudUnavailable) as error:
+                check();save(migrationSourceRetirementPending=str(error))
+            save(status="ready",readiness=receipt)
+            try:
+                # Capture only a missing compatible public build for future price-selected GPUs.
+                saved=collect(data,key,send=send,ssh_args=local_ssh,check=check,wait=lease.stop.wait,progress=cache_progress,include_weights=False)
+                save(migrationDestinationCache=saved)
+            except (OSError,ValueError,vast.CloudUnavailable) as error:
+                check();save(migrationCacheNotice="Destination is qualified; public build cache capture pending: "+str(error))
+        run_lifecycle(lease,settings,path,state,attempt,remote,control,transport,base_check,check,save,setup_progress,**({"on_ready":migrated_ready} if migration or restored else {}))
     except (KeyboardInterrupt,vast.CloudUnavailable) as exc:
         save(status="stopping",reason=str(exc) or "Owner stopped session")
     except BaseException:
@@ -610,8 +683,12 @@ def start(data,offer_id,rate,seconds=None,context_tokens=None,*,disk=20,network=
                 subprocess.run(ssh[:-1]+["-O","exit",ssh[-1]],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=2)
         if control:
             with contextlib.suppress(OSError):control.cleanup()
-        released=lease.finish()
-        save(status="released" if released else "release-pending",released=released)
+        if migration and lease.read() is None:
+            save(status="migration-blocked",released=False,reason=state.get("reason") or "Public migration failed before rental admission")
+        else:
+            released=lease.finish()
+            save(status="released" if released else "release-pending",released=released)
+        if admission_lock is not None:admission_lock.close()
     return key
 
 def process_record(pid):
@@ -844,6 +921,7 @@ class RemoteDecisionProvider:
     """The same predict(payload) contract as LocalDecisionProvider, through SSH only."""
     def __init__(self,data,session_id):
         self.data=Path(data);self.id=check_id(session_id);self.path=sessions(data)/self.id
+        self.decision_trace_id=uuid.uuid4().hex
     def state(self):
         return json.loads((self.path/"session.json").read_text())
     def predict(self,payload):
@@ -863,12 +941,50 @@ class RemoteDecisionProvider:
         # The payload enters curl on stdin and never appears in a command line,
         # environment, remote file or public HTTP route.
         data=json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
-        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' --data-binary @- http://127.0.0.1:18777/v1/decisions"
+        rid=uuid.uuid4().hex;did=self.decision_trace_id
+        directory=self.path/"inference-receipts"
+        row=dict(schema=1,stage="controller-transport",status="submitted",sessionId=self.id,
+            instanceId=lease.get("id"),attempt=state.get("currentAttempt"),
+            requestId=rid,decisionTraceId=did,startedAt=time.time(),shape=request_shape(payload,len(data)),
+            model=dict(modelRevision=state.get("modelRevision",MODEL_REV),runtimeRevision=state.get("runtimeRevision",RUNTIME_REV),
+                quantization="Q8_0",projector="F16",contextLimit=state.get("contextTokens")))
+        persist_receipt(directory,row)
+        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' -H 'X-Biome-SenseNova-Request-ID: "+rid+"' -H 'X-Biome-SenseNova-Decision-ID: "+did+"' --data-binary @- http://127.0.0.1:18777/v1/decisions"
         start=time.monotonic()
-        result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
-        result.setdefault("transportMetrics",{})["wallSeconds"]=time.monotonic()-start
-        if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
-        return result
+        try:
+            result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
+            result.setdefault("transportMetrics",{}).update(wallSeconds=time.monotonic()-start,
+                requestId=rid,decisionTraceId=did)
+            if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
+            row["status"]="complete";row["usage"]=usage_metadata(result)
+            metrics=result.get("providerMetrics") or {}
+            row["worker"]={k:metrics[k] for k in ("workerInstance","workerPid","sequence","modelLoadSeconds",
+                         "wallSeconds","requestId","decisionTraceId") if k in metrics}
+            if metrics.get("requestId")==rid and metrics.get("decisionTraceId")==did:
+                native=metrics.get("diagnostic") or {}
+                row["nativeReceipt"]={k:native[k] for k in ("stage","status","attempt","shape","nativeAllocator","startupAllocator",
+                    "nativeDiagnostics","nativeError","gpu","inferredAllocation","usage","workerExitCode",
+                    "elapsedSeconds","startedAt","finishedAt","persisted") if k in native}
+            return result
+        except Exception as error:
+            row["status"]="failed";row["errorType"]=type(error).__name__
+            # One read-only metadata receipt lookup; never reissue inference.
+            # The worker may have persisted an OOM while the HTTP response failed.
+            try:
+                remote=REMOTE+"/"+self.id+"/inference-receipts/"+rid+".json"
+                raw=send(ssh,"cat "+shlex.quote(remote),timeout=8,phase="owned inference metadata receipt")
+                receipt=json.loads(raw)
+                if (receipt.get("schema")==1 and receipt.get("sessionId")==self.id and
+                    receipt.get("requestId")==rid and receipt.get("decisionTraceId")==did):
+                    row["nativeReceipt"]={k:receipt[k] for k in ("stage","status","attempt","workerInstance",
+                        "workerPid","sequence","shape","nativeAllocator","startupAllocator","nativeDiagnostics","nativeError",
+                        "gpu","inferredAllocation","usage","workerExitCode","workerExitBeforeClose","failureDisposition","elapsedSeconds","startedAt","finishedAt") if k in receipt}
+            except Exception:row["nativeReceiptUnavailable"]=True
+            raise
+        finally:
+            row["finishedAt"]=time.time();row["elapsedSeconds"]=time.monotonic()-start
+            persist_receipt(directory,row)
+
 
 def shadow_from_service(service,spec):
     """Owner explicitly chooses observations. This function cannot execute actions."""
@@ -900,7 +1016,7 @@ def status(data):
     for f in sessions(data).glob("*/session.json"):
         try:
             j=json.loads(f.read_text())
-            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase","providerState","serviceNotice","retainDiskControl") if k in j}
+            row={k:j[k] for k in ("id","status","gpu","rate","created","updated","readiness","reason","released","currentAttempt","repairableFailure","repairNotice","repairRequestId","serviceState","setupPhase","providerState","serviceNotice","retainDiskControl","migration","migrationWeightsMode","migrationPriorStage","migrationProgress","migrationSourceReceipt","migrationQualified","migrationQualification","migrationSourceRetirement","migrationSourceRetirementPending","publicCacheRestored","publicBuildCacheCaptured","migrationCacheNotice") if k in j}
             receipt=f.parent/"vast-lease.json"
             if receipt.exists():
                 live=json.loads(receipt.read_text())
@@ -916,6 +1032,7 @@ def main():
     selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
+    parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float);parser.add_argument("--migration-direct-weights",action="store_true",help="Reuse only verified public native build; fetch pinned official weights on destination")
     args=parser.parse_args()
     if args.adopt:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
@@ -925,5 +1042,5 @@ def main():
         print(json.dumps(request_compute(args.data,args.pause_compute or args.resume_compute,"stopped" if args.pause_compute else "running")));return
     if (args.offer_id is None)!=(args.rate is None):parser.error("--offer-id and --rate must be specified together")
     signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
-    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent))
+    print(start(args.data,args.offer_id,args.rate,args.seconds,args.context_tokens,qualify_persistent=args.qualify_persistent,migrate_from=args.migrate_from,migration_id=args.migration_id,min_gpu_ram=args.min_gpu_ram,gpu_names=args.gpu_name,max_rate=args.max_rate,migration_direct_weights=args.migration_direct_weights))
 if __name__=="__main__":main()

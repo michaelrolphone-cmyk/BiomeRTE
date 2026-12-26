@@ -618,10 +618,15 @@
         <p id="media-prompt-status" role="status"></p>
       </div>
       <p id="media-used-prompt" hidden></p>
-      <button id="media-transform" hidden>Photorealistic transform</button>
-      <button id="media-checkpoint-now" hidden>Test saved checkpoint now</button>
-      <button id="media-checkpoint-test" hidden>Test next saved training checkpoint</button>
-      <button id="media-transform-local" hidden>Run locally on Mac</button><button id="media-transform-rent" hidden>Run on rented GPU</button><button id="media-transform-resume" hidden>Resume same rented video test</button><button id="media-transform-result" hidden>Open transformed copy</button>
+      <section id="media-photo-inference" hidden>
+        <label>Photo source <select id="media-photo-source"></select></label>
+        <label>Compute backend <select id="media-photo-backend"><option value="local">Mac (local)</option><option value="rented-cuda">Rented GPU (paid)</option></select></label>
+        <p id="media-photo-backend-note">Mac is the default. Choose rented GPU here before starting a new variation.</p>
+      </section>
+      <button type="button" id="media-transform" hidden>Photorealistic transform</button>
+      <button type="button" id="media-checkpoint-now" hidden>Test saved checkpoint now</button>
+      <button type="button" id="media-checkpoint-test" hidden>Test next saved training checkpoint</button>
+      <button type="button" id="media-transform-local" hidden>Run locally on Mac</button><button type="button" id="media-transform-rent" hidden>Run on rented GPU</button><button id="media-transform-resume" hidden>Resume same rented video test</button><button id="media-transform-result" hidden>Open transformed copy</button>
       <button id="media-prioritize" hidden>Move render to front</button>
       <button id="media-retry" hidden>Retry render</button>
       <button id="media-delete" hidden>Delete this photo</button>
