@@ -2103,13 +2103,15 @@ def resident_learning_context(world,context,topic,depth):
         if depth=='critical':
             context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
         if depth=='deep':
+            import native_motion_evidence
+            context['nativeMotionEvidence']=native_motion_evidence.recent(world,capacity//12)
             import resident_experience
             resident_experience.flush(world.db,world.s)
             capacity=context.get('resourceBudget',{}).get('capacity') or 32768
             cursor=(world.s.get('residentMind') or {}).get('experienceCursor',0)
             context['experienceReview']=dict(
                 history=resident_experience.paired_review(world.db,cursor,capacity),
-                purpose='Your deep thought is retrospective learning: examine real experiences and consolidate what worked, failed, or remains uncertain into durable reusable skills. Saving a useful skill or revising an earlier lesson is a real result by itself. Use memory save/revise and the typed experienceRefs field with actual history IDs; related note IDs use links. If no useful lesson is established yet, review_experience with a reflection is a valid learning result. Choose the subject yourself. Do not confuse accepted input with the intended outcome. History groups the actual attempts and corresponding results, including failures and uncertainty. Each record has its original ID for experienceRefs. Pages preserve chronological coverage; remaining records are available in following reviews.',
+                purpose='Your deep thought is retrospective learning: examine real experiences and consolidate what worked, failed, or remains uncertain into durable reusable skills. Saving a useful skill or revising an earlier lesson is a real result by itself. Use memory save/revise and the typed experienceRefs field with actual history IDs; related note IDs use links. If actual measured native motion operation IDs in nativeMotionEvidence support a reusable movement, optionally label them with review_experience.learnMotion; a fitted model is retained only on measured validation. Never infer task/contact success from accepted control alone. No practice is required or scheduled. If no useful lesson is established yet, review_experience with a reflection is a valid learning result. Choose the subject yourself. Do not confuse accepted input with the intended outcome. History groups the actual attempts and corresponding results, including failures and uncertainty. Each record has its original ID for experienceRefs. Pages preserve chronological coverage; remaining records are available in following reviews.',
                 episodes=world.vault.learning_evidence(query),
                 meaning='Compare attempted actions and actual observed results. Input acceptance and historical notes are not proof of the intended effect. A pre-execution rejection is not evidence that a physical input failed. Measurements not reported are unknown. Extract a reusable skill when evidence supports it; save or revise a skill note with actual note IDs in links and retain failures and uncertainty. This evidence is informational, not a task or gate.')
     return context
@@ -3092,6 +3094,14 @@ def loop(service):
                     purpose.resident_event(world.s,dict(kind='media status result',eventId=ticket,thoughtId=ticket,operation=receipt['sourceCaptureId'],action='media_status',observation='Capture '+receipt['receiptStatus']+'; '+receipt['processingStage'],confidence='observed',at=now,mediaReceipt=receipt))
                 elif review_only:
                     thought.update(result='progress assessed' if decision.get('action')=='review_progress' else 'experience reviewed',feedback='Cognitive review completed; no physical action needed.')
+                    proposal=decision.get('learnMotion') if decision.get('action')=='review_experience' else None
+                    if proposal:
+                        import native_motion_learning
+                        model=native_motion_learning.train(world,proposal['label'],proposal['operationIds'])
+                        thought['motionLearning']=model
+                        purpose.resident_event(world.s,dict(kind='native motion learning result',thoughtId=ticket,
+                            observation=model['status'],confidence='measured training result',at=now,motionLearning=model))
+
                 elif memory_only:
                     result=world.vault.apply(note_decision,now)
                     import resident_experience

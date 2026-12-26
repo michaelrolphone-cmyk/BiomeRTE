@@ -1918,8 +1918,8 @@ async function mount(){
     if(!s.fitMotion&&start-lastSense<180)return;
     sensing=true;
     try{
-      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s);
-      if(!reading&&!hair&&!tool)return;
+      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s));
+      if(!reading&&!hair&&!tool&&!articulation)return;
       if(reading?.motorReport){
         const visual=vision.take(s);
         if(visual)reading.motorReport.visual=visual;
@@ -1927,7 +1927,7 @@ async function mount(){
       lastSense=start;
       await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...reading,hair,tool,clock:s.clock,revision:s.roomRevision,
+        body:JSON.stringify({...reading,hair,tool,articulation,clock:s.clock,revision:s.roomRevision,
           outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
     }catch(e){
       // A new sample supersedes this one. Never retry a previous pose.
@@ -2139,7 +2139,7 @@ async function mount(){
     try{
       await nextState();if(await dress()===false)return;
       replay.expire(s.observer?.id,performance.now());
-      if(s.silk&&drawn!==s&&(!s.paused||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())&&(!capturing||s.fitMotion||s.fitDelta||s.fabric||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())){
+      if(s.silk&&drawn!==s&&(!s.paused||s.directArticulation||s.directExpression||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())&&(!capturing||s.fitMotion||s.fitDelta||s.fabric||s.directArticulation||s.directExpression||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())){
         advance();
       }
       void sense(start);void senseQuilt();
@@ -2152,7 +2152,7 @@ async function mount(){
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
     const next=s.observer ? start+100 : lastPhone+cadence;
-    const quiltActive=room.quiltPhysics.awake()||s.fabricOperation,contactActive=quiltActive||s.toolContact;
+    const quiltActive=room.quiltPhysics.awake()||s.fabricOperation,contactActive=quiltActive||s.toolContact||s.directArticulation||s.directExpression;
     const physics=s.silk&&(!s.paused||contactActive)?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric||contactActive?50:active?85:180):Infinity;
     // Do not solve more full-body poses while a frame is being encoded.
     // A drag or autonomous adjustment keeps its independent physics clock.

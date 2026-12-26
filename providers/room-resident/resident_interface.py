@@ -47,7 +47,8 @@ ROOM_EFFECTS={
     'express':('Change facial expression or specified face channels only.','Expression/face channels change; no other action occurs.'),
     'apply':('Apply the selected makeup or custom layer.','Makeup layer/appearance changes.'),
     'remove':('Remove makeup.','Makeup appearance changes.'),
-    'pose':('Perform the named pose or custom joint arrangement.','Body pose changes.'),
+    'learned_motion':('Use an explicitly learned native fitted motion model in the present body pose. It evaluates its weights using actual measured sensory state, not a recorded movement script.','Measured applied controls, current sensory domain, physical constraints and resulting effect.'),
+    'pose':('Named performance or custom direct articulation of any native joint axis in the current posture. Custom preserves untouched axes and respects physical contact; no forced stand or phone release.','Measured actual body geometry, admitted joint controls and contact constraints.'),
     'dance':('Perform the selected learned or built-in dance.','Motion plays and completion is reported.'),
     'practice':('Perform and practice the selected pose.','Pose and practice result.'),
     'routine':('Perform the selected sequence of movements.','Motion sequence and completion result.'),
@@ -145,7 +146,8 @@ def schema(available,observation):
         elif action=='room_read':
             add(action)
         elif action=='review_experience':
-            add(action,(),{'reflection':{'type':'string','description':'Evidence-based conclusion, or why the current evidence does not support a reusable lesson yet.'}},['reflection'])
+            add(action,(),{'reflection':{'type':'string','description':'Evidence-based conclusion, or why the current evidence does not support a reusable lesson yet.'},
+                           'learnMotion':obj({'label':STR,'operationIds':{'type':'array','minItems':1,'items':STR}},['label','operationIds'])},['reflection'])
         elif action=='review_progress':
             add(action,(),{'reflection':{'type':'string','description':'Candid assessment of intended outcome versus observed effects, whether the approach is useful, and any alternative worth considering. It is advice, not an instruction.'}},['reflection'])
         elif action=='memory':
@@ -158,14 +160,16 @@ def schema(available,observation):
         elif action=='express':
             channels=look['faceChannels']['properties']
             face=obj({'channel':enum(channels),'value':{'type':'number'}},['channel','value'])
-            add(action,targets,{'expressionStrength':look['expressionStrength'],'faceChannels':{'type':'array','items':face}},dynamic_target=True)
+            for target in targets:
+                add(action,[target],{'expressionStrength':look['expressionStrength'],'faceChannels':{'type':'array','items':face,'minItems':1}},())
         elif action in ('apply','remove'):
             areas=look['makeupLayers']['properties']
             layer=obj({'area':enum(areas),'color':STR,'amount':{'type':'number','minimum':0,'maximum':1}},['area','color','amount'])
             add(action,targets,{'makeupLayers':{'type':'array','items':layer}},dynamic_target=bool(targets))
         elif action=='pose':
             joints=obj({'joint':enum(performance.JOINT_SCHEMA['properties']),'angles':{'type':'array','items':{'type':'number'}}},['joint','angles'])
-            add(action,targets,{'seconds':INT,'joints':ref('joints',{'type':'array','items':joints})},dynamic_target=True)
+            for target in targets:
+                add(action,[target],{'seconds':INT,'joints':ref('joints',{'type':'array','items':joints,'minItems':1})},('joints',) if target=='custom' else ())
         elif action=='explore':
             for target in targets:
                 args={'name':STR,'base':STR}
@@ -253,7 +257,10 @@ def decode(decision):
     operation=result.pop('operation',None)
     if isinstance(operation,dict):result.update(operation)
     for key,name,value in (('faceChannels','channel','value'),('joints','joint','angles')):
-        if isinstance(result.get(key),list):result[key]={item[name]:item[value] for item in result[key]}
+        if isinstance(result.get(key),list):
+            rows=result[key];mapped={item[name]:item[value] for item in rows}
+            if len(mapped)!=len(rows):raise ValueError('Duplicate native control edit')
+            result[key]=mapped
     if isinstance(result.get('makeupLayers'),list):
         result['makeupLayers']={item['area']:{'color':item['color'],'amount':item['amount']} for item in result['makeupLayers']}
     result.setdefault('target','')

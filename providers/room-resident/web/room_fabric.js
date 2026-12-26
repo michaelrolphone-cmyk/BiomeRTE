@@ -123,7 +123,11 @@ export function box(id,center,size,yaw=0){
  const cs=C(yaw),sn=S(yaw),half=size.map(n=>n*.5+SKIN);
  const hw=half[0]*Math.abs(cs)+half[2]*Math.abs(sn),hd=half[2]*Math.abs(cs)+half[0]*Math.abs(sn);
  const bounds=new T.Box3(V(center[0]-hw,center[1]-half[1],center[2]-hd),V(center[0]+hw,center[1]+half[1],center[2]+hd));
- return {id,bounds,project(p,prev){
+ function distance(p){
+   const x=p.x-center[0],z=p.z-center[2],q=[Math.abs(x*cs-z*sn)-half[0],Math.abs(p.y-center[1])-half[1],Math.abs(x*sn+z*cs)-half[2]];
+   return Math.hypot(...q.map(v=>Math.max(0,v)))+Math.min(0,Math.max(...q));
+ }
+ return {id,bounds,distance,project(p,prev){
    const x=p.x-center[0],z=p.z-center[2],q=[x*cs-z*sn,p.y-center[1],x*sn+z*cs];
    const depth=half.map((v,k)=>v-Math.abs(q[k]));
    const dx=prev.x-center[0],dz=prev.z-center[2],old=[dx*cs-dz*sn,prev.y-center[1],dx*sn+dz*cs];
@@ -181,6 +185,13 @@ export function authoredCollider(id,pivot,parts){
     pivot.updateWorldMatrix(true,false);if(cold||!last.equals(pivot.matrixWorld)){
       last.copy(pivot.matrixWorld);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
     }return this;
+ },distance(p){
+    aa.copy(p).applyMatrix4(inverse);let nearest=Infinity;
+    for(const shape of components){
+      if(shape.bounds.distanceToPoint(aa)>Math.max(0,nearest))continue;
+      nearest=Math.min(nearest,shape.distance(aa));
+    }
+    return nearest;
  },project(p,prev){
     aa.copy(p).applyMatrix4(inverse);bb.copy(prev).applyMatrix4(inverse);let hit=false;
     for(const shape of components){

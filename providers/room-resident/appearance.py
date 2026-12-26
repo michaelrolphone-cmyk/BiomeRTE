@@ -53,6 +53,8 @@ def receive(world, data, now, source='renderer'):
     # first solver's grip. Viewer input cancels the reach before this point.
     if world.fit.motion and prior and prior != source:
         return False
+    import articulation
+    articulation_ok=source=='renderer' and articulation.receive(world,data.get('articulation'),now,clock)
     if 'motorReport' in data:
         if s['paused'] and not action.get('manualRoomCommand'):return False
         with world.db:
@@ -101,7 +103,7 @@ def receive(world, data, now, source='renderer'):
             or (getattr(world,'hair_revision',None)==s['roomRevision']
                 and (clock < getattr(world,'hair_clock',-1) or
                      not s['paused'] and clock==getattr(world,'hair_clock',-1)))):
-        return cloth or tool_ok
+        return cloth or tool_ok or articulation_ok
     world.hair_clock = clock
     world.hair_revision=s['roomRevision']
     world.hair_at = now - max(0., lag)
@@ -140,7 +142,7 @@ def geometry(world, now):
     state = sample(world.s, now)
     keys = ('silk clock roomRevision outfit hair hairSet hairMotion makeup action actionId target progress '
             'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
-            'grip touch lens captureKind joints motionTrack sequence paused motor').split()
+            'grip touch lens captureKind joints jointOffsets directArticulation directExpression policyGeneration motionTrack sequence paused motor').split()
     pose = {k: state[k] for k in keys if k in state}
     if world.fit.motion:
         pose['fitMotion'] = world.fit.sample(now)

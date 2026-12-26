@@ -12,6 +12,8 @@ import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
 import {garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
+import * as direct from './articulation.js';
+import {measureTactile} from './body_tactile.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -688,6 +690,7 @@ export function buildBody(scene,{preview=false}={}) {
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
     toolSense(state){return rig?.toolSense?.(state)??null},
+    articulationSense(state,shapes){return rig?.articulationSense?.(state,shapes)??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1050,7 +1053,7 @@ async function bindPortrait(gltf,physics,kit){
   const refreshHair=preparePortraitHair(kit,model,list,facial);
   const fabric=garmentControls(kit,sim);
 
-  let currentHair,previousTime,currentLayers,previousChange,previousProgress;
+  let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
     if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
     // Ambient indoor airflow is zero. The native simulation remains
@@ -1087,7 +1090,8 @@ async function bindPortrait(gltf,physics,kit){
     skin.apply(body,makeup,phone,hold,tap);
     const {action,target}=state, t=clamp(state.progress||0);
     const policy=state.motor?.pose;
-    const pose=!policy&&action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
+    const directActive=!!state.directArticulation||Object.keys(state.jointOffsets||{}).length>0;
+    const pose=!state.directArticulation&&!policy&&action==='pose'?smooth(.04,.28,t)*(1-smooth(.72,.96,t)):0;
     const motion=!policy&&action==='dance'?smooth(0,.06,t)*(1-smooth(.94,1,t)):0;
     const frame=target==='Steps'?300+239*t:299*t;
     if(motion)dance(frame,motion);
@@ -1167,7 +1171,7 @@ async function bindPortrait(gltf,physics,kit){
     // Preserve the actual actor transform before the private rig enters
     // its local physics frame. Tool geometry belongs to the room frame.
     let physicalModelMatrix;
-    if(state.toolContact){model.updateWorldMatrix(true,false);physicalModelMatrix=model.matrixWorld.clone();}
+    if(directActive||state.toolContact){model.updateWorldMatrix(true,false);physicalModelMatrix=model.matrixWorld.clone();}
     const auto=model.matrixWorldAutoUpdate;
     if(fabric){
       model.matrixWorldAutoUpdate=false;
@@ -1180,11 +1184,48 @@ async function bindPortrait(gltf,physics,kit){
       // Ballistic height is measured in the room, independent of body size.
       if(training?.flight)training.flight/=portraitScale;
       articulate(body.limbs.map(l=>l.contact).filter(Boolean),edits);
-      editor.apply();
-      if(motion||pose)ground(joints,pose);
-      // Preserve a planted hand through the shoulder-separation pass.
+      // Preserve planted/gripping hands through the native shoulder solver.
       sim.contact=!(training||state.grip||hold||tap||hairState.action==='groom'||['pick_up','put_down','switch_lamp','adjust','change','apply','remove','open_closet','close_closet'].includes(action));
-      sim.pose(dt,reset,coat);
+      let controlPlan,measuredSupport,basePhoneHand;
+      if(directActive){
+        const native=direct.copyControls(edits);
+        const initial=Object.values(joints).filter(b=>b?.isObject3D).map(b=>[b,b.position.clone(),b.quaternion.clone()]);
+        const rotations=Object.fromEntries(Object.entries(joints).filter(([,b])=>b?.isObject3D).map(([k,b])=>[k,b.quaternion.clone()]));
+        controlPlan=direct.controls(state,segments,body,hold,tap,policy,training);
+        direct.jointLimits(controlPlan,rotations,segments);
+        const grounding=state.posture==='standing'&&!state.moving&&!['sit','lie','stand'].includes(action)&&!training&&!policy;
+        // Solve the actual native rig at the physically supported baseline
+        // and candidate. No trial ever advances the tissue/cloth integrator.
+        const matrix=fabric?physicalModelMatrix:new T.Matrix4();
+        const solve=fraction=>{
+          for(const [b,p,q] of initial)setPose(b,p,q);
+          direct.applyControls(editor,native,controlPlan,segments,fraction);
+          editor.apply();
+          if(motion||pose||grounding)ground(joints,grounding?1:pose);
+          sim.pose(dt,reset,coat);
+          return direct.supportGeometry(joints,matrix,state);
+        };
+        const baseline=solve(0);
+        if(controlPlan.mobilePhone)basePhoneHand=matrix.clone().multiply(joints.HandL.matrixWorld);
+        const fit=direct.fitSupport(solve,baseline,solve(1),controlPlan,joints);
+        measuredSupport=fit.geometry;
+        direct.limited(controlPlan,native,editor,fit.fraction);
+        if(basePhoneHand){
+          // A held handset follows the actual solved hand as a rigid body,
+          // retaining its established grip frame, both lenses and display.
+          phone.updateWorldMatrix(true,false);
+          const worldHand=matrix.clone().multiply(joints.HandL.matrixWorld);
+          const moved=worldHand.multiply(basePhoneHand.invert()).multiply(phone.matrixWorld);
+          phone.parent.updateWorldMatrix(true,false);
+          moved.premultiply(phone.parent.matrixWorld.clone().invert()).decompose(phone.position,phone.quaternion,phone.scale);
+          phone.updateMatrixWorld(true);
+        }
+      }else{
+        editor.apply();
+        if(motion||pose)ground(joints,pose);
+        sim.pose(dt,reset,coat);
+      }
+
       if(training)plantTrack(training,sim);
       if(state.fitMotion&&fabric){
         // Apply a short reach to the solved pose. This leaves the gait,
@@ -1219,6 +1260,18 @@ async function bindPortrait(gltf,physics,kit){
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];
       }
       fabric?.finish(state,t,dt,readings);
+      // After native integration, measure true rig geometry; do not report
+      // the numerical command as if it were the resulting physical pose.
+      articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,
+        requested:controlPlan?.requested||{},applied:controlPlan?.applied||{},
+        constraints:controlPlan?.constraints||{},measuredSupport,
+        nativeControls:direct.copyControls(edits),face:kit.sampleRoomFace?.(look)?.values||{},
+        nativeFlex:Object.fromEntries(['L','R'].flatMap((s,i)=>[['Forearm'+s,0,i,4,135],['Shin'+s,2,2+i,0,92]].map(([k,j,o,lo,hi])=>{
+          const raw=editor.rig?.save?.[i*3+j]?.[1],offset=editor.rig?.offsets?.[o];
+          if(!raw||!Number.isFinite(offset))return [k,null];
+          const a=raw.angleTo(Q())*180/PI;return [k,offset?T.MathUtils.clamp(a+offset,lo,hi):a];
+        })))};
+
     }finally{
       if(fabric){
         model.matrixWorldAutoUpdate=auto;
@@ -1252,5 +1305,25 @@ async function bindPortrait(gltf,physics,kit){
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
   return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
-    toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null})};
+    toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
+     articulationSense:(state,shapes)=>{
+       if(!articulationReading)return null;
+       const {measuredSupport,...reading}=articulationReading,geometry=direct.geometry(joints,skin.poseJoints);
+       const support=measuredSupport||direct.supportGeometry(joints,new T.Matrix4(),state);
+       const landmarks={};let surface=null;
+       model.traverseVisible(o=>{if(o.isMesh&&o.material?.name==='Silk face.png'&&o.geometry?.attributes.position?.count>=468)surface=o;});
+       // Browser's enrolled refined facial mesh replaces the original
+       // expression surface. Never measure an invisible ghost receiver.
+       if(!surface&&face.visible&&face.geometry.attributes.position.count>=468)surface=face;
+       if(surface){
+         surface.updateWorldMatrix(true,false);
+         const toHead=joints.Head.matrixWorld.clone().invert();
+         for(let i=0;i<468;i++)landmarks[i]=surface.getVertexPosition(i,V()).applyMatrix4(surface.matrixWorld).applyMatrix4(toHead).toArray();
+       }
+       return {...reading,...geometry,localPelvis:joints.Pelvis.position.toArray(),
+         faceLandmarks:landmarks,objectPoses:state.objects||{},support:direct.supportReceipt(support),
+         environment:shapes?direct.environmentReading(geometry.positions,shapes):null,tactile:measureTactile(sim,joints,model.parent)};
+     }};
+
+
 }

@@ -96,7 +96,7 @@ def attempted_context(observation,decision):
 def state_facts(s):
     # World.begin/finish supply raw state. Its object map contains only pose
     # overrides. "placement" is supplied separately by some observations.
-    return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw',
+    return {k:deepcopy(s[k]) for k in ('posture','phoneHeld','lamp','closetOpen','x','z','yaw','jointOffsets',
             'phoneLocation','ringLight','placement','objects','energy','outfit','hair','hairSet','makeup') if k in s}
 
 

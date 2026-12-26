@@ -12,6 +12,7 @@ from copy import deepcopy
 from datetime import datetime
 
 import performance
+import articulation
 import appearance
 import comfort
 import grasp
@@ -123,6 +124,10 @@ def _physical(s,online=True,render=True):
             a.update(photo=['front','rear'],video=['front','rear'])
     if s.get('priorStyle'): a['style_room'].append('previous')
     a.update(room_fabric.choices(s))
+    if s.get('silk'):
+        a['pose']=['custom']
+        labels=articulation.learned_names(s)
+        if labels:a['learned_motion']=labels
     if s['posture']=='lying':
         if s['phoneHeld']:
             a.pop('sleep',None)
@@ -278,7 +283,7 @@ def _routine(s,decision,now):
         elif k in ('pick_up','put_down'): approach('phone')
         elif k in ('move_object','tool_contact'): approach(target)
         elif k=='dance' or k in PRACTICE: go('rug')
-        elif k=='pose' and 'pose' not in _physical(sim): go('mirror')
+        elif k=='pose' and target not in _physical(sim).get('pose',[]): go('mirror')
         add(decision)
         if k=='change' and not s['closetOpen']: add(dict(action='close_closet'))
         if s['phoneHeld'] and k!='put_down' and not (k=='move_object' and target=='phone'):
@@ -310,6 +315,15 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
     routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','ring_light',*PRACTICE,*HANDS))
     cloth_carry=k=='move_object' and arg=='quilt' and bool(s.get('silk'))
+    if k=='learned_motion':
+        plan=articulation.policy_plan(s,arg)
+        return dict(id=uuid.uuid4().hex,action=k,target=arg,text='',attach=False,start=now,
+                    duration=plan['duration'],poses=[],issued=False,through=0,learnedMotion=plan)
+    direct_pose=k=='pose' and s.get('silk') and (arg=='custom' or 'joints' in decision)
+    if direct_pose:
+        plan=articulation.plan(s,decision)
+        return dict(id=uuid.uuid4().hex,action=k,target=arg,text='',attach=False,start=now,
+                    duration=plan['duration'],poses=[],issued=False,through=0,articulationPlan=plan)
     if not _direct and s.get('portrait') and routine and not cloth_carry:
         return _routine(s,decision,now)
     dur=DURATION.get(k,0)
@@ -324,6 +338,8 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
             if k=='remove': patch['makeupStrokes']=[]
             if 'makeupLayers' in decision: patch['makeupLayers']=decision['makeupLayers']
         style['lookTarget']=appearance_patch(s,patch)
+        if k=='express' and arg=='custom' and decision.get('faceChannels'):
+            style['facePlan']=deepcopy(decision['faceChannels'])
     if k in room_fabric.ACTIONS or cloth_carry:
         dur,cmd=room_fabric.plan(s,decision)
         poses=room_fabric.approach(s,cmd)
@@ -452,6 +468,7 @@ def sample(s,now):
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
     result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
+    result.pop('lastArticulation',None)
     result['roomInventoryVersion']='college-v1'
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
@@ -482,7 +499,18 @@ def sample(s,now):
     if 'lookTarget' in a:
         result.update({k+'Target':deepcopy(v) for k,v in a['lookTarget'].items()})
     elapsed=max(0,now-a['start'])
-    result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=min(1,elapsed/a['duration']))
+    result.update(action=a['action'],target=a['target'],actionId=a['id'],progress=1. if now>=a['start']+a['duration'] else min(1,elapsed/a['duration']))
+    if a.get('articulationPlan'):
+        result.update(jointOffsets=articulation.sample(a['articulationPlan'],result['progress']),directArticulation=True)
+    if a.get('learnedMotion'):
+        prediction=articulation.policy_proposal(s,a,result['progress'])
+        result.update(jointOffsets=prediction['jointOffsets'],directArticulation=True,
+                      policyGeneration=a.get('policyGeneration'),policyStatus=prediction['status'])
+        if prediction.get('faceChannels'):
+            result.update(expression='Rest',expressionStrength=1.,
+                          faceChannels={**a['learnedMotion']['faceOrigin'],**prediction['faceChannels']})
+
+    if a.get('facePlan'):result['directExpression']=True
     if a.get('directRoom'):result['directRoom']=True
     if 'groom' in a:
         result['hairMotion']=dict(target=a['groom'],progress=min(1.,elapsed/DURATION['groom']))
@@ -536,6 +564,8 @@ def reduce_motion(s,now):
         if t in ('mount','unmount'): s['phoneHeld']=t=='unmount'
     if 'grasp' in a:
         if not grasp.finish(s,a['grasp']): return k+' failed'
+    if a.get('articulationPlan'):articulation.finish(s,a)
+    if a.get('learnedMotion'):articulation.finish_policy(s,a)
     if 'repertoire' in a: s['repertoire']=a['repertoire']
     if k=='prefer_fit':
         s.setdefault('fitPreferences',{}).setdefault(s['outfit'],{})[t]=a['fitGoal']
@@ -1066,6 +1096,12 @@ class World:
                     raise ValueError('Current measured contact surface is unavailable or not compatible with this tool')
                 d=dict(d,_toolSurface=deepcopy(self.tool_sites[surface]))
             a=motion(s,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            if a.get('learnedMotion'):
+                reading=articulation.observed(self,now)
+                if reading.get('status')!='measured':raise ValueError('Current measured native body is not available for the learned model')
+                a.update(policyObservation=reading,policyGeneration=0)
+                proposal=articulation.policy_proposal(s,a,0.)
+                if not proposal['valid']:raise ValueError(proposal['status'])
             if pending_phone:a['requiresPhoneHeld']=True
             if not resident and manual_room_command is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
@@ -1224,6 +1260,8 @@ class World:
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
+        if error and a.get('articulationPlan'):articulation.interrupt(s,a,getattr(self,'articulation_observation',None))
+        if error and a.get('learnedMotion'):articulation.finish_policy(s,a,getattr(self,'articulation_observation',None))
         motor.finish(s,a,error)
         previous_read=s['readThrough']
         if a['action']=='change':
@@ -1261,6 +1299,19 @@ class World:
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']
             self.frame_seen=self.frame_action=None
+        pose_receipt=s.get('lastArticulation') if (a.get('articulationPlan') or a.get('learnedMotion')) and a.get('articulationReceipt') else None
+        face_receipt=a.get('faceReceipt')
+        if face_receipt:
+            s['roomRevision']=a['id'];self.frame_seen=self.frame_action=None
+            if not face_receipt['requestedControlsReached'] and not error:
+                error='Measured face channels differed from specified target; inspect actual expression and controls'
+                s['last']=error
+        if pose_receipt and not pose_receipt.get('requestedControlsReached') and not error:
+            error='Measured native joint motion was constrained; inspect applied controls and geometry'
+            s['last']=error
+        if pose_receipt:
+            s['roomRevision']=a['id']
+            self.frame_seen=self.frame_action=None
         tool_receipt=None
         if a['action']=='tool_contact':
             evidence=getattr(self,'observed_tool_contact',None) or {}
@@ -1276,9 +1327,14 @@ class World:
         # browse". Bind workflow completion to the same durable ID instead.
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
+        if pose_receipt is not None:s['lastOutcome']['articulation']=deepcopy(pose_receipt)
+        if face_receipt is not None:s['lastOutcome']['face']=deepcopy(face_receipt)
         if tool_receipt is not None:s['lastOutcome']['toolContact']=tool_receipt
         if a.get('fabricReceipt') and a['fabricReceipt'].get('contactDiagnostic'):
             s['lastOutcome']['fabricContact']=deepcopy(a['fabricReceipt']['contactDiagnostic'])
+        import native_motion_evidence
+        measured=native_motion_evidence.finalize(self,a,now,error)
+        if measured:s['lastOutcome']['nativeMotionEvidence']=measured
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
         if a.get('autonomousResident') and a['action']=='phone':
             s['lastOutcome']['meaning']=('not executed' if a.get('notExecuted') else 'input outcome unknown' if a.get('outcomeUncertain') else 'input reported failure' if error else 'input accepted; intended effect not established')
@@ -1339,6 +1395,7 @@ class World:
                 worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
                 observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now)
             if s['lastOutcome'].get('fabricContact'):result_event['fabricContact']=deepcopy(s['lastOutcome']['fabricContact'])
+            if measured:result_event['nativeMotionEvidence']=measured
             if a.get('novaOrigin'):
                 import resident_nova
                 resident_nova.completed(self,a,result_event)
@@ -1510,8 +1567,17 @@ class World:
                     if m.get('failed') or now-a['start']-m.get('last',m['offset'])>45:
                         self.finish(now,m.get('failed','Lost clothing contact feedback'))
                     return
+            if a and a.get('policyFailure'):
+                self.finish(now,'Learned native model: '+a['policyFailure']);return
             if a and now>=a['start']+a['duration']:
-                if a.get('fabricOperation'):
+                if a.get('articulationPlan') or a.get('learnedMotion'):
+                    # Success requires actual renderer measurement of final pose.
+                    if not a.get('articulationReceipt'):return
+                    self.finish(now)
+                elif a.get('facePlan'):
+                    if not a.get('faceReceipt'):return
+                    self.finish(now)
+                elif a.get('fabricOperation'):
                     # The renderer owns garment and bedding contact. Never mark
                     # a move complete solely because the reach animation ended.
                     receipt=a.get('fabricReceipt')
@@ -2006,7 +2072,8 @@ class World:
             return dict(clothingFit=self.fit.observe(self.s,now),hairFit=appearance.hair(self,now),
                         toolContactSurfaces=observed,
                         toolSurfaceObservations={k:dict(kind=row['kind'],start=row['points'][0],end=row['points'][-1],sampleCount=len(row['points'])) for k,row in getattr(self,'tool_sites',{}).items()} if observed else {},
-                        lastToolContact=deepcopy(getattr(self,'observed_tool_contact',None)))
+                        lastToolContact=deepcopy(getattr(self,'observed_tool_contact',None)),
+                         articulation=articulation.observed(self,now))
 
     def observe(self,now):
         with self.lock:

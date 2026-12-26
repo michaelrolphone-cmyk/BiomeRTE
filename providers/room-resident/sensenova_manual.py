@@ -12,10 +12,10 @@ import sensenova_spatial as spatial
 OUTSIDE={"phone","phone_result","read","text","room_read","room_message","memory",
          "review_experience","review_progress","decision_assist","photo","video","media_status"}
 BODY=("x","z","yaw","distance","posture","energy","outfit","hair","hairSet","makeup","makeupLayers",
-      "expression","expressionStrength","faceChannels","joints","jointAngles","pose","phoneHeld",
+      "expression","expressionStrength","faceChannels","joints","jointAngles","jointOffsets","pose","phoneHeld",
       "phoneLocation","phoneAccess","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
 GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLayers","expression",
-          "faceChannels","joints","jointAngles","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
+          "faceChannels","joints","jointAngles","jointOffsets","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
 TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","error"}
 
 def is_room_action(action):
@@ -64,7 +64,9 @@ def capture(service,now=None):
         observed=world.snapshot(now,room_only=True);measured=facts(world,now,observed);available=observed["available"]
         metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":getattr(service,"eye_at",None)}
         if isinstance(metadata["observedAt"],(int,float)):metadata["ageSeconds"]=max(0,now-metadata["observedAt"])
-        telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":measured["appearance"],
+        import articulation
+        model_appearance=dict(measured['appearance'],articulation=articulation.model_view(measured['appearance'].get('articulation')))
+        telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":model_appearance,
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available)}
         return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
                 "nativeObservation":{k:observed[k] for k in ("lipRig","toolContactSurfaces") if k in observed},
@@ -223,6 +225,22 @@ def select(provider,snapshot,goal,arguments=None):
         if field in ("action","target"):continue
         if field in supplied:
             _validate(supplied[field],description,defs);operation[field]=supplied[field];continue
+        if action=="pose" and operation.get("target")=="custom" and field=="joints":
+            import pose_grounding
+            values=pose_grounding.select(snapshot,prefix+goal,
+                lambda question,options:choose(provider,snapshot,question,[_option(value,label) for value,label in options],stages),
+                lambda question,image,metadata:_ground(provider,snapshot,question,image,metadata,stages))
+            if not values:return None,stages
+            operation[field]=values
+            continue
+        if action=='express' and operation.get('target')=='custom' and field=='faceChannels':
+            import face_grounding
+            values=face_grounding.select(snapshot,prefix+goal,
+                lambda question,options:choose(provider,snapshot,question,[_option(value,label) for value,label in options],stages),
+                lambda question,image,metadata:_ground(provider,snapshot,question,image,metadata,stages))
+            if not values:return None,stages
+            operation[field]=values
+            continue
         values=description.get("enum")
         if (field=='point' and action=='grasp_fabric') or (field=='destination' and action=='move_fabric'):
             import fabric_grounding
@@ -273,7 +291,18 @@ def run(service,key,provider):
         row=status(world,key);snapshot=capture(service)
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
-            snapshot["telemetry"]["previousManualEffect"]={k:prior.get(k) for k in ("selected","actualResult","changes","outcome","meaning","placementFeedback")}
+            snapshot["telemetry"]["previousManualEffect"]={k:deepcopy(prior.get(k)) for k in ("selected","actualResult","changes","outcome","meaning","placementFeedback")}
+            # Full per-frame measurements remain in the owner operation
+            # receipt and learning evidence. Keep the active model context
+            # registered and numeric rather than duplicating an entire face.
+            previous=snapshot['telemetry']['previousManualEffect']
+            import articulation
+            body=(previous.get('changes') or {}).get('appearance',{}).get('articulation')
+            if body:
+                for k in ('before','after'):
+                    body[k]=articulation.model_view(body.get(k))
+            out=(previous.get('outcome') or {}).get('articulation')
+            if out and out.get('measurement'):out['measurement']=articulation.model_view(out['measurement'])
         update(world,key,status="evaluating",before=snapshot["facts"],eyeObservation=snapshot["telemetry"]["eyeObservation"])
         operation,stages=select(provider,snapshot,row["command"],row.get("arguments"))
         if operation is None:

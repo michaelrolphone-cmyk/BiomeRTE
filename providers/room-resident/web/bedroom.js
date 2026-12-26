@@ -215,7 +215,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
-import {quiltController,authoredCollider} from './room_fabric.js';
+import {quiltController,authoredCollider,collisionShapes} from './room_fabric.js';
 export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
   renderer.shadowMap.enabled=!lite;
@@ -1234,7 +1234,8 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     mirrors.forEach(m=>m.dispose());
   }
   return {root, update, dispose, mirrors, usePrivateWardrobe,quiltPhysics,
-    object:id=>items.get(id)?.pivot};
+    object:id=>items.get(id)?.pivot,
+     contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }
 
 // Dimensions in metres. Extension is measured above the collapsed stand on

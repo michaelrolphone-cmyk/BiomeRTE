@@ -370,4 +370,4 @@ def experience_review(mind):
 
 def physical_facts(state):
     """Small factual state sample, never a list of action prerequisites."""
-    return {k:deepcopy(state[k]) for k in ('posture','phoneHeld','lamp','closetOpen') if k in state}
+    return {k:deepcopy(state[k]) for k in ('posture','phoneHeld','lamp','closetOpen','jointOffsets') if k in state}

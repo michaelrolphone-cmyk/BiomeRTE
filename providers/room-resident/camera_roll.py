@@ -14,7 +14,7 @@ FPS = 24
 FIELDS = ('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair','hairSet',
           'makeup','room','roomRevision','lamp','hour','clock','portrait','silk',
           'objects','grip','quiltSurface','platform','motionTrack','ringLight','roomInventoryVersion','toolContact',
-          'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes')
+          'expression','expressionStrength','faceChannels','makeupLayers','makeupStrokes','jointOffsets')
 
 
 def exposure(frame, action, digest, models):
@@ -35,7 +35,7 @@ def exposure(frame, action, digest, models):
 
 # A recording uses the observed simulation timeline, independent of the body slot.
 # Deltas avoid copying an entire motion track or object layout for each frame.
-MOTION_FIELDS=('action','target','actionId','progress','moving','walkSegment','joints',
+MOTION_FIELDS=('action','target','actionId','progress','moving','walkSegment','joints','directArticulation','directExpression',
                'performed','sequence','motor','hairMotion','fitDelta','fitHand','fitMotion',
                'roomTarget','lampTarget','expressionTarget','expressionStrengthTarget',
                'faceChannelsTarget','makeupTarget','makeupLayersTarget','makeupStrokesTarget','touch')
