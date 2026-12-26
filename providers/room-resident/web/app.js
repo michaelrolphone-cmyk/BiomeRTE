@@ -2157,14 +2157,24 @@ async function mount(){
       if(!['HTTP 409','HTTP 404'].includes(e.message))console.warn(e);
     }
   }
-  let lastRevision,lastEye=-1e4,lastFrame=0,lastPhone=-1e4,lastShutter;
+  let lastRevision,lastEye=-1e4,lastFrame=0,lastPhone=-1e4,lastShutter,failedFitKey;
   function display(t){
     if(observing)return;
     requestAnimationFrame(display);
     if(!canvas.clientHeight)return;
     if(t-lastFrame<(s.actionId?30:90))return;
     lastFrame=t;
-    try{draw(lens)}catch(e){console.error(e);observeRoom()}
+    if(failedFitKey&&failedFitKey===JSON.stringify([s.outfit,s.wardrobeFitScales]))return;
+    try{draw(lens);failedFitKey=undefined;const notice=document.getElementById('fit-native-error');if(notice){notice.hidden=true;notice.textContent=''}}
+    catch(e){
+      if(e?.name==='FitGeometryError'){
+        failedFitKey=JSON.stringify([s.outfit,s.wardrobeFitScales]);
+        const notice=document.getElementById('fit-native-error');
+        if(notice){notice.hidden=false;notice.textContent='Requested fit could not be rendered: '+e.message+'. Your number is saved; last valid view remains. Change the value to retry.'}
+        return;
+      }
+      console.error(e);observeRoom();
+    }
   }
   while(s.portraitDigest&&!portrait){
     try{await loadPortrait()}

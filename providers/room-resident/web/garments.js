@@ -525,7 +525,7 @@ function retainCloth(sim,barrier){
     }
   }
 
-  return (contactFit=false)=>{
+  return (contactFit=false,anchored=true)=>{
     chest.fromArray(skel.boneMatrices,32); // chest bind-to-posed transform
     for(const [key,{p}] of contact15.live){
       const pants=key==='pants'?weave.pants?.current:null;
@@ -597,7 +597,7 @@ function retainCloth(sim,barrier){
           }
         }
         const length=d.length();
-        const corrected=length>radius&&!(coat&&coat.region[k]!==0);
+        const corrected=anchored&&length>radius&&!(coat&&coat.region[k]!==0);
         if(corrected)d.multiplyScalar(radius/length-1);
         else d.set(0,0,0);
         if(contactFit){
@@ -626,7 +626,7 @@ function retainCloth(sim,barrier){
         // an inequality constraint, not a position target. If a proposed
         // correction crosses skin, permit the remaining tensile strain.
         const group=pants??upper?.active??coat??fit;
-        const constraint=group?.fitContactEdges;
+        const constraint=group?.fitContactEdges??(pants?{edges:pants.dist,stride:5,extension:null}:upper?.active?{edges:upper.active.edges,stride:5,extension:1.17}:coat?{edges:coat.E,stride:4,extension:1.29}:fit?{edges:fit.edges,stride:4,extension:fit.mat.stretch}:null);
         const prior=previousContact.get(p);
         if(constraint&&prior){
           barrier.reconcileParticles(p,constraint,prior);
@@ -905,9 +905,10 @@ export function garmentControls(kit,sim){
       }
       const topFit=fitDimensions(state.wardrobeFitScales||{},upperKey,outfitIdentities(upperKey)).top;
       const bottomFit=fitDimensions(state.wardrobeFitScales||{},lowerKey,outfitIdentities(lowerKey)).bottom;
-      const tensileContact=topFit.some(v=>v<1)||bottomFit.some(v=>v<1);
+      const anchored=state.wardrobeFitScales?.bodyAnchoring!==false;
+      const tensileContact=!anchored||topFit.some(v=>v<1)||bottomFit.some(v=>v<1);
       if(tensileContact)barrier?.prepare();
-      retain?.(tensileContact);
+      retain?.(tensileContact,anchored);
       const m=state.motor;
       let checkGrip;
       if(m?.layer)checkGrip=pullPattern(sim,m,goals,transit);
@@ -1860,7 +1861,8 @@ export function wardrobeFinish(model,list,joints){
 // avatar transform or final rendered vertices. Constraints retain stiffness,
 // seams, particle mass, collision thickness and contact topology.
 const fitUnit=.0024;
-const validFitFactor=n=>Number.isFinite(n)&&n>0&&Number.isFinite(Math.fround(n))&&Math.fround(n)>0;
+export class FitGeometryError extends RangeError{constructor(message){super(message);this.name='FitGeometryError'}}
+const validFitFactor=n=>Number.isFinite(n)&&n>0;
 const validOr=(n,d=1)=>validFitFactor(n)?n:d;
 const fitFactor=(stored,slot,id)=>validOr(stored?.[slot]?.[id],validOr(stored?.defaults?.[slot]?.[id]?.uniform));
 const fitAxes=(stored,slot,id)=>['width','length','depth'].map(axis=>fitFactor(stored,slot,id)*validOr(stored?.[slot+'Axes']?.[id]?.[axis],validOr(stored?.defaults?.[slot]?.[id]?.[axis])));
@@ -1894,23 +1896,26 @@ function fitScaled(base,origin,s){
   const a=base.slice();
   if(neutralSize(s))return a;
   for(let i=0;i<a.length;i++)a[i]=origin[i%3]+(base[i]-origin[i%3])*s[i%3];
-  if(!a.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth coordinates');
+  if(!a.every(Number.isFinite))throw new FitGeometryError('Fit scale exceeds native cloth coordinates');
   return a;
 }
-function fitLengths(base,stride,rest,configured){
+function fitLengths(base,stride,rest,configured,factor=null){
   const out=base.slice();
   for(let i=0;i<out.length;i+=stride){
     const a=base[i],b=base[i+1];
     {
       const d=(v)=>Math.hypot(v[a]-v[b],v[a+1]-v[b+1],v[a+2]-v[b+2]);
-      const old=d(rest),next=d(configured);
-      if(old>0)out[i+2]=base[i+2]*(next/old);
+      const old=d(rest),axis=typeof factor==='function'?factor(a,b):factor;
+      // Compute anisotropic edge vectors directly rather than subtracting
+      // two tiny positions next to a large origin (precision cancellation).
+      const next=axis?Math.hypot((rest[a]-rest[b])*axis[0],(rest[a+1]-rest[b+1])*axis[1],(rest[a+2]-rest[b+2])*axis[2]):d(configured);
+      if(old>0){out[i+2]=base[i+2]*(next/old);if(base[i+2]>0&&!(out[i+2]>0))throw new FitGeometryError('Requested material edge length cannot be represented by the native cloth solver');}
     }
   }
-  if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth constraints');
+  if(!out.every(Number.isFinite))throw new FitGeometryError('Fit scale exceeds native cloth constraints');
   return out;
 }
-function fitScaledVector(base,s){const out=base.map((x,i)=>x*s[i%3]);if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth geometry');return out;}
+function fitScaledVector(base,s){const out=base.map((x,i)=>x*s[i%3]);if(!out.every(Number.isFinite))throw new FitGeometryError('Fit scale exceeds native cloth geometry');return out;}
 function fitCopy(a,b){if(a&&b)a.set(b)}
 export function createNativeFitSizer(sim,identities,slots,upperPanel){
   const originals=new WeakMap(),sources=new WeakMap(),activeSources=new Set();
@@ -1923,22 +1928,22 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
     // elastic G.constraint. Keep the authored contact envelope when the
     // relaxed cloth is undersized, but use exact reduced rest lengths for
     // elastic relaxation; it can stretch against skin instead of tearing.
-    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,o.rest,rest),constraints=fitLengths(o.constraint,6,o.rest,relaxed),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,placement)]);
+    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,o.rest,rest,placement),constraints=fitLengths(o.constraint,6,o.rest,relaxed,s),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,placement)]);
     g.fitContactEdges={edges,stride:5,extension:1.17};fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
   }
   function pants(g,s){
     if(neutralSize(s)&&!originals.has(g))return false;
     const o=remember(g,()=>({rest:g.P.slice(),dist:g.dist.slice(),sewn:g.sewn.slice(),panels:g.panels.map(p=>[p,p.attr.slice()]),scale:neutralFit()}));
     if(sameFit(o.scale,s))return false;
-    const center=fitAnchor(o.rest,null,null,true),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),dist=fitLengths(o.dist,5,o.rest,relaxed),sewn=fitLengths(o.sewn,4,o.rest,relaxed);
-    const panels=o.panels.map(([p,a])=>{const n=a.slice();for(let k=0;k<n.length;k+=4){if(p.data[k*2+7]===2)continue;n[k]*=Math.max(placement[0],placement[2]);n[k+1]*=placement[1]}if(!n.every(Number.isFinite))throw RangeError('Fit scale exceeds native binding');return [p,n]});
-    g.fitContactEdges={edges:fitLengths(o.dist,5,o.rest,rest),stride:5,extension:null};fitCopy(g.P,rest);fitCopy(g.dist,dist);fitCopy(g.sewn,sewn);for(const [p,a] of panels)fitCopy(p.attr,a);o.scale=s;return true;
+    const center=fitAnchor(o.rest,null,null,true),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),dist=fitLengths(o.dist,5,o.rest,relaxed,s),sewn=fitLengths(o.sewn,4,o.rest,relaxed,s);
+    const panels=o.panels.map(([p,a])=>{const n=a.slice();for(let k=0;k<n.length;k+=4){if(p.data[k*2+7]===2)continue;n[k]*=Math.max(placement[0],placement[2]);n[k+1]*=placement[1]}if(!n.every(Number.isFinite))throw new FitGeometryError('Fit scale exceeds native binding');return [p,n]});
+    g.fitContactEdges={edges:fitLengths(o.dist,5,o.rest,rest,placement),stride:5,extension:null};fitCopy(g.P,rest);fitCopy(g.dist,dist);fitCopy(g.sewn,sewn);for(const [p,a] of panels)fitCopy(p.attr,a);o.scale=s;return true;
   }
   function outer(g,s){
     if(neutralSize(s)&&!originals.has(g))return false;
     const o=remember(g,()=>({rest:g.S.slice(),edges:g.E.slice(),span:g.span.slice(),pieces:g.pieces.map(p=>[p,p.src?.slice(),p.d?.slice()]),scale:neutralFit()}));
     if(sameFit(o.scale,s))return false;
-    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,4,o.rest,relaxed),span=fitLengths(o.span,3,o.rest,rest);
+    const center=fitAnchor(o.rest),placement=placed(s),rest=fitScaled(o.rest,center,placement),relaxed=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,4,o.rest,relaxed,s),span=fitLengths(o.span,3,o.rest,rest,placement);
     // Outer solver shares its elastic edge and strain-limit arrays. Its
     // documented native hard projection applies only to gain >= .7.
     // For contracted edges, increase compliance by the measured required
@@ -1946,7 +1951,7 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
     for(let i=0;i<edges.length;i+=4)if(edges[i+2]<o.edges[i+2]&&edges[i+3]>=.7)
       edges[i+3]=Math.min(.699999,edges[i+3]*edges[i+2]/o.edges[i+2]);
     const pieces=o.pieces.map(([p,a,d])=>[p,a&&fitScaled(a,center,placement),d&&fitScaledVector(d,placement)]);
-    g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest),stride:4,extension:1.29};fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
+    g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest,placement),stride:4,extension:1.29};fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
   }
   function source(it){
     let o=sources.get(it);
@@ -1970,15 +1975,18 @@ export function createNativeFitSizer(sim,identities,slots,upperPanel){
         const role=o.roles[i/3],s=placed(role?bottom:top),c=role?bottomCenter:topCenter;
         for(let j=0;j<3;j++){rest[i+j]=c[j]+(o.rest[i+j]-c[j])*s[j];offset[i+j]=o.offset[i+j]+rest[i+j]-o.rest[i+j]}
       }
-      if(!rest.every(Number.isFinite)||!offset.every(Number.isFinite))throw RangeError('Fit scale exceeds native fitted pattern');
-      const relaxed=o.rest.slice();for(let i=0;i<relaxed.length;i+=3){const role=o.roles[i/3],s=role?bottom:top,c=role?bottomCenter:topCenter;for(let j=0;j<3;j++)relaxed[i+j]=c[j]+(o.rest[i+j]-c[j])*s[j];}
-      const edges=fitLengths(o.edges,4,o.rest,relaxed);
+      if(!rest.every(Number.isFinite)||!offset.every(Number.isFinite))throw new FitGeometryError('Fit scale exceeds native fitted pattern');
+      const relaxed=Float64Array.from(o.rest);for(let i=0;i<relaxed.length;i+=3){const role=o.roles[i/3],s=role?bottom:top,c=role?bottomCenter:topCenter;for(let j=0;j<3;j++)relaxed[i+j]=c[j]+(o.rest[i+j]-c[j])*s[j];}
+      const localFactor=(a,b)=>o.roles[a/3]===o.roles[b/3]?(o.roles[a/3]?bottom:top):null;
+      const edges=fitLengths(o.edges,4,o.rest,relaxed,localFactor);
       let required=1;for(let i=0;i<edges.length;i+=4)if(edges[i+2]>0)required=Math.max(required,o.edges[i+2]/edges[i+2]);
       // Preserve the native fitted solver's tensile energy and friction.
       // Expand only its post-contact hard extension limit by the measured
       // ratio needed to retain the original fitted surface.
-      g.mat=required===1?o.mat:{...o.mat,stretch:o.mat.stretch*required};
-      g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest),stride:4,extension:o.mat.stretch};fitCopy(g.rest,rest);fitCopy(g.offset,offset);fitCopy(g.edges,edges);
+      const stretch=o.mat.stretch*required;
+      if(!Number.isFinite(stretch))throw new FitGeometryError('Requested material extension cannot be represented by the native cloth solver');
+      g.mat=required===1?o.mat:{...o.mat,stretch};
+      g.fitContactEdges={edges:fitLengths(o.edges,4,o.rest,rest,(a,b)=>{const f=localFactor(a,b);return f?placed(f):null}),stride:4,extension:o.mat.stretch};fitCopy(g.rest,rest);fitCopy(g.offset,offset);fitCopy(g.edges,edges);
       if(g.casing.length)g.radius=g.casing.reduce((sum,i)=>sum+Math.hypot(rest[i],rest[i+2]),0)/g.casing.length;
       else g.radius=o.radius;
       o.top=top;o.bottom=bottom;

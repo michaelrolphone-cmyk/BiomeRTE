@@ -895,6 +895,15 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
+            if data.get('action')=='fit_anchor':
+                import wardrobe_fit
+                if set(data)!={'action','enabled'}:raise ValueError('Choose whether body anchoring is enabled')
+                updated=wardrobe_fit.anchor(self.s.get('wardrobeFitScales'),data['enabled'])
+                self.fit.cancel(now)
+                self.s.update(wardrobeFitScales=updated,roomRevision=uuid.uuid4().hex)
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'],wardrobeFit=wardrobe_fit.current(self.s['outfit'],updated))
             if data.get('action') in ('fit_scale','fit_default'):
                 import wardrobe_fit
                 if data['action']=='fit_scale':

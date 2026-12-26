@@ -315,3 +315,29 @@ test('undersized real native fabric stays contiguous and exterior',{skip:!proces
   let nativeAfter;sim.garmentContactObserver=()=>{nativeAfter=crossings(sim,{full:true,check:false}).errors;};body.update({outfit,silk:true,action:"wait",wardrobeFitScales:scales,posture:"standing"},clock+=1/30);sim.garmentContactObserver=null;const after=metrics();after.nativeIntersections=nativeAfter;t.diagnostic(JSON.stringify({outfit,before,after}));assert.equal(after.errors,0);assert.ok(after.retention>=before.retention,'new visible topology loss');assert.ok(after.fullIntersections<=before.fullIntersections,'new full-topology skin intersections');assert.ok(after.nativeIntersections<before.nativeIntersections,'native contact convergence not improved');assert.ok(after.clumped<.005&&after.long<.01,'material collapse');
  }
 });
+
+test('anchor on/off both use actual skin contact under independent extreme scales',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());let sim,clock=1;
+    class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+    await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+    for(const [outfit,scales] of [
+      ['Custom~Ivory~PicnicTeeSkirt',{whole:{'Custom~Ivory~PicnicTeeSkirt':.8}}],
+      ['OatmealSweaterJeans',{topAxes:{OatmealSweaterJeans:{width:.6,length:1.35,depth:.7}}}],
+      ['EclipseGymLeotard',{whole:{EclipseGymLeotard:.2}}],
+      ['HarborTankJeans',{top:{HarborTankJeans:.25},bottom:{HarborTankJeans:2.25}}]
+    ]){
+      let initial=null;
+      for(const anchored of [true,false,true]){
+        const fit={...scales,bodyAnchoring:anchored};
+        for(let i=0;i<15;i++)body.update({outfit,silk:true,action:'wait',wardrobeFitScales:fit,posture:'standing'},clock+=1/30);
+        const result=crossings(sim,{check:false}),full=crossings(sim,{full:true,check:false});
+        const geometry=sim.list.filter(p=>p.cloth&&p.o.visible).map(p=>p.o.geometry.attributes.position.array.slice());
+        t.diagnostic(JSON.stringify({outfit,anchored,result,fullIntersections:full.errors,retained:result.rendered/result.original}));
+        assert.equal(result.errors,0,outfit+' visible penetration');
+        if(anchored&&initial===null)initial=geometry;
+        else if(!anchored)assert.ok(geometry.some((p,i)=>p.some((v,j)=>Math.abs(v-initial[i][j])>1e-4)),'actual anchor toggle did not change geometry');
+      }
+    }
+  });

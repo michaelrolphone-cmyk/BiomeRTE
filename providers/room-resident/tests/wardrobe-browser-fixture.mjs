@@ -23,7 +23,7 @@ try{
        for(const q of boxes)assert(!(Math.min(q.right,r.right)-Math.max(q.left,r.left)>.5&&Math.min(q.bottom,r.bottom)-Math.max(q.top,r.top)>.5),'overlap '+b.value);
        boxes.push(r);
      }
-     assert(get('outfits').scrollWidth<=get('outfits').clientWidth+1,'outfit grid horizontal overflow');
+     assert(get('outfits').scrollWidth<=get('outfits').clientWidth+1,'outfit grid horizontal overflow');for(const input of document.querySelectorAll('#wardrobe-fit-scale input[type=number]'))assert(!input.hasAttribute('min')&&!input.hasAttribute('max')&&input.step==='any','artificial sizing bounds');
      assert([...get('wardrobe-top').options].some(o=>o.value==='OatmealSweaterJeans'&&o.text==='Oatmeal ribbed sweater'),'top option missing');
      assert([...get('wardrobe-bottom').options].some(o=>o.value==='LagoonCropSkirt'&&o.text==='Navy pleated skirt'),'bottom option missing');
      assert(![...get('wardrobe-top').options].some(o=>o.value==='EclipseGymLeotard'),'one piece offered as top');
@@ -45,7 +45,7 @@ try{
      get('fit-scale-top-length').value='1.35';document.querySelector('[data-fit-scale=top][data-fit-axis=length]').click();await new Promise(r=>setTimeout(r,150));
      assert(requests.at(-1).body.axis==='length'&&requests.at(-1).body.scale===1.35,'axis request');
      for(const operation of ['save','restore']){document.querySelector('[data-fit-default=top][data-fit-operation='+operation+']').click();await new Promise(r=>setTimeout(r,150));assert(requests.at(-1).body.action==='fit_default'&&requests.at(-1).body.operation===operation,'default request');}
-     return requests.slice(-6);
+     const anchor=get('fit-body-anchor');assert(anchor.checked,'anchoring initially enabled');anchor.click();await new Promise(r=>setTimeout(r,150));assert(requests.at(-1).body.action==='fit_anchor'&&requests.at(-1).body.enabled===false,'anchor off request');anchor.click();await new Promise(r=>setTimeout(r,150));assert(requests.at(-1).body.enabled===true,'anchor on request');return requests.slice(-8);
    },
    async choose(){
      get('wardrobe-top').value='OatmealSweaterJeans';get('wardrobe-bottom').value='LagoonCropSkirt';

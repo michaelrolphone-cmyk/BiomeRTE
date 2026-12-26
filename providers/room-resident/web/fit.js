@@ -405,8 +405,9 @@ function stylePanel(api,getState){
     status.textContent='Applying…';
     requests=requests.then(async()=>{
       try{
-        await api('/api/style',{method:'POST',headers:{'Content-Type':'application/json'},
+        const response=await api('/api/style',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(patch)});
+        if(patch.action==='fit_anchor'){const result=await response.json();if(result.wardrobeFit)getState().wardrobeFit=result.wardrobeFit;}
         status.textContent=patch.action==='reset_item_locations'?'Item locations reset.':
           patch.action==='assist_outfit'?'Outfit applied. No practice credit.':
           patch.action==='assist_items'?'Selected items applied. No practice credit.':
@@ -599,6 +600,12 @@ function stylePanel(api,getState){
       try{notice.textContent=await send({action:'fit_scale',scope,scale,outfit:getState().wardrobeFit.outfit,...(axis==='uniform'?{}:{axis})})?'Fit scale saved. Fabric settles in its new size.':'Fit scale not confirmed.'}
       finally{b.disabled=false}
     };
+    $('#fit-body-anchor').onchange=async()=>{
+      const box=$('#fit-body-anchor'),notice=$('#wardrobe-scale-status'),enabled=box.checked;
+      box.disabled=true;
+      try{const ok=await send({action:'fit_anchor',enabled});notice.textContent=ok?'Body anchoring '+(enabled?'enabled.':'disabled; fabric remains elastic and collision-aware.'):'Anchor change not confirmed.';if(!ok)box.checked=!enabled}
+      finally{box.disabled=false}
+    };
     for(const b of document.querySelectorAll('[data-fit-default]'))b.onclick=async()=>{
       const scope=b.dataset.fitDefault,operation=b.dataset.fitOperation,notice=$('#wardrobe-scale-status');
       b.disabled=true;
@@ -645,6 +652,7 @@ function stylePanel(api,getState){
     canApplyItems();
     const fit=state.wardrobeFit;
     if(fit){
+      const anchor=$('#fit-body-anchor');if(!anchor.disabled)anchor.checked=fit.bodyAnchoring!==false;
       const effective=n=>Number(n.toPrecision(6))+'×';
       const dimensions=(v)=>v?['width','length','depth'].map(axis=>effective(v[axis])).join(' / '):'';
       $('#wardrobe-scale-effective').textContent='Effective width / length / depth: '+Object.entries(fit.effectiveDimensions||{}).filter(([,v])=>v).map(([k,v])=>k[0].toUpperCase()+k.slice(1)+' '+dimensions(v)).join(' · ');
