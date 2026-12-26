@@ -23,7 +23,7 @@ export function mountSenseNovaRoom(api){
   if(lane)lane.value=mode;
   function buttons(){
     const waiting=current&&!terminal.has(current.status);
-    const viewportOK=mode!=='android'||!!androidReady?.matched;
+    const viewportOK=mode!=='android'||!!(androidReady?.canEvaluate??androidReady?.matched);
     if(lane)lane.disabled=busy||checking;
     send.disabled=busy||checking||!selectedReady()||!viewportOK||(!pending&&(waiting||!command.value.trim()));
     send.textContent=pending?'Retry same command':'Send manual command';
@@ -62,7 +62,7 @@ export function mountSenseNovaRoom(api){
       else if(sessions.some(s=>s.status==='ready'))session.value=sessions.find(s=>s.status==='ready').id;
       if(!sessions.length)session.replaceChildren(new Option('No existing rental session',''));
       describeSession();
-      if(mode==='android'){androidReady=await (await api('/api/sensenova/android')).json();$('sensenova-session-status').textContent+=' · '+(androidReady.matched?'Authenticated Android screen ready':('Android: '+(androidReady.protected?'protected screen':'waiting for matched screen')));}
+      if(mode==='android'){androidReady=await (await api('/api/sensenova/android')).json();$('sensenova-session-status').textContent+=' · '+(androidReady.phoneAccess&&!androidReady.phoneAccess.held?(androidReady.roomEyeReady?'Phone is not held; SenseNova can select a physical action':'Waiting for matching Room eye view'):androidReady.matched?'Authenticated Android screen ready; bodily actions remain available':('Android: '+(androidReady.protected?'protected screen':'waiting for matched screen')));}
     }catch{$('sensenova-session-status').textContent='Could not read session status.';sessions=[]}
     finally{refresh.disabled=false;buttons()}
   }

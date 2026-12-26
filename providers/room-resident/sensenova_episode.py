@@ -66,6 +66,7 @@ def _confidence(row):
 def action(row):
     a=row.get("selected") or {}
     if not a:return None
+    if a.get("domain")=="room":return {"domain":"room",**(a.get("operation") or {})}
     result={k:a[k] for k in ("target","input","visual") if k in a}
     control=a.get("control") or {}
     if control.get("label"):result["control"]=control["label"]
@@ -89,7 +90,7 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
     """Canonical equality is evaluated on full IDs; short aliases are only
     model-facing references. No camera/hash change is treated as goal success."""
     states={};frames={};visits=Counter();edges=Counter()
-    last_view=None;records=[];status_counts=Counter();executed=0;owner_interventions=0;unknown_gaps=0
+    last_view=None;records=[];status_counts=Counter();executed=0;physical=0;owner_interventions=0;unknown_gaps=0
     def point(meta):
         if not isinstance(meta,dict) or not meta:return None
         key=_state_key(meta);view=None;frame=None
@@ -130,7 +131,9 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
         owner=_owner_intervention(row)
         if owner:owner_interventions+=1
         status=row.get("status","unknown");status_counts[status]+=1
-        if row.get("executed") is True:executed+=1
+        if row.get("executed") is True:
+            if row.get("domain")=="room":physical+=1
+            else:executed+=1
         out=row.get("outcome") or {}
         rec={"step":step,"receipt":row.get("id"),"action":action(row),"status":status,
              "executed":row.get("executed"),"observed":b,"admitted":a,"after":c,"nextObservation":l,
@@ -139,6 +142,9 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
              "nativeOutcome":{k:out[k] for k in ("ok","inputStarted","uncertain","notExecuted") if k in out},
              "goalOutcome":"model-reported; unverified" if status=="goal-reported-complete" else "unverified"}
         if row.get("actualResult"):rec["nativeResult"]=row["actualResult"]
+        if row.get("domain")=="room":
+            rec["physicalChanges"]=row.get("changes",{})
+            rec["phoneAccessAfter"]=(row.get("after") or {}).get("phoneAccess")
         if row.get("meaning") and status!="operation-complete":rec["meaning"]=row["meaning"]
         if owner:rec["ownerInterventionRecorded"]=True
         if row.get("command")!=goal:rec["earlierGoal"]=row.get("command")
@@ -151,7 +157,7 @@ def project(rows,latest,goal,integrity="complete",target_bytes=DEFAULT_HISTORY_B
     current=point(latest);visit(current,len(rows)+1,"latest")
     current_view=(current or {}).get("view")
     summary={"rootReceipt":rows[0].get("id") if rows else None,"lineageIntegrity":integrity,
-             "priorSteps":len(rows),"executedInputs":executed,"statusCounts":dict(status_counts),
+             "priorSteps":len(rows),"executedInputs":executed,"executedPhysicalOperations":physical,"statusCounts":dict(status_counts),
              "knownOwnerInterventions":owner_interventions,"unattributedLaterChanges":unknown_gaps,
              "goalOutcome":"Unverified; native input and screen change alone do not establish goal completion.",
              "currentViewVisits":visits.get(current_view,0),

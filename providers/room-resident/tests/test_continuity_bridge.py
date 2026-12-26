@@ -78,6 +78,7 @@ class Architecture(unittest.TestCase):
   self.w.tick(40)
   ui=dict(view='a'*64,device='play',apps=['org.example.fixture'],package='org.example.fixture',internet=True,
           nodes=[dict(label='Neutral',clickable=True,x=200,y=300,bounds=[100,200,300,400])])
+  self.w.s['phoneHeld']=True
   self.w.handset(ui,41)
   op=self.w.begin(dict(action='phone',target='tap',view=ui['view'],input=dict(x=200,y=300)),42,resident=True)
   self.assertEqual(self.w.handset(ui,43)['command']['id'],op)

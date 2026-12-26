@@ -6,7 +6,7 @@ class Recovery(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory()
   self.path=pathlib.Path(self.tmp.name)/'room.sqlite'
-  self.w=World(self.path,10,portrait=True);self.w.autonomous_resident=True
+  self.w=World(self.path,10,portrait=True);self.w.autonomous_resident=True;self.w.s['phoneHeld']=True
   self.ui=dict(package='org.example.reader',device='play',apps=['org.example.reader'],internet=True,view='a'*64,
       bridgeInstance='bridge-one',lastOperation=None,activeOperation=None,
       nodes=[dict(label='Send',clickable=True,x=200,y=300,bounds=[100,200,300,400])])

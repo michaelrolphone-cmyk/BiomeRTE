@@ -12,7 +12,7 @@ class RoomTransport(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.w=World(Path(self.tmp.name)/"room.sqlite",10,portrait=True,silk=True)
         self.addCleanup(self.w.db.close)
-        self.w.autonomous_resident=True
+        self.w.autonomous_resident=True;self.w.s['phoneHeld']=True
         self.now=10.
         self.owner=self.w.inbox("Neutral owner question","owner-a-neutral",self.now)
     def obs(self):

@@ -6,12 +6,14 @@ from PIL import Image
 from copy import deepcopy
 import phone_control as pc
 import resident_sleep
+import resident_phone
+import sensenova_manual as motor
 import remote_sensenova as remote
 import sensenova_provider as sp
 import sensenova_episode as episode
 
 TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","protected-observation","outcome-unknown","error"}
-ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending"}
+ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending","running"}
 # Scope of this owner-directed test is free device interaction, not third-party
 # communication, financial/identity authorization or protected screens.
 EXTERNAL_EFFECT=re.compile(r"\b(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|buy|purchase|pay|subscribe|checkout)\b|[$£€¥₹]\s*\d",re.I)
@@ -59,7 +61,10 @@ def status(service,key):
         # An interrupted evaluator never silently resumes or replays a model
         # decision. A pending native command retains its original bridge ID.
         pending=world.s.get("residentPendingAndroid") or {}
-        if row.get("status") in ("queued","evaluating","dispatching") and key not in getattr(service,"sensenova_android_threads",set()) and pending.get("manualAndroidCommand")!=key:
+        activity=world.s.get("activity") or {}
+        if activity.get("manualRoomCommand")==key and row.get("domain")=="room":
+            return row
+        if row.get("status") in ("queued","evaluating","dispatching","running") and key not in getattr(service,"sensenova_android_threads",set()) and pending.get("manualAndroidCommand")!=key:
             return update(world,key,status="not-started",executed=False,meaning="Manual evaluation interrupted before native dispatch; observe again.")
         return row
 
@@ -83,7 +88,8 @@ def _meta(service,now):
                          view=ui.get("view"),screenView=view,observedAt=ui.get("observedAt"),screenAt=stamp,
                          ageSeconds=max(0,now-stamp) if isinstance(stamp,(int,float)) and stamp else None,
                          connected=world.device.live_observation(),protected=protected,blocked=ui.get("blocked"),matched=matched,
-                         screenSHA256=_hash(frame) if matched else None,screenSize=size,surface=ui.get("surface"))
+                         screenSHA256=_hash(frame) if matched else None,screenSize=size,surface=ui.get("surface"),
+                         phoneAccess=resident_phone.access(world.s))
 
 
 def readiness(service,now=None):
@@ -91,22 +97,37 @@ def readiness(service,now=None):
     with world.lock,world.db:
         ui,frame,meta=_meta(service,now);p=world.s.get("residentPendingAndroid") or {}
         active=pending_row(world)
+        eye=motor.readiness(service,now)
         meta.update(brainPaused=bool(world.s.get("paused")),nativePending=bool(p),manualPending=bool(p.get("manualAndroidCommand")),
-                    ownerInputBusy=bool(world.device.manual or world.device.await_next),commandId=(active or {}).get("id"))
+                    ownerInputBusy=bool(world.device.manual or world.device.await_next),commandId=(active or {}).get("id"),
+                    roomEyeReady=eye["eyeMatchesRoom"],canEvaluate=bool((resident_phone.held(world.s) and meta["matched"]) or (eye["eyeMatchesRoom"] and not eye["bodyBusy"])))
         return meta
 
 
-def capture(service,now=None):
+def capture(service,now=None,*,resident=False):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
         resident_sleep.require_awake(world,now)
-        if not world.s.get("paused"):raise ValueError("Pause Qwen before explicit SenseNova Android test")
-        if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:raise ValueError("An existing Android input has not settled")
+        if resident and world.s.get("paused"):raise ValueError("Resident is paused")
+        if not resident and not world.s.get("paused"):raise ValueError("Pause Qwen before explicit SenseNova Android test")
+        native_busy=bool(world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next)
+        if native_busy and not resident:raise ValueError("An existing Android input has not settled")
         activity=world.s.get("activity") or {}
         if activity.get("action")=="phone":raise ValueError("An existing native Android input is active")
         ui,frame,meta=_meta(service,now)
-        if not meta["matched"]:raise ValueError("Protected, disconnected, or unmatched authenticated emulator viewport; no inference or input sent")
-        return dict(ui=deepcopy(ui),frame=bytes(frame),meta=meta)
+        result={"meta":meta}
+        # Room and Android are independent observed resources. Holding the
+        # phone supplies a new capability; it does not replace bodily choices.
+        eye=motor.readiness(service,now)
+        if eye["eyeMatchesRoom"] and not eye["bodyBusy"]:
+            room=motor.capture(service,now)
+            room["telemetry"]["phoneAccess"]=resident_phone.access(world.s)
+            result["room"]=room
+        if resident_phone.held(world.s) and meta["matched"] and not native_busy:
+            result.update(ui=deepcopy(ui),frame=bytes(frame))
+        if "room" not in result and "ui" not in result:
+            raise ValueError("No current matched physical view or physically available authenticated Android viewport")
+        return result
 
 
 def _option(value,description):
@@ -164,7 +185,7 @@ def payload(snapshot,question,kind="bbox"):
     ui=snapshot["ui"];body,_=sp.build_request({"android":ui},question,"bbox" if kind=="bbox" else "verify",images={"android":snapshot["frame"]})
     controls=[{k:n[k] for k in ("label","hint","bounds","x","y","clickable","editable","focused","selected","checked") if k in n} for n in ui.get("nodes",[])]
     body["state"]={"observedViews":body["state"]["observedViews"],"android":{"package":ui.get("package"),"view":ui["view"],"controls":controls},
-                   "goalEpisode":snapshot.get("goalEpisode")}
+                   "goalEpisode":snapshot.get("goalEpisode"),"phoneAccess":snapshot["meta"].get("phoneAccess")}
     return body
 
 
@@ -211,8 +232,41 @@ def safe_operation(ui,target,data):
     return True
 
 
+def choose_domain(provider,snapshot,goal,stages):
+    """Model chooses between actually available physical and Android faculties."""
+    room=snapshot.get("room");ui=snapshot.get("ui")
+    if not room:return "android"
+    if not ui:return "room"
+    import resident_interface
+    body,_=sp.build_request({"android":ui},"Mixed physical and Android goal","verify",
+                           images={"room":room["eye"],"android":snapshot["frame"]})
+    body["state"]={"observedViews":body["state"]["observedViews"],
+                   "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
+                   "roomCapabilities":resident_interface.capability_effects(room["available"]),
+                   "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui)},
+                   "goalEpisode":snapshot.get("goalEpisode")}
+    options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
+             _option({"domain":"android"},"Choose an actual Android touch, key or app control while the phone is held."),
+             _option({"domain":"none"},"No meaningful next operation in the available observations."),
+             _option({"domain":"done"},"The complete goal is established by observed evidence; no further action.")]
+    candidates={r["id"]:r for r in options}
+    body["questions"]={"choice_0":{"type":"choice","instructions":"Goal: "+goal+". Which real capability should you use next? Decide from the observed body, phone screen and previous actual results; do not assume that a prior action completed the goal.",
+                                    "criteria":{r["id"]:r["description"] for r in options}}}
+    response=provider.predict(body);advice=sp.interpret_response(response,"choice",candidates)
+    stages.append(dict(kind="domain",advice=advice,providerMetrics=response.get("providerMetrics"),transportMetrics=response.get("transportMetrics")))
+    if not advice.get("selected"):raise ValueError("Model did not select an available mixed capability")
+    return advice["selected"]["operation"]["domain"]
+
+
 def select(provider,snapshot,goal):
-    stages=[];ui=snapshot["ui"]
+    stages=[];domain=choose_domain(provider,snapshot,goal,stages)
+    if domain in ("none","done"):return dict(target=domain),stages
+    if domain=="room":
+        room=snapshot["room"]
+        room["telemetry"]["goalEpisode"]=snapshot.get("goalEpisode")
+        operation,physical_stages=motor.select(provider,room,goal)
+        return (dict(domain="room",operation=operation) if operation else dict(target="none")),stages+physical_stages
+    ui=snapshot["ui"]
     question=("Owner goal: "+goal+". Select the next genuinely available Android action from this actual screen. "
               "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. "
               "Choose completion only when the visible effect supports the entire goal.")
@@ -231,14 +285,13 @@ def select(provider,snapshot,goal):
     return dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0)),stages
 
 
-def admit(service,key,operation,snapshot,now):
+def validate_input(service,operation,snapshot,now):
     resident_sleep.require_awake(service.world,now)
     world=service.world;ui,frame,meta=_meta(service,now)
+    resident_phone.require(world.s)
     before=snapshot["meta"]
-    if (not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next
-            or (world.s.get("activity") or {}).get("action")=="phone"):
+    if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or (world.s.get("activity") or {}).get("action")=="phone":
         raise ValueError("Existing native Android input is unresolved")
-    update(world,key,admissionObservation=meta)
     if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
     # The interaction revision, package, surface and actual screenshot
     # dimensions identify the normalized coordinate mapping. Animated pixels,
@@ -251,18 +304,65 @@ def admit(service,key,operation,snapshot,now):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
     safe_operation(ui,operation["target"],operation["input"])
+    return ui,meta
+
+
+def admit(service,key,operation,snapshot,now):
+    world=service.world
+    if not world.s.get("paused"):raise ValueError("Pause Qwen before explicit SenseNova Android test")
+    ui,meta=validate_input(service,operation,snapshot,now)
+    update(world,key,admissionObservation=meta)
     fields=pc.plan(ui,dict(target=operation["target"],input=operation["input"],view=ui["view"]),owner=True)
     row=read(world,key)
     if not row or row["status"] not in ("evaluating","dispatching") or row.get("selected")!=operation:raise ValueError("Exact manual Android command receipt required")
     native=dict(id=uuid.uuid4().hex,action="phone",target=operation["target"],**fields,issued=False,
                 manualAndroidCommand=key,manualAndroidVisual=operation.get("visual",False),manualAndroidControl=operation.get("control"),
-                start=now,duration=0,recoveryPending=False)
+                start=now,duration=0,recoveryPending=False,requiresPhoneHeld=True)
     native["recoveryBinding"]=pc.recovery_binding(ui,native)
     world.s["residentPendingAndroid"]=native
     # Same durable slot, transactional with the receipt; no tasks/intent or Qwen.
     row.update(status="pending-input",operationId=native["id"],admittedAt=now,admitted=meta,executed=False,updatedAt=now)
     write(world,row);world.persist()
     return native["id"]
+
+
+def admit_room(service,key,operation,snapshot,stages,now):
+    """One selected physical operation using the existing native room receipt."""
+    world=service.world;row=read(world,key);room=snapshot["room"]
+    resident_sleep.require_awake(world,now)
+    if not world.s.get("paused") or world.s.get("activity") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:
+        raise ValueError("Native activity changed before the physical operation")
+    if motor.geometry(motor.facts(world,now))!=motor.geometry(room["facts"]):
+        raise ValueError("Physical scene changed during the selected operation")
+    available=world.choices(now,room_only=True)
+    if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
+        raise ValueError("Selected native physical action is no longer available")
+    import resident_interface
+    motor.write(world,dict(id=key,sessionId=row["sessionId"],command=row["command"],status="dispatching",
+        executed=False,createdAt=row["createdAt"] if "createdAt" in row else now,arguments={},remainingGoal=row["command"],
+        before=room["facts"],eyeObservation=room["telemetry"]["eyeObservation"],selected=operation,
+        decisions=stages,parentAndroidCommand=key))
+    row.update(domain="room",status="dispatching",selected=dict(domain="room",operation=operation),
+               decisions=stages,executed=False,physicalBefore=room["facts"])
+    write(world,row)
+    op=world.begin(resident_interface.decode({"operation":operation}),now,manual_room_command=key)
+    service.epoch=getattr(service,"epoch",0)+1
+    row.update(status="running",operationId=op,executed=True,updatedAt=now,
+               meaning="Selected native room operation started; no Android input issued.")
+    write(world,row);world.persist()
+    return row
+
+
+def room_completion(world,physical,now):
+    """Complete the same goal episode with the actual physical effect."""
+    key=physical.get("parentAndroidCommand");row=read(world,key) if key else None
+    if not row:return
+    row.update(status=physical["status"],operationId=physical["operationId"],executed=physical["executed"],
+        completedAt=now,updatedAt=now,outcome=physical.get("outcome"),
+        actualResult=physical.get("actualResult"),changes=physical.get("changes",{}),
+        physicalAfter=physical.get("after"),after={"phoneAccess":resident_phone.access(world.s)},
+        remainingGoal=row["command"],meaning="Native physical operation completed; evaluate the actual phone possession and remaining goal. No Android input was issued.")
+    write(world,row)
 
 
 def run(service,key,provider):
@@ -277,6 +377,10 @@ def run(service,key,provider):
         # are left untouched and retrievable regardless of context budget.
         update(world,key,status="evaluating",before=snapshot["meta"],episodeContext=snapshot["goalEpisode"])
         operation,stages=select(provider,snapshot,row["command"])
+        if operation.get("domain")=="room":
+            with world.lock,world.db:
+                provider.check()
+                return admit_room(service,key,operation["operation"],snapshot,stages,time.time())
         if operation["target"] in ("none","done"):
             return update(world,key,status="goal-reported-complete" if operation["target"]=="done" else "no-action-selected",
                           decisions=stages,selected=operation,executed=False,meaning="Model selected no input; goal completion is advisory, not a native execution receipt.")
@@ -285,7 +389,7 @@ def run(service,key,provider):
             with world.lock,world.db:
                 provider.check()
                 _,_,meta=_meta(service,time.time())
-                if meta["matched"] or meta["protected"] or not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next:
+                if meta["matched"] or meta["protected"] or not world.s.get("paused") or world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or not resident_phone.held(world.s):
                     admit(service,key,operation,snapshot,time.time())
                     break
                 row=read(world,key)
@@ -295,7 +399,7 @@ def run(service,key,provider):
     except Exception as error:
         with world.lock,world.db:
             pending=world.s.get("residentPendingAndroid") or {}
-            if pending.get("manualAndroidCommand")==key:return status(service,key)
+            if pending.get("manualAndroidCommand")==key or (world.s.get("activity") or {}).get("manualRoomCommand")==key:return status(service,key)
             return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,meaning=str(error) if isinstance(error,ValueError) else type(error).__name__)
     finally:
         service.sensenova_android_threads.discard(key)

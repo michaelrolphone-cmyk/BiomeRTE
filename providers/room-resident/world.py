@@ -184,6 +184,10 @@ def _hair(s):
 
 def affordances(s,online=True,render=True):
     a=_physical(s,online,render)
+    if s.get('silk') and not ring_light.mounted(s) and (s.get('phoneHeld') or (s.get('fabricHold') or {}).get('hand')!='left'):
+        # A physical intention may approach the handset from anywhere.
+        # The existing grasp planner still has to actually reach and retain it.
+        a['put_down' if s.get('phoneHeld') else 'pick_up']=[]
     if s.get('portrait'):
         # Offer goals as well as elementary interactions. The planner still
         # checks each step, including occupancy and both hands, before moving.
@@ -194,6 +198,8 @@ def affordances(s,online=True,render=True):
             a.update(repertoire.choices(s),move_object=list(objects(s)))
             a.update(adjust=performance.adjustments(s['outfit']),apply=[*MAKEUP,'custom'])
             if s['makeup']!='none' or s.get('makeupStrokes'): a['remove']=[]
+    if not s.get('phoneHeld') and (s.get('fabricHold') or {}).get('hand')=='left':
+        a.pop('pick_up',None)
     return a
 
 _BODY=('x','z','yaw','distance','posture','phoneHeld','closetOpen','outfit','hair')
@@ -290,9 +296,9 @@ def _routine(s,decision,now):
     motor.plan(s,routine)
     return routine
 
-def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None,phone_independent=False):
+def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=None,resident_phone_action=False):
     legal=(_physical if _direct else affordances)(s,online,render)
-    if ui and online and (phone_independent or s['phoneHeld']): legal['phone']=android.targets(ui)
+    if ui and online and s['phoneHeld'] and not ring_light.mounted(s): legal['phone']=android.targets(ui)
     if not isinstance(decision,dict): raise ValueError('expected one JSON object')
     k=decision.get('action')
     if _at is not None and k=='walk': legal['walk']=[decision['target']]
@@ -346,7 +352,7 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
         if type(decision.get('seconds')) is int: dur=max(2,min(30,decision['seconds']))
     elif k=='hair': dur=3.8
     elif k=='phone':
-        style = android.plan(ui,decision,resident=phone_independent)
+        style = android.plan(ui,decision,resident=resident_phone_action)
         dur = {'tap':1.35,'hold':1.9,'swipe':1.65,'type':2.6}.get(arg,1.5)
     elif k=='walk':
         goal=_at or places(s)[arg]
@@ -780,7 +786,8 @@ class World:
         reconsider=bool(held and t.get('status') in ('blocked','waiting') and not goal.get('closed')
                         and t.get('request') in goal.get('ids',[]) and tasks.may_generalize(t))
         autonomous=getattr(self,'autonomous_resident',False)
-        if (ui and self.device.live_observation() and (autonomous or self.s['phoneHeld']) and not self.device.await_next and not self.device.manual
+        import resident_phone
+        if (ui and self.device.live_observation() and resident_phone.held(self.s) and not self.device.await_next and not self.device.manual
                 and (autonomous or (not held or reconsider) and not t.get('proof')) and not self.s.get('residentPendingAndroid')):
             a['phone']=android.targets(ui)
         if 'text' in a:
@@ -1037,6 +1044,9 @@ class World:
                 return self.start_recording(d,now)
             self.record_tick(now)
             pending_phone=resident and d.get('action')=='phone'
+            if pending_phone:
+                import resident_phone
+                resident_phone.require(s)
             offline=pending_phone and (not self.device.live_observation() or (self.device.ui or {}).get('blocked')=='unavailable')
             if pending_phone and s.get('residentPendingAndroid'):
                 raise ValueError('An Android input is pending recovery; its outcome has not been reported.')
@@ -1047,7 +1057,7 @@ class World:
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             if resident:d=self.resolve_media_decision(d)
-            room_only = manual_room_command is not None or nova_origin is not None
+            room_only = manual_room_command is not None or (nova_origin is not None and d.get('action')!='phone')
             ui=None if room_only else observed_android if offline else self.device.current(now) if self.device.live_observation() else None
             online=False if room_only else self.online(now) or bool(offline and ui)
             if d.get('action')=='tool_contact':
@@ -1055,7 +1065,8 @@ class World:
                 if surface not in self.tool_surfaces().get(target,[]):
                     raise ValueError('Current measured contact surface is unavailable or not compatible with this tool')
                 d=dict(d,_toolSurface=deepcopy(self.tool_sites[surface]))
-            a=motion(s,d,now,online,self.fresh(now),ui,phone_independent=resident)
+            a=motion(s,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            if pending_phone:a['requiresPhoneHeld']=True
             if not resident and manual_room_command is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
             if resident:
@@ -1704,6 +1715,11 @@ class World:
                 self.finish(now,reason,pending_android=True)
                 return None
         if (s['paused'] and not manual_nova) or dev.manual:return None
+        # Preserve an accepted operation and reconcile uncertain issued input
+        # above. Only a definitely-unsent operation waits for actual possession.
+        if a.get('requiresPhoneHeld'):
+            import resident_phone
+            if not resident_phone.held(s):return None
         if manual_nova and not s['paused']:
             if not a.get('issued'):self.finish(now,'Owner resumed resident before manual Android input',pending_android=True)
             return None
@@ -1824,6 +1840,9 @@ class World:
                 return dict(command=None)
             if a and a['action']=='phone' and not a['issued']:
                 manual=a is dev.manual
+                if not manual and a.get('requiresPhoneHeld'):
+                    import resident_phone
+                    if not resident_phone.held(self.s):return dict(command=None)
                 if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
                     return dict(command=None)
                 if not android.rebind(a,dev.ui) and (manual or not tiktok.refresh(t,dev.ui,a,now)):
@@ -1948,7 +1967,10 @@ class World:
                 p['adjustments']=performance.adjustments(p['outfit'])
                 if self.fit.motion:
                     p['fitMotion']=self.fit.sample(now)
+            import resident_phone
+            p['phoneAccess']=resident_phone.access(s)
             if room_only:
+                p['phoneLocation']=p['phoneAccess']['location']
                 p['available']=self.choices(now,room_only=True) if not s['activity'] else {}
                 return p
             recording=s.get('residentRecording')

@@ -2036,7 +2036,7 @@ def resident_context(observation):
         o['appGuidance']={'package':(o.get('android') or {}).get('package'),'notes':o['appGuidance'],'meaning':'Saved app guidance is information for the observed app, not an execution gate.'}
     keep={'available','ownerRequests','ownerInputHistory','inputEvents','workingMemory','residentMind','deviceFeedback','actionFeedback','android','androidEditor','androidOperation','externalConversation','composerState','appGuidance','mediaCatalog','roomCorrespondence','roomTurns','roomTurnMessages','suggestedTopic','availableInferenceSlots',
           'conversation','incomingMessages','recent','memories','intent','last','lastOutcome','view','near','localTime','thinkingDepth','thoughtLane','requestedReasoningTokens','resourceBudget',
-          'phoneHeld','phoneLocation','phoneService','online','rendering','unread','notification',
+          'phoneHeld','phoneLocation','phoneAccess','phoneService','online','rendering','unread','notification',
           'waitingForReply','energy','energySense','portrait','silk','lipRig','x','z','yaw','posture',
           'room','objects','placement','ringLight','lamp','closetOpen','recording','lastRecording','latestMedia','photoReady','roomAttachment','lastRoomOutcome',
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}

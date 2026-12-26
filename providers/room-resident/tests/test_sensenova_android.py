@@ -12,7 +12,7 @@ class AndroidManual(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.world=World(Path(self.tmp.name)/"room.sqlite",10,portrait=True);self.addCleanup(lambda:self.world.db.close())
-        self.world.autonomous_resident=True;self.world.pause(True,10)
+        self.world.autonomous_resident=True;self.world.s['phoneHeld']=True;self.world.pause(True,10)
         self.historical=tasks.fresh(9,"Historical unrelated resident task",package="org.example.reader",request=0)
         self.world.s["phoneTask"]=copy.deepcopy(self.historical)
         self.world.device.attach("fixture-1")

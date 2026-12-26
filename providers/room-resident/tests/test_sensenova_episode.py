@@ -85,7 +85,7 @@ class ActualOwnerEpisode(unittest.TestCase):
         ProxyTests.setUpClass.__func__(cls)
     def test_actual_owner_http_continuation_sends_relevant_multi_step_history(self):
         service=self.resident;w=service.world
-        w.pause(True,time.time())
+        w.s['phoneHeld']=True;w.pause(True,time.time())
         w.device.attach("neutral-episode")
         base=dict(package="org.neutral.app",device="play",physical=False,sensitive=False,blocked="",surface="s"*64,
                   bridgeInstance="neutral-bridge",lastOperation=None,activeOperation=None,apps=["org.neutral.app"],

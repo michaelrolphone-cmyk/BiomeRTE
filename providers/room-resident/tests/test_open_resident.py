@@ -179,27 +179,28 @@ class OpenResident(unittest.TestCase):
                 self.assertEqual(call.call_count,1)
         self.assertEqual(body['max_tokens'],900)
 
-    def test_android_action_and_receipt_without_phone_held(self):
+    def test_android_input_unavailable_until_physical_possession(self):
         self.w.s['phoneHeld']=False
         self.w.s['posture']='lying'
         o=self.w.observe(self.now)
-        self.assertIn('phone',o['available'])
-        self.assertIn('android',o)
-        with patch.object(brain,'_complete',return_value=dict(action='phone',target='tap',intent='Try the control',text='',input={'x':700,'y':800})):
-            d=brain.choose(dict(model='local',slot=False,vision=False,personality=''),o,autonomous=True)
-        d['view']=self.ui['view']
+        self.assertNotIn('phone',o['available'])
+        self.assertFalse(o['phoneAccess']['held'])
+        d=dict(action='phone',target='tap',view=self.ui['view'],input={'x':700,'y':800})
+        with self.assertRaisesRegex(ValueError,'not holding'):
+            self.w.begin(d,self.now,resident=True)
+        self.assertFalse(self.w.s['activity'])
+        self.w.s['phoneHeld']=True
+        self.assertIn('phone',self.w.observe(self.now)['available'])
         uid=self.w.begin(d,self.now,resident=True)
         self.now+=2
         cmd=self.w.handset(self.ui,self.now)['command']
         self.assertEqual(cmd['id'],uid)
-        self.assertEqual(cmd['input'],{'x':700,'y':800})
         self.w.ack(dict(id=uid,ok=True),self.now)
-        self.assertFalse(self.w.s['phoneHeld'])
+        self.assertTrue(self.w.s['phoneHeld'])
         self.assertFalse(self.w.s['activity'])
-        self.w.autonomous_resident=False
-        self.assertNotIn('phone',self.w.choices(self.now))
 
     def test_editor_operation_survives_delayed_receipt(self):
+        self.w.s['phoneHeld']=True
         self.screen('org.example.art',node('Neutral editor',editable=True,focused=True,editorState='text',textUnits=14),surface='a'*64)
         d=dict(action='phone',target='type',view=self.ui['view'],input=dict(text='Neutral ✨'),intent='Private editor test',text='')
         uid=self.w.begin(d,self.now,resident=True)

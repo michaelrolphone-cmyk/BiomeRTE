@@ -215,6 +215,7 @@ def step(service, provider=None):
     import resident_interface
     import resident_spatial
     import sensenova_manual as motor
+    import sensenova_android as hybrid
     w = service.world
     with w.lock:
         g = _goal(w)
@@ -234,7 +235,9 @@ def step(service, provider=None):
     with w.lock, w.db:
         if not _current(service, stamp):
             return "superseded"
-        snap = motor.capture(service)
+        mixed=hybrid.capture(service,resident=True)
+        snap=mixed.get("room")
+        if not snap:return "awaiting matching eye"
         goal = g["goal"]
         snap["residentGoal"] = True
         snap["telemetry"]["previousPhysicalEffects"] = _feedback(g)
@@ -248,7 +251,9 @@ def step(service, provider=None):
     advisor = resident_atlas.wrap(_ObservedProvider(service, stamp, provider), chart, goal=goal)
     service.brain["physicalWorker"] = "considering the scene"
     try:
-        operation, _ = motor.select(advisor, snap, goal)
+        selected, _ = hybrid.select(advisor,mixed,goal)
+        operation=selected.get("operation") if selected.get("domain")=="room" else (
+            None if selected.get("target") in ("none","done") else dict(action="phone",target=selected["target"],input=selected["input"],view=selected.get("view")))
     except Superseded:
         return "superseded"
     except motor.PlacementFeedback as rejection:
@@ -276,13 +281,18 @@ def step(service, provider=None):
             g["state"] = "yielded"
             _notice(w, g, origin, "No further physical operation selected. Outcome unverified.", now)
             return "yielded"
-        available = w.choices(now, room_only=True)
+        android_action=operation.get("action")=="phone"
+        available=w.choices(now,room_only=not android_action)
         if (operation["action"] not in available or
                 (available[operation["action"]] and operation.get("target") not in available[operation["action"]])):
             return "scene changed"
         decision = resident_interface.decode({"operation": operation, "intent": goal})
         try:
-            w.begin(decision, now, resident=True, nova_origin=origin)
+            if android_action:
+                ui,_=hybrid.validate_input(service,selected,mixed,now)
+                decision["view"]=ui["view"]
+                w.begin(decision,now,resident=True,observed_android=ui,nova_origin=origin)
+            else:w.begin(decision, now, resident=True, nova_origin=origin)
         except ValueError as error:
             _notice(w, g, origin, "Not executed: "+str(error), now, operation)
             return "operation rejected"

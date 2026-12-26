@@ -13,7 +13,7 @@ OUTSIDE={"phone","phone_result","read","text","room_read","room_message","memory
          "review_experience","review_progress","decision_assist","photo","video","media_status"}
 BODY=("x","z","yaw","distance","posture","energy","outfit","hair","hairSet","makeup","makeupLayers",
       "expression","expressionStrength","faceChannels","joints","jointAngles","pose","phoneHeld",
-      "phoneLocation","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
+      "phoneLocation","phoneAccess","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
 GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLayers","expression",
           "faceChannels","joints","jointAngles","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
 TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","error"}
@@ -322,6 +322,9 @@ def record_completion(world,activity,now,error):
                completedAt=now,remainingGoal=row["command"],meaning="Native operation result only; review the measured effect before continuing the manual goal.")
     if observation_error:row["meaning"]+=" Detailed post-action telemetry could not be collected: "+observation_error
     write(world,row)
+    if row.get('parentAndroidCommand'):
+        import sensenova_android
+        sensenova_android.room_completion(world,row,now)
 
 def submit(service,spec):
     world=service.world;key=remote.check_id(spec.get("commandId") or uuid.uuid4().hex)
