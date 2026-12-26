@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
-import {bakeVertices,createStudio,garmentCorners,geometryChanged,inventory,encode,projectPose,projectReflections} from '../web/film.js';
+import {preparePortraitHair} from '../web/portrait_hair.js';
+import {bakeVertices,createStudio,garmentCorners,geometryChanged,inventory,encode,projectPose,projectReflections,fibreOptics} from '../web/film.js';
 
 // No WebGL or display is needed for scene extraction. This stub omits only
 // Canvas2D painting and PNG compression, tested separately in Chromium.
@@ -319,4 +320,49 @@ test('frozen packets preserve each authored material sidedness',async ()=>{
   });
   const doc=await unpack(await encode(0,camera,2,{parts,lights:[]},'owner'));
   assert.deepEqual(doc.meshes.map(m=>m.material.side),['front','back','double']);
+});
+
+
+test('authored hair response exports separate scene-linear gain without changing pigment',async()=>{
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(),body={root:new T.Group()},room={root:new T.Group()};
+  scene.add(body.root,room.root);
+  const g=new T.BufferGeometry(),position=new Float32Array([0,660,0,0,660,1,0,660,2]);
+  g.setAttribute('position',new T.BufferAttribute(position,3));
+  const pigment=new Float32Array([.335,.232,.110,.09,.043,.02,.55,.48,.35]);
+  g.setAttribute('color',new T.BufferAttribute(pigment,3));
+  g.setAttribute('strandLine',new T.BufferAttribute(new Float32Array([0,1,0,4,0,1,0,4,0,1,0,0]),4));
+  g.userData.roomFibreOptics={profile:'strand-response-v1',headInverse:new T.Matrix4(),localLight:new T.Vector3(0,1,0)};
+  const hair=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true}));hair.name='Neutral hair';hair.userData.system='HairLoose';body.root.add(hair);
+  scene.updateMatrixWorld(true);
+  const response=fibreOptics({mesh:hair},position);
+  const reference=.2126*1.84+.7152*1.81+.0722*1.75;
+  assert.ok(Math.abs(response.gain[0]-reference)<1e-6);
+  assert.equal(response.gain[1],response.gain[0]);assert.equal(response.gain[2],1);
+  assert.deepEqual([...response.mask],[1,1,0]);
+  const blob=await encode(0,camera,3,inventory(scene,body,room),'rear'),buf=Buffer.from(await blob.arrayBuffer());
+  const start=4+buf.readUInt32LE(0),meta=JSON.parse(buf.toString('utf8',4,start)),part=meta.meshes.find(m=>m.name.endsWith('Neutral hair'));
+  const span=part.hairOptics.gain,raw=new Float32Array(buf.buffer.slice(buf.byteOffset+start+span[0],buf.byteOffset+start+span[0]+span[1]));
+  assert.deepEqual([...raw],[...response.gain]);
+  assert.deepEqual([...g.attributes.color.array],[...pigment]);
+  delete g.userData.roomFibreOptics;
+  assert.equal(fibreOptics({mesh:hair},position),null);
+});
+
+
+test('source renderer omits dense fibre pass without omitting authored ribbon optics',()=>{
+  const model=new T.Group(),head=new T.Group();model.add(head);
+  const mesh=new T.Mesh(new T.PlaneGeometry(1,1),new T.MeshStandardMaterial());
+  model.add(mesh);let installed=0;
+  const kit={surfaceFibres:null,hairLight(part){
+    // Neutral fixture represents the authored shader capability.
+    const lockFalloff24=1,tint24=1;
+    installed+=lockFalloff24*tint24;
+    const n=part.o.geometry.attributes.position.count;
+    part.o.geometry.setAttribute('strandLine',new T.BufferAttribute(new Float32Array(n*4).fill(1),4));
+  }};
+  const refresh=preparePortraitHair(kit,model,[{k:'HairLoose',o:mesh}],{root:head});
+  assert.equal(installed,1);assert.equal(typeof refresh,'function');
+  model.updateMatrixWorld(true);refresh();
+  assert.equal(mesh.geometry.userData.roomFibreOptics.profile,'strand-response-v1');
+  assert.equal(model.getObjectByName('Portrait hair detail').children.length,0);
 });

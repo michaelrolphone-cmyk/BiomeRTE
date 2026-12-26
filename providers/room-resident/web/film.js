@@ -263,6 +263,37 @@ function packPattern(packet,item,part,position,normal,index,video){
   return true;
 }
 
+// Material-only brightness response of the authored ribbon optical shader.
+// Its crown response and broad side-scattering gain are relative, not blonde
+// pigment. Do not bake the viewport's painted cast shadows, direct light
+// color, tone mapping or roomHairTint into the ray-traced material.
+export function fibreOptics(part,positions){
+  const {mesh}=part,profile=mesh.geometry.userData.roomFibreOptics;
+  const strand=mesh.geometry.attributes.strandLine;
+  if(!profile||profile.profile!=='strand-response-v1'||!strand||strand.count!==positions.length/3)return null;
+  const gain=new Float32Array(strand.count),mask=new Float32Array(strand.count);
+  const p=new T.Vector3();
+  const transform=profile.headInverse.clone().multiply(mesh.matrixWorld);
+  const l=profile.localLight;
+  function ease(a,b,x){const q=Math.min(1,Math.max(0,(x-a)/(b-a)));return q*q*(3-2*q)}
+  for(let i=0;i<strand.count;i++){
+    const fibre=strand.getW(i)>=.5;
+    if(!fibre){gain[i]=1;continue}
+    mask[i]=1;p.fromArray(positions,i*3).applyMatrix4(transform);
+    const top=ease(636,660,p.y);
+    // Scalar luminance of the authored optical tint; leave pigment chroma
+    // intact. Side lobe is the positive cylindrical response, not shadow.
+    const crown=.2126*(1.02+.82*top)+.7152*(.98+.83*top)+.0722*(.90+.85*top);
+    const side=ease(8,30,Math.abs(p.x));
+    const near=ease(.06,.66,Math.sign(p.x)*l.x);
+    const rake=1.-ease(.29,.70,l.y);
+    const hollow=ease(530,576,p.y)*(1.-ease(613,651,p.y));
+    const edge=side*(.36+.64*near)*(.75+.25*ease(7,28,p.z));
+    gain[i]=Math.max(1,crown*(1.+rake*edge*(.83+1.18*hollow)));
+  }
+  return {profile:profile.profile,gain,mask};
+}
+
 export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   const lights=cast.lights.map(lightInfo);
@@ -281,6 +312,10 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
         baked=bakeVertices(mesh);
       }
       const {position,normal}=baked;
+      if(!index&&part.character){
+        const optics=fibreOptics(part,position);
+        if(optics)item.hairOptics={profile:optics.profile,gain:packet.put(optics.gain),mask:packet.put(optics.mask)};
+      }
       if(!packPattern(packet,item,part,position,normal,index,cast.video)){
         item.position=packet.put(garmentCorners(mesh.geometry,position,3,true));
         if(normal)item.normal=packet.put(garmentCorners(mesh.geometry,normal,3));

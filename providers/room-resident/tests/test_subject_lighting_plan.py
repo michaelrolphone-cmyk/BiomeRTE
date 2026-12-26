@@ -7,6 +7,7 @@ class SubjectLightingPlan(unittest.TestCase):
     def test_new_capture_and_recorded_video_use_twofold_subject_lighting(self):
         photo=roll.exposure({"clock":100},{"action":"photo"},None,[])
         self.assertEqual(photo["subjectLightScale"],2.)
+        self.assertEqual(photo["hairOpticsProfile"],roll.HAIR_OPTICS_PROFILE)
         video=roll.exposure({"clock":100},{"action":"video","seconds":2},None,[])
         self.assertEqual(video["subjectLightScale"],2.)
         record=dict(lens="rear",timeline=[dict(set={},remove=[])],state={"clock":100},start=100)
@@ -17,11 +18,12 @@ class SubjectLightingPlan(unittest.TestCase):
         replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})
         self.assertEqual(replay["subjectLightScale"],2.)
         self.assertEqual(plan["subjectLightScale"],2.)
+        self.assertEqual(plan["hairOpticsProfile"],roll.HAIR_OPTICS_PROFILE)
         self.assertEqual(record,before)
         # Prior frozen receipts and in-flight captures do not acquire a new
         # exposure profile on continuation.
-        record.pop("subjectLightScale")
+        record.pop("subjectLightScale");record.pop("hairOpticsProfile")
         replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})
-        self.assertNotIn("subjectLightScale",plan)
+        self.assertNotIn("subjectLightScale",plan);self.assertNotIn("hairOpticsProfile",plan)
         self.assertNotIn("subjectLightScale",replay)
 if __name__=="__main__":unittest.main()

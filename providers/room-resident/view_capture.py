@@ -101,7 +101,7 @@ def accept(world,data,spec):
         camera=meta["camera"]
         if any(camera.get(k)!=doc["camera"].get(k) for k in ("matrix","fov","near","far","lens")) or meta["pose"]!=doc["pose"]:raise ValueError("Raw and ray-trace geometry do not match")
     plan=dict(kind="photo",lens=requested["lens"],frames=1,fps=24,width=width,height=height,variant="view-capture",rawOnly=not queued,controlData=control.VERSION,depthSource="actual view depth buffer",captureCamera=doc["camera"])
-    if queued:plan.update(ownerViewPacket=key,renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,samples=32,state=spec.get("state",{}),depthSource="Cycles first-hit distance; raw control data retained separately")
+    if queued:plan.update(ownerViewPacket=key,renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,hairOpticsProfile=roll.HAIR_OPTICS_PROFILE,samples=32,state=spec.get("state",{}),depthSource="Cycles first-hit distance; raw control data retained separately")
     control.bundle(folder,plan,folder/"controls.zip")
     (folder/"master.jpg").write_bytes(jpeg)
     with Image.open(io.BytesIO(jpeg)) as im:

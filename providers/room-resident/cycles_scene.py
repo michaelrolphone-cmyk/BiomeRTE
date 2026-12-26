@@ -298,6 +298,38 @@ def _relief(tree, inputs, images, kind, pixel_angle, wetness):
     link(bump.outputs['Normal'], inputs['Normal'])
 
 
+HAIR_OPTICS_PROFILE = "strand-response-v1"
+
+
+def _hair_optics(spec,data,vertices,profile):
+    """Read authored relative light response separately from linear pigment."""
+    optics=spec.get("hairOptics")
+    if profile!=HAIR_OPTICS_PROFILE or optics is None:return None
+    if optics.get("profile")!=profile:raise ValueError("Captured hair optical profile differs")
+    gain=_array(data,optics["gain"],width=1).ravel()
+    mask=_array(data,optics["mask"],width=1).ravel()
+    if len(gain)!=vertices or len(mask)!=vertices or not np.isfinite(gain).all() or np.any(gain<1) or not np.isin(mask,(0.,1.)).all():
+        raise ValueError("Invalid captured hair optical response")
+    return gain,mask
+
+
+def _hair_reflectance(tree, base, color):
+    """Scale in scene-linear space, preserving relative RGB ratios and
+    physical reflectance <=1. Never reinterpret linear glTF colors as sRGB."""
+    new,link=tree.nodes.new,tree.links.new
+    if base is None:
+        shade=new("ShaderNodeRGB");shade.outputs["Color"].default_value=color;base=shade.outputs["Color"]
+    gain=new("ShaderNodeAttribute");gain.attribute_name="filmHairGain"
+    sep=new("ShaderNodeSeparateColor");link(base,sep.inputs[0])
+    maximum=new("ShaderNodeMath");maximum.operation="MAXIMUM";link(sep.outputs[0],maximum.inputs[0]);link(sep.outputs[1],maximum.inputs[1])
+    peak=new("ShaderNodeMath");peak.operation="MAXIMUM";link(maximum.outputs[0],peak.inputs[0]);link(sep.outputs[2],peak.inputs[1])
+    eps=new("ShaderNodeMath");eps.operation="MAXIMUM";link(peak.outputs[0],eps.inputs[0]);eps.inputs[1].default_value=1e-6
+    bound=new("ShaderNodeMath");bound.operation="DIVIDE";bound.inputs[0].default_value=1.;link(eps.outputs[0],bound.inputs[1])
+    scale=new("ShaderNodeMath");scale.operation="MINIMUM";link(gain.outputs["Fac"],scale.inputs[0]);link(bound.outputs[0],scale.inputs[1])
+    result=new("ShaderNodeVectorMath");result.operation="SCALE";link(base,result.inputs[0]);link(scale.outputs[0],result.inputs["Scale"])
+    return result.outputs["Vector"]
+
+
 def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=None):
     m = spec['material']
     label = m['name'] or spec['name']
@@ -352,6 +384,8 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=N
         link(base, mult.inputs[1])
         base = mult.outputs[0]
 
+    if "filmHairGain" in mesh.attributes:
+        base=_hair_reflectance(tree,base,color)
     # Alpha in a glTF base map can be unused data. Apply it only for
     # authored blending/cutouts or the translucent sky overlay.
     cutoff = m.get('alphaTest', 0)
@@ -460,6 +494,20 @@ def _material(spec, mesh, images, wet, kind=None, pixel_angle=None, lip_amount=N
             assign('Anisotropic', .52)
         assign('Sheen Weight', .12)
         assign('Sheen Roughness', .56)
+        if "filmHairMask" in mesh.attributes:
+            # The authored fibre shader contains a small warm-rim transmission
+            # response (.057). Use actual ray translucency, not a baked color
+            # or light-facing emissive outline. Non-fibre ties stay unchanged.
+            mask=new("ShaderNodeAttribute");mask.attribute_name="filmHairMask"
+            weight=new("ShaderNodeMath");weight.operation="MULTIPLY";weight.inputs[1].default_value=.057
+            link(mask.outputs["Fac"],weight.inputs[0])
+            scatter=new("ShaderNodeBsdfTranslucent")
+            if base:link(base,scatter.inputs["Color"])
+            else:scatter.inputs["Color"].default_value=color
+            surface=tree.nodes["Material Output"].inputs["Surface"]
+            original=surface.links[0].from_socket
+            mix=new("ShaderNodeMixShader");link(weight.outputs[0],mix.inputs[0])
+            link(original,mix.inputs[1]);link(scatter.outputs[0],mix.inputs[2]);link(mix.outputs[0],surface)
         return mat
     moisture = None
     if layer.startswith(('surface', 'skin', 'covered', 'arms', 'foundation')):
@@ -573,7 +621,7 @@ def _view_sidedness(mat, side):
     return mat
 
 
-def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
+def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None, hair_optics_profile=None):
     mesh = bpy.data.meshes.new(spec['name'] or 'Part')
     indices = (_array(data, spec['index'], indices=True).ravel() if 'index' in spec
                else np.arange(len(xyz), dtype=np.int32))
@@ -594,6 +642,11 @@ def _mesh(spec, data, images, xyz, pixel_angle=None, lip_amount=None):
         rgba[:, :3] = colors
         attr = mesh.color_attributes.new(name='filmColor', type='FLOAT_COLOR', domain='POINT')
         attr.data.foreach_set('color', rgba.ravel())
+    optics=_hair_optics(spec,data,len(xyz),hair_optics_profile)
+    if optics is not None:
+        for name,values in zip(("filmHairGain","filmHairMask"),optics):
+            attr=mesh.attributes.new(name=name,type="FLOAT",domain="POINT")
+            attr.data.foreach_set("value",values)
     wet = False
     m = spec['material']
     kind = _finish_kind(m) if pixel_angle else None
@@ -693,7 +746,7 @@ class _Strands:
     Cycles traces actual curves so a reflected view sees the same strands.
     """
 
-    def __init__(self, add, name, recipe, data, vertices):
+    def __init__(self, add, name, recipe, data, vertices, optics=None):
         points = recipe['points']
         guide = _array(data, recipe['guide'], 4)
         variation = _array(data, recipe['variation'], 4)
@@ -740,11 +793,24 @@ class _Strands:
         color[:, 3] = 1
         curves.attributes.new('pigment', 'FLOAT_COLOR', 'CURVE').data.foreach_set(
             'color', color.ravel())
+        response="pigment"
+        if optics is not None:
+            # Source pigment24 uses the parent ribbon around 43% along its
+            # guide. Sample the same authored relative response at that point.
+            gains,_=optics
+            row=np.floor(.43*rows).astype(np.int32)
+            col=np.floor(column).astype(np.int32)
+            idx=(start+row*width+col).astype(np.int32)
+            factor=gains[idx]+(gains[idx+1]-gains[idx])*(column-col)
+            peak=np.maximum(color[:,:3].max(axis=1),1.e-6)
+            calibrated=color.copy();calibrated[:,:3]*=np.minimum(factor,1./peak)[:,None]
+            response="pigmentResponse"
+            curves.attributes.new(response,'FLOAT_COLOR','CURVE').data.foreach_set('color',calibrated.ravel())
         material = bpy.data.materials.new(name)
         material.use_nodes = True
         tree = material.node_tree
         tint = tree.nodes.new('ShaderNodeAttribute')
-        tint.attribute_name = 'pigment'
+        tint.attribute_name = response
         shader = tree.nodes.new('ShaderNodeBsdfHairPrincipled')
         shader.parametrization = 'COLOR'
         shader.inputs['Roughness'].default_value = .4
@@ -813,12 +879,15 @@ def _frame_geometry(spec, data, patterns, index):
 class Studio:
     """One scene and one persistent BVH per job, with in-place frame updates."""
 
-    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None, quality=None, control_projection=None, subject_light_scale=1.):
+    def __init__(self, width, height, samples, device, video=False, legacy=False, lip_amount=None, quality=None, control_projection=None, subject_light_scale=1., hair_optics_profile=None):
         if not bpy.app.background:
             raise RuntimeError("Launch the studio in an independent background process")
         if quality not in (None, 'video', 'photo'):
             raise ValueError("Unknown Cycles quality profile")
         fast_video = video and quality != 'photo'
+        if hair_optics_profile not in (None,HAIR_OPTICS_PROFILE):raise ValueError('Unknown hair optical profile')
+        self.hair_optics_profile=hair_optics_profile
+        self.hair_optics_receivers=0
         self.subject_light_scale=float(subject_light_scale)
         if not math.isfinite(self.subject_light_scale) or self.subject_light_scale<1.:
             raise ValueError("Invalid added subject-light multiplier")
@@ -1011,11 +1080,13 @@ class Studio:
             if index == 0:
                 if key in self.objects or xyz is None:
                     raise ValueError("Missing or duplicated mesh")
-                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount)
+                mesh = _mesh(spec, data, images, xyz, pixel_angle, self.lip_amount,self.hair_optics_profile)
+                optics=_hair_optics(spec,data,len(xyz),self.hair_optics_profile)
+                if optics is not None:self.hair_optics_receivers+=1
                 self.objects[key] = self._add(spec['name'], mesh)
                 if 'strands' in spec:
                     self.grooms[key] = _Strands(self._add, spec['name']+' strands',
-                                                 spec['strands'], data, len(xyz))
+                                                 spec['strands'], data, len(xyz), optics)
                 if spec['material'].get('character'):
                     receivers.append(self.objects[key])
                     if key in self.grooms:receivers.append(self.grooms[key].obj)

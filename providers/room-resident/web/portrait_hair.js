@@ -39,7 +39,9 @@ export function measureHair(list,{Chest,UpperArmL,UpperArmR},style){
 // Older Portrait and Silk kits own their hair setup. Only the newer private
 // runtime supplies both the ribbon material and the live fibre generator.
 export function preparePortraitHair(kit,model,list,face){
-  if(!kit.hairLight||!kit.surfaceFibres||!face?.root)return;
+  // The authored ribbon optics are independent of the optional dense fibre
+  // display pass. Source/owner view may omit that pass without losing hair light.
+  if(!kit.hairLight||!face?.root)return;
 
   const fromWorld={value:new T.Matrix4()},fromModel={value:new T.Matrix4()};
   const light={value:new T.Vector3()},tint={value:new T.Color()};
@@ -47,6 +49,10 @@ export function preparePortraitHair(kit,model,list,face){
   for(const part of list)if(part.k.startsWith('Hair')){
     part.col=part.o.material;
     kit.hairLight(part,fromWorld,light);
+    // Frozen film exporter can record the existing authored optical response
+    // separately from linear vertex pigment, without copying display tint.
+    if(kit.hairLight.toString().includes('lockFalloff24')&&kit.hairLight.toString().includes('tint24'))
+      part.o.geometry.userData.roomFibreOptics={profile:'strand-response-v1',headInverse:fromWorld.value,localLight:light.value};
     // Pigment varies along, as well as across, the guide. Bound the
     // directional boost on glancing locks so a folded strip cannot turn
     // into a solid gold band. Keep the broader cylindrical lobe.
@@ -78,7 +84,7 @@ export function preparePortraitHair(kit,model,list,face){
   const fibres=new T.Group();
   fibres.name='Portrait hair detail';
   model.add(fibres);
-  const update=kit.surfaceFibres(list,fibres,fromModel,light);
+  const update=kit.surfaceFibres?kit.surfaceFibres(list,fibres,fromModel,light):()=>{};
   for(const mesh of fibres.children){
     const mat=mesh.material;
     mat.vertexShader=mat.vertexShader.replace(/\bviewMatrix\b/g,'modelViewMatrix');

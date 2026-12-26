@@ -53,6 +53,7 @@ def clip_plan(recording,job):
               sourceRenderProfile=recording.get("renderProfile"),
               originalResolution=[recording["width"],recording["height"]])
     if "subjectLightScale" in recording:plan["subjectLightScale"]=recording["subjectLightScale"]
+    if "hairOpticsProfile" in recording:plan["hairOpticsProfile"]=recording["hairOpticsProfile"]
     return replay,plan
 
 def packet_record(path,index):
@@ -210,7 +211,7 @@ def materialize_sources(path,render_dir,*,expected_device=None):
     plan=json.loads((render_dir/"plan.json").read_text())
     profile=json.loads((render_dir/"cycles-receipt.json").read_text())
     if expected_device and profile["device"]!=expected_device:raise ValueError("Ray pass did not acquire requested CUDA GPU")
-    if profile["samples"]!=plan["samples"] or profile["resolution"]!=[plan["width"],plan["height"]] or profile.get("subjectLightScale",1.)!=plan.get("subjectLightScale",1.):
+    if profile["samples"]!=plan["samples"] or profile["resolution"]!=[plan["width"],plan["height"]] or profile.get("subjectLightScale",1.)!=plan.get("subjectLightScale",1.) or profile.get("hairOpticsProfile")!=plan.get("hairOpticsProfile"):
         raise ValueError("Ray pass receipt differs from approved render settings")
     start,count=plan["selectStart"],plan["selectFrames"];width,height=plan["width"],plan["height"]
     output=base/"source";output.mkdir(exist_ok=True)
