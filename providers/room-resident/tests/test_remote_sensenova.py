@@ -48,6 +48,28 @@ class RemoteSenseNova(unittest.TestCase):
         self.assertIsNone(lan.owner_route("GET","/api/sensenova/shadow"))
         self.assertEqual(lan.owner_route("GET","/api/sensenova/rented"),"owner")
         self.assertIsNone(lan.owner_route("POST","/api/sensenova/rented"))
+class SetupTransport(unittest.TestCase):
+    def test_authenticated_shell_retries_transient_same_host_and_preserves_exit(self):
+        from subprocess import CompletedProcess
+        records=[]
+        sequence=[CompletedProcess([],255,b"",b"Connection refused"),CompletedProcess([],0,b"sensenova-shell-ready",b"")]
+        with patch("remote_sensenova.subprocess.run",side_effect=sequence) as process:
+            remote.authenticated_shell(["ssh"],lambda:None,lambda delay:None,lambda phase,error:records.append((phase,error)))
+        self.assertEqual(process.call_count,2);self.assertIn("exit 255: Connection refused",records[0][1])
+    def test_real_auth_and_remote_setup_errors_are_not_transport_retries(self):
+        from subprocess import CompletedProcess
+        for code,stderr in [(255,b"Host key verification failed."),(255,b"Permission denied (publickey)."),(2,b"tar: cannot create file: No space left on device")]:
+            with patch("remote_sensenova.subprocess.run",return_value=CompletedProcess([],code,b"",stderr)) as process:
+                with self.assertRaises(vast.CloudUnavailable) as exc:
+                    remote.public_setup(["ssh"],"public setup",lambda:None,lambda _:None,"public bootstrap",lambda *args:None)
+                self.assertNotIsInstance(exc.exception,vast.TransientCloudUnavailable)
+                self.assertIn("SSH exit "+str(code),str(exc.exception));process.assert_called_once()
+    def test_inference_error_does_not_expose_stderr(self):
+        from subprocess import CompletedProcess
+        with patch("remote_sensenova.subprocess.run",return_value=CompletedProcess([],22,b"",b"private request text")):
+            with self.assertRaises(vast.CloudUnavailable) as exc:remote.send(["ssh"],"inference")
+        self.assertNotIn("private",str(exc.exception))
+
 class BootstrapTransport(unittest.TestCase):
     def test_actual_background_shell_returns_promptly_and_launches_once(self):
         import subprocess,time

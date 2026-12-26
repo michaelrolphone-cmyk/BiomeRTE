@@ -27,10 +27,42 @@ def session_profile(offer_id,rate,seconds,disk=20,network=10):
 def local_ssh(inst,settings):
     return vast.ssh_args(inst,settings)
 
-def send(ssh,command,data=None,timeout=30):
-    r=subprocess.run(ssh+[command],input=data,capture_output=True,timeout=timeout)
-    if r.returncode:raise vast.CloudUnavailable("Authenticated SenseNova SSH command failed")
+def send(ssh,command,data=None,timeout=30,*,phase=None):
+    """Diagnostics for public setup only; never include inference payload/error text."""
+    try:r=subprocess.run(ssh+[command],input=data,capture_output=True,timeout=timeout)
+    except (subprocess.TimeoutExpired,OSError) as exc:
+        if phase:raise vast.TransientCloudUnavailable(f"{phase}: transport {type(exc).__name__}") from None
+        raise
+    if r.returncode:
+        if not phase:raise vast.CloudUnavailable(f"Authenticated SenseNova SSH command failed (exit {r.returncode})")
+        import re
+        diagnostic=r.stderr.decode(errors="replace").strip()
+        diagnostic=re.sub(r"https?://[^\s]+?\?[^\s]+","[redacted public download query]",diagnostic)
+        diagnostic=re.sub(r"(?i)(authorization|token|api[_-]?key|password|secret)\s*[:=]\s*[^\s]+",r"\1=[redacted]",diagnostic)
+        message=f"{phase}: SSH exit {r.returncode}: {diagnostic or 'no stderr'}"
+        # Exit 255 identifies SSH transport. Never weaken known-host checks,
+        # retry a definitive authentication denial, or treat failure of a
+        # successfully authenticated remote setup command as transport delay.
+        definitive=("host key verification failed","remote host identification has changed","permission denied","no supported authentication methods","bad permissions","unprotected private key file")
+        if r.returncode==255 and not any(x in diagnostic.casefold() for x in definitive):
+            raise vast.TransientCloudUnavailable(message)
+        raise vast.CloudUnavailable(message)
     return r.stdout
+
+def public_setup(ssh,command,check,wait,phase,progress,data=None):
+    """Idempotent public bootstrap inputs survive connection failure on the same lease."""
+    last=None
+    while True:
+        check()
+        try:return send(ssh,command,data,phase=phase)
+        except vast.TransientCloudUnavailable as error:
+            if str(error)!=last:progress(phase,str(error));last=str(error)
+            wait(2)
+
+def authenticated_shell(ssh,check,wait,progress):
+    marker=b"sensenova-shell-ready"
+    response=public_setup(ssh,"printf sensenova-shell-ready",check,wait,"authenticated shell readiness",progress)
+    if response.strip()!=marker:raise vast.CloudUnavailable("Authenticated shell returned an unexpected readiness receipt")
 
 def bootstrap_bundle():
     b=io.BytesIO()
@@ -53,22 +85,22 @@ def bootstrap_status_command(remote):
 
 def await_bootstrap(ssh,remote,check,wait,progress=lambda state:None):
     """One idempotent public setup job; lost SSH acknowledgement is not build failure."""
-    transient=(subprocess.TimeoutExpired,OSError,vast.CloudUnavailable)
+    transient=(subprocess.TimeoutExpired,OSError,vast.TransientCloudUnavailable)
     def launch():
         check()
-        try:send(ssh,bootstrap_launch_command(remote))
+        try:send(ssh,bootstrap_launch_command(remote),phase="public bootstrap launch")
         except transient:pass # inspect durable launch/exit/ready evidence
     def public_log():
         check()
-        try:log=send(ssh,"cd "+shlex.quote(remote)+" && cat bootstrap.log",timeout=12).decode(errors="replace")
-        except transient:return ""
+        try:log=send(ssh,"cd "+shlex.quote(remote)+" && cat bootstrap.log",timeout=12,phase="public bootstrap diagnostics").decode(errors="replace")
+        except (subprocess.TimeoutExpired,OSError,vast.CloudUnavailable):return ""
         import re
         return re.sub(r"https?://[^\s]+?\?[^\s]+","[redacted public download query]",log)
     launch()
     last=None
     while True:
         check()
-        try:output=send(ssh,bootstrap_status_command(remote)).strip()
+        try:output=send(ssh,bootstrap_status_command(remote),phase="public bootstrap status").strip()
         except transient:
             if last!="connection-delayed":progress("connection-delayed");last="connection-delayed"
             wait(2);continue
@@ -113,9 +145,17 @@ def start(data,offer_id,rate,seconds,context_tokens,*,disk=20,network=10):
         save(status="installing",gpu=lease.read()["gpu"],rate=lease.read()["rate"],instanceId=instance["id"],
              connection=dict(ssh_host=instance["ssh_host"],ssh_port=instance["ssh_port"]))
         remote=REMOTE+"/"+key
-        check();send(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",bootstrap_bundle())
+        def setup_progress(phase,error):save(setupPhase=phase,setupTransportDelay=error)
+        save(setupPhase="authenticated shell readiness")
+        authenticated_shell(ssh,check,lease.stop.wait,setup_progress)
+        save(setupPhase="public bootstrap bundle")
+        public_setup(ssh,"mkdir -p "+remote+" && cd "+remote+" && tar -xf -",check,lease.stop.wait,
+                     "public bootstrap bundle",setup_progress,bootstrap_bundle())
         config=json.dumps(dict(contextTokens=context_tokens)).encode()
-        send(ssh,"cd "+remote+" && cat > session-config.json",config)
+        save(setupPhase="public session configuration")
+        public_setup(ssh,"cd "+remote+" && cat > session-config.json",check,lease.stop.wait,
+                     "public session configuration",setup_progress,config)
+        save(setupPhase="public model and runtime bootstrap")
         def progress(value):
             if isinstance(value,dict):
                 if value["state"]=="failed":save(bootstrapFailure=value)
