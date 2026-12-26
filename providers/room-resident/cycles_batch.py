@@ -6,6 +6,23 @@ import sys
 import time
 
 
+def configure_metal_binary_archives(build_hash, platform, environ):
+    """Known Blender 4.5.9 build compatibility, before native shader compilation.
+
+    Blender issue #165111 (fixed upstream in ebacac0cd6b4) is a race in
+    path_cache_get during concurrent Metal binary archive initialization.
+    The installed affected build supports this native environment switch;
+    disable only the optional binary archives, not Metal or ray quality.
+    Future fixed builds and explicit environment preferences are unaffected.
+    """
+    if platform == 'darwin' and build_hash in (b'8bf95cbd38d1','8bf95cbd38d1'):
+        name = 'CYCLES_METAL_DISABLE_BINARY_ARCHIVES'
+        if name not in environ:
+            environ[name] = '1'
+            return True
+    return False
+
+
 def frame_extension(folder, frames=None):
     """The first completed frame fixes the format across interruption and upgrade."""
     if frames == 1 or (folder/'000000.jpg').is_file():
@@ -92,4 +109,8 @@ def main(folder):
 if __name__=='__main__':
     os.umask(0o077)
     sys.path.insert(0,str(Path(__file__).resolve().parent))
+    if sys.platform == 'darwin':
+        import bpy
+        if configure_metal_binary_archives(bpy.app.build_hash, sys.platform, os.environ):
+            print('Cycles Metal binary archives disabled for Blender 4.5.9 issue #165111; GPU rendering retained', flush=True)
     main(Path(sys.argv[-1]))
