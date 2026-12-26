@@ -153,7 +153,6 @@ def _ground(provider,snapshot,question,image,metadata,stages):
 
 def _placement(provider,snapshot,goal,operation,stages,optional):
     import grasp
-    prefix="Your ongoing physical goal: " if snapshot.get("residentGoal") else "Owner command: "
     state=snapshot["geometryState"];target=operation["target"]
     names=snapshot["facts"]["objects"]
     planes={p.support:p for p in spatial.support_planes(state,target,names)}
@@ -169,7 +168,7 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
     if optional:
         choices.append(_option({"field":"destination","default":True},"Use native default / leave unspecified"))
     if not choices:raise ValueError("No native support placement exists")
-    selected=choose(provider,snapshot,prefix+goal+"; select the destination and placement method for "+target+
+    selected=choose(provider,snapshot,"Owner command: "+goal+"; select the destination and placement method for "+target+
                     ". Exact placement controls where the object goes; automatic placement picks a clear location for you.",choices,stages)
     if "spatialSupport" not in selected:
         return selected.get("value")
@@ -178,11 +177,11 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
     try:
         if selected.get("orient"):
             image,meta=spatial.make_heading(state,target,snapshot["eye"])
-            box=_ground(provider,snapshot,prefix+goal+"; for "+target+
+            box=_ground(provider,snapshot,"Owner command: "+goal+"; for "+target+
                         ", locate a point on the circular dial in the desired facing direction from its center. The dial is a metric orientation diagram, the adjacent image is the resident eye.",image,meta,stages)
             yaw=spatial.heading(meta,box);stages[-1]["selectedYawRadians"]=yaw
         image,reg,meta=spatial.make_plan(state,target,plane,snapshot["eye"],yaw,names)
-        box=_ground(provider,snapshot,prefix+goal+"; locate the intended center of "+target+
+        box=_ground(provider,snapshot,"Owner command: "+goal+"; locate the intended center of "+target+
                     " on the marked "+support+" rectangle in the metric support plan, taking account of the existing object positions. The right-hand image is the resident's actual eye. Ground the proposed placement region, not the object's present position. The bounding-box center is the exact placement point.",image,meta,stages)
         feedback.update(box=box,roomRevision=meta["roomRevision"])
         x,z=reg.point(box)
@@ -199,19 +198,14 @@ def _placement(provider,snapshot,goal,operation,stages,optional):
 def select(provider,snapshot,goal,arguments=None):
     available=snapshot["available"];stages=[];effects=interface.capability_effects(available)
     if not available:return None,stages
-    # Resident goals and manual owner commands share the native affordances.
-    # Their authors, dispatch paths and receipts are independent.
-    resident=snapshot.get("residentGoal") is True
-    first="Your ongoing physical goal: " if resident else "Owner's manual room command: "
-    prefix="Your ongoing physical goal: " if resident else "Owner command: "
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
     options.append(_option({"action":None},"No applicable physical operation, or requested effect already observed. Do not pick an unrelated action."))
-    operation=choose(provider,snapshot,first+goal+"; select the native physical action that directly advances it.",options,stages)
+    operation=choose(provider,snapshot,"Owner's manual room command: "+goal+"; select the native physical action that directly advances it.",options,stages)
     action=operation["action"]
     if action is None:return None,stages
     targets=available[action]
     if targets:
-        selected=choose(provider,snapshot,prefix+goal+"; select exact native target for "+action,
+        selected=choose(provider,snapshot,"Owner command: "+goal+"; select exact native target for "+action,
                         [_option({"action":action,"target":v},str(v)+": "+str((effects.get(action) or {}).get(v,"") if isinstance(effects.get(action),dict) else "")) for v in targets],stages)
         operation.update(selected)
     variant,defs=_variant(available,snapshot["nativeObservation"],operation);props=variant["properties"]
@@ -234,7 +228,7 @@ def select(provider,snapshot,goal,arguments=None):
         if values:
             choices=[_option({"field":field,"value":v},repr(v)) for v in values]
             if field not in variant.get("required",[]):choices.append(_option({"field":field,"default":True},"Use native default / leave unspecified"))
-            chosen=choose(provider,snapshot,prefix+goal+"; for "+str(operation)+", select "+field,choices,stages)
+            chosen=choose(provider,snapshot,"Owner command: "+goal+"; for "+str(operation)+", select "+field,choices,stages)
             if "value" in chosen:operation[field]=chosen["value"]
         elif field in variant.get("required",[]):raise ValueError("Selected native action needs an explicit typed "+field+" argument")
     _validate(operation,variant,defs)
