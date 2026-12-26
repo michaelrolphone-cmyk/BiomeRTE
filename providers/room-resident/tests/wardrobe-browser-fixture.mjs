@@ -27,15 +27,22 @@ try{
      assert([...get('wardrobe-top').options].some(o=>o.value==='OatmealSweaterJeans'&&o.text==='Oatmeal ribbed sweater'),'top option missing');
      assert([...get('wardrobe-bottom').options].some(o=>o.value==='LagoonCropSkirt'&&o.text==='Navy pleated skirt'),'bottom option missing');
      assert(![...get('wardrobe-top').options].some(o=>o.value==='EclipseGymLeotard'),'one piece offered as top');
+     for(const b of document.querySelectorAll('[data-fit-scale]')){const row=b.parentElement,r=row.getBoundingClientRect(),u=b.getBoundingClientRect(),i=row.querySelector('input').getBoundingClientRect();if(!row.hidden)assert(u.height>=44&&u.right<=r.right+1&&i.width>40&&i.right<=u.left,'scale control layout');}
      return {width,buttons:buttons.length,tops:get('wardrobe-top').options.length,bottoms:get('wardrobe-bottom').options.length};
    },
    selection(){
      for(const [outfit,items] of Object.entries(views)){
-       state.outfit=outfit;state.wardrobeItems=items;fit.refresh();
+       state.outfit=outfit;state.wardrobeItems=items;state.wardrobeFit=window.fixtureFitStates?.[outfit];fit.refresh();
+       if(state.wardrobeFit){const v=state.wardrobeFit;assert(get('fit-scale-top-row').hidden===(v.top===null),'wrong top sizing visibility');assert(get('fit-scale-bottom-row').hidden===(v.bottom===null),'wrong bottom sizing visibility');assert(get('fit-scale-outfit').value===String(v.whole??''),'wrong whole size');}
        for(const slot of ['top','bottom']){const menu=get('wardrobe-'+slot);assert(menu.value===(items.onePiece?'':items[slot]),'worn identity '+outfit+' '+slot);if(items.onePiece)assert(menu.selectedOptions[0].textContent.includes(items.label),'whole outfit not identified')}
        assert(get('assist-items').disabled===items.onePiece,'whole replacement requires explicit pieces');
      }
      return Object.keys(views);
+   },
+   async scale(){
+     const outfit='HarborTankJeans';state.outfit=outfit;state.wardrobeItems=views[outfit];state.wardrobeFit=window.fixtureFitStates[outfit];fit.refresh();
+     for(const [scope,scale] of [['top',1.2],['bottom',.9],['outfit',1.35]]){get('fit-scale-'+scope).value=String(scale);document.querySelector('[data-fit-scale='+scope+']').click();await new Promise(r=>setTimeout(r,150));const q=requests.at(-1);assert(q.path==='/api/style'&&q.body.action==='fit_scale'&&q.body.scope===scope&&q.body.scale===scale&&q.body.outfit===outfit,'native scale request');}
+     return requests.slice(-3);
    },
    async choose(){
      get('wardrobe-top').value='OatmealSweaterJeans';get('wardrobe-bottom').value='LagoonCropSkirt';

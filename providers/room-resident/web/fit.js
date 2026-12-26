@@ -410,6 +410,7 @@ function stylePanel(api,getState){
         status.textContent=patch.action==='reset_item_locations'?'Item locations reset.':
           patch.action==='assist_outfit'?'Outfit applied. No practice credit.':
           patch.action==='assist_items'?'Selected items applied. No practice credit.':
+          patch.action==='fit_scale'?'Fit scale saved.':
           patch.action?'Movement started.':'';
         return true;
       }catch(e){
@@ -591,6 +592,13 @@ function stylePanel(api,getState){
     if(items)showWardrobeItems(items);
     top.onchange=bottom.onchange=canApplyItems;
     $('#assist-items').onclick=()=>send({action:'assist_items',top:top.value,bottom:bottom.value});
+    for(const b of document.querySelectorAll('[data-fit-scale]'))b.onclick=async()=>{
+      const scope=b.dataset.fitScale,input=$('#fit-scale-'+scope),scale=Number(input.value),notice=$('#wardrobe-scale-status');
+      if(!Number.isFinite(scale)||scale<=0){notice.textContent='Enter a positive fit scale.';return}
+      b.disabled=true;notice.textContent='Resizing native fabric…';
+      try{notice.textContent=await send({action:'fit_scale',scope,scale,outfit:getState().wardrobeFit.outfit})?'Fit scale saved. Fabric settles in its new size.':'Fit scale not confirmed.'}
+      finally{b.disabled=false}
+    };
     for(const b of $('#outfits').children){
       const look=catalog['outfit_'+b.value.toLowerCase()]?.look;
       if(!look)continue;
@@ -629,6 +637,10 @@ function stylePanel(api,getState){
       $('#wardrobe-items-note').textContent=items.onePiece?items.label+'. Applying separate pieces replaces this outfit.':items.label;
     }
     canApplyItems();
+    const fit=state.wardrobeFit;
+    if(fit){
+      for(const [scope,value] of [['outfit',fit.whole],['top',fit.top],['bottom',fit.bottom]]){const input=$('#fit-scale-'+scope);if(document.activeElement!==input)input.value=value??'';if(scope!=='outfit')$('#fit-scale-'+scope+'-row').hidden=value===null;}
+    }
     $('#style-help').textContent=state.paused?'Resume to start a movement. You can still adjust fabric by hand.':
       busy?'She can move again after the current action.':'Choose a look or adjust the fit of her clothing.';
     for(const [id,active] of [['#outfits',state.outfit],['#hairstyles',state.hair],

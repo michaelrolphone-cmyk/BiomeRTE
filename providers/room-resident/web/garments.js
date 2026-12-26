@@ -36,6 +36,8 @@ export function outfitIdentities(key){
   if(typeof key==='string'&&key.startsWith('Custom~')){
     const [,top,bottom]=key.split('~');return {top,bottom};
   }
+  if(key==='Short')return {top:'Pink',bottom:'Short'};
+  if(['Pink','Blush','Berry','Stripe','Ivory','Sport','Studio'].includes(key))return {top:key,bottom:key};
   return null;
 }
 export function outfitSlots(key){
@@ -698,6 +700,7 @@ export function viewerSpring(hit,p,point,dt){
 }
 
 export function garmentControls(kit,sim){
+  const resizeFit=createNativeFitSizer(sim,outfitIdentities,outfitSlots,upperPanel);
   const c=sim.contact15;
   if(!c||!kit.dragPlane)return null;
   if(typeof c.drag==='function'){
@@ -839,7 +842,7 @@ export function garmentControls(kit,sim){
         goals=dressingPose(kit,sim,state.motor);
       }else gesture(kit,sim,state,t,plan);
     },
-    finish(state,t,dt,readings){
+    finish(state,t,dt,readings,upperKey=outfit,lowerKey=upperKey){
       // A reach alone does not establish contact. Retain the solver's
       // matching hand and garment hit so a slower sensor can see it after
       // release, even if the foreground has advanced to a new action.
@@ -866,6 +869,13 @@ export function garmentControls(kit,sim){
       if(top&&!knits.has(top)){
         tensionKnit(top);
         knits.add(top);
+      }
+      if(resizeFit(state,upperKey,lowerKey)){
+        // The newly instantiated or changed material rest configuration must
+        // be solved before rendering/capture. This is one native cloth
+        // settling substep, not a visual mesh scale or persistent reset.
+        sim.contact15.begin(sim,dt,false);sim.weave.step(sim,dt,false);sim.contact15.end();
+        measured=null;regions=null;settling=7;
       }
       retain?.();
       const m=state.motor;
@@ -1750,7 +1760,7 @@ export function wardrobeFinish(model,list,joints){
           attribute=new T.BufferAttribute(new Float32Array(g.attributes.position.count*3),3);
           dyes.set(g,attribute);
         }
-        dye(look,upper,source,attribute);
+        dye(look,upper,it.fitOriginalSource??source,attribute);
         styled.set(o,{material,color,dyed});
         g.setAttribute('color',attribute);o.material=dyed;
       }
@@ -1768,5 +1778,136 @@ export function wardrobeFinish(model,list,joints){
       sleeves??=['L','R'].map(side=>teeSleeve(model,joints,side));
       for(const s of sleeves)s.update(upperLook);
     }
+  };
+}
+
+// Scale the native cloth solver's material/rest configuration, never the
+// avatar transform or final rendered vertices. Constraints retain stiffness,
+// seams, particle mass, collision thickness and contact topology.
+const fitUnit=.0024;
+const validFitFactor=n=>Number.isFinite(n)&&n>0&&Number.isFinite(Math.fround(n))&&Math.fround(n)>0;
+const fitFactor=(stored,slot,id)=>validFitFactor(stored?.[slot]?.[id])?stored[slot][id]:1;
+export function fitScales(stored,outfit,identities){
+  if(identities)return {top:fitFactor(stored,'top',identities.top),bottom:fitFactor(stored,'bottom',identities.bottom)};
+  const s=fitFactor(stored,'whole',outfit);return {top:s,bottom:s};
+}
+function fitAnchor(rest,role=null,roles=null,pants=false){
+  let lo=Infinity,hi=-Infinity,minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
+  for(let i=0;i<rest.length;i+=3){
+    if(roles&&roles[i/3]!==role)continue;
+    lo=Math.min(lo,rest[i+1]);hi=Math.max(hi,rest[i+1]);
+    minX=Math.min(minX,rest[i]);maxX=Math.max(maxX,rest[i]);minZ=Math.min(minZ,rest[i+2]);maxZ=Math.max(maxZ,rest[i+2]);
+  }
+  // Garments enlarge from the actual upper opening; pelvis-local trouser
+  // patterns use signed side coordinates and the pelvis X axis at zero.
+  return Number.isFinite(hi)?[pants?0:(minX+maxX)/2,hi,(minZ+maxZ)/2]:[0,0,0];
+}
+function fitScaled(base,origin,s){
+  const a=base.slice();
+  if(s===1)return a;
+  for(let i=0;i<a.length;i++)a[i]=origin[i%3]+(base[i]-origin[i%3])*s;
+  if(!a.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth coordinates');
+  return a;
+}
+function fitLengths(base,stride,scale,rest,configured){
+  const out=base.slice();
+  for(let i=0;i<out.length;i+=stride){
+    const a=base[i],b=base[i+1];
+    if(rest&&configured){
+      const d=(v)=>Math.hypot(v[a]-v[b],v[a+1]-v[b+1],v[a+2]-v[b+2]);
+      const old=d(rest),next=d(configured);
+      if(old>0)out[i+2]=base[i+2]*(next/old);
+    }else out[i+2]=base[i+2]*scale;
+  }
+  if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth constraints');
+  return out;
+}
+function fitScaledVector(base,s){const out=base.map(x=>x*s);if(!out.every(Number.isFinite))throw RangeError('Fit scale exceeds native cloth geometry');return out;}
+function fitCopy(a,b){if(a&&b)a.set(b)}
+export function createNativeFitSizer(sim,identities,slots,upperPanel){
+  const originals=new WeakMap(),sources=new WeakMap(),activeSources=new Set();
+  const remember=(obj,build)=>{let row=originals.get(obj);if(!row){row=build();originals.set(obj,row)}return row};
+  function upper(g,s){
+    if(s===1&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.rest.slice(),edges:g.edges.slice(),constraint:g.constraint.slice(),meshes:g.meshes.map(m=>[m,m.rest.slice()]),scale:1}));
+    if(o.scale===s)return false;
+    const center=fitAnchor(o.rest),rest=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,5,s),constraints=fitLengths(o.constraint,6,s),meshes=o.meshes.map(([m,a])=>[m,fitScaled(a,center,s)]);
+    fitCopy(g.rest,rest);fitCopy(g.edges,edges);fitCopy(g.constraint,constraints);for(const [m,a] of meshes)fitCopy(m.rest,a);o.scale=s;return true;
+  }
+  function pants(g,s){
+    if(s===1&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.P.slice(),dist:g.dist.slice(),sewn:g.sewn.slice(),panels:g.panels.map(p=>[p,p.attr.slice()]),scale:1}));
+    if(o.scale===s)return false;
+    const rest=fitScaled(o.rest,fitAnchor(o.rest,null,null,true),s),dist=fitLengths(o.dist,5,s),sewn=fitLengths(o.sewn,4,s);
+    const panels=o.panels.map(([p,a])=>{const n=a.slice();for(let k=0;k<n.length;k+=4){if(p.data[k*2+7]===2)continue;n[k]*=s;n[k+1]*=s}if(!n.every(Number.isFinite))throw RangeError('Fit scale exceeds native binding');return [p,n]});
+    fitCopy(g.P,rest);fitCopy(g.dist,dist);fitCopy(g.sewn,sewn);for(const [p,a] of panels)fitCopy(p.attr,a);o.scale=s;return true;
+  }
+  function outer(g,s){
+    if(s===1&&!originals.has(g))return false;
+    const o=remember(g,()=>({rest:g.S.slice(),edges:g.E.slice(),span:g.span.slice(),pieces:g.pieces.map(p=>[p,p.src?.slice(),p.d?.slice()]),scale:1}));
+    if(o.scale===s)return false;
+    const center=fitAnchor(o.rest),rest=fitScaled(o.rest,center,s),edges=fitLengths(o.edges,4,s),span=fitLengths(o.span,3,s);
+    const pieces=o.pieces.map(([p,a,d])=>[p,a&&fitScaled(a,center,s),d&&fitScaledVector(d,s)]);
+    fitCopy(g.S,rest);fitCopy(g.E,edges);fitCopy(g.span,span);for(const [p,a,d] of pieces){fitCopy(p.src,a);fitCopy(p.d,d)}o.scale=s;return true;
+  }
+  function source(it){
+    let o=sources.get(it);
+    if(!o){o={rest:it.source.slice(),scale:1};sources.set(it,o);it.fitOriginalSource=o.rest}
+    return o;
+  }
+  function stretch(g,top,bottom,whole,used){
+    if(top===1&&bottom===1&&!originals.has(g))return false;
+    const o=remember(g,()=>{
+      const roles=new Uint8Array(g.n);
+      // Sheet parts describe actual independent native jersey/shorts nodes.
+      // A swimsuit is one continuous article and uses one fit frame.
+      for(const p of g.parts)roles.fill(whole?0:p.s.part==='Body'?0:1,p.start,p.start+p.s.sites.length);
+      return {rest:g.rest.slice(),offset:g.offset.slice(),edges:g.edges.slice(),radius:g.radius,roles,top:1,bottom:1};
+    });
+    const topCenter=fitAnchor(o.rest,0,o.roles),bottomCenter=fitAnchor(o.rest,1,o.roles);
+    const need=top!==o.top||bottom!==o.bottom;
+    if(need){
+      const rest=o.rest.slice(),offset=o.offset.slice();
+      for(let i=0;i<rest.length;i+=3){
+        const role=o.roles[i/3],s=role?bottom:top,c=role?bottomCenter:topCenter;
+        for(let j=0;j<3;j++){rest[i+j]=c[j]+(o.rest[i+j]-c[j])*s;offset[i+j]=o.offset[i+j]+rest[i+j]-o.rest[i+j]}
+      }
+      if(!rest.every(Number.isFinite)||!offset.every(Number.isFinite))throw RangeError('Fit scale exceeds native fitted pattern');
+      const edges=fitLengths(o.edges,4,1,o.rest,rest);
+      fitCopy(g.rest,rest);fitCopy(g.offset,offset);fitCopy(g.edges,edges);
+      if(g.casing.length)g.radius=g.casing.reduce((sum,i)=>sum+Math.hypot(rest[i],rest[i+2]),0)/g.casing.length;
+      else g.radius=o.radius;
+      o.top=top;o.bottom=bottom;
+    }
+    let changed=need;
+    for(const {it} of g.meshes){
+      const upper=whole||upperPanel(it),s=upper?top:bottom,c=upper?topCenter:bottomCenter;
+      if(s===1&&!sources.has(it))continue;
+      used.add(it);const src=source(it);if(src.scale===s)continue;
+      fitCopy(it.source,fitScaled(src.rest,c.map(x=>x*fitUnit),s));src.scale=s;changed=true;
+    }
+    return changed;
+  }
+  return (state,upperKey,lowerKey=upperKey)=>{
+    const weave=sim.weave;if(!weave)return false;
+    const stored=state.wardrobeFitScales||{};
+    const t=fitScales(stored,upperKey,identities(upperKey)).top,b=fitScales(stored,lowerKey,identities(lowerKey)).bottom;
+    const up=slots(upperKey).top,low=slots(lowerKey).bottom;
+    let changed=false;const used=new Set();
+    if(weave.upper?.active)changed=upper(weave.upper.active,t)||changed;
+    if(weave.pants?.current)changed=pants(weave.pants.current,b)||changed;
+    for(const g of weave.outer?.garments||[])if(g.awake&&g.S?.length)changed=outer(g,t)||changed;
+    for(const c of weave.stretch?.groups||[])if(c.awake&&c.g){
+      const whole=c.key==='Swim';
+      const shared=c.key==='Sport'||c.key==='Base';
+      const name=c.key==='Base'?'Studio':c.key;
+      const ts=whole?t:shared&&up===name?t:1,bs=whole?t:shared&&low===name?b:!shared?b:1;
+      changed=stretch(c.g,ts,bs,whole,used)||changed;
+    }
+    for(const it of activeSources)if(!used.has(it)){
+      const o=source(it);if(o.scale!==1){fitCopy(it.source,o.rest);o.scale=1;changed=true}
+    }
+    activeSources.clear();for(const it of used)activeSources.add(it);
+    return changed;
   };
 }

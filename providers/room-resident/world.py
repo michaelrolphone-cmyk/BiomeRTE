@@ -869,6 +869,17 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
+            if data.get('action')=='fit_scale':
+                import wardrobe_fit
+                if not {'action','scope','scale'}<=set(data) or set(data)-{'action','scope','scale','outfit'}:raise ValueError('Choose garment and scale')
+                outfit=data.get('outfit',self.s['outfit'])
+                if not isinstance(outfit,str):raise ValueError('Choose a valid outfit')
+                updated=wardrobe_fit.change(outfit,self.s.get('wardrobeFitScales'),data['scope'],data['scale'])
+                self.fit.cancel(now)
+                self.s.update(wardrobeFitScales=updated,roomRevision=uuid.uuid4().hex)
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'],wardrobeFit=wardrobe_fit.current(self.s['outfit'],updated))
             if data.get('action') in ('assist_outfit','assist_items'):
                 if data['action']=='assist_items':
                     if set(data)!={'action','top','bottom'}:raise ValueError('Choose only a top and a bottom')
@@ -2064,7 +2075,10 @@ class World:
             p=sample(s,s['pauseTime'] if s['paused'] and not manual else now)
             if s['portrait']:
                 p['wardrobe']=performance.WARDROBE.copy()
-                if s['silk']:p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
+                if s['silk']:
+                    import wardrobe_fit
+                    p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
+                    p['wardrobeFit']=wardrobe_fit.current(p['outfit'],p.get('wardrobeFitScales'))
             if s['silk']:
                 p['repertoire']=repertoire.summary(s)
                 p['objectNames']=objects(p)

@@ -263,3 +263,21 @@ test('indoor still air retains stable visible contact without suppressing future
       assert.ok(s.retained>.95,'lost exterior fabric');
     }
   });
+
+test('scaled native garments retain collision-safe exterior geometry',
+  {skip:!process.env.PORTRAIT_PACK},async t=>{
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());let sim,clock=1;
+    class Observed extends kit.Mechanics{constructor(...args){super(...args);sim=this}}
+    await body.loadPortrait(gltf,physics,{...kit,Mechanics:Observed});
+    for(const [outfit,scales] of [
+      ['HarborTankJeans',{top:{HarborTankJeans:1.2},bottom:{HarborTankJeans:.9}}],
+      ['OatmealSweaterJeans',{top:{OatmealSweaterJeans:1.2},bottom:{OatmealSweaterJeans:1.1}}],
+      ['SprintTrackSet',{top:{SprintTrackSet:1.2},bottom:{SprintTrackSet:.95}}],
+      ['EclipseGymLeotard',{whole:{EclipseGymLeotard:1.15}}]
+    ]){
+      for(let i=0;i<12;i++)body.update({outfit,silk:true,action:'wait',wardrobeFitScales:scales,posture:'standing'},clock+=1/30);
+      const result=crossings(sim);t.diagnostic(JSON.stringify({outfit,result}));
+      assert.equal(result.errors,0,outfit+' skin intersections');
+    }
+  });
