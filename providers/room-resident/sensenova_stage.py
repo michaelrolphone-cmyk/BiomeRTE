@@ -167,6 +167,9 @@ def main(j):
         run_transfer("apt-get","update","-qq")
         run_transfer("apt-get","install","-y","-qq",*packages)
     j.step("prerequisites",packages,[],deps)
+    from sensenova_cache import fingerprint,activate
+    if (j.root/"public-cache"/"builds").is_dir() and activate(j.root,fingerprint()):
+        print("Verified exact public native ABI cache candidate",flush=True)
     j.step("source-checkout",REV,[],get_source,cache=False)
     cc = output("nvidia-smi","--query-gpu=compute_cap","--format=csv,noheader").splitlines()[0].replace(".","")
     if not cc.isdecimal(): raise RuntimeError("GPU compute capability unavailable")
