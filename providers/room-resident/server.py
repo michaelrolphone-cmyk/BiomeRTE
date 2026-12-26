@@ -1073,6 +1073,8 @@ class Handler(BaseHTTPRequestHandler):
                         service.screen=jpeg or None
                         service.screen_view=state['view'] if jpeg else None
                         service.screen_at=at
+                        import sensenova_android
+                        sensenova_android.observe(service,at,state)
                     service.phone_ready.set()
                     service.phone_ready=threading.Event()
                 return self.reply(200,result)
@@ -1132,6 +1134,15 @@ class Handler(BaseHTTPRequestHandler):
                 key,action=match.groups()
                 return self.reply(200,service.training.edit_group(key,self.data()) if action else service.training.rename_group(key,self.data()))
             if get and p=='/api/training': return self.reply(200,dict(service.training.listing(),runs=service.mflux_jobs.listing('train'),compute=service.mflux_jobs.compute_settings(),rentedCaptions=service.rented_captions.status()))
+            if verb=='POST' and p=='/api/sensenova/android/command':
+                import sensenova_android
+                return self.reply(200,sensenova_android.submit(service,self.data()))
+            if get and re.fullmatch(r'/api/sensenova/android/command/[a-f0-9]{32}',p):
+                import sensenova_android
+                return self.reply(200,sensenova_android.status(service,p.rsplit('/',1)[1]))
+            if get and p=='/api/sensenova/android':
+                import sensenova_android
+                return self.reply(200,sensenova_android.readiness(service))
             if verb=='POST' and p=='/api/sensenova/command':
                 import sensenova_manual
                 return self.reply(200,sensenova_manual.submit(service,self.data()))
@@ -1278,6 +1289,7 @@ class Handler(BaseHTTPRequestHandler):
                 action=self.data()
                 if action.get('rawTouch') is True:
                     with w.lock:
+                        if (w.s.get('residentPendingAndroid') or {}).get('manualAndroidCommand'):raise ValueError('Wait for current Android input receipt')
                         private=(service.owner_touch.tab==action.get('tab') and service.owner_touch.eligible(w,action.get('view')))
                         service.owner_raw_touch.submit(w,action,private)
                     return self.reply()

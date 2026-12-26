@@ -1,11 +1,12 @@
-// Owner-initiated room-only SenseNova test. No normal chat or rental controls.
+// Owner-initiated SenseNova tests, separate Room and Android receipt chains.
 export function mountSenseNovaRoom(api){
   const $=id=>document.getElementById(id);
-  const panel=$('sensenova'),session=$('sensenova-session'),command=$('sensenova-command');
+  const panel=$('sensenova'),session=$('sensenova-session'),command=$('sensenova-command'),lane=$('sensenova-lane');
   const send=$('sensenova-send'),advance=$('sensenova-continue'),refresh=$('sensenova-refresh');
   const status=$('sensenova-status'),operation=$('sensenova-operation'),effect=$('sensenova-effect'),changes=$('sensenova-changes');
-  let active=false,timer=null,busy=false,sessions=[],current=null,pending=null,checking=false;
-  const terminal=new Set(['operation-complete','operation-failed','not-started','no-action-selected','error']);
+  let active=false,timer=null,busy=false,sessions=[],current=null,pending=null,checking=false,mode='room',androidReady=null;
+  const terminal=new Set(['operation-complete','operation-failed','not-started','no-action-selected','goal-reported-complete','protected-observation','outcome-unknown','error']);
+  const endpoint=()=>'/api/sensenova/'+(mode==='android'?'android/':'')+'command';
   const selectedReady=()=>sessions.some(s=>s.id===session.value&&s.status==='ready');
   function describeSession(){
     const row=sessions.find(s=>s.id===session.value);
@@ -14,21 +15,24 @@ export function mountSenseNovaRoom(api){
       'No existing SenseNova session. No rental will be started here.';
   }
   const hex=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
-  const store=()=>{try{sessionStorage.setItem('room-sensenova-manual',JSON.stringify({current:current?.id,command:command.value,pending}))}catch{}};
-  const saved=()=>{try{return JSON.parse(sessionStorage.getItem('room-sensenova-manual')||'{}')}catch{return {}}};
+  const store=()=>{try{sessionStorage.setItem('room-sensenova-manual'+(mode==='android'?'-android':''),JSON.stringify({current:current?.id,command:command.value,pending}))}catch{}};
+  const saved=()=>{try{return JSON.parse(sessionStorage.getItem('room-sensenova-manual'+(mode==='android'?'-android':''))||'{}')}catch{return {}}};
   const initial=saved();if(typeof initial.command==='string')command.value=initial.command;
   if(initial.current)current={id:initial.current,status:'checking'};
   if(initial.pending)pending=initial.pending;
+  if(lane)lane.value=mode;
   function buttons(){
     const waiting=current&&!terminal.has(current.status);
-    send.disabled=busy||checking||!selectedReady()||(!pending&&(waiting||!command.value.trim()));
+    const viewportOK=mode!=='android'||!!androidReady?.matched;
+    if(lane)lane.disabled=busy||checking;
+    send.disabled=busy||checking||!selectedReady()||!viewportOK||(!pending&&(waiting||!command.value.trim()));
     send.textContent=pending?'Retry same command':'Send manual command';
-    advance.disabled=busy||checking||!!pending||!selectedReady()||!current||!terminal.has(current.status);
+    advance.disabled=busy||checking||!!pending||!selectedReady()||!viewportOK||!current||!terminal.has(current.status);
   }
   function show(row){
     current=row;store();
-    const labels={queued:'Queued',evaluating:'SenseNova is evaluating the room',dispatching:'Admitting native action',running:'Native movement is running',
-      'operation-complete':'Native operation finished','operation-failed':'Native operation failed','not-started':'No operation started','no-action-selected':'SenseNova chose no physical action',error:'Command failed'};
+    const labels={queued:'Queued',evaluating:'SenseNova is evaluating the '+(mode==='android'?'Android screen':'room'),dispatching:'Admitting native action',running:'Native movement is running',
+      'operation-complete':'Native operation finished','operation-failed':'Native operation failed','not-started':'No operation started','no-action-selected':'SenseNova chose no physical action','goal-reported-complete':'Model reports goal complete (advisory)','protected-observation':'Protected next screen','outcome-unknown':'Input outcome unknown','pending-input':'Native Android bridge input pending','recovery-pending':'Recovering original Android input','awaiting-observation':'Waiting for correlated fresh screen',error:'Command failed'};
     status.textContent=labels[row.status]||row.status;
     if(row.selected)operation.textContent='Selected native operation: '+JSON.stringify(row.selected);
     else operation.textContent='Selected native operation: not yet available';
@@ -58,6 +62,7 @@ export function mountSenseNovaRoom(api){
       else if(sessions.some(s=>s.status==='ready'))session.value=sessions.find(s=>s.status==='ready').id;
       if(!sessions.length)session.replaceChildren(new Option('No existing rental session',''));
       describeSession();
+      if(mode==='android'){androidReady=await (await api('/api/sensenova/android')).json();$('sensenova-session-status').textContent+=' · '+(androidReady.matched?'Authenticated Android screen ready':('Android: '+(androidReady.protected?'protected screen':'waiting for matched screen')));}
     }catch{$('sensenova-session-status').textContent='Could not read session status.';sessions=[]}
     finally{refresh.disabled=false;buttons()}
   }
@@ -66,10 +71,11 @@ export function mountSenseNovaRoom(api){
     stopPoll();if(!active||!current?.id)return;
     checking=true;buttons();
     try{
-      const row=await (await api('/api/sensenova/command/'+current.id)).json();
+      const row=await (await api(endpoint()+'/'+current.id)).json();
       if(pending?.commandId===row.id)pending=null;
       show(row);
       if(!terminal.has(row.status)&&active)timer=setTimeout(poll,1600);
+      else if(mode==='android'&&active)void loadSessions();
     }catch{
       if(pending){status.textContent='Submission unconfirmed. Retry the same command ID to reconcile without duplicate movement.'}
       else{status.textContent='Could not retrieve the actual result. Refresh status to check.';if(active)timer=setTimeout(poll,3000)}
@@ -83,7 +89,7 @@ export function mountSenseNovaRoom(api){
     }
     busy=true;buttons();store();
     try{
-      const row=await (await api('/api/sensenova/command',{method:'POST',body:JSON.stringify(pending)})).json();
+      const row=await (await api(endpoint(),{method:'POST',body:JSON.stringify(pending)})).json();
       pending=null;show(row);store();
     }catch{
       current={id:pending.commandId,status:'checking'};status.textContent='Submission unconfirmed; checking receipt…';store();
@@ -93,5 +99,6 @@ export function mountSenseNovaRoom(api){
   advance.onclick=()=>void issue(true);refresh.onclick=()=>{void loadSessions();if(current?.id)void poll()};
   session.onchange=()=>{describeSession();buttons()};
   command.oninput=()=>{buttons();store()};
+  if(lane)lane.onchange=()=>{store();stopPoll();mode=lane.value;androidReady=null;const prior=saved();current=prior.current?{id:prior.current,status:'checking'}:null;pending=prior.pending||null;command.value=prior.command||'';status.textContent=current?'Checking prior receipt…':'No manual command submitted.';operation.textContent='';effect.textContent='';changes.replaceChildren();buttons();if(active){void loadSessions();if(current?.id)void poll()}};
   return {setActive(value){active=value;stopPoll();if(active){void loadSessions();if(current?.id)void poll()}},panel};
 }
