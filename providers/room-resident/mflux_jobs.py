@@ -619,8 +619,11 @@ def execute_training(jobs,job):
             current_telemetry=(live.get("trainingTelemetry") or {}) if lease_id is not None and live.get("trainingTelemetryLeaseId")==lease_id else {}
             failure=dict(reason=str(error),errorType=type(error).__name__,at=time.time(),savedStep=saved[0] if saved else 0,
                          attemptedStep=max(live.get("remoteStepsCompleted",0),saved[0] if saved else 0,current_telemetry.get("nativeStep",0)))
-            if live.get("stopRequested"):
-                jobs.change(key,status="stopped",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
+            if live.get("stopRequested") or isinstance(error,NativeTrainerFailed):
+                # A native training failure is not a request to start another
+                # expensive training process. The owner can resume this same
+                # verified checkpoint; financial handoff remains independent.
+                jobs.change(key,status="stopped",stopRequested=True,executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
                             rentedFallback=failure,stage="Rented training failed; stopped with verified checkpoint retained",error=failure["reason"])
                 return
             jobs.change(key,status="queued",executionBackend=None,remoteStepsCompleted=0,stepsCompleted=failure["savedStep"],
