@@ -1267,10 +1267,10 @@ async function bindPortrait(gltf,physics,kit){
       fabric?.finish(state,t,dt,readings);
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
-      articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
+      articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
         requested:controlPlan?.requested||{},applied:controlPlan?.applied||{},
         constraints:controlPlan?.constraints||{},measuredSupport,
-        nativeControls:direct.copyControls(edits),face:kit.sampleRoomFace?.(look)?.values||{},
+        nativeControls:direct.copyControls(edits),look,
         nativeFlex:Object.fromEntries(['L','R'].flatMap((s,i)=>[['Forearm'+s,0,i,4,135],['Shin'+s,2,2+i,0,92]].map(([k,j,o,lo,hi])=>{
           const raw=editor.rig?.save?.[i*3+j]?.[1],offset=editor.rig?.offsets?.[o];
           if(!raw||!Number.isFinite(offset))return [k,null];
@@ -1313,7 +1313,7 @@ async function bindPortrait(gltf,physics,kit){
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes)=>{
        if(!articulationReading)return null;
-       const {measuredSupport,...reading}=articulationReading,geometry=direct.geometry(joints,skin.poseJoints);
+       const {measuredSupport,look,...reading}=articulationReading,geometry=direct.geometry(joints,skin.poseJoints);
        const support=measuredSupport||direct.supportGeometry(joints,new T.Matrix4(),state);
        const landmarks={};let surface=null;
        model.traverseVisible(o=>{if(o.isMesh&&o.material?.name==='Silk face.png'&&o.geometry?.attributes.position?.count>=468)surface=o;});
@@ -1325,7 +1325,7 @@ async function bindPortrait(gltf,physics,kit){
          const toHead=joints.Head.matrixWorld.clone().invert();
          for(let i=0;i<468;i++)landmarks[i]=surface.getVertexPosition(i,V()).applyMatrix4(surface.matrixWorld).applyMatrix4(toHead).toArray();
        }
-       return {...reading,...geometry,localPelvis:joints.Pelvis.position.toArray(),
+       return {...reading,...geometry,...direct.mechanicsReading(sim),face:kit.sampleRoomFace?.(look)?.values||{},localPelvis:joints.Pelvis.position.toArray(),
          faceLandmarks:landmarks,objectPoses:state.objects||{},support:direct.supportReceipt(support),
          environment:shapes?direct.environmentReading(geometry.positions,shapes):null,tactile:measureTactile(sim,joints,model.parent)};
      }};

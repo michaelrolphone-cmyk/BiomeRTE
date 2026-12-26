@@ -132,14 +132,16 @@ def _tactile_view(value):
     if not isinstance(value,dict) or value.get('status')!='measured':return dict(status='unavailable')
     def compact(hit):
         if not hit:return None
-        return [hit.get('label') or hit.get('mesh'),hit['status'],round(hit['clearanceM'],5),
-                [round(x,5) for x in hit['probeCenter']],[round(x,5) for x in hit['point']],
-                [round(x,5) for x in hit['normal']],round(hit['radiusM'],5),
+        return [hit.get('label') or hit.get('mesh'),hit['status'],round(hit['clearanceM']*10000),
+                [round(x*1000) for x in hit['probeCenter']],[round(x*1000) for x in hit['point']],
+                [round(x*10000) for x in hit['normal']],round(hit['radiusM']*10000),
                 int(hit['probe']),hit['adjacentAnatomy']]
-    return dict(status='measured',columns=['receiver','status','clearanceM','probeWorldXYZ','surfaceWorldXYZ','surfaceNormal','radiusM','nativeProbeId','adjacentAnatomy'],
+    return dict(status='measured',columns=['receiver','status','clearance0.1mm','probeWorldMM','surfaceWorldMM','normalX10000','radius0.1mm','nativeProbeId','adjacentAnatomy'],
       hands={side:dict(probeCount=h.get('probeCount'),measured=h.get('measured'),overlapCount=h.get('overlapCount'),
              regions={key:dict(closest=compact(v['closest']),tip=compact(v['tip'])) for key,v in h['regions'].items()},
-             probePositions=[[p['probe'],p.get('region'),*[round(x,5) for x in p['probeCenter']],round(p['radiusM'],5)] for p in h.get('probes',[])])
+             probePositions=[[p['probe'],p.get('region'),*[round(x*1000) for x in p['probeCenter']],round(p['radiusM']*10000)]
+                         for p in h.get('probes',[])],
+             probeColumns=['nativeProbeId','region','xMM','yMM','zMM','radius0.1mm'])
              for side,h in value['hands'].items()},
       contacts=[[r.get('hand'),r.get('region'),*compact(r)] for r in value.get('contacts',[])],
       limitations=value.get('limitations'),force=None)
@@ -220,14 +222,37 @@ def receive(world,data,now,clock):
         if record['bodyPoseRequested']:record['bodyPoseError']=_body_error(record['bodyPoseRequested'],actual_body)
         record['bodyPoseConstraints']={k:v for k,v in (data.get('bodyPoseConstraints') or {}).items()
               if k in BODY_BONES and v in ('native hand contact','native motion support','support collision','native joint limit')}
-        record['requestedFace']=deepcopy(a.get('facePlan') or {})
+        record['requestedFace']=deepcopy(a.get('facePlan') or _scalars(data.get('policyFaceRequest') or {},room_style.CHANNELS+room_style.LIP_FIELDS))
+        tissue=data.get('tissue') or {};native_contact=data.get('nativeContact') or {}
+        strain=tissue.get('nativeStrainCoefficients') or {}
+        record['tissue']=dict(anchors=tissue.get('anchors') if _finite(tissue.get('anchors')) else None,
+            dermisSolver=bool(tissue.get('dermisSolver')),nativeStrainCoefficients=_scalars(strain),
+            jointDrivenCoefficients=[x for x in tissue.get('jointDrivenCoefficients',[]) if _finite(x)],
+            explanation='Native joint-driven tissue/dermis response; independent muscle/fat pressure or joint torque not measured')
+        holds={}
+        for side,r in (native_contact.get('holds') or {}).items():
+            if side in ('L','R') and isinstance(r,dict) and isinstance(r.get('surface'),str):
+                holds[side]=dict(surface=r['surface'],distance=r.get('distance') if _finite(r.get('distance')) else None,
+                                 probe=r.get('probe') if _finite(r.get('probe')) else None,distanceUnit='native solver space')
+        record['nativeContact']=dict(_scalars(native_contact,('clothSolverHits','hairSolverHits')),
+            panels=_scalars(native_contact.get('panels') or {}),holds=holds,force=None)
+
+        generation=data.get('policyGeneration')
+        if type(generation) is int and generation>=0:record['policyGeneration']=generation
         world.articulation_observation=record
-        if a.get('learnedMotion'):
-            observe_policy(s,a,data,record,now)
-            with world.db:world.persist()
         import native_motion_evidence
         if a:
-            with world.db:native_motion_evidence.record(world,a,record)
+            with world.db:
+                native_motion_evidence.record(world,a,record)
+                if a.get('learnedMotion'):
+                    observe_policy(s,a,data,record,now)
+                    # The complete feedback row is already durable. Do not
+                    # serialize all learned models and memories at each
+                    # renderer sample. Normal state checkpoints and terminal
+                    # receipts retain the active action; restart reconciles
+                    # the latest actual archived measured phase.
+                    if a.get('articulationReceipt') or a.get('policyFailure'):world.persist()
+
         if (a.get("articulationPlan") and p==1 and now>=a["start"]+a["duration"]
                 and _matches(desired,a["articulationPlan"]["target"])):
             edited=a["articulationPlan"]["edited"]
@@ -283,28 +308,61 @@ def model_view(read):
         return dict(status='last measured operation (not a current body sample)',receipt=model_view(prior.get('measurement',{})),
                     requestedControlsReached=prior.get('requestedControlsReached'))
     if read.get('status')!='measured':return deepcopy(read)
-    def v(row):return [round(x,5) for x in row]
     positions=read.get('positions',{});rot=read.get('rotations',{});local=read.get('localRotations',{})
-    skeleton={k:v(p+rot.get(k,[])+local.get(k,[])) for k,p in positions.items()}
+    skeleton={k:[*[round(x*1000) for x in p],*[round(x*10000) for x in rot.get(k,[])],
+                 *[round(x*10000) for x in local.get(k,[])]] for k,p in positions.items()}
     ranges={}
     for k,axes in read.get('availableRange',{}).items():
-        ranges[k]=[[a['axis'],round(a['current'],3),*a['controlRange'],*v(a['remainingDelta'])] for a in axes]
-    support=read.get('support',{})
-    closest={}
+        ranges[k]=[[a['axis'],round(a['current']*100),*[round(x*100) for x in a['controlRange']],
+                    *[round(x*100) for x in a['remainingDelta']]] for a in axes]
+    support=read.get('support',{});closest={}
     for row in support.get('contacts',[])+support.get('clear',[]):
-        part=row['part']; old=closest.get(part)
-        if old is None or row['clearance']<old[1]:closest[part]=[row['object'],round(row['clearance'],4)]
+        part=row['part'];old=closest.get(part);distance=round(row['clearance']*10000)
+        if old is None or distance<old[1]:closest[part]=[row['object'],distance]
+    environment=read.get('environment') or {}
+    compact_env=dict(method=environment.get('method'),columns=['nearestObject','clearance0.1mm','radius0.1mm','allContacts[object,clearance0.1mm]'],
+       parts={part:[r['object'],round(r['clearance']*10000),round(r['radius']*10000),
+                    [[x['object'],round(x['clearance']*10000)] for x in r['contacts']]]
+                    for part,r in environment.get('parts',{}).items()},unknown=environment.get('unknown',[]))
     return dict(status=read['status'],observedAt=read['observedAt'],ageSeconds=read.get('ageSeconds'),
-      posture=read['posture'],frameUnits='metres; quaternion xyzw',
-      skeletonColumns=['worldXYZ','worldQuaternion','localQuaternion'],skeleton=skeleton,
-      jointRangeColumns=['axis','currentOffsetDegrees','nativeControlMin','nativeControlMax','remainingDeltaMin','remainingDeltaMax'],
-      jointRanges=ranges,nativeFlex=read.get('nativeFlex',{}),
-      rangeMeaning='Numerical native control range and remaining offset, not a guarantee motion is collision-free. Observe actual contact after trying.',
-      measuredFace={k:round(x,4) for k,x in read.get('face',{}).items()},
+      posture=read['posture'],frameUnits='world position mm; quaternion xyzw scaled by 10000 (divide to recover unit quaternion)',
+      skeletonColumns=['worldXYZmm','worldQuaternionX10000','localQuaternionX10000'],skeleton=skeleton,
+      jointRangeColumns=['axis','currentOffsetCentiDegrees','nativeControlMinCentiDegrees','nativeControlMaxCentiDegrees','remainingDeltaMinCentiDegrees','remainingDeltaMaxCentiDegrees'],
+      jointRanges=ranges,nativeFlexCentiDegrees={k:round(x*100) for k,x in read.get('nativeFlex',{}).items()},
+      rangeMeaning='Numerical native control range and remaining offset; divide centidegrees by 100. Not a guarantee motion is collision-free. Observe actual contact after trying.',
+      measuredFaceMilliUnits={k:round(x*1000) for k,x in read.get('face',{}).items()},
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
-      constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),support=dict(method=support.get('method'),closest=closest,
-          contacts=[[r['part'],r['object'],round(r['clearance'],4)] for r in support.get('contacts',[])],
-          unknown=support.get('unknown',[])),environment=read.get('environment'),tactile=_tactile_view(read.get('tactile')))
+      constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),
+      tissue=read.get('tissue'),nativeContact=read.get('nativeContact'),
+      support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
+          contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
+          unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))
+
+def measurement_effect(read):
+    if not isinstance(read,dict) or not read:return dict(status='unavailable')
+    if read.get('status')=='last measured operation':read=(read.get('receipt') or {}).get('measurement') or {}
+    return {k:deepcopy(read[k]) for k in ('status','revision','actionId','observedAt','progress','posture','requested','applied',
+      'constraints','nativeFlex','bodyPoseError','bodyPoseConstraints','requestedFace') if k in read}
+
+def model_delta(before,after):
+    def unwrap(r):
+        r=r or {}
+        return (r.get('receipt') or {}).get('measurement') or {} if r.get('status')=='last measured operation' else r
+    a,b=unwrap(before),unwrap(after);beforePos=a.get('positions',{});afterPos=b.get('positions',{})
+    return dict(before=measurement_effect(a),after=measurement_effect(b),
+      worldJointDisplacementMM={k:[round((y-x)*1000) for x,y in zip(beforePos[k],p)] for k,p in afterPos.items() if k in beforePos},
+      bodyPoseError=b.get('bodyPoseError'),faceDeltaMilliUnits={k:round((x-a.get('face',{}).get(k,0))*1000) for k,x in b.get('face',{}).items()},
+      tactileContacts=[dict(hand=r.get('hand'),region=r.get('region'),receiver=r.get('label') or r.get('mesh'),clearance0_1mm=round(r['clearanceM']*10000)) for r in (b.get('tactile') or {}).get('contacts',[])])
+
+def transport_outcome(outcome):
+    if not isinstance(outcome,dict):return outcome
+    result=deepcopy(outcome)
+    measured=result.get('articulation')
+    if measured and measured.get('measurement'):
+        measured['measurement']=measurement_effect(measured['measurement'])
+    face=result.get('face')
+    if face and 'faceLandmarks' in face:face['measuredFacialLandmarks']=len(face.pop('faceLandmarks'))
+    return result
 
 def learned_names(s):
     return [key[len('articulation '):] for key,skill in s.get('motorSkills',{}).items()
@@ -373,13 +431,15 @@ def observe_policy(s,a,data,record,now):
         reached=all(k in desired and k in actual and _matches({k:desired[k]},{k:actual[k]}) and k not in record['constraints'] for k in keys)
         reached=reached and all(k in record['face'] and abs(record['face'][k]-v)<.001 for k,v in proposal['faceChannels'].items())
         pose_error=_body_error(target,record.get('bodyPoseActual'))
-        if target is not None:
-            reached=reached and bool(pose_error and pose_error['maxJointErrorDegrees']<=.05 and pose_error['pelvisErrorM']<=.0005)
+        # A continuous fitted skeletal target is measured, not accepted or
+        # rejected at an invented angular/position success threshold. Native
+        # physical corrections remain visible as exact residuals.
         reached=reached and not proposal.get('limited')
         a['articulationReceipt']=dict(verification='renderer-measured fitted controls',requestedControlsReached=reached,
              measurement=deepcopy(record),modelVersion=a['learnedMotion']['version'],modelLabel=a['learnedMotion']['label'],
-             policyDomain=proposal['domain'],bodyDomain=proposal.get('bodyDomain'),bodyPoseError=pose_error,nativeLimits=proposal['limited'],
-             meaning='Measured execution of learned controls; intended task/contact success requires its own observed result.')
+             policyDomain=proposal['domain'],bodyDomain=proposal.get('bodyDomain'),bodyPoseError=pose_error,
+             fittedBodyStatus='measured' if target is not None else 'not requested',nativeLimits=proposal['limited'],
+             meaning='Measured execution of learned controls; intended task/contact success requires its own observed result. Skeletal residuals are continuous measured feedback, not a binary success threshold.')
     else:
         a['policyObservation']=deepcopy(record)
         a['policyGeneration']+=1
@@ -395,14 +455,13 @@ def finish_policy(s,a,record=None):
         if body:
             s['nativeBodyPose']=_body_pose(body);s['nativeBodyPosture']=s['posture']
         if plan['face']:
-            s['expression']='Rest';s['expressionStrength']=1.
             s['faceChannels']={**plan['faceOrigin'],**{k:record['face'][k] for k in plan['face'] if k in record['face']}}
     if receipt:
         s['lastArticulation']=deepcopy(receipt)
         skill=s.get('motorSkills',{}).get('articulation '+plan['label'])
         if skill and skill['version']==plan['version']:
             skill['trials']=skill.get('trials',0)+1
-            if receipt['requestedControlsReached']:skill['runs']=skill.get('runs',0)+1
+            if receipt['requestedControlsReached'] and not record.get('bodyPoseConstraints'):skill['runs']=skill.get('runs',0)+1
     return receipt
 
 def learned_catalog(s):

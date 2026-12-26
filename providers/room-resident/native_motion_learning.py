@@ -36,7 +36,7 @@ def _sensors(sample):
     # Only achieved geometry and measured sensory fields, never requested
     # commands, predicted effects, or fabricated physical forces.
     for key in ('positions','localRotations','localPelvis','nativeControls',
-                'face','support','tactile','environment','objects','phoneHeld'):
+                'face','support','tactile','environment','objects','phoneHeld','tissue','nativeContact'):
         if key in sample:
             value=sample[key]
             if key=='localRotations' and isinstance(value,dict):
@@ -139,32 +139,99 @@ def _channel_specs(rows):
         size=len(vectors[0])
         if any(len(x)!=size for x in vectors):continue
         moved=any(max(v[i] for v in vectors)!=min(v[i] for v in vectors) for i in range(size))
-        expressive=kind=='face' and any(v[0]!=0 for v in vectors)
-        if moved or expressive or (kind,name) in requested:selected.append((kind,name,size))
+        # A static incidental expression is context, not evidence that the
+        # labeled motion owns that facial channel. Actual changed or explicitly
+        # requested controls (including a hold or zero release) are learned.
+        if moved or (kind,name) in requested:selected.append((kind,name,size))
     return selected
 
 
-def _feature_specs(rows):
-    """Choose informative measured inputs up to the existing net's 8 slots."""
+def _feature_specs(rows,channels,eligible=None):
+    """Choose actual prior sensory inputs predictive of motion, not scenery.
+
+    First remove the phase-only prediction on the training observations.
+    Then choose non-redundant sensory directions that explain its remaining
+    measured control error. Only the training split is consulted; the
+    independent held-out operation/frame still decides whether conditioning
+    helped. Eight slots are the existing native net's representation, not
+    a cap on recorded body/tactile evidence or retained models.
+    """
     common=set(rows[0]['sensors'])
     for row in rows[1:]:common.intersection_update(row['sensors'])
-    by_operation={}
-    for i,row in enumerate(rows):by_operation.setdefault(row['operation'],[]).append(i)
+    if eligible is not None:common.intersection_update(eligible)
+    targets=[_target(row,channels) for row in rows]
+    phase=nn.train([[r['phase'],[0.]*nn.SENSORS,y,1.] for r,y in zip(rows,targets)])
+    residual=[list(x-y for x,y in zip(target,nn.predict(phase,row['phase'],[0.]*nn.SENSORS)))
+              for row,target in zip(rows,targets)]
+    columns=[list(v) for v in zip(*residual)]
     candidates=[]
-    for key in common:
+    for key in sorted(common,key=repr):
         xs=[r['sensors'][key] for r in rows]
         if min(xs)==max(xs):continue
-        spec=_scale(xs)
-        normalized=[_normalize(v,spec) for v in xs]
-        variance=sum(v*v for v in normalized)/len(xs)
-        # More evidence of differing initial conditions is useful, but
-        # single-trajectory variation is explicitly not generalization.
-        means=[sum(normalized[i] for i in group)/len(group) for group in by_operation.values()]
-        diversity=max(means)-min(means)
-        candidates.append((diversity,variance,repr(key),dict(path=list(key),**spec)))
-    candidates.sort(key=lambda x:(-x[0],-x[1],x[2]))
-    return [x[3] for x in candidates[:nn.SENSORS]]
+        spec=_scale(xs);phi=[math.tanh(_normalize(v,spec)) for v in xs]
+        center=sum(phi)/len(phi);phi=[v-center for v in phi]
+        candidates.append((dict(path=list(key),**spec),phi))
+    def dot(x,y):return math.fsum(a*b for a,b in zip(x,y))
+    chosen=[];basis=[]
+    for _ in range(nn.SENSORS):
+        best=-1;winner=None
+        for i,(spec,raw) in enumerate(candidates):
+            vector=list(raw)
+            for prior in basis:
+                k=dot(vector,prior);vector=[x-k*y for x,y in zip(vector,prior)]
+            norm=math.sqrt(dot(vector,vector))
+            if norm<=1e-10:continue
+            vector=[v/norm for v in vector]
+            weights=[dot(target,vector) for target in columns]
+            score=math.fsum(x*x for x in weights)
+            if score>best:best=score;winner=(i,spec,vector,weights)
+        if winner is None or best<=1e-12:break
+        i,spec,vector,weights=winner;candidates.pop(i)
+        chosen.append(spec);basis.append(vector)
+        columns=[[x-w*v for x,v in zip(target,vector)] for target,w in zip(columns,weights)]
+    return chosen
 
+
+def _prior_control_paths(channels):
+    # Generic physical feedback: every output may observe its *own previous
+    # achieved* control or skeleton coordinate. This is not an action label,
+    # desired target, or task-specific script.
+    paths=set()
+    for c in channels:
+        if c['kind']=='joint':
+            paths.update(('nativeControls',c['name'],i) for i in range(c['size']))
+        elif c['kind']=='face':paths.add(('face',c['name']))
+        elif c['kind']=='body':
+            for bone in MOTOR_BONES:paths.update(('localRotations',bone,i) for i in range(4))
+            paths.update(('localPelvis',i) for i in range(3))
+    return paths
+
+def _select_features(rows,channels):
+    full=_feature_specs(rows,channels)
+    prior=_feature_specs(rows,channels,_prior_control_paths(channels))
+    # Qualify complexity solely inside the training split. Hold out real
+    # time samples from each training operation, not the outer operation.
+    groups={}
+    for r in rows:groups.setdefault(r['operation'],[]).append(r)
+    train=[];validation=[]
+    for group in groups.values():
+        for i,r in enumerate(group):
+            (validation if i%5==2 and i<len(group)-1 else train).append(r)
+    if not train or not validation:return full,'training residual relevance'
+    best=None;seen=set()
+    for name,features in (('prior measured controls',prior),('full measured sensory candidates',full)):
+        for i in range(1,len(features)+1):
+            candidate=features[:i];identity=tuple(tuple(x['path']) for x in candidate)
+            if identity in seen:continue
+            seen.add(identity)
+            try:
+                net=nn.train([[r['phase'],_input(r,candidate),_target(r,channels),1.] for r in train])
+                loss=_loss(net,validation,channels,candidate)
+            except (ArithmeticError,ValueError,KeyError):continue
+            result=(loss,len(candidate),name,candidate)
+            if math.isfinite(loss) and (best is None or result[:2]<best[:2]):best=result
+    if best:return best[3],best[2]
+    return full,'training residual relevance'
 
 def _split(groups,prior_operations):
     # Entire independent attempt held out where possible. When refining,
@@ -271,7 +338,7 @@ def _fit_track(label,examples,previous=None,body=False):
     channels=[dict(kind=kind,name=name,size=size,
                     scale=[_scale([r['controls'][(kind,name)][i] for r in train_rows]) for i in range(size)])
               for kind,name,size in channel_keys]
-    features=_feature_specs(train_rows)
+    features,feature_selection=_select_features(train_rows,channels)
     tuples=[[r['phase'],_input(r,features),_target(r,channels),1.] for r in train_rows]
     prior=None
     held_operations={r['operation'] for r in test_rows}
@@ -286,7 +353,7 @@ def _fit_track(label,examples,previous=None,body=False):
                            (len(test_rows)*sum(c['size'] for c in channels)))
     except (ArithmeticError,ValueError,TypeError,IndexError,KeyError):
         return dict(reply,status='native regressor could not fit measured trajectory',sampleCount=len(all_rows))
-    metric=dict(kind=validation,heldOutRows=len(test_rows),heldOutOperations=sorted(held_operations),
+    metric=dict(kind=validation,featureSelection='training-only residual and complexity selection: '+feature_selection,heldOutRows=len(test_rows),heldOutOperations=sorted(held_operations),
                 priorWeightsUsed=bool(prior),normalizedRMSE=error,
                 phaseOnlyRMSE=phase_error,meanBaselineRMSE=baseline,
                 sensoryImprovement=bool(features and error<phase_error))

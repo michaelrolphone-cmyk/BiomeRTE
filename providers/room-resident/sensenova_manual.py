@@ -298,11 +298,8 @@ def run(service,key,provider):
             previous=snapshot['telemetry']['previousManualEffect']
             import articulation
             body=(previous.get('changes') or {}).get('appearance',{}).get('articulation')
-            if body:
-                for k in ('before','after'):
-                    body[k]=articulation.model_view(body.get(k))
-            out=(previous.get('outcome') or {}).get('articulation')
-            if out and out.get('measurement'):out['measurement']=articulation.model_view(out['measurement'])
+            if body:previous['changes']['appearance']['articulation']=articulation.model_delta(body.get('before'),body.get('after'))
+            previous['outcome']=articulation.transport_outcome(previous.get('outcome'))
         update(world,key,status="evaluating",before=snapshot["facts"],eyeObservation=snapshot["telemetry"]["eyeObservation"])
         operation,stages=select(provider,snapshot,row["command"],row.get("arguments"))
         if operation is None:

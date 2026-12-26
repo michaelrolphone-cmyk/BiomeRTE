@@ -1999,12 +1999,7 @@ def resident_context(observation):
     from copy import deepcopy
     if 'articulation' in o:o['bodySense']=articulation.model_view(o.pop('articulation'))
     if o.get('lastOutcome'):
-        effect=deepcopy(o['lastOutcome']);measured=effect.get('articulation')
-        if measured and measured.get('measurement'):
-            measured['measurement']=articulation.model_view(measured['measurement'])
-        face=effect.get('face')
-        if face and 'faceLandmarks' in face:face['measuredFacialLandmarks']=len(face.pop('faceLandmarks'))
-        o['lastOutcome']=effect
+        o['lastOutcome']=articulation.transport_outcome(o['lastOutcome'])
 
     o['deviceFeedback']={k:t[k] for k in ('lastObservedChange',) if k in t}
     context_data.correspondence(o)

@@ -585,8 +585,17 @@ class Handler(BaseHTTPRequestHandler):
         raw=self.rfile.read(n)
         if len(raw)!=n: raise ValueError('incomplete message')
         return raw
-    def data(self,limit=16384):
-        obj=json.loads(self.body(limit))
+    def data(self,limit=16384,*,renderer_gzip=False):
+        raw=self.body(limit)
+        encoding=self.headers.get('Content-Encoding','identity').lower()
+        if renderer_gzip and encoding=='gzip':
+            import gzip,io,zlib
+            try:
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:raw=stream.read(limit+1)
+            except (OSError,EOFError,zlib.error) as e:raise ValueError('invalid compressed renderer telemetry') from e
+            if len(raw)>limit:raise ValueError('decoded renderer message exceeds renderer resource envelope')
+        elif renderer_gzip and encoding!='identity':raise ValueError('unsupported renderer content encoding')
+        obj=json.loads(raw)
         if type(obj)!=dict: raise ValueError('object required')
         json.dumps(obj,ensure_ascii=False).encode()
         return obj
@@ -837,7 +846,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,{'accepted':ok})
         if p=='/api/appearance':
             if role!='renderer' or verb!='PUT': return self.reply(403,{'error':'renderer only'})
-            data=self.data(65536)
+            # Same existing renderer JSON resource envelope as the scene
+            # capture path. Complete native sensory data exceed the old
+            # appearance-only 64 KiB body; no probe or joint count is cut.
+            data=self.data(12*1024*1024,renderer_gzip=True)
             with w.lock:
                 accepted=appearance.receive(w,data,time.time())
             return self.reply(200,dict(accepted=accepted))

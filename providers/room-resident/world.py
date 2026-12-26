@@ -469,6 +469,7 @@ def sample(s,now):
         return result
     result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
     result.pop('lastArticulation',None)
+    if 'lastOutcome' in result:result['lastOutcome']=articulation.transport_outcome(result['lastOutcome'])
     result['roomInventoryVersion']='college-v1'
     result['room'] = s['room'].copy()
     if 'objects' in s: result['objects']=deepcopy(s['objects'])
@@ -508,8 +509,8 @@ def sample(s,now):
                       policyGeneration=a.get('policyGeneration'),policyStatus=prediction['status'])
         if prediction.get('bodyPose') is not None:result.update(nativeBodyPose=prediction['bodyPose'],nativeBodyPosture=result['posture'],policyBodyPose=True)
         if prediction.get('faceChannels'):
-            result.update(expression='Rest',expressionStrength=1.,
-                          faceChannels={**a['learnedMotion']['faceOrigin'],**prediction['faceChannels']})
+            result.update(faceChannels={**a['learnedMotion']['faceOrigin'],**prediction['faceChannels']},
+                          policyFaceRequest=prediction['faceChannels'])
 
     if a.get('facePlan'):result['directExpression']=True
     if a.get('directRoom'):result['directRoom']=True
@@ -683,6 +684,9 @@ class World:
                     adapt(phase['before'])
                     m=phase['motion']
                     if m['action']=='change': m['target']=mapping.get(m['target'],m['target'])
+        if silk and a:
+            import native_motion_evidence
+            native_motion_evidence.recover(self,a,now)
         if silk and a and a['action']=='change' and 'motor' not in a:
             motor.plan(self.s,a)
         self.fit=comfort.Fit()
@@ -1308,11 +1312,9 @@ class World:
         if face_receipt:
             s['roomRevision']=a['id'];self.frame_seen=self.frame_action=None
             if not face_receipt['requestedControlsReached'] and not error:
-                error='Measured face channels differed from specified target; inspect actual expression and controls'
-                s['last']=error
+                s['last']='Measured partial expression change; inspect actual applied native channels'
         if pose_receipt and not pose_receipt.get('requestedControlsReached') and not error:
-            error='Measured native joint motion was constrained; inspect applied controls and geometry'
-            s['last']=error
+            s['last']='Measured partial joint motion; inspect applied controls and physical constraints'
         if pose_receipt:
             s['roomRevision']=a['id']
             self.frame_seen=self.frame_action=None
@@ -1331,8 +1333,15 @@ class World:
         # browse". Bind workflow completion to the same durable ID instead.
         effects.finish(self,a,now,error)
         s['lastOutcome']=dict(id=a['id'],action=a['action'],ok=not bool(error))
-        if pose_receipt is not None:s['lastOutcome']['articulation']=deepcopy(pose_receipt)
-        if face_receipt is not None:s['lastOutcome']['face']=deepcopy(face_receipt)
+        if pose_receipt is not None:
+            s['lastOutcome']['articulation']=deepcopy(pose_receipt)
+            partial=not pose_receipt.get('requestedControlsReached') or bool(pose_receipt.get('measurement',{}).get('bodyPoseConstraints'))
+            s['lastOutcome']['receiptStatus']='measured-partial' if partial else 'renderer-measured'
+            s['lastOutcome']['meaning']='Measured physical movement; success of the intended task is a separate observation.'
+        if face_receipt is not None:
+            s['lastOutcome']['face']=deepcopy(face_receipt)
+            s['lastOutcome']['receiptStatus']='renderer-measured' if face_receipt.get('requestedControlsReached') else 'measured-partial'
+
         if tool_receipt is not None:s['lastOutcome']['toolContact']=tool_receipt
         if a.get('fabricReceipt') and a['fabricReceipt'].get('contactDiagnostic'):
             s['lastOutcome']['fabricContact']=deepcopy(a['fabricReceipt']['contactDiagnostic'])

@@ -1914,7 +1914,7 @@ async function mount(){
   }
   let sensing=false,lastSense=-Infinity;
   async function sense(start){
-    if(!s.silk||sensing||drawn!==s)return;
+    if(!source||!s.silk||sensing||drawn!==s)return;
     if(!s.fitMotion&&start-lastSense<180)return;
     sensing=true;
     try{
@@ -1925,10 +1925,16 @@ async function mount(){
         if(visual)reading.motorReport.visual=visual;
       }
       lastSense=start;
-      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...reading,hair,tool,articulation,clock:s.clock,revision:s.roomRevision,
-          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
+      const headers={'Content-Type':'application/json'};
+      let payload=JSON.stringify({...reading,hair,tool,articulation,clock:s.clock,revision:s.roomRevision,
+          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''});
+      if(globalThis.CompressionStream){
+        // Standard HTTP content coding, retaining every measured sensor row.
+        // Older renderer builds may still submit the same uncompressed JSON.
+        const stream=new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'));
+        payload=await new Response(stream).blob();headers['Content-Encoding']='gzip';
+      }
+      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),headers,body:payload});
     }catch(e){
       // A new sample supersedes this one. Never retry a previous pose.
       if(e.name!=='TimeoutError')console.warn(e);

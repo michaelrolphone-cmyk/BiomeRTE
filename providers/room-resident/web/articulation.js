@@ -287,3 +287,20 @@ export function noteBodyConstraints(plan,target,fraction){
   }
   return plan.bodyConstraints;
 }
+
+// Native rig's actual deformable tissue and garment contact solver readings.
+// These are solver coefficients/contacts, not physiological muscle force or
+// independent fat-layer pressure. Missing fields remain unavailable.
+export function mechanicsReading(sim){
+  let count=0,min=Infinity,max=-Infinity,square=0;
+  for(const v of sim.strain||[])if(Number.isFinite(v)){count++;min=Math.min(min,v);max=Math.max(max,v);square+=v*v;}
+  const stats=count?{samples:count,min,max,rms:Math.sqrt(square/count)}:null;
+  const c=sim.contact15,h=sim.hair?.contact;
+  return {tissue:{anchors:Number.isFinite(sim.n)?sim.n:null,dermisSolver:!!sim.dermis,
+      nativeStrainCoefficients:stats,jointDrivenCoefficients:Array.from(sim.activation||[]).filter(Number.isFinite),
+      explanation:'native joint-driven tissue/dermis response; independent muscle/fat pressure and torque are not measured'},
+    nativeContact:{clothSolverHits:c&&Number.isFinite(c.hitCount)?c.hitCount:null,
+      panels:c?Object.fromEntries(Object.entries(c.reports||{}).filter(([,v])=>Number.isFinite(v))):{},
+      holds:c?Object.fromEntries(['L','R'].map(k=>[k,c.holds?.[k]?{surface:c.holds[k].id,distance:c.holds[k].distance??null,distanceUnit:'native solver space',probe:c.holds[k].probe??null}:null])):{},
+      hairSolverHits:h&&Number.isFinite(h.hits)?h.hits:null,force:null}};
+}
