@@ -2,6 +2,7 @@
 import hashlib,json,os,sys,subprocess,time
 from pathlib import Path
 from types import SimpleNamespace
+import photo_capacity
 
 BASE_REPO="filipstrand/Z-Image-Turbo-mflux-4bit"
 BASE_REVISION="b3a8f31115a11f2f9e2fa0bfbc8d78dcc3e6568b"
@@ -75,6 +76,20 @@ def still_memory_lifecycle(mx,model,folder):
             record_progress(folder,"decode",stepsCompleted=total,totalSteps=total,memoryBeforeTransformerRelease=before,memory=measured_memory(mx),transformerReleased=getattr(model,"transformer",None) is None)
     return StillMemorySaver(model=model,keep_transformer=False,cache_limit_bytes=None,num_seeds=1,keep_text_encoder=False)
 
+def check_device(folder,*,native=False):
+    folder=Path(folder)
+    capacity=json.loads((folder/"photo-capacity.json").read_text())
+    record_progress(folder,"checking-gpu")
+    reply=subprocess.run(["nvidia-smi","--query-gpu=memory.total,memory.free,compute_cap","--format=csv,noheader,nounits"],capture_output=True,text=True,check=True)
+    device=photo_capacity.parse_device(reply.stdout)
+    photo_capacity.validate_device(capacity,device)
+    if native:
+        import mlx.core as mx
+        mx.set_default_device(mx.gpu)
+        a=mx.ones((32,32),dtype=mx.bfloat16);b=a@a;mx.eval(b)
+        if not mx.all(b==32).item():raise RuntimeError("Native BF16 GPU preflight produced incorrect result")
+    record_progress(folder,"gpu-ready",gpuCapacity=device)
+
 def prepare_models(folder):
     """Resolve and verify model repositories before native MLX imports."""
     from huggingface_hub import snapshot_download,HfApi
@@ -143,7 +158,10 @@ def main(folder):
 
 if __name__=="__main__":
     folder=Path(sys.argv[1])
-    if len(sys.argv)>2 and sys.argv[2]=="prepare":prepare_models(folder)
+    mode=sys.argv[2] if len(sys.argv)>2 else "generate"
+    if mode=="device":check_device(folder)
+    elif mode=="native-device":check_device(folder,native=True)
+    elif mode=="prepare":prepare_models(folder)
     else:
         try:main(folder)
         except Exception:

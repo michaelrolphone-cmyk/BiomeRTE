@@ -4,6 +4,7 @@ import hashlib,json,os,re,shlex,shutil,subprocess,tarfile,time
 from pathlib import Path
 from mflux_jobs import Stopped,Jobs,atomic_json
 import hf_loras
+import photo_capacity
 import vast_compute as vast
 from remote_photo_runtime import BASE_REVISION,CONTROL_REVISION,digest
 
@@ -38,8 +39,17 @@ def build_bundle(path,job,primary,archive,check):
     if local.exists() and local.read_bytes()!=encoded:raise ValueError("Frozen still manifest differs from previous rental")
     if not local.exists():
         tmp=local.with_suffix(".tmp");tmp.write_bytes(encoded);tmp.replace(local)
-    files=[(local,local.name),*files]
-    for name in ("remote_photo_runtime.py","mflux_control_transform.py","vast_photo_bootstrap.sh"):
+    capacity_path=path/"photo-capacity.json"
+    request_id=job.get("photoRentalRequestId")
+    # Preserve the admission receipt for reconnect/restart of this exact
+    # request. Only a new explicit owner rental request may recalculate.
+    previous=json.loads(capacity_path.read_text()) if capacity_path.exists() else {}
+    if previous.get("requestId")!=request_id or not previous:
+        capacity=photo_capacity.profile(manifest,path.parent)
+        capacity["requestId"]=request_id
+        atomic_json(capacity_path,capacity)
+    files=[(local,local.name),(capacity_path,capacity_path.name),*files]
+    for name in ("remote_photo_runtime.py","mflux_control_transform.py","photo_capacity.py","vast_photo_bootstrap.sh"):
         files.append((Path(__file__).with_name(name),"bootstrap.sh" if name=="vast_photo_bootstrap.sh" else name))
     temp=archive.with_suffix(".part")
     with tarfile.open(temp,"w") as tar:
@@ -143,7 +153,7 @@ def fetch_result(ssh,remote,path,receipt,lease,check,progress=None):
     if progress:progress(dest.stat().st_size,expected,False)
     return dest
 
-PHOTO_PHASES={"installing-runtime":"Installing native CUDA runtime","fetching-model":"Downloading pinned Z-Image weights","model-ready":"Pinned model ready","loading-model":"Loading native model and ordered adapters","encoding":"Encoding image and prompt","denoise":"Rented Z-Image denoising","decode":"Decoding final latents","verifying-output":"Verifying native still output","verified-output":"Downloading verified still output"}
+PHOTO_PHASES={"checking-gpu":"Checking actual native GPU capacity","gpu-ready":"Verified native GPU capacity","installing-runtime":"Installing native CUDA runtime","fetching-model":"Downloading pinned Z-Image weights","model-ready":"Pinned model ready","loading-model":"Loading native model and ordered adapters","encoding":"Encoding image and prompt","denoise":"Rented Z-Image denoising","decode":"Decoding final latents","verifying-output":"Verifying native still output","verified-output":"Downloading verified still output"}
 
 def native_progress(raw,log):
     try: value=json.loads(raw)
@@ -156,6 +166,8 @@ def native_progress(raw,log):
     for key in ("memory","memoryBeforeEncoderRelease","memoryBeforeTransformerRelease"):
         if isinstance(value.get(key),dict):
             result[key]={k:v for k,v in value[key].items() if k in ("activeBytes","cacheBytes","peakBytes","gpuUsedMiB","gpuFreeMiB","gpuTotalMiB") and type(v)==int and v>=0}
+    if isinstance(value.get("gpuCapacity"),dict):
+        result["gpuCapacity"]={k:v for k,v in value["gpuCapacity"].items() if k in ("totalMiB","freeMiB","computeCapability") and type(v)==int and v>=0}
     for key in ("textEncoderReleased","transformerReleased","nativeFailed"):
         if type(value.get(key))==bool:result[key]=value[key]
     if phase=="fetching-model":
@@ -168,6 +180,10 @@ def native_progress(raw,log):
 def failure_reason(log,exit_code):
     # Preserve recognized native allocator facts without copying arbitrary
     # third-party stderr (which could contain prompts or credentials).
+    if b"Reported GPU capacity is insufficient" in log:
+        return f"Native rented still exited {exit_code}: actual GPU free memory below measured workload capacity; retained remote-run.log"
+    if b"Native BF16 inference requires" in log:
+        return f"Native rented still exited {exit_code}: GPU lacks native BF16 compute capability; retained remote-run.log"
     if b"cudaMallocAsync" in log and b"out of memory" in log.lower():
         return f"Native rented still exited {exit_code}: CUDA cudaMallocAsync out of memory; retained remote-run.log"
     if b"Cache thrashing is happening" in log:
@@ -195,8 +211,11 @@ def execute(jobs,job):
         manifest,count,total,sha=build_bundle(path,job,adapter_path(jobs,job),archive,check)
         model_bytes=20e9 if manifest["controls"] else 8e9
         output_bytes=job["width"]*job["height"]*4
+        capacity=json.loads((path/"photo-capacity.json").read_text())
         profile=dict(purpose="photo",independentTarget=True,networkGB=(model_bytes+total+output_bytes)/1e9,
-                     diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1)
+                     diskGB=int((model_bytes+total+output_bytes)/1e9+35)+1,
+                     quotePolicy=photo_capacity.quote_policy(capacity))
+        jobs.change(key,photoCapacity=capacity,stage=f"Selecting GPU for {capacity['guideMode']} still (measured capacity {capacity['minimumGpuMiB']} MiB)")
         row=lease.read()
         request=job.get("photoRentalRequestId")
         if row and row.get("state")=="released":
@@ -228,6 +247,11 @@ def execute(jobs,job):
         if lease.guardian is None:lease.start_guard()
         jobs.change(key,status="waiting",stage="Provisioning rented "+str(row.get("gpu","GPU")),remoteGPU=row["gpu"],remoteRate=row["rate"])
         inst=lease.wait_ready(independent=True);ssh=vast.ssh_args(inst,settings)
+        # Validate actual reported VRAM before uploading the frozen private
+        # bundle or downloading a model on an incorrectly advertised device.
+        device=photo_capacity.parse_device(ssh_retry(ssh,"nvidia-smi --query-gpu=memory.total,memory.free,compute_cap --format=csv,noheader,nounits").decode())
+        photo_capacity.validate_device(capacity,device)
+        jobs.change(key,photoDeviceCapacity=device,stage=f"GPU capacity verified: {device['freeMiB']} MiB free")
         ssh_retry(ssh,"mkdir -p "+remote)
         upload_bundle(ssh,remote,archive,sha,lease,check,
             lambda sent,size,verified:jobs.change(key,stage="Still bundle verified; preparing model" if verified else f"Uploading still bundle {round(sent*100/size,1)}%",transport=dict(files=count,bytesSent=sent,bytesTotal=size,verified=verified)))

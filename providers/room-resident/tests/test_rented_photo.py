@@ -170,3 +170,22 @@ class RentedStill(unittest.TestCase):
         self.assertTrue(any(0<n<total and not verified for n,total,verified in samples),samples)
         self.assertEqual(samples[-1],(size,size,True))
         self.assertEqual((remote/"bundle.tar.part").read_bytes(),archive.read_bytes())
+
+    def test_capacity_receipt_is_frozen_for_same_owner_request_and_recomputed_for_new_request(self):
+        archive=self.folder/"capacity-fixture.tar"
+        job=dict(self.job,photoRentalRequestId="c"*32)
+        first=remote_photo.build_bundle(self.folder,job,None,archive,lambda:None)
+        capacity=json.loads((self.folder/"photo-capacity.json").read_text())
+        with tarfile.open(archive) as tar:
+            self.assertEqual(json.loads(tar.extractfile("photo-capacity.json").read()),capacity)
+            self.assertIn("photo_capacity.py",tar.getnames())
+        # A new independent observation cannot alter bytes of an existing
+        # in-flight upload. The next explicit request may recalibrate.
+        prior=self.folder.parent/("d"*32)
+        prior.mkdir()
+        (prior/"photo-manifest.json").write_text(json.dumps(first[0]))
+        (prior/"manifest.json").write_text(json.dumps({"remoteFailure":"out of memory","photoProgress":{"nativeFailed":True,"memory":{"gpuTotalMiB":65536}}}))
+        second=remote_photo.build_bundle(self.folder,job,None,archive,lambda:None)
+        self.assertEqual(first[3],second[3])
+        remote_photo.build_bundle(self.folder,dict(job,photoRentalRequestId="e"*32),None,archive,lambda:None)
+        self.assertEqual(json.loads((self.folder/"photo-capacity.json").read_text())["minimumGpuMiB"],65537)
