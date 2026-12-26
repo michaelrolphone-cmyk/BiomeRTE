@@ -1995,21 +1995,27 @@ async function mount(){
   }
   let sensing=false,lastSense=-Infinity;
   async function sense(start){
-    if(!s.silk||sensing||drawn!==s)return;
+    if(!source||!s.silk||sensing||drawn!==s)return;
     if(!s.fitMotion&&start-lastSense<180)return;
     sensing=true;
     try{
-      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s);
-      if(!reading&&!hair&&!tool)return;
+      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s));
+      if(!reading&&!hair&&!tool&&!articulation)return;
       if(reading?.motorReport){
         const visual=vision.take(s);
         if(visual)reading.motorReport.visual=visual;
       }
       lastSense=start;
-      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...reading,hair,tool,clock:s.clock,revision:s.roomRevision,
-          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''})});
+      const headers={'Content-Type':'application/json'};
+      let payload=JSON.stringify({...reading,hair,tool,articulation,clock:s.clock,revision:s.roomRevision,
+          outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''});
+      if(globalThis.CompressionStream){
+        // Standard HTTP content coding, retaining every measured sensor row.
+        // Older renderer builds may still submit the same uncompressed JSON.
+        const stream=new Blob([payload]).stream().pipeThrough(new CompressionStream('gzip'));
+        payload=await new Response(stream).blob();headers['Content-Encoding']='gzip';
+      }
+      await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),headers,body:payload});
     }catch(e){
       // A new sample supersedes this one. Never retry a previous pose.
       if(e.name!=='TimeoutError')console.warn(e);
@@ -2220,7 +2226,7 @@ async function mount(){
     try{
       await nextState();if(await dress()===false)return;
       replay.expire(s.observer?.id,performance.now());
-      if(s.silk&&drawn!==s&&(!s.paused||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())&&(!capturing||s.fitMotion||s.fitDelta||s.fabric||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())){
+      if(s.silk&&drawn!==s&&(!s.paused||s.directArticulation||s.directExpression||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())&&(!capturing||s.fitMotion||s.fitDelta||s.fabric||s.directArticulation||s.directExpression||s.toolContact||s.fabricOperation||room.quiltPhysics.awake())){
         advance();
       }
       void sense(start);void senseQuilt();
@@ -2233,7 +2239,7 @@ async function mount(){
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const cadence=active?240:850;
     const next=s.observer ? start+100 : lastPhone+cadence;
-    const quiltActive=room.quiltPhysics.awake()||s.fabricOperation,contactActive=quiltActive||s.toolContact;
+    const quiltActive=room.quiltPhysics.awake()||s.fabricOperation,contactActive=quiltActive||s.toolContact||s.directArticulation||s.directExpression;
     const physics=s.silk&&(!s.paused||contactActive)?start+(s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric||contactActive?50:active?85:180):Infinity;
     // Do not solve more full-body poses while a frame is being encoded.
     // A drag or autonomous adjustment keeps its independent physics clock.
