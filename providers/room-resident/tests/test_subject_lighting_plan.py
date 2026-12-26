@@ -4,6 +4,18 @@ import camera_roll as roll
 import remote_cycles
 
 class SubjectLightingPlan(unittest.TestCase):
+    def test_live_palette_matches_immutable_native_v2_exactly(self):
+        import ast,json
+        from pathlib import Path
+        root=Path(__file__).resolve().parents[1]
+        profile=json.loads((root/"web/hair_pigment.json").read_text())
+        source=ast.parse((root/"cycles_scene.py").read_text())
+        assignment=next(n for n in source.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="HAIR_PIGMENT_CALIBRATION" for t in n.targets))
+        native=ast.literal_eval(assignment.value)
+        preview={key:(entry["system"],tuple(profile["density"]),tuple(tuple(r) for r in entry["accessories"])) for key,entry in profile["materials"].items()}
+        self.assertEqual(native,preview)
+        self.assertEqual(profile["profile"],"strand-response-v2")
+        self.assertEqual(roll.HAIR_OPTICS_PROFILE,profile["profile"])
     def test_new_capture_and_recorded_video_use_twofold_subject_lighting(self):
         photo=roll.exposure({"clock":100},{"action":"photo"},None,[])
         self.assertEqual(photo["subjectLightScale"],2.)
@@ -20,12 +32,6 @@ class SubjectLightingPlan(unittest.TestCase):
         self.assertEqual(plan["subjectLightScale"],2.)
         self.assertEqual(plan["hairOpticsProfile"],roll.HAIR_OPTICS_PROFILE)
         self.assertEqual(record,before)
-        self.assertEqual(plan["hairOpticsProfile"],"strand-response-v3")
-        # Old v2 plans preserve the exact earlier source calibration.
-        record["hairOpticsProfile"]="strand-response-v2"
-        replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})
-        self.assertEqual(plan["hairOpticsProfile"],"strand-response-v2")
-        self.assertEqual(replay["hairOpticsProfile"],"strand-response-v2")
         # Old v1 hair materials remain pinned rather than silently acquiring pale pigment.
         record["hairOpticsProfile"]="strand-response-v1"
         replay,plan=remote_cycles.clip_plan(record,{"frames":2,"raySamples":8})
