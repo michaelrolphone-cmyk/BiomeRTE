@@ -14,7 +14,8 @@ The explicit `run` command creates one lease, using a fresh lowest eligible
 single dedicated GPU offer under the existing admission lock. Supply the
 highest currently authorized offer rate with `--max-rate`. The independent
 guardian handles the shared $1 floor and the benchmark releases its lease on
-exit. Existing rentals are not modified by the benchmark.
+exit. Use `--allow-concurrent` only when concurrent spending is authorized. Shared
+admission reserves for active peers and preserves the same $1 floor.
 
 Compare baseline batch 1, disabling the low-memory loop, releasing frozen
 components, checkpointing off when headroom is measured, then batch

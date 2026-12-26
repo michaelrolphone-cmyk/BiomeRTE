@@ -75,13 +75,13 @@ def wait_hardware(lease,root):
         if time.monotonic()-changed>=420:raise CloudUnavailable("Vast provider readiness showed no progress for seven minutes")
         lease.stop.wait(Client.STATUS_INTERVAL)
     raise CloudUnavailable("Rental hard-floor guard stopped readiness")
-def run(root,id,digest,max_rate):
+def run(root,id,digest,max_rate,allow_concurrent):
     runtime_qualified()
     s=Settings(DATA);client=DedicatedClient(s);lease=Lease(s,root,client)
     if root/"vast-lease.json" not in set(lease_paths(DATA)) and root.parent != DATA/"mflux-jobs/jobs":
         raise RuntimeError("Benchmark receipts not covered by shared budget guard")
     policy=dict(selection="lowest-rate",minGpuRam=95000,minCuda=13.0,minCpuRam=32000,minComputeCap=800,gpuNames=GPU_NAMES,maxRate=max_rate)
-    profile=dict(networkGB=9,diskGB=45,purpose="lora-benchmark",independentTarget=True,quotePolicy=policy)
+    profile=dict(networkGB=9,diskGB=45,purpose="lora-benchmark",independentTarget=True,allowConcurrent=allow_concurrent,quotePolicy=policy)
     def check():
         if lease.stop.is_set() or (root/"cancel").exists():raise CloudUnavailable("Benchmark stopped")
     try:
@@ -138,7 +138,7 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("operation",choices=("prepare","run"))
     p.add_argument("id",type=str);p.add_argument("--max-rate",type=float)
-    p.add_argument("--source-job",required=True);p.add_argument("--prepare-dir",type=Path)
+    p.add_argument("--allow-concurrent",action="store_true");p.add_argument("--source-job",required=True);p.add_argument("--prepare-dir",type=Path)
     o=p.parse_args()
     if any(not re.fullmatch("[a-f0-9]{32}",i) for i in (o.id,o.source_job)):p.error("Expected 32-hex job and benchmark IDs")
     if o.source_job==o.id:p.error("Benchmark cannot use the production job path")
@@ -151,5 +151,5 @@ def main():
     digest=setup(root,source);print(json.dumps(dict(digest=digest,root=str(root))),flush=True)
     if o.operation=="run":
         if o.max_rate is None or not 0<o.max_rate<float("inf"):p.error("Explicit bounded max rate required")
-        run(root,o.id,digest,o.max_rate)
+        run(root,o.id,digest,o.max_rate,o.allow_concurrent)
 if __name__=="__main__":main()
