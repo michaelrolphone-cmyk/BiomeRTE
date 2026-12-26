@@ -37,28 +37,14 @@ class RawFeed(studio.FrameFeed):
         if size<0 or size>studio.LIMIT:return self.reply(413)
         try:
             raw=self.rfile.read(size)
-            if len(raw)!=size:raise ValueError("Incomplete replay packet")
             if s.index>=s.plan["rawStart"]:
                 from PIL import Image
                 import numpy as np
-                i=s.index-s.plan["rawStart"]
-                indices=s.plan.get("traceIndices",[])
-                if s.index in indices:
-                    # One POST commits both representations at the same shutter.
-                    ordinal=indices.index(s.index)
-                    size=int.from_bytes(raw[:4],"little")
-                    header=int.from_bytes(raw[4:8],"little")
-                    if not 0<header<=size-4 or 4+size>=len(raw) or json.loads(raw[8:8+header])["index"]!=ordinal:
-                        raise ValueError("Misaligned ray geometry")
-                    dest=s.folder/"rays"/f"{ordinal}.bin"
-                    temp=dest.with_suffix(".tmp");temp.write_bytes(memoryview(raw)[4:4+size]);temp.replace(dest)
-                    raw=raw[4+size:]
-                d=json.loads(raw)
+                d=json.loads(raw);i=s.index-s.plan["rawStart"]
                 w,h=s.plan["width"],s.plan["height"]
-                tmp=s.folder/"raster.tmp"
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
                     if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")
-                    im.convert("RGB").save(tmp,format="PNG")
+                    im.convert("RGB").save(s.folder/f"{i:06d}.png")
                 if s.plan.get('controlData'):
                     with Image.open(io.BytesIO(base64.b64decode(d['depth'],validate=True))) as im:
                         if im.size!=(w,h):raise ValueError('Raw depth dimensions mismatch')
@@ -66,7 +52,6 @@ class RawFeed(studio.FrameFeed):
                         metres=(a[:,:,0]*256+a[:,:,1]).astype(np.float32)/1000
                     doc=d['geometry'];doc['index']=i
                     capture_control.write_frame(s.folder/'controls',i,doc,metres,w,h)
-                tmp.replace(s.folder/f"{i:06d}.png")
             s.index+=1
             return self.reply(204)
         except Exception as e:
@@ -74,24 +59,18 @@ class RawFeed(studio.FrameFeed):
             s.failed.set()
             return self.reply(500,str(type(e).__name__).encode())
 
-def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,trace_indices=None,progress=None):
+def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True):
     folder.mkdir(exist_ok=True)
     replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
-    if trace_indices is not None:replay["traceIndices"]=trace_indices
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
     with studio.feed(folder,replay,models,handler=RawFeed) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
         cmd=[chrome,"--headless=new","--enable-logging=stderr","--no-first-run","--disable-extensions","--no-default-browser-check","--disable-sync","--disable-background-networking","--disable-background-timer-throttling","--disable-renderer-backgrounding","--enable-unsafe-swiftshader","--user-data-dir="+profile,f"http://127.0.0.1:{channel.server_port}/#"+channel.key]
         with studio.child(cmd,log) as browser:
-            last=0
             while channel.index<start+count:
                 if stopped():raise RuntimeError("Clip stopped")
                 if channel.failed.is_set() or browser.poll() is not None:raise ValueError("Recorded scene replay failed; see raw replay log")
-                if progress and channel.index>last:
-                    last=channel.index
-                    if progress(last):raise studio.Interrupted()
                 time.sleep(.2)
-    if trace_indices is not None:return  # Studio bundles verified ray PNGs alongside the controls.
     return capture_control.bundle(folder/'controls',dict(width=width,height=height,frames=count,fps=plan['fps'],depthSource='Raster camera true depth'),folder/'controls.zip') if guides else None
 
 def prepare(jobs,job):
@@ -147,7 +126,11 @@ def transform(jobs,job,adapter):
         from production_video import reuse_seed_for_fallback
         reuse_seed_for_fallback(jobs,job,adapter)
     python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
-    args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_snapshot())]
+    model_path=model_snapshot()
+    import hf_loras,inference_provenance as provenance
+    provenance.capture_local_execution(path,job,model_path,hf_loras.layers(path,job,adapter),python,
+        guidance=0. if job.get("useControls") else None,scheduler="linear" if job.get("useControls") else None,seed_policy="Same configured seed for every frame")
+    args=[str(python),str(Path(__file__).with_name("mflux_video_transform.py")),str(path),str(model_path)]
     if adapter:args.append(str(adapter))
     run_child(jobs,job,args,path,yield_for_vision=True)
     result=path/"generated"
@@ -167,11 +150,13 @@ def publish(jobs,job):
         recipe.update(controlsUsed=["depth"],appearanceSeedReceipt=job["referenceReceipt"],productionVideo=True,
                       appearanceAdapterStack=job.get("adapterStack"),appearancePrimaryModel=job.get("lora"),
                       appearanceTriggerPrefix=job.get("triggerPrefix",job.get("trigger","") if job.get("includeTrigger",True) else ""),
-                      appearanceGenerationPrompt=job.get("prompt"),
-                      appearanceCheckpointTrain=job.get("checkpointTrain"),appearanceCheckpointSteps=job.get("checkpointSteps"))
+                      appearanceGenerationPrompt=job.get("prompt"),appearanceCheckpointTrain=job.get("checkpointTrain"),appearanceCheckpointSteps=job.get("checkpointSteps"))
         if job.get("appearanceKeyframes"):
             recipe.update(appearanceKeyframes=True,keyframeReceipt=job["keyframeReceipt"],keyframeInferenceVerified=job.get("keyframeInferenceVerified",False))
-            recipe.update({k:job[k] for k in ("wanWindowPolicy","rayKeyframes","wanMemoryMode","wanOomFallback") if k in job})
+    import inference_provenance as provenance
+    recorded_job=job
+    with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
+    recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         db.execute("INSERT OR IGNORE INTO photos(id,image,source) VALUES(?,?,?)",(key,poster.read_bytes(),"mflux"))
         db.execute("INSERT OR IGNORE INTO renders(id,created,recipe,status,completed,phone) VALUES(?,?,?,?,?,0)",(key,job["created"],json.dumps(recipe),"ready",job["frames"]))

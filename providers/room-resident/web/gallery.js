@@ -15,21 +15,13 @@ export function promptOverride(baseline,text,includeTrigger){
 const pending=item=>item.status==='queued'||item.status==='rendering';
 export const mediaVariants=item=>item.variants||{raw:!!(item.preRender||item.rawOnly),rendered:!item.rawOnly&&item.variant!=='photorealistic',result:item.variant==='photorealistic'};
 export const mainVariant=item=>{const v=mediaVariants(item);return v.result?'result':v.rendered?'rendered':'raw'};
-export const variantLabel=(item,variant)=>variant==='result'?'inference result':variant==='raw'?(item.kind==='video'?'unrendered recording':'raw photo'):(item.kind==='video'?(item.rayKeyframes?'video preview with ray-traced keyframes':'ray-traced video'):'lighting-pass photo');
+export const variantLabel=(item,variant)=>variant==='result'?'inference result':variant==='raw'?(item.kind==='video'?'unrendered recording':'raw photo'):(item.kind==='video'?'ray-traced video':'lighting-pass photo');
 const paired=item=>mediaVariants(item).raw&&mediaVariants(item).rendered;
 
 const transforming=job=>['queued','waiting','running'].includes(job.status);
 const sampleLabel=item=>item.renderSamples?' · '+item.renderSamples+' ray samples':'';
 const videoBackendLabel=value=>({'local':'Mac Z-Image','rented-cuda':'Rented CUDA Z-Image','rented-wan':'Rented native Wan'}[value]||'');
-const renderLabel=item=>item.rayKeyframes?'Video preview · '+item.rayKeyframes.length+' ray-traced keyframes':item.autoPipelineJob?'Lighting pass':'Ray-traced';
-function appearanceLabel(item){
-  const receipt=item.keyframeReceipt;
-  if(!Number.isInteger(receipt?.identityIndex))return item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'';
-  const rows=receipt.keyframes||[], retried=rows.filter(r=>r.retried).length, warnings=rows.filter(r=>r.appearanceWarning).length;
-  const reference=receipt.configuration?.identityFaceVisible?'reference frame '+(receipt.identityIndex+1):'first-frame reference (no clear face)';
-  return ' · '+reference+(retried?' · keyframes retried '+retried:'')+(warnings?' · appearance warnings '+warnings:'');
-}
-const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':item.rayKeyframes?'From '+item.rayKeyframes.length+' ray-traced keyframes':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+appearanceLabel(item);
+const transformLabel=item=>(item.sourceVariant==='raw'?'From raw shutter preview':'From ray-traced image'+sampleLabel(item))+(item.checkpointSteps?' · checkpoint '+item.checkpointSteps:'')+(item.actualVideoBackend?' · '+videoBackendLabel(item.actualVideoBackend):'')+(item.referenceReceipt?' · appearance reference'+(item.referenceReceipt.checkpointSteps?' checkpoint '+item.referenceReceipt.checkpointSteps:''):'');
 const mediaPath=id=>'/api/roll/'+id;
 function duration(item){
   const seconds=Math.round(item.frames/item.fps);
@@ -78,9 +70,7 @@ export function transformDetail(job,now=Date.now()/1000){
   if(job.checkpointSteps||job.checkpointTarget)parts.push('Checkpoint '+(job.checkpointSteps||job.checkpointTarget));
   if(!video&&job.photoBackend){parts.push(job.executionBackend==='rented'?'Rented CUDA Z-Image':'Mac Z-Image');if(job.remoteFailure&&job.actualPhotoBackend==='local')parts.push('Mac fallback');if(job.remoteGPU&&job.executionBackend==='rented')parts.push(job.remoteGPU)}
   if(video&&job.videoBackend){parts.push(videoBackendLabel(job.actualVideoBackend||job.videoBackend));if(job.remoteFailure&&job.actualVideoBackend==='local')parts.push('Mac fallback');}
-  if((job.actualVideoBackend||job.videoBackend)==='rented-wan'){
-    parts.push(job.appearanceKeyframes?'Depth + Z-Image keyframes'+appearanceLabel(job):job.productionVideo?'Depth + Z-Image reference':'Native RGB video (no Z-Image adapter)');
-  }else parts.push(job.useControls?'Depth + pose':'RGB-only');
+  parts.push((job.actualVideoBackend||job.videoBackend)==='rented-wan'?'Native RGB video (no Z-Image adapter)':job.useControls?'Depth + pose':'RGB-only');
   if(video)parts.push((p.framesCompleted??job.stepsCompleted??0)+'/'+(p.framesTotal??job.totalSteps??0)+' frames');
   if(Number.isFinite(p.denoiseTotal))parts.push((video?'Current frame: ':'')+'step '+p.denoiseCompleted+'/'+p.denoiseTotal);
   else if(!video&&job.status==='running'&&Number.isFinite(job.totalSteps))parts.push((job.stepsCompleted||0)+'/'+job.totalSteps+' steps');
@@ -95,13 +85,143 @@ export function transformDetail(job,now=Date.now()/1000){
 
 function transformTitle(job){
   const media=job.transformKind==='video'?(job.sampleOneSecond?'Video sample':'Video'):'Photo';
-  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':job.sourceVariant==='result'?'Photorealistic input':job.rayKeyframes?'Ray-traced keyframes':'Ray-traced');
+  return media+(job.autoPipeline?' final inference · ':' inference · ')+(job.sourceVariant==='raw'?'Unrendered':job.sourceVariant==='result'?'Photorealistic input':'Ray-traced');
+}
+
+// "Created with" refers only to the selected saved result. Never use
+// current Training controls or the next transform's draft here.
+const unknown='Unknown (not recorded)';
+const shown=v=>v===null||v===undefined?unknown:v===''?'None':typeof v==='boolean'?(v?'Yes':'No'):String(v);
+const pair=(parent,label,value)=>{
+  const dt=document.createElement('dt'),dd=document.createElement('dd');
+  dt.textContent=label;dd.textContent=shown(value);parent.append(dt,dd);
+};
+const heading=(parent,tag,text)=>{
+  const e=document.createElement(tag);e.textContent=text;parent.append(e);return e;
+};
+function provenanceAdapters(parent,layers,evidence){
+  heading(parent,'h4','LoRAs used');
+  heading(parent,'p',evidence||'Adapter order not recorded');
+  if(!Array.isArray(layers)){heading(parent,'p',unknown);return}
+  if(!layers.length){heading(parent,'p','None');return}
+  const list=document.createElement(layers.every(v=>Number.isInteger(v.order))?'ol':'ul');list.className='provenance-layers';
+  for(const layer of layers){
+    const li=document.createElement('li');
+    heading(li,'h5',layer.name||layer.appliedFilename||layer.role||'Unidentified adapter');
+    const dl=document.createElement('dl');
+    if(layer.kind==='trained'){
+      pair(dl,'Training run ID',layer.runId);pair(dl,'Model family ID',layer.trainingModelId);
+      pair(dl,'Trained version',layer.trainingModelVersion);
+      pair(dl,'Checkpoint',layer.checkpointStep??(layer.versionKind==='final'?'Final exported adapter':null));
+      if(layer.modelId)pair(dl,'Saved model selection',layer.modelId);
+    }else if(layer.kind==='imported'){
+      pair(dl,'Imported adapter ID',layer.adapterId);pair(dl,'Repository',layer.repository);pair(dl,'Revision',layer.revision);
+    }else if(layer.appliedFilename)pair(dl,'Applied file',layer.appliedFilename);
+    pair(dl,'Weight',layer.weight);pair(dl,'Trigger',layer.trigger);
+    pair(dl,'SHA-256',layer.sha256);
+    if(layer.hashEvidence)pair(dl,'Hash evidence',layer.hashEvidence);
+    if(layer.appliedFilename&&layer.kind!=='unknown')pair(dl,'Applied file',layer.appliedFilename);
+    li.append(dl);list.append(li);
+  }
+  parent.append(list);
+}
+function provenanceText(parent,label,value){
+  heading(parent,'h4',label);
+  const p=document.createElement('pre');p.textContent=shown(value);parent.append(p);
+}
+export function renderInferenceProvenance(panel,result){
+  if(!panel)return;
+  panel.replaceChildren();panel.hidden=!result||result.schema!==1;
+  if(panel.hidden)return;
+  const details=document.createElement('details');details.open=true;
+  heading(details,'summary','Inference settings used to create this result');
+  heading(details,'p',result.status==='frozen'?'Frozen with the saved result.':result.status==='recovered'?'Recovered from its saved original job, result and worker receipts. Unrecorded values are unknown.':'Only the surviving result receipt is available. Unrecorded values are unknown.');
+  const origin=document.createElement('dl');
+  pair(origin,'Result ID',result.resultId);pair(origin,'Source capture ID',result.sourceCaptureId);
+  pair(origin,'Source variant',result.sourceVariant);
+  if(result.remoteGPU)pair(origin,'Rented GPU',result.remoteGPU);
+  if(result.remoteFramesCompleted!=null)pair(origin,'Rented frames recorded',result.remoteFramesCompleted);
+  if(result.remoteFallback)pair(origin,'Rental fallback receipt',result.remoteFallback);
+  details.append(origin);
+  for(const stage of result.stages||[]){
+    const section=document.createElement('section');section.className='provenance-stage';
+    heading(section,'h3',stage.label||'Inference stage');
+    const dl=document.createElement('dl');
+    pair(dl,'Model',stage.model);pair(dl,'Base repository',stage.baseRepository);pair(dl,'Base revision',stage.baseRevision);
+    pair(dl,'Runtime version',stage.runtimeVersion);pair(dl,'Quantization',stage.quantization==null?null:stage.quantization+'-bit');
+    if(stage.precision!=null)pair(dl,'Precision',stage.precision);
+    pair(dl,'Actual backend',stage.backend);if(stage.backendEvidence)pair(dl,'Backend evidence',stage.backendEvidence);
+    if(stage.requestedBackend!=null)pair(dl,'Requested backend',stage.requestedBackend);
+    pair(dl,'Output resolution',stage.width!=null&&stage.height!=null?stage.width+' × '+stage.height:null);
+    if(stage.sourceWidth!=null&&stage.sourceHeight!=null)pair(dl,'Source resolution',stage.sourceWidth+' × '+stage.sourceHeight);
+    if(stage.frames!=null)pair(dl,'Frames',stage.frames);if(stage.fps!=null)pair(dl,'Frame rate',stage.fps+' fps');
+    if(stage.sourceFrameStart!=null)pair(dl,'Source start frame',stage.sourceFrameStart);
+    pair(dl,'Seed',stage.seed);if(stage.savedJobSeed!=null&&stage.seed==null)pair(dl,'Saved job seed (stage seed unverified)',stage.savedJobSeed);
+    if(stage.seedPolicy)pair(dl,'Seed policy',stage.seedPolicy);
+    pair(dl,'Configured denoise steps',stage.configuredSteps);
+    pair(dl,'Actual completed denoise steps',stage.actualSteps!=null?stage.actualSteps+(stage.stepScope?' '+stage.stepScope:''):null);
+    if(stage.actualSteps==null&&stage.observedCompletedDenoiseCounts?.length)pair(dl,'Completed counts observed in log',stage.observedCompletedDenoiseCounts.join(', '));
+    pair(dl,'Image strength',stage.strength);pair(dl,'Guidance scale',stage.guidance);
+    if(stage.conditioningScale!=null)pair(dl,'Conditioning scale',stage.conditioningScale);
+    if(stage.scheduler!=null)pair(dl,'Scheduler',stage.scheduler);
+    pair(dl,'Controls used',Array.isArray(stage.controls)?(stage.controls.length?stage.controls.join(', '):'None'):null);
+    if(stage.controls?.includes('depth'))pair(dl,'Depth strength',stage.depthStrength);
+    if(stage.controls?.includes('pose'))pair(dl,'Pose strength',stage.poseStrength);
+    if(stage.controlRevision)pair(dl,'Control model revision',stage.controlRevision);
+    if(stage.temporalStrength!=null)pair(dl,'Temporal strength',stage.temporalStrength);
+    if(stage.motionMode)pair(dl,'Motion conditioning',stage.motionMode);
+    if(stage.inferenceSeconds!=null)pair(dl,'Recorded inference seconds',stage.inferenceSeconds);
+    if(stage.generationTimeSeconds!=null)pair(dl,'Recorded generation seconds',stage.generationTimeSeconds);
+    if(stage.lorasBaked!=null)pair(dl,'LoRA baking recorded',stage.lorasBaked);
+    if(stage.bakedUpdatePercent!=null)pair(dl,'Recorded baked LoRA update',stage.bakedUpdatePercent+'%');
+    pair(dl,'Effective trigger prefix',stage.triggerPrefix);
+    if(stage.referenceJobId)pair(dl,'Reference job ID',stage.referenceJobId);
+    if(stage.referenceImageSha256)pair(dl,'Reference image SHA-256',stage.referenceImageSha256);
+    if(stage.referenceInferenceVerified!=null)pair(dl,'Reference inference verified',stage.referenceInferenceVerified);
+    if(stage.keyframeReceiptDigest)pair(dl,'Keyframe receipt digest',stage.keyframeReceiptDigest);
+    if(stage.keyframes?.length)pair(dl,'Appearance keyframes recorded',stage.keyframes.length);
+    if(stage.keyframeInferenceVerified!=null)pair(dl,'Keyframe inference verified',stage.keyframeInferenceVerified);
+    section.append(dl);
+    provenanceAdapters(section,stage.adapters,stage.adapterOrderEvidence);
+    if(stage.savedSelectedAdapters?.length){
+      heading(section,'h4','Saved selections — actual identity mapping incomplete');
+      const ul=document.createElement('ul');
+      for(const row of stage.savedSelectedAdapters)heading(ul,'li',[row.name||row.modelId||row.runId||row.adapterId||'Unidentified selection','weight '+shown(row.weight),row.checkpointStep!=null?'checkpoint '+row.checkpointStep:''].filter(Boolean).join(' · '));
+      section.append(ul);
+    }
+    if(stage.executionVersions?.length){
+      heading(section,'p',stage.executionNote);
+      for(const [i,version] of stage.executionVersions.entries()){
+        heading(section,'h4','Recorded execution '+(i+1));
+        const vd=document.createElement('dl');
+        pair(vd,'Base revision',version.baseRevision);pair(vd,'Configured steps',version.configuredSteps);pair(vd,'Seed',version.seed);pair(vd,'Strength',version.strength);
+        section.append(vd);provenanceAdapters(section,(version.adapterLayers||[]).map((r,n)=>({...r,kind:'unknown',name:r.file,weight:r.scale,order:n+1})),'Actual recorded layer files');
+      }
+    }
+    provenanceText(section,'Effective generation prompt',stage.prompt);
+    if(stage.promptText!=null&&stage.promptText!==stage.prompt)provenanceText(section,'Configured prompt text',stage.promptText);
+    if(stage.sceneDescription!=null)provenanceText(section,'Scene description',stage.sceneDescription);
+    if(stage.negativePrompt!=null)provenanceText(section,'Negative prompt',stage.negativePrompt);
+    details.append(section);
+  }
+  if(result.rayReceipt){
+    const ray=document.createElement('section');ray.className='provenance-stage';heading(ray,'h3','Recorded ray-tracing configuration');
+    const dl=document.createElement('dl'),r=result.rayReceipt;
+    pair(dl,'Backend',result.rayBackend);pair(dl,'Device',r.device);pair(dl,'Resolution',Array.isArray(r.resolution)?r.resolution.join(' × '):null);
+    pair(dl,'Samples',r.samples);pair(dl,'Quality',r.quality);pair(dl,'Max bounces',r.maxBounces);
+    for(const [label,key] of [['Diffuse bounces','diffuseBounces'],['Glossy bounces','glossyBounces'],['Transmission bounces','transmissionBounces'],['Adaptive threshold','adaptiveThreshold'],['Denoise','denoise'],['Denoise prefilter','denoisePrefilter']])if(r[key]!=null)pair(dl,label,r[key]);
+    ray.append(dl);details.append(ray);
+  }
+  panel.append(details);
 }
 
 export function mountGallery(api){
   const roll=$('roll'), grid=$('roll-grid'), status=$('roll-status'), empty=$('roll-empty');
   const workPanel=$('roll-work'),workSummary=$('roll-work-summary'),workList=$('roll-work-list'),mediaWork=$('media-work');
   const dialog=$('media-dialog'), photo=$('media-photo'), video=$('media-video'), stage=$('media-stage');
+  let provenancePanel=$('media-inference-provenance');
+  if(!provenancePanel){provenancePanel=document.createElement('section');provenancePanel.id='media-inference-provenance';provenancePanel.className='inference-provenance';provenancePanel.hidden=true;
+    $('media-meta').after(provenancePanel)}
   const zoom=$('media-zoom'), save=$('media-save'), controls=$('media-controls'), retry=$('media-retry'), progress=$('media-progress');
   const quality=$('media-quality'), notice=$('media-status'), placeholder=$('media-placeholder'), reload=$('media-refresh');
   const checkpointNow=$('media-checkpoint-now'),checkpointTest=$('media-checkpoint-test'),transform=$('media-transform'),transformResult=$('media-transform-result'),transformLocal=$('media-transform-local'),transformRent=$('media-transform-rent'),transformResume=$('media-transform-resume'),transformStatus=$('media-transform-status'),loraLabel=$('media-lora-label'),lora=$('media-lora');
@@ -252,7 +372,7 @@ export function mountGallery(api){
     state.className='roll-state';caption.className='roll-caption';
     if(item.kind==='video')badge.textContent='▶ '+duration(item);
     frame.append(image,badge,state);
-    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?renderLabel(item)+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
+    caption.textContent=item.variant==='photorealistic'?transformLabel(item):item.preRender?(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000):lens(item)+' · '+clock.format(item.created*1000);
     button.append(frame,caption);
     const rawDelete=document.createElement('button');
     rawDelete.className='roll-cancel';rawDelete.type='button';rawDelete.textContent='×';
@@ -330,7 +450,7 @@ export function mountGallery(api){
       tile.item=item;
       tile.button.dataset.status=item.status;
       tile.state.textContent=item.kind==='video'&&mainVariant(item)==='raw'?'Recorded scene':phase(item);tile.rawWrap.hidden=!paired(item);tile.entry.classList.toggle('roll-paired',paired(item));
-      tile.button.lastChild.textContent=mainVariant(item)==='raw'?(item.kind==='video'?'Unrendered recording':'Raw photo')+' · '+clock.format(item.created*1000):item.variant==='photorealistic'?transformLabel(item):renderLabel(item)+sampleLabel(item)+' · '+clock.format(item.created*1000);
+      tile.button.lastChild.textContent=mainVariant(item)==='raw'?(item.kind==='video'?'Unrendered recording':'Raw photo')+' · '+clock.format(item.created*1000):item.variant==='photorealistic'?transformLabel(item):(item.autoPipelineJob?'Lighting pass':'Ray-traced')+sampleLabel(item)+' · '+clock.format(item.created*1000);
       const current=(item.transformJobs||[]).find(transforming);tile.transformBadge.textContent=current?transformDetail(current):'';
       const deletable=['photo','video'].includes(item.kind)&&item.status!=='cancelled';tile.cancel.hidden=!deletable;tile.cancel.title='Delete '+variantLabel(item,mainVariant(item));tile.cancel.setAttribute('aria-label',tile.cancel.title);
       const date=day.format(item.created*1000);
@@ -410,9 +530,9 @@ export function mountGallery(api){
     if(raw&&item.kind==='video'){placeholder.textContent='Unrendered recording retained. Use Transform unrendered video to process the recording.';quality.textContent='Original recorded scene';return}
     const request=view.download=new AbortController();
     placeholder.textContent=master?'Loading full resolution…':raw?'Loading raw shutter preview…':'Waiting for ray-traced output';
-    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?(item.rayKeyframes?renderLabel(item):'Ray-traced original')+sampleLabel(item):'Camera preview';
+    quality.textContent=raw?'Raw shutter preview — before ray tracing':item.variant==='photorealistic'?'MFLUX copy · '+transformLabel(item):master?'Ray-traced original'+sampleLabel(item):'Camera preview';
     try{
-      if(!raw&&item.preRender&&!master){placeholder.textContent=item.kind==='video'?'Video preview not ready':'Ray-traced photo not ready';return}
+      if(!raw&&item.preRender&&!master){placeholder.textContent='Ray-traced photo not ready';return}
       const url=await asset(item.id,raw?'raw':master?'master':'preview',movie?'video/mp4':'image/jpeg',request);
       if(view!==session||request!==view.download)return;
       const el=movie?video:photo;
@@ -456,6 +576,7 @@ export function mountGallery(api){
         if(item.importedLoras?.length)meta.push(item.importedLoras.map(x=>x.filename+' × '+x.scale).join(', '));
       }
       $('media-meta').textContent=meta.join(' · ');
+      renderInferenceProvenance(provenancePanel,view.variant!=='raw'?item.inferenceProvenance:null);
       retry.hidden=item.status!=='failed'&&item.pipelineStage!=='failed'&&item.pipelineStage!=='stopped';
       retry.disabled=false;retry.textContent=['failed','stopped'].includes(item.pipelineStage)?'Retry final inference with current settings':'Retry render';
       notice.textContent=renderDetail(item)+(item.autoPipelineError?' · '+item.autoPipelineError:'');
@@ -492,7 +613,6 @@ export function mountGallery(api){
     if(videoTest){
       videoTest.hidden=!hasVideo;
       if(hasVideo){
-        videoSource.options[1].textContent=item.rayKeyframes?'Raster video preview':'Ray-traced video';
         videoSource.options[0].disabled=!vopt.raw;videoSource.options[1].disabled=!vopt.rendered;
         if(!view.videoInitialized){view.videoInitialized=true;if(videoBackend)videoBackend.value='rented-cuda';videoSource.value=view.variant==='raw'&&vopt.raw?'raw':vopt.rendered?'rendered':'raw';}
         if(!vopt[videoSource.value])videoSource.value=vopt.raw?'raw':'rendered';
@@ -508,7 +628,7 @@ export function mountGallery(api){
     if(photoInference){photoInference.hidden=isVideo||!eligible;photoBackend.value=view.photoBackend||'local';photoBackendNote.textContent=photoBackend.value==='rented-cuda'?'Paid GPU: selected when you submit. Resident can continue; on native rental failure or shared $1 floor, falls back to Mac.':'Mac is the default. Choose rented GPU before submitting a variation.';}
 
     transform.hidden=!eligible;loraLabel.hidden=!eligible||!!adapterPanel;if(adapterPanel){adapterPanel.hidden=!eligible;if(eligible&&!view.manualStack)loadManualStack(view)}
-    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':item.rayKeyframes?'Test first second (preview)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':item.rayKeyframes?'Transform video preview':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':variant==='result'?'Photorealistic transform of this result':'Photorealistic transform of rendered photo')+(photoBackend&&photoBackend.value==='rented-cuda'?' on rented GPU':'');
+    transform.textContent=isVideo?(view.sampleOneSecond?(raw?'Test first second (unrendered)':'Test first second (ray-traced)'):(raw?'Transform unrendered video':'Transform ray-traced video')):(raw?'Photorealistic transform of raw preview':variant==='result'?'Photorealistic transform of this result':'Photorealistic transform of rendered photo')+(photoBackend&&photoBackend.value==='rented-cuda'?' on rented GPU':'');
     if(promptPanel)promptPanel.hidden=!eligible;
     if(sharedLoras){sharedLoras.hidden=!eligible;const count=item.sharedImportedLoras?.length||0;sharedLoras.textContent=count+' shared imported LoRA layers · edit in Training.';}
     if(inferenceControls){
@@ -522,7 +642,7 @@ export function mountGallery(api){
       view.controlOption=option;
     }
     if(mediaWork){const active=(item.transformJobs||[]).filter(transforming);mediaWork.hidden=!active.length;mediaWork.replaceChildren(...active.map(job=>workRow(transformTitle(job),transformDetail(job),transformFraction(job))));}
-    if(usedPrompt){usedPrompt.hidden=!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?(item.sceneDescription?'Scene description: '+item.sceneDescription+'\n\n':'')+'Prompt used to create this '+item.kind+': '+item.generationPrompt:''}
+    if(usedPrompt){usedPrompt.hidden=!!item.inferenceProvenance||!item.generationPrompt;usedPrompt.textContent=item.generationPrompt?(item.sceneDescription?'Scene description: '+item.sceneDescription+'\n\n':'')+'Prompt used to create this '+item.kind+': '+item.generationPrompt:''}
     if(!eligible){checkpointNow.hidden=checkpointTest.hidden=true;transformResult.hidden=true;if(transformResume)transformResume.hidden=true;if(transformRent)transformRent.hidden=true;if(transformLocal)transformLocal.hidden=true;transformStatus.textContent=isVideo&&item.variant!=='photorealistic'?'No recorded timeline or completed aligned depth/pose archive is available for this video yet.':'';return}
     if(promptText){
       const current=item.imagePrompt;
@@ -648,6 +768,7 @@ export function mountGallery(api){
     retry.hidden=reload.hidden=progress.hidden=true;
     $('media-title').textContent='Camera roll';
     $('media-date').textContent=$('media-meta').textContent=quality.textContent=notice.textContent='';
+    renderInferenceProvenance(provenancePanel,null);
     placeholder.textContent='Loading…';
     if(!dialog.open)dialog.showModal();
     inspect(session);
