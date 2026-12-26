@@ -12,6 +12,18 @@ class ProviderErrorFidelity(unittest.TestCase):
         text=redacted_provider_error(body);self.assertIn("invalid",text);self.assertNotIn("private_token",text);self.assertNotIn("aaaa",text);self.assertNotIn("example.com",text)
         self.assertEqual(redacted_provider_error(b"private token"),"")
 
+    def test_http400_keeps_provider_reason_and_never_retries_purchase(self):
+        import io,urllib.error
+        from vast_compute import ProviderRejected
+        with tempfile.TemporaryDirectory() as d:
+            s=Settings(Path(d));(s.root/"api-key").write_text("fixture")
+            body=json.dumps(dict(error_code="invalid_disk",message="Requested disk exceeds host capacity",api_key="not-for-logs")).encode()
+            def reject(req,**kw):raise urllib.error.HTTPError(req.full_url,400,"bad request",{},io.BytesIO(body))
+            with patch("vast_compute.urllib.request.urlopen",side_effect=reject) as rpc:
+                with self.assertRaisesRegex(ProviderRejected,"invalid_disk; Requested disk exceeds host capacity") as ctx:
+                    Client(s).request("v0/asks/4/","PUT",{"label":"own"})
+                rpc.assert_called_once();self.assertNotIn("not-for-logs",str(ctx.exception))
+
 
 class FakeClient:
     def __init__(self):self.c=10.;self.releases=[];self.rows=[];self.calls=[]
