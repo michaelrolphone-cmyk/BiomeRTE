@@ -24,7 +24,7 @@ for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)
  }
 export class Sheet {
  constructor(points=initialSheet(),prior){
-   this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.contacts={};this.contactNodes=new Set();this.scratch=V();
+   this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.viewerGrip=null;this.contacts={};this.contactNodes=new Set();this.scratch=V();
  }
  at(uv){return blend(this.p,weights(uv));}
  grab(uv,actualHand){
@@ -42,19 +42,23 @@ export class Sheet {
    const swept=new T.Box3().setFromPoints(this.p);
    for(const p of this.prev)swept.expandByPoint(p);
    if(hand)swept.expandByPoint(hand);
+   if(this.viewerGrip)swept.expandByPoint(this.viewerGrip.goal);
    swept.expandByScalar(.12);colliders=colliders.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
    // Follow only the contacted material point. A barycentric constraint
    // moves its four surrounding particles according to their true weights.
    const grip=this.grip,goal=grip&&hand?hand.clone().add(grip.offset):null;
+   const handles=[];
+   if(goal)handles.push({w:grip.w,goal});
+   if(this.viewerGrip)handles.push(this.viewerGrip);
    for(let n=0;n<5;n++){
      for(const [a,b,len,k] of links){
        const A=this.p[a],B=this.p[b];delta.subVectors(B,A);
        const d=delta.length();if(d<1e-8)continue;
        delta.multiplyScalar(.5*k*(d-len)/d);A.add(delta);B.sub(delta);
      }
-     if(goal){
-       const dp=goal.clone().sub(blend(this.p,grip.w)),sum=grip.w.reduce((s,[,k])=>s+k*k,0);
-       for(const [i,k] of grip.w)this.p[i].addScaledVector(dp,.94*k/sum);
+     for(const {w,goal} of handles){
+       const dp=goal.clone().sub(blend(this.p,w)),sum=w.reduce((s,[,k])=>s+k*k,0);
+       for(const [i,k] of w)this.p[i].addScaledVector(dp,.94*k/sum);
      }
      if(n===2||n===4)this.selfContact();
      for(let i=0;i<N;i++){
@@ -227,6 +231,16 @@ export function bindFabric(mesh,pivot,base){
    const right=B.clone().sub(A).normalize(),normal=tri.getNormal(V()),up=normal.clone().cross(right),off=p.clone().sub(nearest);
    const bind=[...winner,bary,off.dot(right),off.dot(up),off.dot(normal)];cache.set(key,bind);bindings.push(bind);
  }
+ // Authoring-space UV per actual triangle vertex. This survives folds,
+ // camera movement and the tessellated trim rather than choosing a nearby
+ // node in world space (which could be on a different layer).
+ const uv=new Float32Array(bindings.length*2);
+ for(let i=0;i<bindings.length;i++){
+   const [a,b,c,w]=bindings[i],ids=[a,b,c];
+   uv[2*i]=ids.reduce((n,id,k)=>n+(id%COLS)/(COLS-1)*w.getComponent(k),0);
+   uv[2*i+1]=ids.reduce((n,id,k)=>n+Math.floor(id/COLS)/(ROWS-1)*w.getComponent(k),0);
+ }
+ geo.userData.roomMaterialUV=uv;
  let last=null;
  return (points)=>{
    if(!points){if(last){a.array.set(original);a.needsUpdate=true;geo.computeVertexNormals();geo.computeBoundingSphere();last=null;}return;}
@@ -247,32 +261,103 @@ export {H,quant,vectors};
 
 // No second solver in the viewer or an offline capture: replay the frame that
 // the authoritative source renderer actually measured.
+// Both clothing and detached sheets use the existing owner gesture path;
+// an actual foreground quilt wins a centre-ray pick, a visible garment
+// otherwise receives its usual small-hem search, then sheet edge tolerance.
+export function ownerFabricInput(body,free,command,camera,scene){
+ if(command.phase==='start'){
+   if(free.input(command,camera,scene,0))return true;
+   if(body.fabric(command,camera,scene.children.filter(obj=>obj!==body.root)))return true;
+   return free.input(command,camera,scene);
+ }
+ return free.viewerHeld()?free.input(command,camera,scene):body.fabric(command,camera,scene.children.filter(obj=>obj!==body.root));
+}
+function visiblePick(command,camera,scene,radius,pivot){
+ const meshes=[];
+ scene.traverseVisible(o=>{
+   if(!o.isMesh||!o.material||o.material.visible===false||o.material.transparent&&o.material.opacity<.05)return;
+   if(o.isSkinnedMesh)o.boundingSphere=null;
+   meshes.push(o);
+ });
+ const ray=new T.Raycaster();ray.near=camera.near;ray.far=camera.far;
+ const px=2/Math.max(200,command.width||512),py=2/Math.max(200,command.height||512);
+ const r=radius??(command.observer||command.pointerType==='touch'?4:2.5),pairs=[[0,0]];
+ if(r)pairs.push([0,r],[r,0],[-r,0],[0,-r],[-r,r],[r,r],[-r,-r],[r,-r]);
+ for(const [dx,dy] of pairs){
+   ray.setFromCamera({x:command.x+dx*px,y:command.y+dy*py},camera);
+   const hit=ray.intersectObjects(meshes,false)[0];if(!hit)continue;
+   const o=hit.object,uvs=o.geometry.userData.roomMaterialUV,face=hit.face;
+   if(!uvs||!face)continue;
+   let ancestor=o;while(ancestor&&ancestor!==pivot)ancestor=ancestor.parent;
+   if(!ancestor)continue;
+   const pos=o.geometry.attributes.position,ids=[face.a,face.b,face.c];
+   const points=ids.map(id=>V().fromBufferAttribute(pos,id).applyMatrix4(o.matrixWorld));
+   const w=new T.Triangle(...points).getBarycoord(hit.point,V());if(!w)continue;
+   const uv=[0,1].map(i=>clamp(ids.reduce((n,id,k)=>n+uvs[id*2+i]*w.getComponent(k),0)));
+   return {uv,point:hit.point.clone()};
+ }
+}
 export function quiltController(pivot,catalog,items){
+ pivot.userData.roomFabric=true;
+ let current=null,viewerOnly=false,viewer=null,reportedAwake=false;
  let reached=false,cloth=null,bindings=null,lastClock=null,carry=0,seq=0,lastPacket=null,lastReportAt=-Infinity,lastCmd='',attempt=false,outcome='',gripHand=null,resting=0,signature='',lastMarker='',changed=false;
  const material=uv=>[clamp(uv[0]),clamp(uv[1])];
  function bind(){if(!bindings){bindings=[];pivot.traverse(m=>{if(m.isMesh)bindings.push(bindFabric(m,pivot,catalog.quilt.center));});}}
  function apply(points){bind();for(const update of bindings)update(points);}
+ function initialize(state){
+   if(cloth)return;
+   const saved=state.quiltSurface,held=state.fabricHold;
+   if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous));seq=saved.seq||0;}
+   else {
+     const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
+     cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
+   }
+   if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));}
+ }
  function packet(id,revision,hand){
    return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
-     operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null};
+     operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
+     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=12};
  }
  return {
+ viewerHeld(){return !!viewer;},
+ viewerActive(){return viewerOnly&&(!!viewer||resting<12);},
+ input(command,camera,scene,radius){
+   const {id,phase,x,y}=command||{};
+   if(id==null||viewer&&viewer.id!==id)return false;
+   if(phase==='end'||phase==='cancel'){
+     if(!viewer)return false;
+     viewer=null;cloth.viewerGrip=null;resting=0;return true;
+   }
+   if(!current||!camera||!Number.isFinite(x)||!Number.isFinite(y))return false;
+   if(phase==='start'){
+     if(viewer)return false;
+     bind();const hit=visiblePick(command,camera,scene,radius,pivot);if(!hit)return false;
+     initialize(current.state);
+     const ray=new T.Raycaster();ray.setFromCamera({x,y},camera);
+     const plane=new T.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(V()),hit.point);
+     const origin=ray.ray.intersectPlane(plane,V());if(!origin)return false;
+     const w=weights(hit.uv),spot=blend(cloth.p,w);
+     viewer={id,plane,origin,spot};
+     cloth.viewerGrip={uv:hit.uv,w,goal:spot.clone()};
+     viewerOnly=!current.authority;resting=0;return true;
+   }
+   if(phase!=='move'||!viewer)return false;
+   const ray=new T.Raycaster();ray.setFromCamera({x,y},camera);
+   const target=ray.ray.intersectPlane(viewer.plane,V());if(!target)return false;
+   cloth.viewerGrip.goal.copy(viewer.spot).add(target.sub(viewer.origin));resting=0;
+   return true;
+ },
  update(state,rig,authority,wall=performance.now()/1000){
+   current={state,authority};
    const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
-   if(!authority){
+   if(!authority&&!this.viewerActive()){
      const mark=saved&&[saved.revision,saved.seq,saved.operationId].join(':');
-     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;apply(saved?vectors(saved.positions):null);}
+     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
      return;
    }
-   if(!cloth){
-     if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous));seq=saved.seq||0;}
-     else {
-       const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
-       cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
-     }
-     if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));}
-   }
+   initialize(state);
    const id=state.actionId||'',progress=state.progress||0,action=cmd?.action,point=cmd?.uv||held?.uv;
    if(lastCmd!==id){attempt=false;reached=false;outcome='';lastCmd=id;}
    const pose=rig?.()||{},side=cmd?.hand||held?.hand||gripHand||'right';
@@ -290,7 +375,7 @@ export function quiltController(pivot,catalog,items){
       JSON.stringify(state.objects||{});
    const key=poseSig+'|'+(nearby?state.outfit:'');
    if(signature!==key)resting=0; // keep awake across the next fixed step after a furniture move
-   const needs=cmd||cloth.grip||nearby&&(state.fitMotion||state.fabric)||resting<12;signature=key;
+   const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<12;signature=key;
    if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);lastClock=wall;
    if(!needs){carry=0;return;}
    if(action==='carry_fabric'){
@@ -317,15 +402,57 @@ export function quiltController(pivot,catalog,items){
      let speed=0;for(let i=0;i<N;i++)speed=Math.max(speed,cloth.p[i].distanceToSquared(cloth.prev[i]));
      resting=speed<.000002?resting+1:0;
      apply(cloth.p);
-     if(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome){
-       lastPacket=packet(id,state.roomRevision,hand);lastReportAt=wall;changed=true;
+     const awake=!!viewer||!!cloth.grip||resting<12;
+     if(authority&&(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
+       lastPacket=packet(id,state.roomRevision,hand);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }
  },
  pending(){return changed?lastPacket:null;},
  acknowledge(seq){if(seq===lastPacket?.seq)changed=false;},
  read(){if(!changed||!lastPacket)return null;changed=false;return lastPacket;},
- awake(){return !cloth||!!cloth.grip||resting<12;},
+ awake(){return !cloth||!!cloth.grip||!!viewer||resting<12;},
  state(){return cloth;}
  };
+}
+
+export function observerCutaway(roomRoot,body,camera,paint){
+  // This affects the owner lens alone. Never change the resident's pose,
+  // collision world, mirror configuration, or camera/eye capture. Only
+  // directly obstructing geometry between this camera and the resident
+  // is suppressed, and all visibility flags are restored immediately.
+  roomRoot.updateWorldMatrix(true,true);body.root.updateWorldMatrix(true,true);
+  camera.updateWorldMatrix(true,false);
+  const head=body.eyes.getWorldPosition(new T.Vector3()),base=body.root.getWorldPosition(new T.Vector3());
+  const points=[head,head.clone().lerp(base,.35),head.clone().lerp(base,.65)];
+  const origin=camera.getWorldPosition(new T.Vector3()),meshes=[];
+  roomRoot.traverseVisible(o=>{
+    if(!o.isMesh)return;
+    const mats=Array.isArray(o.material)?o.material:[o.material];
+    if(mats.every(m=>!m||m.visible===false||m.transparent&&m.opacity<.3))return;
+    meshes.push(o);
+  });
+  const hidden=new Set(),ray=new T.Raycaster();
+  function assembly(mesh){
+    for(let p=mesh;p&&p!==roomRoot;p=p.parent)
+      if(p.userData.observerStructure||p.userData.roomObject)return p;
+    return mesh;
+  }
+  for(const p of points){
+    const clip=p.clone().project(camera);
+    if(Math.abs(clip.x)>1.1||Math.abs(clip.y)>1.1||clip.z< -1||clip.z>1)continue;
+    const direction=p.clone().sub(origin),distance=direction.length();
+    if(distance<=camera.near+.04)continue;
+    ray.set(origin,direction.normalize());
+    ray.near=camera.near;ray.far=distance-.035;
+    for(const hit of ray.intersectObjects(meshes,false)){
+      const o=assembly(hit.object);
+      // Clothing/bedding is the physical content the owner is manipulating.
+      if(!o.userData.roomFabric)hidden.add(o);
+    }
+  }
+  // Do not restore originally hidden parts or change shared materials.
+  const changed=[...hidden].filter(o=>o.visible);
+  for(const o of changed)o.visible=false;
+  try{return paint()}finally{for(const o of changed)o.visible=true}
 }

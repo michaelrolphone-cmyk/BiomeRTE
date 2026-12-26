@@ -99,6 +99,19 @@ class FabricRoutes(unittest.TestCase):
         stale=json.loads(payload);stale['revision']='stale'
         status,data=self.local_request('PUT','/api/room-fabric','renderer',json.dumps(stale))
         self.assertEqual(status,200);self.assertFalse(json.loads(data)['accepted'])
+        # Owner pointer assistance changes measured bedding, not the
+        # resident's grasp. Persist the release even inside the periodic
+        # snapshot cadence and recover it from a fresh native World.
+        hold=packet(w,n=2);hold['viewerHolding']=True
+        hold['positions'][1]+=180
+        self.assertTrue(json.loads(self.local_request('PUT','/api/room-fabric','renderer',json.dumps(hold))[1])['accepted'])
+        self.assertFalse(w.s.get('fabricHold'))
+        release=packet(w,n=3);release['viewerHolding']=False;release['positions'][1]+=95
+        self.assertTrue(json.loads(self.local_request('PUT','/api/room-fabric','renderer',json.dumps(release))[1])['accepted'])
+        restarted=world.World(self.data/'neutral-quilt.db',now=101,portrait=True,silk=True)
+        self.addCleanup(restarted.db.close)
+        self.assertEqual(restarted.s['quiltSurface']['positions'][1],release['positions'][1])
+        self.assertFalse(restarted.s.get('fabricHold'))
     @classmethod
     def tearDownClass(cls):
         from test_lan import ProxyTests

@@ -445,7 +445,7 @@ class Resident(LiveView):
         camera=self.camera_for(key)
         current=camera.observer
         if not self.silk or not current or current['lens'] not in ('room','follow'):
-            raise ValueError('No active clothing view')
+            raise ValueError('No active fabric view')
         start=self.fabric[0] if self.fabric else None
         if report:
             if (cmd.keys()!={'seq','hit','id'} or type(cmd['hit'])!=bool
@@ -461,10 +461,10 @@ class Resident(LiveView):
                 or current['id']!=cmd['observer']
                 or not isinstance(cmd['id'],str) or not re.fullmatch('[a-f0-9]{32}',cmd['id'])
                 or any(type(cmd[k]) not in (float,int) or not -1<=cmd[k]<=1 for k in ('x','y'))):
-            raise ValueError('Invalid clothing gesture')
+            raise ValueError('Invalid fabric gesture')
         if cmd['phase']=='start':
-            if (self.world.s['activity'] or {}).get('action')=='change':
-                raise ValueError('Wait for the change or use owner assist')
+            # The visible solver decides whether a requested material is
+            # present. Changing clothes does not make room textiles disappear.
             # Steering retains the last JPEG while its replacement is in
             # flight. A pick must refer to the camera that drew those pixels.
             if (not camera.observer_frame or not camera.observer_pose or
@@ -828,8 +828,12 @@ class Handler(BaseHTTPRequestHandler):
                     # Periodic passive settling survives a renderer or server restart.
                     # This is a write cadence only, not a deadline on a resident action.
                     stamp=time.monotonic()
-                    if (w.s.get('activity') or {}).get('fabricReceipt') or stamp-getattr(w,'fabric_checkpoint',0)>=2:
+                    released=getattr(w,'viewer_quilt_grip',False) and packet.get('viewerHolding') is False
+                    settled=packet.get('settled') and not getattr(w,'quilt_settled',False)
+                    if released or settled or (w.s.get('activity') or {}).get('fabricReceipt') or stamp-getattr(w,'fabric_checkpoint',0)>=2:
                         w.persist();w.fabric_checkpoint=stamp
+                    w.viewer_quilt_grip=packet.get('viewerHolding',False)
+                    w.quilt_settled=packet.get('settled',False)
             return self.reply(200,{'accepted':ok})
         if p=='/api/appearance':
             if role!='renderer' or verb!='PUT': return self.reply(403,{'error':'renderer only'})

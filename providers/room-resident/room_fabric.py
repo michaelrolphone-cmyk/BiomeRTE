@@ -87,7 +87,7 @@ def receive(world,data):
         v=q.get(key);n=COLS*ROWS*3
         if not isinstance(v,list) or len(v)!=n or any(type(i)!=int or abs(i)>1000000 for i in v):return False
     if not isinstance(q.get('contacts'),dict) or any((k=='quilt' or k not in grasp.OBJECTS and k not in {'resident','clothing','floor'}) or type(v)!=int or not 0<=v<=COLS*ROWS for k,v in q['contacts'].items()):return False
-    if 'grip' not in q:return False
+    if 'grip' not in q or any(k in q and type(q[k])!=bool for k in ('viewerHolding','settled')):return False
     grip=q.get('grip')
     if grip is not None and (not isinstance(grip,dict) or grip.get('hand') not in ('left','right') or not numbers(grip.get('uv'),2) or any(v<0 or v>1 for v in grip['uv'])):return False
     if q.get('hand') is not None and not numbers(q['hand'],3):return False

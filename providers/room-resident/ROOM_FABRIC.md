@@ -6,6 +6,8 @@ The Room’s source renderer owns the solve. Viewers and replayed photo/video ca
 
 The resident can pinch a point `[u,v]` on the material, move the held point to a room-space `[x,y,z]`, or release it. The existing `move_object` route carries the quilt by a material point. The hand and material must actually meet: on the enrolled rig this is measured from opposed finger pads. The physical effects of misses and unreachable requests are distinguished from successful grabs in the native action receipt. No “make bed” or “cover body” script is involved. The manual SenseNova protocol offers measured landmarks plus a registered continuous material view or horizontal and vertical room projections for target selection. An action’s end time is not proof it succeeded.
 
+Owner Fabric Grab uses the same pointer controls as clothing. The source ray-picks the actual visible quilt mesh, maps the hit triangle back to its material coordinates, and applies a second temporary point constraint while the pointer is held. Releasing clears only the owner constraint, so the quilt settles naturally and the resident retains any independent hand grip. Streamed owner adjustments persist the measured shape and final settled result; temporary local preview follows the existing clothing preview semantics.
+
 ## Reproduce in an isolated checkout
 
 - `python3 -m unittest discover -s tests -p test_room_fabric.py`

@@ -4,6 +4,7 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildBedroom } from './bedroom.js';
+import { ownerFabricInput,observerCutaway } from './room_fabric.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
@@ -1759,42 +1760,6 @@ function observerPan(camera,target,panX=0,panY=0,aspect=camera.aspect){
   camera.position.add(offset);target.add(offset);camera.lookAt(target);
   camera.updateWorldMatrix(true,false);
 }
-function observerCutaway(roomRoot,body,camera,paint){
-  // This affects the owner lens alone. Never change the resident's pose,
-  // collision world, mirror configuration, or camera/eye capture. Only
-  // directly obstructing geometry between this camera and the resident
-  // is suppressed, and all visibility flags are restored immediately.
-  roomRoot.updateWorldMatrix(true,true);body.root.updateWorldMatrix(true,true);
-  camera.updateWorldMatrix(true,false);
-  const head=body.eyes.getWorldPosition(new T.Vector3()),base=body.root.getWorldPosition(new T.Vector3());
-  const points=[head,head.clone().lerp(base,.35),head.clone().lerp(base,.65)];
-  const origin=camera.getWorldPosition(new T.Vector3()),meshes=[];
-  roomRoot.traverseVisible(o=>{
-    if(!o.isMesh)return;
-    const mats=Array.isArray(o.material)?o.material:[o.material];
-    if(mats.every(m=>!m||m.visible===false||m.transparent&&m.opacity<.3))return;
-    meshes.push(o);
-  });
-  const hidden=new Set(),ray=new T.Raycaster();
-  function assembly(mesh){
-    for(let p=mesh;p&&p!==roomRoot;p=p.parent)
-      if(p.userData.observerStructure||p.userData.roomObject)return p;
-    return mesh;
-  }
-  for(const p of points){
-    const clip=p.clone().project(camera);
-    if(Math.abs(clip.x)>1.1||Math.abs(clip.y)>1.1||clip.z< -1||clip.z>1)continue;
-    const direction=p.clone().sub(origin),distance=direction.length();
-    if(distance<=camera.near+.04)continue;
-    ray.set(origin,direction.normalize());
-    ray.near=camera.near;ray.far=distance-.035;
-    for(const hit of ray.intersectObjects(meshes,false))hidden.add(assembly(hit.object));
-  }
-  // Do not restore originally hidden parts or change shared materials.
-  const changed=[...hidden].filter(o=>o.visible);
-  for(const o of changed)o.visible=false;
-  try{return paint()}finally{for(const o of changed)o.visible=true}
-}
 async function mount(){
   const canvas=$('#view');
   if(source)canvas.dataset.lite='1';
@@ -1917,12 +1882,11 @@ async function mount(){
   function fabric(command){
     const which=source?command.lens:lens;
     const camera=which==='follow'?close:cam;
-    if(!body.fabric)return false;
     // Use the current pose and actual viewport, including camera parents.
     camera.updateWorldMatrix(true,false);
     scene.updateMatrixWorld();
-    const hit=observerCutaway(room.root,body,camera,()=>body.fabric({...command,width:canvas.width,height:canvas.height},
-      camera,scene.children.filter(obj=>obj!==body.root)));
+    const hit=observerCutaway(room.root,body,camera,()=>ownerFabricInput(body,room.quiltPhysics,
+      {...command,width:canvas.width,height:canvas.height},camera,scene));
     if(hit||command.phase==='end')clothUntil=performance.now()+2200;
     return hit;
   }
@@ -1977,7 +1941,7 @@ async function mount(){
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
-    if(drawn!==s||(!source&&(body.fabricHeld||performance.now()<clothUntil))){
+    if(drawn!==s||(!source&&(body.fabricHeld||room.quiltPhysics.viewerActive()||performance.now()<clothUntil))){
       advance();
     }
     if(demand)observerPose(demand,aspect);else if(c===close)track();
