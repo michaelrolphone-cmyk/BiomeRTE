@@ -10,7 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,outfitSlots,motorBones} from './garments.js';
+import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
 import {measureTactile} from './body_tactile.js';
@@ -354,6 +354,7 @@ export function buildBody(scene,{preview=false}={}) {
     const tap=usingPhone?(target==='inspect'?0:envelope(.09,.29,.79,.97)):
       !state.directRoom&&a==='text'?read:!state.directRoom&&a==='read'?envelope(.13,.32,.47,.76):photo*envelope(.38,.64,.78,.96);
     const look=a==='look'?envelope():0, wave=sin(2*PI*t);
+    if(rig?.wardrobe){ensureWardrobeCombination(rig.wardrobe,state.outfit);if(change)ensureWardrobeCombination(rig.wardrobe,target);}
     const choice=change&&Object.hasOwn(rig?.wardrobe??outfits,target)?target:state.outfit;
     const rackShift=change?(1.92-closetPose(choice).x)*.86*envelope(0,.25,.7,1):0;
     const slideShift=slide?-.56*door*envelope(0,.22,.80,1):0;
@@ -1056,6 +1057,9 @@ async function bindPortrait(gltf,physics,kit){
 
   let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
   function apply(body,makeup,phone,hold,tap,state,time,eyes,outfit){
+    ensureWardrobeCombination(wardrobe,outfit);
+    ensureWardrobeCombination(wardrobe,state.outfit);
+    if(state.action==='change')ensureWardrobeCombination(wardrobe,state.target);
     if(!Object.hasOwn(wardrobe,outfit))outfit='Pink';
     // Ambient indoor airflow is zero. The native simulation remains
     // available when a future physical fan/outdoor environment supplies
@@ -1065,7 +1069,10 @@ async function bindPortrait(gltf,physics,kit){
     const style=state.action==='hair'&&state.progress>=.55?state.target:state.hair;
     const hair=style==='HairLoose'?'HairLoose':'HairBraid';
     const pieces=fabric?.layers(state,outfit)??wardrobe[outfit];
-    const layers=pieces.join('|')+(state.motor?.layer==='lower'&&!state.motor.shared?'|lower':'');
+    const mixed=!state.motor?.layer&&state.action==='change'&&state.progress>=.55&&state.progress<.72&&wardrobe[state.outfit]?.length>1&&wardrobe[state.target]?.length>1;
+    const lowerKey=mixed?state.outfit:outfit;
+    const slotSignature=pieces.some(k=>k==='Sport'||k==='Base')?'|'+outfitSlots(outfit).top+'|'+outfitSlots(lowerKey).bottom:'';
+    const layers=pieces.join('|')+slotSignature+(state.motor?.layer==='lower'&&!state.motor.shared?'|lower':'');
     const change=layers!==currentLayers||hair!==currentHair;
     // The garment solvers initialize each newly visible pattern. A global
     // reset here would also discard the other layer's drape and velocity.
@@ -1077,7 +1084,7 @@ async function bindPortrait(gltf,physics,kit){
     previousProgress=state.progress;
     if(change){
       const visible=new Set([...whole,hair,...pieces]);
-      for(const it of list)it.o.visible=visible.has(it.k)&&
+      for(const it of list)it.o.visible=visible.has(it.k)&&wardrobeItemVisible(wardrobe,it,outfit,lowerKey)&&
         !(state.motor?.layer==='lower'&&!state.motor.shared&&it.cloth&&fabric.upperPanel(it));
       facial?.show();
       currentHair=hair;currentLayers=layers;
@@ -1267,9 +1274,7 @@ async function bindPortrait(gltf,physics,kit){
       }
       fabric?.finish(state,t,dt,readings);
       // During a staged swap the incoming top precedes the new lower panel.
-      const mixed=!state.motor?.layer&&action==='change'&&t>=.55&&t<.72&&
-        wardrobe[state.outfit]?.length>1&&wardrobe[target]?.length>1;
-      finishClothes(outfit,mixed?state.outfit:outfit,layers,state.motor?.layer==='upper');
+      finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper');
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,

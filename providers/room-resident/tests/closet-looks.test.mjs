@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import catalog from '../web/objects.json' with {type:'json'};
-import {expandWardrobe,outfitSlots,wardrobeFinish} from '../web/garments.js';
+import {expandWardrobe,ensureWardrobeCombination,outfitSlots,wardrobeFinish} from '../web/garments.js';
 import {buildBody} from '../web/body.js';
 import {loadRig} from '../train_movement.mjs';
 
@@ -23,7 +23,7 @@ test('twenty complete looks reuse the enrolled patterns and survive rebinding',(
     assert.deepEqual(outfitSlots(outfit),{top,bottom,custom:true});
     const expected=top===bottom?original[top]:[original[top][0],...original[bottom].slice(1)];
     assert.deepEqual(wardrobe[outfit],expected);
-    assert.ok(!wardrobe['Custom~'+outfit+'~Pink']);
+    assert.ok(!wardrobe['Custom~'+outfit+'~Pink']); // lazily enrolled when selected
     assert.ok(colors.every(c=>/^#[a-f0-9]{6}$/i.test(c)));
   }
   assert.equal(new Set(entries.map(e=>e.look.colors.join())).size,20);
@@ -98,4 +98,31 @@ test('enrolled Portrait wears every new preset and restores the original clothin
       assert.equal(o.material,materials[i][0]);
       assert.equal(o.geometry.attributes.color,materials[i][1]);
     });
+  });
+
+test('real styled separates preserve actual authored slots, materials and geometry',
+  {skip:!process.env.PORTRAIT_PACK},async()=>{
+    const {gltf,physics,kit}=await loadRig(process.env.PORTRAIT_PACK);
+    const body=buildBody(new T.Scene());await body.loadPortrait(gltf,physics,kit);
+    const parts=kit.parts(gltf.scene);
+    let clock=1;
+    function step(outfit){body.update({outfit,action:'wait',target:'',progress:0,silk:true,posture:'standing'},clock+=1/30);}
+    for(const [outfit,want,hidden] of [
+      ['Custom~OatmealSweaterJeans~LagoonCropSkirt',['Pullover','Lime'],[]],
+      ['Custom~VintageTeeJeans~HarborTankJeans',['Tee','DarkPants'],[]],
+      ['Custom~SprintTrackSet~StudioMintAthleticSet',['Sport','Base'],['Sport_solid|0','Base|0']],
+      ['Custom~HarborTankJeans~SprintTrackSet',['Ivory','Sport'],['Sport|0']],
+      ['Custom~StudioMintAthleticSet~LagoonCropSkirt',['Base','Lime'],['Base_solid|0']]
+    ]){
+      step(outfit);step(outfit);
+      assert.ok(kit.wardrobe[outfit],outfit);
+      for(const k of want)assert.ok(parts.some(p=>p.k===k&&p.o.visible),outfit+' missing '+k);
+      for(const id of hidden)assert.ok(parts.some(p=>p.id===id&&!p.o.visible),outfit+' duplicate '+id);
+      const visible=parts.filter(p=>want.includes(p.k)&&p.o.visible);
+      for(const item of visible){assert.ok(item.o.geometry.attributes.position.array.every(Number.isFinite));assert.ok(item.o.geometry.attributes.color?.array.every(Number.isFinite))}
+      assert.equal(!!gltf.scene.getObjectByName('Pleated overskirt')?.visible,outfit.endsWith('LagoonCropSkirt'));
+      assert.equal(!!gltf.scene.getObjectByName('T-shirt sleeve L')?.visible,outfit.startsWith('Custom~VintageTeeJeans'));
+    }
+    step('Pink');
+    assert.ok(parts.some(p=>p.k==='Top'&&p.o.visible));
   });

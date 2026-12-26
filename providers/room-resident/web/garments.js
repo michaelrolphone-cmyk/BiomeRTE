@@ -28,27 +28,60 @@ export function prepareBodySurface(list){
 
 // A composite outfit refers to individual, authored patterns rather than new
 // fabricated meshes. Build combinations from the rig's real preset membership.
+// Separate catalog identity from its underlying native mesh group.
+// The same complete look is recovered when its two identities match.
+export function outfitIdentities(key){
+  const look=looks.get(key);
+  if(look&&look.leg!=='unitard'&&look.top!=='Swim'&&look.bottom!=='Swim')return {top:key,bottom:key};
+  if(typeof key==='string'&&key.startsWith('Custom~')){
+    const [,top,bottom]=key.split('~');return {top,bottom};
+  }
+  return null;
+}
 export function outfitSlots(key){
   const look=looks.get(key);
   if(look)return {top:look.top,bottom:look.bottom,custom:true};
   if(typeof key==='string'&&key.startsWith('Custom~')){
-    const [,top,bottom]=key.split('~');
-    return {top,bottom,custom:true};
+    const {top,bottom}=outfitIdentities(key);
+    return {top:looks.get(top)?.top??top,bottom:looks.get(bottom)?.bottom??bottom,custom:true};
   }
   return {top:key==='Short'?'Pink':key,bottom:key,custom:false};
 }
+const sharedGroup=key=>key==='Sport'||key==='Studio';
+function patternParts(wardrobe,pattern,upper){
+  if(pattern==='none')return [];
+  const parts=wardrobe[pattern];if(!parts)return [];
+  // Actual native Sport and Base groups each contain independently labeled
+  // jersey and fitted-short objects, not a fictitious segmented leotard.
+  return sharedGroup(pattern)?parts:upper?parts.slice(0,1):parts.slice(1);
+}
+export function ensureWardrobeCombination(wardrobe,key){
+  if(Object.hasOwn(wardrobe,key))return wardrobe[key];
+  if(typeof key!=='string'||!key.startsWith('Custom~'))return;
+  const ids=outfitIdentities(key),{top,bottom}=outfitSlots(key);
+  if(!ids||[top,bottom].includes('Swim')||!['none',...Object.keys(wardrobe)].includes(top)||!['none',...Object.keys(wardrobe)].includes(bottom))return;
+  return wardrobe[key]=[...new Set([...patternParts(wardrobe,top,true),...patternParts(wardrobe,bottom,false)])];
+}
 export function expandWardrobe(wardrobe){
   const presets=Object.keys(wardrobe).filter(k=>!k.startsWith('Custom~')&&!looks.has(k)&&wardrobe[k].length>1);
-  for(const top of ['none',...presets])for(const bottom of ['none',...presets]){
-    const key='Custom~'+top+'~'+bottom;
-    wardrobe[key]=[...(top==='none'?[]:[wardrobe[top][0]]),...(bottom==='none'?[]:wardrobe[bottom].slice(1))];
-  }
-  // Add only named looks, never the Cartesian product of styled presets.
+  // Preserve legacy eagerly enrolled combinations used by existing rigs.
+  // Newly styled pairs are resolved lazily when selected.
+  for(const top of ['none',...presets])for(const bottom of ['none',...presets])ensureWardrobeCombination(wardrobe,'Custom~'+top+'~'+bottom);
   for(const [key,{top,bottom}] of looks){
     if(!wardrobe[top]||!wardrobe[bottom])continue;
-    wardrobe[key]=top===bottom?[...wardrobe[top]]:[wardrobe[top][0],...wardrobe[bottom].slice(1)];
+    wardrobe[key]=top===bottom?[...wardrobe[top]]:[...new Set([...patternParts(wardrobe,top,true),...patternParts(wardrobe,bottom,false)])];
   }
   return wardrobe;
+}
+// Visibility must distinguish two real mesh objects inside a shared native
+// group. All other authored groups retain their existing membership.
+export function wardrobeItemVisible(wardrobe,it,upperKey,lowerKey=upperKey){
+  if(!['Sport','Base'].includes(it.k))return true;
+  const upper=upperPanel(it),pattern=outfitSlots(upper?upperKey:lowerKey)[upper?'top':'bottom'];
+  return patternParts(wardrobe,pattern,upper).includes(it.k);
+}
+export function wardrobeMixedLayers(wardrobe,upperKey,lowerKey){
+  return [...new Set([...patternParts(wardrobe,outfitSlots(upperKey).top,true),...patternParts(wardrobe,outfitSlots(lowerKey).bottom,false)])];
 }
 function solverGroup(kit,item,triangle,outfit){
   const {top,bottom,custom}=outfitSlots(outfit);
@@ -59,7 +92,7 @@ function solverGroup(kit,item,triangle,outfit){
       triangle-=count;
     }
   }
-  const source=custom?(kit.wardrobe[top]?.[0]===item.k?top:bottom):outfit;
+  const source=custom?(upperPanel(item)?top:bottom):outfit;
   return kit.groupFor(item,source);
 }
 
@@ -246,7 +279,7 @@ function seamMap(sim,outfit,pieces){
   if(!ref)return regions;
   for(const it of sim.list){
     const {source,labels}=it;
-    if(!it.cloth||!pieces.includes(it.k)||!source||!labels)continue;
+    if(!it.cloth||!pieces.includes(it.k)||!source||!labels||(['Sport','Base'].includes(it.k)&&!it.o.visible))continue;
     let start=0;
     for(const [label,,count] of labels){
       const first=start;
@@ -693,7 +726,7 @@ export function garmentControls(kit,sim){
     layers(state,key){
       if(state.motor?.layer)return kit.wardrobe[key];
       if(state.action==='change'&&state.progress>=.55&&state.progress<.72&&separate(state)){
-        return [kit.wardrobe[state.target][0],...kit.wardrobe[state.outfit].slice(1)];
+        return wardrobeMixedLayers(kit.wardrobe,state.target,state.outfit);
       }
       return kit.wardrobe[key];
     },
@@ -1698,7 +1731,7 @@ export function wardrobeFinish(model,list,joints){
     styled.clear();
   }
   return (key,lowerKey=key,layers,transferring=false)=>{
-    const upperLook=looks.get(key),lowerLook=looks.get(lowerKey);
+    const upperLook=looks.get(outfitIdentities(key)?.top??key),lowerLook=looks.get(outfitIdentities(lowerKey)?.bottom??lowerKey);
     const signature=key+'|'+lowerKey+'|'+layers;
     if(previous!==signature){
       restore();

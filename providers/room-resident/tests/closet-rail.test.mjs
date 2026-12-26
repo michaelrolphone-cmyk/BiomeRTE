@@ -25,6 +25,11 @@ test('all 29 hangers fit behind the sliding door and clear their neighbours when
     for(const [other,box] of resting)assert.ok(!box.intersectsBox(bounds),outfit+' overlaps '+other);
     resting.set(outfit,bounds);
   }
+  room.update({outfit:'Custom~HarborTankJeans~LagoonCropSkirt'});
+  assert.equal(room.root.getObjectByName('Top of HarborTankJeans').visible,false);
+  assert.equal(room.root.getObjectByName('Bottom of HarborTankJeans').visible,true);
+  assert.equal(room.root.getObjectByName('Top of LagoonCropSkirt').visible,true);
+  assert.equal(room.root.getObjectByName('Bottom of LagoonCropSkirt').visible,false);
   for(const [, {outfit:target}] of slots){
     const garment=room.root.getObjectByName('Outfit '+target);
     const outfit=target==='Pink'?'Blush':'Pink';

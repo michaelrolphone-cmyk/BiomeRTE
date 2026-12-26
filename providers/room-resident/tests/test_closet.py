@@ -28,8 +28,11 @@ class ClosetTests(unittest.TestCase):
                 self.assertTrue(grasp.reachable(state, item, stance))
                 self.assertTrue(room_paths.route(state, stance))
                 self.assertEqual(performance.wardrobe_description(key), look['label'])
-                with self.assertRaises(ValueError):
-                    performance.custom_outfit(key, key)
+                if key in performance.SEPARATE_LOOKS:
+                    self.assertEqual(performance.custom_outfit(key,key),key)
+                    self.assertEqual(performance.outfit_items(key),(key,key))
+                else:
+                    with self.assertRaises(ValueError):performance.custom_outfit(key,key)
 
     def test_change_and_assist_agree_on_worn_item_and_hanger(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -83,3 +86,25 @@ class ClosetTests(unittest.TestCase):
                         _, command = motor.command(state, action, 0)
                         self.assertTrue(command['onePiece'])
                         self.assertEqual(command['point'], 40 if incoming else 0)
+
+    def test_individual_styled_garments_keep_identity_and_native_adjustments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            w=World(Path(folder)/"room.sqlite",0,silk=True)
+            self.addCleanup(w.db.close)
+            items=performance.wardrobe_items("HarborTankJeans")
+            self.assertEqual(items["top"],"HarborTankJeans")
+            self.assertEqual(items["bottom"],"HarborTankJeans")
+            self.assertEqual(items["tops"]["HarborTankJeans"],"Marine striped tank")
+            self.assertEqual(items["bottoms"]["LagoonCropSkirt"],"Navy pleated skirt")
+            self.assertNotIn("EclipseGymLeotard",items["tops"])
+            self.assertNotIn("EclipseGymLeotard",items["bottoms"])
+            w.style({"action":"assist_items","top":"OatmealSweaterJeans","bottom":"LagoonCropSkirt"},1)
+            key="Custom~OatmealSweaterJeans~LagoonCropSkirt"
+            self.assertEqual(w.s["outfit"],key)
+            self.assertIn("left_cuff",performance.adjustments(key))
+            self.assertNotIn("left_trouser_cuff",performance.adjustments(key))
+            self.assertEqual(performance.wardrobe_items(key)["bottom"],"LagoonCropSkirt")
+            w.db.close()
+            w=World(Path(folder)/"room.sqlite",2,silk=True);self.addCleanup(w.db.close)
+            self.assertEqual(w.s["outfit"],key)
+            self.assertEqual(performance.custom_outfit("SprintTrackSet","StudioMintAthleticSet"),"Custom~SprintTrackSet~StudioMintAthleticSet")

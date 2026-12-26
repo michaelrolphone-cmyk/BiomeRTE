@@ -964,7 +964,9 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
       const garment=group(railItem,x,y,z,angle);
       garment.name='Outfit '+name;
       garment.scale.z=.30;
-      portraitClothes[name]={garment};
+      const upperGarment=group(garment,0,0,0),lowerGarment=group(garment,0,0,0);
+      upperGarment.name='Top of '+name;lowerGarment.name='Bottom of '+name;
+      portraitClothes[name]={garment,upperGarment,lowerGarment};
       const {cut,leg:lower,pattern}=catalog[id].look??{};
       const shorts=lower==='shorts'||['Blush','Sport','Short','Studio'].includes(name);
       const long=cut==='sweater'||name==='Blush',onePiece=name==='Swim'||cut==='gymnastics';
@@ -974,9 +976,9 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
       // seams and cuffs stay visible even when the rack is viewed end-on.
       const ankle=shorts?-.653 : -.987;
       const width=name==='Pink' ? .175 : shorts ? .146 : .16;
-      if(lower==='skirt')foldedSkirt(garment,pants,trim,pattern==='check');
+      if(lower==='skirt')foldedSkirt(lowerGarment,pants,trim,pattern==='check');
       else if(!onePiece)for(const s of [-1,1]){
-        const leg=group(garment,s*(width*.5+.004),-.074,-.014);
+        const leg=group(lowerGarment,s*(width*.5+.004),-.074,-.014);
         const length=-ankle-.074;
         box(leg,0,-length*.5,0,width,length,.023,pants,.011);
         box(leg,0,-length+.014,0,width+.002,.029,.028,
@@ -1018,23 +1020,23 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
         pos.setZ(j,pos.getZ(j)+.004*sin(70*pos.getX(j)+4*pos.getY(j)));
       }
       cloth.computeVertexNormals();
-      part(garment,cloth,top,0,0,.009);
-      line(garment,[[-.071,-.031,.025],[0,tank?-.118:-.078,.025],[.071,-.031,.025]],.006,name==='Swim'?0x1a1b36:trim);
-      if(pattern)foldedPattern(garment,pattern,trim);
+      part(upperGarment,cloth,top,0,0,.009);
+      line(upperGarment,[[-.071,-.031,.025],[0,tank?-.118:-.078,.025],[.071,-.031,.025]],.006,name==='Swim'?0x1a1b36:trim);
+      if(pattern)foldedPattern(upperGarment,pattern,trim);
       if(onePiece){
         for(const s of [-1,1]){
           const binding=name==='Swim'?0x15162f:pants;
-          line(garment,[[0,-.36,.027],[s*.122,-.399,.026],[s*.157,-.47,.026]],.006,binding);
-          line(garment,[[0,-.36,-.004],[s*.07,-.385,-.015],[s*.053,-.494,-.016]],.01,binding);
+          line(upperGarment,[[0,-.36,.027],[s*.122,-.399,.026],[s*.157,-.47,.026]],.006,binding);
+          line(upperGarment,[[0,-.36,-.004],[s*.07,-.385,-.015],[s*.053,-.494,-.016]],.01,binding);
         }
-      }else box(garment,0,hem-.003,.015,.368,.019,.031,trim,.007);
+      }else box(upperGarment,0,hem-.003,.015,.368,.019,.031,trim,.007);
       if(long){
-        for(const s of [-1,1])box(garment,s*.184,-.514,.015,.048,.037,.032,trim,.008);
+        for(const s of [-1,1])box(upperGarment,s*.184,-.514,.015,.048,.037,.032,trim,.008);
       }
       if(name==='Stripe'||name==='Swim'||name==='Sport'){
         const flowers=name==='Sport'?2:1;
         for(let j=0;j<flowers;j++){
-          const motif=group(garment,j ? .078 : -.091,name==='Stripe'?-.246:-.173,.03);
+          const motif=group(upperGarment,j ? .078 : -.091,name==='Stripe'?-.246:-.173,.03);
           for(let n=0;n<5;n++){
             const r=TAU*n/5;
             oval(motif,.023*sin(r),.023*cos(r),0,.029,.039,.006,trim).rotation.z=-r;
@@ -1042,7 +1044,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
           oval(motif,0,0,.002,.025,.025,.007,gold);
         }
       }
-      pack(garment);
+      pack(upperGarment);if(lowerGarment.children.length)pack(lowerGarment);
     }
   }
 
@@ -1245,8 +1247,11 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
       state.closetOpen ? 1 : 0;
     door.position.x=1.96+.815*amount;
     const changing=action==='change' && !state.motor && Object.hasOwn(clothes,state.target);
-    for(const [name,{garment}] of Object.entries(clothes)){
-      garment.visible=name!==(state.motor?.incoming||changing && t>=.55 ? state.target : state.outfit);
+    const worn=state.motor?.incoming||changing&&t>=.55?state.target:state.outfit;
+    const individual=typeof worn==='string'&&worn.startsWith('Custom~')?worn.split('~').slice(1):null;
+    for(const [name,{garment,upperGarment,lowerGarment}] of Object.entries(clothes)){
+      if(upperGarment){upperGarment.visible=individual?.[0]!==name;lowerGarment.visible=individual?.[1]!==name;}
+      garment.visible=name!==worn;
       if(!garment.visible)continue;
       // Return the previous outfit along its own slot, reversing the reach.
       const returning=changing && name===state.outfit && clothes===portraitClothes;

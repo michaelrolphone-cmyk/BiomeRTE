@@ -511,7 +511,9 @@ function stylePanel(api,getState){
     parent.replaceChildren();
     for(const [value,title] of Object.entries(labels)){
       const b=document.createElement('button');
-      b.value=value;b.textContent=title;
+      b.value=value;
+      if(id==='#outfits'){const label=document.createElement('span');label.className='choice-label';label.textContent=title;b.append(label);b.title=title;b.setAttribute('aria-label',title)}
+      else b.textContent=title;
       b.onclick=()=>select(value);
       parent.append(b);
     }

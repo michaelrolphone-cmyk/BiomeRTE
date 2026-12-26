@@ -21,9 +21,22 @@ OUTFITS = list(WARDROBE)
 # The private rig's separately authored garment slots. Full-body garments
 # remain existing presets rather than pretending their mesh is separable.
 TOP_ITEMS = {'none':'None','Pink':'Pink camisole','Blush':'Blush pullover','Berry':'Raspberry top',
-             'Stripe':'Printed summer top','Ivory':'Ivory tank'}
+             'Stripe':'Printed summer top','Ivory':'Ivory tank','Sport':'Sport jersey','Studio':'Studio jersey'}
 BOTTOM_ITEMS = {'none':'None','Pink':'Patterned trousers','Blush':'Lime shorts','Berry':'Rose cargo trousers',
-                'Stripe':'Pinstriped trousers','Ivory':'Dark trousers','Short':'Shorts'}
+                'Stripe':'Pinstriped trousers','Ivory':'Dark trousers','Short':'Shorts','Sport':'Sport shorts','Studio':'Studio shorts'}
+
+# Catalog component identity is distinct from its underlying native pattern.
+# Sport and Studio have separately authored jersey and fitted-short mesh
+# objects in the same native group; the renderer resolves their layer.
+TOP_PATTERNS=frozenset(TOP_ITEMS)
+BOTTOM_PATTERNS=frozenset(BOTTOM_ITEMS)
+SEPARATE_LOOKS={key:look for key,look in LOOKS.items() if look.get('top') in TOP_PATTERNS and look.get('bottom') in BOTTOM_PATTERNS and look.get('top')!='none' and look.get('bottom')!='none' and look.get('leg')!='unitard'}
+for key,look in SEPARATE_LOOKS.items():
+    TOP_ITEMS[key]=look.get('topLabel') or f"{look['cut'].title()} · {look['label']}"
+    BOTTOM_ITEMS[key]=look.get('bottomLabel') or f"{look['leg'].title()} · {look['label']}"
+
+def item_pattern(key,slot):
+    return SEPARATE_LOOKS.get(key,{}).get(slot,key)
 
 
 def outfit_items(outfit):
@@ -32,6 +45,7 @@ def outfit_items(outfit):
         if len(pieces)==3 and pieces[1] in TOP_ITEMS and pieces[2] in BOTTOM_ITEMS:
             return pieces[1],pieces[2]
     if outfit=='Short':return 'Pink','Short'
+    if outfit in SEPARATE_LOOKS:return outfit,outfit
     if outfit in TOP_ITEMS and outfit in BOTTOM_ITEMS and outfit!='none':return outfit,outfit
     return None
 
@@ -75,7 +89,7 @@ def adjustments(outfit):
     elif isinstance(outfit, str) and outfit.startswith('Custom~'):
         selected = outfit_items(outfit)
     if selected:
-        top,bottom=selected
+        top,bottom=(item_pattern(selected[0],'top'),item_pattern(selected[1],'bottom'))
         choices=[]
         if top!='none':
             choices.extend(['hem'])
