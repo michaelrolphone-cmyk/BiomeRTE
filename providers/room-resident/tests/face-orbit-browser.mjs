@@ -4,7 +4,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from '../web/body.js';
 import {buildBedroom} from '../web/bedroom.js';
 import {observerCutaway} from '../web/room_fabric.js';
-import {modelNodes,readPose,posePlayer} from '../web/observer_scene.js';
+import {modelNodes,readPose,posePlayer,prepareObserverMaterials} from '../web/observer_scene.js';
 const report=x=>fetch('/result',{method:'POST',body:JSON.stringify(x)});
 function expect(condition,msg){if(!condition)throw Error(msg)}
 async function run(){
@@ -18,7 +18,7 @@ async function run(){
   const room=buildBedroom(scene,renderer),body=buildBody(scene);
   const gltf=await new GLTFLoader().parseAsync(pack.slice(12,m),'');
   await body.loadPortrait(gltf,pack.slice(m,p),full?kit:{...kit,surfaceFibres:null});
-  room.usePrivateWardrobe('Portrait');return{scene,room,body};
+  room.usePrivateWardrobe('Portrait');prepareObserverMaterials(body.root,renderer,new T.PerspectiveCamera(39,9/16,.03,65),scene);return{scene,room,body};
  }
  const a=await actor(false),b=await actor(true);
  await a.body.updateAsync(state,3);a.room.update(state,3,a.body.fabricBody,true);

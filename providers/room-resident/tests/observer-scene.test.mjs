@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
 import {
-  modelNodes, observerDimensions, posePlayer, presentationChannel, publisher, readPose
+  modelNodes, observerDimensions, posePlayer, presentationChannel, publisher, readPose, prepareObserverMaterials
 } from '../web/observer_scene.js';
 
 function figure(){
@@ -208,4 +208,29 @@ test('manual affine nodes preserve their actual native face transform and exact 
   // Sheared authored matrix is passed through without an invented lossy decomposition.
   a.matrix.elements[4]=.004;a.matrixWorldNeedsUpdate=true;player.accept(structuredClone({...readPose(modelNodes(src)),identity:'native'}),300);player.present(350);
   assert.deepEqual(b.matrix.elements,a.matrix.elements);
+});
+
+test('actual custom numeric shader values follow native poses but renderer uniforms and textures stay local',()=>{
+  function actor(){
+    const root=new T.Group(),m=new T.MeshStandardMaterial(),o=new T.Mesh(new T.PlaneGeometry(),m);
+    const lids=new Float32Array([0,0,0,0]),gaze=new T.Matrix3(),map=new T.Texture();
+    m.onBeforeCompile=shader=>Object.assign(shader.uniforms,{lids:{value:lids},gaze:{value:gaze},customTexture:{value:map}});
+    root.add(o);const key=m.customProgramCacheKey(),shader={uniforms:{rendererOwned:{value:77}}};
+    prepareObserverMaterials(root,{compile(){m.onBeforeCompile(shader,this)}},null,null);
+    assert.equal(m.customProgramCacheKey(),key);
+    return {root,m,lids,gaze,map,shader};
+  }
+  const a=actor(),b=actor(),player=posePlayer(b.root);
+  a.lids.set([1,2,3,4]);a.gaze.set(0,1,0,-1,0,0,0,0,1);
+  let packet=snapshot(a.root);const uniforms=packet.shapes[0].uniforms;
+  assert.deepEqual(Object.keys(uniforms).sort(),['gaze','lids']);
+  player.accept(packet,100);player.present(100);
+  assert.deepEqual([...b.lids],[...a.lids]);assert.deepEqual(b.gaze.elements,a.gaze.elements);
+  assert.equal(b.shader.uniforms.rendererOwned.value,77);assert.equal(b.shader.uniforms.customTexture.value,b.map);
+  a.lids.set([5,6,7,8]);player.accept(snapshot(a.root),200);player.present(250);
+  assert.deepEqual([...b.lids],[3,4,5,6]);player.present(300);assert.deepEqual([...b.lids],[5,6,7,8]);
+  // Newly compiled program variants must receive the same actual uniform state.
+  const shader={uniforms:{rendererOwned:{value:17}}};b.m.onBeforeCompile(shader,{});
+  assert.deepEqual([...shader.uniforms.lids.value],[5,6,7,8]);
+  assert.equal(shader.uniforms.rendererOwned.value,17);
 });

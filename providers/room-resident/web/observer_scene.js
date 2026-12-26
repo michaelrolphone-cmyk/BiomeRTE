@@ -1,6 +1,6 @@
 // A separate Chromium browsing context draws completed poses without running
 // physics. Only the authoritative renderer writes to the simulation.
-import {Quaternion,BufferAttribute,Matrix4,Vector3} from 'three';
+import {Quaternion,BufferAttribute,Matrix4,Vector3,Material} from 'three';
 export function observerDimensions(ratio){
   const aspect=Math.min(2.5,Math.max(.45,Number(ratio)||1));
   const even=n=>Math.max(2,2*Math.round(n/2));
@@ -15,6 +15,92 @@ export function modelNodes(root){
   }
   walk(root);
   return nodes;
+}
+// The native renderer updates custom shader state in its physical facial
+// and material solvers. These uniforms are separate from mesh attributes.
+// Observe only custom numeric uniforms exposed by actual Three compilation;
+// renderer-owned standard lighting, GPU textures and sampler resources stay local.
+const materialState=new WeakMap();
+function uniformValue(value){
+  if(typeof value==='number'&&Number.isFinite(value)||typeof value==='boolean')return value;
+  const vector=value?.isColor||value?.isVector2||value?.isVector3||value?.isVector4||
+    value?.isMatrix3||value?.isMatrix4||value?.isQuaternion;
+  const values=vector?value.toArray():Array.isArray(value)||ArrayBuffer.isView(value)?Array.from(value):null;
+  return values&&values.every(Number.isFinite)?values:undefined;
+}
+function setUniform(slot,value){
+  const target=slot.value;
+  if(typeof value==='number'||typeof value==='boolean'){
+    if(typeof target===typeof value)slot.value=value;
+  }else if(Array.isArray(value)){
+    const actual=uniformValue(target);
+    if(!Array.isArray(actual)||actual.length!==value.length)return;
+    if(target?.fromArray)target.fromArray(value);
+    else if(ArrayBuffer.isView(target))target.set(value);
+    else if(Array.isArray(target))for(let i=0;i<value.length;i++)target[i]=value[i];
+  }
+}
+function liveSlots(entry,key){
+  const refs=entry.slots.get(key)||[],slots=[];
+  const alive=refs.filter(ref=>{const slot=ref.deref();if(slot)slots.push(slot);return !!slot});
+  if(alive.length!==refs.length)entry.slots.set(key,alive);
+  return slots;
+}
+function registerMaterial(material){
+  if(!material?.isMaterial||typeof material.onBeforeCompile!=='function'||material.onBeforeCompile===Material.prototype.onBeforeCompile)return;
+  let entry=materialState.get(material);if(entry)return entry;
+  entry={slots:new Map(),pending:null};materialState.set(material,entry);
+  const original=material.onBeforeCompile;
+  if(material.customProgramCacheKey===Material.prototype.customProgramCacheKey)
+    material.customProgramCacheKey=()=>original.toString();
+  material.onBeforeCompile=function(shader,renderer){
+    const before=new Map(Object.entries(shader.uniforms));
+    original.call(this,shader,renderer);
+    for(const [key,slot] of Object.entries(shader.uniforms)){
+      if(before.get(key)===slot||uniformValue(slot.value)===undefined)continue;
+      if(!liveSlots(entry,key).includes(slot)){
+        entry.slots.set(key,[...(entry.slots.get(key)||[]),typeof WeakRef==='function'?new WeakRef(slot):{deref:()=>slot}]);
+      }
+      if(entry.pending&&Object.hasOwn(entry.pending,key))setUniform(slot,entry.pending[key]);
+    }
+  };
+  return entry;
+}
+export function prepareObserverMaterials(root,renderer,camera,scene){
+  root.traverse(node=>{for(const material of [].concat(node.material||[]))registerMaterial(material)});
+  // Capture the real native callbacks before the first pose publication,
+  // including eyes which may not be in the authority's phone/eye camera.
+  // Compile only visible custom materials, once, against the true scene lights.
+  const prepared=new Set();
+  root.traverseVisible(node=>{
+    if(!node.isMesh||![].concat(node.material||[]).some(m=>materialState.has(m)&&!prepared.has(m)))return;
+    renderer.compile(node,camera,scene);
+    for(const m of [].concat(node.material||[]))prepared.add(m);
+  });
+}
+function snapshotUniforms(material){
+  if(Array.isArray(material))return material.map(snapshotUniforms);
+  const entry=registerMaterial(material);if(!entry)return null;
+  const values={};
+  for(const key of entry.slots.keys()){
+    const slot=liveSlots(entry,key)[0];if(!slot)continue;
+    const value=uniformValue(slot.value);if(value!==undefined)values[key]=value;
+  }
+  return Object.keys(values).length?values:null;
+}
+function restoreUniforms(material,current,previous,t){
+  if(Array.isArray(material)){if(Array.isArray(current))material.forEach((m,i)=>restoreUniforms(m,current[i],previous?.[i],t));return}
+  const entry=registerMaterial(material);if(!entry||!current)return;
+  const values={};
+  for(const [key,value] of Object.entries(current)){
+    const prev=previous?.[key];
+    // Uniform arrays describing articulated surfaces follow the same
+    // displayed interpolation as their geometry. Endpoints remain exact.
+    values[key]=t<1&&Array.isArray(value)&&Array.isArray(prev)&&prev.length===value.length
+      ? value.map((v,i)=>lerp(prev[i],v,t)):value;
+    for(const slot of liveSlots(entry,key))setUniform(slot,values[key]);
+  }
+  entry.pending=values;
 }
 export function readPose(nodes){
   const pose=new Float32Array(nodes.length*11),shapes=[],manual=[];
@@ -40,7 +126,8 @@ export function readPose(nodes){
     }
     const index=g.index&&(g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
     const m=o.material;
-    shapes.push({i,attrs,formats,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
+    const uniforms=snapshotUniforms(m);
+    shapes.push({i,attrs,formats,uniforms,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
@@ -124,6 +211,7 @@ export function posePlayer(root,afterPose){
           g.index.count=item.count;
         }
       }
+      restoreUniforms(o.material,item.uniforms,prev?.uniforms,t);
       if(item.morph&&o.morphTargetInfluences)for(let j=0;j<item.morph.length;j++)
         o.morphTargetInfluences[j]=lerp(prev?.morph?.[j]??item.morph[j],item.morph[j],t);
       for(const key in item.attrs){

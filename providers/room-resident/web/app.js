@@ -1,5 +1,5 @@
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer} from './observer_scene.js';
+import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -2035,6 +2035,7 @@ async function mount(){
       await body.loadPortrait(gltf,pack.slice(m,p),source&&!presentation?{...kit,surfaceFibres:null}:kit);
       paintPortrait=kit.portraitRenderer?.(renderer);
       room.usePrivateWardrobe('Portrait');
+      if(source)prepareObserverMaterials(body.root,renderer,cam,scene);
       portrait=fingerprint;
     }finally{URL.revokeObjectURL(script)}
   }

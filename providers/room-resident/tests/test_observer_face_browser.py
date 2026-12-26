@@ -14,7 +14,7 @@ import threading
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 class ObserverFaceBrowser(unittest.TestCase):
-    def test_native_face_and_hair_survive_orbit(self):
+    def run_browser_fixture(self,fixture):
         path=os.getenv('PORTRAIT_PACK')
         if not path:self.skipTest('explicit enrolled PORTRAIT_PACK unavailable')
         chrome=os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -26,7 +26,7 @@ class ObserverFaceBrowser(unittest.TestCase):
         page=b'<meta charset=utf-8><script type="importmap">{"imports":{"three":"/fixture.js"}}</script><script type="module" src="/fixture.js"></script>'
         with tempfile.TemporaryDirectory() as directory:
             d=Path(directory);bundle=d/'fixture.js'
-            subprocess.run([str(bundler),'tests/face-orbit-browser.mjs','--bundle','--format=esm','--target=es2020','--outfile='+str(bundle)],cwd=ROOT,check=True,capture_output=True,timeout=30)
+            subprocess.run([str(bundler),'tests/'+fixture,'--bundle','--format=esm','--target=es2020','--outfile='+str(bundle)],cwd=ROOT,check=True,capture_output=True,timeout=30)
             source=bundle.read_bytes()
             class Handler(BaseHTTPRequestHandler):
                 def log_message(self,*args):pass
@@ -45,11 +45,21 @@ class ObserverFaceBrowser(unittest.TestCase):
                 try:
                     self.assertTrue(done.wait(100),'no real Chrome receipt')
                     self.assertTrue(result.get('ok'),result.get('error'))
-                    self.assertEqual(len(result['rows']),6)
-                    print('actual 720p facial pixels source / broken / repaired:',[(r['lens'],r['source']['face']['pixels'],r['broken']['face']['pixels'],r['corrected']['face']['pixels']) for r in result['rows']])
-                    print('actual 720p ribbon medians source / broken / repaired:',[(r['lens'],r['source']['hair']['median'],r['broken']['hair']['median'],r['corrected']['hair']['median']) for r in result['rows']])
+                    return result
                 finally:
                     proc.terminate()
                     try:proc.wait(10)
                     except subprocess.TimeoutExpired:proc.kill();proc.wait()
                     srv.shutdown()
+
+    def test_native_face_and_hair_survive_orbit(self):
+        result=self.run_browser_fixture('face-orbit-browser.mjs')
+        self.assertEqual(len(result['rows']),6)
+        print('actual 720p facial pixels source / broken / repaired:',[(r['lens'],r['source']['face']['pixels'],r['broken']['face']['pixels'],r['corrected']['face']['pixels']) for r in result['rows']])
+        print('actual 720p ribbon medians source / broken / repaired:',[(r['lens'],r['source']['hair']['median'],r['broken']['hair']['median'],r['corrected']['hair']['median']) for r in result['rows']])
+
+    def test_native_eye_shader_state_survives_gaze_blink_and_orbit(self):
+        result=self.run_browser_fixture('eye-orbit-browser.mjs')
+        self.assertEqual(len(result['rows']),5)
+        print('actual 720p native eye medians source / broken / repaired:',[(r['name'],*[x['median'] for x in r['source']],*[x['median'] for x in r['broken']],*[x['median'] for x in r['corrected']]) for r in result['rows']])
+        print('numeric custom shader snapshot JSON bytes',result['uniformBytes'])
