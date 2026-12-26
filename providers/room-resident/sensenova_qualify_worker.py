@@ -117,10 +117,25 @@ def trace_public_cuda(binary,packed,request,key,expected):
 
 def qualify(binary,language,projector,packed,route,room=None):
     inputs=[("route",route,"review"),("side",image(True),"left"),("side",image(False),"right")]
+    capacity=[]
     if room is not None:
         if room["kind"]!="synthetic-room-capacity-v1" or set(room["payload"]["state"]["observedViews"])!={"room"}:
             raise ValueError("expected the bundled synthetic Room-only capacity fixture")
+        capacity.append((len(inputs),room))
         inputs.append((room["question"],room["payload"],room["expected"]))
+        if full:=room.get("fullArticulation"):
+            for fixture in [full,*full.get("additionalStages",[])]:
+                if (fixture["kind"] not in ("synthetic-room-articulation-capacity-v2","synthetic-room-articulation-axis-capacity-v2")
+                    or set(fixture["payload"]["state"]["observedViews"])!={"room"}):
+                    raise ValueError("expected bundled synthetic full-articulation Room-only capacity fixture")
+                state=fixture["payload"]["state"];reading=state["appearance"]["articulation"]
+                if (len(state["objects"])!=fixture["objectCount"] or len(reading["jointRanges"])!=fixture["jointCount"]
+                    or sum(len(v) for v in reading["jointRanges"].values())!=fixture["jointAxisCount"]
+                    or len(reading["measuredFaceMilliUnits"])!=fixture["faceChannelCount"]
+                    or sum(len(v["probePositions"]) for v in reading["tactile"]["hands"].values())!=fixture["tactileProbeCount"]):
+                    raise ValueError("public synthetic fixture has incomplete sensor capacity")
+                capacity.append((len(inputs),fixture))
+                inputs.append((fixture["question"],fixture["payload"],fixture["expected"]))
     before=gpu_snapshot(-1)
     split=[];timings=[];digests=[];split_usage=[]
     for key,req,expected in inputs:
@@ -169,8 +184,15 @@ def qualify(binary,language,projector,packed,route,room=None):
         final=gpu_snapshot(worker.process.pid)
         # The Room fixture checks capacity and parity. Whether the model chose the
         # intended physical decision is a separate quality result, not a hidden gate.
+        capacity_digests={digests[i] for i,_ in capacity}
         match=all(r["decisionMatch"] and r["sameStructureAndLabels"] for r in rows) and all(
-            r["expectedMatch"] for r in rows if room is None or r["fixtureSha256"]!=digests[3])
+            r["expectedMatch"] for r in rows if r["fixtureSha256"] not in capacity_digests)
+        full_capacity=[{**{k:fixture[k] for k in ("kind","objectCount","physicalActionCount","imageDimensions",
+                         "jointCount","jointAxisCount","faceChannelCount","tactileProbeCount","serializedStateBytes","choiceCount") if k in fixture},
+                       "nativeInputTokens":rows[i]["inputTokens"],"splitInputTokens":rows[i]["splitInputTokens"],
+                       "sampledDevicePeakMiB":rows[i]["sampledDevicePeakMiB"],"sampledProcessPeakMiB":rows[i]["sampledProcessPeakMiB"],
+                       "wallSeconds":rows[i]["wallSeconds"],"expectedOperationMatched":rows[i]["expectedMatch"],
+                       "fixtureSha256":rows[i]["fixtureSha256"]} for i,fixture in capacity if i!=3]
         paidGPU=any(a["usedMiB"]>0 for snapshot in [loaded,final] for a in snapshot["workerAllocations"])
         proof={"verified":paidGPU,"method":"nvml-worker-pid"} if paidGPU else None
         if not paidGPU:
@@ -185,6 +207,7 @@ def qualify(binary,language,projector,packed,route,room=None):
                 "allAnswersIdentical":all(r["identicalAnswers"] for r in rows),
                 "roomCapacity":({**{k:room[k] for k in ("kind","objectCount","physicalActionCount","imageDimensions")},
                                  "expectedOperationMatched":rows[3]["expectedMatch"],"nativeInputTokens":rows[3]["inputTokens"]} if room else None),
+                "fullArticulationCapacity":full_capacity,
                 "gpuBefore":before,"gpuLoaded":loaded,"gpuAfter":final,"results":rows}
     finally:worker.close()
 

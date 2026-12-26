@@ -6,6 +6,7 @@ import vast_compute as vast
 import vast_watchdog as watchdog
 from mflux_jobs import atomic_json,check_id
 import sensenova_repair as repair
+from sensenova_resident_worker import request_shape, persist_receipt, usage_metadata
 
 IMAGE="nvidia/cuda:12.8.1-devel-ubuntu24.04"
 REMOTE="/workspace/sensenova-decision"
@@ -844,6 +845,7 @@ class RemoteDecisionProvider:
     """The same predict(payload) contract as LocalDecisionProvider, through SSH only."""
     def __init__(self,data,session_id):
         self.data=Path(data);self.id=check_id(session_id);self.path=sessions(data)/self.id
+        self.decision_trace_id=uuid.uuid4().hex
     def state(self):
         return json.loads((self.path/"session.json").read_text())
     def predict(self,payload):
@@ -863,12 +865,50 @@ class RemoteDecisionProvider:
         # The payload enters curl on stdin and never appears in a command line,
         # environment, remote file or public HTTP route.
         data=json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
-        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' --data-binary @- http://127.0.0.1:18777/v1/decisions"
+        rid=uuid.uuid4().hex;did=self.decision_trace_id
+        directory=self.path/"inference-receipts"
+        row=dict(schema=1,stage="controller-transport",status="submitted",sessionId=self.id,
+            instanceId=lease.get("id"),attempt=state.get("currentAttempt"),
+            requestId=rid,decisionTraceId=did,startedAt=time.time(),shape=request_shape(payload,len(data)),
+            model=dict(modelRevision=state.get("modelRevision",MODEL_REV),runtimeRevision=state.get("runtimeRevision",RUNTIME_REV),
+                quantization="Q8_0",projector="F16",contextLimit=state.get("contextTokens")))
+        persist_receipt(directory,row)
+        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' -H 'X-Biome-SenseNova-Request-ID: "+rid+"' -H 'X-Biome-SenseNova-Decision-ID: "+did+"' --data-binary @- http://127.0.0.1:18777/v1/decisions"
         start=time.monotonic()
-        result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
-        result.setdefault("transportMetrics",{})["wallSeconds"]=time.monotonic()-start
-        if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
-        return result
+        try:
+            result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
+            result.setdefault("transportMetrics",{}).update(wallSeconds=time.monotonic()-start,
+                requestId=rid,decisionTraceId=did)
+            if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
+            row["status"]="complete";row["usage"]=usage_metadata(result)
+            metrics=result.get("providerMetrics") or {}
+            row["worker"]={k:metrics[k] for k in ("workerInstance","workerPid","sequence","modelLoadSeconds",
+                         "wallSeconds","requestId","decisionTraceId") if k in metrics}
+            if metrics.get("requestId")==rid and metrics.get("decisionTraceId")==did:
+                native=metrics.get("diagnostic") or {}
+                row["nativeReceipt"]={k:native[k] for k in ("stage","status","attempt","shape","nativeAllocator","startupAllocator",
+                    "nativeDiagnostics","nativeError","gpu","inferredAllocation","usage","workerExitCode",
+                    "elapsedSeconds","startedAt","finishedAt","persisted") if k in native}
+            return result
+        except Exception as error:
+            row["status"]="failed";row["errorType"]=type(error).__name__
+            # One read-only metadata receipt lookup; never reissue inference.
+            # The worker may have persisted an OOM while the HTTP response failed.
+            try:
+                remote=REMOTE+"/"+self.id+"/inference-receipts/"+rid+".json"
+                raw=send(ssh,"cat "+shlex.quote(remote),timeout=8,phase="owned inference metadata receipt")
+                receipt=json.loads(raw)
+                if (receipt.get("schema")==1 and receipt.get("sessionId")==self.id and
+                    receipt.get("requestId")==rid and receipt.get("decisionTraceId")==did):
+                    row["nativeReceipt"]={k:receipt[k] for k in ("stage","status","attempt","workerInstance",
+                        "workerPid","sequence","shape","nativeAllocator","startupAllocator","nativeDiagnostics","nativeError",
+                        "gpu","inferredAllocation","usage","workerExitCode","workerExitBeforeClose","failureDisposition","elapsedSeconds","startedAt","finishedAt") if k in receipt}
+            except Exception:row["nativeReceiptUnavailable"]=True
+            raise
+        finally:
+            row["finishedAt"]=time.time();row["elapsedSeconds"]=time.monotonic()-start
+            persist_receipt(directory,row)
+
 
 def shadow_from_service(service,spec):
     """Owner explicitly chooses observations. This function cannot execute actions."""

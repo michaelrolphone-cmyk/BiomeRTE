@@ -23,7 +23,7 @@ def answer(req):
     if "invalid" in req:return None
     if "choice_0" in req.get("questions",{}):
         row=req["questions"]["choice_0"]
-        ident=next(k for k,v in row["criteria"].items() if v.startswith("No applicable"))
+        ident=next(k for k,v in row["criteria"].items() if v.startswith(("No applicable","No direct joint adjustment")))
         return {"answers":{"choice_0":{"choice":ident,"probabilities":{ident:1.0}}},"usage":{"input_tokens":4096}}
     if "side" in req.get("questions",{}):
         data=base64.b64decode(req["assets"]["frame"]["data_base64"])
@@ -107,6 +107,10 @@ class Durable(unittest.TestCase):
         self.assertEqual(out["roomCapacity"]["physicalActionCount"],18)
         self.assertEqual(out["results"][3]["inputTokens"],4096)  # stub protocol, not a model measurement
         self.assertEqual(out["results"][3]["packed"],room["expected"])
+        self.assertEqual(len(out["results"]),7)
+        self.assertEqual(len(out["fullArticulationCapacity"]),2)
+        self.assertEqual(out["fullArticulationCapacity"][0]["tactileProbeCount"],58)
+        self.assertEqual(out["fullArticulationCapacity"][1]["choiceCount"],82)
         self.assertTrue(out["fixturePass"])
 
     def test_public_split_failure_reports_real_native_error(self):
