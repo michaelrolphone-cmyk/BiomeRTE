@@ -1,6 +1,6 @@
 // A separate Chromium browsing context draws completed poses without running
 // physics. Only the authoritative renderer writes to the simulation.
-import {Quaternion,BufferAttribute} from 'three';
+import {Quaternion,BufferAttribute,Matrix4,Vector3} from 'three';
 export function observerDimensions(ratio){
   const aspect=Math.min(2.5,Math.max(.45,Number(ratio)||1));
   const even=n=>Math.max(2,2*Math.round(n/2));
@@ -17,10 +17,13 @@ export function modelNodes(root){
   return nodes;
 }
 export function readPose(nodes){
-  const pose=new Float32Array(nodes.length*11),shapes=[];
+  const pose=new Float32Array(nodes.length*11),shapes=[],manual=[];
   for(let i=0;i<nodes.length;i++){
     const o=nodes[i],p=i*11;
     o.position.toArray(pose,p);o.quaternion.toArray(pose,p+3);o.scale.toArray(pose,p+7);
+    // Explicit matrix-driven native nodes (such as the refined face root)
+    // keep their actual affine transform outside these TRS properties.
+    if(!o.matrixAutoUpdate)manual.push({i,matrix:o.matrix.toArray()});
     pose[p+10]=+o.visible;
     const g=o.geometry;
     if(!g||!o.visible)continue;
@@ -41,12 +44,20 @@ export function readPose(nodes){
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
-  return {pose,shapes};
+  return {pose,shapes,manual};
 }
 const lerp=(a,b,t)=>a+t*(b-a);
 export function posePlayer(root,afterPose){
   const nodes=modelNodes(root),a=new Quaternion(),b=new Quaternion();
   const originals=new WeakMap();
+  const ma=new Matrix4(),mb=new Matrix4(),check=new Matrix4();
+  const ap=new Vector3(),bp=new Vector3(),as=new Vector3(),bs=new Vector3();
+  function decomposeExact(m,p,q,s){
+    m.decompose(p,q,s);check.compose(p,q,s);
+    // Non-TRS authored affine transforms must remain exact, not silently
+    // acquire shear/scale errors through interpolation.
+    return m.elements.every((v,i)=>Math.abs(v-check.elements[i])<=1e-10*Math.max(1,Math.abs(v)));
+  }
   let last,next,at=0,span=0,previousT=-1;
   function accept(frame,now){
     if(!frame.pose||frame.pose.length!==nodes.length*11)throw Error('Presentation topology changed');
@@ -54,6 +65,7 @@ export function posePlayer(root,afterPose){
     last=same?next:null;
     next=frame;
     next.byIndex=new Map(next.shapes.map(v=>[v.i,v]));
+    next.manualByIndex=new Map((next.manual||[]).map(v=>[v.i,v.matrix]));
     span=last?Math.min(750,Math.max(16,now-at)):0;
     at=now;previousT=-1;
   }
@@ -67,10 +79,22 @@ export function posePlayer(root,afterPose){
       const o=nodes[i],p=i*11;
       o.visible=!!v[p+10];
       const f=old[p+10]===v[p+10]?t:1;
-      o.position.set(lerp(old[p],v[p],f),lerp(old[p+1],v[p+1],f),lerp(old[p+2],v[p+2],f));
-      o.quaternion.slerpQuaternions(a.fromArray(old,p+3),b.fromArray(v,p+3),f);
-      o.scale.set(lerp(old[p+7],v[p+7],f),lerp(old[p+8],v[p+8],f),lerp(old[p+9],v[p+9],f));
-      if(!o.matrixAutoUpdate)o.updateMatrix();
+      const exact=next.manualByIndex.get(i);
+      if(exact){
+        o.matrixAutoUpdate=false;
+        const prev=last?.manualByIndex.get(i);
+        if(f<1&&prev&&decomposeExact(ma.fromArray(prev),ap,a,as)&&decomposeExact(mb.fromArray(exact),bp,b,bs)){
+          o.matrix.compose(ap.lerp(bp,f),a.slerp(b,f),as.lerp(bs,f));
+        }else o.matrix.fromArray(exact);
+        // Never call updateMatrix on an authored manual transform.
+        o.matrixWorldNeedsUpdate=true;
+      }else{
+        if(next.manual)o.matrixAutoUpdate=true;
+        o.position.set(lerp(old[p],v[p],f),lerp(old[p+1],v[p+1],f),lerp(old[p+2],v[p+2],f));
+        o.quaternion.slerpQuaternions(a.fromArray(old,p+3),b.fromArray(v,p+3),f);
+        o.scale.set(lerp(old[p+7],v[p+7],f),lerp(old[p+8],v[p+8],f),lerp(old[p+9],v[p+9],f));
+        if(!o.matrixAutoUpdate)o.updateMatrix();
+      }
     }
     for(const item of next.shapes){
       const o=nodes[item.i],g=o.geometry,prev=last?.byIndex.get(item.i);

@@ -9,7 +9,8 @@ import {
 function figure(){
   const root=new T.Group(),joint=new T.Group();
   const mesh=new T.Mesh(new T.PlaneGeometry(),new T.MeshStandardMaterial());
-  joint.matrixAutoUpdate=false;
+  // These original tests exercise ordinary TRS joints. Native manually
+  // authored matrices are tested separately below.
   mesh.morphTargetInfluences=[0];
   root.add(joint);
   joint.add(mesh);
@@ -191,4 +192,20 @@ test('presentation acknowledges only accepted frames and closes on an invalid fr
   assert.deepEqual(channel.sent.at(-1),{error:'invalid pose'});
   assert.equal(channel.closed,true);assert.equal(win.closed,true);assert.equal(closed,1);
   end();assert.equal(closed,1);
+});
+
+test('manual affine nodes preserve their actual native face transform and exact endpoints',()=>{
+  const src=new T.Group(),dst=new T.Group(),a=new T.Group(),b=new T.Group();
+  src.add(a);dst.add(b);a.matrixAutoUpdate=b.matrixAutoUpdate=false;
+  const set=(x,turn)=>{a.matrix.compose(new T.Vector3(x,1.3,.2),new T.Quaternion().setFromAxisAngle(new T.Vector3(0,1,0),turn),new T.Vector3(.0024,.0024,.0024));a.matrixWorldNeedsUpdate=true;src.updateMatrixWorld(true)};
+  const player=posePlayer(dst);set(0,.2);const packet=structuredClone({...readPose(modelNodes(src)),identity:'native'});
+  assert.equal(packet.manual.length,1);
+  assert.deepEqual(a.position.toArray(),[0,0,0]);player.accept(packet,0);player.present(0);
+  assert.deepEqual(b.matrix.elements,a.matrix.elements);
+  set(.3,.6);player.accept(structuredClone({...readPose(modelNodes(src)),identity:'native'}),100);player.present(150);
+  assert.ok(Math.abs(b.matrix.elements[12]-.15)<1e-9);player.present(200);
+  assert.deepEqual(b.matrix.elements,a.matrix.elements);
+  // Sheared authored matrix is passed through without an invented lossy decomposition.
+  a.matrix.elements[4]=.004;a.matrixWorldNeedsUpdate=true;player.accept(structuredClone({...readPose(modelNodes(src)),identity:'native'}),300);player.present(350);
+  assert.deepEqual(b.matrix.elements,a.matrix.elements);
 });
