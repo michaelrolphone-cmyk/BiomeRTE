@@ -22,10 +22,10 @@ def is_room_action(action):
 def available_room(available):
     return {k:deepcopy(v) for k,v in available.items() if is_room_action(k)}
 
-def facts(world,now):
+def facts(world,now,measured=None):
     import world as native
     import grasp
-    s=world.s; measured=world.snapshot(now)
+    s=world.s; measured=world.snapshot(now,room_only=True) if measured is None else measured
     body={k:deepcopy(measured[k] if k in measured else s[k]) for k in BODY if k in measured or k in s}
     names=native.objects(s);placement={}
     for key,name in names.items():
@@ -36,14 +36,26 @@ def facts(world,now):
 def geometry(f):
     return {"body":{k:f["body"][k] for k in GEOMETRY if k in f["body"]},"objects":f["objects"]}
 
+def readiness(service,now=None):
+    """Read-only owner diagnostics: no image, task, model call or phone feed."""
+    now=time.time() if now is None else now
+    world=service.world
+    with world.lock:
+        revision=world.s.get("roomRevision");eye_revision=getattr(service,"eye_revision",None)
+        stamp=getattr(service,"eye_at",None);present=bool(getattr(service,"eye",None))
+        activity=world.s.get("activity") or {}
+        return dict(brainPaused=bool(world.s.get("paused")),bodyBusy=bool(activity),
+                    activityId=activity.get("id"),roomRevision=revision,eyeRevision=eye_revision,
+                    eyeObservedAt=stamp,eyeAgeSeconds=max(0,now-stamp) if present and stamp else None,
+                    eyePresent=present,eyeMatchesRoom=bool(present and eye_revision is not None and revision==eye_revision))
+
 def capture(service,now=None):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
-        if world.s.get("paused"):raise ValueError("Room is paused; no movement started")
         if world.s.get("activity"):raise ValueError("Body is currently performing another action; no movement started")
         eye=getattr(service,"eye",None);rev=getattr(service,"eye_revision",None);current=world.s.get("roomRevision")
         if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
-        observed=world.snapshot(now);measured=facts(world,now);available=available_room(observed.get("available",{}))
+        observed=world.snapshot(now,room_only=True);measured=facts(world,now,observed);available=observed["available"]
         metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":getattr(service,"eye_at",None)}
         if isinstance(metadata["observedAt"],(int,float)):metadata["ageSeconds"]=max(0,now-metadata["observedAt"])
         telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":measured["appearance"],
@@ -161,7 +173,7 @@ def status(world,key):
 def validate_dispatch(world,key,operation):
     row=read(world,key)
     selected=(row or {}).get("selected") or {}
-    if not row or row.get("status")!="dispatching" or selected.get("action")!=operation.get("action") or selected.get("target","")!=operation.get("target",""):
+    if not row or row.get("status")!="dispatching" or interface.decode({"operation":selected})!=operation:
         raise ValueError("Manual movement requires its exact owner command dispatch receipt")
 
 def run(service,key,provider):
@@ -178,9 +190,9 @@ def run(service,key,provider):
         with world.lock,world.db:
             # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
             current=facts(world,time.time())
-            if world.s.get("paused") or world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
+            if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
-            available=available_room(world.choices(time.time()))
+            available=world.choices(time.time(),room_only=True)
             if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Native action no longer available.")
             update(world,key,status="dispatching",selected=operation,decisions=stages,executed=False)

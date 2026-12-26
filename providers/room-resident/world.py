@@ -709,13 +709,16 @@ class World:
         self.db.execute('INSERT INTO journal(stamp,note) VALUES(?,?)',(now,note))
         self.db.execute('DELETE FROM journal WHERE id <= (SELECT max(id)-384 FROM journal)')
 
-    def choices(self,now):
-        a=affordances(self.s,self.online(now),self.fresh(now))
+    def choices(self,now,*,room_only=False):
+        a=affordances(self.s,False if room_only else self.online(now),self.fresh(now))
         if 'prefer_fit' in a:
             if self.fit.fresh(self.s,now) and not self.fit.held and not self.fit.motion and now>=self.fit.rest_until:
                 a['prefer_fit']=list(self.fit.offsets)
             else:
                 del a['prefer_fit']
+        if room_only:
+            import sensenova_manual
+            return sensenova_manual.available_room(a)
         ui=self.device.current(now)
         t=self.s.get('phoneTask') or {}
         held=t.get('status') in ('blocked','waiting','cancelled') and t.get('request',0)>=self.owner_read()
@@ -941,15 +944,16 @@ class World:
             offline=pending_phone and (not self.device.live_observation() or (self.device.ui or {}).get('blocked')=='unavailable')
             if pending_phone and s.get('residentPendingAndroid'):
                 raise ValueError('An Android input is pending recovery; its outcome has not been reported.')
-            if (s['activity'] and not (offline and s['activity']['action']!='phone')) or s['paused']:
+            if (s['activity'] and not (offline and s['activity']['action']!='phone')) or (s['paused'] and manual_room_command is None):
                 if resident and s.get('activity'):
                     raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')
                 raise ValueError('busy')
             if resident and d.get('action')=='text' and d.get('target'):
                 raise ValueError('Room chat delivers to the owner and coach, not Android contacts.')
             if resident:d=self.resolve_media_decision(d)
-            ui=observed_android if offline else self.device.current(now) if self.device.live_observation() else None
-            a=motion(s,d,now,self.online(now) or bool(offline and ui),self.fresh(now),ui,phone_independent=resident)
+            ui=None if manual_room_command else observed_android if offline else self.device.current(now) if self.device.live_observation() else None
+            online=False if manual_room_command else self.online(now) or bool(offline and ui)
+            a=motion(s,d,now,online,self.fresh(now),ui,phone_independent=resident)
             if not resident and manual_room_command is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
             if resident:
@@ -969,7 +973,7 @@ class World:
             if not resident and a['action']=='phone' and g.get('phase')=='act' and g.get('checkedControl'):
                 if not android.matches_reviewed_control(self.device.current(now) or {},a['target'],a['input'],g['checkedControl']):
                     raise ValueError('Actual input does not match the reviewed visible control. Reinspect and replan.')
-            if not (offline and ui) and a['action'] not in self.choices(now): raise ValueError('read pending messages or wait for a reply')
+            if not (offline and ui) and a['action'] not in (self.choices(now,room_only=True) if manual_room_command else self.choices(now)): raise ValueError('Native operation no longer available' if manual_room_command else 'read pending messages or wait for a reply')
             if a['action']=='prefer_fit':
                 a['fitGoal']=self.fit.preference(s,a['target'],d.get('fitSetting'),now)
             if a['action']=='text':
@@ -1128,6 +1132,11 @@ class World:
                     or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
+        if a.get('manualRoomCommand'):
+            # Even a walk or a partly failed grasp can change the eye view.
+            # Only a renderer observation made for this resulting revision is valid.
+            s['roomRevision']=a['id']
+            self.frame_seen=self.frame_action=None
         # The readable journal may use a display label such as "Android
         # browse". Bind workflow completion to the same durable ID instead.
         effects.finish(self,a,now,error)
@@ -1307,10 +1316,13 @@ class World:
             dt=max(0,now-s['time'])
             s['time']=now
             a=s['activity']
-            if s['paused']: return
+            # The brain pause still freezes every autonomous activity. Only the
+            # body operation admitted against an owner dispatch receipt owns ticks.
+            manual=bool(a and a.get('manualRoomCommand'))
+            if s['paused'] and not manual: return
             s['clock']+=dt
             self.fit.tick(s,now)
-            t=s.get('phoneTask')
+            t=None if s['paused'] else s.get('phoneTask')
             if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
                 tasks.learn(t,self.vault,now)
@@ -1381,7 +1393,7 @@ class World:
                 self.s['pauseTime']=now
             else:
                 elapsed=max(0,now-self.s['pauseTime'])
-                if a:a['start']+=elapsed
+                if a and not a.get('manualRoomCommand'):a['start']+=elapsed
                 t=self.s.get('phoneTask') or {}
                 if t.get('status')=='active':
                     t['updated']=min(now,t['updated']+elapsed)
@@ -1715,10 +1727,11 @@ class World:
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160],pending_android=pending_android)
 
-    def snapshot(self,now):
+    def snapshot(self,now,*,room_only=False):
         with self.lock:
             s=self.s
-            p=sample(s,s['pauseTime'] if s['paused'] else now)
+            manual=(s.get('activity') or {}).get('manualRoomCommand')
+            p=sample(s,s['pauseTime'] if s['paused'] and not manual else now)
             if s['portrait']:
                 p['wardrobe']=performance.WARDROBE.copy()
                 if s['silk']:p['wardrobeItems']=performance.wardrobe_items(p['outfit'])
@@ -1731,6 +1744,9 @@ class World:
                 p['adjustments']=performance.adjustments(p['outfit'])
                 if self.fit.motion:
                     p['fitMotion']=self.fit.sample(now)
+            if room_only:
+                p['available']=self.choices(now,room_only=True) if not s['activity'] else {}
+                return p
             recording=s.get('residentRecording')
             if recording:
                 p['recording']=dict(id=recording['id'],lens=recording['lens'],seconds=recording['seconds'],framesRecorded=len(recording['timeline']),fps=roll.FPS)
