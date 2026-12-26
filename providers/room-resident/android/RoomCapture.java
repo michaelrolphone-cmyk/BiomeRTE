@@ -1,6 +1,7 @@
 import java.io.*;
 import java.lang.reflect.*;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /** Play emulator only. One UIAutomator session, no network listener or files of frames. */
 public final class RoomCapture {
@@ -86,6 +87,144 @@ public final class RoomCapture {
         return cn==null?"":windowName(task,cn);
     }
 
+    // TaskManager identifies the resumed application, not every focused
+    // Android window (system dialogs, notification shade, IME, etc).
+    // Keep the window/root identity authoritative for the composed screenshot.
+    static void enableWindowEvidence(Object ui) {
+        try {
+            Object info=call(ui,"getServiceInfo");
+            Field flags=info.getClass().getField("flags");
+            int retrieve=info.getClass().getField("FLAG_RETRIEVE_INTERACTIVE_WINDOWS").getInt(null);
+            flags.setInt(info,flags.getInt(info)|retrieve);
+            call(ui,"setServiceInfo",info);
+        } catch(Exception unavailable) {
+            // The ordinary task/root match remains valid. A mismatching
+            // overlay without actual window evidence will not be published.
+        }
+    }
+
+    static boolean primaryDisplay(Object w) throws Exception {
+        try { return ((Number)call(w,"getDisplayId")).intValue()==0; }
+        catch(NoSuchMethodException unavailable) { return true; } // API 33+ default list
+    }
+
+    static int windowId(Object node) throws Exception {
+        return ((Number)call(node,"getWindowId")).intValue();
+    }
+
+    static Map<String,Object> focusedWindow(Object ui,Object atm) throws Exception {
+        String resumed=foreground(atm);
+        if(resumed.isEmpty())throw new IOException("resumed activity unavailable");
+        Object activeRoot=call(ui,"getRootInActiveWindow");
+        List<?> reported;
+        try { reported=(List<?>)call(ui,"getWindows"); }
+        catch(NoSuchMethodException unavailable) { reported=Collections.emptyList(); }
+        if(reported==null)reported=Collections.emptyList();
+        List<Object> windows=new ArrayList<>(), focused=new ArrayList<>();
+        List<String> signature=new ArrayList<>();
+        Object active=null;
+        int activeId=activeRoot==null?-1:windowId(activeRoot);
+        for(Object w:reported){
+            if(!primaryDisplay(w))continue;
+            windows.add(w);
+            int id=((Number)call(w,"getId")).intValue();
+            boolean hasFocus=Boolean.TRUE.equals(call(w,"isFocused"));
+            boolean isActive=Boolean.TRUE.equals(call(w,"isActive"));
+            signature.add(id+":"+value(w,"getType")+":"+value(w,"getLayer")+":"+hasFocus+":"+isActive);
+            if(hasFocus)focused.add(w);
+            if(id==activeId&&isActive)active=w;
+        }
+        if(focused.size()>1)throw new IOException("ambiguous focused accessibility windows");
+        Object selected=focused.size()==1?focused.get(0):active;
+        Object root=selected==null?activeRoot:call(selected,"getRoot");
+        if(root==null)throw new IOException("focused accessibility root unavailable");
+        int id=windowId(root);
+        String pkg=value(root,"getPackageName");
+        if(!"android".equals(pkg)&&!pkg.matches("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+"))
+            throw new IOException("focused package unavailable");
+        boolean overlay=!resumed.startsWith(pkg+"/");
+        if(selected!=null&&id!=((Number)call(selected,"getId")).intValue())
+            throw new IOException("focused window/root changed");
+        if(overlay&&(selected==null||id<0))
+            throw new IOException("focused overlay has no matching accessibility window");
+        // This is a native accessibility window identifier, not a fabricated
+        // Activity. Legacy consumers split only at / to read the true package.
+        String component=overlay?pkg+"/@window-"+id:resumed;
+        Collections.sort(signature);
+        Map<String,Object> result=new HashMap<>();
+        result.put("resumed",resumed);result.put("package",pkg);result.put("component",component);
+        result.put("id",id);result.put("type",selected==null?"unknown":value(selected,"getType"));
+        result.put("overlay",overlay);result.put("root",root);result.put("windows",windows);
+        result.put("signature",String.join(",",signature));
+        return result;
+    }
+
+    static boolean sameFocusedWindow(Map<String,Object> a,Map<String,Object> b) {
+        for(String key:Arrays.asList("resumed","package","component","id","type","overlay","signature"))
+            if(!Objects.equals(a.get(key),b.get(key)))return false;
+        return true;
+    }
+
+    // The live Python bridge already protects active-tree password,
+    // authentication and secret fields. For composed overlay images a
+    // second window can remain visible under the focus; screen-wide privacy
+    // must be checked without returning its actionable nodes.
+    static final Pattern SECRET=Pattern.compile("\\bpassword\\b|\\bpasscode\\b|one.time.(?:code|pin|password)|(?:verification|security|authenticator).?code|\\b(?:pin|otp|cvv|cvc|2fa)\\b|credit.card|card.number|recovery.phrase",Pattern.CASE_INSENSITIVE);
+    static final Pattern AUTH=Pattern.compile("accounts\\.google\\.com|email or phone|choose an account|sign in (?:to|with) google|verify (?:it.s|that it.s) you",Pattern.CASE_INSENSITIVE);
+    static final Pattern AUTH_ACTIVITY=Pattern.compile("ChooseAccount|AccountPicker|AddAccount|SignInActivity|CredentialManager|ConfirmDeviceCredential|GrantCredentials",Pattern.CASE_INSENSITIVE);
+    static final Pattern STATUS=Pattern.compile("clock|status_bar|battery|mobile_signal|wifi_signal|system_icons|statusIcons|network_speed|notification_icon|signal_cluster",Pattern.CASE_INSENSITIVE);
+
+    static boolean authenticationWindow(String component) {
+        int slash=component.indexOf('/');
+        String pkg=slash<0?component:component.substring(0,slash);
+        String activity=slash<0?"":component.substring(slash+1);
+        return Arrays.asList("com.google.android.gsf.login","com.google.android.setupwizard",
+            "com.google.android.gms","com.android.managedprovisioning").contains(pkg)
+            ||AUTH_ACTIVITY.matcher(activity).find();
+    }
+
+    static boolean privateNode(Object node,int depth) throws Exception {
+        if(depth>80||++count>1600)throw new IOException("overlay privacy tree unavailable");
+        if(Boolean.TRUE.equals(call(node,"isPassword")))return true;
+        String pkg=value(node,"getPackageName");
+        if(pkg.isEmpty())return true;
+        String id=value(node,"getViewIdResourceName");
+        int slash=id.lastIndexOf('/');
+        if(slash>=0)id=id.substring(slash+1);
+        // Same status-decoration exception as the established bridge; do
+        // not suppress password state or application authentication identity.
+        if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return true;
+        if(!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
+            String detail=id.replace('_',' ')+" "+value(node,"getContentDescription")+" "+value(node,"getHintText")+" "+value(node,"getText");
+            if(SECRET.matcher(detail).find()||AUTH.matcher(detail).find())return true;
+        }
+        int size=((Number)call(node,"getChildCount")).intValue();
+        for(int i=0;i<size;i++){
+            Object child=call(node,"getChild",i);
+            if(child!=null&&privateNode(child,depth+1))return true;
+        }
+        return false;
+    }
+
+    static String overlayProtection(Map<String,Object> focus) {
+        if(!Boolean.TRUE.equals(focus.get("overlay")))return "";
+        if(authenticationWindow((String)focus.get("resumed"))||authenticationWindow((String)focus.get("component")))
+            return "authentication";
+        try {
+            int checked=0;
+            for(Object w:(List<?>)focus.get("windows")){
+                Object root=call(w,"getRoot");
+                if(root==null)return "unverified-visible-window";
+                count=0;
+                if(privateNode(root,0))return "private-visible-window";
+                checked++;
+            }
+            return checked>0?"":"unverified-visible-window";
+        } catch(Exception unavailable) {
+            return "unverified-visible-window";
+        }
+    }
+
     static String decoded(String text) throws Exception {
         return new String(Base64.getDecoder().decode(text),"UTF-8");
     }
@@ -137,6 +276,7 @@ public final class RoomCapture {
         call(wrapper,"connect");
         try{
             Object ui=call(wrapper,"getUiAutomation");
+            enableWindowEvidence(ui);
             Object atm=call(Class.forName("android.app.ActivityTaskManager"),"getService");
             Object wm=call(Class.forName("android.view.WindowManagerGlobal"),"getWindowManagerService");
             Object rect=Class.forName("android.graphics.Rect").getConstructor().newInstance();
@@ -161,27 +301,36 @@ public final class RoomCapture {
                 byte[] meta=new byte[0];
                 bytes.reset();
                 try {
-                    String component=foreground(atm);
-                    if(component.isEmpty())throw new IOException("foreground unavailable");
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked");
+                    Map<String,Object> before=focusedWindow(ui,atm);
+                    String beforeProtection=overlayProtection(before);
                     bitmap=call(ui,"takeScreenshot");
-                    Object root=call(ui,"getRootInActiveWindow");
-                    if(root==null)throw new IOException("accessibility root unavailable");
-                    if(bitmap==null)throw new IOException("screenshot unavailable");
-                    if(!component.startsWith(value(root,"getPackageName")+"/"))throw new IOException("accessibility root differs from foreground");
-                    if(!component.equals(foreground(atm)))throw new IOException("foreground changed during capture");
+                    if(bitmap==null)throw new IOException("screenshot unavailable"); // OS secure-layer rules remain authoritative
+                    Map<String,Object> focus=focusedWindow(ui,atm);
+                    if(!sameFocusedWindow(before,focus))throw new IOException("focused window changed during capture");
+                    String component=(String)focus.get("component");
                     int width=(Integer)call(bitmap,"getWidth"), height=(Integer)call(bitmap,"getHeight");
                     StringBuilder xml=new StringBuilder().append(component).append('\n').append(width)
-                        .append(' ').append(height).append("\n<hierarchy>");
-                    count=0;
-                    password=false;
+                        .append(' ').append(height).append("\n<hierarchy");
+                    attr(xml,"resumed-component",(String)focus.get("resumed"));
+                    attr(xml,"focused-package",(String)focus.get("package"));
+                    attr(xml,"focused-window",String.valueOf(focus.get("id")));
+                    attr(xml,"window-type",(String)focus.get("type"));
+                    attr(xml,"focus-kind",Boolean.TRUE.equals(focus.get("overlay"))?"accessibility-window":"resumed-activity");
+                    String protectedReason=beforeProtection.isEmpty()?overlayProtection(focus):beforeProtection;
+                    if(!protectedReason.isEmpty())attr(xml,"protected",protectedReason);
+                    xml.append('>');
+                    count=0;password=false;
                     int prefix=xml.length();
-                    walk(root,xml,0,rect);
-                    if(password){
+                    if(protectedReason.isEmpty())walk(focus.get("root"),xml,0,rect);
+                    if(password||!protectedReason.isEmpty()){
                         xml.setLength(prefix);
+                        // Existing bridge interprets this redacted sentinel
+                        // as a private screen, never forwards its image/tree.
                         xml.append("<node password=\"true\"/>");
                     }
                     if(Boolean.TRUE.equals(call(wm,"isKeyguardLocked")))throw new IOException("device locked during capture");
+                    if(!sameFocusedWindow(focus,focusedWindow(ui,atm)))throw new IOException("focused window changed before publication");
                     if(!Boolean.TRUE.equals(call(bitmap,"compress",jpeg,72,bytes)))throw new IOException("screenshot compression failed");
                     meta=xml.append("</hierarchy>").toString().getBytes("UTF-8");
                     failures=0;
