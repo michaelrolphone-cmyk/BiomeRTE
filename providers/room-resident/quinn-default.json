@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "model": "huihui-qwen3.5-9b-abliterated",
+  "backend": "local",
+  "lanes": [
+    {
+      "id": "quick",
+      "role": "quick",
+      "promptRef": "quick",
+      "enabled": true,
+      "contextTokens": 32768,
+      "reasoningEffort": "none",
+      "reasoningTokens": 0,
+      "outputTokens": null,
+      "scheduling": {
+        "acceptSuggestions": false,
+        "learningPass": false
+      }
+    },
+    {
+      "id": "reflect",
+      "role": "reflect",
+      "promptRef": "reflect",
+      "enabled": true,
+      "contextTokens": 32768,
+      "reasoningEffort": "minimal",
+      "reasoningTokens": 256,
+      "outputTokens": null,
+      "scheduling": {
+        "acceptSuggestions": true,
+        "learningPass": false
+      }
+    },
+    {
+      "id": "critical",
+      "role": "critical",
+      "promptRef": "critical",
+      "enabled": true,
+      "contextTokens": 32768,
+      "reasoningEffort": "minimal",
+      "reasoningTokens": 768,
+      "outputTokens": null,
+      "scheduling": {
+        "acceptSuggestions": true,
+        "learningPass": false
+      }
+    },
+    {
+      "id": "deep",
+      "role": "learning",
+      "promptRef": "deep",
+      "enabled": true,
+      "contextTokens": 32768,
+      "reasoningEffort": "low",
+      "reasoningTokens": 2048,
+      "outputTokens": null,
+      "scheduling": {
+        "acceptSuggestions": false,
+        "learningPass": true
+      }
+    }
+  ],
+  "servers": {
+    "local": {
+      "slots": 1,
+      "contextPerSlot": 32768,
+      "batch": 2048,
+      "ubatch": 512,
+      "cacheK": "f16",
+      "cacheV": "f16",
+      "gpuLayers": "all",
+      "flashAttention": "auto",
+      "threads": null,
+      "threadsBatch": null,
+      "reasoningBudget": -1,
+      "outputTokens": null,
+      "vision": true
+    },
+    "rented": {
+      "slots": 2,
+      "contextPerSlot": 32768,
+      "batch": 2048,
+      "ubatch": 512,
+      "cacheK": "f16",
+      "cacheV": "f16",
+      "gpuLayers": "all",
+      "flashAttention": "auto",
+      "threads": null,
+      "threadsBatch": null,
+      "reasoningBudget": -1,
+      "outputTokens": null,
+      "vision": true
+    }
+  },
+  "retention": {
+    "retainDisk": true,
+    "pauseHours": 8.0,
+    "timezone": "America/Boise",
+    "pauseStart": null
+  }
+}

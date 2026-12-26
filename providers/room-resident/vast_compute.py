@@ -23,7 +23,7 @@ class RentalBusy(CloudUnavailable):pass
 
 def lease_paths(data):
     data=Path(data)
-    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs",data/"sensenova-decision"/"runs"):
+    for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs",data/"sensenova-decision"/"runs",data/"quinn-rented"/"runs"):
         yield from root.glob("*/vast-lease.json")
 
 
