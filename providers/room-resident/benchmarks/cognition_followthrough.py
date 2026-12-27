@@ -168,11 +168,12 @@ def endpoint(case, after):
     return after["lamp"] is False and after["posture"] == "sitting" and after["location"] == expected
 
 
-def trial(model, case, goal, layout, decisions):
+def trial(model, case, goal, layout, decisions, *, resumed_scene=None):
     screens, path, history = _reader(layout), ["shelf"], []
     base = dict(case=case, layout=layout)
     stop, reached, final, changes, executed = "window", False, None, 0, 0
-    with (nullcontext() if case == "reader" else physical_scene(layout, goal)) as room:
+    scene = nullcontext() if case == "reader" else physical_scene(layout, goal)
+    with (nullcontext(resumed_scene) if resumed_scene else scene) as room:
         if room:
             w, now, eye = room
         for step in range(1, decisions+1):

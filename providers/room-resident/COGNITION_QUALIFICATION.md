@@ -1,5 +1,7 @@
 # Quinn and SenseNova delegation qualification
 
+See the [paired Mac replay and independent follow-through results](COGNITION_REPLAY.md) for the subsequent PR #362 qualification.
+
 27 December 2026 · PR #362 · Code commits `09187e8763a8`, `3887c70031fa`, `228d053356e7` and `e5a1d17fdb01`. Candidate only. No resident deployment, message delivery, live phone input or production memory update.
 
 ## What failed
