@@ -6,17 +6,8 @@ from collections import defaultdict
 from copy import deepcopy
 import room_fabric
 
-# Reference area density (kg/m²), thickness (m), dimensionless solver response.
-FIELDS = ('density','thickness','warp','weft','shear','bend','friction','damping','roughness')
-MATERIALS = {name:dict(zip(FIELDS,values)) for name,values in {
-    'cotton':(.16,.00052,.92,.83,.49,.064,.48,.032,.83),
-    'denim':(.42,.0012,.99,.95,.76,.24,.71,.043,.93),
-    'silk':(.06,.00021,.84,.78,.29,.009,.18,.016,.34),
-    'satin':(.12,.00038,.91,.76,.31,.028,.22,.021,.22),
-    'jersey':(.18,.0007,.64,.34,.21,.025,.58,.048,.78),
-    'elastane':(.21,.0006,.32,.22,.16,.016,.5,.057,.52),
-    'knit':(.27,.0018,.55,.29,.18,.038,.64,.052,.89),
-}.items()}
+from textile_materials import FIELDS, MATERIALS, compose
+
 # Tool frame at the grip, relative to a tabletop origin, metres.
 TOOLS = {
  'table':((0,-.09,0),(1.22,.044,.70),.762),
@@ -39,11 +30,9 @@ def lookup(rows,key):
 def material(opts):
     name=opts.get('material','cotton')
     if not isinstance(name,str) or not name.strip():raise ValueError('Material needs a name')
-    props={**MATERIALS.get(name,{}),**opts.get('properties',{})}
-    if set(props)!=set(FIELDS) or any(not number(v) or v<0 or k!='density' and v>1 for k,v in props.items()) or not props['density'] or not props['thickness']:
-        raise ValueError('Specify positive density, thickness in metres and responses between zero and one')
+    props=compose(name,opts.get('properties',{}))
     color=opts.get('color','#609ead');pattern=opts.get('pattern','solid')
-    if not re.fullmatch('#[0-9a-fA-F]{6}',color) or pattern not in ('solid','stripe','check','dots'):raise ValueError('Choose fabric colour and pattern')
+    if not isinstance(color,str) or not re.fullmatch('#[0-9a-fA-F]{6}',color) or pattern not in ('solid','stripe','check','dots'):raise ValueError('Choose fabric colour and pattern')
     return dict(props,name=name,color=color,pattern=pattern)
 def supply(s,opts):
     if (s.get('activity') or {}).get('textileOperation'):raise ValueError('A hand motion is still in progress')
@@ -66,12 +55,20 @@ def supply(s,opts):
             at=opts.get('center')
             if at is not None and not vector(at):raise ValueError('Expected room coordinates')
             if k in TOOLS:
+                settings={}
+                if k in ('needle','machine'):
+                    settings=dict(threadAxialN=opts.get('threadAxialN',4),
+                                  threadStrengthN=opts.get('threadStrengthN',12))
+                    if not all(number(v) and v>0 for v in settings.values()):
+                        raise ValueError('Thread axial rigidity and breaking load must be positive in N')
+                pitch=opts.get('stitchPitchM',.004) if k=='machine' else .004
+                if not number(pitch) or pitch<=0:raise ValueError('Machine feed pitch must be positive in metres')
                 (x,y,z),size,bottom=TOOLS[k]
                 point=at or [1.47+x,.85+y+bottom*(k!='table'),1.48+z]
                 stock['tools'].append(dict(kind=k,id=k+'-'+str(stock['serial']),size=list(size),bottom=bottom,
                     grip=.012 if k in ('machine','table','scissors') else .004,p=[point[0],point[1]+i*(size[1]+.025),point[2]],
-                    yaw=0,press=0,pitch=.004,thread=12 if k=='thread' else 2 if k in ('machine','needle') else 0,
-                    threadColor=opts.get('threadColor','#b73558')))
+                    yaw=0,press=0,pitch=pitch,thread=12 if k=='thread' else 2 if k in ('machine','needle') else 0,
+                    threadColor=opts.get('threadColor','#b73558'),**settings))
             else:
                 bedding=k=='bedding'
                 width=opts.get('width',1.50 if bedding else .42)
@@ -207,11 +204,15 @@ def wardrobe(stock):
             worn=any(pieces[k].get('anchor') and pieces[k].get('fit',{}).get('anchoring',True) for k in members))
     return articles
 
+SEAM_FIELDS = ('stiffnessNPerM','strengthN','forceEstimateN','spacingM')
+
 def feedback(q):
     """Latest confirmed solver sample. Never substitute the intended grip or destination."""
     obs=q['observation']
     return dict(sequence=q['seq'],touches=obs.get('touches',{}),reading=obs.get('reading'),
-                panels={m['id']:dict(tension=m.get('tension'),contacts=m.get('contacts',{})) for m in q['pieces']},
+                panels={m['id']:dict(tension=m.get('tension'),contacts=m.get('contacts',{}),
+                    contactEstimate=m.get('contactEstimate')) for m in q['pieces']},
+                seamMechanics={j['id']:{k:j[k] for k in SEAM_FIELDS if k in j} for j in q['seams']},
                 joins={j['id']:j.get('strain') for j in q['seams']})
 
 def observe(s):
@@ -229,16 +230,27 @@ def observe(s):
         for origin in arms.values():landmarks.append(min(boundary,key=lambda i:math.dist(m['p'][i],origin)))
         entries.append(dict(id=m['id'],revision=m.get('revision'),parent=m.get('parent'),material=m['material']['name'],color=m['material']['color'],
             massKg=m['mass'],tension=m.get('tension'),contacts=list(m.get('contacts',{})),anchor=m.get('anchor'),
+            contactEstimate=m.get('contactEstimate'),
             edges=[dict(point=m['uv'][i],xyz=m['p'][i],shoulderMetres={k:round(math.dist(v,m['p'][i]),3) for k,v in arms.items()}) for i in dict.fromkeys(landmarks)]))
-    return dict(units='Room XYZ and original material UV in metres. Only boundary samples shown. Shoulder distance is not proof of reach.',
+    return dict(units='Room XYZ and original material UV in metres. Only boundary samples shown. Shoulder distance is not proof of reach. Forces are solver estimates in N. Seam strain is extension in metres.',
         pieces=entries,tools=q['tools'],holds=q['holds'],measured=q.get('observation'),events=q['events'][-5:],
-        joins=[{k:row[k] for k in ('id','kind','a','b','strain') if k in row} for row in q['seams']])
+        joins=[{k:row[k] for k in ('id','kind','a','b','strain',*SEAM_FIELDS) if k in row} for row in q['seams']])
+
+def valid_estimate(row, *fields):
+    if not isinstance(row,dict):return False
+    if any(k in row and (not number(row[k]) or row[k]<0) for k in fields):return False
+    if 'uncertainty' in row:
+        value=row['uncertainty']
+        if not (isinstance(value,str) and value or number(value) and value>=0):return False
+    return True
 
 def validate(old,q):
     if q['epoch']!=old['epoch'] or type(q['seq'])!=int or q['seq']<=old['seq']:return False
     if type(q['serial'])!=int or q['serial']<old['serial']:return False
     if not all(isinstance(q.get(k),list) for k in ('pieces','tools','seams','events')):return False
     if not isinstance(q.get('holds'),dict) or not isinstance(q.get('observation'),dict):return False
+    touches=q['observation'].get('touches',{})
+    if not isinstance(touches,dict) or not all(valid_estimate(t,'forceEstimateN','slipM') for t in touches.values()):return False
     original={m.get('root',m['id']):m for m in old['pieces']}
     before={m['id']:m for m in old['pieces']}
     by_id={m['id']:m for m in q['pieces']}
@@ -248,7 +260,7 @@ def validate(old,q):
     if len(ids)!=len(set(ids)) or not all(re.fullmatch('[a-z]+-[0-9]+',k) for k in ids):return False
     if tools.keys()!=old_tools.keys() or not before.keys()<=by_id.keys():return False
     for k,t in tools.items():
-        if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch')):return False
+        if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch','threadAxialN','threadStrengthN')):return False
         if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vy','phase','feedLeft','thread')):return False
     totals=defaultdict(float)
     for m in q['pieces']:
@@ -256,6 +268,13 @@ def validate(old,q):
         if any(m[k]!=src[k] for k in ('material','width','length')):return False
         if m['id']!=m['root'] and (m['parent'] not in by_id or by_id[m['parent']]['root']!=m['root']):return False
         if not (n==len(m['prev'])==len(m['uv']) and m['faces']):return False
+        if 'stepSeconds' in m and (not number(m['stepSeconds']) or m['stepSeconds']<=0):return False
+        if 'stepSeconds' in m and not (number(m['stepSeconds']) and m['stepSeconds']>0):return False
+        if 'relaxedStrain' in m and not vector(m['relaxedStrain'],3*len(m['faces'])):return False
+        if 'contactEstimate' in m:
+            estimate=m['contactEstimate']
+            if not valid_estimate(estimate,'forceN') or 'forceN' not in estimate or 'uncertainty' not in estimate:return False
+            if not isinstance(estimate.get('model'),str) or not estimate['model']:return False
         if not all(vector(v) for field in ['p','prev'] for v in m[field]):return False
         if not all(vector(v,2) and -1e-7<=v[0]<=src['width']+1e-7 and -1e-7<=v[1]<=src['length']+1e-7 for v in m['uv']):return False
         area=0
@@ -271,6 +290,8 @@ def validate(old,q):
     if any(not math.isclose(totals[k],m['width']*m['length'],abs_tol=1e-9) for k,m in original.items()):return False
     for seam in q['seams']:
         if seam['kind'] not in ('clip','stitch') or seam['tool'] not in tools:return False
+        if not valid_estimate(seam,*SEAM_FIELDS,'strain','slack'):return False
+        if any(seam.get(k)==0 for k in ('stiffnessNPerM','strengthN')):return False
         for ref in (seam['a'],seam['b']):
             if not vector(ref['uv'],2) or point(by_id[ref['id']],ref['uv']) is None:return False
     for hand,r in q['holds'].items():

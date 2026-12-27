@@ -85,7 +85,7 @@ export function cut(mesh,start,end,up,depth,newId){
  if(!normal.lengthSq())return [mesh];
  up=V().crossVectors(normal,axis);
  const m={...mesh,p:mesh.p.slice(),prev:mesh.prev.slice(),uv:mesh.uv.slice()};
- const faces=[],breaks=new Set(),splits=new Map(),pieces=new Map();
+ const origins=[],faces=[],breaks=new Set(),splits=new Map(),pieces=new Map();
  const edges=edgesOf(mesh.faces);
  function insert(f,w){
    const corner=w.findIndex(k=>k>1-eps);if(corner>=0)return f[corner];
@@ -114,7 +114,7 @@ export function cut(mesh,start,end,up,depth,newId){
  if(!breaks.size)return [mesh];
  // Insert a point into all containing triangles, including the opposite
  // side of a split edge. Endpoint order creates the constrained edge.
- for(const f of mesh.faces){
+ for(const [source,f] of mesh.faces.entries()){
    let sub=[f];
    const ids=new Set(pieces.get(f));
    for(let j=0;j<3;j++)for(const k of splits.get(edge(f[j],f[(j+1)%3]))||[])ids.add(k);
@@ -132,6 +132,7 @@ export function cut(mesh,start,end,up,depth,newId){
      sub=next;
    }
    faces.push(...sub);
+   for(const t of sub)origins.push(source);
  }
  const adj=edgesOf(faces);
  if([...breaks].some(key=>!adj.has(key)))throw Error('Unresolved blade intersection');
@@ -159,6 +160,10 @@ export function cut(mesh,start,end,up,depth,newId){
      }
      return g.indices.get(fan);
    }));
+   if(mesh.relaxedStrain){
+     const j=origins[i]*3;
+     (g.relaxedStrain??=[]).push(...mesh.relaxedStrain.slice(j,j+3));
+   }
    g.size+=area(m,f);
  });
  const result=[...groups.values()].sort((a,b)=>b.size-a.size).map(({indices,size,...g},i)=>({

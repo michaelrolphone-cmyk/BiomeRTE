@@ -1,10 +1,11 @@
 import * as T from 'three';
-import {H,collisionShapes,garmentSurface} from './room_fabric.js';
+import {H,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
+import {resolveMaterial} from './textile_presets.js';
 
 function weave(material,width,length){
- const {color,pattern,roughness}=material;
+ const {color,pattern,roughness,construction}=resolveMaterial(material);
  const surface=new T.MeshStandardMaterial({color,roughness,side:T.DoubleSide});
  if(typeof document==='undefined')return surface;
  const canvas=document.createElement('canvas');canvas.width=canvas.height=256;
@@ -18,7 +19,24 @@ function weave(material,width,length){
  if(pattern==='dots')for(const x of [64,192])for(const y of [64,192]){c.beginPath();c.arc(x,y,19,0,Math.PI*2);c.fill();}
  const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;
  map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(width/.08,length/.08);
- surface.map=map;surface.bumpMap=map;surface.bumpScale=material.thickness*.35;
+ surface.map=map;
+ // Keep the print out of the height field. A repeat unit has its own
+ // physical pitch and follows the original, uncut UV coordinates.
+ const repeat=construction?.repeat,counts=construction?.threadsPerMetre;
+ if(repeat?.length&&counts){
+   const rows=repeat.length,cols=repeat[0].length;
+   const h=canvas.cloneNode();h.width=cols*16;h.height=rows*16;
+   const ctx=h.getContext('2d');
+   for(let j=0;j<rows;j++)for(let i=0;i<cols;i++)for(let k=0;k<16;k++){
+     const z=Math.round(240*Math.sin(Math.PI*(k+.5)/16));
+     ctx.fillStyle='rgb('+z+','+z+','+z+')';
+     if(repeat[j][i])ctx.fillRect(i*16+k,j*16,1,16);
+     else ctx.fillRect(i*16,j*16+k,16,1);
+   }
+   const bump=new T.CanvasTexture(h);
+   bump.wrapS=bump.wrapT=T.RepeatWrapping;bump.repeat.set(width*counts[0]/cols,length*counts[1]/rows);
+   surface.bumpMap=bump;surface.bumpScale=construction.surfaceRoughnessM??material.thickness*.25;
+ }
  return surface;
 }
 function toolVisual(t){
@@ -67,11 +85,11 @@ function toolVisual(t){
  return group;
 }
 function release(o){
- o.removeFromParent();o.traverse(n=>{n.geometry?.dispose();n.material?.map?.dispose();n.material?.dispose();});
+ o.removeFromParent();o.traverse(n=>{n.geometry?.dispose();n.material?.map?.dispose();n.material?.bumpMap?.dispose();n.material?.dispose();});
 }
 export function textileController(root,catalog,items){
  const layer=new T.Group();layer.name='Workroom';const views=new Map();
- let shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
+ let previousJoints,shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
  function render(){
    const present=new Set();
    function item(row,create,stamp=''){
@@ -113,7 +131,7 @@ export function textileController(root,catalog,items){
    layer.updateWorldMatrix(true,true);
  }
  return {
-   layer,awake:()=>!!shop&&(rest<10||!!pointer||!!Object.keys(shop.holds).length),
+   layer,awake:()=>!!shop&&(rest<45||!!pointer||!!Object.keys(shop.holds).length),
    get shop(){return shop;},
    input(command,camera,scene){
      if(!shop)return false;
@@ -141,39 +159,43 @@ export function textileController(root,catalog,items){
      if(!saved){if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
      if(!layer.parent)root.add(layer);
      if(!shop||shop.epoch!==saved.epoch||!authority&&saved.seq!==shop.seq||authority&&saved.seq>shop.seq){
-       shop=new Workshop(saved);pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
+       shop=new Workshop(saved);previousJoints=null;pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
      }
-     if(!authority)return;
+     if(!authority){previousJoints=null;return;}
      const cmd=state.textileOperation,pose=rig?.()||{};pose.yaw=state.yaw||0;
-     const sig=JSON.stringify([pose.joints,state.objects,state.outfit,state.quiltSurface?.seq]);
+     const sig=JSON.stringify([pose.joints,pose.pads,state.objects,state.outfit,state.quiltSurface?.seq]);
      if(sig!==signature||cmd||pointer||Object.keys(shop.holds).length)rest=0;signature=sig;
      carry+=Math.max(0,Math.min(.18,wall-last));last=wall;
-     if(rest>=10){carry=0;return;}
+     if(rest>=45){carry=0;return;}
      if(carry<H)return;
      const shapeStart=performance.now();
-     const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items);
+     const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items,previousJoints);
      if(pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
      const quilt=state.quiltSurface?.positions;
      if(quilt){
        const cover=garmentSurface(add=>{for(let i=0;i<quilt.length;i+=3)add(quilt[i]/1000,quilt[i+1]/1000,quilt[i+2]/1000);});
        cover.id='quilt';shapes.push(cover);
      }
-     const solveStart=performance.now();let steps=0;
+     const solveStart=performance.now(),count=Math.floor(carry/H);let steps=0;
      while(carry>=H){
        steps++;
-       shop.step(pose,shapes,cmd,state.textileProgress??state.progress,state.actionId||'');
+       shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'');
        carry-=H;
      }
+     previousJoints=pose.joints&&structuredClone(pose.joints);
      const syncStart=performance.now();
-     const moving=shop.meshes.some(m=>m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>4e-8))||shop.tools.some(t=>Math.abs(t.vy)>.001);
-     rest=moving||cmd||pointer?0:rest+1;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
+     // Sleep only below numerical noise on supported pieces. No velocity
+     // edits. A prescribed motion or active relaxation always wakes the solve.
+     const moving=shop.meshes.some(m=>!Object.keys(m.contacts).length||
+       m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>1e-18))||shop.tools.some(t=>Math.abs(t.vy)>.001);
+     rest=moving||cmd||pointer||pose.garmentSurface||shop.seams.length||Object.keys(shop.holds).length?0:rest+steps;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
      this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps};
    },
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch)return;
-     if(now-lastSent<250&&!shop.done&&rest<10)return;
+     if(now-lastSent<250&&!shop.done&&rest<45)return;
      lastSent=now;
-     return {revision:state.roomRevision,state:shop.snapshot(),settled:rest>=10};
+     return {revision:state.roomRevision,state:shop.snapshot(),settled:rest>=45};
    },
    ack(epoch,seq){if(shop?.epoch===epoch&&shop.seq===seq)dirty=false;}
  };

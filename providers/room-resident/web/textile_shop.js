@@ -84,12 +84,20 @@ export class Workshop{
    // A single piercing joins adjacent layers in depth order. Reserve
    // the entire thread path first so a short spool cannot half-commit.
    layers.sort((a,b)=>b.near[1]-a.near[1]);
-   const length=layers.slice(1).reduce((sum,b,i)=>sum+V(...layers[i].near).distanceTo(V(...b.near)),.004);
+   // Account for the run from the last puncture on the same material.
+   const prev=this.seams.findLast(s=>s.tool===t.id&&s.a.id===layers[0].id);
+   const spacing=prev?Math.hypot(...layers[0].uv.map((u,i)=>u-prev.a.uv[i])):0;
+   const length=spacing+layers.slice(1).reduce((sum,b,i)=>sum+V(...layers[i].near).distanceTo(V(...b.near)),.004);
    if(!clip&&!(t.thread>=length))return false;
    if(!clip)t.thread-=length;
    for(let i=1;i<layers.length;i++){
      const a=layers[i-1],b=layers[i];
      const seam={id:this.id('join'),a:{...a},b:{...b},kind:clip?'clip':'stitch',tool:t.id,slack:clip?.002:.001,color:t.threadColor||'#e7d6c3'};
+     // Nominal thread EA and breaking load, awaiting spool measurements.
+     seam.spacingM=spacing;
+     seam.stiffnessNPerM=clip?1600:(t.threadAxialN??4)/Math.max(.003,length);
+     seam.strengthN=clip?6:(t.threadStrengthN??12);
+     seam.slack=Math.max(seam.slack,(this.piece(a.id).material.thickness+this.piece(b.id).material.thickness)/2);
      this.seams.push(seam);this.record(seam.kind,{id:seam.id,pieces:[a.id,b.id]});
    }
    return true;
@@ -188,7 +196,13 @@ export class Workshop{
            this.lastReading={hand:side,padGap:pads.gap,pressure,peakPressure:this.peak,tool:tool.id};
          }
        }
-     }else handles.push({...r,goal});
+     }else{
+       // Assumed pad stiffness (N/m). Losing opposed contact removes
+       // traction even if the action planner still wants to hold.
+       const shell=constraints(this.piece(r.id)),indent=Math.max(0,.04+shell.mat.thickness-pads.gap);
+       const capacityN=2*shell.r.staticFriction*180*indent;
+       handles.push({...r,goal,side,capacityN});
+     }
    }
    if(this.viewer){
      const t=this.tool(this.viewer.id);
@@ -214,9 +228,12 @@ export class Workshop{
      }
      shapes.push(...toolShapes(t));
    }
-   for(const pad of Object.values(pose.pads||{}))for(const point of [pad.thumb,pad.index]){
-     const v=V(...point);shapes.push(capsule('finger',v,v,.001));
+   for(const [side,pad] of Object.entries(pose.pads||{}))for(const key of ['thumb','index']){
+     if(!pad[key])continue;
+     const v=V(...pad[key]),old=V(...(this.lastPads?.[side]?.[key]??pad[key]));
+     shapes.push(capsule('finger',v,v,.001,old,old));
    }
+   this.lastPads=structuredClone(pose.pads);
    if(active&&progress>=.65&&['wear_textile','remove_textile'].includes(cmd.action)){
      const r=this.holds[hand],m=this.piece(cmd.id),joint=pose.joints?.[cmd.joint];
      if(r&&r.id===cmd.id&&m){
@@ -235,7 +252,22 @@ export class Workshop{
        handles.push({id:m.id,uv:a.uv,goal:offset.applyAxisAngle(up,pose.yaw).add(V(...xyz))});
      }
    }
-   stepCloth(this.meshes,shapes,this.seams,handles);
+   const integration=stepCloth(this.meshes,shapes,this.seams,handles);
+   this.seams=this.seams.filter(s=>{
+     if(!(s.forceEstimateN>s.strengthN))return true;
+     this.record('join failed',{id:s.id,forceEstimateN:s.forceEstimateN,strengthN:s.strengthN});
+     return false;
+   });
+   for(const h of handles)if(h.side&&touches[h.side]){
+     const {side,slipM,forceEstimateN}=h;
+     Object.assign(touches[side],{slipM,forceEstimateN,uncertainty:'constraint reaction with assumed pad stiffness'});
+     const final=this.point(h);
+     if(!opposed(padReading(pose.pads?.[side]),final,.002)){
+       delete this.holds[side];touches[side].lost=true;
+       this.record('lost contact',{id:h.id,hand:side});
+       if(hand===side&&['move_textile','take_textile'].includes(cmd?.action))this.changed=false;
+     }
+   }
    for(const r of Object.values(this.holds))if(r.uv)r.near=this.point(r)?.toArray();
    if(active&&cmd.action==='move_textile'&&this.holds[hand]?.id===cmd.id){
      const r=this.holds[hand];
@@ -243,7 +275,7 @@ export class Workshop{
      if(progress>=.997)r.intent=this.changed?cmd.goal:r.at;
    }
    if(cmd&&progress>=.997)this.done=true;
-   this.observation={op,touches,reading:this.lastReading,complete:!!this.done,effect:!!this.changed,
+   this.observation={op,touches,integration,reading:this.lastReading,complete:!!this.done,effect:!!this.changed,
      shoulders:Object.fromEntries(Object.entries(pose.joints||{}).filter(([k])=>k.startsWith('UpperArm')))};
  }
 }

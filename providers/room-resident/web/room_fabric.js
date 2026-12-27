@@ -1,9 +1,16 @@
 // Detached cloth in room metres. Material coordinates survive every fold.
 // There are no attitude, bed-anchor or rest-position springs.
 import * as T from 'three';
+import {PRESETS,resolveMaterial} from './textile_presets.js';
+import {projectCapsules,softContacts} from './textile_contact.js';
+import {edgesOf} from './textile_mesh.js';
+import {makeShell,beginShell,solveShell,endShell} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+// Rest is evaluated per physics step. These numerical tolerances are tied
+// to the millimetre replay quantization, not to the display frame rate.
+const REST_STEPS=12,MAX_DRIFT=.00025,PEAK_SPEED=.010,RMS_SPEED=.001;
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
 const ri=(i,j)=>j*COLS+i;
 // Shared authored material grid, including the fringe and hanging sides.
@@ -16,6 +23,23 @@ function weights(uv){
   return [[ri(i,j),(1-a)*(1-b)],[ri(i+1,j),a*(1-b)],[ri(i,j+1),(1-a)*b],[ri(i+1,j+1),a*b]];
 }
 const blend=(p,w)=>w.reduce((v,[i,k])=>v.addScaledVector(p[i],k),V());
+// Reuse the exact diagonal used to bind visible trim to the grid. The
+// authoring file contains a draped surface and no flat cutting pattern.
+// Estimate each material interval from its median arc across grid lines.
+function intervals(cols,rows,at){
+ const line=[0];
+ for(let i=1;i<cols;i++){
+   const arcs=Array.from({length:rows},(_,j)=>rest[at(i,j)].distanceTo(rest[at(i-1,j)])).sort((a,b)=>a-b);
+   line.push(line[i-1]+arcs[rows>>1]);
+ }
+ return line;
+}
+const warp=intervals(COLS,ROWS,ri),weft=intervals(ROWS,COLS,(i,j)=>ri(j,i));
+const sheetUV=rest.map((_,i)=>[warp[i%COLS],weft[i/COLS|0]]),sheetFaces=[];
+for(let j=0;j<ROWS-1;j++)for(let i=0;i<COLS-1;i++){
+ const x=ri(i,j);sheetFaces.push([x,x+1,x+COLS],[x+COLS+1,x+COLS,x+1]);
+}
+const sheetEdges=edgesOf(sheetFaces);
 const links=[];
 for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)
  for(const [di,dj,k] of [[1,0,.94],[0,1,.94],[1,1,.64],[-1,1,.64],[2,0,.05],[0,2,.05]]){
@@ -23,8 +47,15 @@ for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)
    const a=ri(i,j),b=ri(i+di,j+dj);links.push([a,b,rest[a].distanceTo(rest[b]),k]);
  }
 export class Sheet {
- constructor(points=initialSheet(),prior){
+ // Original saves retain non-planar authored link lengths. Reconstructing a
+ // flat metric from this draped pose alone creates severe prestress. Use the
+ // common shell only when a pattern in metres is actually supplied.
+ constructor(points=initialSheet(),prior,material=PRESETS.quilt,patternUV=null){
+   this.material=resolveMaterial(material);this.faces=sheetFaces;this.uv=patternUV??sheetUV;this.id='quilt';
    this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.viewerGrip=null;this.contacts={};this.contactNodes=new Set();this.scratch=V();
+   this.shell=patternUV?makeShell(this,this.material):null;
+   this.constraints=this.shell??{edges:sheetEdges,inv:rest.map(()=>1/(this.material.density*warp.at(-1)*weft.at(-1)/N))};
+   this.mark=(i,id)=>this.touch(i,id);
  }
  at(uv){return blend(this.p,weights(uv));}
  grab(uv,actualHand){
@@ -33,8 +64,9 @@ export class Sheet {
  }
  step(colliders,hand){
    const delta=this.scratch,norm=V(),tangent=V(),beforeProjection=V(); this.contacts={}; this.contactNodes.clear();
+   const {drag,staticFriction,kineticFriction}=this.material.response,decay=Math.exp(-drag*H);
    for(let i=0;i<N;i++){
-     const p=this.p[i],old=this.prev[i];delta.subVectors(p,old).multiplyScalar(.974);
+     const p=this.p[i],old=this.prev[i];delta.subVectors(p,old).multiplyScalar(decay);
      old.copy(p);p.add(delta);p.y-=9.81*H*H;
    }
    // Broad phase includes rest, predicted and previous positions and the actual grip trajectory.
@@ -50,56 +82,67 @@ export class Sheet {
    const handles=[];
    if(goal)handles.push({w:grip.w,goal});
    if(this.viewerGrip)handles.push(this.viewerGrip);
+   const inv=this.constraints.inv;
+   if(this.shell)beginShell(this.shell,H);
    for(let n=0;n<5;n++){
-     for(const [a,b,len,k] of links){
+     if(this.shell)solveShell(this.shell,H);
+     else for(const [a,b,len,k] of links){
        const A=this.p[a],B=this.p[b];delta.subVectors(B,A);
        const d=delta.length();if(d<1e-8)continue;
        delta.multiplyScalar(.5*k*(d-len)/d);A.add(delta);B.sub(delta);
      }
      for(const {w,goal} of handles){
-       const dp=goal.clone().sub(blend(this.p,w)),sum=w.reduce((s,[,k])=>s+k*k,0);
-       for(const [i,k] of w)this.p[i].addScaledVector(dp,.94*k/sum);
+       const dp=goal.clone().sub(blend(this.p,w)),sum=w.reduce((s,[i,k])=>s+(this.shell?inv[i]:1)*k*k,0);
+       for(const [i,k] of w)this.p[i].addScaledVector(dp,.94*(this.shell?inv[i]:1)*k/sum);
      }
      if(n===2||n===4)this.selfContact();
+     // A support reaction must feed the next stretch pass. Delaying all
+     // capsule corrections until the end can trap excess length in a fold.
+     this.capsuleContact=projectCapsules(this,colliders,this.constraints.inv,H,this.mark);
      for(let i=0;i<N;i++){
        const p=this.p[i],old=this.prev[i];
-       if(p.y<SKIN){p.y=SKIN;this.touch(i,'floor');}
+       const gap=this.material.thickness*.5-p.y;
+       if(gap>0){
+         p.y+=gap;this.touch(i,'floor');
+         tangent.subVectors(p,old);tangent.y=0;
+         const slide=tangent.length();
+         if(slide>0)p.addScaledVector(tangent,slide<=staticFriction*gap?-1:-kineticFriction*gap/slide);
+       }
        for(const shape of colliders){
-         if(shape.bounds&&!intersectsSegmentBox(shape.bounds,p,old))continue;
+         if(shape.segment||shape.bounds&&!intersectsSegmentBox(shape.bounds,p,old))continue;
          beforeProjection.copy(p);
          if(shape.project(p,old)){
            this.touch(i,shape.id);
            norm.subVectors(p,beforeProjection);const depth=norm.length();if(depth<1e-10)continue;
            norm.multiplyScalar(1/depth);tangent.subVectors(p,old);tangent.addScaledVector(norm,-tangent.dot(norm));
-           const len=tangent.length();if(len>1e-8)p.addScaledVector(tangent,-Math.min(1,.64*depth/len));
+           const len=tangent.length();if(len>1e-8)p.addScaledVector(tangent,len<=staticFriction*depth?-1:-kineticFriction*depth/len);
          }
        }
      }
    }
-   // Tangential contact friction, not an attraction towards the authored bed.
-   for(const i of this.contactNodes)this.prev[i].lerp(this.p[i],.65);
+   if(this.shell)endShell(this.shell,H);
  }
  touch(i,id){this.contactNodes.add(i);(this.contacts[id]??=new Set()).add(i);}
- selfContact(){
-   const bins=new Map(),cell=.035,dist=.020,d=this.scratch;
+ quiet(origin){
+   if(!this.contactNodes.size||this.grip||this.viewerGrip||
+      this.selfReport?.uncertain||this.capsuleContact?.uncertain)return false;
+   let sum=0;
    for(let i=0;i<N;i++){
-     const a=this.p[i],x=Math.floor(a.x/cell),y=Math.floor(a.y/cell),z=Math.floor(a.z/cell);
-     for(let u=x-1;u<=x+1;u++)for(let v=y-1;v<=y+1;v++)for(let w=z-1;w<=z+1;w++){
-       for(const j of bins.get(u+','+v+','+w)||[]){
-         if(Math.abs(i%COLS-j%COLS)<=1&&Math.abs((i/COLS|0)-(j/COLS|0))<=1)continue;
-         const b=this.p[j];d.subVectors(a,b);const len=d.length();if(len<=1e-7||len>=dist)continue;
-         d.multiplyScalar((dist-len)*.5/len);a.add(d);b.sub(d);
-       }
-     }
-     const key=x+','+y+','+z;let bin=bins.get(key);if(!bin)bins.set(key,bin=[]);bin.push(i);
+     const d2=this.p[i].distanceToSquared(this.prev[i]);
+     if(d2>(PEAK_SPEED*H)**2||this.p[i].distanceToSquared(origin[i])>MAX_DRIFT**2)return false;
+     sum+=d2;
    }
+   return sum<=N*(RMS_SPEED*H)**2;
+ }
+ selfContact(){
+   this.selfReport=softContacts([this],()=>this.constraints,H);
  }
 }
-export function capsule(id,a,b,r){
+export function capsule(id,a,b,r,oldA=a,oldB=b){
  const axis=b.clone().sub(a),len=axis.lengthSq(),q=V(),delta=V(),R=r+SKIN,vel=V(),probe=V();
  const near=(p)=>{q.copy(axis).multiplyScalar(len?clamp(delta.subVectors(p,a).dot(axis)/len):0).add(a);return delta.subVectors(p,q).length();};
- const bounds=new T.Box3().setFromPoints([a,b]).expandByScalar(R+.00003);
- return {id,bounds,project(p,prev){
+ const bounds=new T.Box3().setFromPoints([a,b,oldA,oldB]).expandByScalar(R+.00003);
+ return {id,bounds,segment:{a,b,r,oldA,oldB},project(p,prev){
    const length=vel.subVectors(p,prev).length(),oldDist=near(prev);
    // Start-side is authoritative even if a fast pull ends *inside* the
    // opposite half rather than entirely beyond it.
@@ -202,7 +245,20 @@ export function authoredCollider(id,pivot,parts){
  }}.refresh();
 }
 const softBed=k=>k==='bed'||k==='mattress'||k==='pillow'||k.startsWith('pillow_');
-export function collisionShapes(catalog,poses,joints={},items=null){
+// A renderer can deliver multiple physics steps at once. Sweep each bone
+// across only its own subinterval, never replay the same impulse per step.
+export function interpolateCapsules(shapes,from,to){
+ if(from===0&&to===1)return shapes;
+ return shapes.map(shape=>{
+   if(!shape.segment)return shape;
+   const {a,b,oldA,oldB,r}=shape.segment;
+   if(a.equals(oldA)&&b.equals(oldB))return shape;
+   return capsule(shape.id,oldA.clone().lerp(a,to),oldB.clone().lerp(b,to),r,
+     oldA.clone().lerp(a,from),oldB.clone().lerp(b,from));
+ });
+}
+export function collisionShapes(catalog,poses,joints={},items=null,previousJoints=null){
+ const prior=name=>previousJoints?.[name]?V(...previousJoints[name]):undefined;
  const list=[];
  for(const [key,def] of Object.entries(catalog)){
    if(key==='quilt')continue;
@@ -218,9 +274,9 @@ export function collisionShapes(catalog,poses,joints={},items=null){
  for(const [a,b,r] of [['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
                       ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],
                       ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],['UpperArm'+s,'Forearm'+s,.056],['Forearm'+s,'Hand'+s,.044]])]){
-   if(joints[a]&&joints[b])list.push(capsule('resident',V(...joints[a]),V(...joints[b]),r));
+   if(joints[a]&&joints[b])list.push(capsule('resident',V(...joints[a]),V(...joints[b]),r,prior(a),prior(b)));
  }
- if(joints.Head)list.push(capsule('resident',V(...joints.Head),V(...(joints.Nose||joints.Head)),.11));
+ if(joints.Head)list.push(capsule('resident',V(...joints.Head),V(...(joints.Nose||joints.Head)),.11,prior('Head'),prior(joints.Nose?'Nose':'Head')));
  return list;
 }
 // Binding after geometry packing preserves the actual authored stripes, piping,
@@ -229,8 +285,7 @@ export function bindFabric(mesh,pivot,base){
  const geo=mesh.geometry,a=geo.attributes.position,original=a.array.slice(),inv=new T.Matrix4(),tmp=V(),p=V(),tri=new T.Triangle(),bindings=[];
  mesh.updateWorldMatrix(true,false);
  const authored=new T.Matrix4().makeTranslation(...base).multiply(pivot.matrixWorld.clone().invert()).multiply(mesh.matrixWorld);
- const triangles=[];for(let j=0;j<ROWS-1;j++)for(let i=0;i<COLS-1;i++){let x=ri(i,j);triangles.push([x,x+1,x+COLS],[x+COLS+1,x+COLS,x+1]);}
- const projection=triangles.map(ids=>({ids,t:new T.Triangle(rest[ids[0]],rest[ids[1]],rest[ids[2]])}));
+ const projection=sheetFaces.map(ids=>({ids,t:new T.Triangle(rest[ids[0]],rest[ids[1]],rest[ids[2]])}));
  const cache=new Map();
  for(let i=0;i<a.count;i++){
    p.fromBufferAttribute(a,i).applyMatrix4(authored);const key=p.x+','+p.y+','+p.z;
@@ -311,7 +366,7 @@ function visiblePick(command,camera,scene,radius,pivot){
 }
 export function quiltController(pivot,catalog,items){
  pivot.userData.roomFabric=true;
- let current=null,viewerOnly=false,viewer=null,reportedAwake=false;
+ let previousJoints,restOrigin=initialSheet(),current=null,viewerOnly=false,viewer=null,reportedAwake=false;
  let contactDiagnostic=null;
  let reached=false,cloth=null,bindings=null,lastClock=null,carry=0,seq=0,lastPacket=null,lastReportAt=-Infinity,lastCmd='',attempt=false,outcome='',gripHand=null,resting=0,signature='',lastMarker='',changed=false;
  const material=uv=>[clamp(uv[0]),clamp(uv[1])];
@@ -335,12 +390,12 @@ export function quiltController(pivot,catalog,items){
    return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
      operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
-     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=12,
+     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=REST_STEPS,
      ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
  }
  return {
  viewerHeld(){return !!viewer;},
- viewerActive(){return viewerOnly&&(!!viewer||resting<12);},
+ viewerActive(){return viewerOnly&&(!!viewer||resting<REST_STEPS);},
  input(command,camera,scene,radius){
    const {id,phase,x,y}=command||{};
    if(id==null||viewer&&viewer.id!==id)return false;
@@ -372,7 +427,7 @@ export function quiltController(pivot,catalog,items){
    const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
    if(!authority&&!this.viewerActive()){
      const mark=saved&&[saved.revision,saved.seq,saved.operationId].join(':');
-     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
+     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;previousJoints=null;resting=0;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
      return;
    }
    initialize(state);
@@ -416,11 +471,11 @@ export function quiltController(pivot,catalog,items){
      return ok;
    };
    const nearby=pose.joints?.Pelvis&&cloth.p.some(p=>Math.hypot(p.x-pose.joints.Pelvis[0],p.z-pose.joints.Pelvis[2])<1.4);
-   const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*150)).join(',')+'|'+
+   const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*1000)).join(',')+'|'+
       JSON.stringify(state.objects||{});
    const key=poseSig+'|'+(nearby?state.outfit:'');
    if(signature!==key)resting=0; // keep awake across the next fixed step after a furniture move
-   const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<12;signature=key;
+   const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<REST_STEPS;signature=key;
    if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);lastClock=wall;
    if(!needs){carry=0;return;}
    if(action==='carry_fabric'){
@@ -440,14 +495,19 @@ export function quiltController(pivot,catalog,items){
    if(cloth.grip&&!hand&&cmd&&progress>=.99){outcome='lost-contact';attempt=true;cloth.grip=null;gripHand=null;}
    const poses={};for(const [k,item] of items){if(!softBed(k))continue;
      const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
-   const shapes=collisionShapes(catalog,poses,pose.joints,items);
+   const shapes=collisionShapes(catalog,poses,pose.joints,items,previousJoints);
    if(nearby&&pose.garmentSurface){const shell=garmentSurface(pose.garmentSurface);if(shell.samples)shapes.push(shell);}
-   let simulated=false;while(carry>=H){cloth.step(shapes,hand);carry-=H;simulated=true;}
+   const count=Math.floor(carry/H),simulated=count>0;
+   for(let step=0;step<count;step++){
+     if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
+     cloth.step(interpolateCapsules(shapes,step/count,(step+1)/count),hand);
+     resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
+   }
+   carry-=count*H;
+   if(simulated)previousJoints=pose.joints&&structuredClone(pose.joints);
    if(simulated||attempt){
-     let speed=0;for(let i=0;i<N;i++)speed=Math.max(speed,cloth.p[i].distanceToSquared(cloth.prev[i]));
-     resting=speed<.000002?resting+1:0;
      apply(cloth.p);
-     const awake=!!viewer||!!cloth.grip||resting<12;
+     const awake=!!viewer||!!cloth.grip||resting<REST_STEPS;
      if(authority&&(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose.joints);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
@@ -456,7 +516,7 @@ export function quiltController(pivot,catalog,items){
  pending(){return changed?lastPacket:null;},
  acknowledge(seq){if(seq===lastPacket?.seq)changed=false;},
  read(){if(!changed||!lastPacket)return null;changed=false;return lastPacket;},
- awake(){return !cloth||!!cloth.grip||!!viewer||resting<12;},
+ awake(){return !cloth||!!cloth.grip||!!viewer||resting<REST_STEPS;},
  state(){return cloth;}
  };
 }

@@ -1,0 +1,78 @@
+# Qualification of pretrained textile dynamics
+
+**No learned update is enabled.** The solver remains local and authoritative. Both upstream demos have concrete blockers. This checkout includes reproducible preflight, an opt-in runner for the official examples, and offline comparison against the Room's solved workshop trajectories. It contains no external model, automatic download, device rental or training job.
+
+## Source, assets and licensing
+
+Inspected on 26 December 2026. Both pinned git checkouts were read directly. The code licenses below refer to the repositories. No separate grant covering the external archives was found in the repositories. Check the archive and obtain any necessary model and dataset permissions before use or redistribution.
+
+| Source | Official demo | Assets |
+| --- | --- | --- |
+| [HOOD 9bc1076](https://github.com/Dolorousrtur/HOOD/tree/9bc1076195979ac6c027fdd729c6e960cad62f2a), [MIT](https://github.com/Dolorousrtur/HOOD/blob/9bc1076195979ac6c027fdd729c6e960cad62f2a/LICENSE) | `Inference_from_any_pose.ipynb` with the shipped mesh config, T-shirt, `postcvpr.pth`. The README also lists `cvpr_submission.pth`, `fine15.pth` and `fine48.pth`. | [hood_data.zip](https://drive.google.com/file/d/1RdA4L6Fy50VsKZ8k7ySp5ps5YtWoHSgs/view), 604,239,517 bytes. The [actual loader](https://github.com/Dolorousrtur/HOOD/blob/9bc1076195979ac6c027fdd729c6e960cad62f2a/datasets/from_any_pose.py) also opens the configured female [SMPL](https://smpl.is.tue.mpg.de/modellicense.html) model, even with mesh inputs. That model has separate academic-use terms. |
+| [ContourCraft d606432](https://github.com/Dolorousrtur/ContourCraft/tree/d606432c2f7e96b05664e6a4ffb9d1cb98705baf), [MIT](https://github.com/Dolorousrtur/ContourCraft/blob/d606432c2f7e96b05664e6a4ffb9d1cb98705baf/LICENSE) | `Inference_from_mesh_sequence.ipynb`, skirt with its authored pins, `contourcraft.pth`. [INSTALL](https://github.com/Dolorousrtur/ContourCraft/blob/d606432c2f7e96b05664e6a4ffb9d1cb98705baf/INSTALL.md) also lists `hood_cvpr.pth` and `hood_final.pth`. | [ccraft_data.zip](https://drive.google.com/file/d/1NfxAeaC2va8TWMjiO_gbAcVPnZ8BYFPD/view), 883,651,710 bytes. Its mesh loader skips body model construction. [CCCollisions](https://github.com/Dolorousrtur/CCCollisions) says the [torch-mesh-isect license](https://github.com/vchoutas/torch-mesh-isect/blob/master/LICENSE) applies. That license restricts use to noncommercial scientific research. |
+
+Drive returned both archive names, lengths and SHA-256 digests, pinned in `benchmarks/learned_textiles.py`. The connector refused both transfers over its 256 MiB limit and Drive could neither preview nor scan the archives. The individual checkpoints and any terms inside the archives remain unverified. Source and archive metadata verification alone cannot establish permission to package the weights.
+
+The supplied Linux environments use Python 3.10. HOOD pins PyTorch 2.0.1 with CUDA 11.7, PyTorch3D 0.7.4 and PyG. ContourCraft pins PyTorch 2.5.1 with CUDA 12.4 and PyG 2.4.0, plus PyTorch3D, Warp, cuDF, cuGraph and the compiled CUDA collision extension. Both configs target `cuda:0`. An Apple M2 lacks an NVIDIA CUDA device. Enabling Metal in PyTorch would still leave the compiled CUDA graph and collision operations unresolved. A separate compatible NVIDIA host is the shortest test path. No machine was rented.
+
+## Running the reference demos
+
+Use isolated environments from each project's installation instructions, the pinned clean repository, trusted and licensed local inputs and a disposable working directory. From the Room source tree run either preflight independently. Add `--run` only for a trusted setup. The tool checks the snapshot, selected files, major imports and CUDA and returns status 2 with null measurements on blockers. It cannot establish license entitlement. The original demos load executable pickle data.
+
+```sh
+python3 benchmarks/learned_textiles.py hood --repo "$HOOD_PROJECT" --archive "$HOOD_ZIP" --smpl "$SMPL_FEMALE"
+python3 benchmarks/learned_textiles.py contourcraft --repo "$CCRAFT_PROJECT" --archive "$CCRAFT_ZIP"
+PYTHONPATH=.:tests python3 -m unittest test_learned_textiles
+```
+
+The runner compiles the pinned example cells and executes the authors' model calls unchanged. The checkout's HOOD configuration already selects the mesh example. Its repeated notebook block points at an author's local drive, so the runner uses the equivalent earlier load and rollout cells that read the configured data root. It supplies paths in memory, stages only required files and discards outputs after measurement. It seeds random material sampling, synchronizes CUDA, separates setup from sample loading through output serialization and reports PyTorch peak allocation, actual material values and predicted steps. ContourCraft's two input history states do not count as predictions. Its collision counts come from the demo's cloth triangle detector. They omit body penetration depth. Repeat in fresh processes and retain each timing. These two examples have different geometry and workloads.
+
+On Linux x86-64 with Python 3.12.16 both clean source checks and cell compilations succeeded. Both requested runs exited 2 before inference. PyTorch, PyTorch3D, PyG, CUDA and model inputs were unavailable. No official or hybrid timings, tactile validity, speedup or training estimate can be inferred.
+
+## Matched Room trajectories
+
+```sh
+node benchmarks/learned_rollout.mjs capture cotton sphere 90 .04 > native.jsonl
+node benchmarks/learned_rollout.mjs summary native.jsonl
+node benchmarks/learned_rollout.mjs convergence cotton
+node benchmarks/learned_rollout.mjs compare native.jsonl candidate.jsonl
+```
+
+Use any preset, `drop`, `sphere`, `cut` or `layers`, the count of 45 Hz steps and material grid pitch in metres. The first line stores the initial state. Each subsequent JSON line records experiment settings, frame index, elapsed step milliseconds and the full workshop snapshot. The cut occurs before the first dynamics step. Time includes any cut, excludes scene drawing and offline snapshot export. Capture contains no private avatar data. Keep inputs and initial state identical for the candidate run. Record all transfer, inference and mechanical correction inside its step timing. The final comparison requires an independently produced Room trace. The official demos do not use those inputs.
+
+The comparison matches identities across reordered pieces and requires identical material, UVs, faces, revisions and time. It computes mass-weighted RMS position and velocity errors, largest edge strain difference, contact and grip disagreements and support-force estimate discrepancies where available. It recomputes shell, kinetic and gravitational energy, floor clearance, and sphere depth at the closest point of every triangle. Peak energy gain is relative to the release state in these passive scenes. Trace size describes verbose JSON storage. It says nothing about available network bandwidth. Unknown or failed runs cannot qualify for production. Diagnostics printed by the tool establish no physical acceptance tolerance.
+
+## Solver experiments before considering supervision
+
+The sphere case releases a flat 300 × 240 mm panel at 170 mm above the floor, centred horizontally over a sphere of radius 55 mm, centre height 50 mm. The default 40 mm maximum pitch gives 63 vertices. The assumed cotton swatch weighs 11.52 g and starts with 19.212 mJ of gravitational energy. The following fixed-step sweep covered 2/3 second each, disabling retries. Every substep is included, including the release state for peak energy.
+
+| Substeps per 1/45 s | Iterations | Peak total energy (mJ) | Largest axial extension | Max sphere penetration (mm) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 6 | 58,885 | 83.7% | 1.722 |
+| 1 | 24 | 11,461 | 48.3% | 0.830 |
+| 2 | 6 | 1,566 | 26.1% | 0.165 |
+| 4 | 6 | 164.1 | 10.9% | 1.121 |
+| 8 | 6 | 54.87 | 6.32% | 0.437 |
+| 16 | 8 | 24.84 | 4.17% | 0.134 |
+| 32 | 8 | 19.21 | 1.75% | 0.032 |
+
+A separate instrumented run localized the energy error. At frame 6, pass 3, projecting the contacting triangles around the sphere raised membrane energy from 1.597 mJ to 2.306 J. The adjacent triangles could not accommodate that correction before the end of the step. At frame 10 the last projection raised membrane energy from 3.143 to 59.56 J, while kinetic energy decreased. Removing self-contact left the peak unchanged. Removing bending still produced 56.22 J. More iterations alone left a large error. Collision depth did not decrease monotonically with timestep.
+
+A development build with six binary retry levels was compared with `1dcf55f` on Linux x86-64, Node 24, 90 steps each, using the same input including the preset data. For the baseline, the previous dynamics read the legacy scalar fields and the new offline diagnostic read the resulting positions. The timings are single cold runs under concurrent load. They exclude draw, serialization and networking.
+
+| Swatch | Max sphere depth, old → adaptive (mm) | Mean workshop time, old → adaptive (ms/step) | Adaptive final kinetic energy (nJ) |
+| --- | ---: | ---: | ---: |
+| Cotton | 1.957 → 0.010 | 1.16 → 124.71 | 1.17 |
+| Jersey | 2.807 → 0.389 | 0.97 → 40.90 | 4.92 |
+
+Neither adaptive rollout exceeded release energy at the recorded frame boundaries. One cotton frame gained 0.179 µJ over its previous frame. The same build also completed 90-step free-drop, cut and two-layer traces for both fabrics. Final kinetic energy was below 1 pJ for each. No trained prediction participated. Running the [two fitted coupons](TEXTILE_MATERIALS.md) on the 40 mm sphere fixture for 15 frames gave worst depths of 0.0035 mm (plain) and 0.0076 mm (twill). There is no matching physical drape measurement.
+
+Mesh refinement exposed a remaining error. On the same cotton fixture at 15 frames, maximum penetration was 0.0135, 0.0101, 0.0080 and 0.0052 mm at 60, 40, 30 and 25 mm requested pitch respectively. The finest mesh exceeded release energy by 0.553 mJ (2.88%) at six retry levels. In an otherwise identical isolated run, seven levels reduced the peak depth to 0.0039 mm with no sampled energy increase. Time rose from 1.82 to 2.21 s for 15 steps. The observed effects depend on the tested refinement policy. Retest the shipped configuration and moving, gripped and sewn cases before using trajectories as training targets.
+
+## What would justify adaptation
+
+1. Reproduce the official unmodified baseline first. [HOOD](https://arxiv.org/abs/2212.07242) propagates information over a mesh hierarchy. [ContourCraft](https://rtur.io/contourcraft/) adds cloth contact and intersection recovery. Both mesh examples use 30 Hz regular steps, scalar Lamé coefficients, density and scalar bending. Neither directly consumes the Room's coupled material matrices and strain memory. Never compare a 30 Hz demo with a 45 Hz Room step as if their physical inputs matched.
+2. Once qualified, start from a frozen checkpoint. Keep posed native triangles, moving hands and tools. Cache per-piece connectivity until a cut, remesh or new join. Encode material-frame matrices, relaxed strain, reference geometry, current positions and velocities, nearby contact geometry, external loads, grips and seam constraints. Test coarse mechanical control with a learned fine residual. A small input projection and residual head would be the first adaptation to test if the frozen network fails. No data supports a training budget yet.
+3. Reject stale topology, missing material coverage, out-of-distribution strain, uncertain contacts or nonfinite results before correction. Compare the corrected result to the native path including seam extension, momentum, signed clearance, energy and independently measured tactile outcomes. Revert the whole step on any unmet tolerance. Learned motion must never create a hand receipt. Keep the local solver as sole state owner.
+4. Hold out entire material families, cut patterns and contact sequences. Include long idle rollouts and disturbances. Establish tolerances with repeated physical measurements and a numerically converged reference. Count graph construction, collision correction, fallback frequency, transfers and rendering. Scoring displacement alone cannot justify adoption.
+5. At 10,000 vertices, exchanging float32 XYZ position, velocity and returned displacement would already move 360 kB per step or 16.2 MB/s at 45 Hz, before colliders and protocol overhead. This arithmetic is a payload estimate. Actual spare capacity, latency, cost and bandwidth remain unmeasured. Avoid a network round trip in the 22.22 ms contact loop until those measurements exist.

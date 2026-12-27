@@ -1,4 +1,6 @@
 import * as T from 'three';
+import {PRESETS} from './textile_presets.js';
+import {authoredTube,beginShell,solveShell,endShell} from './textile_shell.js';
 import {contactRasterizer,rasterCPU,cachedContact} from './compute_contact.js';
 import catalog from './objects.json' with {type:'json'};
 
@@ -40,6 +42,10 @@ export function outfitIdentities(key){
   if(key==='Short')return {top:'Pink',bottom:'Short'};
   if(['Pink','Blush','Berry','Stripe','Ivory','Sport','Studio'].includes(key))return {top:key,bottom:key};
   return null;
+}
+export function wardrobeMaterial(key,part){
+  const look=looks.get(outfitIdentities(key)?.[part]??key);
+  return PRESETS[look?.fabrics?.[part]]??PRESETS.wardrobe;
 }
 export function outfitSlots(key){
   const look=looks.get(key);
@@ -669,11 +675,13 @@ function retainCloth(sim,barrier){
     }
   }
 
-  return (contactFit=false,anchored=true,dt=0,reset=false)=>{
+  return (contactFit=false,anchored=true,dt=0,reset=false,upperKey,lowerKey)=>{
     if(reset)previousContact=new WeakMap();
     // Velocity belongs to the native material. Dissipate its residual
     // energy between integrations, leaving the active grasp unconstrained.
-    const drag=Math.exp(-dt*8);
+    // Retain the qualified native decay for the unclassified wardrobe.
+    // Catalog drag differences are in inverse seconds.
+    const contactRate=8-PRESETS.wardrobe.response.drag;
     chest.fromArray(skel.boneMatrices,32); // chest bind-to-posed transform
     for(const [key,{p}] of contact15.live){
       const pants=key==='pants'?weave.pants?.current:null;
@@ -684,6 +692,8 @@ function retainCloth(sim,barrier){
       if(!v||p.length!==v.length)continue;
       if(!sim.fabric.wind&&!contact15.reaching&&!contact15.pointer&&
           !contact15.holds?.L&&!contact15.holds?.R){
+        const fabric=pants?wardrobeMaterial(lowerKey,'bottom'):wardrobeMaterial(upperKey,'top');
+        const drag=Math.exp(-dt*(contactRate+fabric.response.drag));
         for(let i=0;i<v.length;i++)v[i]*=drag;
       }
       let delta;
@@ -1079,7 +1089,7 @@ export function garmentControls(kit,sim){
       barrier?.prepare();
       complete();
       function complete(){
-        retain?.(tensileContact,anchored,dt,freshCloth);
+        retain?.(tensileContact,anchored,dt,freshCloth,upperKey,lowerKey);
         freshCloth=false;
         const m=state.motor;
         let checkGrip;
@@ -2096,14 +2106,8 @@ function skirtPanel(model,sim,tube){
   const item={o:tube.mesh,id:'open-skirt',cloth:true,freeWorld:new Float32Array(tube.mesh.geometry.attributes.position.count*3)};
   const bindings=new Map(),ink=new T.Color(),p=new Float32Array(n*3),v=new Float32Array(n*3),prior=new Float32Array(n*3),rest=new Float32Array(n*3);
   const q=vec(),a=vec(),b=vec(),center=vec(),correction=vec(),support=vec();
-  const edges=[],index=(r,c)=>3*(r*columns+(c+columns)%columns);
-  for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
-    const i=index(r,c);
-    edges.push([i,index(r,c+1),.85],[i,index(r,c+2),.10]);
-    if(r){edges.push([i,index(r-1,c),.90],[i,index(r-1,c+1),.32],[i,index(r-1,c-1),.32])}
-    if(r>1)edges.push([i,index(r-2,c),.10]);
-  }
-  let previousKey,previousFactors,lengths;
+  const index=(r,c)=>3*(r*columns+(c+columns)%columns);
+  let previousKey,previousFactors,shell;
   function sample(ring,c,live){
     const {a:aa,b:bb,weight}=ring[(c+columns)%columns];
     if(live)return a.fromBufferAttribute(aa.position,aa.index).lerp(b.fromBufferAttribute(bb.position,bb.index),weight);
@@ -2141,27 +2145,35 @@ function skirtPanel(model,sim,tube){
         else for(let j=0;j<3;j++)p[i+j]+= (rest[i+j]-restCenter.getComponent(j))*(factors[j]-before[j]);
       }
       v.fill(0);prior.set(p);previousFactors=factors.slice();
-      lengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
+      shell=authoredTube(rest,columns,rows,factors,unit,wardrobeMaterial(previousKey,'bottom'));
     }
-    if(!lengths.every(x=>Number.isFinite(x))||!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
-    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*8);
+    if(!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
+    if(!(dt>0))return;
+    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*shell.r.drag);
     const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
     for(let step=0;step<steps;step++){
       prior.set(p);
       for(let i=columns*3;i<p.length;i+=3){v[i]*=damp;v[i+1]=v[i+1]*damp-gravity*h;v[i+2]*=damp;for(let j=0;j<3;j++)p[i+j]+=v[i+j]*h}
       for(let c=0;c<columns;c++)sample(rings[0],c,true).divideScalar(unit).toArray(p,index(0,c));
-      for(let pass=0;pass<4;pass++){
-        for(let k=0;k<edges.length;k++){
-          const e=pass&1?edges.length-1-k:k,[a,b,gain]=edges[e],len=lengths[e];
-          const dx=p[b]-p[a],dy=p[b+1]-p[a+1],dz=p[b+2]-p[a+2],d=Math.hypot(dx,dy,dz);
-          if(d<1e-7)continue;
-          const freeA=a>=columns*3,freeB=b>=columns*3,weight=(freeA?1:0)+(freeB?1:0);if(!weight)continue;
-          const stretch=(1-len/d)*gain/weight;
-          if(freeA){p[a]+=dx*stretch;p[a+1]+=dy*stretch;p[a+2]+=dz*stretch}
-          if(freeB){p[b]-=dx*stretch;p[b+1]-=dy*stretch;p[b+2]-=dz*stretch}
-        }
-        if(contact)for(let i=columns*3;i<p.length;i+=3){correction.set(0,0,0);contact.project(p,i,correction,prior);for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j)}
+      const state=shell.m;
+      for(let i=0;i<n;i++){
+        state.p[i].fromArray(p,3*i).multiplyScalar(unit);
+        state.prev[i].fromArray(prior,3*i).multiplyScalar(unit);
       }
+      beginShell(shell,h);
+      for(let pass=0;pass<4;pass++){
+        solveShell(shell,h);
+        for(let k=columns;k<n;k++){
+          const i=3*k;
+          q.copy(state.p[k]).divideScalar(unit).toArray(p,i);
+          if(contact){
+            correction.set(0,0,0);contact.project(p,i,correction,prior);
+            for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j);
+            state.p[k].fromArray(p,i).multiplyScalar(unit);
+          }
+        }
+      }
+      endShell(shell,h);
       for(let i=columns*3;i<p.length;i++)v[i]=(p[i]-prior[i])/h;
     }
     // The posed cross-sections need one actual sample per displayed step,
@@ -2268,7 +2280,9 @@ export function wardrobeFinish(model,list,joints,sim){
         const g=o.geometry,color=g.attributes.color,material=o.material;
         const dyed=material.clone();
         dyed.userData.roomDye=true;dyed.map=null;dyed.color.set(0xffffff);dyed.vertexColors=true;
-        dyed.roughness=look.cut==='gymnastics'?.43:look.cut==='athletic'?.61:.82;
+        const fabric=wardrobeMaterial(upper?key:lowerKey,upper?'top':'bottom');
+        dyed.roughness=fabric.roughness;
+        dyed.userData.textile=fabric.name;
         // Reuse the GPU buffer across swaps, including same-cut looks.
         let attribute=dyes.get(g);
         if(!attribute){
