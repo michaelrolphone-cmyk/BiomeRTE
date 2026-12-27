@@ -99,27 +99,42 @@ function materialSeparationSquared(a,b){
  }
  return x*x+y*y;
 }
-function sweep(A,B,trial){
+function loadVertex(i,owner,k){
+ p[i]=owner.m.p[k];old[i]=owner.m.prev[k];inv[i]=owner.inv[k];
+ travel[i].subVectors(p[i],old[i]);
+}
+function sweep(A,B,trial,witness){
  const split=A.ids.length,aa=A.owner,bb=B.owner,skin=aa.r+bb.r;
- for(let i=0;i<4;i++){
-   const owner=i<split?aa:bb,k=i<split?A.ids[i]:B.ids[i-split];
-   p[i]=owner.m.p[k];old[i]=owner.m.prev[k];inv[i]=owner.inv[k];
-   travel[i].subVectors(p[i],old[i]);
+ if(witness&&witness.trial===trial&&witness.skip)return;
+ // Exactly four vertices, either 1+3 or 2+2.
+ loadVertex(0,aa,A.ids[0]);
+ if(split===1){
+   loadVertex(1,bb,B.ids[0]);loadVertex(2,bb,B.ids[1]);loadVertex(3,bb,B.ids[2]);
+ }else{
+   loadVertex(1,aa,A.ids[1]);loadVertex(2,bb,B.ids[0]);loadVertex(3,bb,B.ids[1]);
  }
- // During a single trial all sweeps share the exact same previous
- // geometry. Cache only an initial witness. Updated displacements,
- // friction, mass and gap corrections are always recomputed below.
- let witness;
- if(trial){
-   witness=A.witnesses?.get(B);
-   if(witness?.trial===trial){
-     n.copy(witness.n);
+ // Only t=0 is invariant during a trial. Even if the initial separating
+ // plane is unchanged, a later projection may close the gap. Re-evaluate
+ // the closing rate and continue CCD against the new displacement.
+
+ let t=0,iter=0;
+ if(witness&&witness.trial===trial){
+   n.copy(witness.n);
+   if(witness.gap<=skin+tol){
      for(let i=0;i<4;i++)w[i]=witness.w[i];
      return 0;
    }
+   const rate=closingRate(split);
+   if(rate<=0||witness.gap-skin>rate)return;
+   t=(witness.gap-skin)/rate;
+   iter=1;
+ }else if(witness){
+   witness.trial=trial;
+   witness.n??=V();witness.w??=[0,0,0,0];
+   // The coincident slit / zero-normal exits below have no witness.
+   witness.skip=true;
  }
- let t=0;
- for(let iter=0;;iter++){
+ for(;;iter++){
    for(let i=0;i<4;i++)now[i].copy(old[i]).addScaledVector(travel[i],t);
    if(split===1)closestFace();else closestEdge();
    const gap=n.length();
@@ -134,28 +149,21 @@ function sweep(A,B,trial){
      const positive=aa===bb?A.ids[0]>B.ids[0]:aa.m.id>bb.m.id;
      if(positive!==(sign>0))n.negate();
    }
-   if(gap<=skin+tol){
-     if(trial&&t===0){
-       if(!witness){
-         witness={trial,n:V(),w:[0,0,0,0]};
-         (A.witnesses??=new WeakMap()).set(B,witness);
-       }
-       witness.trial=trial;witness.n.copy(n);
-       for(let i=0;i<4;i++)witness.w[i]=w[i];
-     }
-     return t;
+   if(witness&&iter===0){
+     witness.skip=false;witness.gap=gap;witness.n.copy(n);
+     if(gap<=skin+tol)for(let i=0;i<4;i++)witness.w[i]=w[i];
    }
-   // No convex combination of endpoint velocities can close the current
-   // separating plane faster than this. It is safe to advance by clearance
-   // divided by that speed, even when the closest feature changes.
-   let va=Infinity,vb=-Infinity;
-   for(let i=0;i<split;i++)va=Math.min(va,n.dot(travel[i]));
-   for(let i=split;i<4;i++)vb=Math.max(vb,n.dot(travel[i]));
-   const rate=vb-va;
+   if(gap<=skin+tol)return t;
+   const rate=closingRate(split);
    if(rate<=0||gap-skin>(1-t)*rate)return;
    if(iter>=47)return -1; // conservative plane only, no verified impact
    t+=(gap-skin)/rate;
  }
+}
+// Maximum speed of approach along the current separating normal.
+function closingRate(split){
+ const a=n.dot(travel[0]),b=n.dot(travel[1]),c=n.dot(travel[2]),d=n.dot(travel[3]);
+ return split===1?Math.max(b,c,d)-a:Math.max(c,d)-Math.min(a,b);
 }
 
 // Extremely thin cut triangles or a fine grid can have unconnected
@@ -191,10 +199,13 @@ function referenceClearance(A,B){
  for(let i=0;i<4;i++)w[i]=savedWeights[i];
  return distance;
 }
-function contact(A,B,report,touch){
- const toi=sweep(A,B,report.trial);if(toi===undefined)return;
+function contact(A,B,report,touch,witness){
+ const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
- if(a===b&&samePatch(A,B))return;
+ if(a===b&&samePatch(A,B)){
+   if(witness&&toi===0&&witness.gap<=a.r+b.r+tol)witness.skip=true;
+   return;
+ }
  if(toi<0)report.uncertain++;
  const sameRoot=a===b||a.m.root&&a.m.root===b.m.root;
  const clearance=sameRoot&&a.m.referenceP&&b.m.referenceP?referenceClearance(A,B):Infinity;
@@ -287,30 +298,110 @@ function threaded(node,next=null){
  if(node.left){threaded(node.left,node.right);threaded(node.right,next);}
  return node;
 }
-function scan(a,b,minOrder,report){
- const i=a.ids[0],j=a.ids[1],{x0,x1,y0,y1,z0,z1}=a;
+// Cache a conservative list of potential pairs, never the decision to
+// apply a contact. Each tree leaf covers a larger box than its current
+// sweep. A single escaped bound refits that owner's entire tree. The
+// generation tokens invalidate both directions of every affected list.
+function covers(a,b){
+ return a.x0<=b.x0&&a.x1>=b.x1&&a.y0<=b.y0&&a.y1>=b.y1&&a.z0<=b.z0&&a.z1>=b.z1;
+}
+function overlaps(a,b){
+ return a.x0<=b.x1&&b.x0<=a.x1&&a.y0<=b.y1&&b.y0<=a.y1&&a.z0<=b.z1&&b.z0<=a.z1;
+}
+function expand(items,margin){
+ for(const a of items){
+   const b=a.cover??={};
+   b.x0=a.x0-margin;b.x1=a.x1+margin;
+   b.y0=a.y0-margin;b.y1=a.y1+margin;
+   b.z0=a.z0-margin;b.z1=a.z1+margin;
+ }
+}
+function refitSurface(o,stream){
+ refitPoints(o);refitFaces(o);refitEdges(o);
+ if(!stream&&o.generation&&o.points.every(p=>covers(p.cover,p)))return;
+ // Sorted copies preserve the original order used by capsule contact.
+ o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
+ if(stream){
+   update(o.triTree);update(o.edgeTree);
+   return;
+ }
+ // Padding affects only search reuse. Exact swept bounds decide admission.
+ const pad=Math.min(.002,o.r*2);
+ expand(o.points,pad);expand(o.edges,pad);expand(o.tris,pad);
+ refitCover(o.triTree);refitCover(o.edgeTree);o.generation={};
+}
+// Capsule projections use the same tree in native order with freshly
+// refitted exact bounds. Keep that state independent of the search cover.
+function refitCover(node){
+ if(!node||!node.left)return;
+ refitCover(node.left);refitCover(node.right);
+ const a=node.left.cover,b=node.right.cover,c=node.cover??={};
+ c.x0=Math.min(a.x0,b.x0);c.x1=Math.max(a.x1,b.x1);
+ c.y0=Math.min(a.y0,b.y0);c.y1=Math.max(a.y1,b.y1);
+ c.z0=Math.min(a.z0,b.z0);c.z1=Math.max(a.z1,b.z1);
+}
+function scan(a,b,minOrder,list,report){
+ const i=a.ids[0],j=a.ids[1],box=list?a.cover:a;
  while(b){
-   if(b.order>minOrder&&b.x0<=x1&&x0<=b.x1&&b.y0<=y1&&y0<=b.y1&&b.z0<=z1&&z0<=b.z1){
+   if(b.order>minOrder&&overlaps(box,list?b.cover:b)){
      if(b.left){b=b.left;continue;}
      const f=b.ids;
-     if(a.owner!==b.owner||i!==f[0]&&i!==f[1]&&i!==f[2]&&(j===undefined||j!==f[0]&&j!==f[1]))contact(a,b,report);
+     if(a.owner!==b.owner||i!==f[0]&&i!==f[1]&&i!==f[2]&&(j===undefined||j!==f[0]&&j!==f[1])){
+       if(list){
+         if(list.count>=list.budget)return false;
+         const index=list.count++;
+         let slot=list.pairs[index];
+         if(!slot)slot=list.pairs[index]={a,b,trial:null,n:null,w:null,gap:0,skip:false};
+         slot.a=a;slot.b=b;slot.trial=null;
+       }else contact(a,b,report);
+     }
    }
    b=b.next;
  }
+ return true;
 }
-function refitSurface(o){
- refitPoints(o);refitFaces(o);refitEdges(o);
- // Preserve original index order for the constraint sweep. Spatial sorting
- // must not change the order in which capsule reactions are applied.
- o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
- update(o.triTree);update(o.edgeTree);
+function collect(a,b,edges,list,report){
+ for(const p of a.points)if(!scan(p,b.triTree,-1,list,report))return false;
+ if(edges)for(const e of a.edges)if(!scan(e,b.edgeTree,a===b?e.order:-1,list,report))return false;
+ return true;
+}
+function pairs(a,b,edges,report){
+ let list=a.lists?.get(b);
+ if(!list){
+   // Bound memory per mesh pair even in a dense fold. Fall back to
+   // streaming the same tree traversal when the linear buffer fills.
+   list={pairs:[],count:0,budget:16*(a.points.length+a.edges.length)};
+   (a.lists??=new WeakMap()).set(b,list);
+ }
+ if(list.from!==a.generation||list.to!==b.generation||list.edges!==edges){
+   list.from=a.generation;list.to=b.generation;list.edges=edges;list.count=0;
+   list.stream=!collect(a,b,edges,list,report);
+ }
+ if(list.stream){
+   update(b.triTree);if(edges)update(b.edgeTree);
+   return collect(a,b,edges,null,report);
+ }
+ const data=list.pairs;
+ for(let i=0;i<list.count;i++){
+   const slot=data[i];
+   if(overlaps(slot.a,slot.b))contact(slot.a,slot.b,report,undefined,report.trial?slot:null);
+ }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition){
  const owners=[],report=diagnostics(dt);report.trial=trial;
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
    o.neighbors=neighbors;
-   refitSurface(o);owners.push(o);
+   // Small isolated panels use only two scans per solve. Maintaining
+   // candidate slots there cost more than the two exact traversals.
+   const stream=!trial&&!partition&&meshes.length===1&&o.tris.length<128;
+   refitSurface(o,stream);
+   if(stream){
+     if(profile){profile.orderedPairs++;profile.candidatePairs++;}
+     collect(o,o,true,null,report);
+     return report;
+   }
+   owners.push(o);
  }
  for(let i=0;i<owners.length;i++){
    const a=owners[i];
@@ -319,15 +410,9 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition){
      // Do not solve internal pairs twice when coupling two clocks.
      if(partition&&partition.has(a.m)===partition.has(b.m))continue;
      if(profile)profile.orderedPairs++;
-     // Reject only when all primitive bounds are covered by the root.
-     // Probe-only meshes can have isolated vertices or standalone edges.
-     if(i!==j&&a.fullSurface&&b.fullSurface){
-       const x=a.triTree,y=b.triTree;
-       if(x.x0>y.x1||x.x1<y.x0||x.y0>y.y1||x.y1<y.y0||x.z0>y.z1||x.z1<y.z0)continue;
-     }
+     if(i!==j&&a.fullSurface&&b.fullSurface&&!overlaps(a.triTree.cover,b.triTree.cover))continue;
      if(profile)profile.candidatePairs++;
-     for(const point of a.points)scan(point,b.triTree,-1,report);
-     if(i<=j)for(const edge of a.edges)scan(edge,b.edgeTree,i===j?edge.order:-1,report);
+     pairs(a,b,i<=j,report);
    }
  }
  return report;
@@ -340,7 +425,7 @@ function againstCapsule(item,bounds){
 // Traverse the swept tree for large meshes. Returning candidates in
 // native order preserves Gauss-Seidel updates (also for coincident edges).
 // Refit faces before the first capsule and edges after its face corrections,
-// exactly as for the dense traversal. No bound survives a solver sweep.
+// exactly as for the dense traversal. No exact capsule bound survives a solver sweep.
 function candidates(o,kind,bounds){
  const items=o[kind],list=o.candidates??=[];
  list.length=0;
@@ -348,6 +433,10 @@ function candidates(o,kind,bounds){
    for(const item of items)if(againstCapsule(item,bounds))list.push(item);
  }else{
    let node=kind==='tris'?o.triTree:o.edgeTree;
+   // A large body capsule can cover every item. In that case the
+   // native array already has exactly the required ordering.
+   if(bounds.min.x<=node.x0&&bounds.max.x>=node.x1&&bounds.min.y<=node.y0&&bounds.max.y>=node.y1&&
+      bounds.min.z<=node.z0&&bounds.max.z>=node.z1)return items;
    while(node){
      if(againstCapsule(node,bounds)){
        if(node.left){node=node.left;continue;}
@@ -362,6 +451,16 @@ function candidates(o,kind,bounds){
 // A capsule's closest pair with a triangle is either an endpoint vs
 // triangle or its axis vs a boundary edge before penetration. A sphere
 // needs just one endpoint. Endpoint mass is infinite (kinematic rig).
+const bodies=new WeakMap();
+function capsulePrimitives(shape){
+ let primitives=bodies.get(shape);
+ if(!primitives){
+   const body={m:{p:[null,null],prev:[null,null],id:shape.id},inv:[0,0]};
+   primitives={body,point:primitive(body,[0]),end:primitive(body,[1]),edge:primitive(body,[0,1])};
+   bodies.set(shape,primitives);
+ }
+ return primitives;
+}
 export function projectCapsules(m,shapes,inv,dt,touch){
  const report=diagnostics(dt);
  report.workBoundJ=0;
@@ -373,8 +472,9 @@ export function projectCapsules(m,shapes,inv,dt,touch){
      if(o.tris.length>=128){o.triTree??=threaded(build(o.tris.slice()));update(o.triTree);}
    }
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
-   const body={m:{p:[a,b],prev:[oldA,oldB],id:shape.id},inv:[0,0],r,mu:o.mu};
-   const point=primitive(body,[0]),end=primitive(body,[1]),edge=primitive(body,[0,1]);
+   const {body,point,end,edge}=capsulePrimitives(shape);
+   body.m.p[0]=a;body.m.p[1]=b;body.m.prev[0]=oldA;body.m.prev[1]=oldB;
+   body.m.id=shape.id;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
    for(const tri of candidates(o,'tris',shape.bounds)){
      contact(point,tri,report,touch);
