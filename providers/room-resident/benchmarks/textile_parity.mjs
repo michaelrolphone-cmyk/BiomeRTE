@@ -157,7 +157,7 @@ function run(name,steps){
  const speed=Math.sqrt(meshes.reduce((sum,m)=>sum+m.p.reduce((s,p,i)=>s+p.distanceToSquared(m.prev[i])/m.stepSeconds**2,0),0)/vertices);
  const ys=first.p.map(p=>p.y);
  return {name,steps,vertices,kg,profiled,node:process.version,sha256:history.digest('hex'),simulatedS:steps*H,
-   wallMs,cpuMs,withDiagnosticsMs:performance.now()-started,peakHeap,peakRss,substeps,retries,
+   coldMs:stats.stepMs[0],warmMs:ranks(stats.stepMs.slice(1)),wallMs,cpuMs,withDiagnosticsMs:performance.now()-started,peakHeap,peakRss,substeps,retries,
    order:'median p95 p99 max',stats:Object.fromEntries(Object.entries(stats).map(([k,v])=>[k,ranks(v)])),
    physics:{initialJ,peakJ,finalJ,positiveJ,peakBendingJ,peakStrain,finalStrain:Math.max(...meshes.map(m=>m.tension)),
      peakVertexDepthM:peakDepthM,finalRmsSpeedMPerS:speed,firstVertexDxM:first.p[0].x-x0,

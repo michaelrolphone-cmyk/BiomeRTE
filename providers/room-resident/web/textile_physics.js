@@ -11,13 +11,27 @@ export function constraints(m){
  return cache.get(m);
 }
 export function invalidate(m){cache.delete(m);}
+// A plain UV or nodal binding has a fixed stencil for the lifetime
+// of the link. Preserve Map insertion order and last weight for a
+// repeated index. Recompute directions every solve. Detailed samples
+// depend on positions and must still be evaluated after moving side A.
+function gradient(point,direction){
+ if(point.samples)return materialAttachmentGradient(point,direction);
+ if(!point.linear){
+   const rows=new Map();
+   for(let j=0;j<point.f.length;j++)rows.set(point.f[j],j);
+   point.linear=Array.from(rows,([i,j])=>[i,V(),j]);
+ }
+ for(const row of point.linear)row[1].copy(direction).multiplyScalar(point.w[row[2]]);
+ return point.linear;
+}
 function compliance(point,direction){
  const {inv}=constraints(point.m);let value=0;
- for(const [i,v] of materialAttachmentGradient(point,direction))value+=v.lengthSq()*inv[i];return value;
+ for(const [i,v] of gradient(point,direction))value+=v.lengthSq()*inv[i];return value;
 }
 function displace(point,direction,k){
  const {m}=point,{inv}=constraints(m);
- for(const [i,v] of materialAttachmentGradient(point,direction))m.p[i].addScaledVector(v,k*inv[i]);
+ for(const [i,v] of point.linear??materialAttachmentGradient(point,direction))m.p[i].addScaledVector(v,k*inv[i]);
 }
 // Tension-only link. Reset multipliers once per physical step. A hand's
 // maximum traction limits transmitted load and allows slip.

@@ -16,26 +16,32 @@ globalThis[Symbol.for('textile progress')]=(key,fn)=>function(...a){
  if(key==='stepCloth'){
    step++;trials=elapsed=cpu=0;
    emit({step,meshes:ms.length,vertices:sum(ms,'p'),faces:sum(ms,'faces'),initial:digest(ms)});
+   const audit=globalThis[Symbol.for('textile surfaces')];
+   audit?.(ms,step,'input');
    const result=fn(...a);
-   emit({step,trials,elapsed,cpu,accepted:result.checked,final:digest(ms)});
+   audit?.(ms,step,'output');
+   emit({step,trials,elapsed,cpu,accepted:result.checked&&!result.rejected,unresolvedJ:result.unresolvedJ,final:digest(ms)});
    return result;
  }
- const usage=process.cpuUsage(),start=performance.now(),result=fn(...a);
- elapsed+=performance.now()-start;
- const used=process.cpuUsage(usage);
- cpu+=(used.user+used.system)/1000;
- trials++;
- if(Number.isInteger(Math.log2(trials))){
-   const {profile={}}=a[3];
-   emit({step,trials,elapsed,cpu,rss:process.memoryUsage().rss,profile,trialState:digest(ms)});
+ return run();
+ function* run(){
+   const usage=process.cpuUsage(),start=performance.now(),result=yield* fn(...a);
+   elapsed+=performance.now()-start;
+   const used=process.cpuUsage(usage);
+   cpu+=(used.user+used.system)/1000;
+   trials++;
+   if(Number.isInteger(Math.log2(trials))){
+     const {profile={}}=a[3];
+     emit({step,trials,elapsed,cpu,rss:process.memoryUsage().rss,profile,trialState:digest(ms)});
+   }
+   return result;
  }
- return result;
 };
 registerHooks({load(url,context,next){
  if(!url.endsWith('/web/textile_physics.js'))return next(url,context);
  let source=readFileSync(new URL(url),'utf8');
  for(const key of ['stepCloth','advance']){
-   if(!source.includes('function '+key+'('))throw Error('Missing target '+key);
+   if(!source.includes((key==='advance'?'function* ':'function ')+key+'('))throw Error('Missing target '+key);
    source+='\n'+key+'=globalThis[Symbol.for("textile progress")]("'+key+'",'+key+');';
  }
  return {format:'module',source,shortCircuit:true};

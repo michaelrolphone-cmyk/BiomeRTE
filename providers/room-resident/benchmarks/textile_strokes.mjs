@@ -55,8 +55,9 @@ for(let seq=state.seq;seq<=until;seq++){
    pieces:shop.meshes.map(m=>[m.id,m.faces.length,m.tension])}));
 }
 const elapsedMs=latencies.reduce((a,x)=>a+x,0);
+const coldMs=latencies[0],warm=latencies.slice(1).sort((a,b)=>a-b);
 latencies.sort((a,b)=>a-b);
 const digest=createHash('sha256').update(JSON.stringify(shop.meshes.filter(m=>roots.has(m.root)).map(m=>[m.p,m.prev,m.relaxedStrain]))).digest('hex');
-console.log(JSON.stringify({layers:state.pieces.length,scraps,touching,frames:latencies.length,simulatedS:latencies.length/45,
+console.log(JSON.stringify({coldMs,warmMs:[.5,.95,.99,1].map(q=>warm[Math.ceil(q*warm.length)-1]),layers:state.pieces.length,scraps,touching,frames:latencies.length,simulatedS:latencies.length/45,
  initial,final:totals(),elapsedMs,stepMs:[.5,.95,.99,1].map(q=>latencies[Math.ceil(q*latencies.length)-1]),
  pieces:shop.meshes.map(m=>[m.id,m.faces.length]),joins:shop.seams.length,substeps,retries,positive,peak,digest}));
