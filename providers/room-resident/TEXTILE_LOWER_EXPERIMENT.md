@@ -159,3 +159,19 @@ versus superimposed disconnected material.
 
 No accepted dynamic step yet; current source remains experimental,
 detached and NOT a release. Other paired garments not yet qualified.
+
+Second actual physical proposal after discrete intrinsic local-neighbor
+proof used 394 RHS, 93.9 MB and 23.14 s caller time. Still produced
+248–252 proper self pairs, rejected, isolated process stopped. Subsequent
+continuous actual shared-edge path proof (not only edge graph vertices)
+proved 9 additional local positive witnesses, leaving 378 nonlocal
+(max 0.598 mm). Two neutral intrinsic tests pass, including true
+continuous edge-middle path and disconnected overlap.
+
+Root-level constitutive derivative error found in connected material
+metric: exact rest, zero-slack elastic stitch previously contributed no
+tangent at all, although its true energy is k|d|²/2 and Hessian kI.
+Corrected exactly, including zero force, finite-difference equal/opposite
+gradient, no activation of positive-slack link. All five targeted
+global/intrinsic tests passed. Actual third isolated physical trial is
+checking this exact candidate, no deployment.

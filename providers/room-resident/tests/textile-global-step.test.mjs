@@ -5,7 +5,7 @@ import {authoredPiece} from '../web/wardrobe_textiles.js';
 import {constraints,invalidate} from '../web/textile_physics.js';
 import {beginShell} from '../web/textile_shell.js';
 import {PRESETS} from '../web/textile_presets.js';
-import {constrainedMaterialProposal} from '../web/textile_global_step.js';
+import {constrainedMaterialProposal,connectedMaterialMetric} from '../web/textile_global_step.js';
 import {runPhysicalSync} from '../web/textile_async.js';
 const V=(...x)=>new Vector3(...x);
 function article(){
@@ -26,4 +26,18 @@ test('global implicit owner attachment uses actual load without an artificial fi
  const links=[{a:{m,f:[0],w:[1]},h:{goal:V(.015,.013,0),stiffnessNPerM:3000}}];
  const r=runPhysicalSync(constrainedMaterialProposal([s],links,dt,h=>h.stiffnessNPerM,()=>({rows:[],feasible:true}),{sweeps:12}));
  assert.ok(r.accepted);assert.ok(m.p[0].x>0);assert.ok(m.p[1].x>.03);assert.ok(r.after<r.before);
+});
+
+test('zero-gap true sewn spring retains exact isotropic tangent and equal-opposite material coupling',()=>{
+ const a=article(),b=article();b.id='other';const sa=constraints(a),sb=constraints(b),dt=1/45,k=3000;beginShell(sa,dt);beginShell(sb,dt);
+ const h={slack:0,stiffnessNPerM:k},links=[{a:{m:a,f:[0],w:[1]},b:{m:b,f:[0],w:[1]},h}];
+ const measure=ls=>connectedMaterialMetric([sa,sb],ls,dt,()=>k),rest=measure(links),base=measure([]);
+ assert.equal(rest.terms.length,base.terms.length+1);const term=rest.terms.at(-1);
+ assert.equal(term.tangent[0][0],dt*dt*k);assert.equal(term.tangent[1][1],dt*dt*k);assert.equal(term.tangent[2][2],dt*dt*k);
+ for(let i=0;i<rest.gradient.length;i++)assert.ok(Math.abs(rest.gradient[i]-base.gradient[i])<1e-15);
+ const e=1e-7;a.p[0].x+=e;b.p[0].x-=e;const moved=measure(links),bare=measure([]);
+ const force=(moved.gradient[0]-bare.gradient[0])/(2*e);
+ assert.ok(Math.abs(force-dt*dt*k)<1e-7);
+ assert.ok(Math.abs((moved.gradient[9]-bare.gradient[9])/(2*e)+dt*dt*k)<1e-7);
+ h.slack=.001;a.p[0].x-=e;b.p[0].x+=e;assert.equal(measure(links).terms.length,measure([]).terms.length);
 });

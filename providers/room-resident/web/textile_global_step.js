@@ -17,9 +17,14 @@ export function connectedMaterialMetric(shells,links,dt,stiffness){
  const mass=new Float64Array(total),diag=new Float64Array(total),gradient=new Float64Array(total),terms=[];
  for(const {m,offset} of parts){mass.set(m.mass,offset);diag.set(m.diag,offset);gradient.set(m.gradient,offset);for(const t of m.terms)terms.push({...t,idx:t.idx.map(i=>i+offset)});}
  for(const {a,b,h} of links){
-   const d=point(a).sub(b?point(b):h.goal),len=d.length(),gap=len-(h.slack??0),k=stiffness(h,b);
-   if(!(gap>0&&len>1e-12))continue;
-   const n=d.divideScalar(len),force=Math.min(k*gap,h.capacityN??Infinity),radial=force<k*gap?0:k,transverse=force/len;
+   const d=point(a).sub(b?point(b):h.goal),len=d.length(),slack=h.slack??0,gap=len-slack,k=stiffness(h,b),capacity=h.capacityN??Infinity;
+   // A zero-slack spring at its exact rest point has zero force but
+   // nonzero isotropic Hessian k I. Omitting it disconnects a perfectly
+   // sewn boundary from the very first coupled material proposal.
+   const atRest=len===0&&slack===0&&capacity>0;
+   if(!atRest&&!(gap>0&&len>0&&capacity>0))continue;
+   const n=atRest?V():d.divideScalar(len),force=atRest?0:Math.min(k*gap,capacity),
+     radial=atRest?k:force<k*gap?0:k,transverse=atRest?k:force/len;
    const tangent=Array.from({length:3},(_,i)=>Array.from({length:3},(_,j)=>dt*dt*(transverse*(i===j?1:0)+(radial-transverse)*n.getComponent(i)*n.getComponent(j))));
    const coeff=new Map();
    for(const [p,sign] of [[a,1],[b,-1]])if(p)for(let axis=0;axis<3;axis++){
