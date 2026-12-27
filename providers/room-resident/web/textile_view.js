@@ -198,6 +198,7 @@ export function textileController(root,catalog,items){
          const report=shop.observation.integration;
          for(const k of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])
            stats[k]=(stats[k]||0)+(report[k]||0);
+         stats.rejected=(stats.rejected||0)+Number(!ok);
          stats.checked=(stats.checked||0)+Number(!!report.checked);
        }
        if(!ok){carry=0;break;}

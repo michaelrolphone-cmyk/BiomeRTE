@@ -135,12 +135,13 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False):
                 if not samples:return None
                 return [round(samples[math.ceil(len(samples)*p)-1],8) for p in (.5,.95,.99,1)]
             info=dict(wall_s=time.monotonic()-started,frames=len(costs),updates=len(profiles),
-                      simulated_s=sum(v['steps'] for v in profiles)/45,
+                      simulated_s=sum(v['steps']-v.get('rejected',0) for v in profiles)/45,
                       quantiles='p50 p95 p99 max',update_ms=quantiles(costs),
                       stages={k:quantiles(row[k] for row in profiles if k in row)
                               for k in sorted(set().union(*(v.keys() for v in profiles)))},
-                      totals={k:sum(v.get(k,0) for v in profiles) for k in
-                              ('steps','substeps','retries','iterationRetries','checked','unresolvedJ')},
+                      totals={k:sum(v[k] for v in profiles if k in v)
+                              if any(k in v for v in profiles) else None for k in
+                              ('steps','rejected','substeps','retries','iterationRetries','checked','unresolvedJ')},
                       tactile_ms=quantiles(row['tactileMs'] for row in timings))
             print('TEXTILE_RESULT',json.dumps(info),flush=True)
 if __name__=='__main__':

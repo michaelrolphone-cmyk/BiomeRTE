@@ -115,7 +115,7 @@ At 55a24f7, before caching initial contact witnesses, medians were 280.90 ms alo
 | Grip and seam constraints | 1.12 | 5.49 | 10.12 | 10.12 |
 | Contact | 188.97 | 336.59 | 362.77 | 362.77 |
 
-Costs include discarded trials. Component-wise percentiles need not sum to total percentiles. Capsule sweeps and self-contact still dominate. No solver stage was offloaded. Spare compute and round-trip bandwidth to the SenseNova host remain unverified.
+Costs include discarded trials. Component-wise percentiles need not sum to total percentiles. Capsule sweeps and self-contact still dominate. No solver stage was offloaded. The [measured path to the serving GPU](LEARNED_TEXTILES.md#existing-sensenova-host-and-live-connection) took at least 870 ms for a 360 kB exchange.
 
 ### Integration and convergence
 
@@ -172,7 +172,7 @@ More frames arrived but fewer were presented. This was a real observer measureme
 
 The installed M2 run verified the stitch at seq 193, release at 235, scissor grip and both moves. The right pad gap at acquisition was 36.124 mm with a 0.633 mm target error. This is the scissors grip in this run, a different measurement from the earlier panel targeting comparison. The first two cuts at seq 517 and 520 affected both panels. At 522 the computed join reaction reached 20.568 N against an assumed 12 N strength. The seam broke, the third stroke at 523 failed to cut, and the tool was released at 562. At 616 the update still returned finite numbers, with 90 accepted substeps, 50 bisections, 37 iteration retries and **6.084 × 10¹⁴² J** of unexplained positive residual. This is numerical divergence. The earlier nonfinite exception was not required to reproduce failure. On 55a24f7 the combined fixture also lost its seam and failed its assertion. The 191 updates took 545.18 wall seconds for 13.69 simulated seconds. Textile update time was 8.15 / 16,900.22 / 24,852.48 / 29,002.07 ms. A confirmed blade stroke alone is inadequate evidence of a successful article.
 
-The new fixture `benchmarks/fixtures/stitched-cut.json` saves the pre-slice panels, exact tool poses, seam, material names and three blade intervals from that temporary World. It omits the body and hand controls. At entry both panels had table and resident contact, 49.35% and 50.01% peak extension and a combined 9.691 J of membrane energy. This is already a highly strained initial state. In a separate reduced replay retaining solved fingertip positions, tools and the table but omitting the rest of the body, the stitch survived. This narrows the investigation to the missing contact and motion history. It does not prove which collider caused the defect.
+The new fixture `benchmarks/fixtures/stitched-cut.json` saves the pre-slice panels, exact tool poses, seam, material names and three blade intervals from that temporary World. It omits the body mesh and hand controls. The separate firstCollider field contains the one capsule needed for the failure test. At entry both panels had table and resident contact, 49.35% and 50.01% peak extension and a combined 9.691 J of membrane energy. This is already a highly strained initial state. In a separate reduced replay retaining solved fingertip positions, tools and the table but omitting the rest of the body, the stitch survived. The collider isolation below explains the first rejected stroke.
 
 | Tool and table only, 100 steps, 2.222 simulated s | Installed source | 5653a05 |
 | --- | --- | --- |
@@ -186,6 +186,39 @@ The single layer separated into two pieces with 14 and 12 triangles. Both panels
 Two further cases address separate failure mechanisms. A nearly collinear second stroke generated an 8.485 µm altitude in a 25-face sheet. Flipping an unconstrained diagonal within one parent face raised the minimum to 1.675 mm while retaining both slit tips, all vertices, faces, mass, history and velocity. This improvement does not establish that slivers caused the Mac failure. An additional rejection checks whether unexplained finite energy growth exceeds the starting energy plus bounded external work. Rigid-solid overlap at entry is estimated separately by projecting a copy of the saved pose. The full positive residual stays visible. This protects against extreme numerical divergence, without asserting that smaller residuals are acceptable physical error. The test with an invalid projection rolls back an in-progress split, reports failure and can subsequently close the blade successfully.
 
 For the nine steps containing all three recorded strokes, repeating with no extra pieces, two distant scraps and two scraps with one touching gave 432, 468 and 792 candidate pair visits on 5653a05. The active panels had the same digest with distant scraps, with one checked interval per active component per tick and zero retries or positive residual. The contacting scrap joined the active group and the blade cut it as well. In this variant the digest first changed at the second stroke. Replacing only the new cut triangulation with 680d692 in an isolated copy reproduced the old digest. The alternate diagonal changes the coupled response even though reference area and mass agree. There is no independent physical reference for choosing between those trajectories.
+
+### Forearm contact in the enrolled cut
+
+All 616 attempted steps on 55a24f7 were checked. They required 11,342 substeps, 8,134 bisections and 7,027 iteration retries. Peak unexplained gain reached 1.47 × 10¹⁴³ J per update. Contact cost 3.76 / 16,378.61 / 24,250.74 / 28,215.34 ms per update, while topology cost 0 / 0 / 2.97 / 3.44 ms. The separate 80 needle tactile queries took 44.96 / 148.67 / 290.99 / 290.99 ms.
+
+On 5653a05 the first rejected stroke was seq 517. Both panels went from 12 to 17 faces in the trial. Minimum altitudes were 4.856 and 5.165 mm. This stroke failed even without a sliver. The wrist end of the right forearm capsule was at y = 775.447 mm, just 4.447 mm above the table barrier (762 mm top plus the 9 mm contact margin). Its 44 mm radius penetrated that barrier by **39.553 mm**. Cloth between the two barriers could not satisfy both constraints. The full M2 trial and the saved Linux replay using only that moving forearm, the tools and table reproduced 9.717198 J initial energy, 32.855842 J unexplained gain and a 0.003835 J work bound after seven bisections. Moving only that capsule up by the overlap in the diagnostic removed all unexplained gain at this step. Run the saved seq 517 case in `tests/textile-components.test.mjs` to reproduce the comparison and rollback.
+
+The guarded M2 run took 51.54 seconds to report a failed operation, with 172 textile updates costing 9.00 / 445.50 / 853.83 / 3,094.43 ms. This measures rejection, not a completed cut. The harness now excludes rejected steps from simulated seconds and distinguishes missing counters from zero. The change at 95b8a2b uses the actual worktable footprint and barrier in hand IK. It rolls the calibrated hand about the midpoint of the opposed pads and selects an elbow on the fixed-length arm's feasible circle. The solver still sees the resulting articulated pose and all colliders. This correction is specific to supported workshop reaches, without any scripted resident actions.
+
+### Enrolled trials with supported hand IK
+
+The M2 used the same temporary native World setup at 95b8a2b. Load averages were 12.74 / 12.87 / 12.39 at entry. Times below are p50 / p95 / p99 / maximum ms per update, except tactile which is per query. Positive residuals are sums of positive increments and do not cancel losses. Each cut was driven by measured finger closure. The controls with no cut or only a stitch were run independently.
+
+| Measurement | Grip and miss | Needle | One-layer cut | Stitched cut |
+| --- | --- | --- | --- | --- |
+| Updates | 205 | 94 | 111 | 189 |
+| Whole run wall s | 45.208 | 41.432 | 26.984 | 54.314 |
+| Checked steps / attempted | 661 / 661 | 289 / 289 | 357 / 357 | 607 / 608 |
+| Intervals / bisections / sweep retries | 3966 / 662 / 0 | 334 / 12 / 6 | 1013 / 189 / 26 | 1539 / 966 / 1121 |
+| Summed positive residual J | 3.4831e-07 | 5.3462e-05 | 3.7348 | 26.105 |
+| Textile | 5.582 / 111.291 / 266.262 / 365.704 | 6.583 / 32.813 / 143.140 / 143.140 | 4.148 / 16.697 / 130.164 / 299.221 | 5.945 / 564.489 / 920.307 / 1183.496 |
+| Solve | 4.925 / 110.569 / 265.506 / 365.021 | 5.591 / 31.199 / 141.355 / 141.355 | 3.124 / 12.992 / 129.014 / 298.745 | 5.171 / 563.816 / 919.580 / 1181.522 |
+| Membrane | 0.713 / 26.141 / 52.859 / 83.549 | 0.209 / 2.943 / 12.178 / 12.178 | 0.167 / 1.415 / 16.452 / 32.362 | 0.242 / 30.718 / 61.375 / 78.433 |
+| Bending | 0.323 / 12.723 / 26.259 / 28.569 | 0.077 / 1.690 / 4.704 / 4.704 | 0.072 / 0.565 / 5.404 / 11.004 | 0.089 / 9.706 / 22.637 / 25.276 |
+| Grip and seam | 0.002 / 0.713 / 1.407 / 5.605 | 0.004 / 0.210 / 1.069 / 1.069 | 0.003 / 0.018 / 0.270 / 0.392 | 0.047 / 2.523 / 5.912 / 6.262 |
+| Contact | 1.252 / 53.536 / 145.118 / 257.995 | 3.342 / 14.632 / 120.077 / 120.077 | 0.680 / 5.514 / 84.719 / 218.717 | 3.008 / 519.402 / 755.652 / 1026.862 |
+| Topology | 0.000 / 0.000 / 0.138 / 1.300 | 0.000 / 0.000 / 0.000 / 0.000 | 0.000 / 0.000 / 0.764 / 2.913 | 0.000 / 0.000 / 0.616 / 3.910 |
+| Sync | 0.149 / 0.508 / 1.142 / 2.802 | 0.153 / 0.857 / 2.140 / 2.140 | 0.151 / 0.374 / 0.614 / 0.938 | 0.141 / 0.582 / 0.876 / 0.885 |
+| Tactile | Unmeasured | 52.463 / 214.649 / 416.298 / 416.298 | Unmeasured | Unmeasured |
+
+The 205-update trial recorded 1.767 mm target error, 21.210 mm pad spacing, successful material acquisition, motion and release, and no cut on a miss. The 14.689 simulated seconds took 45.21 wall seconds. Its 111.29 ms p95 is worse than the 26.64 ms control, despite the improvement over the first candidate. The separately sampled needle retained 18 verified examples / 17 pairs, both trained and restored models, two pieces, one stitch and 24 triangles. The single-layer blades cut at seq 257, 261 and 264 and released at 303. SQLite restored two separate pieces with 24 triangles. The 3.735 J residual is unacceptable evidence for a calibrated motion even though the topology and persistence checks passed.
+
+In the two-layer case, join-6 formed at seq 193. The scissor grip had 0.630 mm error. Both moves succeeded. Three cuts at 513, 517 and 520 took the panels from 12 triangles each through 17 and 23, then four pieces of 12 triangles each. At 559 the handles were released with 39.930 mm pad spacing versus 36.125 mm when gripped. During withdrawal the step at 586 was rejected with 469.06 J excess against 0.09692 J initial energy and a 2.278 J work estimate. The completed release assertion failed. The table reports the original instrumented run including all attempted steps, 607 checked steps or 13.489 s after excluding the rejection. The residual on accepted steps still requires investigation.
 
 ### Reproduction
 
@@ -222,7 +255,7 @@ TEXTILE_TRACE="$scratch/replay" node tests/room-fabric-driver.mjs < "$scratch/tr
 python3 benchmarks/live_observer.py --snapshot "$scratch/private.json" --seconds 10
 ```
 
-The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. For the ordinary untraced runs the existing broad Linux suites at 5653a05 passed 111 JavaScript and 92 Python tests, including the 390 px owner browser test, with 16 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.
+The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. The extended Linux suites with the saved forearm regression passed 118 JavaScript and 100 Python tests, including the 390 px owner browser test, with 24 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.
 
 ## Earlier mechanical checks on December 26, 2026
 

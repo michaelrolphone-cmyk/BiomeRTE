@@ -137,3 +137,37 @@ test('a finite projection larger than the energy budget cannot poison the next f
  assert.deepEqual(pack(m).prev,snapshot.prev);
  assert.ok(stepCloth([m],[],[],[]).checked);
 });
+
+test('saved seq 517 reproduces the native energy failure only with the intersecting forearm',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {toolShapes}=await import('../web/textile_shop.js');
+ const saved=JSON.parse(readFileSync(new URL('../benchmarks/fixtures/stitched-cut.json',import.meta.url)));
+ const {firstCollider:c,state,strokes:[stroke]}=saved;
+ for(const m of state.pieces)m.material={...PRESETS[m.material.name],name:m.material.name};
+ const table=state.tools.find(t=>t.kind==='table');
+ const run=clearance=>{
+   const s=new Workshop(structuredClone(state));
+   const point=a=>V(a[0],a[1]+clearance,a[2]);
+   const arm=capsule('resident',point(c.a),point(c.b),c.r,point(c.oldA),point(c.oldB));
+   assert.ok(s.slice(V(...stroke.start),V(...stroke.end),stroke.depth));
+   assert.deepEqual(s.meshes.map(m=>m.faces.length),[17,17]);
+   const before=JSON.stringify(s.snapshot());
+   try{
+     return stepCloth(s.meshes,[arm,...s.tools.flatMap(t=>toolShapes(t))],s.seams,[]);
+   }catch(error){
+     assert.equal(JSON.stringify(s.snapshot()),before);
+     throw error;
+   }
+ };
+ // A diagnostic shift of the same moving capsule by its overlap depth
+ // isolates the collider. The production reach uses calibrated rotation.
+ const depth=table.p[1]+.009+c.r-c.b[1];
+ near(depth,.039553095354456);
+ assert.throws(()=>run(0),error=>{
+   assert.equal(error.message,'Unresolved cloth energy');
+   near(error.detail.gain,32.85584224648369,1e-5);
+   near(error.detail.workBoundJ,.003835170393317415,1e-8);
+   return true;
+ });
+ assert.equal(run(depth).unresolvedJ,0);
+});
