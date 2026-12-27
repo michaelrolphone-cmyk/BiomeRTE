@@ -36,6 +36,10 @@ for(const name of presets.length?presets:['Pink','Blush','Swim','Berry','Sport',
           zeroInverseMass:shell.inv.filter(w=>w===0).length,imposedSkinDisplacementM:m.skinCorrection,
           ...shellEnergy(shell,m.stepSeconds),contacts:Object.keys(m.contacts)};
       });
+      if(solver?.report?.rejected){
+        console.log(JSON.stringify({name,i,elapsedMs,rejected:solver.report}));
+        process.exitCode=1;break;
+      }
       const visible=sim.list.filter(a=>a.cloth&&a.o.visible);
       const invalid=visible.filter(a=>!a.o.geometry.attributes.position.array.every(Number.isFinite)).length;
       const {retries,substeps,iterationRetries,unresolvedJ}=solver?.report??{};

@@ -110,6 +110,13 @@ def _textile_surfaces(rows):
         if not all(measurements.get(k) for k in ('massKg','thicknessM','nodes','faces')):continue
         if isinstance(row.get('material'),str):measurements['material']=row['material']
         if isinstance(row.get('contacts'),list):measurements['contacts']=[v for v in row['contacts'] if isinstance(v,str)]
+        if row.get('accepted') is False:
+            rejection=row.get('rejection')
+            if not isinstance(rejection,dict):continue
+            measurements.pop('supportEstimateN',None)
+            measurements.update(accepted=False,contacts=[],rejection={
+                k:rejection[k] for k in ('gain','workBoundJ','retries') if _finite(rejection.get(k))})
+            if isinstance(rejection.get('reason'),str):measurements['rejection']['reason']=rejection['reason']
         result[row['id']]={**measurements,**vectors}
     return result
 

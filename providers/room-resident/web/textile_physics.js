@@ -520,7 +520,7 @@ export function coupleSurfaces(room,rig,dt=H){
 }
 
 // Geometric deformation and estimated support are separate observations.
-export function textileReading(m){
+export function textileReading(m,rejection=m.rejection){
  const shell=constraints(m),{mat,r}=shell,center=V(),velocity=V();
  let massKg=0;
  const seconds=m.stepSeconds??H;
@@ -540,5 +540,7 @@ export function textileReading(m){
    centerM:center.divideScalar(massKg).toArray(),velocityMps:velocity.divideScalar(massKg*seconds).toArray(),
    peakStrain:strain,massKg,membraneJ,bendingJ,kineticJ,thicknessM:mat.thickness,densityKgM2:mat.density,
    staticFriction:r.staticFriction,kineticFriction:r.kineticFriction,
-   supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})};
+   ...(rejection?{accepted:false,rejection:{reason:rejection.reason||'Rejected cloth step',gain:rejection.gain,
+     workBoundJ:rejection.workBoundJ,retries:rejection.retries},contacts:[]}:
+     {accepted:true,supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})})};
 }

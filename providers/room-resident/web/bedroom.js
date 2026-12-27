@@ -1293,8 +1293,10 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       textiles.layer.traverseVisible(visit);
     },
     readings(){
-      const sheet=quiltPhysics.sheet?.mesh;
-      return [...(sheet?[sheet]:[]),...(textiles.shop?.meshes??[])].map(textileReading).filter(Boolean);
+      const sheet=quiltPhysics.sheet,shop=textiles.shop;
+      const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
+      return [...(sheet?[reading(sheet.mesh,sheet.integration)]:[]),
+        ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
     }
   };
   function update(state,clock,body=null,authoritative=false) {

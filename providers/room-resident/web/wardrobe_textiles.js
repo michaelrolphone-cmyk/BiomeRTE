@@ -89,7 +89,7 @@ export function worldSurfaces(articles,matrix,version,commit){
      constraints(mesh).inv=article.inv.map(v=>v/(scale*scale));
    }
    const {mesh}=world;
-   mesh.contacts=m.contacts;mesh.tension=m.tension;
+   mesh.contacts=m.contacts;mesh.tension=m.tension;mesh.rejection=m.rejection;
    mesh.contactNodes=m.contactNodes;mesh.contactEstimate=m.contactEstimate;
    mesh.stepSeconds=m.stepSeconds;
    mesh.worldStart??=m.p.map(()=>V());
@@ -640,7 +640,7 @@ export function wardrobeSolver(sim,barrier){
    get articles(){return articles;},
    surfaces(matrix){
      return worldSurfaces(articles,matrix,version,(generation,apply)=>{
-       if(generation!==version)return false;
+       if(generation!==version||api.report?.rejected)return false;
        apply();output();
        barrier.restore();barrier(null,true,0);
        return true;
@@ -663,6 +663,34 @@ export function wardrobeSolver(sim,barrier){
      }
      articles=groups.flatMap(g=>g.articles);
      version++;
+     api.report=null;
+     // stepCloth rolls back its own trial. Also checkpoint changes made
+     // outside that transaction by the sizing and posed-skin adapters.
+     function checkpoint(a){
+       const {m}=a;
+       const pose=a.savedPose??=new Float64Array(6*m.p.length);
+       for(let i=0;i<m.p.length;i++){
+         m.p[i].toArray(pose,6*i);
+         m.prev[i].toArray(pose,6*i+3);
+       }
+       a.savedFit={referenceP:m.referenceP,factors:a.factors,support:a.support,
+         axes:m.fitAxes,anchored:m.anchored,skinCorrection:m.skinCorrection};
+     }
+     function rollback(a,rejection){
+       const {m,savedPose,savedFit}=a;
+       for(let i=0;i<m.p.length;i++){
+         m.p[i].fromArray(savedPose,6*i);
+         m.prev[i].fromArray(savedPose,6*i+3);
+       }
+       if(m.referenceP!==savedFit.referenceP){
+         m.referenceP=savedFit.referenceP;
+         invalidate(m);
+         constraints(m).inv=a.inv.slice();
+       }
+       a.factors=savedFit.factors;a.support=savedFit.support;
+       m.fitAxes=savedFit.axes;m.anchored=savedFit.anchored;
+       m.skinCorrection=savedFit.skinCorrection;m.rejection=rejection;
+     }
      const shapes=[skin],handles=[],seams=groups.flatMap(g=>g.links);
      const fastening=groups.find(g=>g.g.closure?.pairs);
      if(fastening){
@@ -686,6 +714,7 @@ export function wardrobeSolver(sim,barrier){
          barrier.place?.(m);
          article.placed=true;
        }
+       checkpoint(article);
        const resized=fitPiece(article,config.axes[slot],skin.project);
        if(resized){
          article.support=null;
@@ -697,6 +726,7 @@ export function wardrobeSolver(sim,barrier){
      if(api.extensions){
        const pieces=api.extensions(config,articles,state);
        for(const piece of pieces){
+         checkpoint(piece);
          fitPiece(piece,piece.axes,skin.project);
          piece.m.fitAxes=piece.axes;piece.m.anchored=false;
          piece.group??={id:piece.m.id,p:new Float32Array(piece.m.p.length*3),
@@ -711,8 +741,21 @@ export function wardrobeSolver(sim,barrier){
      if(meshes.length){
        const profile={};
        for(const m of meshes)m.skinCorrection=projectSkin(m,skin);
-       api.report=stepCloth(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true});
        api.profile=profile;
+       try{
+         api.report=stepCloth(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true});
+       }catch(error){
+         if(!(error instanceof RangeError)||!error.detail||
+            !['Nonfinite cloth state','Unresolved cloth energy'].includes(error.message))throw error;
+         const rejection={reason:error.message,...error.detail};
+         api.report={checked:true,rejected:true,...rejection};
+         for(const a of articles)rollback(a,rejection);
+         if(c.holds)for(const side of ['L','R'])c.holds[side]=null;
+         c.hitCount=0;c.reports={};
+         output();
+         return;
+       }
+       for(const m of meshes)delete m.rejection;
        if(fastening){
          fastening.g.closure.closed=fastening.fasteners.length;
          fastening.g.closure.load=fastening.fasteners.reduce((s,h)=>s+h.strain/unit,0);

@@ -1384,7 +1384,7 @@ async function bindPortrait(gltf,physics,kit){
        if(profile)profile.tactileMs=performance.now()-start;
        model.parent.updateWorldMatrix(true,false);
        const worn=fabric?.textileSurfaces?.(model.parent.matrixWorld)?.meshes??[];
-       readingWithGeometry.textileSurfaces=[...worn.map(textileReading).filter(Boolean),...(external?.readings?.()??[])];
+       readingWithGeometry.textileSurfaces=[...worn.map(m=>textileReading(m)).filter(Boolean),...(external?.readings?.()??[])];
        return readingWithGeometry;
      }};
 

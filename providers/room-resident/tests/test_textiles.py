@@ -204,6 +204,10 @@ console.log(JSON.stringify(shop.snapshot()));
         self.assertNotIn('instruction',data[m['id']])
         inputs=learning._sensors(dict(textileContact={'surfaces':data}))
         self.assertIn(('textileContact','surfaces',m['id'],'kineticJ'),inputs)
+        stale=articulation._textile_surfaces([dict(m,accepted=False,rejection={'reason':'Unresolved cloth energy','gain':.07})])
+        self.assertEqual(stale[m['id']]['contacts'],[])
+        self.assertEqual(stale[m['id']]['rejection']['gain'],.07)
+        self.assertEqual(learning._sensors(dict(textileContact={'surfaces':stale})),{})
 
     def test_measured_learning_features_and_floor_clearance(self):
         import native_motion_learning as learning,room_paths

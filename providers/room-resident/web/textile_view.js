@@ -104,7 +104,11 @@ export function sceneSolver(pose){
  return (meshes,shapes,seams,handles,options)=>{
    const report=stepCloth(meshes,shapes,seams,handles,options);
    const body=pose?.textileSurfaces?.();
-   if(body?.meshes.length){
+   if(body?.meshes.some(m=>m.rejection)){
+     // The rig rolled back. Exchanging an impulse here would move the
+     // room side while its equal and opposite reaction cannot commit.
+     report.rigContact={accepted:false,reason:'Wardrobe trial rejected'};
+   }else if(body?.meshes.length){
      const r=coupleSurfaces(meshes,body.meshes);
      if(r){
        report.rigContact=r;

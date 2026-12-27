@@ -98,3 +98,16 @@ test('coupling detects a complete crossing even if the final interval has zero v
  assert.ok(a.p[4].y>b.p[4].y);
  assert.ok(Math.abs((a.p[4].y-a.prev[4].y)*32-(a.p[4].y-.08))<1e-12);
 });
+test('a rejected rig step cannot give the other clock an unbalanced impulse or report fresh touch',()=>{
+ const a=make('cloth-1',.08),b=make('wardrobe/top',.08);
+ b.rejection={reason:'Unresolved cloth energy',gain:.07,retries:7};
+ b.contacts={finger:true};
+ const reading=textileReading(b);
+ assert.equal(reading.accepted,false);
+ assert.deepEqual(reading.contacts,[]);
+ assert.equal(reading.rejection.gain,.07);
+ const at=a.p.map(v=>v.clone());
+ const solve=sceneSolver({textileSurfaces:()=>({meshes:[b],commit:()=>assert.fail('stale reaction')})});
+ assert.equal(solve([a],[],[],[],{gravity:0}).rigContact.accepted,false);
+ assert.ok(a.p.every((p,i)=>p.distanceTo(at[i])<1e-10));
+});

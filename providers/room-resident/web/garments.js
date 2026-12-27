@@ -632,7 +632,7 @@ export function garmentControls(kit,sim){
       }
       return kit.wardrobe[key];
     },
-    get held(){return !!(grip&&c.pointer)},
+    get held(){return !!(grip&&c.pointer&&!textiles?.report?.rejected)},
     fit(){
       if(feedback)return {motorReport:feedback};
       if(!measured||!measured.seams.size||changing||settling)return null;
@@ -743,13 +743,6 @@ export function garmentControls(kit,sim){
       }else gesture(kit,sim,state,t,plan);
     },
     finish(state,t,dt,readings,upperKey=outfit,lowerKey=upperKey,compute=false){
-      // A reach alone does not establish contact. Retain the solver's
-      // matching hand and garment hit so a slower sensor can see it after
-      // release, even if the foreground has advanced to a new action.
-      if(plan?.overlay&&plan.seam&&!plan.gripped&&!plan.cancelled){
-        const group=solverGroup(kit,plan.seam.it,0,outfit);
-        plan.gripped=['L','R'].some(side=>c.intent[side]!=null&&c.holds?.[side]?.id===group);
-      }
       if(!textiles&&outfitSlots(outfit).bottom==='Short'){
         const shorts=sim.weave?.stretch?.groups?.find(c=>c.key==='Shorts')?.g;
         if(shorts?.mat&&shorts!==tunedShorts){
@@ -773,9 +766,21 @@ export function garmentControls(kit,sim){
           textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
             material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
             anchored:fit.bodyAnchoring!==false&&!m?.layer},dt,state);
+          if(textiles.report?.rejected){
+            measured=null;feedback=null;transit.clear();
+            barrier?.(null,true,0);
+            return;
+          }
           // Keep native readbacks (authored lengths, index and dimensions)
           // available to existing controls, without a second integration.
           if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
+        }
+        // A reach alone does not establish contact. Retain the solver's
+        // matching hand and garment hit so a slower sensor can see it after
+        // release, even if the foreground has advanced to a new action.
+        if(plan?.overlay&&plan.seam&&!plan.gripped&&!plan.cancelled){
+          const group=solverGroup(kit,plan.seam.it,0,outfit);
+          plan.gripped=['L','R'].some(side=>c.intent[side]!=null&&c.holds?.[side]?.id===group);
         }
         barrier?.(null,true,0);
         if(m?.layer)feedback=measureDressing(sim,m,goals,transit);

@@ -79,6 +79,27 @@ test('private pattern constructor is used once, with no second dynamics or body 
  assert.equal(initializations,1);
  assert.equal(kit.articles[0],prior);
  assert.equal(kit.articles[0].factors[1],1.25);
+ const saved=prior.m.p.map(p=>p.clone()),velocity=prior.m.prev.map(p=>p.clone());
+ const metric=prior.m.referenceP;
+ const expected={gain:7,initialEnergy:1,retries:4};
+ kit.trace=()=>{throw Object.assign(new RangeError('Unresolved cloth energy'),{detail:expected});};
+ config.axes.top=[1,1.5,1];
+ contact15.holds.L={id:'tops'};
+ kit.step(config,1/45,{});
+ assert.equal(kit.report.rejected,true);
+ assert.equal(kit.articles[0],prior);
+ assert.equal(prior.m.referenceP,metric);
+ assert.deepEqual(prior.m.p,saved);
+ assert.deepEqual(prior.m.prev,velocity);
+ assert.equal(contact15.holds.L,null);
+ const surface=kit.surfaces(new Matrix4());
+ assert.deepEqual(surface.meshes[0].rejection,{reason:'Unresolved cloth energy',...expected});
+ assert.equal(surface.commit(),false);
+ kit.trace=null;
+ kit.step(config,1/45,{});
+ assert.ok(!kit.report.rejected);
+ assert.ok(!prior.m.rejection);
+ assert.equal(prior.factors[1],1.5);
 });
 test('an unrepresentable fit cannot poison live positions or material history',()=>{
  const a=tube('fit'),state=JSON.stringify(a.m);
