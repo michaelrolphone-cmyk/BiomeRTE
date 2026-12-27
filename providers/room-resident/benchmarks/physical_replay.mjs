@@ -8,6 +8,7 @@ import {Scene} from 'three';
 const [path,count='8',mode='fixed']=process.argv.slice(2),n=Number(count);
 const bytes=readFileSync(path),state=JSON.parse(bytes),q=state.quiltSurface;
 assert(q?.dynamics?.format==='f64le-v1'&&state.silk&&state.objects&&state.portraitDigest);
+assert(state.textiles&&Number.isSafeInteger(q.seq)&&Number.isFinite(state.clock),'incomplete room state');
 assert(n>0&&Number.isInteger(n)&&['fixed','live'].includes(mode));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const packed=readFileSync(process.env.PORTRAIT_PACK);
@@ -51,7 +52,8 @@ const room=buildBedroom(scene,{domElement:{dataset:{}},shadowMap:{}});
 room.usePrivateWardrobe('Portrait');
 const control=room.quiltPhysics,results=[],stats={},delays=[];
 let sequence=q.seq,serializedMs=0,observed=0,accepted=0,attempted=0,substeps=0,trials=0;
-const hash=createHash('sha256'),timings=[];
+const hash=createHash('sha256'),timings=[],acceptedTimes=[],rejectedTimes=[];
+let acceptedSubstepWorkJ=0,attemptMs=0,failedMs=0;
 const finish=Sheet.prototype.finish;
 Sheet.prototype.finish=function(r){
  finish.call(this,r);
@@ -60,14 +62,18 @@ Sheet.prototype.finish=function(r){
  assert.equal(typeof report,'object');
  row.ok=report.accepted!==false&&!!report.checked;
  assert(row.ok||report.accepted===false,'unknown acceptance');
- if(row.ok){accepted++;substeps+=report.substeps}
+ attemptMs+=row.ms;
+ if(row.ok){
+   accepted++;substeps+=report.substeps;acceptedTimes.push(row.ms);
+   acceptedSubstepWorkJ+=report.unresolvedJ??0;
+ }else{rejectedTimes.push(row.ms);failedMs+=row.ms;}
  attempted++;trials+=row.trials;timings.push(row.ms);
  for(const [k,v] of Object.entries(row.profile??{}))if(Number.isFinite(v))stats[k]=(stats[k]??0)+v;
  hash.update(JSON.stringify([m.p,m.prev,m.relaxedStrain,m.stepSeconds,m.refinement,m.refinementPhase,report,m.tension,m.contactEstimate,
    Object.entries(m.contactNodes).map(([k,v])=>[k,[...v]])]));
 };
 const cpu=process.cpuUsage(),start=performance.now();
-let last=start,peakStrain=0,peakSupportN=0,unresolvedJ=0,peakOverlapM=0;
+let last=start,peakStrain=0,peakSupportN=0,peakOverlapM=0,checkpointBytes=0;
 for(let i=0;i<n;i++){
  current=[];
  const wall=mode==='fixed'?i*(H+1e-10):(performance.now()-start)/1000;
@@ -78,15 +84,15 @@ for(let i=0;i<n;i++){
  const elapsed=performance.now()-begin;
  const packet=control.pending();
  if(packet){
-   const at=performance.now();JSON.stringify(packet);serializedMs+=performance.now()-at;
+   const at=performance.now(),wire=JSON.stringify(packet);serializedMs+=performance.now()-at;
+   checkpointBytes+=Buffer.byteLength(wire);
    sequence=packet.seq;observed++;control.acknowledge(sequence);
  }
  const m=control.sheet.mesh;
  peakStrain=Math.max(peakStrain,m.tension||0);
  peakSupportN=Math.max(peakSupportN,m.contactEstimate?.forceN||0);
- unresolvedJ+=control.sheet.integration?.unresolvedJ??0;
  for(const shape of room.contactShapes(s))if(shape.distance)
-   for(const p of m.p)if(shape.bounds.containsPoint(p))peakOverlapM=Math.max(peakOverlapM,-shape.distance(p));
+   for(const p of m.p)if(!shape.bounds||shape.bounds.containsPoint(p))peakOverlapM=Math.max(peakOverlapM,-shape.distance(p));
  const now=performance.now();
  delays.push(now-last);last=now;
  results.push([+elapsed.toFixed(2),current.length,current.filter(r=>r.ok).length,sequence]);
@@ -104,6 +110,7 @@ console.log(JSON.stringify({fixture:sha(bytes),rig:state.portraitDigest,mode,n,s
  initialSeq:q.seq,publications:observed,sequence,attempted,accepted,rejected:attempted-accepted,
  trials,substeps,simulatedS:accepted*H,wallS,rate:accepted*H/wallS,
  cpuS:(used.system+used.user)/1e6,maxRSSKiB:process.resourceUsage().maxRSS,
- solverMs:percentiles(timings),updateGapMs:percentiles(delays),serializedMs,
- peakStrain,peakSupportN,peakOverlapM,unresolvedJ,final:shellEnergy(control.sheet.shell,control.sheet.mesh.stepSeconds),
+ attemptMs,failedMs,acceptedMs:percentiles(acceptedTimes),rejectedMs:percentiles(rejectedTimes),
+ checkpointBytes,solverMs:percentiles(timings),updateGapMs:percentiles(delays),serializedMs,
+ peakStrain,peakSupportN,peakOverlapM,unresolvedJ:acceptedSubstepWorkJ,final:shellEnergy(control.sheet.shell,control.sheet.mesh.stepSeconds),
  trajectory:hash.digest('hex'),stats,updates:results}));

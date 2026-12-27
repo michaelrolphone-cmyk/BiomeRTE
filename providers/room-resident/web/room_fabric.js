@@ -586,20 +586,43 @@ export function collisionShapes(catalog,poses,joints={},items=null,previousJoint
  if(joints.Head&&!joints.Nose)list.push(capsule('resident',V(...joints.Head),V(...joints.Head),.11,prior('Head'),prior('Head')));
  return list;
 }
+// These triangles belong only to the immutable authoring chart. Build
+// once for all trim and bedding meshes. Consecutive batches preserve
+// strict first-face tie resolution on shared material edges. A padded
+// box supplies a lower distance bound, never a replacement projection.
+let chart;
+function bindingChart(){
+ if(chart)return chart;
+ const groups=[];
+ for(let start=0;start<sheetFaces.length;start+=8){
+   const box=new T.Box3(),faces=[];
+   for(const ids of sheetFaces.slice(start,start+8)){
+     const corners=ids.map(i=>rest[i]);
+     for(const p of corners)box.expandByPoint(p);
+     faces.push({ids,t:new T.Triangle(...corners)});
+   }
+   groups.push({box:box.expandByScalar(1e-10),faces});
+ }
+ return chart=groups;
+}
 // Binding after geometry packing preserves the actual authored stripes, piping,
 // fringe, vertex colour controls and normals in both live and capture renderers.
 export function bindFabric(mesh,pivot,base){
  const geo=mesh.geometry,a=geo.attributes.position,original=a.array.slice(),inv=new T.Matrix4(),tmp=V(),p=V(),tri=new T.Triangle(),bindings=[];
  mesh.updateWorldMatrix(true,false);
  const authored=new T.Matrix4().makeTranslation(...base).multiply(pivot.matrixWorld.clone().invert()).multiply(mesh.matrixWorld);
- const projection=sheetFaces.map(ids=>({ids,t:new T.Triangle(rest[ids[0]],rest[ids[1]],rest[ids[2]])}));
+ const projection=bindingChart();
  const cache=new Map();
  for(let i=0;i<a.count;i++){
    p.fromBufferAttribute(a,i).applyMatrix4(authored);const key=p.x+','+p.y+','+p.z;
    if(cache.has(key)){bindings.push(cache.get(key));continue;}
-   let best=Infinity,winner,nearest=V();for(const {ids,t} of projection){
-     t.closestPointToPoint(p,tmp);const d=tmp.distanceToSquared(p);
-     if(d<best){best=d;winner=ids;nearest.copy(tmp);}
+   let best=Infinity,winner,nearest=V();
+   for(const {box,faces} of projection){
+     if(box.clampPoint(p,tmp).distanceToSquared(p)>best)continue;
+     for(const {ids,t} of faces){
+       t.closestPointToPoint(p,tmp);const d=tmp.distanceToSquared(p);
+       if(d<best){best=d;winner=ids;nearest.copy(tmp);}
+     }
    }
    const [A,B,D]=winner.map(n=>rest[n]);tri.set(A,B,D);const bary=tri.getBarycoord(nearest,V())||V(1,0,0);
    const right=B.clone().sub(A).normalize(),normal=tri.getNormal(V()),up=normal.clone().cross(right),off=p.clone().sub(nearest);
