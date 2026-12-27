@@ -145,3 +145,27 @@ test('reconstruct native paired material from actual indexed chart and sewing, n
  assert.equal(samples,sewn.panels.reduce((sum,p)=>sum+p.used.size,0));
  assert.deepEqual(reconstructPairedFitted({...g,joins:[]},PRESETS.cotton),[]);
 });
+
+test('only actual sewn waist exterior rings participate in shared upper support',async()=>{
+ const {sewnWaistRings,supportSewnWaist}=await import('../web/wardrobe_textiles.js');
+ const cols=20,rows=41,one=cols*rows,seams=[];
+ for(let r=28;r<rows;r++)for(const c of r<33?[7,13]:[7,8,9,10,11,12,13])seams.push([r*cols+c,one+r*cols+c]);
+ const chart=sewnBranchPattern(cols,rows,seams),rings=sewnWaistRings(chart);
+ assert.equal(rings.length,8);assert.ok(rings.every(r=>r.length===28&&new Set(r).size===28));
+ assert.ok(!rings.flat().includes(chart.map[33*20+10]),'medial crotch stitch is not exterior waist');
+ assert.ok(!rings.flat().includes(chart.map[32*20+10]),'leg below true branch is not waist');
+ const base=chart.classes.map(ids=>V((ids[0]<one?1:-1)*Math.cos(ids[0]%cols/cols*2*Math.PI)*.1,Math.floor((ids[0]%one)/cols)*.02,Math.sin(ids[0]%cols/cols*2*Math.PI)*.1));
+ // This fixture exercises coordinate ownership and velocity transfer
+ // independently of actual material construction and collision.
+ const p=base.map(v=>v.clone()),m={p,prev:p.map(v=>v.clone().add(V(.01,0,0))),referenceP:base,material:PRESETS.cotton};
+ const own={},other={},sim={list:[own,other]};
+ const measured=supportSewnWaist(m,chart,sim,(world,positions,velocity,rest,at,n,w,y,gap,whole)=>{
+   assert.deepEqual(world.list,[other]);assert.equal(n,8);assert.equal(w,28);assert.equal(whole,true);
+   assert.ok(gap>0);
+   const i=at(0,0);positions[i]+=.01/.0024;velocity[i]=0;
+ },{items:[own]});
+ assert.deepEqual(measured,{rows:8,perimeter:28});
+ assert.equal(p[rings[0][0]].x,base[rings[0][0]].x+.01);
+ assert.equal(m.prev[rings[0][0]].x,p[rings[0][0]].x);
+ assert.ok(p[chart.map[32*20+10]].equals(base[chart.map[32*20+10]]));
+});

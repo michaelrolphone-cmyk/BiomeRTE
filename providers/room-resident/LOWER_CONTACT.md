@@ -107,3 +107,31 @@ not a private rig export. This does not yet replace native wardrobe
 ownership. Fit, grasp, multiple active articles, repeated native motion,
 and actual dense trouser geometry require integration/qualification before
 activation. Existing production defaults remain unchanged.
+
+### Actual structured branch exterior support
+
+The structured jeans physical oracle showed 404 exact skin-triangle
+intersections despite a converged vertex-only step. The real sewn topology
+has a single upper waistband boundary: above the branch the two exterior
+arcs meet at common front/back sewing addresses. It is not physically
+correct to project those vertices as two disconnected leg cylinders.
+`sewnWaistRings` identifies the eight actual upper rows of 28 unique
+physical perimeter addresses from the measured sewing relation, excluding
+the medial crotch seam and all lower leg openings. `supportSewnWaist`
+applies the already qualified unilateral closed-ring contact using actual
+posed body and other cloth support, excludes this garment from its own
+collision support, preserves the real thickness and transfers velocity.
+
+Actual enrolled jeans with the source helper and the material's actual
+thickness as support margin: projected membrane 161.31 J rather than
+332.33 J with independent vertex projection; initial settling27.08 J,
+accepted one native interval25.05 J, no adaptive retries or unresolved
+work, peak physical stretch1.283x. Exact independent posed triangle oracle:
+zero intersections on all3,032 physical faces (the former 404 removed by
+physical position correction, not visibility filtering). Dense trouser
+chart binding is still required for delivery and not yet activated.
+A naive additional sampled face projection and an experimental whole
+material stiffness contact solve were both disqualified: respectively
+rejected initial descent and huge nonlinear shell energy on full trial
+moves despite a convergent linear solve. No such unqualified code was
+added to production or selected as a numerical default.

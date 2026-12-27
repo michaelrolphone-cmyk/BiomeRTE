@@ -87,6 +87,38 @@ export function sewnBranchPattern(columns,rows,seams){
    map,classes,sourceFaces,removed:[...removed],branch,sourceCount:total};
 }
 
+// The joined upper branch has one waist opening, not two independent
+// leg cylinders. Its actual exterior perimeter can use the same unilateral
+// posed-surface support as any other closed material ring. The shared
+// medial seam at the branching row is not part of the waist boundary and
+// neither free leg opening is constrained by this operation.
+export function sewnWaistRings(chart){
+ const columns=chart.periodU,one=chart.sourceCount/2,rows=one/columns;
+ const {r:split,lo,hi}=chart.branch,arc=[];
+ for(let c=hi;;c=(c+1)%columns){arc.push(c);if(c===lo)break;}
+ for(let c=(lo+columns-1)%columns;c!==hi;c=(c+columns-1)%columns)arc.push(one+c);
+ const rings=Array.from({length:rows-split},(_,r)=>arc.map(i=>chart.map[(i>=one?one:0)+(split+r)*columns+(i%columns)]));
+ if(rings.some(row=>row.some(i=>!Number.isInteger(i))||new Set(row).size!==row.length))throw RangeError('Invalid sewn waist perimeter');
+ return rings;
+}
+export function supportSewnWaist(m,chart,sim,supportRing,{items=[],gap=m.material.thickness/unit,dt=m.stepSeconds??1/45}={}){
+ const rings=sewnWaistRings(chart);
+ if(!rings.length)return;
+ const p=new Float64Array(m.p.length*3),rest=new Float64Array(p.length),velocity=new Float64Array(p.length);
+ for(let i=0;i<m.p.length;i++)for(let j=0;j<3;j++){
+   const k=3*i+j; p[k]=m.p[i].getComponent(j)/unit;rest[k]=m.referenceP[i].getComponent(j)/unit;
+   velocity[k]=(m.p[i].getComponent(j)-m.prev[i].getComponent(j))/(unit*dt);
+ }
+ // A garment is not its own contact obstacle. Other actual material
+ // layers and the enrolled posed body remain available to supportRing.
+ const own=new Set(items),world={...sim,list:sim.list.filter(it=>!own.has(it))};
+ supportRing(world,p,velocity,rest,(r,c)=>3*rings[r][c],rings.length,rings[0].length,0,gap,true);
+ for(const i of new Set(rings.flat()))for(let j=0;j<3;j++){
+   const k=3*i+j;m.p[i].setComponent(j,p[k]*unit);m.prev[i].setComponent(j,(p[k]-velocity[k]*dt)*unit);
+ }
+ return {rows:rings.length,perimeter:rings[0].length};
+}
+
 // Dense paired chart with a varying sewn front/back boundary per row.
 // Keep the original chart UVs and actual source vertices. A nonmatching
 // number of edge samples is sewn by material arclength, not rescaled
