@@ -10,6 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
+import {textileReading} from './textile_physics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
@@ -310,7 +311,7 @@ export function buildBody(scene,{preview=false}={}) {
   function update(state,time=0,compute=false) {
     lastState=state;lastTime=time;
     const {action:a,posture='standing',x=0,z=0,yaw=0,target}=state;
-    const dims=rig?.metrics;
+    const dims=rig?.metrics,handScale=dims?.handScale??1;
     const scale=rig?.wardrobe?portraitScale:!rig&&preview?previewScale:1;
     const units=1/scale;
     root.scale.setScalar(scale);
@@ -331,7 +332,7 @@ export function buildBody(scene,{preview=false}={}) {
       const p=V(x-cx,y-cy,z-cz).applyQuaternion(rot(0,pose[3])).add(V(...pose));
       return local(p.x,p.y,p.z);
     };
-    const tools=fitHands(state,local,inv);
+    const tools=fitHands(state,local,inv,handScale);
     // Lean toward the clamp during handoff. The left hand already has a
     // handset grip, so use its support point only for the stance solver.
     let reaches=tools;
@@ -339,7 +340,7 @@ export function buildBody(scene,{preview=false}={}) {
     if(transfer>0&&transfer<1){
       const pose=ringPose(state.ringLight);
       const wrist=offset(local(...pose.position.toArray()),inv.clone().multiply(pose.quaternion),
-        -.0645*units,-.082*units,-.026*units);
+        -.0645*units*handScale,-.082*units*handScale,-.026*units*handScale);
       reaches=[...tools,{side:1,wrist,weight:smooth(0,.5,transfer)*(1-smooth(.82,1,transfer))}];
     }
     const stance=postureFor(reaches,dims);
@@ -482,7 +483,7 @@ export function buildBody(scene,{preview=false}={}) {
     }
     setPose(phone,carry,orientation);
     const support=rig?.wardrobe?
-      offset(carry,phone.quaternion,lerp(-.046,-.0645,held)*units,-.082*units,lerp(.021,-.026,held)*units):
+      offset(carry,phone.quaternion,lerp(-.046,-.0645,held)*units*handScale,-.082*units*handScale,lerp(.021,-.026,held)*units*handScale):
       offset(carry,phone.quaternion,-.046,lerp(-.084,dims?-.071:-.084,held),lerp(.021,dims?-.025:-.012,held));
     grip.visible=gripMix>.94&&held>.09&&!rig;
 
@@ -554,7 +555,7 @@ export function buildBody(scene,{preview=false}={}) {
           d.normalize();
           const amount=slide?envelope(.01,.18,.80,.99):switching?envelope():handOut;
           const reach=switching ? .131 : change&&rig?.wardrobe ? .081 : .09;
-          intent(handle.addScaledVector(d,-reach),d,amount);
+          intent(handle.addScaledVector(d,-reach*handScale),d,amount);
       }
       if(s===1){
         intent(support,up.clone().applyQuaternion(phone.quaternion),gripMix);
@@ -566,7 +567,7 @@ export function buildBody(scene,{preview=false}={}) {
           V(-.15,.81,.58).applyQuaternion(trunk),gesture);
         if(cosmetic&&!state.grip){
           const d=V(.18,-.81,.39).lerp(V(.37,.89,-.33),face).normalize();
-          intent(product.clone().addScaledVector(d,-.088),d,touch);
+          intent(product.clone().addScaledVector(d,-.088*handScale),d,touch);
         }
         if(tap&&usingPhone){
           const pixel=touchPoint(screen,target,state.touch,t,time,rig?.wardrobe ? .0056 : dims ? .0025 : .008)
@@ -575,7 +576,7 @@ export function buildBody(scene,{preview=false}={}) {
           palm.lerp(palm.clone().applyQuaternion(trunk),tap);
           // Aim the index pad, accounting for the lateral offset from the
           // wrist. The skinned hand's pointing axis is aligned in bindSkin.
-          const pad=dims?d.clone().multiplyScalar(.127):V(.024,.151,0).applyQuaternion(align(d,palm));
+          const pad=dims?d.clone().multiplyScalar(.127*handScale):V(.024,.151,0).applyQuaternion(align(d,palm));
           intent(pixel.sub(pad),d,tap);
           // Approach from the exposed edge and clear it on withdrawal.
           // A straight reach from the lap would pass through the handset.
@@ -585,7 +586,7 @@ export function buildBody(scene,{preview=false}={}) {
           const pixel=offset(carry,phone.quaternion,.021*sin(taps*.43),txt?-.045+.011*cos(taps*.81):photo?-.053:-.03+.067*phase(.31,.5),
             .014+.019*(1+cos(taps))*.5);
           const d=V(-.64,.30,-.71).normalize().applyQuaternion(phone.quaternion);
-          intent(pixel.addScaledVector(d,dims?-.129:-.15),d,tap);
+          intent(pixel.addScaledVector(d,dims?-.129*handScale:-.15),d,tap);
         }
       }
       intent(at(s*.106,.30,.215),V(-s*.59,.67,-.12),dress);
@@ -705,7 +706,7 @@ export function buildBody(scene,{preview=false}={}) {
     const pads={};if((lastState.grip?.id==='quilt'||lastState.textiles)&&rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
-    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing};
+    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
@@ -1066,6 +1067,13 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  // Only separately enrolled packs that explicitly carry the hand fit
+  // revision opt in. Existing selectable model bundles remain unchanged.
+  const handProfile=kit.roomHandFitProfile;
+  if(handProfile?.schema===1){
+    const fittedHands=direct.fitResidentHands(sim,handProfile.scale);
+    skin.metrics.handScale=fittedHands[0]?.factor??1;
+  }
   // Bind authored tissue anchors first. Mechanics restores each surface
   // from its source every frame, then samples it for clothing collisions.
   fitPelvis(list,sim.fabric);
@@ -1359,7 +1367,11 @@ async function bindPortrait(gltf,physics,kit){
     return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,
+    textileSurfaces:fabric?.textileSurfaces&&(()=>{
+      model.parent.updateWorldMatrix(true,false);
+      return fabric.textileSurfaces(model.parent.matrixWorld);
+    }),poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
@@ -1382,6 +1394,9 @@ async function bindPortrait(gltf,physics,kit){
        const start=profile&&performance.now();
        readingWithGeometry.tactile=measureTactile(sim,joints,model.parent,external);
        if(profile)profile.tactileMs=performance.now()-start;
+       model.parent.updateWorldMatrix(true,false);
+       const worn=fabric?.textileSurfaces?.(model.parent.matrixWorld)?.meshes??[];
+       readingWithGeometry.textileSurfaces=[...worn.map(m=>textileReading(m)).filter(Boolean),...(external?.readings?.()??[])];
        return readingWithGeometry;
      }};
 

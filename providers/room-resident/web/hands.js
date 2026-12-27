@@ -21,12 +21,12 @@ const calibration=[
   [49,[0,0,0,0,0],[-12,-123,28],[-23,-75,43]],
   [53,[-4,-8,-4,-15,-5],[-2,-124,28],[-21,-76,46]]
 ];
-function profile(gap,s){
-  const width=clamp(1000*gap,20,53);
+function profile(gap,s,handScale=1){
+  const width=clamp(1000*gap/handScale,20,53);
   const i=Math.max(1,calibration.findIndex(p=>p[0]>=width));
   const a=calibration[i-1],b=calibration[i],f=(width-a[0])/(b[0]-a[0]);
   const mix=j=>a[j].map((x,n)=>lerp(x,b[j][n],f));
-  const pad=j=>v(...mix(j)).multiply(v(.001*s,.001,.001));
+  const pad=j=>v(...mix(j)).multiply(v(.001*s,.001,.001)).multiplyScalar(handScale);
   return {angles:mix(1),index:pad(2),thumb:pad(3)};
 }
 
@@ -37,7 +37,7 @@ function basis(axis,row){
   return q().setFromRotationMatrix(new Matrix4().makeBasis(x,y,v().crossVectors(x,y)));
 }
 
-export function fitHands(state,local,inverse){
+export function fitHands(state,local,inverse,handScale=1){
   const result=[];
   for(const hand of state.grip?.hands||[]){
     const {side:s}=hand;
@@ -50,13 +50,13 @@ export function fitHands(state,local,inverse){
     const target=local(...hand.thumb), index=local(...hand.fingers[0]);
     const row=index.clone().sub(local(...hand.fingers[3])).normalize();
     const phone=state.grip.id==='phone';
-    const pose=profile(phone ? .053 : Math.abs(target.clone().sub(index).dot(axis)),s);
+    const pose=profile(phone ? .053*handScale : Math.abs(target.clone().sub(index).dot(axis)),s,handScale);
     // Use the measured support-hand reference once the case starts to roll.
     // Orient the hand from the line of opposition and the ordered finger row.
     const localRow=v(.004*s,-.014,.055);
     if(phone){
-      pose.index.lerp(v(.002,-.124,.026),roll);
-      pose.thumb.lerp(v(-.025,-.074,.038),roll);
+      pose.index.lerp(v(.002,-.124,.026).multiplyScalar(handScale),roll);
+      pose.thumb.lerp(v(-.025,-.074,.038).multiplyScalar(handScale),roll);
       localRow.lerp(v(.002,-.013,.051),roll);
       axis.copy(target).sub(index).normalize();
     }
@@ -70,7 +70,7 @@ export function fitHands(state,local,inverse){
     // Each pad keeps its own spread and flexion as the fingers fan around
     // the edge. A partially closed hand approaches with an open little finger.
     for(const [i,name] of digits.entries()){
-      const p=local(...hand.fingers[i]).sub(index).applyQuaternion(rotation.clone().invert());
+      const p=local(...hand.fingers[i]).sub(index).applyQuaternion(rotation.clone().invert()).divideScalar(handScale);
       const curl=clamp(-p.x*s*750,-5,5);
       const spread=clamp((p.z+i*.017)*900,-9,9);
       angles[name]=[a+curl,b+curl*.6,c-i*.55,spread];
@@ -238,7 +238,7 @@ export function bindGroomReach(sim){
       }
     }
     if(pickup)pickup.t=t;
-    return fitGroom(state,neck,headQ,pickup?.point);
+    return fitGroom(state,neck,headQ,pickup?.point,sim.handFitFactor??1);
   };
 }
 
@@ -256,7 +256,7 @@ function groomEnd(section,gesture){
   };
   return v(...(ends[gesture]??sections[section]));
 }
-export function fitGroom(state,neck,headQ,pickup){
+export function fitGroom(state,neck,headQ,pickup,handScale=1){
   const motion=state.hairMotion??(state.action==='groom'?state:null);
   if(!motion)return;
   const [side,section,gesture]=String(motion.target).split('_');
@@ -277,7 +277,7 @@ export function fitGroom(state,neck,headQ,pickup){
   if(state.posture==='lying')p.z=Math.max(-.068,p.z);
   const turn=new Quaternion().setFromAxisAngle(v(1,0,0),2.59+.94*p.z);
   const rotation=headQ.clone().multiply(turn);
-  const pose=profile(lerp(.047,.020,grip),s),[a,b,c,d,e]=pose.angles;
+  const pose=profile(lerp(.047,.020,grip),s,handScale),[a,b,c,d,e]=pose.angles;
   const center=pose.index.lerp(pose.thumb,.5).applyQuaternion(rotation);
   const wrist=p.applyQuaternion(headQ).add(neck).sub(center);
   const angles={Thumb:[d,e]};

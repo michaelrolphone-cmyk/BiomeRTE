@@ -6,6 +6,77 @@ import catalog from './objects.json' with {type:'json'};
 const V=()=>new T.Vector3(), Q=()=>new T.Quaternion();
 const core=/^(Pelvis|Spine|Chest)$/, leg=/^(Thigh|Shin|Foot)[LR]$/, digits=/^(Thumb|Index|Middle|Ring|Little)[LR]$/, arm=/^(UpperArm|Forearm|Hand|Thumb|Index|Middle|Ring|Little)[LR]$/;
 const smooth=(a,b,x)=>T.MathUtils.smoothstep(x,a,b);
+// A common continuous wrist weight field for the forearm surface, hand
+// surface and the native tissue lattice. Repartition their existing pair
+// weight rather than inventing other joint influences or changing topology.
+export function wristInfluence(distance){return T.MathUtils.smootherstep(distance,-.024,.0135);}
+function pairWeight(indices,weights,io,wo,fore,hand,fraction){
+  let total=0,oldHand=0;const slots=[];
+  for(let k=0;k<4;k++){
+    const bone=indices[io+k],w=weights[wo+k];
+    if(bone===fore||bone===hand){
+      total+=w;if(bone===hand)oldHand+=w;slots.push(k);
+    }else if(w===0)slots.push(k);
+  }
+  if(total<1e-7||slots.length<2||Math.abs(oldHand-total*fraction)<1e-7)return false;
+  for(const k of slots){indices[io+k]=fore;weights[wo+k]=0;}
+  indices[io+slots[0]]=fore;weights[wo+slots[0]]=total*(1-fraction);
+  indices[io+slots[1]]=hand;weights[wo+slots[1]]=total*fraction;
+  return true;
+}
+// Preserve the wrist centre, bind matrices, triangle IDs, anatomical
+// physics lattice and surface maps. A uniform hand bone scale lengthens
+// the hand and its articulated surface without moving the wrist joint.
+// Both the visual mesh and tissue sites receive the same smooth weighting.
+export function fitResidentHands(sim,factor=1.14){
+  if(!(Number.isFinite(factor)&&factor>0))throw RangeError('Invalid hand fit');
+  const model=sim.root,inv=new T.Matrix4(),toModel=new T.Matrix4(),point=V(),wrist=V(),axis=V(),stats=[];
+  model.updateMatrixWorld(true);inv.copy(model.matrixWorld).invert();
+  for(const side of ['L','R']){
+    const hand=sim.joints['Hand'+side],fore=sim.joints['Forearm'+side];
+    if(!hand?.isBone||!fore?.isBone)continue;
+    wrist.setFromMatrixPosition(hand.matrixWorld).applyMatrix4(inv);
+    axis.copy(wrist).sub(point.setFromMatrixPosition(fore.matrixWorld).applyMatrix4(inv)).normalize();
+    let vertices=0,sites=0,paired=0;
+    for(const item of sim.list){
+      const mesh=item.o,g=mesh.geometry,a=g?.attributes,skel=mesh.skeleton;
+      if(!skel||!a.position||!a.skinIndex||!a.skinWeight||a.skinIndex.itemSize!==4||a.skinWeight.itemSize!==4||
+        !a.skinIndex.array||!a.skinWeight.array)continue;
+      const hi=skel.bones.indexOf(hand),fi=skel.bones.indexOf(fore);if(hi<0||fi<0)continue;
+      toModel.multiplyMatrices(inv,mesh.matrixWorld);
+      // The enrolled GLB may share accessor backing across skin primitives.
+      // Copy each real attribute into independent packed native arrays before
+      // changing indices; never let one side rewrite another primitive.
+      const ids=new Uint16Array(a.position.count*4),weights=new Float32Array(a.position.count*4);
+      for(let i=0;i<a.position.count;i++)for(let j=0;j<4;j++){
+        ids[4*i+j]=a.skinIndex.getComponent(i,j);weights[4*i+j]=a.skinWeight.getComponent(i,j);
+      }
+      let changed=false;
+      for(let i=0;i<a.position.count;i++){
+        const k=4*i;
+        if(![0,1,2,3].some(j=>(ids[k+j]===fi||ids[k+j]===hi)&&weights[k+j]>1e-7))continue;
+        const d=point.fromBufferAttribute(a.position,i).applyMatrix4(toModel).sub(wrist).dot(axis);
+        if(d<-.025||d>.045)continue;
+        paired++;
+        if(pairWeight(ids,weights,k,k,fi,hi,wristInfluence(d))){vertices++;changed=true;}
+      }
+      if(changed){g.setAttribute('skinIndex',new T.BufferAttribute(ids,4));g.setAttribute('skinWeight',new T.BufferAttribute(weights,4));}
+    }
+    const si=sim.skel.bones.indexOf(hand),sf=sim.skel.bones.indexOf(fore),S=sim.sites;
+    if(si>=0&&sf>=0&&S?.length%21===0){
+      for(let k=0;k<S.length;k+=21){
+        if(![0,1,2,3].some(j=>(S[k+13+j]===sf||S[k+13+j]===si)&&S[k+17+j]>1e-7))continue;
+        const d=point.fromArray(S,k).multiplyScalar(.0024).sub(wrist).dot(axis);
+        if(d<-.025||d>.045)continue;
+        if(pairWeight(S,S,k+13,k+17,sf,si,wristInfluence(d)))sites++;
+      }
+    }
+    hand.scale.multiplyScalar(factor);stats.push({side,vertices,sites,paired,factor});
+  }
+  model.updateMatrixWorld(true);sim.skel.update();
+  sim.handFitFactor=factor;
+  return stats;
+}
 export const copyControls=values=>Object.fromEntries(Object.entries(values).map(([k,v])=>[k,[...v]]));
 const same=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<1e-5);
 const zero=a=>a.map(()=>0);
