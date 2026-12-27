@@ -2,7 +2,7 @@
 // participate in a single implicit material metric. Augmented dual
 // iterations solve a numerical complementarity problem; the physical
 // contact remains unilateral, not an added cloth spring.
-export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,trace){
+export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,trace,{batch=false}={}){
  const started=performance.now();
  const offsets=[],n=metrics.reduce((sum,m)=>{offsets.push(sum);return sum+m.mass.length;},0),
    mass=new Float64Array(n),diag=new Float64Array(n),linear=new Float64Array(n),terms=[];
@@ -33,6 +33,20 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
        const i=t.idx[k],col=t.idx[j],row=matrix[i];row.set(col,(row.get(col)??0)+value);
      }
    }
+ }
+ if(batch&&constraints.length){
+   const columns=[linear.map(x=>-x),...constraints.map(row=>{
+     const v=new Float64Array(n);for(let j=0;j<row.ids.length;j++)v[row.ids[j]]+=row.g[j];return v;
+   })];
+   const response=yield {matrix,rhs:{columns}};
+   if(response?.columns){
+     const result=schurContactSolution(constraints,response.columns,sweeps,tolerance);
+     trace?.({phase:"schur",constraints:constraints.length,rhsColumns:columns.length,iterations:result?.iterations,remaining:result?.remaining,accepted:!!result?.accepted,elapsedMs:performance.now()-started});
+     if(result?.accepted)return result;
+   }
+   // If Schur complement conditioning or the optional native transport
+   // cannot certify the same inequality solution, use the existing
+   // augmented-Lagrangian objective and acceptance. Never relax contact.
  }
  const ptr=new Int32Array(n+1);for(let i=0;i<n;i++)ptr[i+1]=ptr[i]+matrix[i].size;
  const cols=new Int32Array(ptr[n]),values=new Float64Array(ptr[n]);let at=0;
@@ -168,4 +182,54 @@ export async function solveImplicitContactMetricAsync(metrics,rows,sweeps,tolera
  let r=steps.next();
  while(!r.done){const {matrix,rhs}=r.value;r=steps.next(native?await native(matrix,rhs):null);}
  return r.value;
+}
+
+
+// K x + g - J^T lambda = 0, J x >= d, lambda >= 0.
+// Columns are the exact native solves K^-1[-g, J^T]. This dual solve
+// changes only numerical execution, not the hard unilateral constraint.
+export function schurContactSolution(constraints,columns,sweeps,tolerance){
+ const n=columns[0]?.length,k=constraints.length;
+ if(!n||columns.length!==k+1||columns.some(c=>c.length!==n||c.some(v=>!Number.isFinite(v))))return null;
+ const dot=(row,x)=>row.ids.reduce((a,id,i)=>a+row.g[i]*x[id],0);
+ const S=constraints.map(row=>Float64Array.from(columns.slice(1),c=>dot(row,c)));
+ const q=Float64Array.from(constraints,row=>row.depth-dot(row,columns[0])),gap=q.slice(),lambda=new Float64Array(k);
+ if(S.some((row,i)=>!(row[i]>0)||row.some(v=>!Number.isFinite(v))))return null;
+ let iterations=0,remaining=Infinity,previous=Infinity;
+ // Cyclic exact minimization along each nonnegative dual coordinate.
+ // Every update decreases the convex dual objective; the numerical
+ // effort budget only selects fallback, never acceptance of residual.
+ const budget=sweeps*Math.max(1,k);
+ for(let pass=0;pass<budget;pass++){
+   let changed=false;
+   for(let i=0;i<k;i++){
+     const next=Math.max(0,lambda[i]+gap[i]/S[i][i]),delta=next-lambda[i];
+     if(!Number.isFinite(next))return null;
+     if(!delta)continue;
+     lambda[i]=next;changed=true;
+     for(let j=0;j<k;j++)gap[j]-=delta*S[j][i];
+   }
+   iterations++;
+   // Recompute the actual dual gradient to avoid accumulating updates
+   // near redundant contact features.
+   remaining=0;
+   for(let i=0;i<k;i++){
+     let g=q[i];for(let j=0;j<k;j++)g-=S[i][j]*lambda[j];gap[i]=g;
+     remaining=Math.max(remaining,lambda[i]>0?Math.abs(g):Math.max(0,g));
+   }
+   if(!Number.isFinite(remaining))return null;
+   if(remaining<=tolerance)break;
+   if(!changed||remaining===previous)break;
+   previous=remaining;
+ }
+ const x=columns[0].slice();
+ for(let j=0;j<k;j++)if(lambda[j])for(let i=0;i<n;i++)x[i]+=columns[j+1][i]*lambda[j];
+ let primal=0,complementarity=0;
+ for(let i=0;i<k;i++){
+   const r=constraints[i].depth-dot(constraints[i],x);
+   primal=Math.max(primal,r);if(lambda[i]>0)complementarity=Math.max(complementarity,Math.abs(r));
+ }
+ if(x.some(v=>!Number.isFinite(v)))return null;
+ remaining=Math.max(remaining,primal,complementarity);
+ return {accepted:remaining<=tolerance,displacement:x,remaining,iterations,duals:constraints.map((r,i)=>({row:r.row,impulse:lambda[i]})),constraints:k};
 }

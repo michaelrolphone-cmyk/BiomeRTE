@@ -22,21 +22,32 @@ class SparseUnavailable(RuntimeError):
     pass
 
 
-def validate_packet(packet):
-    """Validate the actual binary shape before starting or writing to a worker."""
+def packet_shape(packet):
     if len(packet) < REQUEST.size:
         raise ValueError("Incomplete sparse contact matrix")
-    n, nnz = REQUEST.unpack_from(packet)
-    if not n or n > 0x7fffffff or nnz > n*(n+1)//2 or len(packet) != REQUEST.size+nnz*ENTRY.size+n*8:
+    marker, nnz = REQUEST.unpack_from(packet)
+    batch = bool(marker & 0x80000000)
+    n = marker & 0x7fffffff
+    header = REQUEST.size+(4 if batch else 0)
+    if len(packet) < header:
+        raise ValueError("Incomplete sparse contact batch")
+    cols = struct.unpack_from("<I",packet,REQUEST.size)[0] if batch else 1
+    if not n or not cols or nnz>n*(n+1)//2 or len(packet)!=header+nnz*ENTRY.size+n*cols*8:
         raise ValueError("Invalid sparse contact matrix dimensions")
-    previous = (-1, -1)
+    return n,nnz,cols,header,batch
+
+
+def validate_packet(packet):
+    """Validate the actual binary shape before starting or writing to a worker."""
+    n,nnz,cols,header,batch=packet_shape(packet)
+    previous=(-1,-1)
     view=memoryview(packet)
-    for row, col, value in ENTRY.iter_unpack(view[REQUEST.size:REQUEST.size+nnz*ENTRY.size]):
-        key = row, col
-        if col < 0 or row < col or row >= n or key <= previous or not math.isfinite(value):
+    for row,col,value in ENTRY.iter_unpack(view[header:header+nnz*ENTRY.size]):
+        key=row,col
+        if col<0 or row<col or row>=n or key<=previous or not math.isfinite(value):
             raise ValueError("Invalid sparse contact matrix entry")
-        previous = key
-    if any(not math.isfinite(x[0]) for x in struct.iter_unpack("<d", view[REQUEST.size+nnz*ENTRY.size:])):
+        previous=key
+    if any(not math.isfinite(x[0]) for x in struct.iter_unpack("<d",view[header+nnz*ENTRY.size:])):
         raise ValueError("Invalid sparse contact RHS")
     return n
 
@@ -70,10 +81,14 @@ def read_packet(stream, content_length):
     if content_length<REQUEST.size:
         raise ValueError("Incomplete sparse contact packet")
     header=read_exact(stream,REQUEST.size)
-    n,nnz=REQUEST.unpack(header)
-    if not n or n>0x7fffffff or nnz>n*(n+1)//2 or content_length!=REQUEST.size+nnz*ENTRY.size+n*8:
+    marker,nnz=REQUEST.unpack(header)
+    n=marker&0x7fffffff;cols=1
+    if marker&0x80000000:
+        if content_length<REQUEST.size+4:raise ValueError("Incomplete sparse contact batch")
+        tail=read_exact(stream,4);header+=tail;cols=struct.unpack("<I",tail)[0]
+    if not n or not cols or nnz>n*(n+1)//2 or content_length!=len(header)+nnz*ENTRY.size+n*cols*8:
         raise ValueError("Invalid sparse contact packet size")
-    return header+read_exact(stream,content_length-REQUEST.size)
+    return header+read_exact(stream,content_length-len(header))
 
 
 def read_exact(stream, count):
@@ -116,6 +131,7 @@ class NativeSparse:
 
     def solve(self, packet):
         n=validate_packet(packet)
+        _,_,cols,_,batch=packet_shape(packet)
         with self.lock:
             if self.proc is None or self.proc.poll() is not None:
                 self._close()
@@ -131,12 +147,12 @@ class NativeSparse:
                     data=data[count:]
                 raw=read_exact(self.proc.stdout,RESPONSE.size)
                 count,status,reused,reserved,setup,factor,solve,residual=RESPONSE.unpack(raw)
-                if count!=n or reserved or status>0 or reused not in (0,1):
+                if count!=n or reserved!=(cols if batch else 0) or status>0 or reused not in (0,1):
                     raise SparseUnavailable("Invalid native sparse contact receipt")
-                solution=read_exact(self.proc.stdout,8*n) if status==0 else b""
+                solution=read_exact(self.proc.stdout,8*n*cols) if status==0 else b""
                 if status==0 and (not math.isfinite(residual) or any(not math.isfinite(x[0]) for x in struct.iter_unpack("<d",solution))):
                     raise SparseUnavailable("Nonfinite native sparse contact result")
-                return raw+solution,{"status":status,"reused":bool(reused),"setupMs":setup,"factorMs":factor,"solveMs":solve,"relativeResidual":residual,"ipcMs":(time.perf_counter()-start)*1000}
+                return raw+solution,{"status":status,"reused":bool(reused),"setupMs":setup,"factorMs":factor,"solveMs":solve,"relativeResidual":residual,"rhsColumns":cols,"ipcMs":(time.perf_counter()-start)*1000}
             except SparseUnavailable:
                 self._close()
                 raise

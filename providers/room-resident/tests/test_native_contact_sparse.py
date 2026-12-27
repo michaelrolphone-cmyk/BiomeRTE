@@ -35,6 +35,22 @@ class NativeSparseTest(unittest.TestCase):
             self.assertIsNone(service.proc)
 
     @unittest.skipUnless(platform.system()=="Darwin","Apple Accelerate unavailable")
+    def test_batch_native_same_factor_and_individual_residuals(self):
+        with tempfile.TemporaryDirectory() as cache:
+            service=NativeSparse(Path(cache))
+            try:
+                raw=struct.pack("<III",0x80000002,3,3)+packet()[8:56]+struct.pack("<6d",1.,0.,0.,1.,1e-12,0.)
+                self.assertEqual(validate_packet(raw),2)
+                result,receipt=service.solve(raw)
+                self.assertEqual(RESPONSE.unpack_from(result)[3],3)
+                self.assertEqual(receipt["rhsColumns"],3)
+                x=struct.unpack("<6d",result[RESPONSE.size:])
+                for actual,expected in zip(x,(2/3,1/3,1/3,2/3,2e-12/3,1e-12/3)):self.assertAlmostEqual(actual,expected,places=14)
+                self.assertLess(receipt["relativeResidual"],1e-12)
+                with self.assertRaises(ValueError):service.solve(raw[:-1])
+            finally:service.close()
+
+    @unittest.skipUnless(platform.system()=="Darwin","Apple Accelerate unavailable")
     def test_actual_renderer_http_and_studio_feed_authorization(self):
         import http.client
         import threading
