@@ -3,7 +3,7 @@
 // only a positive numerical regularizer for a local tangent proposal.
 import {Vector3} from 'three';
 import {assemblyManifold} from './textile_assembly_manifold.js';
-import {connectedMaterialMetric,connectedMaterialPotential} from './textile_global_step.js';
+import {connectedMaterialMetric,connectedMaterialPotential,relativeContactRows} from './textile_global_step.js';
 import {implicitContactMetricSteps} from './textile_contact_metric.js';
 const V=()=>new Vector3();
 export function restrictedDressingMetric(metric,rows,support){
@@ -21,7 +21,7 @@ export function restrictedDressingMetric(metric,rows,support){
 }
 export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace,checkpoint,batch=false,tolerance=1e-8}={}){
  const nodes=shells.flatMap(s=>s.m.p),zero=new Float64Array(nodes.length*3),potential=()=>connectedMaterialPotential(shells,links,dt,stiffness);
- let state=query(nodes,zero),energy=potential(),accepted=0,trials=0;const initial=energy;
+ let state=query(nodes,zero),energy=potential(),accepted=0,trials=0;const initial=energy,history=new Map();
  if(!state.feasible)return {accepted:0,initial,final:energy,reason:'initial material not feasible'};
  for(;;){
    const metric=connectedMaterialMetric(shells,links,dt,stiffness,{quasistatic:true}),manifold=assemblyManifold(shells,links,metric,state.rows),m=manifold.metric;
@@ -30,35 +30,64 @@ export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace
      let score=0;for(let a=0;a<3;a++)if(Number.isFinite(m.diag[i+a])&&m.diag[i+a]>0)score+=m.gradient[i+a]**2/m.diag[i+a];
      if(score>2*tolerance*dt*dt)seeds.push([i/3,score]);
    }
-   seeds.sort((a,b)=>b[1]-a[1]);const failed=new Set();let progressed=false;
-   const start=nodes.map(p=>p.clone());
+   const patches=[],unique=new Set(),incident=new Map();
+   for(const t of m.terms){const ids=[...new Set(t.idx.map(i=>Math.floor(i/3)))];for(const i of ids){const near=incident.get(i)??new Set([i]);for(const j of ids)near.add(j);incident.set(i,near);}}
    for(const [seed,score] of seeds){
-     const support=new Set([seed]);
-     for(const t of m.terms)if(t.idx.some(i=>Math.floor(i/3)===seed))for(const i of t.idx)support.add(Math.floor(i/3));
-     const key=[...support].sort((a,b)=>a-b).join(',');if(failed.has(key))continue;failed.add(key);
-     const local=restrictedDressingMetric(m,manifold.rows,support);
-     const solve=yield* implicitContactMetricSteps([local.metric],local.rows,24,tolerance,trace,{batch});
-     const direction=manifold.expand(local.expand(solve.displacement));
-     const predicted=direction.reduce((a,x,i)=>a+metric.gradient[i]*x,0);
-     if(!(predicted<0))continue;
-     for(let fraction=1;fraction>Number.EPSILON;fraction*=.5){
-       const travel=direction.map(v=>v*fraction);
-       if(!travel.some((v,i)=>start[Math.floor(i/3)].getComponent(i%3)+v!==start[Math.floor(i/3)].getComponent(i%3)))break;
+     const support=incident.get(seed)??new Set([seed]),key=[...support].sort((a,b)=>a-b).join(',');
+     if(unique.has(key))continue;unique.add(key);patches.push({seed,support,key,priority:history.get(key)??score/(dt*dt)});
+   }
+   patches.sort((a,b)=>b.priority-a.priority);
+   let progressed=false;const start=nodes.map(p=>p.clone());
+   for(const {seed,support:initialSupport,key} of patches){
+     const support=new Set(initialSupport);
+     const known=new Map(state.rows.filter(r=>r.key).map(r=>[r.key,r])),anonymous=state.rows.filter(r=>!r.key),discovered=new Set(),fallback=[];
+     const solveFor=function*(rows){
+       const current=assemblyManifold(shells,links,metric,rows),local=restrictedDressingMetric(current.metric,current.rows,support);
+       const solve=yield* implicitContactMetricSteps([local.metric],local.rows,24,tolerance,trace,{batch});
+       const direction=current.expand(local.expand(solve.displacement)),predicted=direction.reduce((a,x,i)=>a+metric.gradient[i]*x,0);
+       return {direction,predicted,local,joins:current.joins};
+     };
+     function attempt(candidate,fraction,discover){
+       const {direction,predicted,local,joins}=candidate,travel=direction.map(v=>v*fraction);
+       if(!travel.some((v,i)=>start[Math.floor(i/3)].getComponent(i%3)+v!==start[Math.floor(i/3)].getComponent(i%3)))return {terminal:true};
        for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
-       const after=potential();trials++;
+       const after=potential();trials++;let newRows=[];
        if(Number.isFinite(after)&&after<energy-tolerance){
          const next=query(nodes,travel);
          if(next.feasible&&!next.priority&&!next.selfProper&&!next.swept){
-           trace?.({phase:'dressingAccepted',accepted:accepted+1,seed,support:local.nodes.length,joins:manifold.joins,fraction,trials,beforeJ:energy,afterJ:after,maxResidualM:next.rows.reduce((a,r)=>Math.max(a,r.depth),0),predictedJ:-predicted*fraction/(dt*dt)});
-           state=next;energy=after;accepted++;progressed=true;checkpoint?.({phase:'dressingAccepted',nodes,shells,links,state,energy});break;
+           trace?.({phase:'dressingAccepted',accepted:accepted+1,seed,support:local.nodes.length,joins,fraction,trials,beforeJ:energy,afterJ:after,maxResidualM:next.rows.reduce((a,r)=>Math.max(a,r.depth),0),predictedJ:-predicted*fraction/(dt*dt)});
+           history.set(key,energy-after);state=next;energy=after;accepted++;progressed=true;checkpoint?.({phase:'dressingAccepted',nodes,shells,links,state,energy});return {accepted:true};
          }
+         if(discover)newRows=relativeContactRows(next.rows.filter(r=>r.depth>tolerance),travel).filter(r=>r.key&&!discovered.has(r.key));
        }
        for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);
-       // The physical objective cannot improve by a solver-resolvable
-       // amount below this candidate travel; retain exact prior state.
-       if(-predicted*fraction/(dt*dt)<tolerance)break;
+       return {newRows};
      }
-     if(progressed)break;
+     // Discover actual new topological contact witnesses on rejected
+     // full candidate; relinearize them at the same starting geometry.
+     for(;;){
+       const candidate=yield* solveFor([...known.values(),...anonymous]);if(!(candidate.predicted<0))break;
+       fallback.push(candidate);
+       const r=attempt(candidate,1,true);if(r.accepted||r.terminal)break;
+       if(!r.newRows.length)break;
+       for(const row of r.newRows){
+         known.set(row.key,row);discovered.add(row.key);
+         for(const i of row.gradient.keys()){
+           const j=manifold.map?.[i]??i;
+           for(const k of incident.get(j)??[j])support.add(k);
+         }
+       }
+       trace?.({phase:"dressingRelinearized",seed,rows:r.newRows.length,witnesses:discovered.size,support:support.size,trials});
+     }
+     // A conflicting local active-set restriction must not erase the
+     // actual descent candidates already generated by the material.
+     if(!progressed)for(const candidate of fallback.reverse()){
+       for(let fraction=.5;fraction>Number.EPSILON&&-candidate.predicted*fraction/(dt*dt)>=tolerance;fraction*=.5){
+         const r=attempt(candidate,fraction,false);if(r.accepted||r.terminal)break;
+       }
+       if(progressed)break;
+     }
+     if(progressed)break;history.set(key,0);
    }
    if(!progressed)return {accepted,trials,initial,final:energy,reason:'no measured local feasible energy descent'};
  }

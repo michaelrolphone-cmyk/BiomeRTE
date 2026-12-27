@@ -247,7 +247,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
                const w=hit.weights[start+i],k=offsets.get(m)+ids[i];if(!w)continue;
                if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(hit.normal,w);
              }
-             if(gradient.size)selfRows.push({gradient,depth:hit.depth,bodyNormalTravel:0});
+             if(gradient.size)selfRows.push({gradient,depth:hit.depth,bodyNormalTravel:0,key:"self:"+hit.a.id+":"+hit.aIds.join(",")+"/"+hit.b.id+":"+hit.bIds.join(",")});
            }
          }
          const selfPositive=selfRows.filter(r=>r.depth>1e-8).length;
