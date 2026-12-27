@@ -42,7 +42,7 @@ class Placement:
             # Fixed verified paths only. Existing cached bytes need no upload.
             probe="import pathlib,json; r=pathlib.Path("+repr(root)+");print(json.dumps({'node':(r/'node-v24.22.2-linux-x64/node').is_file(),'bundle':(r/'textile'/"+repr(self.bundle)+"/'manifest.json').is_file()}))"
             argv=vast.ssh_args(host.instance,self.settings)
-            existing=json.loads(vast.run_ssh(argv,"python3 -B -c "+shlex.quote(probe),timeout=20))
+            existing=json.loads(vast.run_ssh(argv,"python3 -B -c "+shlex.quote(probe),data=b"",timeout=20))
             installer=(self.source/"textile_session_install.py").read_text()
             if sha(installer.encode())!=self.release["installer_sha256"]:return
             for kind,present,name,extra in [("node",existing["node"],"node-v24.22.2-linux-x64.tar.xz",""),("bundle",existing["bundle"],"bundle.tar.gz"," "+self.bundle)]:
