@@ -301,9 +301,13 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      globalPhysicalQuery.trace=sim.pairedFittedObserver?(x=>sim.pairedFittedObserver({phase:"globalMetric",...x})):undefined;
      report=yield* stepClothSteps(meshes,shapes,seams,handles,{dt,passes:!changed&&acceptedSweeps?acceptedSweeps:6,preferIterations:true,profile,physicalContact,physicalContactEachSweep:coupledContact,globalPhysicalQuery,trace:sim.pairedFittedObserver?(t=>sim.pairedFittedObserver({phase:"trial",...t})):undefined});report.profile=profile;
      report.actualEnergy=meshes.map(m=>shellEnergy(constraints(m),m.stepSeconds??dt));
-     const final=materialFeasibility();
-     report.rawBodyIntersections=final.intersections;report.signedBodyInside=final.inside;
-     if(final.intersections||final.inside)throw new FitGeometryError('Unresolved fitted material contact',{intersections:final.intersections});
+     const final=materialFeasibility(),shellAudit=staticSelfIntersections(coarseMaterialSurfaces(meshes)),denseAudit=staticSelfIntersections(result.contactSurfaces(result.denseOutput()));
+     report.rawBodyIntersections=final.intersections;report.signedBodyInside=final.inside;report.rawShellSelf=shellAudit.proper;report.rawDenseSelf=denseAudit.proper;
+     // No final physical state may be accepted merely because its
+     // solver residual is small. Independently test actual shell and
+     // dense garment topology in addition to swept contact receipts.
+     sim.pairedFittedObserver?.({phase:"acceptedGeometryAudit",body:final.intersections,inside:final.inside,shell:shellAudit.proper,dense:denseAudit.proper});
+     if(final.intersections||final.inside||shellAudit.proper||denseAudit.proper)throw new FitGeometryError('Unresolved fitted material contact',{intersections:final.intersections,shell:shellAudit.proper,dense:denseAudit.proper});
      lastBody=bodySurface.source;initialized=true;output();
      for(const {hit,key,goal} of actuated){if(!acceptedGoals.has(hit))acceptedGoals.set(hit,new Map());acceptedGoals.get(hit).set(key,goal);}
      // Reuse measured converged sweep count only for this unchanged metric.

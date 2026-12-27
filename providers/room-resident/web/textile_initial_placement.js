@@ -11,7 +11,7 @@ const V=()=>new Vector3();
 export function contactAwareAssemblyProposal(shells,links,metricFor,query,{tolerance=1e-8,trace,checkpoint=null}={}){
  const nodes=shells.flatMap(s=>s.m.p),original=nodes.map(p=>p.clone()),n=3*nodes.length,zero=new Float64Array(n);
  const assess=c=>{const rows=c.rows??[],max=rows.reduce((s,r)=>Math.max(s,r.depth),0);return {rows,max,priority:c.priority??0,proper:c.selfProper??0,swept:c.swept??0,violation:rows.reduce((s,r)=>s+Math.max(0,r.depth)**2,0),feasible:c.feasible!==false&&max<=tolerance&&!(c.swept??0)};};
- let state=assess(query(nodes,zero)),accepted=0,trials=0,preferPatch=false;
+ let state=assess(query(nodes,zero)),accepted=0,trials=0,preferPatch=false;const safeTravel=new Map();
  const saved=checkpoint?.({phase:"initial",nodes,shells,links,state});
  if(saved?.length===nodes.length&&saved.every(p=>p.length===3&&p.every(Number.isFinite))){
    for(const [i,p] of nodes.entries())p.fromArray(saved[i]);const restored=assess(query(nodes,zero));
@@ -42,12 +42,17 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    const metric=metricFor(),manifold=assemblyManifold(shells,links,metric,state.rows),groups=groupRows(proposedRows(manifold));
    const start=nodes.map(p=>p.clone());let advanced=false;
    function trust(direction,depth){
-     let movement=0;for(let i=0;i<direction.length;i+=3)movement=Math.max(movement,Math.hypot(direction[i],direction[i+1],direction[i+2]));
+     let movement=0;const support=[];
+     for(let i=0;i<direction.length;i+=3){const d=Math.hypot(direction[i],direction[i+1],direction[i+2]);if(d>0)support.push(i/3);movement=Math.max(movement,d);}
+     const key=support.join(','),proven=safeTravel.get(key)??0,radius=depth+proven;
      // Start at the actual measured thickness residual displacement
      // rather than extrapolating a linear local metric several times
      // beyond that contact geometry. This only sets the next candidate
      // increment; it never caps total movement or final clearance.
-     return {movement,fraction:movement>depth&&depth>0?depth/movement:1};
+     // The exact previously accepted travel on this same actual
+     // material support can expand the next trial. A changed support
+     // starts conservatively from the current measured deficit again.
+     return {movement,key,proven,fraction:movement>radius&&radius>0?radius/movement:1};
    }
    function predictedAt(direction,fraction){
      let violation=0;
@@ -61,8 +66,8 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
        const c=assess(query(nodes,travel));trials++;
        const descent=c.violation<state.violation-Math.max(tolerance*tolerance,32*Number.EPSILON*state.violation);
        if(!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
-         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
-         const expected=predictedAt(direction,fraction),actual=state.violation-c.violation;state=c;accepted++;preferPatch=label==="coupled-patch"||actual<expected;
+         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,previousSafeM:startTrust.proven,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
+         const expected=predictedAt(direction,fraction),actual=state.violation-c.violation;state=c;accepted++;safeTravel.set(startTrust.key,startTrust.movement*fraction);preferPatch=label==="coupled-patch"||actual<expected;
          checkpoint?.({phase:"accepted",nodes,shells,links,state});return true;
        }
        trace?.({phase:"incrementalTrial",method:label,group,fraction,initialFraction:startTrust.fraction,requestedMaxM:startTrust.movement,trials,priority:c.priority,proper:c.proper,swept:c.swept,rows:c.rows.length,max:c.max,violation:c.violation});
