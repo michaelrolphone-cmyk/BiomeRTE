@@ -39,8 +39,10 @@ def guidance(routing):
     mode=(routing or {}).get("mode","direct")
     if mode=="sensenova":
         return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "
-                "The latest novaGoal is shared across thoughts. To start work, include novaGoal alongside operation "
-                "(which can be think). Set novaGoal.goal to the remote-safe outcome for the whole activity including "
+                "The latest novaGoal is shared across thoughts. Conversation and recall are direct operations. "
+                "A question about an earlier event needs historical evidence. Looking now cannot recover a past result. "
+                "Only include novaGoal alongside operation when deliberately changing physical work. "
+                "To start work set novaGoal.goal to the remote-safe outcome for the whole activity including "
                 "unmet prerequisites. No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
                 "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
                 "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "

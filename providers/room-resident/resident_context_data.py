@@ -83,7 +83,16 @@ def wire_correspondence(context):
                 metadata.append(row.copy())
         projection[key]=metadata
     if history:
-        projection['observationSource']='Current world observation and message metadata; not a message spoken by a participant.'
+        # Keep retrieved history adjacent to its provenance, distinct from
+        # current appearance and device state. Do not duplicate raw messages.
+        for key in ('spatialAttention','activityContinuity','novaGoal'):
+            if key in projection:
+                projection[key]=projection.pop(key)
+        projection['observationSource']=(
+            'Room turns above are correspondence. This data mixes current observations with history. '
+            'For past outcomes use the recorded result at the relevant event, including changes.after. '
+            'A current view cannot establish what happened earlier. Say when the record is insufficient. '
+            'Use room_message to answer a participant. Distinguish answering a question from starting or resuming work.')
     return [history[i] for i in sorted(history)],projection
 
 

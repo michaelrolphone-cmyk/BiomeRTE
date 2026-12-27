@@ -254,7 +254,6 @@ def schema(available,observation):
     cognitive=resident_working_memory.schema_fields()
     import resident_nova, resident_spatial
     cognitive.update(resident_spatial.schema_fields())
-    cognitive['novaGoal']=resident_nova.schema()
     cognitive['turnUpdates']=resident_turns.schema()
     # Current request is a separate informational report, not a task
     # assignment, classification gate, or required focus for the action.
@@ -263,7 +262,9 @@ def schema(available,observation):
         'description':'Optional interpretation of an actual owner activity request, or a correction/null for a source previously mistaken as a request. A greeting, question seeking a conversational answer, or remark is a conversation turn, not an activity assignment. Omit this field if unchanged or irrelevant. Information only; it does not constrain your chosen operation.',
         'properties':{'messageId':{'type':['integer','null']},'request':{'type':['string','null']}},
         'required':['messageId','request']}
-    common={**cognitive,**common}
+    # Order matters to incremental constrained decoders. Let the model
+    # choose its direct operation before volunteering any delegation edit.
+    common={**cognitive,**common,'novaGoal':resident_nova.schema()}
     result=obj(common,[*required,'operation'])
     if defs:result['$defs']=defs
     def refs(value):

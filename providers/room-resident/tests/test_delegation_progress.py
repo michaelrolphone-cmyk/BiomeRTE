@@ -122,7 +122,23 @@ class MotorContinuity(unittest.TestCase):
             self.assertEqual(view["method"]["operations"], 1)
             self.assertEqual(view["latest"]["operation"], op)
             self.assertIn("Omit novaGoal", guide)
-            self.assertNotIn("novaGoal",body["response_format"]["json_schema"]["schema"]["required"])
+            schema = body["response_format"]["json_schema"]["schema"]
+            self.assertNotIn("novaGoal",schema["required"])
+            keys = list(schema["properties"])
+            self.assertLess(keys.index("operation"),keys.index("novaGoal"))
+
+    def test_past_result_has_temporal_context_after_a_question(self):
+        import resident_context_data
+        data = dict(novaGoal={"state":"yielded"}, activityContinuity={"recent":[{"id":42}]},
+                    incomingMessages=[dict(channel="room",id=1,text="What happened?",**{"from":"owner"})],
+                    posture="standing")
+        original = deepcopy(data)
+        turns, projected = resident_context_data.wire_correspondence(data)
+        self.assertEqual(data, original)
+        self.assertEqual(len(turns),1)
+        self.assertNotIn("What happened?",json.dumps(projected))
+        self.assertEqual(projected["activityContinuity"],data["activityContinuity"])
+        self.assertIn("cannot establish what happened earlier",projected["observationSource"])
 
 
 class CausalFeedback(unittest.TestCase):
