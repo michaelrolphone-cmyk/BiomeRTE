@@ -101,10 +101,14 @@ function release(o){
 // The rig has its own clock. All room fabrics on the 45 Hz clock enter
 // one transaction with the same collision shapes, grips and thread links.
 // A sleeping or absent consumer never advances the other one twice.
-export function sceneSolver(pose,shouldYield){
+export function sceneSolver(pose,shouldYield,transport){
  function* solve(meshes,shapes,seams,handles,options){
-   const report=yield* stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield});
-   const body=pose?.textileSurfaces?.();
+   let report,body;
+   if(transport&&shouldYield){
+     const candidate=yield {kind:'textile-session',promise:transport.driver.propose(meshes,shapes,seams,handles,options,transport.owner)};
+     if(candidate){body=pose?.textileSurfaces?.();report=candidate.adopt(body);}
+   }
+   if(!report){report=yield* stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield});body=pose?.textileSurfaces?.();}
    if(body?.meshes.some(m=>m.rejection)){
      // The rig rolled back. Exchanging an impulse here would move the
      // room side while its equal and opposite reaction cannot commit.
@@ -195,7 +199,7 @@ export function textileController(root,catalog,items){
      rest=0;return true;
    },
    update(...args){return immediate(this.updateSteps(...args));},
-   *updateSteps(state,rig,authority,wall=performance.now()/1000,withSheet,shouldYield){
+   *updateSteps(state,rig,authority,wall=performance.now()/1000,withSheet,shouldYield,transport){
      const begin=performance.now();
      this.elapsedMs=0;this.profile=null;
      const saved=state.textiles;
@@ -237,7 +241,7 @@ export function textileController(root,catalog,items){
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
      if(this.trace)shop.trace=this.trace;
-     const solve=sceneSolver(pose,shouldYield);
+     const solve=sceneSolver(pose,shouldYield,transport);
      let failed=false;
      const startPads=shop.lastPads;
      // Sample targets and their moving colliders at the same physical time.

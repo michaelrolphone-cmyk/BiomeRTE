@@ -79,6 +79,7 @@ def capture(service,now=None):
         if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
         observed=world.snapshot(now,room_only=True);measured=facts(world,now,observed);available=observed["available"]
         metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":getattr(service,"eye_at",None)}
+        metadata["materialState"]=getattr(service,"eye_material",None)
         if isinstance(metadata["observedAt"],(int,float)):metadata["ageSeconds"]=max(0,now-metadata["observedAt"])
         import articulation
         model_appearance=dict(measured['appearance'],articulation=articulation.model_view(measured['appearance'].get('articulation')))

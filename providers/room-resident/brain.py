@@ -2192,6 +2192,8 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     content=[]
     if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
+            if label=='Room view' and observation.get('eyeMaterialFreshness'):
+                label+='; material state '+json.dumps(observation['eyeMaterialFreshness'],separators=(',',':'))
             if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
         if screen and ('phone' in actions or routing['mode']=='sensenova'):
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
@@ -3054,6 +3056,7 @@ def loop(service):
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
                 eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
+                if eyes:obs["eyeMaterialFreshness"]=getattr(service,"eye_material",None)
                 obs.update(metadata,resourceBudget=service.thought_budget.snapshot(),
                            _novaStatus=service.brain.get('physicalWorker','available on an existing ready SenseNova session'))
                 resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])

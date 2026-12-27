@@ -30,6 +30,9 @@ async function api(path,opts={}){
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
+const remoteTextiles=source&&!presentation?new (await import('./textile_remote_client.js')).RemoteTextileDriver(
+  q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
+  receipt=>{metrics.textileTransport=receipt}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
@@ -2136,7 +2139,7 @@ async function mount(){
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    function present(){
+    function present({remotePending=false}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
@@ -2151,19 +2154,19 @@ async function mount(){
         if(!independent)observe(view);
       }
       if(!s.shutter&&!s.viewCapture){
-        if(now-lastPhone>=850)camera('phone',now);
-        if(now-lastEye>=1800)camera('eyes',now);
+        if(now-lastPhone>=850)camera('phone',now,remotePending);
+        if(now-lastEye>=1800)camera('eyes',now,remotePending);
       }
     }
     try{
-      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present);
+      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
-        room.quiltPhysics.invalidate();room.textiles.invalidate();
+        room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();
         return false;
       }
     }catch(e){
-      if(changed||s!==owner)return false;
+      remoteTextiles?.invalidate();if(changed||s!==owner)return false;
       throw e;
     }
     metrics.materialClock=room.quiltPhysics.materialClock;
@@ -2305,15 +2308,17 @@ async function mount(){
       await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
-  async function capture(which){
+  async function capture(which,materialPending=false){
     // Each toBlob snapshots at invocation, before the next camera paints.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
-    if(which==='eyes')vision.observe(canvas,s);
+    if(which==='eyes'&&!materialPending)vision.observe(canvas,s);
     const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
-    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-')};
+    const materialFreshness={pending:!!materialPending,quiltSequence:room.quiltPhysics.sequence,shopSequence:room.textiles.shop?.seq??null,
+      acceptedAt:room.quiltPhysics.materialClock?.acceptedAt??null,bodyClock:clock};
+    const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-'),'X-Material-Freshness':JSON.stringify(materialFreshness)};
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
     metrics[which]++;
@@ -2458,11 +2463,11 @@ async function mount(){
   if(presentation){displaySolved();return}
   const output=publisher();
   const activeCameras=new Set();
-  function camera(name,now){
+  function camera(name,now,materialPending=false){
     if(activeCameras.has(name))return;
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
     activeCameras.add(name);
-    capture(name).then(()=>{
+    capture(name,materialPending).then(()=>{
       if(name==='phone'){
         lastPhone=now;
         if(action)lastShutter=action;

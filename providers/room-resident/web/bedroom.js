@@ -1309,17 +1309,17 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     if(writing)throw Error('Room transaction already in progress');
     return immediate(updateSteps(...args));
   }
-  async function updateAsync(state,clock,body,authority,present){
+  async function updateAsync(state,clock,body,authority,present,transport){
     if(writing)throw Error('Room transaction already in progress');
     writing=true;
     try{
-      return await runScene(due=>updateSteps(state,clock,body,authority,due),present);
+      return await runScene(due=>updateSteps(state,clock,body,authority,due,transport),present);
     }catch(error){
       textiles.invalidate();quiltPhysics.invalidate();
       throw error;
     }finally{writing=false;}
   }
-  function* updateSteps(state,clock,body=null,authoritative=false,shouldYield) {
+  function* updateSteps(state,clock,body=null,authoritative=false,shouldYield,transport) {
     placeObjects(state.objects);
     const wall=typeof clock==='object'?clock.wall:undefined;
     // Both cloth consumers need the same solved pose within this tick.
@@ -1330,8 +1330,8 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       advanced=true;
       yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance);
     }
-    yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield);
-    if(!advanced)yield* withSheet((...args)=>sceneSolver(pose,shouldYield)(...args));
+    yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield,transport);
+    if(!advanced)yield* withSheet((...args)=>sceneSolver(pose,shouldYield,transport)(...args));
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);

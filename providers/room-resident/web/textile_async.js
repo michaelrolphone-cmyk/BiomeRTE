@@ -44,6 +44,15 @@ export async function runScene(makeSteps,present,now=()=>performance.now(),pause
  let next=steps.next();
  while(!next.done){
    try{
+     if(next.value?.kind==='textile-session'){
+       // Remote candidate computation leaves the local physical journal
+       // untouched. Keep observer/state polling responsive without publishing
+       // a new eye/phone sample before this body/cloth frame is accepted.
+       let settled=false,value,error;const done=Promise.resolve(next.value.promise).then(v=>{value=v;settled=true;},e=>{error=e;settled=true;});
+       while(!settled){await Promise.race([done,new Promise(r=>setTimeout(r,1000/30))]);if(!settled)await present?.({remotePending:true});}
+       if(error)throw error;
+       deadline=now()+8;next=steps.next(value);continue;
+     }
      if(next.value!==undefined)throw Error('Unexpected native solve in scene');
      await pause();
      await present?.();

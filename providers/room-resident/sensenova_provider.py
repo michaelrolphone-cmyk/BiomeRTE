@@ -182,6 +182,7 @@ def capture_shadow_snapshot(service,now=None):
         else:
             room_view["status"]="matching cached room revision"
             room_view["meaning"]="A historical image may differ from current body motion despite the matching room revision."
+            room_view["materialState"]=getattr(service,"eye_material",None)
             images["room"]=eye
         observed["shadowViews"]={"room":room_view,"android":android_view}
         return observed,images

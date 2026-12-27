@@ -4,13 +4,14 @@ import {createInterface} from 'node:readline';
 import {deflateSync} from 'node:zlib';
 const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
-import {stepCloth,textileReading,constraints} from './web/textile_physics.js';
-import {capsule,box,H} from './web/room_fabric.js';
+import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
+import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
+import {exportContactOrder,importContactOrder} from './web/textile_contact.js';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const stable=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const fail=m=>{throw Error(m);};
 const vector=x=>Array.isArray(x)&&x.length===3&&x.every(Number.isFinite);
-const toVec=x=>vector(x)?V(...x):fail('Invalid physical vector');
+const toVec=x=>{const a=x?.map(v=>v==='-0'?-0:v);return vector(a)?V(...a):fail('Invalid physical vector');};
 const finite=x=>Number.isFinite(x)?x:fail('Nonfinite physical value');
 const encode=v=>Buffer.from(new Float64Array(v).buffer).toString('base64');
 const decode=(v,n)=>{
@@ -19,7 +20,9 @@ const decode=(v,n)=>{
 };
 const geom=m=>encode(m.p.flatMap(v=>v.toArray()));
 function snapshot(meshes){
+ for(const m of meshes)constraints(m);
  return meshes.map(m=>({id:m.id,revision:m.revision,p:geom(m),prev:encode(m.prev.flatMap(v=>v.toArray())),
+  outerStart:encode(m.p.flatMap((_,i)=>sweepStart(m,i,V()).toArray())),contactOrder:exportContactOrder(m),
   strain:m.relaxedStrain?encode(m.relaxedStrain):null,stepSeconds:m.stepSeconds??null,
   refinement:m.refinement??null,refinementPhase:m.refinementPhase??null,tension:m.tension??null,
   contacts:m.contacts??null,contactEstimate:m.contactEstimate??null,
@@ -39,6 +42,9 @@ function restore(meshes,rows){
    if(r[k]===null)delete m[k];else m[k]=r[k];
   }
   if(r.contactNodes!==null)m.contactNodes=Object.fromEntries(Object.entries(r.contactNodes).map(([k,v])=>[k,new Set(v)]));else delete m.contactNodes;
+  importContactOrder(m,constraints,r.contactOrder);
+  const sh=constraints(m),start=decode(r.outerStart,3*n),outer=(sh.checkpoints??=[]).outer??=new Float64Array(n*6+sh.tris.length*3);
+  for(let j=0;j<n;j++)outer.set(start.subarray(3*j,3*j+3),6*j);
  }
 }
 function validateAsset(a){
@@ -54,16 +60,11 @@ function validateAsset(a){
 }
 function shapes(v){
  if(!Array.isArray(v))fail('Complete shape set required');
- return v.map(o=>{
-  if(typeof o.id!=='string')fail('Missing collider identity');
-  if(o.kind==='capsule'){const r=finite(o.r);if(r<0)fail('Negative radius');return capsule(o.id,toVec(o.a),toVec(o.b),r,toVec(o.oldA??o.a),toVec(o.oldB??o.b));}
-  if(o.kind==='box'){if(!vector(o.center)||!vector(o.size)||o.size.some(x=>x<=0))fail('Invalid box');return box(o.id,o.center,o.size,finite(o.yaw??0));}
-  fail('Unsupported collider: use exact local solver');
- });
+ return v.map(o=>{const shape=restoreCollider(o);if(!shape)fail('Unsupported collider: use exact local solver');return shape;});
 }
 const handles=v=>{
  if(!Array.isArray(v))fail('Complete handle set required');
- return v.map(h=>({...h,goal:toVec(h.goal)}));
+ return v.map(h=>({...h,goal:toVec(h.goal),...(h.origin?{origin:toVec(h.origin)}:{})}));
 };
 let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null;
 function identity(q){
@@ -74,7 +75,16 @@ function init(q){
  if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
  asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
  meshes=asset.meshes.map(m=>unpack(m));
- for(let i=0;i<meshes.length;i++)if(asset.meshes[i].contactNodes)meshes[i].contactNodes={};
+ if(asset.numeric)for(let i=0;i<meshes.length;i++){
+  const m=meshes[i],d=asset.numeric[i],n=m.p.length,p=decode(d.p,3*n),prev=decode(d.prev,3*n),uv=decode(d.uv,2*n);
+  for(let j=0;j<n;j++){m.p[j].fromArray(p,3*j);m.prev[j].fromArray(prev,3*j);m.uv[j]=[uv[2*j],uv[2*j+1]];}
+  if(d.referenceP!==null){const a=decode(d.referenceP,3*n);m.referenceP=Array.from({length:n},(_,j)=>V().fromArray(a,3*j));}
+  if(d.strain!==null)m.relaxedStrain=Array.from(decode(d.strain,3*m.faces.length));
+ }
+ for(let i=0;i<meshes.length;i++){
+  if(asset.meshes[i].contactNodes)meshes[i].contactNodes=Object.fromEntries(Object.entries(asset.meshes[i].contactNodes).map(([k,v])=>[k,new Set(v)]));
+  if(asset.contactOrders?.[i])importContactOrder(meshes[i],constraints,asset.contactOrders[i]);
+ }
  if(q.checkpoint){
   const c=q.checkpoint;
   const raw=Buffer.from(c.stateBytes,'base64');
@@ -84,7 +94,7 @@ function init(q){
   // it using the measured first physical input, then restore the accepted
   // numerical state. No whole-session replay or alternate solver.
   seedInput=saved.seedInput;
-  if(seedInput){
+  if(seedInput&&!saved.meshes.every(m=>m.contactOrder)){
    const seed=JSON.parse(seedInput);
    stepCloth(meshes,shapes(seed.shapes??[]),asset.seams,handles(seed.handles??[]),{dt:seed.dt??H});
   }
@@ -108,6 +118,9 @@ function proposal(q){
  // Each request is a full contacting set for this session; only changed
  // environmental/handle inputs cross the network, not persistent mesh state.
  if(input.shapes!==undefined)shapeState=input.shapes;
+ if(input.shapeUpdates!==undefined){
+  shapeState=shapeState.slice();for(const u of input.shapeUpdates){if(!Number.isInteger(u.index)||u.index<0||u.index>=shapeState.length)fail('Invalid collider index');shapeState[u.index]=u.value;}
+ }
  if(input.shapeDelta!==undefined){
   const map=new Map(shapeState.map(v=>[v.id,v]));for(const id of input.shapeDelta.remove??[])map.delete(id);
   for(const o of input.shapeDelta.upsert??[])map.set(o.id,o);shapeState=[...map.values()];
@@ -115,14 +128,16 @@ function proposal(q){
  if(input.handles!==undefined)handleState=input.handles;
  const h=handles(handleState),s=shapes(shapeState),dt=finite(input.dt??H);
  if(dt<=0)fail('Invalid accepted timestep');
- const t=performance.now(),report=stepCloth(meshes,s,asset.seams,h,{dt}),computeMs=performance.now()-t;
- if(!report.checked||report.rejected||report.accepted===false)fail('Physical step rejected');
+ const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]]))};
+ const t=performance.now(),report=stepCloth(meshes,s,asset.seams,h,options),computeMs=performance.now()-t;
+ if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
  const state={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput},stateHash=hash(stable(state));
  const receipt={kind:'candidate',protocol:PROTOCOL,epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
   bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,stateDelta:losslessDelta(state),
   sensory:meshes.map(m=>({reading:textileReading(m),contacts:Object.keys(m.contacts??{}),
    contactCounts:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,v.size]))})),
-  handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain}))};
+  handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain})),
+  seams:asset.seams.map(x=>({forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain}))};
  if(input.geometry)receipt.geometry=meshes.map(m=>({id:m.id,xyzF64LE:geom(m)}));
  if(input.checkpoint)receipt.checkpoint={protocol:PROTOCOL,kernel,assetHash,seq:q.seq,bodyFrame:input.bodyFrame,stateHash,stateBytes:Buffer.from(stable(state)).toString('base64')};
  candidate={state,receipt};return receipt;
@@ -143,5 +158,5 @@ for await(const line of io){
   const q=JSON.parse(line);let r;
   switch(q.kind){case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
   process.stdout.write(JSON.stringify(r)+'\n');
- }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message)})+'\n');break;}
+ }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
 }

@@ -12,6 +12,7 @@ def wire(x):return json.dumps(x,separators=(",",":"),allow_nan=False).encode()
 def digest(x):return hashlib.sha256(x).hexdigest()
 PROTOCOL="textile-session/2"
 class SessionUnavailable(RuntimeError):pass
+class PhysicalRejected(SessionUnavailable):category="physics_rejection"
 
 class Channel:
     def __init__(self,argv,*,memory_bytes,timeout):
@@ -22,16 +23,16 @@ class Channel:
         b=wire(q)+b"\n"
         if len(b)>self.limit:raise SessionUnavailable("Session message exceeds declared allocation")
         if self.proc.poll() is not None:raise SessionUnavailable("Session process ended")
-        end=time.monotonic()+self.timeout
+        end=time.monotonic()+self.timeout if self.timeout is not None else None
         try:
             view=memoryview(b)
             while view:
-                if not select.select([], [self.proc.stdin], [], max(0,end-time.monotonic()))[1]:raise SessionUnavailable("Session input deadline")
+                if not select.select([], [self.proc.stdin], [], None if end is None else max(0,end-time.monotonic()))[1]:raise SessionUnavailable("Session input deadline")
                 try:n=os.write(self.proc.stdin.fileno(),view[:65536])
                 except BlockingIOError:continue
                 view=view[n:];self.sent+=n
             while b"\n" not in self.buf:
-                if not select.select([self.proc.stdout], [], [], max(0,end-time.monotonic()))[0]:raise SessionUnavailable("Session response deadline")
+                if not select.select([self.proc.stdout], [], [], None if end is None else max(0,end-time.monotonic()))[0]:raise SessionUnavailable("Session response deadline")
                 try:chunk=os.read(self.proc.stdout.fileno(),65536)
                 except BlockingIOError:continue
                 if not chunk:raise SessionUnavailable("Session disconnected")
@@ -39,7 +40,9 @@ class Channel:
                 if len(self.buf)>self.limit:raise SessionUnavailable("Session response allocation exceeded")
             line,_,rest=self.buf.partition(b"\n");self.buf=bytearray(rest)
             r=json.loads(line)
-            if r.get("kind")=="error":raise SessionUnavailable(r.get("reason","Physical worker rejected frame"))
+            if r.get("kind")=="error":
+                fault=PhysicalRejected if r.get("category")=="physics_rejection" else SessionUnavailable
+                raise fault(r.get("reason","Physical worker rejected frame"))
             return r
         except (OSError,ValueError,subprocess.SubprocessError) as exc:raise SessionUnavailable(type(exc).__name__) from exc
     def close(self):
@@ -62,7 +65,7 @@ class RemoteChannel(Channel):
         config=dict(lease=host.key,operation=cpu.identity(["textile-session",session,host.key]),deadline=host.row["deadline"],
                     memory_bytes=memory_bytes,pids=pids,primary_reserve_bytes=cpu.primary_reserve(host),bundle=bundle,kernel=kernel)
         argv=vast.ssh_args(host.instance,settings)+["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
-        super().__init__(argv,memory_bytes=memory_bytes,timeout=timeout)
+        super().__init__(argv,memory_bytes=memory_bytes,timeout=min(timeout,max(0,host.row['deadline']-time.time())) if timeout is not None else max(0,host.row['deadline']-time.time()))
     def call(self,q):
         if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental or balance fence changed")
         r=super().call(q)
@@ -171,9 +174,9 @@ class Coordinator:
                       checkpointBytes=len(wire(r["checkpoint"])) if delta["checkpoint"] else 0,
                       sensoryBytes=len(wire(r["sensory"])),inputBytes=len(text.encode())))
                     return r
-                except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError):
+                except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError) as exc:
                     if mode!="remote":raise
-                    self.stats.append(dict(kind="fallback",seq=self.seq,wallMs=(time.perf_counter()-started)*1000))
+                    self.stats.append(dict(kind="fallback",seq=self.seq,reason=str(exc),category=getattr(exc,"category","transport"),wallMs=(time.perf_counter()-started)*1000))
                     self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
                     self._start(self.local,"local")
     def view(self):
