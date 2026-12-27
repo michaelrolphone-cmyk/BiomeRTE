@@ -213,13 +213,28 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,profile,trace},track){
+function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
+ // Exhaust the usual subdivision budget before paying for four
+ // extra halvings on a rejected step. Narrow cut faces can require a
+ // much shorter interval during impact than adjacent broad faces.
+ // Retain the same work test, collision checks and outer rollback.
+ const initialDepthLimit=7,maxDepth=initialDepthLimit+(restart?4:0);
  // Bind once per outer step. A retry cannot change material ownership
  // by choosing the other lip of a slit halfway through the interval.
- const elastic=[];
- for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h,lambda:0});}
+ const elastic=[],driven=[];
+ for(const h of handles){
+   const a=binding(meshes,h);
+   if(!a)continue;
+   const link={a,h,lambda:0};
+   if(h.origin&&!h.origin.equals(h.goal)){
+     link.source=h;
+     link.h={...h,goal:h.origin.clone()};
+     driven.push(link);
+   }
+   elastic.push(link);
+ }
  for(const h of seams){
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)elastic.push({a,b,h,lambda:0});
@@ -237,11 +252,11 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  const report={substeps:0,iterationRetries:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
- const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
- const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
- // Reuse each accepted endpoint as the next start. The target and
- // material bindings are fixed over the outer interval, even for grips.
- // Grip capture / target changes between steps remain external work.
+ const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
+ const depth=Math.min(maxDepth,initial&&!shells[0].m.refinementPhase?initial-1:initial);
+ // A measured actuator travels with the swept hand. At fixed material
+ // positions its work is the change in elastic potential, including slip.
+ // Each trial reconstructs both endpoints so abandoned retries add no work.
  let energy=checkWork?total():0;
  const initialEnergy=energy;
  function interval(from,to,level){
@@ -250,7 +265,15 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    for(const shell of shells)checkpoint(shell,level);
    const trialShapes=interpolateCapsules(shapes,from,to);
    function trial(n){
-     const work=run(trialShapes,h,n);
+     let input=0;
+     for(const link of driven){
+       const {origin,goal}=link.source,target=link.h.goal;
+       target.lerpVectors(origin,goal,from);
+       const before=elasticWork(link);
+       target.lerpVectors(origin,goal,to);
+       input+=Math.max(0,elasticWork(link)-before);
+     }
+     const work=run(trialShapes,h,n)+input;
      const end=checkWork?total():0;
      const finite=Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
@@ -263,20 +286,30 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      energy=start;
    }
    let best=trial(passes);
+   // A contact already inside the support can be iteration-limited.
+   // Try additional spatial sweeps first on those workloads. Accept only
+   // under the same work test, and retain time subdivision as fallback.
+   let extra;
+   if(preferIterations&&best.gain>tolerance&&level<maxDepth){
+     rewind();report.iterationRetries++;
+     extra=trial(2*passes);
+     if(extra.gain<=tolerance)best=extra;
+   }
    const {substeps,workBoundJ,unresolvedJ}=report;
-   if(best.gain>tolerance&&(level<7||best.gain>Math.abs(start)+best.work)){
+   if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
      const middle=(from+to)/2;
      // The selection criterion sums only positive residuals. Once the
      // first child alone exceeds the parent, the other child cannot
      // win. Never propagate that losing (possibly unstable) geometry.
-     if(level<7)report.retries++;
-     if(level<7&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
+     if(level<maxDepth)report.retries++;
+     if(level<maxDepth&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
         interval(middle,to,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
      // Resolve an existing overlap by converging at the coarser step.
      // A smaller h can amplify the kinetic error of a projection by 1/h².
      const original=best;
-     for(const n of [2*passes,4*passes]){
+     if(extra&&extra.gain<best.gain)best=extra;
+     for(const n of extra?[4*passes]:[2*passes,4*passes]){
        rewind();report.iterationRetries++;
        const candidate=trial(n);
        if(candidate.gain<best.gain)best=candidate;
@@ -290,6 +323,18 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    if(!Number.isFinite(best.gain)){rewind();return false;}
    report.workBoundJ=workBoundJ+best.work;
    report.unresolvedJ=unresolvedJ+Math.max(0,best.gain);report.substeps=substeps+1;
+   // Keep all transient touch evidence over this frame. The checkpoint
+   // is immutable, so a rollback cannot leak contacts from a losing trial.
+   if(from>0)for(const s of shells){
+     const {m}=s,prior=s.checkpoints[level];
+     Object.assign(m.contacts,prior.contacts);
+     if(prior.nodes)for(const id of Object.keys(prior.nodes)){
+       const nodes=m.contactNodes[id]??=new Set();
+       for(const i of prior.nodes[id])nodes.add(i);
+     }
+     if(prior.estimate)m.contactEstimate.forceN=(prior.estimate.forceN*from+
+       m.contactEstimate.forceN*(to-from))/to;
+   }
    energy=best.end;return true;
  }
  const count=2**depth;
@@ -314,18 +359,44 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      if(o.segment||!o.distance)continue;
      for(const p of m.p)if(o.distance(p)<0&&o.project(p,p))projected=true;
    }
+   for(const link of driven)link.h.goal.copy(link.source.origin);
    const imposed=projected?Math.max(0,total()-initialEnergy):0;
    for(const s of shells)restore(s,'candidate');
    if(!Number.isFinite(imposed)||gain>Math.abs(initialEnergy)+report.workBoundJ+imposed){
      const error=new RangeError('Unresolved cloth energy');
      error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,retries:report.retries};
+     // The last successful refinement is a scheduling hint. On impact it
+     // can be too fine for an existing support overlap: a fixed projection
+     // divided by the shorter interval produces a larger apparent velocity.
+     // Retry once from the exact outer state with no inherited subdivisions.
+     // The work bound and convergence test remain unchanged.
+     if(!restart&&(depth>0||report.substeps>=2**maxDepth)){
+       const prior={depth,gain,retries:report.retries,substeps:report.substeps};
+       for(const s of shells)restore(s,'outer');
+       try{
+         const next=integrate(meshes,shapes,seams,handles,
+           {dt,passes,gravity,adaptive,preferIterations,profile,trace},track,true);
+         next.restartedFrom=prior;
+         next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
+         return next;
+       }catch(retry){
+         if(!(retry instanceof RangeError&&retry.detail))throw retry;
+         error.detail.retryGain=retry.detail.gain;
+       }
+     }
      throw error;
    }
    report.initialOverlapEstimateJ=imposed;
  }
+ for(const {source,h} of driven){
+   source.forceEstimateN=h.forceEstimateN;source.slipM=h.slipM;
+ }
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
-   s.m.refinement=checkWork?Math.floor(Math.log2(report.substeps)):0;
+   // Only the next scheduling hint is persisted here. Python and older
+   // readers accept 0..7. Keep the real integration interval in stepSeconds
+   // and the complete count in the report, even after a deep retry.
+   s.m.refinement=checkWork?Math.min(initialDepthLimit,Math.floor(Math.log2(report.substeps))):0;
  }
  return report;
 }
@@ -432,6 +503,15 @@ export function stepCloth(meshes,shapes,seams,handles,options={}){
  }
 }
 
+// The endpoint of the last accepted subinterval encodes velocity. It
+// is not the start of a render-frame sweep. In particular, extrapolating
+// the final velocity across the entire frame misses a reversal at impact.
+export function sweepStart(m,i,out){
+ if(m.worldStart)return out.copy(m.worldStart[i]);
+ const outer=cache.get(m)?.checkpoints?.outer;
+ return outer?out.fromArray(outer,i*6):out.copy(m.prev[i]);
+}
+
 // Couple the articulated rig clock to the room clock. A mesh must only
 // receive gravity and its internal elastic update once per time interval.
 // Pass world-space sweeps, keeping actual inertial mass on both sides.
@@ -440,6 +520,7 @@ export function sweptBounds(m,dt=0){
  for(let i=0;i<m.p.length;i++){
    const p=m.p[i],last=m.prev[i];
    box.expandByPoint(p);box.expandByPoint(last);
+   if(!dt)box.expandByPoint(sweepStart(m,i,v));
    if(dt){
      v.subVectors(p,last).multiplyScalar(dt/(m.stepSeconds||dt)).add(p);
      box.expandByPoint(v);v.y-=9.81*dt*dt;box.expandByPoint(v);
@@ -461,7 +542,7 @@ export function coupleSurfaces(room,rig,dt=H){
  }));
  for(const {m,seconds,prev} of state){
    m.contacts??={};
-   if(seconds!==dt)m.prev=m.p.map((p,i)=>p.clone().lerp(prev[i],dt/seconds));
+   m.prev=m.p.map((_,i)=>sweepStart(m,i,V()));
  }
  let report;
  try{
@@ -488,7 +569,7 @@ export function coupleSurfaces(room,rig,dt=H){
 }
 
 // Geometric deformation and estimated support are separate observations.
-export function textileReading(m){
+export function textileReading(m,rejection=m.rejection){
  const shell=constraints(m),{mat,r}=shell,center=V(),velocity=V();
  let massKg=0;
  const seconds=m.stepSeconds??H;
@@ -508,5 +589,7 @@ export function textileReading(m){
    centerM:center.divideScalar(massKg).toArray(),velocityMps:velocity.divideScalar(massKg*seconds).toArray(),
    peakStrain:strain,massKg,membraneJ,bendingJ,kineticJ,thicknessM:mat.thickness,densityKgM2:mat.density,
    staticFriction:r.staticFriction,kineticFriction:r.kineticFriction,
-   supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})};
+   ...(rejection?{accepted:false,rejection:{reason:rejection.reason||'Rejected cloth step',gain:rejection.gain,
+     workBoundJ:rejection.workBoundJ,retries:rejection.retries},contacts:[]}:
+     {accepted:true,supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})})};
 }

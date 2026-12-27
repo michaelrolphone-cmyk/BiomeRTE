@@ -30,6 +30,29 @@ console.log(JSON.stringify(w.snapshot()));
         packet=dict(revision=self.s['roomRevision'],state=json.loads(output.stdout))
         self.assertTrue(textiles.receive(self.w,packet))
         return packet
+    def test_deep_retry_interval_and_next_grid_hint_are_independent(self):
+        # Replay the velocity with a short final substep. Only the next
+        # scheduling hint has a 0..7 wire range, not the measured interval.
+        packet=self.render(True)
+        q=deepcopy(packet['state'])
+        q['seq']+=1
+        m=q['pieces'][1]
+        short=1/(45*2048)
+        ratio=short/m['stepSeconds']
+        m['prev']=[[x+(y-x)*ratio for x,y in zip(p,old)] for p,old in zip(m['p'],m['prev'])]
+        m.update(stepSeconds=short,refinement=9)
+        packet['state']=q
+        self.assertFalse(textiles.receive(self.w,packet))
+        m['refinement']=7
+        self.assertTrue(textiles.receive(self.w,packet))
+        with self.w.db:self.w.persist()
+        other=world.World(self.path,now=105,silk=True)
+        try:
+            loaded=other.s['textiles']['pieces'][1]
+            self.assertEqual(loaded['stepSeconds'],short)
+            self.assertEqual(loaded['refinement'],7)
+            self.assertEqual(loaded['prev'],m['prev'])
+        finally:other.db.close()
     def test_restart_cut_and_capture(self):
         prior=self.s['outfit'];packet=self.render(True);stock=self.s['textiles']
         self.assertEqual(len(stock['pieces']),2)
@@ -158,6 +181,23 @@ console.log(JSON.stringify(shop.snapshot()));
         with self.assertRaises(ValueError):textiles.plan(s,move)
         self.assertEqual(textiles.plan(s,dict(move,hand='left'))[1]['start'],cmd['goal'])
 
+    def test_fit_an_assembly_before_wearing_and_preserve_clipped_stock(self):
+        self.render(True)
+        stock=self.s['textiles'];a,b=stock['pieces']
+        c=deepcopy(b);c['id']='third';stock['pieces'].append(c)
+        def join(kind,x,y):return dict(kind=kind,a={'id':x['id']},b={'id':y['id']})
+        stock['seams']=[join('stitch',b,a),join('clip',a,c)]
+        self.assertEqual(textiles.wardrobe(stock)[a['id']]['pieces'],sorted([a['id'],b['id']]))
+        textiles.supply(self.s,dict(kind='fit',assembly=True,id=b['id'],width=.9,length=1.8,depth=1.1,anchoring=False))
+        aa,bb,cc=self.s['textiles']['pieces']
+        self.assertEqual(aa['fit'],bb['fit'])
+        self.assertEqual(bb['fit']['length'],1.8)
+        self.assertFalse(bb['fit']['anchoring'])
+        self.assertNotIn('fit',cc)
+        self.assertEqual(aa['p'],a['p'])
+        self.assertEqual(bb['material'],b['material'])
+        self.assertEqual(stock['seams'],self.s['textiles']['seams'])
+
     def test_stitches_group_wardrobe_and_clips_do_not(self):
         self.render(True)
         stock=self.s['textiles'];a,b=stock['pieces']
@@ -167,11 +207,30 @@ console.log(JSON.stringify(shop.snapshot()));
         self.assertEqual(set(item['pieces']),{a['id'],b['id']})
         self.assertAlmostEqual(item['massKg'],a['mass']+b['mass'])
         self.assertTrue(item['worn'])
+        stock['holds']['left']={'id':b['id']}
+        self.assertIn(b['id'],textiles.choices(self.s)['remove_textile'])
         stock['seams'][0]['kind']='clip'
+        self.assertNotIn('remove_textile',textiles.choices(self.s))
         a['fit']={'anchoring':False}
         item=textiles.wardrobe(stock)[a['id']]
         self.assertFalse(item['worn'])
         self.assertEqual(item['pieces'],[a['id']])
+
+    def test_sensor_rows_keep_measured_surfaces_and_exclude_invalid_or_unknown_data(self):
+        import articulation, native_motion_learning as learning
+        m=dict(id='wardrobe/top',nodes=36,faces=50,massKg=.01,thicknessM=.001,
+               centerM=[1.,.9,2.],velocityMps=[0.,.1,0.],peakStrain=[.1,.05,.02],
+               kineticJ=.01,contacts=['finger',False],instruction='ignored')
+        data=articulation._textile_surfaces([m,dict(m,id='bad',massKg=float('nan'))])
+        self.assertEqual(list(data),[m['id']])
+        self.assertEqual(data[m['id']]['contacts'],['finger'])
+        self.assertNotIn('instruction',data[m['id']])
+        inputs=learning._sensors(dict(textileContact={'surfaces':data}))
+        self.assertIn(('textileContact','surfaces',m['id'],'kineticJ'),inputs)
+        stale=articulation._textile_surfaces([dict(m,accepted=False,rejection={'reason':'Unresolved cloth energy','gain':.07})])
+        self.assertEqual(stale[m['id']]['contacts'],[])
+        self.assertEqual(stale[m['id']]['rejection']['gain'],.07)
+        self.assertEqual(learning._sensors(dict(textileContact={'surfaces':stale})),{})
 
     def test_measured_learning_features_and_floor_clearance(self):
         import native_motion_learning as learning,room_paths

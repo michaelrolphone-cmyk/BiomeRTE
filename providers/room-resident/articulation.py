@@ -96,6 +96,30 @@ def _environment(value):
     return dict(method='native body capsule probes vs actual authored object collider components',parts=parts,
                 unknown=['force','pressure','unregistered mesh geometry','internal tissue contact'])
 
+def _textile_surfaces(rows):
+    """Accept finite material and geometry measurements from this pose sample."""
+    result={}
+    if not isinstance(rows,list):return result
+    for row in rows:
+        if not isinstance(row,dict) or not isinstance(row.get('id'),str):continue
+        try:vectors=_vectors({k:row.get(k) for k in ('centerM','velocityMps','peakStrain')},3)
+        except ValueError:continue
+        fields=('massKg','thicknessM','densityKgM2','staticFriction','kineticFriction',
+                'supportEstimateN','membraneJ','bendingJ','kineticJ','faces','nodes')
+        measurements={k:row[k] for k in fields if _finite(row.get(k)) and row[k]>=0}
+        if not all(measurements.get(k) for k in ('massKg','thicknessM','nodes','faces')):continue
+        if isinstance(row.get('material'),str):measurements['material']=row['material']
+        if isinstance(row.get('contacts'),list):measurements['contacts']=[v for v in row['contacts'] if isinstance(v,str)]
+        if row.get('accepted') is False:
+            rejection=row.get('rejection')
+            if not isinstance(rejection,dict):continue
+            measurements.pop('supportEstimateN',None)
+            measurements.update(accepted=False,contacts=[],rejection={
+                k:rejection[k] for k in ('gain','workBoundJ','retries') if _finite(rejection.get(k))})
+            if isinstance(rejection.get('reason'),str):measurements['rejection']['reason']=rejection['reason']
+        result[row['id']]={**measurements,**vectors}
+    return result
+
 def _tactile(value):
     if not isinstance(value,dict) or value.get('status')!='measured':
         return dict(status='unavailable',force=None)
@@ -243,6 +267,8 @@ def receive(world,data,now,clock):
         if stock and a.get('id') and stock.get('observation',{}).get('op')==a['id']:
             import textiles
             record['textileContact']=textiles.feedback(stock)
+        surfaces=_textile_surfaces(data.get('textileSurfaces'))
+        if surfaces:record.setdefault('textileContact',{})['surfaces']=surfaces
         world.articulation_observation=record
         import native_motion_evidence
         if a:
@@ -338,6 +364,7 @@ def model_view(read):
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
       constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),
       tissue=read.get('tissue'),nativeContact=read.get('nativeContact'),
+      textileSurfaces=read.get('textileContact',{}).get('surfaces',{}),
       support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))

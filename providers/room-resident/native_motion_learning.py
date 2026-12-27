@@ -39,7 +39,13 @@ def _sensors(sample):
                 'face','support','tactile','environment','objects','phoneHeld','tissue','nativeContact','textileContact'):
         if key in sample:
             value=sample[key]
-            if key=='textileContact':value={k:v for k,v in value.items() if k!='sequence'}
+            if key=='textileContact':
+                value={k:v for k,v in value.items() if k!='sequence'}
+                # A rejected trial exposes its last accepted geometry to the
+                # observer. It is not evidence of a new achieved motion.
+                if isinstance(value.get('surfaces'),dict):
+                    value['surfaces']={k:v for k,v in value['surfaces'].items()
+                                       if isinstance(v,dict) and v.get('accepted') is not False}
             if key=='localRotations' and isinstance(value,dict):
                 # q and -q encode the same sensory state; use a stable lift
                 # for input features independently of the trajectory targets.
