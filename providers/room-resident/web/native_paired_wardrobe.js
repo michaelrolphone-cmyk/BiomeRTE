@@ -8,7 +8,8 @@ import {constraints,invalidate,stepCloth} from './textile_physics.js';
 import {shellEnergy} from './textile_shell.js';
 import {kinematicSurfaceContacts} from './textile_contact.js';
 import {posedBodySurface} from './textile_kinematic_surface.js';
-import {structuredDenseSurface,denseContactRows,solveBoundContactRows} from './textile_bound_contact.js';
+import {structuredDenseSurface,denseContactRows,solveBoundContactRows,boundContactGradient} from './textile_bound_contact.js';
+import {staticMaterialContactRows} from './textile_static_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
 const same=(a,b)=>a.every((x,i)=>x===b[i]);
@@ -168,6 +169,8 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
      report=stepCloth([m],shapes,seams,handles,{dt,preferIterations:true,profile,physicalContact});report.profile=profile;
      lastBody=bodySurface.source;
      if(!lastBody)lastBody=bodySurface.source;
+     const dense=recipes.map(r=>{const surface=structuredDenseSurface(r,chart,m,sourcePose,r.lastDense??r.originalDense);surface.gradient=(i,n)=>boundContactGradient(r,chart,i,m.p,n);return surface;});
+     report.rawBodyIntersections=staticMaterialContactRows(dense,bodySurface,m.material.thickness*.5).intersections;
      initialized=true;output();
      // Native sensing and grip receipts reference the same physical nodes.
      const c=sim.contact15;
@@ -226,6 +229,7 @@ export function installNativePairedLower(sim,barrier,supportRing){
      if(article){const accepted=article.step(dt,fit,anchored);if(accepted)telemetry.sharedSteps++;lastReport=article.report;if(!accepted&&!article.active){article.restore();article=null;}}
    },
    owns:item=>article?.active&&article.items.includes(item),
+   verified:item=>article?.active&&article.items.includes(item)&&article.report?.rawBodyIntersections===0&&!article.report?.rejected,
    binding:(item,hit)=>article?.binding(item,hit),
    get article(){return article},get report(){return article?.report??lastReport;},get telemetry(){return {...telemetry};},
    release
