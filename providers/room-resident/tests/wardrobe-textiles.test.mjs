@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Matrix4,Vector3,Mesh,BoxGeometry} from 'three';
-import {authoredPiece,fitPiece,ringPattern,sewEdge,worldSurfaces,wardrobeSolver} from '../web/wardrobe_textiles.js';
+import {authoredPiece,fitPiece,ringPattern,sewEdge,settlePlacement,projectSkin,worldSurfaces,wardrobeSolver} from '../web/wardrobe_textiles.js';
 import {garmentBarrier} from '../web/garments.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,stepCloth} from '../web/textile_physics.js';
@@ -101,6 +101,16 @@ test('private pattern constructor is used once, with no second dynamics or body 
  assert.ok(!kit.report.rejected);
  assert.ok(!prior.m.rejection);
  assert.equal(prior.factors[1],1.5);
+ const last=prior.m.p.map(v=>v.clone()),history=prior.m.relaxedStrain;
+ config.identity.top='alternate';
+ kit.step(config,1/45,{});
+ assert.notEqual(kit.articles[0],prior);
+ assert.deepEqual(prior.m.p,last);
+ config.identity.top='x';
+ kit.step(config,1/45,{});
+ assert.equal(kit.articles[0],prior);
+ assert.equal(prior.m.relaxedStrain,history);
+ assert.ok(prior.m.p.some((p,i)=>!p.equals(last[i])));
 });
 test('an unrepresentable fit cannot poison live positions or material history',()=>{
  const a=tube('fit'),state=JSON.stringify(a.m);
@@ -142,4 +152,34 @@ test('first wear uses posed skin metres on both fresh and cached occupancy grids
    assert.ok(m.p[0].distanceTo(rest.add(new Vector3(dx,0,0)))<1e-7);
    assert.deepEqual(m.p,m.prev);
  }
+});
+
+test('initial contact equilibration reduces prestress without moving already worn articles',()=>{
+ const fresh=tube('fresh',12,5),worn=tube('other',12,5);
+ const {m}=fresh;
+ m.p[18].x+=.022;
+ m.prev[18].copy(m.p[18]);
+ worn.m.stepSeconds=1/45;
+ worn.m.prev[2].x+=.01;
+ const prior=JSON.stringify(worn.m),history=m.relaxedStrain.slice();
+ const report=settlePlacement([m,worn.m],{project(){}},1/45);
+ assert.ok(report.relaxedJ<report.initialJ/2);
+ assert.deepEqual(m.p,m.prev);
+ assert.deepEqual(m.relaxedStrain,history);
+ assert.equal(JSON.stringify(worn.m),prior);
+});
+
+test('at first contact neighboring material reaches one side of an ambiguous thin support',()=>{
+ const rest=[new Vector3(),new Vector3(.01,0,0),new Vector3(0,.02,0),new Vector3(.01,.02,0)];
+ const pose=rest.map((v,i)=>v.clone().setZ(i===1?-.0001:.0002));
+ const {m}=authoredPiece('band',PRESETS.jersey,rest,{faces:[[0,1,2],[2,1,3]],uv:rest.map(q=>[q.x,q.y])},pose);
+ const plate={project(p,old){
+   if(Math.abs(p.z)>=.01)return false;
+   p.z=Math.sign(old.z)*.01;
+   return true;
+ }};
+ projectSkin(m,plate);
+ assert.ok(m.p.every(q=>q.z===.01));
+ assert.deepEqual(m.p,m.prev);
+ assert.ok(shellEnergy(constraints(m),1/45).membraneJ<1e-15);
 });

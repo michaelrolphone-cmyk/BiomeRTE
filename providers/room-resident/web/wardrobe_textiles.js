@@ -4,6 +4,8 @@
 import {Vector3,Box3,Matrix4,Triangle} from 'three';
 import {constraints,invalidate,stepCloth,sweepStart} from './textile_physics.js';
 import {edgesOf,edge} from './textile_mesh.js';
+import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
+import {softContacts} from './textile_contact.js';
 import {capsule} from './room_fabric.js';
 
 export class FitGeometryError extends RangeError{constructor(message){super(message);this.name='FitGeometryError'}}
@@ -470,10 +472,10 @@ export function buildGroup(id,p,weave,config){
 // not a pose target. Fingers are analytic swept spheres against faces.
 export function skinObstacle(barrier){
  const p=new Float64Array(3),previous=new Float64Array(3),d=V();
- return {id:'resident',project(q,old){
+ return {id:'resident',project(q,old,relative=old!==q){
    for(let j=0;j<3;j++){p[j]=q.getComponent(j)/unit;previous[j]=old.getComponent(j)/unit;}
    d.set(0,0,0);
-   barrier.projectParticle(p,0,d,previous,old!==q);
+   barrier.projectParticle(p,0,d,previous,relative);
    if(!d.lengthSq())return false;
    q.addScaledVector(d,unit);
    return true;
@@ -485,15 +487,95 @@ export function skinObstacle(barrier){
 // imposed displacement for every shorter trial injects unbounded velocity.
 export function projectSkin(m,skin){
  let maxDepth=0;
- const at=V();
+ const at=V(),fresh=!m.stepSeconds,overlap=[];
  for(let i=0;i<m.p.length;i++){
    const p=m.p[i];
    at.copy(p);
    if(!skin.project(p,p))continue;
-   maxDepth=Math.max(maxDepth,at.distanceTo(p));
-   if(!m.stepSeconds)m.prev[i].copy(p);
+   const depth=at.distanceTo(p);
+   maxDepth=Math.max(maxDepth,depth);
+   if(fresh)overlap.push({i,depth});
+ }
+ if(fresh&&overlap.length){
+   // At a first placement near the middle of a solid, the two local
+   // nearest exits can be on opposite sides. Also test skin CCD from
+   // adjacent exterior material samples. Accept only a lower *physical*
+   // energy on every incident element and hinge. No vertex is pinned.
+   const s=constraints(m),tris=m.p.map(()=>[]),bends=m.p.map(()=>[]);
+   for(const t of s.tris)for(const i of t.face)tris[i].push(t);
+   for(const h of s.bends)for(const i of [h.a,h.b,h.c,h.d])bends[i].push(h);
+   const local={...s,inv:[]},best=V(),delta=V();
+   const energy=()=>{
+     const e=shellEnergy(local,1);
+     return e.membraneJ+e.bendingJ;
+   };
+   overlap.sort((a,b)=>a.depth-b.depth);
+   const waiting=new Set(overlap.map(o=>o.i));
+   for(const {i} of overlap){
+     waiting.delete(i);
+     local.tris=tris[i];local.bends=bends[i];
+     const p=m.p[i];
+     best.copy(p);
+     let low=energy();
+     for(const j of s.neighbors[i]){
+       if(waiting.has(j))continue;
+       const start=m.p[j];
+       delta.subVectors(start,m.prev[j]);
+       for(const carry of [false,true]){
+         if(carry&&!delta.lengthSq())continue;
+         p.copy(m.prev[i]);
+         if(carry)p.add(delta);
+         skin.project(p,start,false);
+         if(p.distanceToSquared(start)<1e-14)continue;
+         const next=energy();
+         if(next<low){best.copy(p);low=next;}
+       }
+     }
+     p.copy(best);
+   }
+   for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
  }
  return maxDepth;
+}
+// A freshly assembled article has no velocity yet. The posed support
+// can displace adjacent samples to different sides of the same contact
+// cell. Reduce the resulting prestress with the shared shell and contact
+// kernels before the first dynamic interval. Keep only descent steps.
+// Never reset a worn article, advance its history or constrain a joint.
+export function settlePlacement(meshes,skin,dt){
+ const fresh=meshes.filter(m=>!m.stepSeconds);
+ if(!fresh.length)return;
+ const shells=fresh.map(constraints);
+ function energy(){
+   let value=0;
+   for(const s of shells){
+     const e=shellEnergy(s,dt);
+     value+=e.membraneJ+e.bendingJ;
+   }
+   return value;
+ }
+ let before=energy();
+ if(!(before>1e-10))return;
+ const initial=before;
+ let passes=0;
+ for(;passes<24;passes++){
+   for(const s of shells){
+     beginShell(s,dt);
+     solveShell(s,dt);solveShell(s,dt);
+   }
+   softContacts(fresh,constraints,dt,undefined,{});
+   for(const m of fresh)for(let i=0;i<m.p.length;i++)skin.project(m.p[i],m.prev[i],false);
+   const after=energy();
+   if(!(after<before)){
+     for(const m of fresh)for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);
+     break;
+   }
+   for(const m of fresh)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
+   const converged=before-after<=1e-8;
+   before=after;
+   if(converged)break;
+ }
+ return {initialJ:initial,relaxedJ:before,passes};
 }
 function handContact(contact,groups,shapes,handles){
  function pull(hit,goal,hand){
@@ -564,11 +646,12 @@ function patternResult(source,key,build){
  if(pattern===undefined)throw new Error('Unsupported pattern factory for '+key);
  return pattern;
 }
-function enrollPatterns(body,w,c,originals){
+function enrollPatterns(body,w,c,originals,patterns){
  c.live.clear();
  const register=(id,g,p)=>{
    const source=g.rest??g.S??g.P;
    if(!originals.has(g))originals.set(g,source.slice());
+   patterns.set(p,g);
    p.set(originals.get(g));
    if(g.nl)for(let i=g.nl*3;i<p.length;i+=3)p[i]*=-1;
    c.live.set(id,{p,seen:c.clock});
@@ -619,11 +702,11 @@ export function wardrobeSolver(sim,barrier){
  const w=sim.weave,c=sim.contact15;
  if(!w?.step||!c?.live||!barrier)return;
  let groups=[],articles=[],signature,inventory,version=0;
- const skin=skinObstacle(barrier),originals=new WeakMap();
+ const skin=skinObstacle(barrier),originals=new WeakMap(),patterns=new WeakMap(),retained=new WeakMap();
  w.step=body=>{
    const key=body.list.filter(it=>it.cloth&&it.o.visible).map(it=>it.id).join('|');
    if(signature!==key){
-     enrollPatterns(body,w,c,originals);signature=key;inventory=null;
+     enrollPatterns(body,w,c,originals,patterns);signature=key;inventory=null;
    }else{
      for(const {id,p} of groups)c.live.set(id,{p,seen:c.clock});
    }
@@ -652,10 +735,20 @@ export function wardrobeSolver(sim,barrier){
        const active=[];
        for(const [key,{p}] of c.live){
          if(key.startsWith('wardrobe/'))continue;
-         const old=groups.find(o=>o.id===key&&o.p===p&&o.articles.every(a=>a.identity===config.identity[a.slot]));
-         const group=old??buildGroup(key,p,w,{...config,originals});
+         // Multiple articles can use the same native render buffer. Retain
+         // the independent shell, sizing and strain history of each one.
+         const pattern=patterns.get(p);
+         if(!pattern)continue;
+         const saved=retained.get(pattern)??[];
+         const prior=saved.find(g=>g.id===key&&g.p===p&&g.articles.every(a=>
+           a.identity===config.identity[a.slot]&&a.m.material===config.material[a.slot])&&
+           g.visibility.every(([o,visible])=>o.visible===visible));
+         if(prior){active.push(prior);continue;}
+         const group=buildGroup(key,p,w,{...config,originals});
          if(group){
            for(const a of group.articles)a.identity=config.identity[a.slot];
+           group.visibility=(Array.isArray(pattern.parts)?pattern.parts:[]).filter(a=>a.mesh?.it?.o).map(a=>[a.mesh.it.o,a.mesh.it.o.visible]);
+           saved.push(group);retained.set(pattern,saved);
            active.push(group);
          }
        }
@@ -742,6 +835,7 @@ export function wardrobeSolver(sim,barrier){
        const profile={};
        for(const m of meshes)m.skinCorrection=projectSkin(m,skin);
        api.profile=profile;
+       profile.placement=settlePlacement(meshes,skin,dt);
        try{
          api.report=stepCloth(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true});
        }catch(error){

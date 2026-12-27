@@ -30,16 +30,16 @@ for(const name of presets.length?presets:['Pink','Blush','Swim','Berry','Sport',
     try{
       await body.update({silk:true,outfit,action:'wait',posture:'standing',wardrobeFitScales},clock+=1/30);
       const elapsedMs=performance.now()-start,solver=sim.wardrobeTextiles;
+      if(solver?.report?.rejected){
+        console.log(JSON.stringify({name,i,elapsedMs,profile:solver.profile,rejected:solver.report}));
+        process.exitCode=1;break;
+      }
       const rows=solver?.articles.map(({m})=>{
         const shell=constraints(m);
         return {id:m.id,faces:m.faces.length,nodes:m.p.length,peakExtension:m.tension,
           zeroInverseMass:shell.inv.filter(w=>w===0).length,imposedSkinDisplacementM:m.skinCorrection,
           ...shellEnergy(shell,m.stepSeconds),contacts:Object.keys(m.contacts)};
       });
-      if(solver?.report?.rejected){
-        console.log(JSON.stringify({name,i,elapsedMs,rejected:solver.report}));
-        process.exitCode=1;break;
-      }
       const visible=sim.list.filter(a=>a.cloth&&a.o.visible);
       const invalid=visible.filter(a=>!a.o.geometry.attributes.position.array.every(Number.isFinite)).length;
       const {retries,substeps,iterationRetries,unresolvedJ}=solver?.report??{};

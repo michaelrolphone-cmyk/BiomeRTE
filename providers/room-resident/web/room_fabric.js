@@ -170,8 +170,11 @@ export class Sheet {
    const handles=[];
    // Exact four-node interpolation. Replacing this with a triangle lookup
    // moves an off-grid grip when loading a folded save.
-   const bind=({w},goal,capacityN)=>handles.push({id:this.id,
-     binding:{f:w.map(a=>a[0]),w:w.map(a=>a[1])},goal,capacityN});
+   const bind=(grip,goal,capacityN)=>{
+     const {w}=grip;
+     handles.push({id:this.id,owner:grip,origin:grip.lastGoal,
+       binding:{f:w.map(a=>a[0]),w:w.map(a=>a[1])},goal,capacityN});
+   };
    if(this.grip&&hand)bind(this.grip,hand.clone().add(this.grip.offset),this.grip.capacityN);
    if(this.viewerGrip)bind(this.viewerGrip,this.viewerGrip.goal);
    this.handles=handles;
@@ -180,6 +183,7 @@ export class Sheet {
  finish(report){
    const m=this.mesh;
    this.integration=report?.components?.find(c=>c.ids.includes(m.id))??report;
+   if(report?.accepted!==false)for(const h of this.handles??[])h.owner.lastGoal=h.goal.clone();
    this.contacts={};this.contactNodes.clear();
    for(const [id,indices] of Object.entries(m.contactNodes)){
      // Retain the native aggregate alongside article-specific contacts.
