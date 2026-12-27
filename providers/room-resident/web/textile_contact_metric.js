@@ -2,7 +2,7 @@
 // participate in a single implicit material metric. Augmented dual
 // iterations solve a numerical complementarity problem; the physical
 // contact remains unilateral, not an added cloth spring.
-export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,trace,{batch=false}={}){
+export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,trace,{batch=false,stagnationCheck=false}={}){
  const started=performance.now();
  const offsets=[],n=metrics.reduce((sum,m)=>{offsets.push(sum);return sum+m.mass.length;},0),
    mass=new Float64Array(n),diag=new Float64Array(n),linear=new Float64Array(n),terms=[];
@@ -92,6 +92,16 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
    for(let i=n-1;i>=0;i--){let q=z[i];for(const [j,v] of reverse[i])q-=v*z[j];z[i]=q/pivot[i];}
  }
  const startX=new Float64Array(n),direction=new Float64Array(n),Kx=new Float64Array(n),Kd=new Float64Array(n);
+ // Fixed-dual primal merit. If the exact computed objective no longer
+ // improves at its own numerical precision, repeating the same
+ // complementarity tangent cannot generate useful physical progress.
+ // The outer dual/actual residual checks remain unchanged.
+ function primalMerit(y){
+   baseApply(y,Kx);let value=.5*dot(y,Kx)+dot(y,linear);
+   for(const row of constraints){const penalty=Math.max(0,row.dual+row.rho*(row.depth-jdot(row,y)));value+=.5*penalty*penalty/row.rho;}
+   return value;
+ }
+
  // Exact scalar complementarity-merit line search. Unlike accepting an
  // unconstrained active-set extrapolation, this includes every row
  // which becomes active along the proposed Newton correction.
@@ -169,12 +179,13 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
      }
      }
      const solved=trace&&performance.now();
-     const step=meritStep(),moved=Math.sqrt(dot(direction,direction))*step;
+     const beforeMerit=stagnationCheck?primalMerit(startX):0,step=meritStep(),moved=Math.sqrt(dot(direction,direction))*step,afterMerit=stagnationCheck?primalMerit(x):0;
      trace?.({phase:"primal",sweep,reused,factorReused,assemblyMs,
        activeSetMs:selected-selecting,activeAssemblyMs:assembled-selected,dispatchMs:received-assembled,
        factorMs:factored-received,solveMs:solved-factored,lineSearchMs:performance.now()-solved,
        active:active.length,iterations,preconditioner:!!F,step,moved,residual:rz,elapsedMs:performance.now()-started});
-     if(!(moved>tolerance)||moved>=previousStep&&step<=Math.sqrt(Number.EPSILON))break;
+     const meritResolution=64*Number.EPSILON*Math.max(Number.MIN_VALUE,Math.abs(beforeMerit),Math.abs(afterMerit));
+     if(!(moved>tolerance)||moved>=previousStep&&step<=Math.sqrt(Number.EPSILON)||stagnationCheck&&!(beforeMerit-afterMerit>meritResolution))break;
      previousStep=moved;
    }
    const priorRemaining=remaining;remaining=0;
