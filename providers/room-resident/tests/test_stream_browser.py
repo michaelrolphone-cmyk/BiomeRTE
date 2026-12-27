@@ -158,7 +158,7 @@ class MobileStream(unittest.TestCase):
             probe=probe.replace(anchor,b"""
   const skin=document.querySelector('#dermis-toggle'),detail=document.querySelector('#dermis-contrast');
   const plane=document.querySelector('#fabric-plane'),pin=document.querySelector('#fabric-pin');
-  check(!skin.parentElement.hidden,'Missing native dermis control');
+  const panel=document.querySelector('#dermis-panel');check(!panel.hidden&&!panel.closest('header'),'Missing dedicated dermis panel');panel.open=true;check(skin.offsetHeight>0,'Dermis controls are not visible in expanded panel');
   const held=new Set();
   plane.setPointerCapture=id=>held.add(id);
   plane.hasPointerCapture=id=>held.has(id);
@@ -167,6 +167,7 @@ class MobileStream(unittest.TestCase):
   let running=true;
   const pump=(async()=>{let n=0;while(running){ctx.fillStyle=n++%2?'#002000':'#001000';ctx.fillRect(0,0,36,60);await test('fresh',await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg')));await new Promise(resolve=>setTimeout(resolve,80));}})();
   for(const pointerType of ['touch','mouse']){
+    panel.open=true;
     if(pointerType==='mouse'){const input=document.querySelector('#dermis-strength');input.value='4';input.dispatchEvent(new Event('change',{bubbles:true}));const mode=document.querySelector('#dermis-mode');mode.value='push';mode.dispatchEvent(new Event('change',{bubbles:true}));}
     skin.click();
     await until(()=>!plane.hidden && plane.getAttribute('aria-busy')==='false','Dermis tool not ready: '+plane.hidden+' '+plane.getAttribute('aria-busy')+' '+document.querySelector('#fabric-status').textContent);
@@ -178,7 +179,7 @@ class MobileStream(unittest.TestCase):
     await until(()=>pin.classList.contains('held'),'Missing real grip acknowledgement: '+document.querySelector('#fabric-status').textContent);
     pointer('pointermove',y-20);
     await test('dermis-pull','');
-    await until(()=>document.querySelector('#fabric-status').textContent.includes('+2.4 mm'),'Missing pull measurement');
+    await until(()=>document.querySelector('#fabric-status').textContent.includes('+2.4 mm')&&document.querySelector('#fabric-status').textContent.includes('finger 8.5 / skin 2.9 mm'),'Missing measured finger/skin distinction');
     pointer('pointermove',y+20);
     await test('dermis-push','');
     await until(()=>document.querySelector('#fabric-status').textContent.includes('-2.4 mm'),'Missing push measurement');
@@ -188,7 +189,7 @@ class MobileStream(unittest.TestCase):
     skin.click();
     check(plane.hidden,'Dermis tool did not close');
   }
-  detail.click();await test('contrast-on','');
+  panel.open=true;detail.click();await test('contrast-on','');
   check(detail.getAttribute('aria-pressed')==='true','Missing contrast control state');
   detail.click();await test('contrast-off','');
   running=false;await pump;
@@ -271,7 +272,7 @@ class MobileStream(unittest.TestCase):
                                     op=='dermis-end' and end.get('phase')=='end')
                                 if ok and op in ('dermis-start','dermis-pull','dermis-push'):
                                     normal={'dermis-start':0,'dermis-pull':2.4,'dermis-push':-2.4}[op]
-                                    resident.handle_fabric(dict(id=start['id'],seq=start['seq'],hit=True,dermis={'normalMm':normal,'dragXmm':1.2,'dragYmm':0.3,'sites':12}),True)
+                                    resident.handle_fabric(dict(id=start['id'],seq=start['seq'],hit=True,dermis={'normalMm':normal,'dragXmm':1.2,'dragYmm':0.3,'surfaceMm':2.9,'requestedMm':8.5,'sites':12}),True)
                             if ok:break
                         time.sleep(.025)
                     else:return self.send_error(409)

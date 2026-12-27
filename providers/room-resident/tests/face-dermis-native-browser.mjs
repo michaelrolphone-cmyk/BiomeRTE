@@ -93,17 +93,19 @@ async function run(){
  await step(3);const neutral=arr.slice();
  expect(maxDelta(initial,neutral)<.25,'Rest face drifted after expression and owner load');
 
- const gains=[];
- for(const strength of [1,4]){
+ const gains=[],visibleGains=[],pointerTravel=[];
+ for(const strength of [1,4,100]){
    const command={...pick,id:'gain-'+strength,phase:'start',strength,mode:'pull'};
-   expect(body.dermis(command,camera,scene),'Could not pick tissue for multiplier test');
-   body.dermis({...command,phase:'move',y:pick.y+0.012},camera,scene);
-   await step(20);
-   gains.push(body.dermisEvidence()?.dermis.normalMm);
+   expect(body.dermis(command,camera,scene),'Could not pick tissue for multiplier test');const before=actual();
+   const viewHalf=-before.clone().applyMatrix4(camera.matrixWorldInverse).z*Math.tan(camera.fov*Math.PI/360)/camera.zoom;
+   const dy=0.025/viewHalf;pointerTravel.push(dy*viewHalf*1000);
+   body.dermis({...command,phase:'move',y:pick.y+dy},camera,scene);
+   await step(15);
+   const load=body.dermisEvidence()?.dermis;gains.push(load);visibleGains.push(actual().sub(before).dot(cameraUp)*1000);
    body.dermis({...command,phase:'end'},camera,scene);
-   await step(50);
+   await step(45);
  }
- expect(gains[0]>.05&&gains[1]>gains[0]*1.4,'Native load multiplier failed: '+JSON.stringify(gains));
+ expect(visibleGains[0]>5&&visibleGains[1]>visibleGains[0]*1.15&&visibleGains[2]>visibleGains[1]*1.15,'Visible extended tissue multiplier failed: '+JSON.stringify({gains,visibleGains,pointerTravel}));
  // A foreground obstruction must reject the same visible face pick.
  ray.setFromCamera({x:pick.x,y:pick.y},camera);
  const blocker=new T.Mesh(new T.SphereGeometry(.015,12,12),new T.MeshStandardMaterial({color:0x008000}));
@@ -126,6 +128,6 @@ async function run(){
   if(a[i]!==c[i]||a[i+1]!==c[i+1]||a[i+2]!==c[i+2])restored++;
  }
  expect(changed===0&&restored===0,'Face shading changed under body-only contrast: '+changed+'/'+restored);
- report({ok:true,gains,rightMotion,upMotion,leftMotion,pull:pull.dermis,push:push.dermis,visiblePull:delta(initial,pulled),visiblePush:delta(pulled,pressed),recovery:dist,restDrift:maxDelta(initial,neutral),expression:maxDelta(recovered,smile),jointChange,changed,restored});
+ report({ok:true,gains,visibleGains,pointerTravel,rightMotion,upMotion,leftMotion,pull:pull.dermis,push:push.dermis,visiblePull:delta(initial,pulled),visiblePush:delta(pulled,pressed),recovery:dist,restDrift:maxDelta(initial,neutral),expression:maxDelta(recovered,smile),jointChange,changed,restored});
 }
 run().catch(e=>report({ok:false,error:String(e.stack||e)}));

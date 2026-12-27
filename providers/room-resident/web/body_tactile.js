@@ -422,6 +422,7 @@ export function ownerDermisGrip(sim,refinedFace){
   if(face)enrolled.set(refinedFace,{o:refinedFace,map:original.map,face:true});
   const dynamic=['u','v','a','shear','svel'];
   let shadow=null,faceRest=0;
+  const extension=outerTissueExtension(sim,join,site);
   function startShadow(){
     if(shadow)return;
     shadow=Object.fromEntries(dynamic.map(k=>[k,sim[k].slice()]));
@@ -503,8 +504,17 @@ export function ownerDermisGrip(sim,refinedFace){
     }
     return nativeStep(h);
   };
+  const nativeIntegrate=sim.integrate.bind(sim);
+  sim.integrate=function(dt,reset){
+    nativeIntegrate(dt,reset);
+    extension.advance(dt);
+    // Add the outer-layer elastic displacement to the native mechanics
+    // packet BEFORE Mechanics.deform, native dermis depth, hand contact,
+    // fabric collision and tactile measurement. No second cosmetic mesh.
+    extension.inject(sim.delta);
+  };
   function drop(){
-    if(held){settling=held.patch;restFrames=0;}
+    if(held){settling=held.patch;restFrames=0;extension.release();}
     held=null;
   }
   function input(command,camera,scene){
@@ -521,8 +531,9 @@ export function ownerDermisGrip(sim,refinedFace){
       ray.setFromCamera({x:command.x,y:command.y},camera);
       const aim=ray.ray.intersectPlane(held.plane,v());if(!aim)return false;
       const shift=aim.sub(held.point);
-      const length=shift.length();
+      const length=shift.length();held.requestMm=length*1000;
       const sign=held.mode==='push'?-1:1,screenDir=length>0?shift.clone().divideScalar(length):v();
+      extension.move(shift,held.mode,held.strength,screenDir);
       for(const a of held.patch){
         const d=shift.clone().applyMatrix3(a.toBind).divideScalar(UNIT);
         d.addScaledVector(a.normal,-d.dot(a.normal));
@@ -586,13 +597,14 @@ export function ownerDermisGrip(sim,refinedFace){
     const footprint=patch(seeds,.018/(UNIT*scale));
     if(!footprint.length)return false;
     if(item.face)startShadow();
+    extension.start(patch(seeds,.054/(UNIT*scale)),footprint,scale);
     const picked=[...weights].map(([id,weight])=>binding(id,weight));
     held={id:command.id,seq:command.seq,normal:0,plane,point:hit.point.clone(),right,up,mode,
-      scale,patch:footprint,picked,face:!!item.face,strength};
+      scale,patch:footprint,picked,face:!!item.face,strength,surface:{o,ids,bary:bary.toArray()},requestMm:0};
     settling=null;restFrames=0;
     return true;
   }
-  function awake(){return !!(held||settling||shadow);}
+  function awake(){return !!(held||settling||shadow||extension.awake());}
   function checkSettling(){
     if(held||!settling)return;
     // Continue normal physical integration after release until the loaded
@@ -603,7 +615,7 @@ export function ownerDermisGrip(sim,refinedFace){
   }
   function frameTime(elapsed,dt,reset){
     const now=performance.now(),wall=(now-lastTime)*.001;lastTime=now;
-    if(reset){if(held)drop();shadow=null;faceRest=0;}
+    if(reset){if(held)drop();shadow=null;faceRest=0;extension.reset();}
     checkSettling();
     if(shadow&&!held?.face){
       let d=0,speed=0;
@@ -622,18 +634,130 @@ export function ownerDermisGrip(sim,refinedFace){
     if(!held)return null;
     const {picked,scale,id,seq}=held;
     const weight=picked.reduce((sum,a)=>sum+a.weight,0);
-    const mm=picked.reduce((sum,a)=>sum+a.weight*(sim.u[a.index]-a.baseline),0)/weight*UNIT*scale*1000;
-    const movement=v();
-    for(const a of picked){
-      const d=v().fromArray(sim.shear,a.id*3).sub(a.shear).multiplyScalar(.83*UNIT*a.weight/weight);
-      movement.add(d.applyMatrix3(a.toWorld));
-    }
-    return {id,seq,hit:true,dermis:{normalMm:mm,dragXmm:1000*movement.dot(held.right),dragYmm:1000*movement.dot(held.up),sites:held.patch.length}};
+    const mm=picked.reduce((sum,a)=>sum+a.weight*(sim.u[a.index]-a.baseline+extension.vector(a.id).dot(a.normal)),0)/weight*UNIT*scale*1000;
+    // Also measure the actual selected visible triangle, not merely the
+    // requested drag or the proxy tissue force. This exposes the real
+    // geometric response the owner can see.
+    const {o,ids,bary}=held.surface;
+    const actual=v();
+    for(let j=0;j<3;j++)actual.addScaledVector(o.localToWorld(o.getVertexPosition(ids[j],v())),bary[j]);
+    const visible=actual.sub(held.point);
+    return {id,seq,hit:true,dermis:{normalMm:mm,dragXmm:1000*visible.dot(held.right),dragYmm:1000*visible.dot(held.up),
+      surfaceMm:1000*visible.length(),requestedMm:held.requestMm,sites:held.patch.length}};
   }
   return {input,awake,frameTime,evidence,
     beforeFace(){face?.restore();},
-    afterFace(){if(shadow)face?.apply(shadow);},
+    afterFace(){if(face&&(shadow||extension.affects(face.sites)))face.apply(shadow,extension);},
     get held(){return !!held}};
+}
+
+// Native Mechanics has a deliberately small linearized vibration range
+// (u ±2.64, shear ±1.27 design units). Larger manual examination loads
+// require a continuum outer-shell mode instead of increasing those caps.
+// This is a damped, strain-stiffening elastic shell on the actual native
+// material graph, supported by the deeper tissue and anchored at its
+// undeformed neighboring mesh. It is not a render-position multiplier.
+function outerTissueExtension(sim,seams,site){
+  const nodes=new Map(),zero=v();
+  let contact=false;
+  const finiteProduct=(a,b)=>a===0?0:Math.sign(a)*Math.min(Number.MAX_VALUE/1024,Math.abs(a)*b);
+  function start(support,footprint,scale){
+    const weights=new Map(footprint.map(a=>[a.id,a.weight]));
+    for(const n of nodes.values()){n.grip=0;n.goal.set(0,0,0);}
+    for(const a of support){
+      const k=a.id,q=k*21,neighbors=new Map();
+      for(let j=k*18;j<k*18+18;j+=3)if(sim.links[j+2]>0)neighbors.set(sim.links[j],sim.links[j+2]);
+      for(const id of seams.get(k)||[])neighbors.set(id,Math.max(neighbors.get(id)||0,1));
+      let mean=0,sum=0;
+      for(const [id,w] of neighbors)if(id!==k){mean+=site(k).distanceTo(site(id))*w;sum+=w;}
+      // Link spacing and measured dermis depth define the local strain
+      // scale (not a maximum travel). Larger loading progressively stiffens.
+      const depth=sim.dermis.depth[k]/(UNIT*1000);
+      // Skin can recruit neighboring tissue into a pinch/fold over
+      // the connected contact footprint. Its deformation length is
+      // therefore physical contact diameter, not individual fine mesh
+      // edge spacing (which erroneously makes fine meshes too stiff).
+      const contactDiameter=.036/(UNIT*scale);
+      const backing=Math.max(0,Math.min(1,sim.sites[q+7]));
+      const strainLength=Math.max(mean/(sum||1)*2,depth,contactDiameter*(1-.35*backing));
+      const n=nodes.get(k)||{x:v(),equil:v(),goal:v()};
+      Object.assign(n,a,{neighbors:[...neighbors].filter(([id])=>id!==k),grip:weights.get(k)||0,
+        support:sim.firmness*(.8+1.4*sim.sites[q+7]),length:Math.max(strainLength,1e-6),
+        depth:Math.max(0,depth),scale});
+      nodes.set(k,n);
+    }
+    contact=true;
+  }
+  function move(shift,mode,strength,screenDir){
+    const sign=mode==='push'?-1:1;
+    for(const n of nodes.values()){
+      if(!n.grip)continue;
+      const desired=shift.clone().applyMatrix3(n.toBind).divideScalar(UNIT);
+      const rawNormal=desired.dot(n.normal);
+      desired.addScaledVector(n.normal,-rawNormal);
+      const tangentLength=desired.length();
+      const wn=n.normal.clone().applyMatrix3(n.toWorld).normalize();
+      const td=desired.clone().applyMatrix3(n.toWorld).normalize();
+      const opposed=Math.max(0,-sign*wn.dot(screenDir));
+      const follow=Math.max(0,td.dot(screenDir));
+      // Don't let the depth force reverse the visible direction of drag.
+      // Compression also cannot cross the actual dermal backing surface.
+      let normal=shift.length()/(n.scale*UNIT)*.5;
+      if(opposed>1e-8)normal=Math.min(normal,.33*tangentLength*follow/opposed);
+      for(let k=0;k<3;k++)desired.setComponent(k,finiteProduct(desired.getComponent(k),strength));
+      const loadedNormal=finiteProduct(normal,strength);
+      if(sign<0)normal=Math.min(loadedNormal,n.depth);else normal=loadedNormal;
+      n.goal.copy(desired).addScaledVector(n.normal,sign*normal);
+    }
+  }
+  function release(){contact=false;for(const n of nodes.values()){n.grip=0;n.goal.set(0,0,0);}}
+  function reset(){nodes.clear();contact=false;}
+  function vector(id){return nodes.get(id)?.x||zero;}
+  // Implicit scalar radial constitutive solve: a linear membrane/foundation
+  // term plus exponential strain hardening, F = k*d*exp((d/L)^2).
+  // Bisection in logarithmic force space stays finite for large strengths.
+  function radial(rhs,linear,foundation,length){
+    if(!(rhs>0))return 0;
+    const hi0=rhs/linear,ratio=rhs/(foundation*length);
+    let lo=0,hi=Math.min(hi0,length*Math.sqrt(Math.max(1,Math.log1p(ratio)+1)));
+    const logR=Math.log(rhs);
+    for(let i=0;i<18;i++){
+      const d=(lo+hi)/2,z=(d/length)**2;
+      const logF=Math.log(d)+Math.log(foundation)+z+Math.log1p((linear/foundation-1)*Math.exp(-z));
+      if(logF>logR)hi=d;else lo=d;
+    }
+    return (lo+hi)/2;
+  }
+  function advance(dt){
+    if(!nodes.size)return;
+    const stiffness=sim.firmness,alpha=1-Math.exp(-Math.max(0,dt)*18/Math.max(.2,sim.damping));
+    // Solve current load and neighboring membrane stresses together. Nodes
+    // outside the active material graph retain native support; all nodes
+    // in the graph relax through the same spring/dashpot after release.
+    for(let pass=0;pass<5;pass++)for(const n of nodes.values()){
+      const grip=contact?n.grip*24:0,rhs=n.goal.clone().multiplyScalar(grip);
+      let linear=n.support+grip;
+      for(const [id,w] of n.neighbors){
+        const k=stiffness*3*w;linear+=k;
+        const neighbor=nodes.get(id);if(neighbor)rhs.addScaledVector(neighbor.equil,k);
+      }
+      const length=Math.hypot(rhs.x,rhs.y,rhs.z);
+      if(length>0){n.equil.copy(rhs).multiplyScalar(radial(length,linear,n.support,n.length)/length);}
+      else n.equil.set(0,0,0);
+      const normal=n.equil.dot(n.normal);
+      if(normal< -n.depth)n.equil.addScaledVector(n.normal,-n.depth-normal);
+    }
+    let max=0;
+    for(const n of nodes.values()){n.x.lerp(n.equil,alpha);max=Math.max(max,n.x.length(),n.equil.length());}
+    if(!contact&&max<.003)reset();
+  }
+  function inject(delta){
+    for(const n of nodes.values()){
+      const i=n.id*9+6;
+      delta[i]+=UNIT*n.x.x;delta[i+1]+=UNIT*n.x.y;delta[i+2]+=UNIT*n.x.z;
+    }
+  }
+  return {start,move,release,reset,vector,advance,inject,awake:()=>nodes.size>0,affects:sites=>[...nodes.keys()].some(id=>sites.has(id))};
 }
 
 // Transfer the continuously integrated native outer-tissue displacement
@@ -663,15 +787,18 @@ function bindRefinedFace(mesh,original,sim){
     pos.array.set(base);norm.array.set(baseNormals);
     pos.needsUpdate=norm.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;active=false;
   }
-  function apply(unloaded){
+  function apply(unloaded,extension){
     base.set(pos.array);baseNormals.set(norm.array);
     const a=pos.array,m=map.amp/255,S=sim.sites;
     for(let i=0;i<pos.count;i++){
       let x=0,y=0,z=0;
       for(let j=0;j<4;j++){
         const k=4*i+j,id=Math.floor(ix[k]/3),q=id*21;
-        const d=(sim.u[id*3+2]-unloaded.u[id*3+2])*m*w[k],a=id*3,h=.83*m*w[k];
-        x+=S[q+3]*d+h*(sim.shear[a]-unloaded.shear[a]);y+=S[q+4]*d+h*(sim.shear[a+1]-unloaded.shear[a+1]);z+=S[q+5]*d+h*(sim.shear[a+2]-unloaded.shear[a+2]);
+        const d=unloaded?(sim.u[id*3+2]-unloaded.u[id*3+2])*m*w[k]:0,a=id*3,h=.83*m*w[k];
+        const e=extension.vector(id),w0=m*w[k];
+        x+=S[q+3]*d+(unloaded?h*(sim.shear[a]-unloaded.shear[a]):0)+w0*e.x;
+        y+=S[q+4]*d+(unloaded?h*(sim.shear[a+1]-unloaded.shear[a+1]):0)+w0*e.y;
+        z+=S[q+5]*d+(unloaded?h*(sim.shear[a+2]-unloaded.shear[a+2]):0)+w0*e.z;
       }
       a[3*i]+=x;a[3*i+1]+=y;a[3*i+2]+=z;
     }

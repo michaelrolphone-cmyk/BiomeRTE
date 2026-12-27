@@ -126,7 +126,7 @@ class WardrobeStream(unittest.TestCase):
             self.assertRaises(ValueError,r.handle_fabric,dict(self.move,tool='dermis',strength=4))
             cancel.assert_not_called()
             release.assert_not_called()
-            ack=dict(id=self.start['id'],seq=1,hit=True,dermis={'normalMm':2.4,'sites':16,'dragXmm':1.2,'dragYmm':-0.8})
+            ack=dict(id=self.start['id'],seq=1,hit=True,dermis={'normalMm':2.4,'sites':16,'dragXmm':1.2,'dragYmm':-0.8,'surfaceMm':3.0,'requestedMm':12.0})
             r.handle_fabric(ack,True)
             self.assertEqual(r.fabric_hit,ack)
             self.assertRaises(ValueError,r.handle_fabric,dict(ack,dermis={'normalMm':float('nan'),'sites':16}),True)

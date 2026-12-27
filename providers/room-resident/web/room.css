@@ -501,9 +501,17 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #workshop input[type=checkbox] { width:1.35rem; }
 #workshop output { display:block; margin:.8rem 0; white-space:pre-line; overflow-wrap:anywhere; line-height:1.55; font-size:.94rem; }
 
-/* The additional skin inspection controls stay in the persistent toolbar. */
-@media(max-width:620px){header:has(#dermis-toggle){flex-wrap:wrap}#silk-tools{max-width:100%;flex-wrap:wrap}#dermis-toggle,#dermis-contrast{flex:0 0 auto}}
 
 #dermis-load{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:12px}#dermis-strength{box-sizing:border-box;width:4.6em;padding:4px 5px;color:inherit;background:var(--panel);border:1px solid currentColor;border-radius:5px;font:inherit}
 
 #dermis-direction{display:inline-flex;align-items:center;gap:3px;font-size:12px;white-space:nowrap}#dermis-mode{font:inherit;color:inherit;background:var(--panel);padding:4px;border:1px solid currentColor;border-radius:5px}
+
+#dermis-panel{position:absolute;z-index:4;left:10px;top:64px;max-width:calc(100% - 20px);width:max-content;border:1px solid #ffc89340;border-radius:12px;background:#271e20ef;color:#ffe0ba;box-shadow:0 3px 16px #18101550;backdrop-filter:blur(12px)}
+#dermis-panel summary{padding:9px 12px;cursor:pointer;font-size:13px;font-weight:550;touch-action:manipulation}
+#dermis-panel .dermis-panel-content{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:7px 10px 10px;min-width:0;max-width:260px}
+#dermis-panel button{min-height:40px;padding:7px 10px;font-size:13px;white-space:nowrap}
+#dermis-panel button[aria-pressed=true]{background:var(--peach);color:#36211b}
+#dermis-panel label{justify-content:space-between;min-width:0}
+#dermis-panel select,#dermis-panel input{min-height:40px;max-width:100%;background:#342828}
+#dermis-panel #dermis-strength{width:5em}
+@media(max-width:620px){#dermis-panel{top:58px;left:7px}#dermis-panel .dermis-panel-content{width:246px;max-width:calc(100vw - 24px)}}

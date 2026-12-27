@@ -583,7 +583,7 @@ class Resident(LiveView):
             fields={'seq','hit','id'}
             if 'dermis' in cmd:
                 detail=cmd['dermis']
-                if (not start or start.get('tool')!='dermis' or not isinstance(detail,dict) or detail.keys() not in ({'normalMm','sites'},{'normalMm','sites','dragXmm','dragYmm'}) or any(type(detail[k]) not in (float,int) or not math.isfinite(detail[k]) for k in ('dragXmm','dragYmm') if k in detail) or type(detail['normalMm']) not in (float,int) or not math.isfinite(detail['normalMm']) or type(detail['sites']) is not int or detail['sites']<=0):
+                if (not start or start.get('tool')!='dermis' or not isinstance(detail,dict) or detail.keys() not in ({'normalMm','sites'},{'normalMm','sites','dragXmm','dragYmm'},{'normalMm','sites','dragXmm','dragYmm','surfaceMm','requestedMm'}) or any(type(detail[k]) not in (float,int) or not math.isfinite(detail[k]) for k in ('dragXmm','dragYmm','surfaceMm','requestedMm') if k in detail) or type(detail['normalMm']) not in (float,int) or not math.isfinite(detail['normalMm']) or type(detail['sites']) is not int or detail['sites']<=0):
                     raise ValueError('Invalid tissue response')
                 fields.add('dermis')
             if (cmd.keys()!=fields or type(cmd['hit'])!=bool

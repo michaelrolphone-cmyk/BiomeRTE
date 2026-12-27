@@ -249,6 +249,7 @@ export function mountFit(api,getState,getLens){
   }
   function toggle(on,kind=tool){
     finish();tool=kind;
+    if(on&&kind==='dermis')$('#dermis-panel').open=false;
     if(on)style.close();
     if(on&&!movable())$('[data-view="follow"]').click();
     if(on&&$('#world').clientHeight===0)$('[data-tab="thread"]').click();
@@ -273,7 +274,7 @@ export function mountFit(api,getState,getLens){
     if(!gapTimer){
       const displacement=evidence?.normalMm;
       hint.textContent=tool==='dermis'&&Number.isFinite(displacement)?
-        'Tissue response '+(displacement>=0?'+':'')+displacement.toFixed(1)+' mm · '+evidence.sites+' sites'+(Number.isFinite(evidence.dragXmm)&&Number.isFinite(evidence.dragYmm)?' · drag X '+evidence.dragXmm.toFixed(1)+' / Y '+evidence.dragYmm.toFixed(1)+' mm':'')+' · release to settle.':gripText();
+        'Tissue response '+(displacement>=0?'+':'')+displacement.toFixed(1)+' mm · '+evidence.sites+' sites'+(Number.isFinite(evidence.surfaceMm)&&Number.isFinite(evidence.requestedMm)?' · finger '+evidence.requestedMm.toFixed(1)+' / skin '+evidence.surfaceMm.toFixed(1)+' mm':'')+(Number.isFinite(evidence.dragXmm)&&Number.isFinite(evidence.dragYmm)?' · drag X '+evidence.dragXmm.toFixed(1)+' / Y '+evidence.dragYmm.toFixed(1)+' mm':'')+' · release to settle.':gripText();
     }
   }
   plane.onpointerdown=e=>{
@@ -357,6 +358,7 @@ export function mountFit(api,getState,getLens){
     refresh(){
       const state=getState();
       $('#silk-tools').hidden=!state.silk;
+      $('#dermis-panel').hidden=!state.silk;
       if(!state.silk){
         if(!plane.hidden)toggle(false);
         style.close();return;
