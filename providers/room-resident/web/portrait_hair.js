@@ -1,6 +1,7 @@
 import * as T from 'three';
 import palette from './hair_pigment.json' with {type:'json'};
 import {toolFrame,contactParticle} from './tool_contact.js';
+import {poseStamp,sweepBreak} from './room_fabric.js';
 
 // Source pigment is a scene-linear authored value, not a display pixel. Keep
 // the original COLOR_0 and pigment24 buffers intact for frame-packet custody;
@@ -417,6 +418,31 @@ export function hairContactSites(sim,state){
   return [...byRegion.values()].map(({radial,...row})=>row);
 }
 
+// In the native solver frame, before the room transform. A closed hand
+// can support a lock only where both actual digit spheres meet the same
+// segment and oppose each other. Keep the material coordinate on transfer.
+export function hairPinch(hand,g,prior){
+  const tips=hand?.probes?.filter(p=>p.tip&&p.r>0&&p.p?.isVector3);
+  if(!tips?.length||!hand.thumb||!hand.index)return null;
+  function nearest(q){
+    return tips.reduce((a,b)=>q.distanceToSquared(a.p)<q.distanceToSquared(b.p)?a:b);
+  }
+  const a=nearest(hand.thumb),b=nearest(hand.index);
+  if(a===b)return null;
+  const mid=a.p.clone().lerp(b.p,.5);
+  const line=new T.Line3(),point=new T.Vector3();
+  let best=null;
+  for(let i=prior?.id??1;i<(prior?prior.id+1:g.m);i++){
+    line.start.fromArray(g.p,3*(i-1));line.end.fromArray(g.p,3*i);
+    const t=prior?.t??line.closestPointToPointParameter(mid,true);
+    line.at(t,point);
+    const gap=Math.max(point.distanceTo(a.p)-a.r,point.distanceTo(b.p)-b.r)-g.radius[i];
+    if(gap>0||a.p.clone().sub(point).dot(b.p.clone().sub(point))>=0)continue;
+    if(!best||gap<best.gap)best={id:i,t,gap,mid,offset:prior?.offset??line.end.clone().sub(mid)};
+  }
+  return best;
+}
+
 // One per actor. No shared gesture history between a live resident, an
 // appearance measurement, a camera recording or an out-of-order seek.
 export function bindLocks(sim,point){
@@ -424,13 +450,17 @@ export function bindLocks(sim,point){
   if(!h?.groups||!h.contact?.project)return;
   const a=new T.Vector3(),b=new T.Vector3(),down=new T.Vector3(),temp=new T.Vector3();
   const cache=new WeakMap();
-  let grasp=null,priorTool=null,record=null,touched=null;
+  let grasp=null,priorTool=null,record=null,touched=null,stamp;
   const solve=(state,dt,reset,physicalModelMatrix)=>{
     const {action,target,progress=0,hairSet={}}=state;
     const active=action==='groom';
+    const nextStamp=poseStamp(state,state.clock,true),cut=reset||sweepBreak(stamp,nextStamp);
+    stamp=nextStamp;
+    if(cut){grasp=null;priorTool=null;}
     if(state.actionId!==record?.actionId){
       record=null;touched=null;priorTool=null;
     }
+    if(active&&!record)record={actionId:state.actionId,handGroom:target,contacts:0,travelMm:0};
     const op=state.toolContact;
     if(op&&(!record||record.tool!==op.tool)){
       record={actionId:state.actionId,tool:op.tool,surface:op.surface,
@@ -438,14 +468,13 @@ export function bindLocks(sim,point){
       touched=new Set();priorTool=null;
     }
     const tool=toolFrame(state,sim,reset?null:priorTool,physicalModelMatrix);
-    priorTool=tool;
+    priorTool=tool?.gripVerified?tool:null;
     if(record&&tool){
       record.frames++;if(tool.gripVerified)record.gripFrames++;
       record.gripErrorMetres=tool.gripError;
     }
-    const [hand,area,move]=active?String(target).split('_'):[];
+    const [hand,area]=active?String(target).split('_'):[];
     const grip=active?ease(.26,.34,progress)*(1-ease(.69,.76,progress)):0;
-    const transition=active?ease(.34,.72,progress):0;
     const palm=grip&&point?.(hand);
     const q=h.q.clone().invert();
     down.set(0,-1,0).applyQuaternion(q);
@@ -480,7 +509,10 @@ export function bindLocks(sim,point){
         const {side,section}=sectionOf(g),{p,prev,len,m}=g;
         const braid=g.type==='braid'||g.type==='tail';
         const selected=side===hand&&(section===area||section==='side'&&area==='length'||braid&&area!=='temple');
-        const current=hairSet?.[side+'_'+section],low=section==='side'&&hairSet?.[side+'_length'];
+        // Retain legacy saved styling. A contact-driven stroke records a
+        // gesture label only; its actual drape remains in the live solver.
+        const style=k=>!state.hairContactPlaced?.[k]&&hairSet?.[k];
+        const current=style(side+'_'+section),low=section==='side'&&style(side+'_length');
         const fixed=valid.has(current)?current:null,tip=valid.has(low)?low:null;
         const pin=pins.find(v=>v?.layer===group.it.k&&v.guide===g.id&&v.xyz?.length===3&&
           v.xyz.every(Number.isFinite)&&Number.isFinite(v.at));
@@ -507,40 +539,34 @@ export function bindLocks(sim,point){
           const tail=ease(37,84,d);
           const old=tip&&d>37?tip:fixed;
           const w=tip&&!fixed&&d>37?tail:1;
-          const next=selected&&valid.has(move)?move:null;
-          const affected=selected?(area==='length'?tail:area==='side'&&tip?1-tail:1):0;
-          const blend=transition*affected;
           const support=g.type==='back'?1:g.type==='wisp' ? .61 : .47;
-          let strength=mix(old?w:bed*support,next?1:bed*support,blend);
-          if(g.parent||g.type==='braid'&&!old&&!next)strength=0;
+          let strength=old?w:bed*support;
+          if(g.parent||g.type==='braid'&&!old)strength=0;
           if(!strength)continue;
           path(a,g,d,old,down,bed,rank);
           if(tip&&d>37&&tail<1&&fixed)a.lerp(path(b,g,d,fixed,down,bed,rank),1-tail);
-          if(blend)a.lerp(path(b,g,d,next,down,bed,rank),blend);
           a.applyQuaternion(h.q).add(h.o);
           const k=rate*strength*ease(0,15,d);
           for(let r=i;r<i+3;r++)p[r]+=k*(a.getComponent(r-i)-p[r]);
         }
-        // Pin a nearby segment to the actual solved pad midpoint. Retain
-        // the segment during the stroke so the grasp does not slide to the
-        // tips. Give the surrounding locks a softer, distributed pull.
+        // Retain the actual contact offset. Initial acquisition, loss of
+        // opposition and discontinuities supply no displacement or impulse.
         let held;
         if(selected&&palm&&!g.parent){
           if(!grasp)grasp={key:target,rows:new Map()};
-          temp.copy(palm).multiplyScalar(1/unit);
-          let pick=grasp.rows.get(g);
-          if(!pick){
-            let best=Infinity,id=1;
+          const previous=grasp.rows.get(g);
+          const pick=hairPinch(sim.contact15?.hands?.[hand==='left'?'L':'R'],g,previous);
+          if(pick){grasp.rows.set(g,pick);record.contacts++;}
+          else grasp.rows.delete(g);
+          if(pick&&previous){
+            const distance=pick.mid.distanceTo(previous.mid);
+            pick.travel=(previous.travel??0)+distance;
+            record.travelMm=Math.max(record.travelMm,pick.travel*unit*1000);
+            temp.copy(pick.mid).add(pick.offset);
+            const diff=a.copy(temp).sub(b.fromArray(p,3*pick.id)).clampLength(0,distance);
+            temp.copy(b).add(diff);
             for(let j=1;j<m;j++){
-              const dist=a.fromArray(before,3*j).distanceTo(temp);
-              if(dist<best){best=dist;id=j}
-            }
-            pick={id,gain:1-ease(7,32,best)};grasp.rows.set(g,pick);
-          }
-          if(pick.gain>0){
-            const diff=a.copy(temp).sub(b.fromArray(p,3*pick.id)).clampLength(0,32);
-            for(let j=1;j<m;j++){
-              const f=grip*pick.gain*Math.exp(-.17*(j-pick.id)**2);
+              const f=grip*Math.exp(-.17*(j-pick.id)**2);
               b.fromArray(p,3*j).addScaledVector(diff,f).toArray(p,3*j);
             }
             held=pick;
@@ -567,12 +593,12 @@ export function bindLocks(sim,point){
             }
           }
         }
-        if(held){
+        if(held&&!pin){
           // Alternate a backward reach from the fingertip contact with a
           // forward reach from the fixed root. A single pull followed by
           // length projection lets the hand outrun the hair mid-stroke.
           const tip=held.id*3,anchor=before.subarray(0,3);
-          const pressure=grip*held.gain;
+          const pressure=grip;
           const aim=a.fromArray(p,tip).lerp(temp,pressure).clone();
           for(let k=0;k<6;k++){
             aim.toArray(p,tip);

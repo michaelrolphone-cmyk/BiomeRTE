@@ -48,14 +48,15 @@ def _top(key, p):
 
 def _supports(s, base, item):
     p, q = pose(s, base), pose(s, item)
-    w, h, d = _size(base, p[3])
-    if abs(q[0]-p[0]) > w*.5+.02 or abs(q[2]-p[2]) > d*.5+.02:
+    w, h, d = OBJECTS[base]['size']
+    u,_,v=rotate_local([q[0]-p[0],0.,q[2]-p[2]],-p[3])
+    if abs(u) > w*.5+.02 or abs(v) > d*.5+.02:
         return False
     # Authored soft goods, recessed shelves and cushions can intersect their
     # support's coarse collision box. Preserve the original relative offsets.
     a, b = OBJECTS[base]['center'], OBJECTS[item]['center']
     if OBJECTS[item].get('support') == base and all(
-            abs((q[i]-p[i])-(b[i]-a[i])) < .025 for i in range(3)):
+            abs(value-(b[i]-a[i])) < .025 for i,value in enumerate((u,q[1]-p[1],v))):
         return True
     return (p[1] < q[1] and abs(q[1]-OBJECTS[item]['size'][1]/2-_top(base, p)) < .018
             and (base != 'rug' or OBJECTS[item]['mass'] < 9))
@@ -120,12 +121,13 @@ def platform(s, x, z):
     level = 0.
     for key in ('bed','bench','ladder','vanity'):
         p = pose(s,key)
-        w,h,d = _size(key,p[3])
+        w,h,d = OBJECTS[key]['size']
+        u,_,v=rotate_local([x-p[0],0.,z-p[2]],-p[3])
         if key == 'ladder':
-            if abs(x-p[0]) <= w/2 and abs(z-p[2]) <= d/2+.12:
-                level = max(level, _top(key,p)*_ease((p[2]+d/2+.12-z)/.33))
+            if abs(u) <= w/2 and abs(v) <= d/2+.12:
+                level = max(level, _top(key,p)*_ease((d/2+.12-v)/.33))
             continue
-        clearance = min(w*.5-abs(x-p[0]),d*.5-abs(z-p[2]))
+        clearance = min(w*.5-abs(u),d*.5-abs(v))
         if clearance < -.1:
             continue
         y = _top(key,p)
@@ -139,9 +141,12 @@ def platform(s, x, z):
 
 
 def reachable(s, key, body, center=None):
-    x, y, z = _edge(key, center or pose(s, key), body)
-    length = math.hypot(x-body[0], z-body[1])
-    return .07 < length < .715 and -.01 <= y-platform(s,body[0],body[1]) <= 1.84
+    """Optimistic stance estimate only, not evidence of contact."""
+    import room_paths
+    state=s if all(n in s for n in ('x','z','yaw')) else dict(s,x=body[0],z=body[1],yaw=body[2])
+    hand='left' if key=='phone' else 'right'
+    return room_paths.reach_model(state,hand,exclude=(key,)).possible(
+        body,_edge(key,center or pose(s,key),body))
 
 
 def stance(s, key, center=None):
@@ -411,8 +416,8 @@ def _hands(key, body, target, close, weight, held, pitch, force, count):
     return hands
 
 
-def _opposition(key, body, obj, hands, held, pitch, count, floor):
-    """Test actual pad locations against opposite faces of each handle.
+def _opposition(key, body, obj, hands, held, pitch, count, floor, models):
+    """Test predicted pad locations against opposite faces of each handle.
 
     The contact envelope includes a six-millimetre fingertip radius and the
     measured lateral fit error of the articulated rig. Slipping past the lip
@@ -434,13 +439,7 @@ def _opposition(key, body, obj, hands, held, pitch, count, floor):
             y = obj[1]-.02*math.cos(pitch)
             x -= .02*math.sin(pitch)*a
             z -= .02*math.sin(pitch)*b
-        # Shoulder, upper/lower arm and metacarpal reach with a lateral
-        # shift and squat. Do not let unreachable targets generate impulses.
-        dx, dz = x-body[0], z-body[1]
-        lateral = max(0.,abs(dx*b-dz*a-side*.16)-.22)
-        front = max(0., abs(dx*a+dz*b)-.25)
-        high = max(0.,y-floor-1.28)
-        if y < floor-.02 or lateral*lateral+front*front+high*high > .61**2:
+        if not models[side].possible(body,(x,y,z),floor):
             return False
         gap = width*.5+.006
         def touches(p, sign):
@@ -551,8 +550,9 @@ def _instructions(s, key, dest, mode, path, drag,tool_path=None):
         add(max(.9,math.hypot(dx,dz)/.23),dest,[body[0]+dx,body[1]+dz,body[2]])
     else:
         if not path and not reachable(s,key,body,dest):
-            v = stance(s,key,dest)
-            path = [(*v,max(1.,math.dist(v[:2],body[:2])/.58,abs(_angle(v[2]-body[2]))/1.6))]
+            import room_paths
+            v=room_paths.approach(s,key,dest)
+            path=[step[:4] for step in room_paths.walk(s,v)]
         if not path:
             add(max(.97,math.dist(src[:3],dest[:3])/.52),dest,lift=.17)
         else:
@@ -616,6 +616,10 @@ def plan(s, key, destination=None, *, mode='move', path=(), free=None,tool_path=
     force, probes = _learn(prior,mass,count,friction,drag)
     body = [s['x'],s['z'],s['yaw']]
     held, pitch = float(mode=='release'), 0.
+    actual_roll,actual_pitch=held,pitch
+    import room_paths
+    models={side:room_paths.reach_model(s,name,exclude=(key,))
+            for side,name in ((1,'left'),(-1,'right'))}
     pos, vel = list(src), [0.]*4
     before = src[:]
     start = 0 if mode=='release' else .73
@@ -664,7 +668,7 @@ def plan(s, key, destination=None, *, mode='move', path=(), free=None,tool_path=
         # The commanded next hand target exerts force only via those contacts.
         if close > .01 and not reason:
             pads = _hands(key,root,last,close,weight,phase,angle,0,count)
-            opposed = _opposition(key,root,pos,pads,phase,angle,count,platform(s,root[0],root[1]))
+            opposed = _opposition(key,root,pos,pads,phase,angle,count,platform(s,root[0],root[1]),models)
         cap = _contact(mass,count,friction,force,close,slip,opposed)
         if close==1 and not reason:
             peak_slip = max(peak_slip,slip)
@@ -683,6 +687,7 @@ def plan(s, key, destination=None, *, mode='move', path=(), free=None,tool_path=
                 vel[i] += DT*(accel[i]*traction-(g if i==1 else 0))
                 pos[i] += DT*vel[i]
             if cap:
+                actual_roll,actual_pitch=phase,angle
                 torque = 880*_angle(target[3]-pos[3])-42*vel[3]
                 vel[3] += DT*torque*traction
                 pos[3] += DT*vel[3]
@@ -707,7 +712,7 @@ def plan(s, key, destination=None, *, mode='move', path=(), free=None,tool_path=
                 objects = {**s.get('objects',{}), key:pos, **_transport(pos,src,linked)}
                 if not free(dict(s,objects=objects),root[0],root[1]):
                     raise ValueError('Blocked footing for the two-handed slide')
-            row = [*root,distance,*target,*pos,phase,angle,close,weight,cap,delta*HZ]
+            row = [*root,distance,*target,*pos,actual_roll,actual_pitch,close,weight,cap,delta*HZ]
             samples.append([round(v,6) for v in row])
         last = target
     if math.dist(pos[:3],dest[:3]) > .022:

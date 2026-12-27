@@ -105,7 +105,7 @@ def contact_diagnostic(data,cmd):
     for key in ('last','closest'):
         row=data.get(key)
         if not isinstance(row,dict) or row.get('hand')!=cmd['hand'] or row.get('uv')!=cmd['uv']:return None
-        if row.get('contactTest') not in ('no-hand-measurement','pads-not-opposed','cloth-outside-opposing-pads','hand-outside-cloth-grip','contact-established'):return None
+        if row.get('contactTest') not in ('no-hand-measurement','pads-not-opposed','arm-obstructed','cloth-outside-opposing-pads','hand-outside-cloth-grip','contact-established'):return None
         if type(row.get('padMeasurement'))!=bool or not numbers(row.get('target'),3):return None
         if type(row.get('progress')) not in (int,float) or not math.isfinite(row['progress']) or not 0<=row['progress']<=1:return None
         clean={k:deepcopy(row[k]) for k in ('uv','hand','progress','target','padMeasurement','contactTest')}
@@ -113,7 +113,7 @@ def contact_diagnostic(data,cmd):
             if field in row:
                 if not numbers(row[field],3):return None
                 clean[field]=list(row[field])
-        for field in ('targetDriftMm','handToClothMm','shoulderToClothMm','measuredArmPathMm','padSeparationMm','padToClothMm'):
+        for field in ('targetDriftMm','handToClothMm','shoulderToClothMm','measuredArmPathMm','padSeparationMm','padToClothMm','thumbRadiusMm','indexRadiusMm'):
             if field in row:
                 v=row[field]
                 if type(v) not in (int,float) or not math.isfinite(v) or v<0:return None
@@ -149,6 +149,40 @@ def valid_mechanics(d):
             and numbers([d[k] for k in fields],len(fields))
             and all(type(d[k])==int and d[k]>=0 for k in ('substeps','retries')))
 
+def acquisition(s,q,cmd):
+    """Independently check a NEW witness before persisting a native grip.
+
+    The contact point and pads must be contemporaneous. The diagnostic
+    'closest' may describe an earlier failed attempt, never use it here.
+    """
+    import room_paths
+    grip=q['grip']
+    if not cmd or cmd['action'] not in ('grasp_fabric','carry_fabric'):return 'unrequested-contact'
+    if cmd['hand']!=grip['hand'] or cmd['uv']!=grip['uv']:return 'wrong-contact'
+    proof=q.get('support')
+    if not q.get('physicalFrame') or not isinstance(proof,dict):return 'contact-unverified'
+    if not q.get('mechanics',{}).get('accepted'):return 'integration-rejected'
+    if not all(numbers(proof.get(k),3) for k in ('thumb','index','point')):return 'contact-unverified'
+    a,b,point=proof['thumb'],proof['index'],proof['point']
+    radii=[proof.get(k) for k in ('thumbRadiusM','indexRadiusM')]
+    if not numbers(radii,2) or min(radii)<=0:return 'contact-unverified'
+    # Mesh positions on the wire are nearest mm. Each interpolated
+    # component has at most half a unit of quantization error.
+    at=surface_point({'quiltSurface':q},grip['uv'])
+    if max(abs(x-y) for x,y in zip(point,at))>.000500001:return 'wrong-contact'
+    half=q['mechanics']['thicknessM']/2
+    dot=sum((x-u)*(v-u) for x,u,v in zip(point,a,b))
+    if not 0<dot<math.dist(a,b)**2 or any(math.dist(tip,point)>=r+half for tip,r in zip((a,b),radii)):
+        return 'contact-missed'
+    arm=(q.get('armGeometry') or {}).get(grip['hand']) if isinstance(q.get('armGeometry'),dict) else None
+    if not isinstance(arm,dict) or not all(numbers(arm.get(k),3) for k in ('shoulder','elbow','wrist')):
+        return 'contact-unverified'
+    suffix=grip['hand'][0].upper()
+    poses={k+suffix:arm[j] for k,j in zip(('UpperArm','Forearm','Hand'),('shoulder','elbow','wrist'))}
+    if room_paths.measure_obstruction(s,poses,grip['hand'],point):return 'obstructed'
+    return None
+
+
 def receive(world,data):
     s=world.s;a=s.get('activity') or {};q=data
     if not isinstance(q,dict) or not s.get('silk') or q.get('revision')!=s.get('roomRevision') or q.get('operationId')!=a.get('id',''):return False
@@ -171,6 +205,20 @@ def receive(world,data):
     if q.get('hand') is not None and not numbers(q['hand'],3):return False
     old=s.get('quiltSurface') or {}
     if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
+    import physical_state
+    if not physical_state.capture(s,a,q):return False
+    cmd=a.get('fabricOperation');out=q.get('outcome')
+    prior=s.get('fabricHold') or {}
+    retained=grip and all(prior.get(k)==grip[k] for k in ('hand','uv'))
+    if grip and not retained and getattr(world,'native_contact',False):
+        problem=acquisition(s,q,cmd)
+        if problem:
+            # Keep the measured geometry even when support is refused.
+            # A subsequent idle renderer sees no hold and drops the constraint.
+            grip=None
+            q=dict(q,grip=None)
+            q.pop('gripOffset',None)
+            out=problem
     # Only copy the validated schema, never arbitrary renderer fields into state.
     s['quiltSurface']={k:deepcopy(q[k]) for k in ('cols','rows','positions','previous','contacts','revision','operationId','seq','grip')}
     for k in ('dynamics','mechanics','gripOffset'):
@@ -184,9 +232,8 @@ def receive(world,data):
                 clean[side]={k:list(arm[k]) for k in ('shoulder','elbow','wrist')}
         if clean:s['quiltSurface']['armGeometry']=clean
     xyz=q['positions'];s['quiltSurface']['center']=[round((max(xyz[i::3])+min(xyz[i::3]))*.0005,4) for i in range(3)]
-    cmd=a.get('fabricOperation');out=q.get('outcome')
     if not grip and out=='lost-contact':s.pop('fabricHold',None)
-    if cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach'):
+    if cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach','integration-rejected','obstructed','wrong-contact','unrequested-contact','contact-missed','contact-unverified'):
         ok={'grasp_fabric':'held','move_fabric':'moved','release_fabric':'released','carry_fabric':'carried'}[cmd['action']]==out
         if ok and cmd['action'] not in ('release_fabric','carry_fabric'):ok=bool(grip and grip['hand']==cmd['hand'] and grip['uv']==cmd['uv'] and numbers(q.get('hand'),3))
         if ok and cmd['action'] in ('release_fabric','carry_fabric'):ok=not grip
@@ -198,24 +245,84 @@ def receive(world,data):
         elif not grip:s.pop('fabricHold',None)
     return True
 
+class ApproachError(ValueError):
+    """A plan that cannot start. No elapsed action or failed grip is implied."""
+    def __init__(self,report):
+        self.approach=report
+        super().__init__('Approach '+report['status']+' before movement. '+report['reason'])
+
+
 def approach(s,cmd):
+    """Plan against the actual material point. A stance never proves contact."""
     import room_paths
-    # Try a nearby stance for this material point, not the quilt's rigid
-    # bounding-box edge. Other postures retain their own actual joint reach.
-    if s['posture']!='standing' or cmd['action']=='release_fabric':return []
-    x,y,z=cmd['start'] if cmd['action'] in ('grasp_fabric','carry_fabric') else cmd['goal']
-    if math.hypot(x-s['x'],z-s['z'])<.45:return []
-    options=[]
-    # A tabletop may prevent the usual close stance. Choose another
-    # clear radius, leaving the actual reach decision to the solved hand.
-    for reach in ((.32,.44,.56,.64) if cmd['action']=='take_textile' else (.32,)):
-        for i in range(24):
-            yaw=math.tau*i/24
-            X,Z=x-reach*math.sin(yaw),z-reach*math.cos(yaw)
-            if not room_paths.free(s,X,Z) and (cmd['action']=='take_textile' or
-                  not(abs(X)<=2.76 and abs(Z)<=2.26 and grasp.platform(s,X,Z)>.12)):continue
-            try:steps=room_paths.walk(s,(X,Z,yaw))
-            except ValueError:continue
-            options.append((sum(v[3] for v in steps)+2*grasp.platform(s,X,Z),steps))
-        if options:break
-    return min(options,key=lambda v:v[0])[1] if options else []
+    action=cmd['action']
+    if action=='release_fabric':
+        cmd['approach']=dict(status='release')
+        return []
+    target=cmd['goal'] if action=='move_fabric' else cmd['start']
+    model=room_paths.reach_model(s,cmd['hand'],exclude=(cmd.get('id'),))
+    origin=model.origin
+    info=cmd['approach']=dict(target=list(target),hand=cmd['hand'],posture=s['posture'],
+        armSource=model.source,armLinksM=[model.upper,model.lower],wristToPadsM=model.pad,padSource=model.pad_source,
+        origin=list(origin),reachIsEstimate=True)
+    if model.wrist:
+        info.update(wristDistanceM=math.dist(model.wrist,target),
+                    shoulderDistanceM=math.dist(model.shoulder,target))
+    def reject(status,reason):
+        info.update(status=status,reason=reason)
+        raise ApproachError(info)
+    x,y,z=target
+    if abs(x)>grasp.ROOM_HALF_X or abs(z)>grasp.ROOM_HALF_Z or not 0<=y<=grasp.ROOM_TOP:
+        reject('unreachable','Requested material point is outside the room.')
+    here=model.solve(origin,target)
+    if here['reachable']:
+        info.update(status='in-place',plannedDistanceM=0.)
+        return []
+    if not model.standing:
+        # A seated or recumbent resident may extend the arm to its actual
+        # limit for sensory feedback. No scripted stand, walk or attachment.
+        info.update(status='posture-limited',plannedDistanceM=0.,
+                    reason='No clear wrist solution in this posture. Reach in place only.')
+        if here.get('obstruction'):info['obstruction']=here['obstruction']
+        return []
+    blocked=here.get('obstruction')
+    candidates=[]
+    # Search bearings and elbow extensions instead of assuming every body
+    # has the same useful stance radius. Include the current floor position
+    # facing the requested point, so a pure turn need not become a walk.
+    bearing=math.atan2(x-origin[0],z-origin[1])
+    goals=[(*origin[:2],bearing)]
+    for i in range(24):
+        yaw=bearing+math.tau*i/24
+        for reach in model.stance_samples():
+            goals.append((x-reach*math.sin(yaw),z-reach*math.cos(yaw),yaw))
+    for goal in goals:
+        floor=grasp.platform(s,*goal[:2])
+        if not model.possible(goal,target,floor):continue
+        if not room_paths.free(s,*goal[:2]) and not floor:
+            blocked=blocked or 'standing clearance'
+            continue
+        # Penalize climbing. Visit nearer options first and stop once even
+        # a direct walk could not improve on the current route.
+        candidates.append((2*floor+math.dist(origin[:2],goal[:2])/.82,goal,floor))
+    best=None
+    for lower,goal,floor in sorted(candidates):
+        if best and lower>=best[0]:break
+        fit=model.solve(goal,target)
+        if not fit['reachable']:
+            blocked=fit.get('obstruction') or blocked
+            continue
+        try:steps=room_paths.walk(s,goal)
+        except ValueError as error:
+            blocked=str(error)
+            continue
+        cost=sum(step[3] for step in steps)+2*floor
+        if not best or cost<best[0]:best=(cost,steps,goal)
+    if not best:
+        if blocked:
+            info['obstruction']=blocked
+            reject('obstructed','No clear route and supported reach found because of '+blocked+'.')
+        reject('unreachable','No supported stance found within joint and hand reach.')
+    _,steps,stance=best
+    info.update(status='planned',stance=list(stance),plannedDistanceM=sum(step[4] for step in steps))
+    return steps

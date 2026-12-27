@@ -145,3 +145,25 @@ def recover(world,action,now):
         if action.get('learnedMotion'):
             action['policyObservation']=latest
             action['policyGeneration']=max(action.get('policyGeneration',0),latest.get('policyGeneration',-1)+1)
+
+
+def coupled_boundary(world,action,stage):
+    """Persist with the state transaction. Keep raw geometry out of prompts.
+
+    Initial and final material points, velocities and contact histories make
+    an interrupted transfer inspectable without a live solver or an inferred
+    target. Absence of an observed mesh is distinct from a rest mesh.
+    """
+    cmd=action.get('fabricOperation') or action.get('textileOperation')
+    if not cmd:return
+    world.db.execute("""CREATE TABLE IF NOT EXISTS native_motion_boundaries(
+        operation TEXT NOT NULL,stage TEXT NOT NULL,body BLOB NOT NULL,
+        PRIMARY KEY(operation,stage))""")
+    s=world.s
+    fields=('physicalEpoch','x','z','yaw','distance','posture','clock','objects',
+            'physicalStop','fabricHold','quiltSurface','phoneHeld','outfit')
+    if action.get('textileOperation'):fields+=('textiles',)
+    data=dict(command=cmd,rootPath=action.get('poses'),frame=action.get('physicalFrame'),
+              state={k:s[k] for k in fields if k in s})
+    world.db.execute('INSERT OR IGNORE INTO native_motion_boundaries VALUES(?,?,?)',
+                     (action['id'],stage,_pack(data)))

@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {H,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
+import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
 import {stepCloth,sweptBounds,coupleSurfaces} from './textile_physics.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
@@ -109,11 +109,13 @@ export function sceneSolver(pose){
      // room side while its equal and opposite reaction cannot commit.
      report.rigContact={accepted:false,reason:'Wardrobe trial rejected'};
    }else if(body?.meshes.length){
-     const r=coupleSurfaces(meshes,body.meshes);
-     if(r){
-       report.rigContact=r;
-       if(r.maxCorrectionM>0)body.commit();
-     }
+     // The posed wardrobe has its own metric frame history. The room
+     // may just have resumed after rejecting or missing a frame even
+     // when the wardrobe accepted its most recent trial.
+     if(options?.sweepBreak)for(const m of body.meshes)
+       m.worldStart?.forEach((p,i)=>p.copy(m.p[i]));
+     const r=coupleSurfaces(meshes,body.meshes,H,()=>body.commit());
+     if(r)report.rigContact=r;
    }
    return report;
  };
@@ -121,7 +123,8 @@ export function sceneSolver(pose){
 
 export function textileController(root,catalog,items){
  const layer=new T.Group();layer.name='Workroom';const views=new Map();
- let previousJoints,shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
+ let previousStamp,previousJoints,shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
+ let packetFrame,packetRevision,packetEpoch;
  function render(){
    const present=new Set();
    function item(row,create,stamp=''){
@@ -191,15 +194,29 @@ export function textileController(root,catalog,items){
      if(!saved){if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
      if(!layer.parent)root.add(layer);
      if(!shop||shop.epoch!==saved.epoch||!authority&&saved.seq!==shop.seq||authority&&saved.seq>shop.seq){
-       shop=new Workshop(saved);previousJoints=null;pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
+       shop=new Workshop(saved);previousStamp=previousJoints=null;pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
      }
-     if(!authority){previousJoints=null;return;}
+     if(!authority){previousStamp=previousJoints=null;shop.lastPads=null;dirty=false;return;}
      const cmd=state.textileOperation,pose=rig?.()||{};pose.yaw=state.yaw||0;
+     const stamp=poseStamp(state,wall,authority),reset=sweepBreak(previousStamp,stamp);
+     if(reset&&reset!=='clock-gap')rest=0;
      const sig=JSON.stringify([pose.joints,pose.pads,state.objects,state.outfit,state.quiltSurface?.seq]);
      if(sig!==signature||cmd||pointer||Object.keys(shop.holds).length)rest=0;signature=sig;
-     carry+=Math.max(0,Math.min(.18,wall-last));last=wall;
+     carry+=Math.max(0,Math.min(CATCH_UP,wall-last));last=wall;
      if(rest>=45){carry=0;return;}
      if(carry<H)return;
+     if(reset){
+       if(reset==='reposition'){
+         shop.repositionWorn(previousStamp,stamp);
+         for(const [hand,hold] of Object.entries(shop.holds)){
+           if(saved.holds?.[hand]?.id===hold.id)continue;
+           delete shop.holds[hand];
+           const tool=shop.tool(hold.id);if(tool)tool.press=0;
+           shop.record('lost contact',{id:hold.id,hand});
+         }
+       }
+       previousJoints=shop.lastPads=shop.anchorGoals=null;
+     }
      const shapeStart=performance.now();
      const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items,previousJoints);
      if(!pose.textileSurfaces&&pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
@@ -218,20 +235,14 @@ export function textileController(root,catalog,items){
      // Sample targets and their moving colliders at the same physical time.
      // A complete render-frame jump in the first catch-up step otherwise
      // concentrates all of the motion at one end of the sweep.
-     function sample(previous,next,t){
-       if(!previous||!next||t>=1)return next;
-       if(Array.isArray(next))return next.map((v,i)=>Number.isFinite(previous[i])?previous[i]+(v-previous[i])*t:v);
-       if(typeof next!=='object')return next;
-       return Object.fromEntries(Object.keys(next).map(k=>[k,sample(previous[k],next[k],t)]));
-     }
-     function tick(sheet=[],extra=[]){
+     function tick(sheet=[],extra=[],sheetReset){
        steps++;
        let result;
        const together=(panels,colliders,seams,handles,options)=>{
-         result=solve(panels.concat(sheet),colliders,seams,handles.concat(extra),options);
+         result=solve(panels.concat(sheet),colliders,seams,handles.concat(extra),{...options,sweepBreak:reset||sheetReset});
          return result;
        };
-       const current={...pose,joints:sample(previousJoints,pose.joints,steps/count),pads:sample(startPads,pose.pads,steps/count)};
+       const current={...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,steps/count),pads:interpolatePose(startPads,pose.pads,steps/count)};
        const ok=shop.step(current,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
        carry-=H;
        if(stats){
@@ -247,7 +258,7 @@ export function textileController(root,catalog,items){
      }
      if(withSheet){
        const combine=(meshes,colliders,seams,handles,options)=>{
-         if(steps<count&&!failed)return tick(meshes,handles);
+         if(steps<count&&!failed)return tick(meshes,handles,options?.sweepBreak);
          return solve(meshes,colliders,seams,handles,options);
        };
        combine.wake=mesh=>{
@@ -258,7 +269,9 @@ export function textileController(root,catalog,items){
      }
      while(steps<count&&!failed)tick();
      shop.profile=undefined;
-     previousJoints=pose.joints&&structuredClone(pose.joints);
+     previousStamp=failed?null:stamp;
+     previousJoints=!failed&&pose.joints&&structuredClone(pose.joints);
+     packetFrame=pose.physicalFrame;packetRevision=state.roomRevision;packetEpoch=state.physicalEpoch;
      const syncStart=performance.now();
      // Sleep only below numerical noise on supported pieces. No velocity
      // edits. A prescribed motion or active relaxation always wakes the solve.
@@ -268,10 +281,11 @@ export function textileController(root,catalog,items){
      this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps,...stats};
    },
    pending(state,now=performance.now()){
-     if(!shop||!dirty||shop.epoch!==state.textiles?.epoch)return;
+     if(!shop||!dirty||shop.epoch!==state.textiles?.epoch||packetRevision!==state.roomRevision||
+        packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
      if(now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
-     return {revision:state.roomRevision,state:shop.snapshot(),settled:rest>=45};
+     return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:shop.snapshot(),settled:rest>=45};
    },
    ack(epoch,seq){if(shop?.epoch===epoch&&shop.seq===seq)dirty=false;}
  };

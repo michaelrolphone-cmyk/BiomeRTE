@@ -231,7 +231,7 @@ def receive(world,data,now,clock):
         landmarks=_vectors(data.get('faceLandmarks',{}),3)
         obj={}
         for key,v in (data.get('objectPoses') or {}).items():
-            if isinstance(key,str) and isinstance(v,list) and len(v)==4 and all(_finite(x) for x in v):obj[key]=v.copy()
+            if isinstance(key,str) and isinstance(v,list) and len(v) in (4,5) and all(_finite(x) for x in v):obj[key]=v.copy()
         record=dict(status="measured",revision=s["roomRevision"],actionId=a.get("id",""),
                     observedAt=now,clock=clock,progress=p,posture=s["posture"],phoneHeld=bool(s.get('phoneHeld')),positions=positions,rotations=rotations,
                     requested=desired,applied=applied,constraints=deepcopy(constrained),support=support,
@@ -269,6 +269,11 @@ def receive(world,data,now,clock):
             record['textileContact']=textiles.feedback(stock)
         surfaces=_textile_surfaces(data.get('textileSurfaces'))
         if surfaces:record.setdefault('textileContact',{})['surfaces']=surfaces
+        import physical_state
+        # Stage a measured boundary until the policy generation and
+        # requested controls also match. An old reply must not replace it.
+        trial=dict(a)
+        if not physical_state.capture(s,trial,data,record=record):return False
         quilt=s.get('quiltSurface') or {}
         if (a.get('id') and quilt.get('operationId')==a['id'] and quilt.get('revision')==s['roomRevision']
                 and quilt.get('mechanics',{}).get('accepted') is True):
@@ -279,11 +284,15 @@ def receive(world,data,now,clock):
                 handSlipM=quilt['mechanics'].get('handSlipM') if quilt.get('grip') else None,
                 alignment='latest accepted sample for this operation')
         if a.get('learnedMotion') and not observe_policy(s,a,data,record,now):return False
+        if 'physicalFrame' in trial:a['physicalFrame']=trial['physicalFrame']
         world.articulation_observation=record
+        import rigid_contact
+        boundary=rigid_contact.observe(world,a,data,record)
         import native_motion_evidence
         if a:
             with world.db:
                 native_motion_evidence.record(world,a,record)
+                if boundary:world.persist()
                 if a.get('learnedMotion'):
                     # The complete feedback row is already durable. Do not
                     # serialize all learned models and memories at each

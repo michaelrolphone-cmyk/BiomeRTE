@@ -165,9 +165,14 @@ def physical_effect(obj):
     common=before.keys() & after.keys()
     measured=sorted(common-{'energy'})
     changed=_endpoint_changes(before,after,measured)
-    result=dict(status='changed' if changed else 'unchanged' if measured else 'unknown',
+    physical=obj.get('physical') or {}
+    for key in ('materialDisplacementM','objectDisplacementM','travelM'):
+        if physical.get(key):
+            changed[key]=dict(before=0.,after=physical[key])
+            measured.append(key)
+    result=dict(status='changed' if changed else 'unknown' if physical.get('contact')=='unknown' else 'unchanged' if measured else 'unknown',
                 measured=measured,changes=changed,
-                meaning='Endpoint differences only. Energy is separate. No cause or success inferred.')
+                meaning='Endpoint differences and reported travel. Energy is separate. No cause or success inferred.')
     if 'energy' in common and before['energy']!=after['energy']:
         result['energy']=dict(before=before['energy'],after=after['energy'])
     if 'objects' in changed:result['poseUnits']='x,y,z metres, yaw and optional pitch radians'
@@ -306,7 +311,7 @@ def recent_for_assessment(db,byte_budget):
     rows=[];used=0
     for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
         obj=json.loads(body)
-        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','confidence','observation','parameters','before','after','fabricContact','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','confidence','observation','parameters','before','after','fabricContact','physical','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
         row.update(_feedback(obj))
         row['id']=seq
         if obj.get('android'):
@@ -371,7 +376,7 @@ def _continuity_row(seq,obj):
         if obj.get(k) is not None:row[k]=obj[k]
     if isinstance(obj.get('feedback'),str) or obj.get('action')=='context_lookup':
         row.update(_feedback(obj))
-    for receipt in ('mediaReceipt','conversationReceipt','fabricContact'):
+    for receipt in ('mediaReceipt','conversationReceipt','fabricContact','physical'):
         if obj.get(receipt):row[receipt]=obj[receipt]
     # The immediate lookup result already arrives in actionFeedback. Historical
     # projections must not reassert an obsolete answer after a note revision,

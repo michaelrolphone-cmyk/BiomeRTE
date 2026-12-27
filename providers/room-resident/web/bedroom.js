@@ -1321,7 +1321,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     const sliding=ease((t-.18)/.62);
     const amount=action==='open_closet'?sliding : action==='close_closet'?1-sliding :
       state.closetOpen ? 1 : 0;
-    door.position.x=1.96+.815*amount;
+    door.position.x=1.96+.815*(state.closetSlide??amount);
     const changing=action==='change' && !state.motor && Object.hasOwn(clothes,state.target);
     const worn=state.motor?.incoming||changing&&t>=.55?state.target:state.outfit;
     const individual=typeof worn==='string'&&worn.startsWith('Custom~')?worn.split('~').slice(1):null;

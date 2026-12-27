@@ -7,7 +7,7 @@ import {placementSeams,constraints,invalidate,stepCloth,sweepStart} from './text
 import {edgesOf,edge} from './textile_mesh.js';
 import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
-import {capsule} from './room_fabric.js';
+import {capsule,poseStamp,sweepBreak,pinchDepth} from './room_fabric.js';
 
 export class FitGeometryError extends RangeError{constructor(message){super(message);this.name='FitGeometryError'}}
 const V=(...xyz)=>new Vector3(...xyz);
@@ -648,7 +648,7 @@ export function fitPiece(article,factors,project){
 // The resident normally solves in the portrait's local frame. Expose
 // the same free vertices in room space, with last-frame motion for CCD.
 // Do not allow a late contact response to modify a replacement pattern.
-export function worldSurfaces(articles,matrix,version,commit){
+export function worldSurfaces(articles,matrix,version,commit,reset=false){
  const scale=matrix.getMaxScaleOnAxis();
  const meshes=articles.map(article=>{
    const {m}=article;
@@ -664,14 +664,15 @@ export function worldSurfaces(articles,matrix,version,commit){
    mesh.contactNodes=m.contactNodes;mesh.contactEstimate=m.contactEstimate;
    mesh.stepSeconds=m.stepSeconds;
    mesh.worldStart??=m.p.map(()=>V());
-   const lastMatrix=world.lastMatrix??matrix;
+   const continuous=!reset&&!m.rejection&&!world.rejected&&world.frame===version-1;
    for(let i=0;i<m.p.length;i++){
      if(world.frame===version)mesh.worldStart[i].copy(mesh.p[i]);
-     else sweepStart(m,i,mesh.worldStart[i]).applyMatrix4(lastMatrix);
+     else if(continuous)sweepStart(m,i,mesh.worldStart[i]).applyMatrix4(world.lastMatrix);
+     else mesh.worldStart[i].copy(m.p[i]).applyMatrix4(matrix);
      mesh.p[i].copy(m.p[i]).applyMatrix4(matrix);
      mesh.prev[i].copy(m.prev[i]).applyMatrix4(matrix);
    }
-   world.frame=version;
+   world.frame=version;world.rejected=!!m.rejection;
    (world.lastMatrix??=new Matrix4()).copy(matrix);
    return mesh;
  });
@@ -1150,24 +1151,70 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
  }
  return {initialJ:initial,relaxedJ:before,passes};
 }
-export function handContact(contact,groups,shapes,handles){
+// A native patch is a candidate material address. Test the triangles at
+// that address against both tip probes; a vertex-only test misses contact
+// inside a coarse triangle, and the cached address alone survives a slip.
+const incidentFaces=new WeakMap();
+function garmentPinch(group,hit,hand,reset){
+ const tips=hand.probes.filter(p=>p.tip&&p.r>0);
+ const closest=q=>tips.reduce((p,v)=>!p||v.p.distanceToSquared(q)<p.p.distanceToSquared(q)?v:p,null);
+ if(!tips.length||!hand.thumb||!hand.index)return 0;
+ const t=closest(hand.thumb),i=closest(hand.index);
+ if(t===i)return 0;
+ const thumbRadius=t.r*unit,indexRadius=i.r*unit,radius=(thumbRadius+indexRadius)/2;
+ const reading=(thumb,index)=>{
+   const a=thumb.clone().multiplyScalar(unit),b=index.clone().multiplyScalar(unit);
+   const gap=a.distanceTo(b);
+   // With unequal native probes the midpoint of the opposing surfaces
+   // is displaced from the midpoint of their centres.
+   const at=a.clone().lerp(b,gap ? .5+(thumbRadius-indexRadius)/(2*gap) : .5);
+   return {a,b,at,gap,thumbRadius,indexRadius};
+ };
+ const current=reading(hand.thumb,hand.index),samples=[current];
+ if(!reset&&t.prev&&i.prev)samples.push(reading(t.prev,i.prev));
+ const test=new Triangle(),at=V();
+ let compression=0;
+ for(const {i,weight} of hit.patch){
+   const binding=group.lookup[i/3];
+   if(!binding||!(weight>0))continue;
+   const {m,i:k}=binding;
+   let incident=incidentFaces.get(m.faces);
+   if(!incident){
+     incident=m.p.map(()=>[]);
+     for(const f of m.faces)for(const id of f)incident[id].push(f);
+     incidentFaces.set(m.faces,incident);
+   }
+   const half=m.material.thickness/2,closure=radius+half-current.gap/2;
+   if(!(closure>0))continue;
+   for(const [a,b,c] of incident[k]){
+     test.set(m.p[a],m.p[b],m.p[c]);
+     for(const sample of samples){
+       test.closestPointToPoint(sample.at,at);
+       compression=Math.max(compression,Math.min(closure,pinchDepth(sample,at,half)));
+     }
+   }
+ }
+ return compression;
+}
+export function handContact(contact,groups,shapes,handles,reset=false){
  function pull(hit,goal,hand){
    const group=groups.find(g=>g.id===hit.id);
    if(!group||!goal)return;
+   const depth=hand&&garmentPinch(group,hit,hand,reset);
+   if(hand&&!depth)return false;
+   const start=handles.length;
    for(const {i,weight,offset} of hit.patch){
      const binding=group.lookup[i/3];
      if(!binding||!(weight>0))continue;
      const {m,i:k}=binding;
      const handle={...point(m,k),goal:goal.clone().add(offset).multiplyScalar(unit),stiffnessNPerM:3000*weight};
      if(hand){
-       const gap=hand.index.distanceTo(hand.thumb)*unit;
-       const pads=hand.probes.filter(q=>q.tip);
-       const width=pads.reduce((w,q)=>Math.max(w,q.r*unit),0)*2;
-       handle.capacityN=2*constraints(m).r.staticFriction*180*Math.max(0,(width+m.material.thickness-gap)/2)*weight;
+       handle.capacityN=2*constraints(m).r.staticFriction*180*depth*weight;
        if(!handle.capacityN)continue;
      }
      handles.push(handle);
    }
+   return start<handles.length;
  }
  const pointer=contact.pointer;
  if(pointer?.hit)pull(pointer.hit,pointer.cursor);
@@ -1175,9 +1222,9 @@ export function handContact(contact,groups,shapes,handles){
    const hand=contact.hands?.[side];
    if(!hand)continue;
    const hit=contact.holds[side];
-   if(hit)pull(hit,hand.probes[hit.probe]?.p??hand.pinch,hand);
+   if(hit&&pull(hit,hand.probes[hit.probe]?.p??hand.pinch,hand)===false)contact.holds[side]=null;
    for(const probe of hand.probes){
-     const q=probe.p.clone().multiplyScalar(unit),old=(probe.prev??probe.p).clone().multiplyScalar(unit);
+     const q=probe.p.clone().multiplyScalar(unit),old=reset?q:(probe.prev??probe.p).clone().multiplyScalar(unit);
      shapes.push(capsule('hand'+side,q,q,probe.r*unit,old,old));
    }
  }
@@ -1274,7 +1321,7 @@ function enrollPatterns(body,w,c,originals,patterns){
 export function wardrobeSolver(sim,barrier){
  const w=sim.weave,c=sim.contact15;
  if(!w?.step||!c?.live||!barrier)return;
- let groups=[],articles=[],signature,inventory,version=0;
+ let groups=[],articles=[],signature,inventory,version=0,stamp,reset;
  const skin=skinObstacle(barrier),originals=new WeakMap(),patterns=new WeakMap(),retained=new WeakMap();
  w.step=body=>{
    const key=body.list.filter(it=>it.cloth&&it.o.visible).map(it=>it.id).join('|');
@@ -1300,9 +1347,12 @@ export function wardrobeSolver(sim,barrier){
        apply();output();
        barrier.restore();barrier(null,true,0);
        return true;
-     });
+     },reset);
    },
    step(config,dt,state){
+     const current=poseStamp(state??{},state?.clock,true);
+     reset=!!sweepBreak(stamp,current)||!!api.report?.rejected;
+     stamp=current;
      const id=JSON.stringify([signature,config.identity]);
      if(inventory!==id){
        const active=[];
@@ -1402,7 +1452,7 @@ export function wardrobeSolver(sim,barrier){
          articles.push(piece);
        }
      }
-     handContact(c,[...new Set(articles.map(a=>a.group))],shapes,handles);
+     handContact(c,[...new Set(articles.map(a=>a.group))],shapes,handles,reset);
      const meshes=articles.map(a=>a.m);
      if(meshes.length){
        const profile={};

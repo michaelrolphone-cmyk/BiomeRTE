@@ -2141,7 +2141,10 @@ async function mount(){
     if(!source||sendingQuilt)return;
     const data=room.quiltPhysics.pending();if(!data)return;
     sendingQuilt=true;
-    try{await api('/api/room-fabric',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});room.quiltPhysics.acknowledge(data.seq);}
+    try{
+      const response=await api('/api/room-fabric',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      if((await response.json()).accepted)room.quiltPhysics.acknowledge(data.seq);
+    }
     catch(e){console.warn(e);}finally{sendingQuilt=false;}
   }
   let sensing=false,lastSense=-Infinity,lastDermisReport=-Infinity;

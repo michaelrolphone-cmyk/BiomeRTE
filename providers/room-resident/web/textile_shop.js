@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,panel,cut,locate,blend,mass,pack,unpack,area} from './textile_mesh.js';
 import {constraints,binding,stepCloth} from './textile_physics.js';
-import {box,capsule,fingerCapsules,H} from './room_fabric.js';
+import {box,capsule,fingerCapsules,armBarrier,padReading,pinchDepth,fastenerContact,H} from './room_fabric.js';
 
 const up=V(0,1,0);
 export const local=(t,x,y,z)=>V(x,y,z).applyAxisAngle(up,t.yaw).add(V(...t.p));
@@ -33,6 +33,29 @@ export function toolShapes(t,prior=t){
  default:return [block(0,0,0,...t.size)];
  }
 }
+// Carry the tool in its measured handle frame. Test the swept grip,
+// shaft ends and extremities against the same level and body colliders
+// that support a free tool. A resting support may be tangent at entry.
+function toolBarrier(t,goal,yaw,shapes){
+ const [w,h,d]=t.size??[0,0,0],bottom=t.bottom??h/2;
+ const end={p:goal.toArray(),yaw},offsets=[[0,0,0],[0,-bottom,0]];
+ for(const x of [-w/2,w/2]){
+   offsets.push([x,0,0]);
+   for(const z of [-d/2,d/2])for(const y of [-bottom,h-bottom])offsets.push([x,y,z]);
+ }
+ const q=V(),r=V(),swept=new T.Box3();
+ for(const offset of offsets){
+   const a=local(t,...offset),b=local(end,...offset);
+   if(a.equals(b))continue;
+   swept.setFromPoints([a,b]);
+   for(const shape of shapes){
+     if(shape.bounds&&!shape.bounds.intersectsBox(swept))continue;
+     if(!shape.project(q.copy(b),a))continue;
+     if(shape.project(r.copy(a),a)&&q.distanceTo(b)<=r.distanceTo(a)+1e-9)continue;
+     return shape.id;
+   }
+ }
+}
 // Intersect the actual solved thread segment with the finite rectangle
 // swept by the blade. Clip coplanar stitches along both blade dimensions.
 function crossesBlade(start,end,depth,a,b){
@@ -51,16 +74,6 @@ function crossesBlade(start,end,depth,a,b){
    if(hi<lo)return false;
  }
  return true;
-}
-function padReading(pads){
- if(!pads?.thumb||!pads.index)return;
- const a=V(...pads.thumb),b=V(...pads.index),gap=a.distanceTo(b);
- return {a,b,gap,at:a.clone().lerp(b,.5)};
-}
-function opposed(reading,point,radius){
- if(!reading||!point)return false;
- const {a,b,gap}=reading;
- return gap>.0001&&gap<=.052+2*radius&&a.distanceTo(point)<=.025+radius&&b.distanceTo(point)<=.025+radius;
 }
 export class Workshop{
  constructor(saved){
@@ -88,6 +101,24 @@ export class Workshop{
    return this.meshes.filter(m=>members.has(m.id));
  }
  point(r){const t=this.tool(r.id);return t?V(...t.p):binding(this.meshes,r)?.p;}
+ gripRadius(id){
+   const tool=this.tool(id);
+   return tool?(tool.grip??tool.size[1]/2):this.piece(id)?.material.thickness/2;
+ }
+ // An owner reposition changes the coordinate frame of worn assemblies.
+ // Apply the same rigid transform to BOTH samples, once per stitched
+ // cluster, preserving momentum in that frame. Loose pieces stay in place.
+ repositionWorn(a,b){
+   const angle=(b.yaw??0)-(a.yaw??0);
+   if(![a.x,a.z,b.x,b.z,angle].every(Number.isFinite)||a.x===b.x&&a.z===b.z&&!angle)return;
+   const from=V(a.x,0,a.z),to=V(b.x,0,b.z),moved=new Set();
+   for(const m of this.meshes)if(m.anchor&&m.fit?.anchoring!==false&&!moved.has(m)){
+     for(const part of this.assembly(m.id)){
+       for(const row of [part.p,part.prev])for(const p of row)p.sub(from).applyAxisAngle(up,angle).add(to);
+       moved.add(part);
+     }
+   }
+ }
  slice(start,end,depth){
    const before=this.meshes,updates=[],begin=this.profile&&performance.now();
    const severed=this.seams.filter(s=>s.kind==='stitch'&&crossesBlade(start,end,depth,this.point(s.a),this.point(s.b)));
@@ -232,17 +263,21 @@ export class Workshop{
    if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
    const handles=[],touches={},held=new Set(),shapes=[...environment];
+   const read=pair=>padReading(pair,!!(pose.physicalFrame||pose.silk));
    const previous=new Map();
    for(const t of this.tools)if(t.kind==='needle'||t.kind==='scissors')
      previous.set(t,{p:t.p.slice(),yaw:t.yaw});
    for(const side of ['left','right']){
-     const pads=padReading(pose.pads?.[side]);
+     const pads=read(pose.pads?.[side]);
+     let acquired=false;
+     const barrier=point=>armBarrier(pose.joints,side,point,environment);
      if(active&&hand===side&&cmd.action==='take_textile'&&!this.holds[side]){
        const target=this.point(cmd);
-       const ok=opposed(pads,target,this.tool(cmd.id)?.grip||.002);
-       this.lastReading={hand:side,padGap:pads?.gap??null,distance:pads&&target?pads.at.distanceTo(target):null,opposed:ok};
+       const obstruction=barrier(target);
+       const ok=!obstruction&&pinchDepth(pads,target,this.gripRadius(cmd.id))>0;
+       this.lastReading={hand:side,obstruction,padGap:pads?.gap??null,distance:pads&&target?pads.at.distanceTo(target):null,opposed:ok};
        if(ok&&progress>=.72){
-         this.holds[side]={id:cmd.id,uv:cmd.uv,intent:cmd.goal,at:pads.at.toArray(),offset:target.sub(pads.at).toArray(),gap:pads.gap};this.changed=true;
+         this.holds[side]={id:cmd.id,uv:cmd.uv,intent:cmd.goal,at:pads.at.toArray(),offset:target.sub(pads.at).toArray(),gap:pads.gap};this.changed=acquired=true;
        }
      }
      const r=this.holds[side];if(!r)continue;
@@ -251,42 +286,68 @@ export class Workshop{
      // Wait for measured separation while still at the held point. A late
      // progress gate would misclassify the opening as accidental slip.
      const release=cmd?.action==='release_textile'&&cmd.id===r.id&&cmd.hand===side&&!this.done;
-     const last=this.point(r);
-     const lost=!pads||!last||pads.gap>.061||pads.at.distanceTo(last)>.075;
-     const opened=release&&!lost&&pads.gap>r.gap+.002;
+     const last=this.point(r),radius=this.gripRadius(r.id);
+     const prior=acquired?pads:read(this.lastPads?.[side])??pads;
+     const depth=pinchDepth(prior,last,radius);
+     const opened=release&&pads&&last&&pads.at.distanceTo(last)<pads.radius+radius&&pads.gap>r.gap+.002;
+     let lost=!depth||!pads||pads.gap>=2*(pads.radius+radius)||
+       // A rigid tool should still be inside the closing hand. A stale
+       // offset cannot drag a detached tool back to a measured palm.
+       tool&&!pinchDepth(pads,V(...r.offset).add(pads.at),radius);
+     let yaw=tool?.yaw,blocked=barrier(pads?.at);
+     if(blocked)lost=true;
+     if(tool&&!lost&&!opened&&!acquired&&this.lastPads?.[side]){
+       const goal=pads.at.clone().add(V(...r.offset));
+       if(active&&cmd.id===tool.id&&hand===side&&cmd.action==='move_textile'){
+         const axis=pads.a.clone().sub(pads.b);
+         if(axis.x*axis.x+axis.z*axis.z>1e-7){
+           const angle=Math.atan2(-axis.z,axis.x);
+           if(this.initialYaw==null){this.initialYaw=tool.yaw;this.padAngle=angle;}
+           yaw=this.initialYaw+Math.atan2(Math.sin(angle-this.padAngle),Math.cos(angle-this.padAngle));
+         }
+       }
+       const predicted=last.clone().addScaledVector(V(tool.vx||0,tool.vy||0,tool.vz||0),H);
+       if(predicted.distanceTo(goal)>pads.radius+radius)lost=true;
+       else if(!last.equals(goal)||yaw!==tool.yaw){
+         blocked=toolBarrier(tool,goal,yaw,[...environment,...this.tools.filter(t=>t!==tool).flatMap(t=>toolShapes(t))]);
+         if(blocked)lost=true;
+       }
+     }
      if(lost||opened){
        if(tool)tool.press=0;
-       delete this.holds[side];this.record(opened?'released':'lost contact',{id:r.id,hand:side,gapM:pads?.gap,heldGapM:r.gap});
+       delete this.holds[side];this.record(opened?'released':'lost contact',{id:r.id,hand:side,gapM:pads?.gap,heldGapM:r.gap,blocked});
        if(opened)this.changed=true;
+       else{
+         if(pads)touches[side]={id:r.id,at:pads.at.toArray(),gap:pads.gap,lost:true,forceEstimateN:0};
+         if(hand===side&&['move_textile','take_textile'].includes(cmd?.action))this.changed=false;
+       }
        continue;
+     }
+     // Restore a surviving pinch against the *present* material point.
+     // An old origin would inject the missing segment as grip work.
+     if(!this.lastPads?.[side]){
+       r.at=pads.at.toArray();r.offset=last.clone().sub(pads.at).toArray();
      }
      const goal=pads.at.clone().add(V(...r.offset));
      const origin=!tool&&r.at?V(...r.at).add(V(...r.offset)):undefined;
      r.at=pads.at.toArray();held.add(r.id);touches[side]={id:r.id,at:r.at,gap:pads.gap,uv:r.uv};
      if(tool){
-       tool.p=goal.toArray();tool.vy=0;
+       const v=goal.clone().sub(last).divideScalar(H);
+       tool.p=goal.toArray();tool.yaw=yaw;tool.vx=v.x;tool.vy=v.y;tool.vz=v.z;
        if(active&&cmd.id===tool.id&&hand===side){
-         if(cmd.action==='move_textile'){
-           const axis=pads.a.clone().sub(pads.b);
-           if(axis.x*axis.x+axis.z*axis.z>1e-7){
-             const angle=Math.atan2(-axis.z,axis.x);
-             if(this.initialYaw==null){this.initialYaw=tool.yaw;this.padAngle=angle;}
-             tool.yaw=this.initialYaw+Math.atan2(Math.sin(angle-this.padAngle),Math.cos(angle-this.padAngle));
-           }
-         }
          if(cmd.action==='operate_tool'){
            const pressure=T.MathUtils.clamp((r.gap-pads.gap)/.009,0,1);
            this.source=tool.id;
            if(this.act(tool,Math.min(pressure,cmd.pressure),handles))this.changed=true;
            this.source=null;
            this.peak=Math.max(this.peak,pressure);
-           this.lastReading={hand:side,padGap:pads.gap,pressure,peakPressure:this.peak,tool:tool.id};
+           this.lastReading={hand:side,obstruction:blocked,padGap:pads.gap,pressure,peakPressure:this.peak,tool:tool.id};
          }
        }
      }else{
        // Assumed pad stiffness (N/m). Losing opposed contact removes
        // traction even if the action planner still wants to hold.
-       const shell=constraints(this.piece(r.id)),indent=Math.max(0,.04+shell.mat.thickness-pads.gap);
+       const shell=constraints(this.piece(r.id)),indent=Math.min(2*depth,2*(pads.radius+radius)-pads.gap);
        const capacityN=2*shell.r.staticFriction*180*indent;
        handles.push({...r,origin,goal,side,capacityN});
      }
@@ -303,9 +364,9 @@ export class Workshop{
      }else if(!held.has(t.id)){
        const old=V(...t.p);old.y-=t.bottom;
        t.vy=(t.vy||0)-9.81*H;
-       const next=old.clone();next.y+=t.vy*H;
-       for(const s of shapes)if(s.project(next,old))t.vy=0;
-       if(next.y<0){t.vy=0;next.y=0;}
+       const next=old.clone().addScaledVector(V(t.vx||0,t.vy,t.vz||0),H);
+       for(const s of shapes)if(s.project(next,old))t.vx=t.vy=t.vz=0;
+       if(next.y<0){t.vx=t.vy=t.vz=0;next.y=0;}
        t.p=next.add(V(0,t.bottom,0)).toArray();
      }
      if(t.kind==='machine'&&t.feedLeft>0){
@@ -321,21 +382,23 @@ export class Workshop{
    if(active&&progress>=.65&&['wear_textile','remove_textile'].includes(cmd.action)){
      const r=this.holds[hand],m=this.piece(cmd.id),joint=pose.joints?.[cmd.joint];
      if(r&&r.id===cmd.id&&m){
-       const point=this.point(r);
+       const point=this.point(r),pads=read(pose.pads?.[hand]);
        if(cmd.action==='wear_textile'){
          fitting={id:m.id,hand,joint:cmd.joint,anchoring:m.fit?.anchoring!==false,
-           distanceAtAttemptM:joint?point.distanceTo(V(...joint)):null,reachM:.19};
+           ...fastenerContact(pose.joints,cmd.joint,point,m.material.thickness)};
        }
        if(cmd.action==='remove_textile'&&!this.changed){
          const joined=this.assembly(m.id);
-         // Removing an article via a sewn panel releases its fasteners,
-         // never a temporary clip or a construction seam.
+         // A second panel may overlap the clasp. Unfasten only closures
+         // actually pinched, preserving remote fasteners and sewn seams.
          for(const part of joined)if(part.anchor){
+           const at=this.point({id:part.id,uv:part.anchor.uv});
+           if(!pinchDepth(pads,at,part.material.thickness/2))continue;
            delete part.anchor;this.changed=true;
          }
          if(this.changed)this.record('unfastened',{id:m.id,pieces:joined.map(x=>x.id)});
        }
-       else if(!this.changed&&fitting?.anchoring&&joint&&fitting.distanceAtAttemptM<fitting.reachM){
+       else if(!this.changed&&fitting?.anchoring&&fitting.contact&&pinchDepth(pads,point,m.material.thickness/2)){
          // Bind once. Recomputing this offset on every solve makes a
          // supposedly fixed fastener creep along with a slipping hand.
          const offset=point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw);
@@ -367,7 +430,7 @@ export class Workshop{
      const {side,slipM,forceEstimateN}=h;
      Object.assign(touches[side],{slipM,forceEstimateN,uncertainty:'constraint reaction with assumed pad stiffness'});
      const final=this.point(h);
-     if(!opposed(padReading(pose.pads?.[side]),final,.002)){
+     if(!pinchDepth(read(pose.pads?.[side]),final,this.gripRadius(h.id))){
        delete this.holds[side];touches[side].lost=true;
        this.record('lost contact',{id:h.id,hand:side});
        if(hand===side&&['move_textile','take_textile'].includes(cmd?.action))this.changed=false;

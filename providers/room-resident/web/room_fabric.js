@@ -9,6 +9,10 @@ import {makeShell,beginShell,solveShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
 const FOREARM_RADIUS=.044,UPPER_ARM_RADIUS=.056;
+const bodySegments=[['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
+  ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],['Head','Nose',.11],
+  ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],
+    ['UpperArm'+s,'Forearm'+s,UPPER_ARM_RADIUS],['Forearm'+s,'Hand'+s,FOREARM_RADIUS]])];
 // The same swept capsule and box clearances used by the articulated
 // reach and the physical barrier, in room metres.
 export function supportAtHand(state,hand){
@@ -26,6 +30,74 @@ export function supportAtHand(state,hand){
  return support;
 }
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+// Both room consumers use the same maximum fixed-step catch-up interval.
+// A path longer than the represented time is unobserved, even if the
+// renderer later sees both endpoints. Never compress it into one sweep.
+export const CATCH_UP=.18;
+export function poseStamp(s,wall,authority){
+ const {physicalEpoch,portraitDigest,silk,clock,x,z,yaw,distance,actionId,physicalElapsed}=s;
+ return {physicalEpoch,portraitDigest,silk,clock,x,z,yaw,distance,wall,authority,actionId,physicalElapsed};
+}
+export function sweepBreak(a,b){
+ if(!a)return 'initial';
+ if(a.authority!==b.authority)return 'authority';
+ if(a.physicalEpoch!==b.physicalEpoch)return 'reposition';
+ if(a.portraitDigest!==b.portraitDigest||a.silk!==b.silk)return 'model';
+ if(a.actionId&&a.actionId===b.actionId&&b.physicalElapsed<a.physicalElapsed)return 'rewind';
+ for(const key of ['clock','wall']){
+   const dt=b[key]-a[key];
+   if(Number.isFinite(dt)&&(dt<0||dt>CATCH_UP))return 'clock-gap';
+ }
+ // Paths use cumulative odometry (rounded to micrometres for rigid
+ // transport). A shorter path than the root chord means at least one
+ // sample belongs to another history. Turning in place is permitted.
+ const chord=Math.hypot(b.x-a.x,b.z-a.z),travel=b.distance-a.distance;
+ if(Number.isFinite(chord+travel)&&travel+3e-6<chord)return 'odometry';
+}
+// The two solved pad centres must straddle this material point and both
+// surfaces must make contact. Old replay records use the workshop's existing
+// 40 mm unloaded pad pair, until native probe dimensions are available.
+export function padReading(pair,native=false){
+ if(![pair?.thumb,pair?.index].every(p=>p?.length===3&&p.every(Number.isFinite)))return;
+ const a=V(...pair.thumb),b=V(...pair.index),gap=a.distanceTo(b);
+ const fallback=pair.radiusM??(native?undefined:.020);
+ const thumbRadius=pair.thumbRadiusM??fallback,indexRadius=pair.indexRadiusM??fallback;
+ if(![thumbRadius,indexRadius].every(v=>Number.isFinite(v)&&v>0))return;
+ const radius=(thumbRadius+indexRadius)/2;
+ return {a,b,gap,radius,thumbRadius,indexRadius,at:a.clone().lerp(b,.5)};
+}
+export function pinchDepth(pads,point,halfThickness){
+ if(!pads||!point||!(pads.gap>0))return 0;
+ const {a,b,gap,thumbRadius,indexRadius}=pads;
+ const along=V().subVectors(point,a).dot(V().subVectors(b,a));
+ if(!(along>0&&along<gap*gap))return 0;
+ return Math.max(0,Math.min(thumbRadius+halfThickness-a.distanceTo(point),
+                            indexRadius+halfThickness-b.distanceTo(point)));
+}
+export function interpolatePose(previous,next,t){
+ if(!previous||!next||t>=1)return next;
+ if(Array.isArray(next))return next.map((v,i)=>Number.isFinite(previous[i])?previous[i]+(v-previous[i])*t:v);
+ if(typeof next!=='object')return next;
+ return Object.fromEntries(Object.keys(next).map(k=>[k,interpolatePose(previous[k],next[k],t)]));
+}
+// Test fastener placement against the part of a solved capsule closest
+// to the selected joint. With only the endpoint available, use its cap.
+export function fastenerContact(joints,name,point,thickness){
+ if(!joints?.[name])return {distanceAtAttemptM:null,reachM:null,contact:false};
+ const at=V(...joints[name]),distanceAtAttemptM=point.distanceTo(at);
+ let clearanceM=Infinity,reachM=null;
+ for(const [a,b,r] of bodySegments){
+   if(a!==name&&b!==name)continue;
+   const end=joints[a===name?b:a],center=at.clone();
+   if(end){
+     const line=new T.Line3(at,V(...end));
+     if(line.distanceSq()>0)line.at(Math.min(.5,line.closestPointToPointParameter(point,true)),center);
+   }
+   const clearance=point.distanceTo(center)-r-thickness/2;
+   if(clearance<clearanceM){clearanceM=clearance;reachM=at.distanceTo(center)+r+thickness/2;}
+ }
+ return {distanceAtAttemptM,reachM,clearanceM:Number.isFinite(clearanceM)?clearanceM:null,contact:clearanceM<=.00003};
+}
 // Rest is evaluated per physics step. These numerical tolerances are tied
 // to the millimetre replay quantization, not to the display frame rate.
 const REST_STEPS=12,MAX_DRIFT=.00025,PEAK_SPEED=.010,RMS_SPEED=.001;
@@ -120,9 +192,12 @@ export class Sheet {
    return {issues,overlaps,energy,massKg,piece:issues.length?null:structuredClone({...pack(m),mass:massKg})};
  }
  at(uv){return blend(this.p,weights(uv));}
- grab(uv,actualHand){
-   const w=weights(uv),at=blend(this.p,w);if(at.distanceTo(actualHand)>.065)return false;
-   this.grip={uv:[...uv],w,at:actualHand.clone(),offset:at.sub(actualHand)};return true;
+ grab(uv,actualHand,pads){
+   const w=weights(uv),at=blend(this.p,w);
+   // Exact point loads are also used by mechanical test fixtures.
+   // A resident pinch always supplies the measured pair.
+   if(pads?!(pinchDepth(pads,at,this.material.thickness/2)>0):!at.equals(actualHand))return false;
+   this.grip={uv:[...uv],w,at:actualHand.clone(),gap:pads?.gap,offset:at.sub(actualHand)};return true;
  }
  // Static feasibility at import only. The original bed and pillow bounds
  // intersected the authored surface. A dynamic 1/h² impulse at import
@@ -185,6 +260,7 @@ export class Sheet {
    this.integration=report?.components?.find(c=>c.ids.includes(m.id))??report;
    if(report?.accepted!==false)for(const h of this.handles??[])h.owner.lastGoal=h.goal.clone();
    this.contacts={};this.contactNodes.clear();
+   if(report?.accepted===false){this.capsuleContact=null;return;}
    for(const [id,indices] of Object.entries(m.contactNodes)){
      // Retain the native aggregate alongside article-specific contacts.
      for(const i of indices){
@@ -194,9 +270,9 @@ export class Sheet {
    }
    this.capsuleContact=m.contactEstimate;
  }
- step(colliders,hand,advance=stepCloth){
+ step(colliders,hand,advance=stepCloth,options={}){
    const {mesh,handles}=this.prepare(colliders,hand);
-   const result=advance([mesh],colliders,[],handles,{});
+   const result=advance([mesh],colliders,[],handles,options);
    this.finish(result);
    return result;
  }
@@ -241,6 +317,30 @@ export function capsule(id,a,b,r,oldA=a,oldB=b){
    p.copy(q).addScaledVector(delta.normalize(),R);return true;
  }};
 }
+// Clip the solved arm against the actual unpadded solid, not the
+// surrounding cloth clearance. Touching a face is allowed.
+function penetrates(planes,a,b){
+ let lo=0,hi=1;
+ for(const {n,k} of planes){
+   const start=n.dot(a)-k,end=n.dot(b)-k;
+   if(start>=0&&end>=0)return false;
+   if(start<0&&end<0)continue;
+   const t=start/(start-end);
+   if(start>=0)lo=Math.max(lo,t);else hi=Math.min(hi,t);
+   if(lo>=hi)return false;
+ }
+ return true;
+}
+export function armBarrier(joints,side,point,shapes){
+ if(!joints||!point)return;
+ const suffix=side==='left'?'L':'R';
+ const chain=['UpperArm','Forearm','Hand'].map(k=>joints[k+suffix]&&V(...joints[k+suffix]));
+ chain.push(point);
+ for(let i=1;i<chain.length;i++){
+   const a=chain[i-1],b=chain[i];if(!a||!b)continue;
+   for(const o of shapes)if(o.blocks&&intersectsSegmentBox(o.bounds,a,b)&&o.blocks(a,b))return o.id;
+ }
+}
 export function box(id,center,size,yaw=0){
  const cs=C(yaw),sn=S(yaw),half=size.map(n=>n*.5+SKIN);
  const hw=half[0]*Math.abs(cs)+half[2]*Math.abs(sn),hd=half[2]*Math.abs(cs)+half[0]*Math.abs(sn);
@@ -249,7 +349,15 @@ export function box(id,center,size,yaw=0){
    const x=p.x-center[0],z=p.z-center[2],q=[Math.abs(x*cs-z*sn)-half[0],Math.abs(p.y-center[1])-half[1],Math.abs(x*sn+z*cs)-half[2]];
    return Math.hypot(...q.map(v=>Math.max(0,v)))+Math.min(0,Math.max(...q));
  }
- return {id,bounds,distance,project(p,prev){
+ let planes;
+ function blocks(a,b){
+   planes??=[V(cs,0,-sn),V(0,1,0),V(sn,0,cs)].flatMap((axis,i)=>[1,-1].map(sign=>{
+     const n=axis.clone().multiplyScalar(sign);
+     return {n,k:n.dot(V(...center))+size[i]/2};
+   }));
+   return penetrates(planes,a,b);
+ }
+ return {id,bounds,distance,blocks,project(p,prev){
    const x=p.x-center[0],z=p.z-center[2],q=[x*cs-z*sn,p.y-center[1],x*sn+z*cs];
    const depth=half.map((v,k)=>v-Math.abs(q[k]));
    const dx=prev.x-center[0],dz=prev.z-center[2],old=[dx*cs-dz*sn,prev.y-center[1],dx*sn+dz*cs];
@@ -319,7 +427,12 @@ function diskCollider(g,m,bounds){
    broad.expandByPoint(corner.clone().addScaledVector(normal,SKIN));
    broad.expandByPoint(corner.addScaledVector(normal,-SKIN));
  }
- return {bounds:broad,distance(p){
+ return {bounds:broad,blocks(a,b){
+   const from=normal.dot(V().subVectors(a,center)),to=normal.dot(V().subVectors(b,center));
+   if(from*to>=0)return false;
+   const at=a.clone().lerp(b,from/(from-to));
+   return planes.slice(2).every(({n,k})=>n.dot(at)<k-SKIN);
+ },distance(p){
    let d=-Infinity;
    for(const {n,k} of planes)d=Math.max(d,n.dot(p)-k);
    return d;
@@ -370,6 +483,9 @@ export function authoredCollider(id,pivot,parts){
     pivot.updateWorldMatrix(true,false);if(cold||!last.equals(pivot.matrixWorld)){
       last.copy(pivot.matrixWorld);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
     }return this;
+ },blocks(a,b){
+    aa.copy(a).applyMatrix4(inverse);bb.copy(b).applyMatrix4(inverse);
+    return components.some(o=>intersectsSegmentBox(o.bounds,aa,bb)&&o.blocks(aa,bb));
  },distance(p){
     aa.copy(p).applyMatrix4(inverse);let nearest=Infinity;
     for(const shape of components){
@@ -461,12 +577,10 @@ export function collisionShapes(catalog,poses,joints={},items=null,previousJoint
      }
    }
  }
- for(const [a,b,r] of [['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
-                      ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],
-                      ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],['UpperArm'+s,'Forearm'+s,UPPER_ARM_RADIUS],['Forearm'+s,'Hand'+s,FOREARM_RADIUS]])]){
+ for(const [a,b,r] of bodySegments){
    if(joints[a]&&joints[b])list.push(capsule('resident',V(...joints[a]),V(...joints[b]),r,prior(a),prior(b)));
  }
- if(joints.Head)list.push(capsule('resident',V(...joints.Head),V(...(joints.Nose||joints.Head)),.11,prior('Head'),prior(joints.Nose?'Nose':'Head')));
+ if(joints.Head&&!joints.Nose)list.push(capsule('resident',V(...joints.Head),V(...joints.Head),.11,prior('Head'),prior('Head')));
  return list;
 }
 // Binding after geometry packing preserves the actual authored stripes, piping,
@@ -544,10 +658,11 @@ function restoreDynamics(m,d){
 }
 function response(cloth){
  const m=cloth.mesh,i=cloth.integration;
+ const resident=cloth.grip&&i?.accepted!==false?cloth.handles?.find(h=>h.owner===cloth.grip):null;
  return {material:m.material.name,thicknessM:m.material.thickness,densityKgM2:m.material.density,
-   massKg:mass(m),peakAxialExtension:m.tension??0,estimatedSupportN:m.contactEstimate?.forceN??0,
-   handForceEstimateN:cloth.grip?cloth.handles?.[0]?.forceEstimateN??0:0,
-   handSlipM:cloth.grip?cloth.handles?.[0]?.slipM??0:0,
+   massKg:mass(m),peakAxialExtension:m.tension??0,estimatedSupportN:i?.accepted===false?0:m.contactEstimate?.forceN??0,
+   handForceEstimateN:resident?.forceEstimateN??0,
+   handSlipM:resident?.slipM??0,
    ...shellEnergy(cloth.shell,m.stepSeconds),checked:!!i?.checked,
    accepted:!!i&&i.accepted!==false,
    importWorkJ:cloth.placement?.energyChangeJ??0,importCorrectionM:cloth.placement?.maximumCorrectionM??0,
@@ -596,6 +711,7 @@ function visiblePick(command,camera,scene,radius,pivot){
 export function quiltController(pivot,catalog,items){
  pivot.userData.roomFabric=true;
  let previousJoints,previousPads,restOrigin=initialSheet(),current=null,viewerOnly=false,viewer=null,reportedAwake=false;
+ let previousStamp;
  let contactDiagnostic=null;
  let reached=false,cloth=null,bindings=null,lastClock=null,carry=0,seq=0,lastPacket=null,lastReportAt=-Infinity,lastCmd='',attempt=false,outcome='',gripHand=null,resting=0,signature='',lastMarker='',changed=false;
  const material=uv=>[clamp(uv[0]),clamp(uv[1])];
@@ -609,19 +725,23 @@ export function quiltController(pivot,catalog,items){
      const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
      cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
    }
-   if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));
-     if(saved.gripOffset)cloth.grip.offset.fromArray(saved.gripOffset);}
+   // A saved grip is only a candidate. Its material point must be in
+   // opposing contact again before any constraint can exert force.
+   if(saved?.grip&&held&&saved.grip.hand===held.hand&&saved.grip.uv.every((v,k)=>v===held.uv[k]))
+     gripHand=held.hand;
  }
- function packet(id,revision,hand,joints){
+ function packet(id,revision,hand,{joints,physicalFrame,pads}){
    const arms={};for(const [side,suffix] of [['left','L'],['right','R']]){
      const shoulder=joints?.['UpperArm'+suffix],elbow=joints?.['Forearm'+suffix],wrist=joints?.['Hand'+suffix];
      if(shoulder&&elbow&&wrist)arms[side]={shoulder,elbow,wrist};
    }
    return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
      dynamics:saveDynamics(cloth.mesh),mechanics:response(cloth),
-     ...(cloth.grip&&{gripOffset:cloth.grip.offset.toArray()}),
+     ...(cloth.grip&&{gripOffset:cloth.grip.offset.toArray(),
+       support:{...pads?.[gripHand],point:cloth.at(cloth.grip.uv).toArray()}}),
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
      operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
+     physicalEpoch:current.state.physicalEpoch,physicalFrame,
      viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=REST_STEPS,
      ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
  }
@@ -659,16 +779,42 @@ export function quiltController(pivot,catalog,items){
    current={state,authority};
    const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
    if(!authority&&!this.viewerActive()){
+     previousStamp=previousJoints=previousPads=null;lastClock=null;carry=0;changed=false;
      const mark=saved&&[saved.revision,saved.seq,saved.operationId].join(':');
      if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;previousJoints=previousPads=null;resting=0;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
      return;
    }
+   if(cloth&&saved?.seq>seq){
+     // Another source accepted a newer checkpoint. Its two position
+     // samples and material memory supersede the entire local trial.
+     cloth=viewer=gripHand=previousStamp=null;
+     viewerOnly=attempt=reached=changed=false;contactDiagnostic=null;outcome='';
+     lastClock=null;carry=0;lastReportAt=-Infinity;
+     initialize(state);apply(cloth.p);
+   }
+   if(lastPacket&&(lastPacket.revision!==state.roomRevision||
+       lastPacket.physicalEpoch!==state.physicalEpoch||lastPacket.operationId!==(state.actionId||'')))changed=false;
    initialize(state);
+   const stamp=poseStamp(state,wall,authority),reset=sweepBreak(previousStamp,stamp);
+   if(reset){
+     previousJoints=previousPads=null;
+     if(reset!=='clock-gap')resting=0;
+     if(cloth.grip)delete cloth.grip.lastGoal;
+   }
    const id=state.actionId||'',progress=state.progress||0,action=cmd?.action,point=cmd?.uv||held?.uv;
    if(lastCmd!==id){attempt=false;reached=false;outcome='';contactDiagnostic=null;lastCmd=id;}
    const pose=rig?.()||{},side=cmd?.hand||held?.hand||gripHand||'right';
    const suppliedT=cmd?.approachSeconds?clamp((progress*cmd.duration-cmd.approachSeconds)/(cmd.duration-cmd.approachSeconds)):progress;
-   const fingers=pose.pads?.[side],measured=pose.hands?.[side],hand=fingers?V(...fingers.thumb).lerp(V(...fingers.index),.5):measured?V(...measured):null;
+   const read=pair=>padReading(pair,!!(pose.physicalFrame||state.silk));
+   const fingers=read(pose.pads?.[side]),measured=pose.hands?.[side],hand=fingers?.at??(measured?V(...measured):null);
+   const half=cloth.material.thickness/2;
+   const lose=()=>{
+     outcome='lost-contact';attempt=true;cloth.grip=null;gripHand=null;
+   };
+   if(gripHand&&!cloth.grip){
+     if(!held||!fingers||!cloth.grab(held.uv,hand,fingers))lose();
+   }
+   if(cloth.grip&&(side!==gripHand||!fingers||reset&&!pinchDepth(fingers,cloth.at(cloth.grip.uv),half)))lose();
    const contact=(uv)=>{
      const m=cloth.at(uv), planned=cmd?.start?V(...cmd.start):null;
      const mm=(a,b)=>Math.round(a.distanceTo(b)*10000)/10;
@@ -687,63 +833,77 @@ export function quiltController(pivot,catalog,items){
      let reason='no-hand-measurement',ok=false;
      if(hand){
        if(fingers){
-         const t=V(...fingers.thumb),i=V(...fingers.index),ray=new T.Line3(t,i);
+         const t=fingers.a,i=fingers.b,ray=new T.Line3(t,i);
          const separation=t.distanceTo(i),gap=ray.closestPointToPoint(m,true,V()).distanceTo(m);
          row.thumb=t.toArray();row.index=i.toArray();
+         row.thumbRadiusMm=fingers.thumbRadius*1000;row.indexRadiusMm=fingers.indexRadius*1000;
          row.padSeparationMm=Math.round(separation*10000)/10;
          row.padToClothMm=Math.round(gap*10000)/10;
-         // Original native contact requirements, unchanged.
-         if(separation>.056)reason='pads-not-opposed';
-         else if(gap>.022)reason='cloth-outside-opposing-pads';
-         else {ok=cloth.grab(material(uv),hand);reason=ok?'contact-established':'hand-outside-cloth-grip';}
-       }else {ok=cloth.grab(material(uv),hand);reason=ok?'contact-established':'hand-outside-cloth-grip';}
+         if(!(separation>0&&separation<2*(fingers.radius+half)))reason='pads-not-opposed';
+         else if(!pinchDepth(fingers,m,half))reason='cloth-outside-opposing-pads';
+         else if(armBarrier(j,side,m,shapes))reason='arm-obstructed';
+         else {ok=cloth.grab(material(uv),hand,fingers);reason=ok?'contact-established':'hand-outside-cloth-grip';}
+       }
      }
      row.contactTest=reason;
      const score=r=>r.padToClothMm??r.handToClothMm??Infinity,earlier=contactDiagnostic?.closest;
      contactDiagnostic={attempts:(contactDiagnostic?.attempts||0)+1,last:row,closest:!earlier||score(row)<score(earlier)?row:earlier};
      return ok;
    };
-   const nearby=pose.joints?.Pelvis&&cloth.p.some(p=>Math.hypot(p.x-pose.joints.Pelvis[0],p.z-pose.joints.Pelvis[2])<1.4);
-   const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*1000)).join(',')+'|'+
+   // Wake against the actual body and pad sweep, including limbs on a
+   // seated, extended or differently scaled rig. A pelvis radius would
+   // miss contact outside it and misses between distant endpoints.
+   const body=collisionShapes({}, {},pose.joints,null,previousJoints);
+   body.push(...fingerCapsules(pose.pads,previousPads));
+   const bounds=new T.Box3().setFromPoints(cloth.p).expandByScalar(half);
+   const clothing=!pose.textileSurfaces&&pose.garmentSurface?garmentSurface(pose.garmentSurface):null;
+   const nearby=body.some(shape=>shape.bounds.intersectsBox(bounds))||!!clothing?.bounds.intersectsBox(bounds);
+   const poseSig=Object.values(nearby?pose.joints??{}:{}).flat().map(n=>Math.round(n*1000)).join(',')+'|'+
       JSON.stringify([state.objects||{},nearby&&pose.pads]);
    const key=poseSig+'|'+(nearby?state.outfit:'');
    if(signature!==key||advance.wake?.(cloth.mesh))resting=0; // keep awake across the next fixed step after a furniture move
    const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<REST_STEPS;signature=key;
-   if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);
+   if(lastClock!==null)carry+=clamp(wall-lastClock,0,CATCH_UP);
    else if(state.textiles)carry=H;
    lastClock=wall;
-   if(!needs){carry=0;return;}
-   if(action==='carry_fabric'){
-     if(!attempt&&suppliedT>.16&&suppliedT<.8&&contact(point)){gripHand=side;attempt=true;outcome='';}
-     if(cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07&&cloth.at(point).distanceTo(V(...cmd.goal))<.09)reached=true;
-     if(suppliedT>=.88){if(cloth.grip||attempt){cloth.grip=null;gripHand=null;outcome=reached?'carried':'out-of-reach';}else outcome='missed';}
-   }else if(action==='grasp_fabric'&&suppliedT>=.65&&!attempt){
-     if(contact(point)){gripHand=side;outcome='held';attempt=true;}
-     else if(progress>=.99){outcome='missed';attempt=true;}
-   }else if(action==='release_fabric'&&progress>=.45&&!attempt){
-     cloth.grip=null;gripHand=null;outcome='released';attempt=true;
-   }else if(action==='move_fabric'&&progress>=.99){
-     outcome=cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07?'moved':'out-of-reach';attempt=true;
-   }else if(!action&&cloth.grip&&!held){
+   if(!needs){
+     // No material motion, but the next observed movement still starts
+     // here rather than at the pose from the last awake frame.
+     previousStamp=stamp;previousJoints=pose.joints&&structuredClone(pose.joints);
+     previousPads=pose.pads&&structuredClone(pose.pads);
+     carry=0;return;
+   }
+   if(!action&&cloth.grip&&!held){
      cloth.grip=null;gripHand=null;outcome='';
    }
-   if(cloth.grip&&fingers){
-     // Same pad closure and friction model used for workshop pieces.
-     const gap=V(...fingers.thumb).distanceTo(V(...fingers.index));
-     const indent=Math.max(0,.04+cloth.material.thickness-gap);
-     cloth.grip.capacityN=2*cloth.material.response.staticFriction*180*indent;
-   }
-   if(cloth.grip&&!hand&&cmd&&progress>=.99){outcome='lost-contact';attempt=true;cloth.grip=null;gripHand=null;}
    const poses={};for(const [k,item] of items){if(!softBed(k))continue;
      const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
-   const shapes=collisionShapes(catalog,poses,pose.joints,items,previousJoints);
-   shapes.push(...fingerCapsules(pose.pads,previousPads));
-   if(nearby&&!pose.textileSurfaces&&pose.garmentSurface){const shell=garmentSurface(pose.garmentSurface);if(shell.samples)shapes.push(shell);}
+   const shapes=collisionShapes(catalog,poses,{},items).concat(body);
+   if(clothing?.samples)shapes.push(clothing);
    const count=Math.floor(carry/H),simulated=count>0;
+   let prior=read(previousPads?.[side])??fingers;
    for(let step=0;step<count;step++){
+     // Each grip advances on the same interval as its fingers. Never
+     // pull an entire render frame on the first fixed substep.
+     const final=step+1===count;
+     const before=cloth.grip&&{...cloth.grip},beforeSide=gripHand;
+     const pads=final?fingers:read(interpolatePose(previousPads?.[side],pose.pads?.[side],(step+1)/count));
+     if(cloth.grip){
+       const at=cloth.at(cloth.grip.uv);
+       const depth=pinchDepth(prior,at,half);
+       const opening=action==='release_fabric'||action==='carry_fabric'&&suppliedT>=.85;
+       if(depth&&opening&&pads&&pads.gap>cloth.grip.gap+.002&&pads.at.distanceTo(at)<pads.radius+half){
+         cloth.grip=null;gripHand=null;attempt=true;
+         outcome=action==='release_fabric'?'released':reached?'carried':'out-of-reach';
+       }else if(!depth||!pads||pads.gap>=2*(pads.radius+half)||armBarrier(pose.joints,side,pads.at,shapes))lose();
+       else{
+         const indent=Math.min(2*depth,2*(pads.radius+half)-pads.gap);
+         cloth.grip.capacityN=2*cloth.material.response.staticFriction*180*indent;
+       }
+     }
      if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
      try{
-       cloth.step(interpolateCapsules(shapes,step/count,(step+1)/count),hand,advance);
+       cloth.step(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});
      }catch(error){
        // The integration transaction has restored geometry, velocity
        // and strain. Keep the renderer live and report the failure.
@@ -751,26 +911,43 @@ export function quiltController(pivot,catalog,items){
        cloth.finish({accepted:false,...error.detail});
      }
      if(cloth.integration?.accepted===false){
-       if(cloth.grip||cmd){
-         cloth.grip=null;gripHand=null;outcome='lost-contact';attempt=true;
-       }
+       previousStamp=previousJoints=previousPads=null;
+       // This substep did not establish, release or slip any grip. Restore
+       // the last accepted constraint, then remeasure before the next solve.
+       cloth.grip=before;gripHand=beforeSide;
+       if(cloth.grip||cmd){outcome='integration-rejected';attempt=true;}
        resting=0;break;
      }
-     if(cloth.grip&&fingers&&(!cloth.grip.capacityN||cloth.at(cloth.grip.uv).distanceTo(hand)>.065)){
-       cloth.grip=null;gripHand=null;outcome='lost-contact';attempt=true;
+     if(cloth.grip&&!pinchDepth(pads,cloth.at(cloth.grip.uv),half))lose();
+     prior=pads;
+     // Evaluate capture against the accepted *current* geometry. A
+     // target which moved during the approach cannot be grabbed in air.
+     if(final&&outcome!=='lost-contact'){
+       if(action==='carry_fabric'){
+         if(!attempt&&!cloth.grip&&suppliedT>.16&&suppliedT<.8&&contact(point)){gripHand=side;attempt=true;}
+         if(cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07&&cloth.at(point).distanceTo(V(...cmd.goal))<.09)reached=true;
+         if(suppliedT>=.88&&!cloth.grip&&!attempt){outcome='missed';attempt=true;}
+       }else if(action==='grasp_fabric'&&suppliedT>=.65&&!attempt){
+         if(contact(point)){gripHand=side;outcome='held';attempt=true;}
+         else if(progress>=.99){outcome='missed';attempt=true;}
+       }else if(action==='move_fabric'&&progress>=.99){
+         outcome=cloth.grip&&hand&&hand.distanceTo(V(...cmd.goal))<.07&&cloth.at(point).distanceTo(V(...cmd.goal))<.09?'moved':'out-of-reach';
+         attempt=true;
+       }
      }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
    }
    carry-=count*H;
    if(simulated&&cloth.integration?.accepted!==false){
+     previousStamp=stamp;
      previousJoints=pose.joints&&structuredClone(pose.joints);
      previousPads=pose.pads&&structuredClone(pose.pads);
    }
-   if(simulated||attempt){
+   if(simulated){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||resting<REST_STEPS;
      if(authority&&(wall-lastReportAt>=.18||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
-       lastPacket=packet(id,state.roomRevision,hand,pose.joints);lastReportAt=wall;changed=true;reportedAwake=awake;
+       lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }
  },

@@ -13,9 +13,11 @@ from datetime import datetime
 
 import performance
 import articulation
+import physical_state
 import appearance
 import comfort
 import grasp
+import rigid_contact
 import room_fabric
 import textiles
 import repertoire
@@ -227,7 +229,8 @@ def _routine(s,decision,now):
     # Other routines leave direct owner face edits intact across every phase.
     fields = _BODY + COSMETIC_FIELDS if k in ('apply','remove') else _BODY
     if s.get('silk'):
-        fields+=('objects','ringLight')
+        sim.setdefault('closetSlide',float(sim['closetOpen']))
+        fields+=('objects','ringLight','closetSlide')
         if k=='hair': fields+=('hairSet',)
     completed, failed = {}, []
     def position():
@@ -483,7 +486,21 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     if k in ROOM_CHAT:result['directRoom']=True
     return result
 
-def sample(s,now):
+def sample(s,now,*,_bounded=False):
+    a=s['activity']
+    if a and not _bounded and a.get('rigidContact'):
+        at=rigid_contact.limit(a,now)
+        frame=sample(s,at,_bounded=True)
+        frame['clock']=s['clock']+(max(0.,now-s['time']) if not s['paused'] else 0.)
+        rigid_contact.project(frame,a,at)
+        return frame
+    p=_sample(s,now)
+    if a and a.get('physicalOrigin'):
+        p['physicalElapsed']=physical_state.elapsed(a,now)
+        p['motionDuration']=a['duration']
+    return p
+
+def _sample(s,now):
     a=s['activity']
     if a and a.get('phases'):
         elapsed=max(0,now-a['start'])
@@ -578,10 +595,12 @@ def sample(s,now):
                       distance=result['distance']+m*t,moving=bool(m and t<1))
         # The action clock includes turns. Give the renderer the current
         # straight segment so a step can finish before the next turn.
-        if a['action']=='walk' and m and t<1:
+        if m and t<1:
             result['walkSegment']={'length':m,'travel':m*t}
         elapsed-=d
         if elapsed<=0: break
+    if result.get('silk') and a['action'] in ('open_closet','close_closet'):
+        rigid_contact.door(result)
     if 'ringTarget' in a:
         ring_light.sample(result,a)
     elif 'grasp' in a and 'ringLight' in s:
@@ -624,7 +643,9 @@ def reduce_motion(s,now):
         # An explicitly chosen native support transition supersedes the prior absolute body base.
         s.pop('nativeBodyPose',None);s.pop('nativeBodyPosture',None)
         s['yaw']=PI/2
-    elif k in ('open_closet','close_closet'): s['closetOpen']=k=='open_closet'
+    elif k in ('open_closet','close_closet'):
+        s['closetOpen']=k=='open_closet'
+        if s.get('silk'):s['closetSlide']=float(s['closetOpen'])
     elif k=='change':
         import wardrobe_fit
         wardrobe_fit.select_state(s,t)
@@ -632,12 +653,15 @@ def reduce_motion(s,now):
     elif k=='hair':
         s['hair']=t
         if 'hairSet' in s: s['hairSet']={}
+        s.pop('hairContactPlaced',None)
     elif k=='groom' or 'groom' in a:
         section,gesture=a.get('groom',t).rsplit('_',1)
         placement=dict(s.get('hairSet',{}))
         if gesture in ('release','lift'): placement.pop(section,None)
         else: placement[section]=gesture
         s['hairSet']=placement
+        if (a.get('groomReceipt') or {}).get('observed'):
+            s.setdefault('hairContactPlaced',{})[section]=True
     elif 'lookTarget' in a: s.update(a['lookTarget'])
     elif k=='apply': s['makeup']=t
     elif k=='remove': s['makeup']='none'
@@ -656,7 +680,10 @@ COACH_PREFIXES=('sophia-coaching-','sophia-coach-','routine-coach-')
 
 class World:
     """All mutations are serialized. The receipt and its effect share a transaction."""
-    def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False,motion_rig=None):
+    def __init__(self,path,now=None,*,portrait=False,silk=False,lip_rig=False,motion_rig=None,native_contact=False):
+        # Offline trajectory benchmarks build a World without a renderer.
+        # The Room service always requires a hand witness on enrolled rigs.
+        self.native_contact=bool(silk and native_contact)
         self.lock=threading.RLock()
         from pathlib import Path
         self.media_data=Path(path).parent
@@ -691,6 +718,7 @@ class World:
         # Add only the room settings, retaining that action and its original ID.
         self.s.setdefault('room', ORIGINAL.copy())
         self.s.setdefault('roomRevision', 'base')
+        if silk:physical_state.discontinuity(self.s)
         portrait=portrait or silk
         self.s['portrait']=portrait
         self.s['silk']=silk
@@ -739,11 +767,20 @@ class World:
         if silk and a:
             import native_motion_evidence
             native_motion_evidence.recover(self,a,now)
+            physical_state.recover(self,a,now)
+            if self.native_contact and not a.get('rigidContact'):
+                # A pre-upgrade transport has no live pad witness. Stop it
+                # at the restored elapsed time, never at a new closure gate.
+                rigid_contact.prepare(a)
+                if a.get('rigidContact'):
+                    a['rigidContact']['until']=physical_state.elapsed(a,now)
+            if a.get('rigidContact'):a['rigidContact']['failure']='Interrupted rigid movement after restart'
         if silk and a and a['action']=='change' and 'motor' not in a:
             motor.plan(self.s,a)
         self.fit=comfort.Fit()
         # Never replay a partially executed grip against a reinitialized mesh.
         if a and 'fitDelta' in a:
+            physical_state.interrupt(self.s,a,now,sample)
             self.s['lastOutcome']=dict(id=a['id'],action='adjust',ok=False)
             self.s['activity']=None
             self.fit.release(now)
@@ -978,6 +1015,7 @@ class World:
                     x,z,yaw=point
                     if not room_paths.floor_clear(self.s,x,z):raise ValueError('No unobstructed floor placement is currently available at that point')
                 else:x,z,yaw=room_paths.nearest_floor(self.s,room_paths.center_goal(self.s['yaw']))
+                physical_state.discontinuity(self.s,relocate=True)
                 self.s.update(x=x,z=z,yaw=angle(yaw),posture='standing',roomRevision=uuid.uuid4().hex)
                 self.s.pop('nativeBodyPose',None);self.s.pop('nativeBodyPosture',None)
                 self.frame_seen=self.frame_action=None
@@ -990,8 +1028,9 @@ class World:
                 a=s['activity'] or {}
                 # Choreography carries its own endState, including old placements.
                 # Give it a terminal receipt before it can restore the stale layout.
-                if 'phases' in a or 'grasp' in a or 'ringTarget' in a or current=='walk':
+                if any(k in a for k in ('phases','grasp','ringTarget','fabricOperation','textileOperation')) or current=='walk':
                     self.finish(now,'Item locations reset by owner')
+                physical_state.discontinuity(s,relocate=True)
                 s['objects']={}
                 light=ring_light.initial(initial(now))
                 for key in ('on','brightness','kelvin'):
@@ -1215,7 +1254,16 @@ class World:
                 if surface not in self.tool_surfaces().get(target,[]):
                     raise ValueError('Current measured contact surface is unavailable or not compatible with this tool')
                 d=dict(d,_toolSurface=deepcopy(self.tool_sites[surface]))
-            a=motion(s,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            planning=s
+            if s.get('silk') and d.get('action') in (*room_fabric.ACTIONS,'take_textile',*HANDS,'move_object'):
+                reading=getattr(self,'articulation_observation',None)
+                if reading and reading.get('revision')==s['roomRevision'] and not reading.get('actionId'):
+                    planning=dict(s,_nativeReach=reading)
+            a=motion(planning,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            physical_state.initialize(s,a)
+            if s.get('silk') and (self.native_contact or getattr(self,'articulation_observation',None)):
+                rigid_contact.prepare(a)
+                if a['action']=='groom' or a.get('groom'):a['requireGroomContact']=True
             if owner_garment is not None:
                 if resident or manual_room_command or nova_origin or a['action']!='change':raise ValueError('Owner garment return is only for owner styling')
                 a['ownerGarment']=owner_garment
@@ -1345,6 +1393,9 @@ class World:
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             effects.start(self,a,now)
+            if a.get('fabricOperation') or a.get('textileOperation'):
+                import native_motion_evidence
+                native_motion_evidence.coupled_boundary(self,a,'before')
             if offline:
                 a['recoveryPending']=True
                 s['residentPendingAndroid']=a
@@ -1409,6 +1460,7 @@ class World:
         # The already changed outfit is visible during the new native walking
         # phase. Keep the same operation/receipt and motor evidence; no new goal.
         a["start"]=now;a["duration"]=elapsed;a["phases"]=phases;a["endState"]=position()
+        if self.native_contact or a.get('rigidContact'):rigid_contact.prepare(a)
         record["layout"]=ow.layout_signature(s)
         a.pop("failure",None)
         if not phases:
@@ -1445,11 +1497,16 @@ class World:
         if a['action']=='phone' and error and not a.get('issued'):a['notExecuted']=True
         if a.get('motor',{}).get('dress') and not a['motor'].get('done'):
             error=error or 'Movement incomplete'
-        if error and a.get('ownerGarment') and not a['ownerGarment'].get('returnCompleted'):
-            import owner_dressing
-            base=(a.get('phases') or [{}])[0].get('before',s)
-            s.update(owner_dressing.current_fields(s,sample(s,now),base))
-            a['ownerGarment']['returnStatus']='interrupted before return completed'
+        contact=a.get('rigidContact') or {}
+        if 'until' in contact:
+            error=error or contact.get('failure') or 'Rigid interaction has no final hand measurement'
+        if a.get('requireGroomContact') and not (a.get('groomReceipt') or {}).get('observed'):
+            error=error or 'Hair movement unverified by native fingertip contact'
+        if error and not pending_android and not a.get('ownerGarment'):
+            physical_state.interrupt(s,a,now,sample)
+            if a.get('rigidContact'):rigid_contact.interrupt(s,a)
+        elif not error and a.get('physicalOrigin') and not pending_android:
+            s.pop('physicalStop',None)
         if error and a.get('ownerGarment') and not a['ownerGarment'].get('returnCompleted'):
             import owner_dressing
             base=(a.get('phases') or [{}])[0].get('before',s)
@@ -1489,7 +1546,7 @@ class World:
                     or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS,*textiles.ACTIONS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
-        if a.get('manualRoomCommand') or a.get('novaOrigin'):
+        if a.get('manualRoomCommand') or a.get('novaOrigin') or (error and a.get('physicalOrigin') and not pending_android):
             # Even a walk or a partly failed grasp can change the eye view.
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']
@@ -1539,9 +1596,14 @@ class World:
             s['lastOutcome']['receiptStatus']='renderer-measured' if face_receipt.get('requestedControlsReached') else 'measured-partial'
 
         if tool_receipt is not None:s['lastOutcome']['toolContact']=tool_receipt
+        if a.get('rigidContact'):s['lastOutcome']['rigidContact']=rigid_contact.receipt(a)
+        if a.get('requireGroomContact'):s['lastOutcome']['groomContact']=deepcopy(a.get('groomReceipt',dict(observed=False)))
         if a.get('fabricReceipt') and a['fabricReceipt'].get('contactDiagnostic'):
             s['lastOutcome']['fabricContact']=deepcopy(a['fabricReceipt']['contactDiagnostic'])
         import native_motion_evidence
+        physical=None if pending_android else physical_state.report(s,a,error)
+        if physical:s['lastOutcome']['physical']=physical
+        native_motion_evidence.coupled_boundary(self,a,'after')
         measured=native_motion_evidence.finalize(self,a,now,error)
         if measured:s['lastOutcome']['nativeMotionEvidence']=measured
         if a.get('outcomeUncertain'):s['lastOutcome']['uncertain']=True
@@ -1604,6 +1666,7 @@ class World:
                 worldBefore=a.get('residentExperienceBefore',{}),worldAfter=resident_experience.state_facts(s),
                 observation=str(error or s['last'])[:220],confidence='not executed' if a.get('notExecuted') else 'unknown' if a.get('outcomeUncertain') else 'observed failure' if error else 'input accepted' if a['action']=='phone' else 'observed',at=now)
             if s['lastOutcome'].get('fabricContact'):result_event['fabricContact']=deepcopy(s['lastOutcome']['fabricContact'])
+            if physical:result_event['physical']=physical
             if measured:result_event['nativeMotionEvidence']=measured
             if a.get('novaOrigin'):
                 import resident_nova
@@ -1764,6 +1827,14 @@ class World:
             manual=bool(a and a.get('manualRoomCommand'))
             if s['paused'] and not manual: return
             s['clock']+=dt
+            if s.get('releasedObjects'):rigid_contact.advance(s,dt)
+            if a and a.get('rigidContact'):
+                error=rigid_contact.tick(a,now)
+                if error:
+                    self.finish(now,error)
+                    return
+                if a['rigidContact'].get('until',-1)>=a['duration']-1e-6 and now>=a['start']+a['duration']-1e-6:
+                    return
             self.fit.tick(s,now)
             t=None if s['paused'] else s.get('phoneTask')
             if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:

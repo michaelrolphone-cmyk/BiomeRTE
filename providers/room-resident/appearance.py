@@ -85,6 +85,7 @@ def receive(world, data, now, source='renderer'):
             tool_ok=bool(sites)
         except ValueError:pass
         observed=tool.get('contact')
+        if source=='renderer' and tool_contact.observe_groom(action,observed):tool_ok=True
         fields=('frames','contacts','engagedGuides','travelMm','displacementMm','gripFrames')
         if (isinstance(observed,dict) and action.get('action')=='tool_contact'
                 and observed.get('actionId')==action.get('id') and observed.get('tool')==action.get('target')
@@ -140,7 +141,7 @@ def geometry(world, now):
     """Pass only pose and wardrobe inputs to the local solver."""
     from world import sample
     state = sample(world.s, now)
-    keys = ('silk clock roomRevision outfit hair hairSet hairMotion makeup action actionId target progress '
+    keys = ('silk clock physicalEpoch physicalStop physicalElapsed motionDuration roomRevision outfit hair hairSet hairContactPlaced hairMotion makeup action actionId target progress '
             'x z yaw distance posture objects platform phoneHeld step walkSegment moving '
             'grip touch lens captureKind joints jointOffsets directArticulation directExpression policyGeneration nativeBodyPose nativeBodyPosture policyBodyPose motionTrack sequence paused motor').split()
     pose = {k: state[k] for k in keys if k in state}

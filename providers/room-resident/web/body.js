@@ -337,16 +337,20 @@ export function buildBody(scene,{preview=false}={}) {
     // handset grip, so use its support point only for the stance solver.
     let reaches=tools;
     const transfer=state.ringPhoneMix;
-    if(transfer>0&&transfer<1){
+    // Match the 1.1 second approach/withdrawal of the four second clamp
+    // motion. Support continues through seating, including the shared frame
+    // where the clamp and the solved left pads both touch the handset.
+    const handoff=Number.isFinite(transfer)?(target==='mount'?1-phase(1-1.1/4,1):phase(0,1.1/4)):null;
+    if(transfer>0&&handoff>0){
       const pose=ringPose(state.ringLight);
       const wrist=offset(local(...pose.position.toArray()),inv.clone().multiply(pose.quaternion),
         -.0645*units*handScale,-.082*units*handScale,-.026*units*handScale);
-      reaches=[...tools,{side:1,wrist,weight:smooth(0,.5,transfer)*(1-smooth(.82,1,transfer))}];
+      reaches=[...tools,{side:1,wrist,weight:smooth(0,.5,transfer)*handoff}];
     }
     const stance=postureFor(reaches,dims);
     const phoneGrip=state.grip?.id==='phone'&&state.objects?.phone;
-    const walking=(a==='walk'||state.grip&&state.moving)&&state.moving!==false;
-    const segment=walking&&a==='walk'?walkingSegment(state.walkSegment):null;
+    const walking=!!state.moving;
+    const segment=walking?walkingSegment(state.walkSegment):null;
     const walk=segment?.weight??(walking?envelope(0,.125,.875,1):0);
     const stride=segment?.stride??(state.distance||0)/.92;
     const sitting=posture==='standing'?(a==='sit'?phase(.01,.94):0):(a==='stand'?1-phase(.05,.99):1);
@@ -356,13 +360,13 @@ export function buildBody(scene,{preview=false}={}) {
     const groom=a==='hair'?envelope(.01,.26,.76,.99):0;
     const gesture=a==='style_room'?envelope():0;
     const slide=a==='open_closet'||a==='close_closet';
-    const door=a==='close_closet'?1-phase(.18,.80):phase(.18,.80);
+    const door=state.closetSlide??(a==='close_closet'?1-phase(.18,.80):phase(.18,.80));
     const change=a==='change'&&!state.motor, switching=a==='switch_lamp';
     const cosmetic=a==='apply'||a==='remove', pickup=a==='pick_up'||a==='put_down';
     const nearTable=pickup?(a==='pick_up'?1-phase(.30,.68):phase(.29,.67)):0;
     const touch=cosmetic&&!state.grip?envelope(.02,.25,.80,.98):0;
     const face=cosmetic&&!state.grip?envelope(.25,.44,.63,.80):0;
-    const held=phoneGrip?(state.grip.held??0):pickup?1-nearTable:(state.phoneHeld?1:0);
+    const held=phoneGrip?(state.grip.held??0):pickup?1-nearTable:(state.phoneHeld||handoff!==null?1:0);
     const usingPhone=a==='phone'&&state.phoneHeld;
     const mounted=state.ringLight?.mounted;
     const mountMix=state.ringPhoneMix??(mounted?1:0);
@@ -471,7 +475,7 @@ export function buildBody(scene,{preview=false}={}) {
       (rig?.wardrobe?offset(neck,headQ,0,.057,.103):eyes.position.clone()).multiplyScalar(scale)):rot(0,PI+seatLook*.42*sitting);
     const pq=trunk.clone().multiply(rot(-.81+.21*read,PI)).slerp(aim,photo);
     if(recording)pq.multiply(rot(.006*breath,.007*sin(1.9*time),.008*sin(2.3*time)));
-    const gripMix=phoneGrip?(state.grip.hands[0]?.weight??0):pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):held*(1-smooth(.82,1,mountMix));
+    const gripMix=phoneGrip?(state.grip.hands[0]?.weight??0):pickup?(a==='pick_up'?phase(.02,.3):1-phase(.67,.98)):(handoff??held);
     const carry=phoneGrip?table:trajectory(table,center,held,.104);
     const orientation=flat.slerp(pq,held);
     if(mountMix>0){
@@ -703,10 +707,10 @@ export function buildBody(scene,{preview=false}={}) {
     const all=posePoints(false), joints={};
     for(const key of ['Pelvis','Spine','Neck','Head','Nose',...['L','R'].flatMap(s=>['Thigh','Shin','Foot','UpperArm','Forearm','Hand'].map(k=>k+s))])if(all[key])joints[key]=all[key];
     if(!joints.Neck&&joints.UpperArmL&&joints.UpperArmR)joints.Neck=V(...joints.UpperArmL).lerp(V(...joints.UpperArmR),.5).toArray();
-    const pads={};if((lastState.grip?.id==='quilt'||lastState.textiles)&&rig?.quiltPads)for(const side of ['left','right']){
+    const pads={};if(rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
-    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
+    return {joints,hands:measuredFabricHands,pads,physicalFrame:rig?.physicalFrame?.(lastState),garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
@@ -722,7 +726,12 @@ export function buildBody(scene,{preview=false}={}) {
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
     toolSense(state){return rig?.toolSense?.(state)??null},
-    articulationSense(state,shapes,external,profile){return rig?.articulationSense?.(state,shapes,external,profile)??null},
+    articulationSense(state,shapes,external,profile){
+      const r=rig?.articulationSense?.(state,shapes,external,profile);
+      if(!r)return null;
+      r.phonePose={position:phone.getWorldPosition(V()).toArray(),rotation:phone.getWorldQuaternion(Q()).toArray()};
+      return r;
+    },
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1097,7 +1106,7 @@ async function bindPortrait(gltf,physics,kit){
   const fabric=garmentControls(kit,sim);
   const finishClothes=wardrobeFinish(model,list,joints,sim);
 
-  let currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
+  let physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
   // The same solver drives both paths. Only the optional GPU readback
   // suspends this generator, retaining the physical-space transform and its
   // existing finally block until all constraints have been applied.
@@ -1219,7 +1228,10 @@ async function bindPortrait(gltf,physics,kit){
     // A slow live renderer can take longer than a playback seek threshold.
     // Bound its integration step below, preserving the current drape even
     // if every frame takes longer than 1.5 seconds.
-    const reset=(change&&!continuing)||elapsed<0||
+    const relocated=physicalEpoch!==undefined&&physicalEpoch!==state.physicalEpoch;
+    physicalEpoch=state.physicalEpoch;
+    if(relocated)sim.contact15?.drop?.();
+    const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
     const dt=dermis.frameTime(elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
@@ -1310,6 +1322,21 @@ async function bindPortrait(gltf,physics,kit){
         sim.root.updateMatrixWorld(true);
         sim.skel.update();
       }
+      // Interrupted motion ends at the solved skeleton, including the
+      // crouch. Start subsequent motion from it in local joint space,
+      // before tissue, pad and garment integration.
+      const stop=state.physicalStop;
+      if(stop?.posture===state.posture&&stop?.pose?.length===4*motorBones.length+3){
+        const elapsed=state.physicalElapsed??0;
+        const u=1-smooth(0,Math.max(1e-6,state.motionDuration??1),elapsed);
+        if(u>0){
+          motorBones.forEach((k,i)=>joints[k].quaternion.slerp(Q().fromArray(stop.pose,4*i),u));
+          joints.Pelvis.position.lerp(V().fromArray(stop.pose,4*motorBones.length),u);
+          sim.root.updateMatrixWorld(true);
+          sim.skel.update();
+          measuredSupport=null;
+        }
+      }
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
@@ -1368,10 +1395,21 @@ async function bindPortrait(gltf,physics,kit){
     if(!h?.index||!h.thumb)return null;
     // contact15 records solved pads in the same pre-room metric frame as hair
     // and clothing. Apply the actor transform only after sim.deform completed.
-    return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
+    const tips=(h.probes??[]).filter(p=>p.tip&&p.p?.isVector3&&p.r>0);
+    const radiusFor=point=>tips.reduce((a,p)=>!a||point.distanceToSquared(p.p)<point.distanceToSquared(a.p)?p:a,null)?.r;
+    const scale=model.parent.getWorldScale(V());
+    const unit=.0024*Math.min(scale.x,scale.y,scale.z);
+    const indexRadiusM=radiusFor(h.index)*unit,thumbRadiusM=radiusFor(h.thumb)*unit;
+    const radiusM=Math.min(indexRadiusM,thumbRadiusM);
+    return {...(radiusM>0?{radiusM,indexRadiusM,thumbRadiusM}:{}),index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,
+  function physicalFrame(state){
+    if(!state.actionId||!Number.isFinite(state.physicalElapsed))return;
+    return {id:state.actionId,epoch:state.physicalEpoch,clock:state.clock,elapsed:state.physicalElapsed,
+      pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
+  }
+  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
     textileSurfaces:fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);
@@ -1393,6 +1431,8 @@ async function bindPortrait(gltf,physics,kit){
        }
        // Keep profiling local to the caller, outside sensory evidence.
        const readingWithGeometry={...reading,...geometry,...direct.mechanicsReading(sim),face:kit.sampleRoomFace?.(look)?.values||{},localPelvis:joints.Pelvis.position.toArray(),
+         physicalFrame:physicalFrame(state),physicalEpoch:state.physicalEpoch,
+         rigidPads:{left:quiltPads('left'),right:quiltPads('right')},gripPhaseId:state.gripPhaseId,
          faceLandmarks:landmarks,objectPoses:state.objects||{},support:direct.supportReceipt(support),
          environment:shapes?direct.environmentReading(geometry.positions,shapes):null};
        const start=profile&&performance.now();

@@ -11,6 +11,21 @@ import grasp
 DIRECTIONS=("along","reverse")
 
 
+def observe_groom(action,observed):
+    """Keep a renderer witness for the requested hand/lock and operation."""
+    target=action.get('groom') or (action.get('target') if action.get('action')=='groom' else None)
+    if not target or not isinstance(observed,dict) or observed.get('actionId')!=action.get('id'):return False
+    if observed.get('handGroom')!=target:return False
+    contacts=observed.get('contacts');travel=observed.get('travelMm')
+    if type(contacts)!=int or contacts<0 or type(travel) not in (float,int) or not math.isfinite(travel) or travel<0:
+        return False
+    old=action.get('groomReceipt') or {}
+    if contacts<old.get('contacts',0) or travel<old.get('travelMm',0.):return False
+    action['groomReceipt']=dict(target=target,contacts=contacts,travelMm=travel,
+                                observed=contacts>0 and (travel>0 or target.endswith('_release')))
+    return True
+
+
 def tools(state):
     return [key for key,row in grasp.OBJECTS.items() if isinstance(row.get("tool"),dict)]
 

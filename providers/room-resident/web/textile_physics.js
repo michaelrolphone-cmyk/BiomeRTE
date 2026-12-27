@@ -643,7 +643,7 @@ export function sweptBounds(m,dt=0){
  }
  return box.expandByScalar(.5*m.material.thickness);
 }
-export function coupleSurfaces(room,rig,dt=H){
+export function coupleSurfaces(room,rig,dt=H,commit){
  const a=room.map(m=>sweptBounds(m)),b=rig.map(m=>sweptBounds(m));
  const left=room.filter((_,i)=>b.some(x=>x.intersectsBox(a[i])));
  if(!left.length)return;
@@ -653,6 +653,9 @@ export function coupleSurfaces(room,rig,dt=H){
  // velocity increment even if the previous *accepted* substep was shorter.
  const state=meshes.map(m=>({
    m,seconds:m.stepSeconds??dt,prev:m.prev,p:m.p.map(v=>v.clone()),
+   history:commit&&m.prev.map(v=>v.clone()),
+   contacts:commit&&m.contacts&&{...m.contacts},
+   nodes:commit&&m.contactNodes&&Object.fromEntries(Object.entries(m.contactNodes).map(([k,v])=>[k,new Set(v)])),
    before:shellEnergy(constraints(m),m.stepSeconds??dt).totalJ
  }));
  for(const {m,seconds,prev} of state){
@@ -672,14 +675,31 @@ export function coupleSurfaces(room,rig,dt=H){
      if(r.maxCorrectionM<1e-8&&!r.uncertain)break;
    }
  }finally{
+   const delta=V();
    for(const {m,seconds,prev,p} of state){
      m.prev=prev;
      if(seconds!==dt)for(let i=0;i<p.length;i++)
-       prev[i].addScaledVector(p[i].sub(m.p[i]),seconds/dt-1);
+       prev[i].addScaledVector(delta.subVectors(p[i],m.p[i]),seconds/dt-1);
    }
  }
  delete report.trial;
  report.energyChangeJ=state.reduce((sum,{m,seconds,before})=>sum+shellEnergy(constraints(m),seconds).totalJ-before,0);
+ // A generation change can invalidate the fitted garment between
+ // sampling and writeback. Both participants must accept the exchange.
+ if(commit&&report.maxCorrectionM>0&&commit()===false){
+   for(const {m,p,history,contacts,nodes} of state){
+     for(let i=0;i<p.length;i++){
+       m.p[i].copy(p[i]);m.prev[i].copy(history[i]);
+     }
+     // The wardrobe adapter shares these dictionaries with its source.
+     for(const [values,saved] of [[m.contacts,contacts],[m.contactNodes,nodes]])if(values){
+       for(const k of Object.keys(values))delete values[k];
+       if(saved)Object.assign(values,saved);
+     }
+     if(!contacts)m.contacts=undefined;
+   }
+   return {accepted:false,reason:'Wardrobe writeback superseded',energyChangeJ:0,normalImpulseNs:0};
+ }
  return report;
 }
 

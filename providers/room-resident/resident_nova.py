@@ -271,6 +271,12 @@ def _parameters(activity):
     for key in ("x", "y", "z", "pitch", "yaw", "roll", "pressure", "seconds"):
         if type(activity.get(key)) in (int, float):
             result.setdefault(key, activity[key])
+    contact=activity.get("fabricOperation") or activity.get("textileOperation") or activity
+    for key in ("hand","uv","point","start","goal"):
+        value=contact.get(key)
+        if key=="hand" and value in ("left","right"):result[key]=value
+        elif isinstance(value,(list,tuple)) and len(value) in (2,3) and all(type(x) in (float,int) for x in value):
+            result[key]=list(value)
     destination = activity.get("destination")
     if isinstance(destination, (list, tuple)) and all(type(x) in (float, int) for x in destination):
         result["destination"] = list(destination)
@@ -303,7 +309,7 @@ def completed(world, activity, event):
         g.pop("pendingOperation", None)
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
-                                 "confidence", "observation", "fabricContact", "status", "executed",
+                                 "confidence", "observation", "fabricContact", "physical", "status", "executed",
                                  "goalOutcome", "parameters","interactionValidation") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if "energy" in effect:
@@ -332,6 +338,8 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
     if operation:
         row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
                    parameters=_parameters(operation))
+        if operation.get("approach"):
+            row["physical"]=dict(movement="not-started",approach=operation["approach"])
         if operation.get("interactionValidation"):row["interactionValidation"]=operation["interactionValidation"]
     if placement:
         row["placementFeedback"] = placement
@@ -562,6 +570,8 @@ def step(service, provider=None):
             else:w.begin(decision, now, resident=True, nova_origin=origin)
         except ValueError as error:
             if hasattr(error,"interaction_validation"):operation["interactionValidation"]=error.interaction_validation
+            if hasattr(error,"approach"):
+                operation["approach"]=error.approach
             _notice(w, g, origin, "Not executed: "+str(error), now, operation)
             return "operation rejected"
         return "started"

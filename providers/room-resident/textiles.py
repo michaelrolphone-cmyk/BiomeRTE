@@ -199,7 +199,8 @@ def apply_sample(p,a=None):
         # Use the calibrated 20–49 mm finger opposition range. A tool is
         # held with the handles apart, leaving mechanical travel to squeeze.
         target=op.get('id') or q['holds'].get(side,{}).get('id')
-        if lookup(q['tools'],target):
+        tool=lookup(q['tools'],target)
+        if tool:
             if op['action']=='move_textile':
                 theta=math.remainder(op['yaw']-op['fromYaw'],math.tau)*min(1,max(0,(u-.35)/.6))
                 c,d=math.cos(theta),math.sin(theta)
@@ -211,7 +212,11 @@ def apply_sample(p,a=None):
             squeeze=0
             if op['action']=='operate_tool':
                 squeeze=min(1,max(0,(u-.25)/.38),max(0,(1-u)/.24))*op['pressure']
-            half=.017-.007*squeeze
+            # Match the physical handle radius used by Workshop.gripRadius.
+            # Preserve calibrated handle travel on hinged tools. A slender
+            # shaft cannot be opposed with the jaw opening of the scissors.
+            open_half=max(.010,tool.get('grip',tool['size'][1]/2)+.005)
+            half=open_half-(open_half-.010)*squeeze
             if op['action']=='release_textile':half+=.008*min(1,2*u)
             elif op['action']=='take_textile':half+=.007*(1-row['close'])
             for i,d in enumerate(row['axis']):
@@ -357,7 +362,7 @@ def validate(old,q):
     if tools.keys()!=old_tools.keys() or not before.keys()<=by_id.keys():return False
     for k,t in tools.items():
         if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch','threadAxialN','threadStrengthN')):return False
-        if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vy','phase','feedLeft','thread')):return False
+        if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vx','vy','vz','phase','feedLeft','thread')):return False
     totals=defaultdict(float)
     inherited=defaultdict(float)
     authored=defaultdict(list)
@@ -437,6 +442,8 @@ def receive(world,packet):
     try:
         q=packet['state'];obs=q['observation']
         if obs['op']!=a.get('id','') or not validate(old,q):return False
+        import physical_state
+        if not physical_state.capture(s,a,packet):return False
         cmd=a.get('textileOperation')
         if cmd and obs.get('complete') is True and not a.get('fabricReceipt'):
             hand=cmd['hand'];key=cmd['id'];grip=q['holds'].get(hand);op=cmd['action']
