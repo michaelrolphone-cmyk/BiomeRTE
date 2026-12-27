@@ -24,3 +24,46 @@ export async function runPhysicalAsync(steps,solve){
  }
  return r.value;
 }
+
+// Only the authoritative coordinator drains a suspended scene. A native
+// linear solve has its own driver above and must never be mistaken for a yield.
+export function* resultOf(value){
+ return value?.next?yield* value:value;
+}
+export function immediate(steps){
+ const result=steps.next();
+ if(!result.done)throw Error('Unexpected suspension in synchronous scene');
+ return result.value;
+}
+const resume=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0));
+
+// One writer owns the numerical journal. Yield to presentation and I/O only.
+export async function runScene(makeSteps,present,now=()=>performance.now(),pause=resume){
+ let deadline=now()+8;
+ const steps=makeSteps(()=>now()>=deadline);
+ let next=steps.next();
+ while(!next.done){
+   try{
+     if(next.value!==undefined)throw Error('Unexpected native solve in scene');
+     await pause();
+     await present?.();
+   }catch(error){
+     // Throw through the suspended trial so stepClothSteps restores its journal.
+     steps.throw(error);
+     throw error;
+   }
+   deadline=now()+8;
+   next=steps.next();
+ }
+ return next.value;
+}
+
+// A new observation clock alone does not invalidate the measured pose.
+// Replacement geometry, ownership or a newer saved checkpoint does.
+export function sceneVersion(s,quiltSeq=0,shopSeq=0){
+ const key=o=>JSON.stringify([o.roomRevision,o.physicalEpoch,o.actionId||'',o.portraitDigest,
+   o.silk,o.outfit,o.wardrobeFitScales,o.objects,o.textiles?.epoch]);
+ const initial=key(s),quilt=Math.max(quiltSeq,s.quiltSurface?.seq??0),shop=Math.max(shopSeq,s.textiles?.seq??0);
+ return other=>key(other)===initial&&(other.quiltSurface?.seq??0)<=quilt&&
+   (other.textiles?.seq??0)<=shop&&!(s.actionId&&other.physicalElapsed<s.physicalElapsed);
+}

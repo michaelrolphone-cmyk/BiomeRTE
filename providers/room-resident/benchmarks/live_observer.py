@@ -163,6 +163,9 @@ def main():
         page=page.replace(b'</head>',PROBE+b'</head>',1)
     reports=collections.defaultdict(list)
     packets=collections.defaultdict(list)
+    material={}
+    camera_gaps=collections.defaultdict(list)
+    last_camera={}
     errors=[]
     signals=collections.Counter()
     context={'ready':False}
@@ -240,6 +243,18 @@ def main():
                                outfit=self.headers['X-Observer-Outfit'],view='',lens=args.lens)
                 packets[self.path].append(time.monotonic())
                 return self.relay(data,'renderer')
+            elif self.path=='/api/room-fabric':
+                # Publication, a positive verdict and elapsed physical time
+                # are different. A repeated packet is not another advance.
+                q=json.loads(data)
+                key=(q.get('physicalEpoch'),q['revision'],q['seq'])
+                material.setdefault(key,(time.monotonic(),q['mechanics']['accepted'],
+                                        q.get('materialClock'),len(data)))
+            elif self.path in ('/api/eye','/api/lens'):
+                now=time.monotonic()
+                if self.path in last_camera:
+                    camera_gaps[self.path].append((now,(now-last_camera[self.path])*1000))
+                last_camera[self.path]=now
             elif self.path=='/api/appearance':
                 if self.headers.get('Content-Encoding')=='gzip':
                     data=gzip.decompress(data)
@@ -322,6 +337,18 @@ def main():
         print('WARMUP FAILED, diagnostics only')
         since=start
     print('window',round(end-since,2),'counts',{k:len([t for t in v if since<=t<end]) for k,v in packets.items()})
+    unique=[(key[-1],t,ok,c,size) for key,(t,ok,c,size) in material.items() if since<=t<end]
+    print('distinct quilt reports',len(unique),'positive last verdicts',sum(int(row[2]) for row in unique),
+          'report sequences',[row[0] for row in unique],'bytes',sum(row[4] for row in unique))
+    if len(unique)>1 and all(row[3] for row in unique):
+        first,last=unique[0],unique[-1]
+        count=last[3]['acceptedSteps']-first[3]['acceptedSteps']
+        attempts=last[3]['attemptedSteps']-first[3]['attemptedSteps']
+        print('published intervals',attempts,'accepted',count,'rejected',attempts-count,
+              'simulated s',count/45,'per wall s',count/45/(last[1]-first[1]))
+    for name,events in camera_gaps.items():
+        gaps=sorted(dt for t,dt in events if since<=t-dt/1000 and t<end)
+        if gaps:print(name,'upload gaps ms p50 p95 p99',[round(gaps[math.ceil(q*len(gaps))-1],2) for q in (.5,.95,.99)])
     for role,series in reports.items():
         rows=[(t,row) for t,row in series if since<=t<end]
         if len(rows)<2:

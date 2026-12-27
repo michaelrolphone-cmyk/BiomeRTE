@@ -2421,7 +2421,7 @@ class World:
             if 'textiles' in p:
                 p['textiles']=textiles.observe(self.s)
             if 'quiltSurface' in p:
-                p.pop('quiltSurface');p['quilt']=room_fabric.observe(s=self.s)
+                p.pop('quiltSurface');p['quilt']=room_fabric.observe(self.s,now)
             p.update(self.appearance(now))
             p["energySense"]=comfort.energy_sense(self.s)
             p.pop('movements',None)

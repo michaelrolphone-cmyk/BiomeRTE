@@ -5,7 +5,7 @@ import room_fabric
 import sensenova_spatial as sp
 def select(snapshot,goal,action,ground,target=None,field=None,hand=None):
     s=snapshot['geometryState'];q=s.get('quiltSurface')
-    origin='measured material' if q else 'authored starting pose (not yet measured)'
+    origin=room_fabric.material_status(s)+' material' if q else 'authored starting pose (not yet measured)'
     # The material view remains invertible even if an edge is folded behind itself.
     def panel(title,labels,project,marks,material=None):
         im,draw=sp._picture(snapshot['eye'],title)

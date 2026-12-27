@@ -36,7 +36,7 @@ def facts(world,now,measured=None):
         placement[key]={"name":name,"position":list(position),"support":next((other for other in grasp.OBJECTS if other!=key and grasp._supports(s,other,key)),None)}
     if 'quilt' in placement:
         import room_fabric
-        placement['quilt']['fabric']=room_fabric.observe(s)
+        placement['quilt']['fabric']=room_fabric.observe(s,now)
     if s.get('textiles'):
         import textiles
         placement['textiles']=textiles.observe(s)
@@ -362,6 +362,13 @@ def run(service,key,provider):
         return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,
                       meaning=str(error),remainingGoal=receipt["command"],**evidence)
 
+def _object_effect(value):
+    # Keep the full timing evidence in both snapshots. A camera refresh,
+    # duplicate report or older wall age alone is not a physical effect.
+    if not isinstance(value,dict) or not isinstance(value.get('fabric'),dict):return value
+    return dict(value,fabric={k:v for k,v in value['fabric'].items()
+                              if k not in ('materialClock','reportSequence','status')})
+
 def record_completion(world,activity,now,error):
     key=activity["manualRoomCommand"];row=read(world,key)
     if not row:return
@@ -374,7 +381,8 @@ def record_completion(world,activity,now,error):
     for group in ("body","objects","appearance") if not observation_error else ():
         a=before.get(group,{});b=after.get(group,{})
         if isinstance(a,dict) and isinstance(b,dict):
-            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys() if a.get(k)!=b.get(k)}
+            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys()
+                   if a.get(k)!=b.get(k) and (group!='objects' or _object_effect(a.get(k))!=_object_effect(b.get(k)))}
             if delta:changes[group]=delta
     row.update(status="operation-failed" if error else "operation-complete",operationId=activity["id"],executed=True,
                outcome=deepcopy(world.s.get("lastOutcome")),actualResult=world.s.get("last"),after=after,changes=changes,

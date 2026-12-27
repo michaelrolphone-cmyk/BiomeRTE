@@ -56,8 +56,8 @@ function refitEdges(o){
 // synchronous query. Positive weights are on A, negative weights on B.
 const now=[V(),V(),V(),V()],travel=[V(),V(),V(),V()],p=[],old=[],inv=[],w=[];
 const tri=new Triangle(now[1],now[2],now[3]),bary=V(),q=V(),n=V(),u=V(),v=V(),d=V();
-function closestEdge(){
- u.subVectors(now[1],now[0]);v.subVectors(now[3],now[2]);d.subVectors(now[0],now[2]);
+function closestEdge(p0,p1,p2,p3){
+ u.subVectors(p1,p0);v.subVectors(p3,p2);d.subVectors(p0,p2);
  const a=u.lengthSq(),b=u.dot(v),c=v.lengthSq(),du=u.dot(d),dv=v.dot(d),det=a*c-b*b;
  let s=0,t=0;
  if(c<1e-24)s=a>1e-24?clamp(-du/a):0;
@@ -112,6 +112,28 @@ function sweep(A,B,trial,witness){
    if(hit?.trial===trial)witness=hit;
  }
  if(witness&&witness.trial===trial&&witness.skip)return;
+
+ // Most overlapping edge boxes separate at the initial CCD plane.
+ // For uncached queries, use the old positions directly at t=0 and
+ // defer staging four full witnesses until the gap can actually close.
+ // Initial touch and all degeneracies still take the complete path.
+ let t=0,iter=0;
+ if(!witness&&!trial&&split===2){
+   const a=aa.m,b=bb.m,i=A.ids[0],j=A.ids[1],k=B.ids[0],l=B.ids[1];
+   const pa=a.prev[i],pb=a.prev[j],pc=b.prev[k],pd=b.prev[l];
+   closestEdge(pa,pb,pc,pd);
+   const gap=n.length();
+   if(gap>skin+tol){
+     n.multiplyScalar(1/gap);
+     const x=n.dot(u.subVectors(a.p[i],pa)),y=n.dot(u.subVectors(a.p[j],pb));
+     const z=n.dot(u.subVectors(b.p[k],pc)),h=n.dot(u.subVectors(b.p[l],pd));
+     if(Number.isFinite(x+y+z+h)){
+       const rate=Math.max(z,h)-Math.min(x,y);
+       if(rate<=0||gap-skin>rate)return;
+       t=(gap-skin)/rate;iter=1;
+     }
+   }
+ }
  // Exactly four vertices, either 1+3 or 2+2.
  loadVertex(0,aa,A.ids[0]);
  if(split===1){
@@ -123,7 +145,6 @@ function sweep(A,B,trial,witness){
  // plane is unchanged, a later projection may close the gap. Re-evaluate
  // the closing rate and continue CCD against the new displacement.
 
- let t=0,iter=0;
  if(witness&&witness.trial===trial){
    n.copy(witness.n);
    if(witness.gap<=skin+tol){
@@ -142,7 +163,7 @@ function sweep(A,B,trial,witness){
  }
  for(;;iter++){
    for(let i=0;i<4;i++)now[i].copy(old[i]).addScaledVector(travel[i],t);
-   if(split===1)closestFace();else closestEdge();
+   if(split===1)closestFace();else closestEdge(now[0],now[1],now[2],now[3]);
    const gap=n.length();
    if(gap>1e-12)n.multiplyScalar(1/gap);
    else {
@@ -225,7 +246,7 @@ function referenceClearance(A,B){
    now[i].copy(f.owner.m.referenceP[f.ids[i<split?i:i-split]]);
    savedWeights[i]=w[i];
  }
- if(split===1)closestFace();else closestEdge();
+ if(split===1)closestFace();else closestEdge(now[0],now[1],now[2],now[3]);
  // Evaluate the same dot product as the live contact. Using length()
  // here makes identical rest and live states disagree by roundoff.
  q.set(0,0,0);
@@ -414,7 +435,7 @@ function updateStreaming(o,edges){
  if(o.tris.length>=128)refreshPacked(o.triPack??=packedTree(o.triTree,o.tris.length));
  if(edges&&o.edges.length>=128)refreshPacked(o.edgePack??=packedTree(o.edgeTree,o.edges.length));
 }
-function refitSurface(o,stream){
+function refitSurface(o,stream,isolated=false){
  refitPoints(o);refitFaces(o);refitEdges(o);
  if(!stream&&o.generation&&o.points.every(p=>covers(p.cover,p)))return;
  // Sorted copies preserve the original order used by capsule contact.
@@ -424,7 +445,10 @@ function refitSurface(o,stream){
    return;
  }
  // Padding affects only search reuse. Exact swept bounds decide admission.
- const pad=Math.min(.002,o.r*2);
+ // A moving isolated sheet often escapes its cover on just one node.
+ // Give it more reuse between projections. Dense layers retain tighter
+ // covers and every list still has the same exact overflow traversal.
+ const pad=isolated?Math.min(.008,o.r*4):Math.min(.002,o.r*2);
  expand(o.points,pad);expand(o.edges,pad);expand(o.tris,pad);
  refitCover(o.triTree);refitCover(o.edgeTree);o.generation={};
 }
@@ -510,14 +534,16 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition,colle
  // solve instead. The threshold changes storage only, never pair count.
  // An isolated unseamed drape benefits from coherent lists, except for
  // small standalone panels which cost less to traverse directly.
+ const refitStart=profile&&performance.now();
  const stream=(!!trial&&meshes.some(m=>m.faces.length>=1024))||
    (!trial&&!partition&&meshes.length===1&&meshes[0].faces.length<128);
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
    o.neighbors=neighbors;
-   refitSurface(o,stream);
+   refitSurface(o,stream,!trial&&!partition&&meshes.length===1);
    owners.push(o);
  }
+ if(profile)profile.refitMs=(profile.refitMs??0)+performance.now()-refitStart;
  for(let i=0;i<owners.length;i++){
    const a=owners[i];
    for(let j=0;j<owners.length;j++){
@@ -626,6 +652,32 @@ function capsulePrimitives(shape){
  }
  return primitives;
 }
+// For repeated capsule queries, keep each point's six outside tests.
+// A swept primitive misses the capsule box iff all its points lie
+// outside the same separating slab. Unchanged masks reproduce exactly
+// the previous candidate list, independently of the actual positions.
+function capsuleLists(o,index,bounds){
+ const lists=o.capsuleLists??=[];
+ const list=lists[index]??={mask:new Uint8Array(o.points.length),tris:[],edges:[]};
+ const {min,max}=bounds,{mask,tris,edges}=list;
+ let changed=!list.ready;
+ for(let i=0;i<o.points.length;i++){
+   const p=o.points[i];
+   const bits=!(p.x0<=max.x)|(!(p.x1>=min.x)<<1)|(!(p.y0<=max.y)<<2)|
+              (!(p.y1>=min.y)<<3)|(!(p.z0<=max.z)<<4)|(!(p.z1>=min.z)<<5);
+   if(bits!==mask[i]){mask[i]=bits;changed=true;}
+ }
+ if(changed){
+   tris.length=edges.length=0;
+   for(const t of o.tris){
+     const f=t.ids;
+     if(!(mask[f[0]]&mask[f[1]]&mask[f[2]]))tris.push(t);
+   }
+   for(const t of o.edges)if(!(mask[t.ids[0]]&mask[t.ids[1]]))edges.push(t);
+   list.ready=true;
+ }
+ return list;
+}
 export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
  report.workBoundJ=0;
@@ -634,27 +686,41 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
  // swept leaves once, already in projection order. Still build the
  // tree on first use: that fixes subsequent self-contact ordering.
  const dense=shapes.length===1;
- let o,edgesReady=false;
+ let o,edgesReady=false,index=0,masked=false;
  for(const shape of shapes){
    if(!shape.segment)continue;
    if(!o){
-     o=topology(m,inv);refitPoints(o);refitFaces(o);
-     if(o.tris.length>=128){o.triTree??=threaded(build(o.tris.slice()));if(!dense)update(o.triTree);}
+     o=topology(m,inv);refitPoints(o);
+     // Bound worst-case candidate storage by switching to the existing
+     // threaded search for larger products. Never truncate a list.
+     // NaN bounds need the original min/max propagation on failed trials.
+     masked=!dense&&o.tris.length>=128&&shapes.length*(o.tris.length+o.edges.length+o.points.length)<=131072&&
+       o.points.every(p=>p.x0<=p.x1&&p.y0<=p.y1&&p.z0<=p.z1);
+     if(!masked||!o.triTree)refitFaces(o);
+     if(o.tris.length>=128){
+       o.triTree??=threaded(build(o.tris.slice()));
+       if(!dense&&!masked)update(o.triTree);
+     }
    }
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const {body,point,end,edge}=capsulePrimitives(shape);
    body.m.p[0]=a;body.m.p[1]=b;body.m.prev[0]=oldA;body.m.prev[1]=oldB;
    body.m.id=shape.id;body.m.kinematicSurface=collectOnly;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
-   for(const tri of candidates(o,'tris',shape.bounds,dense)){
+   const lists=masked?capsuleLists(o,index++,shape.bounds):null;
+   for(const tri of lists?.tris??candidates(o,'tris',shape.bounds,dense)){
      if(sphere||touchesEndpoint(m,tri.ids,a,oldA,r+o.r+tol))contact(point,tri,report,touch);
      if(!sphere&&touchesEndpoint(m,tri.ids,b,oldB,r+o.r+tol))contact(end,tri,report,touch);
    }
    if(!sphere&&!edgesReady){
-     refitEdges(o);edgesReady=true;
-     if(o.edges.length>=128){o.edgeTree??=threaded(build(o.edges.slice()));if(!dense)update(o.edgeTree);}
+     if(!masked||!o.edgeTree)refitEdges(o);
+     edgesReady=true;
+     if(o.edges.length>=128){
+       o.edgeTree??=threaded(build(o.edges.slice()));
+       if(!dense&&!masked)update(o.edgeTree);
+     }
    }
-   if(!sphere)for(const e of candidates(o,'edges',shape.bounds,dense))contact(edge,e,report,touch);
+   if(!sphere)for(const e of lists?.edges??candidates(o,'edges',shape.bounds,dense))contact(edge,e,report,touch);
    // An axis point moves at most as fast as the faster endpoint.
    // Bound the magnitude of total impulse by the Coulomb cone.
    const speed=Math.max(a.distanceTo(oldA),b.distanceTo(oldB))/dt;

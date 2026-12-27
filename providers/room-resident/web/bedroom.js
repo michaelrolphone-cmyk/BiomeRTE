@@ -1,3 +1,4 @@
+import {immediate,runScene} from './textile_async.js';
 // Dimensions are metres. Local furniture coordinates face +Z. Keep contact points
 // in sync with the resident rig and navigation model when moving interaction props.
 import * as THREE from 'three';
@@ -1294,25 +1295,43 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     },
     padFeedback(state){ return measuredPadFeedback(textiles.shop,state); },
     readings(){
+      if(writing)return [];
       const sheet=quiltPhysics.sheet,shop=textiles.shop;
       const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
-      return [...(sheet?[reading(sheet.mesh,sheet.integration)]:[]),
+      const quilt=sheet&&reading(sheet.mesh,sheet.integration);
+      if(quilt)Object.assign(quilt,{materialClock:quiltPhysics.materialClock,settled:!quiltPhysics.awake()});
+      return [quilt,
         ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
     }
   };
-  function update(state,clock,body=null,authoritative=false) {
+  let writing=false;
+  function update(...args){
+    if(writing)throw Error('Room transaction already in progress');
+    return immediate(updateSteps(...args));
+  }
+  async function updateAsync(state,clock,body,authority,present){
+    if(writing)throw Error('Room transaction already in progress');
+    writing=true;
+    try{
+      return await runScene(due=>updateSteps(state,clock,body,authority,due),present);
+    }catch(error){
+      textiles.invalidate();quiltPhysics.invalidate();
+      throw error;
+    }finally{writing=false;}
+  }
+  function* updateSteps(state,clock,body=null,authoritative=false,shouldYield) {
     placeObjects(state.objects);
     const wall=typeof clock==='object'?clock.wall:undefined;
     // Both cloth consumers need the same solved pose within this tick.
     let pose;
     const sample=body?()=>pose??=body():null;
     let advanced=false;
-    const withSheet=advance=>{
+    function* withSheet(advance){
       advanced=true;
-      quiltPhysics.update(state,sample,authoritative,wall,advance);
-    };
-    textiles.update(state,sample,authoritative,wall,withSheet);
-    if(!advanced)withSheet((...args)=>sceneSolver(pose)(...args));
+      yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance);
+    }
+    yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield);
+    if(!advanced)yield* withSheet((...args)=>sceneSolver(pose,shouldYield)(...args));
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
@@ -1375,7 +1394,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
+  return {root, update, updateAsync, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

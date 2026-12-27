@@ -1,3 +1,4 @@
+import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
@@ -2120,8 +2121,55 @@ async function mount(){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
     await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
-    room.update(s,s.clock,body.fabricBody,!!s.silk);setLens(phone,body,s);drawn=s;
+    // Only this loop owns the journals. During a sweep the render buffers
+    // still contain the last completed geometry. Never inspect the in-flight
+    // Workshop, publish a touch, or re-enter advance() from draw().
+    setLens(phone,body,s);drawn=s;
+    const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
+    let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
+    const check=()=>{
+      if(checking)return;
+      lastCheck=performance.now();
+      checking=api('/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
+        if(!valid(fresh)){changed=true;return;}
+        view=fresh.observer;
+        if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
+      }).catch(()=>{}).finally(()=>{checking=null;});
+    };
+    function present(){
+      if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
+      const now=performance.now();
+      metrics.physicsYields=(metrics.physicsYields||0)+1;
+      if(now-lastCheck>=350)check();
+      if(now-lastView<1000/30)return;
+      lastView=now;
+      if(view){
+        let independent=false;
+        if(s.portraitDigest)try{
+          independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true);
+        }catch(e){output.stop();console.warn(e)}
+        if(!independent)observe(view);
+      }
+      if(!s.shutter&&!s.viewCapture){
+        if(now-lastPhone>=850)camera('phone',now);
+        if(now-lastEye>=1800)camera('eyes',now);
+      }
+    }
+    try{
+      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present);
+      if(checking)await checking;
+      if(changed||s!==owner){
+        room.quiltPhysics.invalidate();room.textiles.invalidate();
+        return false;
+      }
+    }catch(e){
+      if(changed||s!==owner)return false;
+      throw e;
+    }
+    metrics.materialClock=room.quiltPhysics.materialClock;
+    metrics.quiltReportSeq=room.quiltPhysics.sequence;
     metrics.updates++;metrics.updateMs=performance.now()-begin;
+    return true;
   }
   // Send body-relative measurements straight from the last solver step.
   // There is only one authoritative rig and no queue of stale readings.
@@ -2430,7 +2478,7 @@ async function mount(){
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
          s.toolContact||s.fabricOperation||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
-         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850)await solve();
+         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await solve()){drawn=null;continue;}}
       else drawn=s;
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;

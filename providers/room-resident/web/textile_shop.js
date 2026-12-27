@@ -1,3 +1,4 @@
+import {immediate,resultOf} from './textile_async.js';
 import * as T from 'three';
 import {V,panel,cut,locate,blend,mass,pack,unpack,area} from './textile_mesh.js';
 import {constraints,binding,stepCloth} from './textile_physics.js';
@@ -231,7 +232,8 @@ export class Workshop{
    }
    return false;
  }
- step(pose,environment,command,progress,op,solve=stepCloth){
+ step(...args){return immediate(this.stepSteps(...args));}
+ *stepSteps(pose,environment,command,progress,op,solve=stepCloth){
    // The solver journals numeric buffers. Keep the corresponding tool
    // and ownership changes atomic, including a cut earlier in this tick.
    const saved={...this,tools:this.tools.map(t=>({...t})),events:this.events.slice(),
@@ -241,7 +243,7 @@ export class Workshop{
    const fit=this.meshes.map(m=>[m,m.anchor,m.article]);
    if(this.profile)this.profile.topologyMs=0;
    try{
-     this.advance(pose,environment,command,progress,op,solve);
+     yield* this.advanceSteps(pose,environment,command,progress,op,solve);
      if(this.trace)this.trace({kind:'accepted',seq:this.seq,tools:this.tools,holds:this.holds,
        joins:this.seams,profile:this.profile,integration:this.observation.integration,
        pieces:this.meshes.map(m=>({id:m.id,faces:m.faces.length,tension:m.tension,contacts:m.contacts}))});
@@ -258,7 +260,8 @@ export class Workshop{
      return false;
    }
  }
- advance(pose,environment,command,progress,op,solve=stepCloth){
+ advance(...args){return immediate(this.advanceSteps(...args));}
+ *advanceSteps(pose,environment,command,progress,op,solve=stepCloth){
    this.seq++;
    if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
@@ -419,7 +422,7 @@ export class Workshop{
        anchorGoals.set(a,goal);
      }
    }
-   const integration=solve(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace});
+   const integration=yield* resultOf(solve(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace}));
    this.anchorGoals=anchorGoals;
    this.seams=this.seams.filter(s=>{
      if(!(s.forceEstimateN>s.strengthN))return true;
