@@ -29,3 +29,11 @@ test('asynchronous native contact solves and transport fallback use the same com
  assert.ok(Math.abs(native.displacement[0]-portable.displacement[0])<1e-10);
  assert.deepEqual([...fallback.displacement],[...portable.displacement]);
 });
+
+test('global energy force and a previously separated unilateral surface share the same constrained proposal',()=>{
+ const m={mass:Float64Array.from([1,1,1]),diag:Float64Array.from([1,1,1]),gradient:Float64Array.from([.03,0,0]),terms:[]};
+ const free=solveImplicitContactMetric([m],[],10);assert.ok(Math.abs(free.displacement[0]+.03)<1e-10);
+ const constrained=solveImplicitContactMetric([m],[{gradient:new Map([[0,v(1,0,0)]]),depth:-.01}],40);
+ assert.ok(constrained.remaining<=1e-8);
+ assert.ok(Math.abs(constrained.displacement[0]+.01)<1e-8);
+});

@@ -257,6 +257,17 @@ function contact(A,B,report,touch,witness){
  // through the previously achieved separation. Once open the usual
  // full barrier applies, including when the two pieces meet again.
  let target=a.r+b.r;
+ // A signed, previously exterior material point may already be
+ // compressed into part of its nominal thickness on the body. Preserve
+ // that measured separation instead of injecting the missing clearance
+ // again on every sweep of the same physical interval. A negative prior
+ // signed distance is never admitted by this rule; it requires actual
+ // placement/penetration correction.
+ const body=a.m.kinematicSurface?a:b.m.kinematicSurface?b:null;
+ if(toi===0&&body?.m.exteriorContactNormal){
+   const initial=n.dot(d)-n.dot(q);
+   if(initial>=0&&initial<target)target=initial;
+ }
  // A material edge shorter than nominal thickness cannot be stretched
  // to that thickness by self-contact. Locally connected features retain
  // their geometric clearance. Separate preloaded folds reopen like slits.
@@ -436,8 +447,8 @@ function pairs(a,b,edges,report){
    if(overlaps(slot.a,slot.b))contact(slot.a,slot.b,report,undefined,report.trial?slot:null);
  }
 }
-export function softContacts(meshes,constraints,dt,profile,trial,partition){
- const owners=[],report=diagnostics(dt);report.trial=trial;
+export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false){
+ const owners=[],report=diagnostics(dt);report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.
@@ -559,8 +570,8 @@ function capsulePrimitives(shape){
  }
  return primitives;
 }
-export function projectCapsules(m,shapes,inv,dt,touch){
- const report=diagnostics(dt);
+export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
+ const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
  report.workBoundJ=0;
  let o,edgesReady=false;
  for(const shape of shapes){
@@ -572,7 +583,7 @@ export function projectCapsules(m,shapes,inv,dt,touch){
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const {body,point,end,edge}=capsulePrimitives(shape);
    body.m.p[0]=a;body.m.p[1]=b;body.m.prev[0]=oldA;body.m.prev[1]=oldB;
-   body.m.id=shape.id;body.r=r;body.mu=o.mu;
+   body.m.id=shape.id;body.m.kinematicSurface=collectOnly;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
    for(const tri of candidates(o,'tris',shape.bounds)){
      if(sphere||touchesEndpoint(m,tri.ids,a,oldA,r+o.r+tol))contact(point,tri,report,touch);

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {responseAt,implicitContactCompliance,makeShell,authoredTube,shellEnergy,beginShell,solveShell,endShell} from '../web/textile_shell.js';
+import {responseAt,implicitContactCompliance,implicitContactMetric,implicitMaterialObjective,makeShell,authoredTube,shellEnergy,beginShell,solveShell,endShell} from '../web/textile_shell.js';
 import {mass,panel,V,pack,unpack,cut} from '../web/textile_mesh.js';
 import {stepCloth,constraints} from '../web/textile_physics.js';
 import {PRESETS} from '../web/textile_presets.js';
@@ -220,4 +220,15 @@ test('implicit contact metric has positive compliance bounded by actual inertial
    assert.ok(a[i].getComponent(j)>=q[i].getComponent(j));
  }
  assert.ok(q.some((v,i)=>v.x<s.inv[i]*.9));
+});
+
+test('global implicit material gradient differentiates the exact full nonlinear energy',()=>{
+ const m=swatch();m.integration={shell:'coupled-implicit'};const s=makeShell(m);
+ for(let i=0;i<m.p.length;i++){m.p[i].x*=1.12;m.p[i].y+=.006*Math.sin(i);m.p[i].z*=.93;}
+ beginShell(s,H);m.p[4].x+=.001;m.p[5].y-=.002;
+ const metric=implicitContactMetric(s,H,{gradient:true});
+ for(let i=0;i<m.p.length;i++)for(let j=0;j<3;j++){
+   const p=m.p[i],v=p.getComponent(j),h=1e-7;p.setComponent(j,v+h);const a=implicitMaterialObjective(s,H);p.setComponent(j,v-h);const b=implicitMaterialObjective(s,H);p.setComponent(j,v);
+   near((a-b)/(2*h),metric.gradient[3*i+j],1e-7);
+ }
 });

@@ -153,3 +153,15 @@ test('awaited contact suspends exactly one physical trial and matches synchronou
  await assert.rejects(stepClothAsync([b],[],[],[],{...options,contactSolver:async()=>{throw Error('neutral native interruption');}}),/neutral native interruption/);
  assert.deepEqual(b.p,before);assert.deepEqual(b.prev,previous);
 });
+test('preloaded exterior body contact preserves measured clearance without adding energy at rest',async()=>{
+ const {kinematicSurfaceContacts}=await import('../web/textile_contact.js');
+ const {bindExteriorContact}=await import('../web/textile_kinematic_surface.js');
+ const body={id:'body',p:[V(-.2,0,-.2),V(.2,0,-.2),V(0,0,.2)],faces:[[0,1,2]],sweepRevision:{},material:PRESETS.cotton,kinematicSurface:true};
+ body.prev=body.p.map(p=>p.clone());bindExteriorContact(body,(_,n)=>n.y<0?n.negate():n);
+ const m={id:'cloth',p:[V(0,.0001,0)],prev:[V(0,.0001,0)],faces:[],material:PRESETS.cotton};
+ const inv=()=>({inv:[1]});
+ assert.equal(kinematicSurfaceContacts([m],inv,body,1/45,{collectOnly:true}).witnesses.length,0);
+ m.p[0].y-=.00005;
+ const r=kinematicSurfaceContacts([m],inv,body,1/45,{collectOnly:true});
+ assert.ok(r.witnesses.length>0);assert.ok(Math.abs(r.witnesses[0].depth-.00005)<1e-10);
+});

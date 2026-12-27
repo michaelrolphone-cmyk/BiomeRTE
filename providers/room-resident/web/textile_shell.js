@@ -398,14 +398,14 @@ export function predictBending(s,dt,links,stiffness){
 // Gauss-Newton metric retains all material modes, their spatial
 // coupling, calibrated anisotropy and physical mass. It is a numerical
 // contact metric, not a new constitutive law or a penalty spring in cloth.
-export function implicitContactMetric(s,dt){
+export function implicitContactMetric(s,dt,{gradient=false}={}){
  const {m,r,inv}=s,C=r.membrane,rate=r.viscosity/dt,dt2=dt*dt,
-   mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),terms=[],e=zeros(),axes=triple(),rho={stress:zeros(),diagonal:zeros()};
- for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++)mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;
- function term(nodes,grads,tangent){
+   mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),axes=triple(),rho={stress:zeros(),diagonal:zeros()};
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ function term(nodes,grads,tangent,stress){
    const idx=[],G=[];
    for(let j=0;j<nodes.length;j++)if(inv[nodes[j]])for(let axis=0;axis<3;axis++){
-     idx.push(3*nodes[j]+axis);G.push(grads[j].map(v=>v.getComponent(axis)));
+     idx.push(3*nodes[j]+axis);G.push(grads[j].map(v=>v.getComponent(axis)));if(G0&&stress)for(let u=0;u<stress.length;u++)G0[idx.at(-1)]+=G.at(-1)[u]*stress[u];
    }
    if(!idx.length)return;
    for(let j=0;j<idx.length;j++){
@@ -421,13 +421,17 @@ export function implicitContactMetric(s,dt){
    for(let j=0;j<3;j++){
      const [a,b,c]=axes;a.copy(t.U).multiplyScalar(t.u[j]*t.iu);b.copy(t.W).multiplyScalar(t.v[j]*t.iv);c.copy(t.U).multiplyScalar(t.v[j]).addScaledVector(t.W,t.u[j]);grads.push(axes.map(v=>v.clone()));
    }
-   term(t.face,grads,C.map((row,u)=>row.map((v,j)=>dt2*t.A*((u===j?rho.diagonal[u]:v)+rate*v))));
+   term(t.face,grads,C.map((row,u)=>row.map((v,j)=>dt2*t.A*((u===j?rho.diagonal[u]:v)+rate*v))),G0?rho.stress.map((v,u)=>dt2*t.A*(v+rate*C[u].reduce((sum,c,j)=>sum+c*(e[j]-t.start[j]),0))):null);
  }
  for(const h of s.bends){
-   if(angle(s,h,m.p,true)==null)continue;
-   term([h.a,h.b,h.c,h.d],[[s.ga.clone()],[s.gb.clone()],[s.na.clone()],[s.nb.clone()]],[[dt2*h.k*(1+rate)]]);
+   const theta=angle(s,h,m.p,true);if(theta==null)continue;
+   term([h.a,h.b,h.c,h.d],[[s.ga.clone()],[s.gb.clone()],[s.na.clone()],[s.nb.clone()]],[[dt2*h.k*(1+rate)]],G0?[dt2*h.k*(wrap(theta-h.rest)+rate*wrap(theta-h.start))]:null);
  }
- return {mass,diag,terms};
+ return {mass,diag,terms,gradient:G0};
+}
+export function implicitMaterialObjective(s,dt){
+ if(!s.coupled)throw Error('Coupled material objective required');
+ return localImplicitObjective(s,{energyFaces:s.tris,energyHinges:s.bends},s.m.p.map((_,i)=>i),dt);
 }
 export function implicitContactCompliance(s,dt){
  const {diag}=implicitContactMetric(s,dt);return s.m.p.map((_,i)=>V(1/diag[3*i],1/diag[3*i+1],1/diag[3*i+2]));

@@ -5,9 +5,9 @@
 export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,trace){
  const started=performance.now();
  const offsets=[],n=metrics.reduce((sum,m)=>{offsets.push(sum);return sum+m.mass.length;},0),
-   mass=new Float64Array(n),diag=new Float64Array(n),terms=[];
+   mass=new Float64Array(n),diag=new Float64Array(n),linear=new Float64Array(n),terms=[];
  for(let j=0;j<metrics.length;j++){
-   const m=metrics[j],offset=offsets[j];mass.set(m.mass,offset);diag.set(m.diag,offset);
+   const m=metrics[j],offset=offsets[j];mass.set(m.mass,offset);diag.set(m.diag,offset);if(m.gradient)linear.set(m.gradient,offset);
    for(const t of m.terms)terms.push({...t,idx:t.idx.map(i=>i+offset)});
  }
  const constraints=[];
@@ -17,7 +17,7 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
      const k=3*i+a,w=v.getComponent(a);if(!w||!(diag[k]>0)||!Number.isFinite(diag[k]))continue;
      ids.push(k);g.push(w);effective+=w*w/diag[k];
    }
-   if(effective>0&&row.depth>0)constraints.push({ids,g,depth:row.depth,rho:1/effective,dual:0,row});
+   if(effective>0&&Number.isFinite(row.depth))constraints.push({ids,g,depth:row.depth,rho:1/effective,dual:0,row});
  }
  const x=new Float64Array(n),rhs=new Float64Array(n),r=new Float64Array(n),p=new Float64Array(n),z=new Float64Array(n),Ap=new Float64Array(n),pre=new Float64Array(n),active=[];
  // Assemble the same symmetric tangent once in sparse rows. Repeated
@@ -84,10 +84,10 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
  function meritStep(){
    for(let i=0;i<n;i++)direction[i]=x[i]-startX[i];
    baseApply(startX,Kx);baseApply(direction,Kd);
-   const linear=dot(direction,Kx),curvature=dot(direction,Kd);
+   const firstDerivative=dot(direction,Kx)+dot(direction,linear),curvature=dot(direction,Kd);
    const witnesses=constraints.map(row=>({row,at:row.dual+row.rho*(row.depth-jdot(row,startX)),travel:jdot(row,direction)}));
    const derivative=t=>{
-     let d=linear+t*curvature;
+     let d=firstDerivative+t*curvature;
      for(const q of witnesses)d-=q.travel*Math.max(0,q.at-t*q.row.rho*q.travel);
      return d;
    };
@@ -108,7 +108,7 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
    // has converged or no positive merit descent remains.
    let previousStep=Infinity;
    for(;;){
-     active.length=0;rhs.fill(0);pre.set(diag);startX.set(x);
+     active.length=0;for(let i=0;i<n;i++)rhs[i]=-linear[i];pre.set(diag);startX.set(x);
      for(const row of constraints){
        if(row.dual+row.rho*(row.depth-jdot(row,x))<=0)continue;
        active.push(row);const v=row.dual+row.rho*row.depth;
@@ -144,8 +144,12 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
      if(!(moved>tolerance)||moved>=previousStep&&step<=Math.sqrt(Number.EPSILON))break;
      previousStep=moved;
    }
-   remaining=0;
+   const priorRemaining=remaining;remaining=0;
    for(const row of constraints){const residual=row.depth-jdot(row,x);remaining=Math.max(remaining,residual);row.dual=Math.max(0,row.dual+row.rho*residual);}
+   // The augmented penalty is numerical, not a contact material
+   // stiffness. Increase it only when actual constraint residual
+   // reduction is inadequate; the hard inequality is unchanged.
+   if(remaining>tolerance&&remaining>.5*priorRemaining)for(const row of constraints)if(row.depth-jdot(row,x)>tolerance)row.rho*=2;
    trace?.({sweep,remaining,iterations,active:active.length,constraints:constraints.length,elapsedMs:performance.now()-started});
    if(remaining<=tolerance)break;
  }
