@@ -221,7 +221,8 @@ function group(parent,x=0,y=0,z=0,angle=0) {
   return g;
 }
 
-import {textileController} from './textile_view.js';
+import {textileReading} from './textile_physics.js';
+import {textileController,sceneSolver} from './textile_view.js';
 import {quiltController,authoredCollider,collisionShapes} from './room_fabric.js';
 export function buildBedroom(scene, renderer, {legacy=false,inventory=true,observerShadows=false}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
@@ -1282,14 +1283,35 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
   }
   const textiles=textileController(root,catalog,items);
   const quiltPhysics=quiltController(items.get('quilt').pivot,catalog,items);
+  // Include the rendered quilt and its trim in the same probe search
+  // as workshop panels without reparenting any of the original meshes.
+  const bedding=items.get('quilt').pivot;
+  bedding.traverse(o=>{if(o.isMesh)o.userData.textileId='quilt';});
+  const textileSensors={
+    traverseVisible(visit){
+      bedding.traverseVisible(visit);
+      textiles.layer.traverseVisible(visit);
+    },
+    readings(){
+      const sheet=quiltPhysics.sheet,shop=textiles.shop;
+      const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
+      return [...(sheet?[reading(sheet.mesh,sheet.integration)]:[]),
+        ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
+    }
+  };
   function update(state,clock,body=null,authoritative=false) {
     placeObjects(state.objects);
     const wall=typeof clock==='object'?clock.wall:undefined;
     // Both cloth consumers need the same solved pose within this tick.
     let pose;
-    const sample=state.textiles&&body?()=>pose??=body():body;
-    quiltPhysics.update(state,sample,authoritative,wall);
-    textiles.update(state,sample,authoritative,wall);
+    const sample=body?()=>pose??=body():null;
+    let advanced=false;
+    const withSheet=advance=>{
+      advanced=true;
+      quiltPhysics.update(state,sample,authoritative,wall,advance);
+    };
+    textiles.update(state,sample,authoritative,wall,withSheet);
+    if(!advanced)withSheet((...args)=>sceneSolver(pose)(...args));
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
@@ -1352,7 +1374,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,withObserverShadows,
+  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }
