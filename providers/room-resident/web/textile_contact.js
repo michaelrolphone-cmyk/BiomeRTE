@@ -166,7 +166,15 @@ function sweep(A,B,trial,witness){
      const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
      if(body?.m.exteriorContactNormal){
        const outward=body.m.exteriorContactNormal(body===aa?A.ids:B.ids,t,n);
-       if(outward&&n.dot(outward)*(body===aa?-1:1)<0)n.copy(outward).multiplyScalar(body===aa?-1:1);
+       if(outward&&n.dot(outward)*(body===aa?-1:1)<0){
+         // A finite closest-feature vector is a valid exterior contact
+         // direction on a concave edge, even when it points opposite an
+         // averaged incident normal. Reverse it only with actual signed
+         // body-interior evidence, not the average normal alone.
+         const cloth=V();
+         for(let i=0;i<4;i++)if((i<split?aa:bb)!==body)cloth.addScaledVector(now[i],Math.abs(w[i]));
+         if(!body.m.insideContactPoint||body.m.insideContactPoint(cloth,t))n.copy(outward).multiplyScalar(body===aa?-1:1);
+       }
      }
    }
    if(!witness&&trial&&iter===0&&gap<=skin+tol){
@@ -279,12 +287,12 @@ function contact(A,B,report,touch,witness){
    target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
  }
  const depth=target-n.dot(d);
- if(depth<=0)return;
+ if(depth<=0&&!(report.collectOnly&&report.collectActive&&toi>=0))return;
  if(report.collectOnly){
    if(toi>=0){
      const bodyTravel=V();
      for(let i=0;i<4;i++)if((i<A.ids.length?a:b).m.kinematicSurface)bodyTravel.addScaledVector(travel[i],w[i]);
-     report.witnesses.push({a:a.m,b:b.m,aIds:A.ids.slice(),bIds:B.ids.slice(),weights:w.slice(),normal:n.clone(),depth,toi,bodyTravel});
+     report.witnesses.push({a:a.m,b:b.m,aIds:A.ids.slice(),bIds:B.ids.slice(),weights:w.slice(),normal:n.clone(),depth,toi,bodyTravel,initialSeparation:n.dot(d)-n.dot(q),target});
    }
    return;
  }
@@ -486,8 +494,8 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition,colle
 // is moved by the cloth reaction, and no unrelated body self-pairs are
 // evaluated. Both directions of vertex-face contact are required to catch
 // a body edge or small feature entering an otherwise clear cloth face.
-export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false}={}){
- const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
+export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false,collectActive=false}={}){
+ const report=diagnostics(dt);report.collectOnly=collectOnly;report.collectActive=collectActive;report.witnesses=[];
  if(!body.faces.length||!meshes.length)return report;
  const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
  if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}

@@ -110,7 +110,7 @@ test('actual kinematic body exterior determines contact side for initially overl
  const {kinematicSurfaceContacts}=await import('../web/textile_contact.js');
  const {bindExteriorContact}=await import('../web/textile_kinematic_surface.js');
  const body={id:'body',p:[V(-.2,0,-.2),V(.2,0,-.2),V(0,0,.2)],faces:[[0,1,2]],sweepRevision:{},material:PRESETS.cotton,kinematicSurface:true};
- body.prev=body.p.map(p=>p.clone());bindExteriorContact(body,(_,n)=>n.y<0?n.negate():n);
+ body.prev=body.p.map(p=>p.clone());bindExteriorContact(body,(_,n)=>n.y<0?n.negate():n,q=>q.y<0);
  const m=authoredPiece('cloth',PRESETS.cotton,[V(0,-.0001,0),V(.02,-.0001,0),V(0,-.0001,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
  m.prev=m.p.map(p=>p.clone());m.p.forEach(p=>p.y-=.002);
  const r=kinematicSurfaceContacts([m],()=>({inv:m.p.map(()=>1)}),body,1/45,{collectOnly:true});

@@ -2,6 +2,7 @@
 // existing continuous shell contact kernel.  Spatial admission clips only
 // the exact swept broad-phase bounds; no material sample is hidden.
 import {Box3,Vector3} from 'three';
+import {kinematicTriangleQuery} from './textile_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 
 export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=null){
@@ -59,7 +60,8 @@ export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=
 // mesh identifiers. Actual incident posed triangles determine its
 // normal, corrected for authored mirrored/open sections by the same
 // enrolled occupancy orientation used for static contact.
-export function bindExteriorContact(body,orient){
+export function bindExteriorContact(body,orient,inside){
+ body.insideContactPoint=inside;
  if(!body.contactIncident){
    body.contactIncident=body.p.map(()=>[]);
    for(const f of body.faces)for(const i of f)body.contactIncident[i].push(f);
@@ -86,4 +88,47 @@ export function bindExteriorContact(body,orient){
    return null;
  };
  return body;
+}
+
+// Investigate actual overlapping body interfaces by exact ray intersections
+// with the posed skin union. The first nonincident boundary along each
+// direction can distinguish entry from exit; do not use garment names.
+export function bodyUnionRayAudit(body,ids,t,orient){
+ const p=ids.map(i=>body.prev[i].clone().lerp(body.p[i],t)),center=p.reduce((q,v)=>q.add(v),V()).divideScalar(p.length);
+ const n=p.length===3?p[1].clone().sub(p[0]).cross(p[2].clone().sub(p[0])).normalize():body.exteriorContactNormal?.(ids,t);
+ if(!n?.lengthSq())return null;
+ const query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p),span=bounds.getSize(V()).length()+center.distanceTo(bounds.getCenter(V()));
+ function search(dir){
+   let nearest=null;
+   const end=center.clone().addScaledVector(dir,span),range=new Box3().setFromPoints([center,end]).expandByScalar(1e-10);
+   query(range,face=>{
+     if(ids.every(i=>face.includes(i)))return;
+     const pts=face.map(i=>body.prev[i].clone().lerp(body.p[i],t)),e=pts[1].clone().sub(pts[0]),f=pts[2].clone().sub(pts[0]),cross=V().crossVectors(dir,f),det=e.dot(cross);
+     if(Math.abs(det)<=Number.EPSILON*Math.sqrt(e.lengthSq()*cross.lengthSq()))return;
+     const q=center.clone().sub(pts[0]),u=q.dot(cross)/det;
+     if(u<-1e-10||u>1+1e-10)return;
+     const z=V().crossVectors(q,e),v=dir.dot(z)/det;if(v<-1e-10||u+v>1+1e-10)return;
+     const distance=f.dot(z)/det;if(!(distance>1e-8&&distance<span)||nearest&&distance>=nearest.distanceM)return;
+     const normal=orient(pts,e.cross(f).normalize());
+     nearest={distanceM:distance,dot:normal.dot(dir),face:face.slice()};
+   });
+   return nearest;
+ }
+ return [search(n),search(n.clone().negate())];
+}
+
+// Generalized oriented winding number of the complete, actual posed skin.
+// Unlike an occupancy raster this is evaluated from the authored surface.
+export function posedSkinWinding(body,q,t=1){
+ const a=V(),b=V(),c=V(),cross=V();let sum=0;
+ for(const face of body.faces){
+   const read=(v,i)=>v.copy(body.prev[i]).lerp(body.p[i],t).sub(q);
+   read(a,face[0]);read(b,face[1]);read(c,face[2]);
+   const A=a.length(),B=b.length(),C=c.length();
+   if(!A||!B||!C)continue;
+   const numerator=a.dot(cross.crossVectors(b,c));
+   const denominator=A*B*C+a.dot(b)*C+b.dot(c)*A+c.dot(a)*B;
+   sum+=2*Math.atan2(numerator,denominator);
+ }
+ return sum/(4*Math.PI);
 }
