@@ -105,6 +105,12 @@ function loadVertex(i,owner,k){
 }
 function sweep(A,B,trial,witness){
  const split=A.ids.length,aa=A.owner,bb=B.owner,skin=aa.r+bb.r;
+ // Streamed searches have no stable pair slot. Retain only witnesses
+ // already touching at t=0, using weak identity keys across refits.
+ if(!witness&&trial){
+   const hit=A.touching?.get(B);
+   if(hit?.trial===trial)witness=hit;
+ }
  if(witness&&witness.trial===trial&&witness.skip)return;
  // Exactly four vertices, either 1+3 or 2+2.
  loadVertex(0,aa,A.ids[0]);
@@ -148,6 +154,14 @@ function sweep(A,B,trial,witness){
      const sign=n.y||n.x||n.z;
      const positive=aa===bb?A.ids[0]>B.ids[0]:aa.m.id>bb.m.id;
      if(positive!==(sign>0))n.negate();
+   }
+   if(!witness&&trial&&iter===0&&gap<=skin+tol){
+     witness=A.touching?.get(B);
+     if(!witness){
+       witness={n:V(),w:[0,0,0,0]};
+       (A.touching??=new WeakMap()).set(B,witness);
+     }
+     witness.trial=trial;
    }
    if(witness&&iter===0){
      witness.skip=false;witness.gap=gap;witness.n.copy(n);
@@ -389,18 +403,17 @@ function pairs(a,b,edges,report){
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition){
  const owners=[],report=diagnostics(dt);report.trial=trial;
+ // A high-resolution moving surface can invalidate tens of thousands
+ // of slots per projection. Stream exact BVH queries for this coupled
+ // solve instead. The threshold changes storage only, never pair count.
+ // An isolated unseamed drape benefits from coherent lists, except for
+ // small standalone panels which cost less to traverse directly.
+ const stream=(!!trial&&meshes.some(m=>m.faces.length>=1024))||
+   (!trial&&!partition&&meshes.length===1&&meshes[0].faces.length<128);
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
    o.neighbors=neighbors;
-   // Small isolated panels use only two scans per solve. Maintaining
-   // candidate slots there cost more than the two exact traversals.
-   const stream=!trial&&!partition&&meshes.length===1&&o.tris.length<128;
    refitSurface(o,stream);
-   if(stream){
-     if(profile){profile.orderedPairs++;profile.candidatePairs++;}
-     collect(o,o,true,null,report);
-     return report;
-   }
    owners.push(o);
  }
  for(let i=0;i<owners.length;i++){
@@ -410,9 +423,13 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition){
      // Do not solve internal pairs twice when coupling two clocks.
      if(partition&&partition.has(a.m)===partition.has(b.m))continue;
      if(profile)profile.orderedPairs++;
-     if(i!==j&&a.fullSurface&&b.fullSurface&&!overlaps(a.triTree.cover,b.triTree.cover))continue;
+     if(i!==j&&a.fullSurface&&b.fullSurface){
+       const x=a.triTree,y=b.triTree;
+       if(!overlaps(stream?x:x.cover,stream?y:y.cover))continue;
+     }
      if(profile)profile.candidatePairs++;
-     pairs(a,b,i<=j,report);
+     if(stream)collect(a,b,i<=j,null,report);
+     else pairs(a,b,i<=j,report);
    }
  }
  return report;

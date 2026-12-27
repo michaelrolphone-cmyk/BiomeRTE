@@ -87,3 +87,26 @@ test('capsule projection on a second mesh cannot overwrite the first mesh broad 
  assert.equal(solve([probe,a],{}).vertexFace,1);
  near(probe.p[0].y,.002);
 });
+
+test('streamed dense traversal rechecks trial motion and can return to sparse contact',()=>{
+ const face=plane(),q=body('probe',[V(0,.003,0)]);
+ // A distant high-resolution owner changes only the storage path.
+ const far=plane();far.id='far';
+ for(const v of [...far.p,...far.prev])v.x+=10;
+ far.faces=Array.from({length:1024},()=>[0,1,2]);
+ assert.equal(solve([q,face],{}).vertexFace,0);
+ for(const [start,end] of [[.0018,.0016],[.003,.001],[.003,.0031],[-.003,-.001]]){
+   const trial={};
+   q.prev[0].y=start;
+   for(let pass=0;pass<3;pass++){
+     q.p[0].set(0,end,0);
+     const fresh=body('probe',[V(0,start,0)]);fresh.p[0].y=end;
+     const expected=solve([fresh,plane()],{});
+     const r=solve([q,face,far],pass?trial:undefined);
+     assert.deepEqual(q.p,fresh.p);
+     assert.equal(r.normalImpulseNs,expected.normalImpulseNs);
+   }
+ }
+ q.prev[0].y=q.p[0].y=.001;
+ assert.equal(solve([q,face],{}).vertexFace,1);
+});
