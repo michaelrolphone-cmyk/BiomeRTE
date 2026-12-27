@@ -842,6 +842,9 @@ class World:
     def persist(self):
         import resident_experience
         resident_experience.flush(self.db,self.s)
+        # Local append-only data collection is independent of action/learning.
+        import motion_dataset
+        motion_dataset.collect_safely(self.db,self.s)
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(motor_catalog.state_for_storage(self.db,self.s),allow_nan=False),))
 
     def app_online(self,now):
@@ -1393,6 +1396,8 @@ class World:
             if a['action']=='phone': tasks.learn(s.get('phoneTask'),self.vault,now)
             s['turns']+=1
             effects.start(self,a,now)
+            import motion_dataset
+            motion_dataset.admit(self.db,a,d,s,now,nova_origin)
             if a.get('fabricOperation') or a.get('textileOperation'):
                 import native_motion_evidence
                 native_motion_evidence.coupled_boundary(self,a,'before')
@@ -1693,6 +1698,8 @@ class World:
         if a.get('manualRoomCommand'):
             import sensenova_manual
             sensenova_manual.record_completion(self,a,now,error)
+        import motion_dataset
+        motion_dataset.finish(self.db,a,s.get('lastOutcome'),s,now,error)
         if not a.get('manualRoomCommand') and not pending_android and self.review_after_activity:
             self.review_after_activity=False
             purpose.restore(self)

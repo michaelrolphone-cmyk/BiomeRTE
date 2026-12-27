@@ -1290,7 +1290,10 @@ class Handler(BaseHTTPRequestHandler):
                                                    for c in service.cameras())
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
-                if role=='owner': state['motionLearning']=dict(getattr(service,'motion_learning',{}))
+                if role=='owner':
+                    state['motionLearning']=dict(getattr(service,'motion_learning',{}))
+                    import motion_dataset
+                    with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
                 if role=='owner': state['portraitVersions']=[{'digest':v['digest'],'label':v['label']} for v in service.portrait_versions]
                 state.update(snapshotAt=now,portraitDigest=service.portrait,bpmn=service.cycle.phase if service.cycle else None,brain=service.brain,rig=service.rig,screen=bool(service.display(now)),
