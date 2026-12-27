@@ -167,7 +167,7 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
    for(const link of elastic)sum+=elasticWork(link);
    return sum;
  }
- const report={substeps:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
+ const report={substeps:0,iterationRetries:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
@@ -176,14 +176,39 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
    const h=(to-from)*dt;
    for(const shell of shells)checkpoint(shell,level);
    const start=checkWork?total():0;
-   const work=advance(meshes,interpolateCapsules(shapes,from,to),seams,handles,{dt:h,passes,gravity});
+   const trialShapes=interpolateCapsules(shapes,from,to);
+   const work=advance(meshes,trialShapes,seams,handles,{dt:h,passes,gravity});
    const gain=checkWork?total()-start-work:
      (shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))?0:NaN);
    if((!Number.isFinite(gain)||gain>1e-8*(to-from))&&level<7){
      for(const shell of shells)restore(shell,level);
      report.retries++;
      const middle=(from+to)/2;
+     const {substeps,workBoundJ,unresolvedJ}=report;
      interval(from,middle,level+1);interval(middle,to,level+1);
+     // Resolving an existing overlap in a shorter time can *increase*
+     // kinetic energy as 1/h². If that happened, return to the coarser
+     // interval and converge the constraints further before accepting
+     // the lower-residual solution. Keep identical swept endpoints.
+     if(Number.isFinite(gain)&&report.unresolvedJ-unresolvedJ>gain){
+       let best=gain,bestPasses=passes,last=passes,extraWork;
+       for(const n of [2*passes,4*passes]){
+         for(const shell of shells)restore(shell,level);
+         report.iterationRetries++;
+         extraWork=advance(meshes,trialShapes,seams,handles,{dt:h,passes:n,gravity});
+         const error=total()-start-extraWork;
+         last=n;
+         if(Number.isFinite(error)&&error<best){best=error;bestPasses=n;}
+         if(best<=1e-8*(to-from))break;
+       }
+       if(last!==bestPasses){
+         for(const shell of shells)restore(shell,level);
+         extraWork=advance(meshes,trialShapes,seams,handles,{dt:h,passes:bestPasses,gravity});
+       }
+       report.workBoundJ=workBoundJ+extraWork;
+       report.unresolvedJ=unresolvedJ+Math.max(0,best);
+       report.substeps=substeps+1;
+     }
    }else{
      if(!Number.isFinite(gain)){
        for(const shell of shells)restore(shell,level);

@@ -8,7 +8,7 @@ import {PRESETS} from '../web/textile_presets.js';
 import {textileController} from '../web/textile_view.js';
 import {wardrobeMaterial} from '../web/garments.js';
 import {Workshop} from '../web/textile_shop.js';
-import {H,box} from '../web/room_fabric.js';
+import {H,box,capsule} from '../web/room_fabric.js';
 
 const near=(a,b,tol=1e-10)=>assert.ok(Math.abs(a-b)<tol, a+' expected '+b);
 const swatch=(material=PRESETS.jersey,y=.15)=>panel({id:'cloth-1',width:.16,length:.12,pitch:.04,center:[0,y,0],material});
@@ -191,4 +191,21 @@ test('a needle moving above two panels does not launch them off the table',()=>{
    for(const m of shop.meshes)assert.ok(m.p.every(p=>p.y>.0089&&Math.abs(p.z)<.073));
  }
  assert.ok(shop.act(shop.tools[0],1,[]));assert.equal(shop.seams.length,1);
+});
+test('refining an existing rail contact does not launch a fine swatch',()=>{
+ const dt=1/180;
+ for(const xs of [[0],[-.055,.055]]){
+   const m=panel({material:PRESETS.jersey,id:'swatch',width:.24,length:.16,pitch:.02,center:[0,.095,0]});
+   const rails=xs.map(x=>capsule('rail'+x,V(x,.04,-.12),V(x,.04,.12),.03));
+   const s=constraints(m),initial=shellEnergy(s,dt).totalJ;
+   let retries=0;
+   for(let i=0;i<22;i++){
+     const report=stepCloth([m],rails,[],[],{dt});
+     retries+=report.iterationRetries;
+     assert.ok(shellEnergy(s,m.stepSeconds).totalJ<=initial+1e-8);
+     assert.ok(m.tension<.04);
+   }
+   assert.ok(retries>0);
+   assert.ok(Math.max(...m.p.map(p=>p.y))<.095);
+ }
 });
