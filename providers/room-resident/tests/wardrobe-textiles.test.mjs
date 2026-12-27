@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Matrix4,Vector3} from 'three';
+import {Matrix4,Vector3,Mesh,BoxGeometry} from 'three';
 import {authoredPiece,fitPiece,ringPattern,sewEdge,worldSurfaces,wardrobeSolver} from '../web/wardrobe_textiles.js';
+import {garmentBarrier} from '../web/garments.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,stepCloth} from '../web/textile_physics.js';
 import {shellEnergy} from '../web/textile_shell.js';
@@ -125,4 +126,20 @@ test('sewn extensions follow their parent cloth through both sides of the materi
  assert.ok(report.checked);
  assert.ok(links.some(h=>h.forceEstimateN>0));
  assert.ok(liner.m.p.reduce((s,p)=>s+p.x,0)>before);
+});
+
+test('first wear uses posed skin metres on both fresh and cached occupancy grids',()=>{
+ const o=new Mesh(new BoxGeometry(.12,.08,.05,5,4,3));
+ const source=o.geometry.attributes.position.array.slice(),item={o,source,k:'Surface'};
+ const n=source.length/3,B=new Float32Array(n*12);
+ const barrier=garmentBarrier({fabric:{B,base:[[item,n]]},list:[item]});
+ for(const dx of [.013,.013,-.072]){
+   for(let i=0;i<n;i++)for(let d=0;d<3;d++)
+     B[12*i+d]=(source[i*3+d]+(d===0?dx:0))/.0024;
+   barrier.prepare();
+   const rest=new Vector3(.06,.02,.03),m={p:[rest.clone()],prev:[new Vector3()]};
+   barrier.place(m);
+   assert.ok(m.p[0].distanceTo(rest.add(new Vector3(dx,0,0)))<1e-7);
+   assert.deepEqual(m.p,m.prev);
+ }
 });

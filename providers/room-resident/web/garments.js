@@ -1457,6 +1457,9 @@ export function garmentBarrier(sim){
   // search. No correspondence or body attachment survives this operation.
   let bindGrid;
   solve.place=m=>{
+    // build() rasterizes xyz in place. The accepted packed geometry is
+    // retained in metres in previous, also on a cache hit.
+    const posed=previous;
     const pitch=.05;
     const key=(x,y,z)=>x+4096*(y+4096*z);
     if(!bindGrid){
@@ -1483,7 +1486,7 @@ export function garmentBarrier(sim){
           const d=(p.x-row.a)**2+(p.y-row.b)**2+(p.z-row.c)**2;
           const weight=1/(d+.0001)**2,j=row.index;
           sum+=weight;
-          dx+=weight*(xyz[j]-row.a);dy+=weight*(xyz[j+1]-row.b);dz+=weight*(xyz[j+2]-row.c);
+          dx+=weight*(posed[j]-row.a);dy+=weight*(posed[j+1]-row.b);dz+=weight*(posed[j+2]-row.c);
         }
       }
       if(sum){p.x+=dx/sum;p.y+=dy/sum;p.z+=dz/sum;}

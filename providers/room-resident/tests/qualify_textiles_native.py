@@ -109,6 +109,10 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     x,y,z=joints['Spine']
                     textiles.supply(s,dict(kind='fit',id=key,anchoring=True))
                     assert issue('take_textile',key,point=ref['uv'],hand='right')
+                    # Lift the seam clear of both fresh cut edges before
+                    # translating the two-layer assembly across the table.
+                    px,py,pz=s['textiles']['holds']['right']['at']
+                    assert issue('move_textile',key,destination=[px,py+.075,pz])
                     assert issue('move_textile',key,destination=[x+.04,y+.04,z-.14])
                     # Only this test chooses a fitting goal. Body posture can
                     # change during the move, so remeasure the *same* point
