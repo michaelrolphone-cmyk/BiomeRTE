@@ -191,7 +191,9 @@ const holding='Holding fabric. Release to let it settle.';
 const checking='Checking for fabric…';
 export function mountFit(api,getState,getLens){
   const plane=$('#fabric-plane'),pin=$('#fabric-pin'),button=$('#fabric-toggle');
-  const hint=$('#fabric-status'),dermisButton=$('#dermis-toggle'),contrastButton=$('#dermis-contrast');
+  const hint=$('#fabric-status'),dermisButton=$('#dermis-toggle'),contrastButton=$('#dermis-contrast'),strengthInput=$('#dermis-strength');
+  let strength=1;
+  strengthInput.onchange=()=>{const value=Number(strengthInput.value);if(!Number.isFinite(value)||value<=0){strengthInput.value=String(strength);return;}finish('Grip strength '+value+'×; choose skin to apply.');strength=value;};
   let tool='fabric',contrast=false,contrastObserver=null,contrastTouched=false;
   const instruction=()=>tool==='dermis'?'Hold exposed skin; drag up to pull, down to press. Release to settle.':promptText;
   const waitingText=()=>tool==='dermis'?'Checking the actual tissue surface…':checking;
@@ -227,7 +229,7 @@ export function mountFit(api,getState,getLens){
   function dispatch(phase){
     const {id,x,y}=active;
     if(gapTimer&&phase==='move')return;
-    const kind=active.tool==='dermis'?{tool:'dermis'}:{};
+    const kind=active.tool==='dermis'?{tool:'dermis',...(phase==='start'?{strength:active.strength}:{})}:{};
     if(active.observer)send({id,x,y,phase,observer:active.observer,...kind,
       ...(phase==='start'&&active.pose?{pose:active.pose}:{})});
     else return local?.({id,x,y,phase,...kind,pointerType:active.pointerType});
@@ -281,7 +283,7 @@ export function mountFit(api,getState,getLens){
     if(!point){hint.textContent=tool==='dermis'?'Choose a visible skin surface.':missed;return}
     plane.setPointerCapture(e.pointerId);
     active={...point,observer,pose,id:gestureId(),pointer:e.pointerId,pointerType:e.pointerType,
-      outfit:renderedOutfit(getState()),tool};
+      outfit:renderedOutfit(getState()),tool,strength};
     pin.classList.remove('held');pin.hidden=false;
     hint.textContent=waitingText();
     const hit=dispatch('start');

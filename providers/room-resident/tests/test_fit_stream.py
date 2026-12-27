@@ -118,7 +118,11 @@ class WardrobeStream(unittest.TestCase):
         r.handle_fabric(dict(contrast,enabled=False))
         self.assertNotIn('dermisContrast',r.observer)
         with patch.object(r.world.fit,'cancel') as cancel, patch.object(r.world.fit,'release') as release:
-            r.handle_fabric(dict(self.start,tool='dermis'))
+            for bad in [0,-1,float('inf'),float('nan'),True,'4']:
+                self.assertRaises(ValueError,r.handle_fabric,dict(self.start,tool='dermis',strength=bad))
+            r.handle_fabric(dict(self.start,tool='dermis',strength=4))
+            self.assertEqual(r.fabric[0]['strength'],4)
+            self.assertRaises(ValueError,r.handle_fabric,dict(self.move,tool='dermis',strength=4))
             cancel.assert_not_called()
             release.assert_not_called()
             ack=dict(id=self.start['id'],seq=1,hit=True,dermis={'normalMm':2.4,'sites':16})

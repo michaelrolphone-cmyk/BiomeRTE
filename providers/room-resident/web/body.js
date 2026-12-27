@@ -1086,7 +1086,9 @@ async function bindPortrait(gltf,physics,kit){
   }
   if(face.material.map)face.material.map.anisotropy=4;
   const facial=await kit.createRoomFace?.({model,sim,list});
-  const dermis=ownerDermisGrip(sim),inspectDermis=dermisInspection(model,list);
+  let refinedDermis=null;
+  model.traverse(o=>{if(o.isMesh&&o.material?.name==='Silk face.png')refinedDermis=o;});
+  const dermis=ownerDermisGrip(sim,refinedDermis),inspectDermis=dermisInspection(model,list);
   const groomPoint=createGroomPoint(sim);
   const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
@@ -1313,7 +1315,9 @@ async function bindPortrait(gltf,physics,kit){
       sim.deform(true,coat);
       settleHair?.(hairState,dt,reset,physicalModelMatrix);
       const look=detail?{...state,expression:'Rest',expressionStrength:1,faceChannels:channels}:state;
+      dermis.beforeFace();
       facial?.apply(look,time);
+      dermis.afterFace();
       if(detail&&kit.sampleRoomFace){
         const sampled=kit.sampleRoomFace(look).values;
         for(const key of Object.keys(channels))if(Number.isFinite(sampled[key]))readings[key]=sampled[key];

@@ -65,6 +65,18 @@ async function run(){
  const jointChange=Math.max(...Object.keys(joints).map(k=>Math.hypot(...joints[k].map((n,i)=>n-finalJoints[k][i]))))*1000;
  // The resident frame remains fixed aside from ordinary native micro-motion.
  expect(jointChange<3,'The actor moved rather than tissue: '+jointChange);
+
+ const gains=[];
+ for(const strength of [1,4]){
+   const command={...pick,id:'gain-'+strength,phase:'start',strength};
+   expect(body.dermis(command,camera,scene),'Could not pick tissue for multiplier test');
+   body.dermis({...command,phase:'move',y:pick.y+0.003},camera,scene);
+   await step(20);
+   gains.push(body.dermisEvidence()?.dermis.normalMm);
+   body.dermis({...command,phase:'end'},camera,scene);
+   await step(50);
+ }
+ expect(gains[0]>.05&&gains[1]>gains[0]*1.4,'Native load multiplier failed: '+JSON.stringify(gains));
  // Obstruction at the real picked point cannot access hidden dermis.
  ray.setFromCamera({x:pick.x,y:pick.y},camera);
  const blocker=new T.Mesh(new T.SphereGeometry(.025,12,12),new T.MeshStandardMaterial({color:0x008000}));
@@ -87,6 +99,6 @@ async function run(){
  }
  expect(changed>500,'Skin contrast did not change live lit geometry: '+changed);
  expect(restored===0,'Normal inspection-off frame changed: '+restored);
- report({ok:true,pull:pull.dermis,push:push.dermis,pullMesh,pushMesh,recovery,jointChange,changed,restored});
+ report({ok:true,gains,pull:pull.dermis,push:push.dermis,pullMesh,pushMesh,recovery,jointChange,changed,restored});
 }
 run().catch(e=>report({ok:false,error:String(e.stack||e)}));

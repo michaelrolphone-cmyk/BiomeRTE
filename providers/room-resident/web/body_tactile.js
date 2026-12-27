@@ -404,7 +404,7 @@ export function measureTactile(sim,joints=sim?.joints,modelParent=sim?.root?.par
 // not a vertex edit or a pose override. Native Mechanics.step still performs
 // muscle/fat/dermis coupling, limits, damping and the ordinary surface map.
 const tissueClamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-export function ownerDermisGrip(sim){
+export function ownerDermisGrip(sim,refinedFace){
   const enrolled=new Map(sim.list.filter(it=>it.dermal&&it.map?.ix&&it.map?.w).map(it=>[it.o,it]));
   const join=new Map(),site=(i)=>v().fromArray(sim.sites,21*i);
   for(let k=0;k<(sim.dermis?.join?.length||0);k+=2){
@@ -413,6 +413,21 @@ export function ownerDermisGrip(sim){
     join.get(a).push(b);join.get(b).push(a);
   }
   let held=null,settling=null,lastTime=performance.now(),restFrames=0;
+  // The refined private facial mesh is a separate expression renderer, but
+  // its authored vertex order shares the original expression surface's
+  // outer-tissue map. Do not change either pack or its normal expression,
+  // oral-contact, chin and gravity-dependent Dermis31 deformation.
+  const original=sim.list.find(it=>it.id==='Surface_Expression|0'&&it.dermal&&it.map?.ix);
+  const face=refinedFace&&original&&bindRefinedFace(refinedFace,original,sim);
+  if(face)enrolled.set(refinedFace,{o:refinedFace,map:original.map,face:true});
+  const dynamic=['u','v','a','shear','svel'];
+  let shadow=null,faceRest=0;
+  function startShadow(){
+    if(shadow)return;
+    shadow=Object.fromEntries(dynamic.map(k=>[k,sim[k].slice()]));
+    faceRest=0;
+  }
+
   function patch(seeds,radius){
     // Material adjacency, including real authored seams, gives a local
     // pressure footprint without coupling close but unrelated surfaces.
@@ -440,6 +455,16 @@ export function ownerDermisGrip(sim){
   }
   const nativeStep=sim.step.bind(sim);
   sim.step=function(h){
+    if(shadow){
+      // Evolve an unloaded comparison through exactly the same native
+      // muscle/fat/dermis integrator and current anatomical drive. The
+      // difference isolates only owner's external load, including elastic
+      // transfer to adjacent sites, without double-counting expressions,
+      // inertial motion, gravity or overwriting the native face rig.
+      const live=Object.fromEntries(dynamic.map(k=>[k,sim[k]]));
+      try{for(const k of dynamic)sim[k]=shadow[k];nativeStep(h);}
+      finally{for(const k of dynamic)sim[k]=live[k];}
+    }
     if(held){
       for(const a of held.patch){
         // The built-in integrator represents outer tissue displacement in
@@ -466,10 +491,12 @@ export function ownerDermisGrip(sim){
       if(held?.id!==command.id)return false;
       // Up is traction along the picked outward normal, down is pressure
       // into it. Scale CSS-screen distance at the *same* surface depth.
-      held.normal=(command.y-held.y)*held.unitsPerNDC;
+      held.normal=((command.y-held.y)*held.unitsPerNDC)*held.strength;
       return true;
     }
     if(command.phase!=='start')return false;
+    const strength=command.strength??1;
+    if(!Number.isFinite(strength)||strength<=0)return false;
     drop();
     const meshes=[];
     scene.traverseVisible(o=>{
@@ -508,13 +535,14 @@ export function ownerDermisGrip(sim){
     if(!(viewHalf>0))return false;
     const footprint=patch(seeds,.018/(UNIT*scale));
     if(!footprint.length)return false;
+    if(item.face)startShadow();
     const picked=[...weights].map(([id,weight])=>({index:id*3+2,weight,baseline:sim.u[id*3+2]}));
     held={id:command.id,seq:command.seq,y:command.y,normal:0,unitsPerNDC:viewHalf/(scale*UNIT),
-      scale,patch:footprint,picked};
+      scale,patch:footprint,picked,face:!!item.face,strength};
     settling=null;restFrames=0;
     return true;
   }
-  function awake(){return !!(held||settling);}
+  function awake(){return !!(held||settling||shadow);}
   function checkSettling(){
     if(held||!settling)return;
     // Continue normal physical integration after release until the loaded
@@ -525,8 +553,18 @@ export function ownerDermisGrip(sim){
   }
   function frameTime(elapsed,dt,reset){
     const now=performance.now(),wall=(now-lastTime)*.001;lastTime=now;
-    if(reset&&held)drop();
+    if(reset){if(held)drop();shadow=null;faceRest=0;}
     checkSettling();
+    if(shadow&&!held?.face){
+      let d=0,speed=0;
+      for(const id of face.sites){
+        const k=id*3+2;
+        d=Math.max(d,Math.abs(sim.u[k]-shadow.u[k]));
+        speed=Math.max(speed,Math.abs(sim.v[k]-shadow.v[k]));
+      }
+      if(d<.012&&speed<.018)faceRest++;else faceRest=0;
+      if(faceRest>8)shadow=null;
+    }
     return !elapsed&&awake()?Math.max(dt,tissueClamp(wall,1/240,1/30)):dt;
   }
   function evidence(){
@@ -536,7 +574,54 @@ export function ownerDermisGrip(sim){
     const mm=picked.reduce((sum,a)=>sum+a.weight*(sim.u[a.index]-a.baseline),0)/weight*UNIT*scale*1000;
     return {id,seq,hit:true,dermis:{normalMm:mm,sites:held.patch.length}};
   }
-  return {input,awake,frameTime,evidence,get held(){return !!held}};
+  return {input,awake,frameTime,evidence,
+    beforeFace(){face?.restore();},
+    afterFace(){if(shadow)face?.apply(shadow.u);},
+    get held(){return !!held}};
+}
+
+// Transfer the continuously integrated native outer-tissue displacement
+// into the separately refined face. Only enroll packs which retain the
+// originating vertex order, verified against the actual rest surface.
+// The face stores native design-space coordinates (one unit = 2.4 mm);
+// native mapped displacements are expressed in metres at this scale.
+function bindRefinedFace(mesh,original,sim){
+  const geo=mesh.geometry,pos=geo.attributes.position,norm=geo.attributes.normal;
+  const source=original.source,map=original.map;
+  if(!pos||!norm||!source||pos.count*3!==source.length||map.ix.length!==pos.count*4)return null;
+  let close=0;const sites=new Set();
+  for(let i=0;i<pos.count;i++){
+    const d=Math.hypot(pos.getX(i)-source[i*3]/UNIT,pos.getY(i)-source[i*3+1]/UNIT,pos.getZ(i)-source[i*3+2]/UNIT);
+    if(d<6.5)close++;
+    for(let k=0;k<4;k++){
+      const slot=map.ix[4*i+k],id=Math.floor(slot/3);
+      if(slot%3!==2||id>=sim.n||sim.skel.bones[sim.sites[id*21+13]]?.name!=='Head')return null;
+      if(map.w[4*i+k])sites.add(id);
+    }
+  }
+  if(close/pos.count<.9||!sites.size)return null;
+  const base=pos.array.slice(),baseNormals=norm.array.slice(),ix=map.ix,w=map.w;
+  let active=false;
+  function restore(){
+    if(!active)return;
+    pos.array.set(base);norm.array.set(baseNormals);
+    pos.needsUpdate=norm.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;active=false;
+  }
+  function apply(unloaded){
+    base.set(pos.array);baseNormals.set(norm.array);
+    const a=pos.array,m=map.amp/255,S=sim.sites;
+    for(let i=0;i<pos.count;i++){
+      let x=0,y=0,z=0;
+      for(let j=0;j<4;j++){
+        const k=4*i+j,id=Math.floor(ix[k]/3),q=id*21;
+        const d=(sim.u[id*3+2]-unloaded[id*3+2])*m*w[k];
+        x+=S[q+3]*d;y+=S[q+4]*d;z+=S[q+5]*d;
+      }
+      a[3*i]+=x;a[3*i+1]+=y;a[3*i+2]+=z;
+    }
+    pos.needsUpdate=true;geo.computeVertexNormals();geo.boundingBox=geo.boundingSphere=null;active=true;
+  }
+  return {restore,apply,sites};
 }
 
 // A view-only curve on real lit skin. This uniform is zero for every
@@ -544,13 +629,18 @@ export function ownerDermisGrip(sim){
 // parameter is modified and the original skin shader still supplies the
 // actual normal, cast shadows, material and illumination.
 export function dermisInspection(model,list){
-  const materials=new Set();
+  // Owner selected body-only inspection: head and face retain their
+  // authored shading. Exclude any shared facial material as well.
+  const materials=new Set(),excluded=new Set();
   for(const item of list){
-    if(item.dermal&&item.map?.ix)for(const m of [].concat(item.o.material||[]))materials.add(m);
+    if(!item.dermal||!item.map?.ix)continue;
+    const target=/^Surface_(Head|Expression)\|/.test(item.id)?excluded:materials;
+    for(const m of [].concat(item.o.material||[]))target.add(m);
   }
   model.traverse(o=>{
-    if(o.isMesh&&o.material?.name==='Silk face.png')materials.add(o.material);
+    if(o.isMesh&&o.material?.name==='Silk face.png')excluded.add(o.material);
   });
+  for(const m of excluded)materials.delete(m);
   const slots=[];
   for(const mat of materials){
     if(!mat?.isMeshStandardMaterial&&!mat?.isMeshPhysicalMaterial&&!mat?.isMeshPhongMaterial)continue;

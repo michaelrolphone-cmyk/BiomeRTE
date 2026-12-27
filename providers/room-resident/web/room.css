@@ -503,3 +503,5 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 
 /* The additional skin inspection controls stay in the persistent toolbar. */
 @media(max-width:620px){header:has(#dermis-toggle){flex-wrap:wrap}#silk-tools{max-width:100%;flex-wrap:wrap}#dermis-toggle,#dermis-contrast{flex:0 0 auto}}
+
+#dermis-load{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;font-size:12px}#dermis-strength{box-sizing:border-box;width:4.6em;padding:4px 5px;color:inherit;background:var(--panel);border:1px solid currentColor;border-radius:5px;font:inherit}

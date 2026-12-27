@@ -594,7 +594,12 @@ class Resident(LiveView):
             return
         fields={'phase','x','y','id','observer'}
         if cmd.get('tool')=='dermis':fields.add('tool')
-        if cmd.get('phase')=='start': fields.add('pose')
+        if cmd.get('phase')=='start':
+            fields.add('pose')
+            if cmd.get('tool')=='dermis' and 'strength' in cmd:
+                if type(cmd['strength']) not in (int,float) or not math.isfinite(cmd['strength']) or cmd['strength']<=0:
+                    raise ValueError('Invalid dermis load multiplier')
+                fields.add('strength')
         if (cmd.keys()!=fields
                 or cmd['phase'] not in ('start','move','end')
                 or current['id']!=cmd['observer']
