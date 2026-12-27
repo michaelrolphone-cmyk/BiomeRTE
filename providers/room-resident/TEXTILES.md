@@ -1,10 +1,12 @@
 # Fabric and sewing in The Room
 
+[Current qualification results and reproduction](#qualification-follow-up-on-pr-362)
+
 ## Using the workshop
 
 In an enrolled Room, open Wardrobe → Fabric & sewing supplies. Choose **Complete worktable**, select a material, dimensions, colour and pattern, then choose **Supply items**. Existing saves start with no extra furniture. Supply the complete table once and add individual pieces or tools as needed. A new table uses the same initial location. The **Sheet over mattress** option uses the mattress's current transform. It leaves the existing quilt in place.
 
-The **Inspect** menu lists every panel, tool and join by ID. Details include computed mass, topology, parent, stretch, contacts, article membership, holding hands, seam extension, available thread and tape readings. Owner **Fabric Grab** ray-picks the nearest visible mesh. Its temporary drag ends on release. A resident grip is independent. The owner can adjust width, length, depth, overall scale and attachment on the selected piece.
+The **Inspect** menu lists every panel, tool and join by ID. Details include computed mass, topology, parent, stretch, contacts, article membership, holding hands, seam extension, available thread and tape readings. Owner **Fabric Grab** ray-picks the nearest visible mesh. Its temporary drag ends on release. A resident grip is independent. The owner can adjust width, length, depth, overall scale and attachment on the selected piece. **Change fabric on selected piece** replaces that fragment’s material. The edit keeps the print, fit, geometry, velocity, strain history, grips and sibling pieces. Mass changes in proportion to the new areal density. Future cuts inherit their immediate owner’s material.
 
 The resident can select two material points on a sheet with different hands. A subsequent command must identify the hand when the same panel has two grips. Tools require one hand. Failure to reach an item, lost contact, missing thread or a stroke away from fabric can leave the requested result unachieved.
 
@@ -22,10 +24,10 @@ These are native action arguments. There is no production garment recipe. Refere
 ## Physical state and ownership
 
 - `textiles.py` issues supply IDs and epochs, resolves commands, exposes measured state, and validates renderer packets before updating the World. The renderer reports the current action ID, epoch, room revision and increasing step. SQLite checkpoints and capture frames preserve the mesh, previous integration positions, grips, seam references and tool state. Owner supply and fitting changes invalidate older renderer packets.
-- `web/textile_mesh.js` stores reference coordinates in metres, triangle connectivity, current and previous positions, and persistent ancestry. The cutting plane intersects deformed faces over a finite interval. A stroke resolves adjacent endpoints to one material thickness in the reference chart. Nearby samples reuse the corner or split edge without moving existing particles. Sub-thickness cuts may merge. Interpolated UV and both position fields preserve material location and local velocity. Split vertex fans open the slit. The largest connected component retains its ID. Disconnected children acquire new IDs. Per-root reference area and mass are checked before accepting a save.
+- `web/textile_mesh.js` stores reference coordinates in metres, triangle connectivity, current and previous positions, and persistent ancestry. The cutting plane intersects deformed faces over a finite interval. A stroke resolves adjacent endpoints to one material thickness in the reference chart. Nearby samples reuse the corner or split edge without moving existing particles. Sub-thickness cuts may merge. Interpolated UV and both position fields preserve material location and local velocity. Split vertex fans open the slit. An actual blade crossing a solved thread segment severs the stitch. Nearby joins remain bound to their own material points. A thread cut alone is recorded separately from a panel cut. The largest connected component retains its ID. Disconnected children acquire new IDs. Per-root reference area and mass are checked before accepting a save.
 - [Material definitions and measurements](TEXTILE_MATERIALS.md) specify construction, unit conventions, provisional assumptions, fitting, independent tests and errors. `textile_materials.py` generates `web/textile_presets.js`. The render material uses fibre-scale repeat pitch and surface roughness separately from the print and mechanical mesh.
 - `web/textile_shell.js` uses the reference chart to calculate triangle strains, area-weighted mass, coupled stress and its tangent. Block XPBD updates solve all three strain components together. A symmetric Cholesky solve and a trust region on the material gradient reduce numerical cancellation on narrow elements. Dihedral hinges use directional bending stiffness and local area. Elastic storage, viscous dissipation and time-dependent relaxation are distinct. A cut transfers each child triangle's internal state from the source face.
-- `web/textile_physics.js` advances workshop cloth at 45 Hz independently of drawing, normally with six sweeps. It scales velocity by the previous accepted interval and uses exponential velocity decay. If contact adds excess energy to a passive step, it rolls back geometry and internal strain and bisects time up to seven levels. The check includes gravity, motion, stretch, bending, seam and clamp work. When smaller intervals increase cumulative positive energy error, it retries the parent interval with up to four times the original sweeps and selects the lower residual. The report gives interval retries, iteration retries, accepted substeps, check coverage and the residual positive increments in joules. For moving capsules, the solver allows work bounded by the largest endpoint speed and the normal impulse with its friction cone. This is an estimate. While fingers apply grip traction, the solver checks finite motion but cannot certify passivity. After the last retry, a finite positive residual is reported. The renderer caps per-update elapsed time at 180 ms, so a sustained overload can slow simulated time.
+- `web/textile_physics.js` advances workshop cloth at 45 Hz independently of drawing, normally with six sweeps. It scales velocity by the previous accepted interval and uses exponential velocity decay. If contact adds excess energy to a checked step, it rolls back geometry and internal strain and bisects time up to seven levels. The check includes gravity, motion, stretch, bending, seam and clamp work. When smaller intervals increase cumulative positive energy error, it retries the parent interval with up to four times the original sweeps and selects the lower residual. The report gives interval retries, iteration retries, accepted substeps, check coverage and the residual positive increments in joules. For moving capsules, the solver allows work bounded by the largest endpoint speed and the normal impulse with its friction cone. This is an estimate. A fixed grip contributes its capped spring potential. The change in prescribed target between steps remains external work. After the last retry, a finite positive residual is reported. The renderer caps per-update elapsed time at 180 ms, so a sustained overload can slow simulated time.
 - `web/textile_contact.js` refits swept bounds for vertex–face and edge–edge pairs. Conservative advancement finds candidate contacts, then distributes normal and tangential corrections by inverse mass. Layers and recut pieces refresh contacts on every sweep. At a new slit the barrier grows with the actual separation of opposing edges up to the full thickness. Capsule endpoints and axes interact with triangle interiors and edges. Relative motion supplies static and sliding friction. Reach and overlap use the native pose. Body capsules, sampled clothing and quilt surfaces are still geometric proxies. Furniture uses the Room's 9 mm box margin. The finite solver can miss contacts created during a projection. An exhausted advancement search can constrain motion conservatively without a verified touch.
 - The [quilt](ROOM_FABRIC.md) shares area density, damping, friction, continuous self-contact and swept body support. An explicit metric pattern enables shell mechanics. The old draped mesh has no such pattern and keeps authored rest lengths. Flattening those rows introduced about 900 J of artificial initial strain. Preserving the original metric removed the initial error but an experimental full-shell rollout still gained about 509 J in 250 steps and failed the desk and resident tests. The compatibility path retains the old grid with five passes. In the manual pull test, displacement from the comparison surface fell from 212 mm RMS after disturbing the sheet to 69 mm after straightening. A 20 mm sphere between nodes previously penetrated by more than 15 mm, and now clears the edge and triangle-interior checks. Neither measurement is a laboratory drape test.
 - `web/garments.js` can convert the pleated overskirt's periodic shaped rest surface to local isometric triangle charts, retaining the sewn waist and native body barrier. The catalogue option `bottomMechanics: "metric"` is experimental. The Mac stress run stopped progressing during undersized garment testing. The isolated test process was stopped, and all existing looks keep the native fit, particle, shoulder, damped contact and swept arm logic by default. The catalogue supplies upper and lower material identities, roughness and relative damping. These fitted pieces still have native constitutive behavior and their existing visibility handling. They have no inferred flat pattern or new hidden attachments.
@@ -76,7 +78,153 @@ The constraints approximate cloth. Material presets need physical calibration. F
 
 Constructed pieces stay in a separate physical collection alongside the original outfits. Fitting currently provides one optional local attachment per piece. Existing authored Silk outfits and the original quilt cannot be cut directly. The qualification fixtures test physical operations and model fitting independently of autonomous design. A finished outfit designed, sewn, fitted and worn independently by the resident remains unverified.
 
-## Mechanical checks on December 26, 2026
+## Qualification follow-up on PR #362
+
+**Release status** — Candidate only. The enrolled Room has not been upgraded in this follow-up. The starting tree was gold `ac1f4f087d9225a4a6c46fbd7b84d3671fc8b07f`, with the textile implementation from `9601138e8efd69b36c0b87728dacc215dac57e04`. The control is the installed runtime side `fe6eb18fd6f05d7c42ac9ae15038fa0dc968f31b`. The local control and the Mac's installed `web/textile_physics.js` both hashed to SHA-256 `ed8669d3ef5d77cfb701f341d3fdd1b2f33ed9c5ca4a4c62794830c4aab51abd`. Results below supersede the earlier runs for these particular fixtures. Hardware, video presentation and solver timings are separate measurements.
+
+### Matched Linux controls
+
+Node 24.24.0, elapsed wall time, nearest-rank p50 / p95 / p99 / max in ms. These are samples on shared hardware. Repeats share host load and JIT state, so small differences and extreme ranks have substantial uncertainty. No speed increase is presumed outside a measured case.
+
+| Sphere, 270 steps per material and revision | Deployed source | First candidate 55a24f7 | Peak penetration, both |
+| --- | --- | --- | --- |
+| Cotton | 36.83 / 80.44 / 244.13 / 323.28 | 34.27 / 63.34 / 202.10 / 262.52 | 0.01415 mm |
+| Jersey | 15.69 / 42.34 / 66.73 / 72.60 | 14.48 / 47.62 / 65.04 / 85.09 | 0.02795 mm |
+
+Three 90-step captures per material and revision at 45 Hz, 40 mm pitch. The full serialized piece fields agreed at all 91 states in each matched run. The median run's mean cost fell from 44.16 to 41.63 ms for cotton and 17.98 to 17.39 ms for jersey. Two simulated seconds therefore took 3.75 and 1.57 solver seconds on the candidate. Jersey p95 and maximum got worse. Each cotton run had 2,682 accepted intervals and 412 bisection retries, each jersey run 905 and 139. Final kinetic energy was 1.51 µJ and 0.00659 µJ respectively. This reproduces the fine-contact result against the current control. The much earlier coarse collision method was not reinstated.
+
+The cutting control reloaded a single serialized pair of 75 × 145 mm cotton panels with a stitch and four previous strokes. Fixture digest `9a06dc987525d0d21a72d1088919a0e831630d416acfc2579700f0f971688fce`. Each case uses two warmups then 24 resets and one additional blade sweep per reset. Each timed solve advances 22.22 ms. The final two ranks coincide at this sample size. These panels are separate from the enrolled rig below.
+
+| Stitched cutting test | Deployed source | Components and witness reuse, 680d692 |
+| --- | --- | --- |
+| Alone | 289.42 / 420.67 / 462.79 / 462.79 | 208.91 / 388.61 / 409.18 / 409.18 |
+| Two distant scraps | 355.33 / 471.31 / 520.35 / 520.35 | 231.46 / 262.65 / 268.20 / 268.20 |
+| One touching and one distant | 12.71 / 36.77 / 56.11 / 56.11 | 10.14 / 15.02 / 17.87 / 17.87 |
+| 32 distant | 1,014.42 / 1,367.15 / 1,374.43 / 1,374.43 | 248.31 / 430.34 / 434.77 / 434.77 |
+| Two distant, one gripped | 9.61 / 15.23 / 16.02 / 16.02 | 259.64 / 375.45 / 397.57 / 397.57 |
+
+The gripped control omitted the work check globally. Its stitched output digest began `b6b980da`. The candidate keeps that work check on both components and the stitched output matches the isolated result `9b93a8d5`. These digests cover positions, previous positions and relaxed strain. The other four comparisons matched across versions, including the distinct interacting result `cea5edd0`. Mass was checked at every cut. The isolated pair used two accepted intervals, seven bisection retries, 12 sweep-count retries and 1.042 × 10⁻⁸ J of positive residual. The touching case needed only one interval and no retry. Adding obstacles can change the numerical workload in either direction.
+
+At 55a24f7, before caching initial contact witnesses, medians were 280.90 ms alone and 300.91 ms with 32 scraps. The isolated p95 rose to 690.75 ms in that run. With the cache, 1,224 ordered piece candidates across all sweeps for the pair rose to 1,288 with 32 independent scraps. Only the witness at the unchanged start of a single trial is reusable. Every trial, retry and new topology re-evaluates its own geometry. Mass, friction, tangential travel and projected gaps are recomputed even on a cache hit.
+
+| Isolated stitched pair, 680d692 | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Blade topology edit, outside solve | 0.60 | 1.82 | 2.32 | 2.32 |
+| Membrane | 10.20 | 20.98 | 21.91 | 21.91 |
+| Bending | 3.14 | 6.73 | 9.30 | 9.30 |
+| Grip and seam constraints | 1.12 | 5.49 | 10.12 | 10.12 |
+| Contact | 188.97 | 336.59 | 362.77 | 362.77 |
+
+Costs include discarded trials. Component-wise percentiles need not sum to total percentiles. Capsule sweeps and self-contact still dominate. No solver stage was offloaded. Spare compute and round-trip bandwidth to the SenseNova host remain unverified.
+
+### Integration and convergence
+
+The solver joins swept, thickness-expanded bounds, grip destinations and seam connections. It audits predicted and projected positions, restores the outer step and merges groups if an actual projection reaches another component. A component retains its own adaptive history. Trial selection stops evaluating a losing pair of child intervals only once its accumulated positive residual already exceeds the parent. A failed step restores positions, velocity history, internal strain, refinement, tools, joins, grips and the pre-cut topology. Failure is reported explicitly. The work balance includes bounded traction energy at a fixed target and estimates an upper bound for moving capsule work. Target changes between ticks, initial capture and physical pad compliance remain unmeasured. Pressure and force estimates are distinct from solved geometry.
+
+The old supported slide applied a full step's velocity loss to travel, even on the last partial step before rest. On an entirely supported, unlinked, uncut sliding panel the solver now integrates drag and Coulomb deceleration to the stopping time and stores terminal velocity separately from mean travel. In nine one-second jersey tests at 45, 90 and 180 Hz with 40, 30 and 20 mm pitches, travel was 9.87771 mm in every case, matching the constitutive prediction with no positive substep drift. This is an internal law check. The friction coefficient still lacks independent experimental validation.
+
+Across the same grid the hanging reaction ranged from 0.067988 to 0.068005 N. The recess centre gap varied from 16.91 to 23.67 mm. The cylinder centre gap ranged from 1.34 to 8.89 mm, with up to 4.73 µJ of summed positive drift. At 45 Hz alone, the 40 / 30 / 20 mm cylinder results were 8.89 / 4.38 / 1.34 mm. The finer solution was still moving. These are transient gaps, with insufficient evidence for mesh-independent drape. In fixed-time-resolution cotton controls, peak penetration at 1 × 6, 1 × 24, 4 × 6, 16 × 8 and 32 × 8 intervals × sweeps was 0.466, 0.775, 0.978, 0.118 and 0.031 mm respectively. Peak energy at 1 × 6 was 16.40 J for 0.0192 J initial energy. At 32 × 8 it stayed at 0.0192 J. Extra sweeps alone do not guarantee convergence. Neither the fixed nor adaptive rollouts qualify as ground truth for training.
+
+See [material measurements](TEXTILE_MATERIALS.md) for the failed held-out recovery and hold tests, [authored articles](AUTHORED_TEXTILES.md) for the intrinsic quilt metric, remaining bed interference and garment regression, and [learned dynamics](LEARNED_TEXTILES.md) for verified assets and the blocked official runs. No wardrobe or bedding compatibility solver was disabled.
+
+### Two opposing grips
+
+`benchmarks/textile_pull.mjs` loads a 120 × 80 mm jersey panel in free space. Two gripped points begin 80 mm apart. Prescribed targets move 3 mm each over 0.2 s and then release for 0.2 s. Each point uses 3,000 N/m stiffness and a 1 N slip limit. These inputs exercise the model, without assuming that a real hand applies 1 N. Work is the change of the link potential at the current geometry when targets move, including removal of stored link energy at release.
+
+The 18 adaptive cases on 5653a05 used 45, 90 and 180 Hz, six or 12 sweeps and 40, 20 or 10 mm pitch. All conserved mass, with no positive outer-frame energy residual. The largest summed positive internal error was 19.89 µJ. At 180 Hz and 12 sweeps, peak mean axial resultant in N/m was 8.270, 4.312 and 3.163 in descending order of pitch. Peak final-substep grip reaction estimates were 1.000, 0.516 and 0.338 N. The final spans were 80.108, 80.151 and 80.176 mm. On the finest mesh, changing from 6 to 12 sweeps at 180 Hz changed the mean peak from 3.385 to 3.163 N/m. At 45, 90 and 180 Hz with 12 sweeps it was 3.175, 3.150 and 3.163 N/m. Target work decreased from 3.218 to 1.602 mJ across these three rates. The 180 Hz fixed-step control showed 2.214 mJ of positive outer-frame error at the finest pitch with 12 sweeps. The point-load response is mesh dependent. These checks cannot establish physical traction, local stress convergence or a decomposition of all losses into material and numerical dissipation.
+
+### Enrolled M2, isolated from production
+
+The enrolled portrait ran inside a new temporary World with its own database. The deployed copy and two independent checkouts were kept separate. These are the measured before/after results for **fe6eb18 and 55a24f7**. The latter includes additional timing probes and work checking, and precedes the contact witness cache and cut conditioning. Host load averages at start were 7.33 / 7.72 / 7.90 and 6.81 / 7.54 / 7.83. One earlier installed-copy run of this same grip test measured 4.40 / 42.39 ms for median / p95. This variation matters.
+
+| Per enrolled update, 205 samples, ms | Deployed p50 / p95 / p99 / max | 55a24f7 p50 / p95 / p99 / max |
+| --- | --- | --- |
+| Textile update | 4.96 / 26.64 / 79.47 / 161.99 | 5.75 / 130.00 / 292.52 / 440.18 |
+| Pose | 0.022 / 0.059 / 0.154 / 115.65 | 0.022 / 0.064 / 0.124 / 14.92 |
+| Shape preparation | 0.441 / 1.189 / 2.407 / 6.899 | 0.447 / 1.430 / 3.784 / 4.433 |
+| Solve | 4.07 / 25.98 / 58.37 / 152.32 | 4.89 / 128.90 / 291.70 / 438.57 |
+| Scene sync | 0.165 / 0.574 / 1.790 / 2.914 | 0.176 / 0.457 / 0.728 / 1.003 |
+| Membrane | Uninstrumented | 0.736 / 31.959 / 68.817 / 73.013 |
+| Bending | Uninstrumented | 0.296 / 15.492 / 31.522 / 83.238 |
+| Contact | Uninstrumented | 1.207 / 67.748 / 146.507 / 281.807 |
+| Grip and seam | Uninstrumented | 0.002 / 0.421 / 1.824 / 16.036 |
+| Topology, including missed blade attempts | Uninstrumented | 0 / 0 / 0.201 / 1.323 |
+
+Both tests took 661 fixed steps, or 14.689 simulated seconds, in 39.45 and 44.49 seconds of whole-fixture wall time. Both exercised the native grip, move, release and scissors miss. On the candidate all 661 work checks ran, with 3,817 accepted intervals and 796 retries, zero iteration retries and zero accumulated positive residual. Substeps per update were 3 / 100 / 192 / 255 and retries 0 / 27 / 63 / 80. Missing control counters cannot be interpreted as zero. The enrolled tail regressed. The independent scrap gains do not establish an overall Room speedup.
+
+The needle-only trial returned **18 verified samples and 17 consecutive pairs** on each version. Both direct and body-pose models trained and were restored with two pieces, one join and 24 triangles. In the installed copy the 80 tactile queries took 46.91 / 127.12 ms median / p95, with 49.90 / 128.96 ms for articulation including the query. The candidate's 94 updates took 7.11 / 81.67 / 129.71 / 129.71 ms. The acquisition run took 35.01 seconds for 6.42 simulated seconds. The tactile signal is overlap between solved probes and geometry. The result is evidence for that recorded motion only.
+
+The matched observer test read the Room once, removed private fields and reused the same snapshot, with separate local upload and playback. Each requested window was eight seconds. The rate measurements span 6.58–7.26 seconds between retained samples.
+
+| Observer metric | Deployed | 55a24f7 |
+| --- | ---: | ---: |
+| Draws/s | 18.84 | 17.63 |
+| Encoded frames/s | 11.85 | 15.81 |
+| Receiver frames/s | 11.99 | 14.47 |
+| Presentation callbacks/s | 9.68 | 7.74 |
+| Dropped/s | 2.31 | 6.73 |
+| Presentation gap median / max, ms | 97.9 / 302.3 | 124.8 / 516.8 |
+| Simulation and sensing updates/s | 1.52 | 1.10 |
+
+More frames arrived but fewer were presented. This was a real observer measurement. It does not qualify the final revision or demonstrate 30 FPS. The later observer harness reports per-sample timings where available. Browser submission time does not measure completion on the GPU. Upload round-trip time includes local request handling. WebCodecs frame-to-output latency applies only when that path is active.
+
+### Native cutting failure and saved controls
+
+The installed M2 run verified the stitch at seq 193, release at 235, scissor grip and both moves. The right pad gap at acquisition was 36.124 mm with a 0.633 mm target error. This is the scissors grip in this run, a different measurement from the earlier panel targeting comparison. The first two cuts at seq 517 and 520 affected both panels. At 522 the computed join reaction reached 20.568 N against an assumed 12 N strength. The seam broke, the third stroke at 523 failed to cut, and the tool was released at 562. At 616 the update still returned finite numbers, with 90 accepted substeps, 50 bisections, 37 iteration retries and **6.084 × 10¹⁴² J** of unexplained positive residual. This is numerical divergence. The earlier nonfinite exception was not required to reproduce failure. On 55a24f7 the combined fixture also lost its seam and failed its assertion. The 191 updates took 545.18 wall seconds for 13.69 simulated seconds. Textile update time was 8.15 / 16,900.22 / 24,852.48 / 29,002.07 ms. A confirmed blade stroke alone is inadequate evidence of a successful article.
+
+The new fixture `benchmarks/fixtures/stitched-cut.json` saves the pre-slice panels, exact tool poses, seam, material names and three blade intervals from that temporary World. It omits the body and hand controls. At entry both panels had table and resident contact, 49.35% and 50.01% peak extension and a combined 9.691 J of membrane energy. This is already a highly strained initial state. In a separate reduced replay retaining solved fingertip positions, tools and the table but omitting the rest of the body, the stitch survived. This narrows the investigation to the missing contact and motion history. It does not prove which collider caused the defect.
+
+| Tool and table only, 100 steps, 2.222 simulated s | Installed source | 5653a05 |
+| --- | --- | --- |
+| Lower panel, step p50 / p95 / p99 / max, ms | 128.60 / 183.96 / 222.25 / 233.30 | 34.81 / 56.88 / 98.21 / 178.68 |
+| Both panels, step p50 / p95 / p99 / max, ms | 282.16 / 483.21 / 591.08 / 629.51 | 261.34 / 480.65 / 567.97 / 622.67 |
+| Lower panel, solver s / retries | 8.26 / 6,604 | 2.60 / 1,716 |
+| Both panels, solver s / retries | 24.12 / 1,281 | 22.67 / 1,266 |
+
+The single layer separated into two pieces with 14 and 12 triangles. Both panels separated into four pieces with one retained stitch, 0.02175 m² and 3.48 g. Final motion and history digests matched the control on both tests. With both layers, 8,462 accepted intervals left 1.147 mJ of positive drift. The reduced tests establish neither successful articulated cutting nor an enrolled cut-to-wear demonstration.
+
+Two further cases address separate failure mechanisms. A nearly collinear second stroke generated an 8.485 µm altitude in a 25-face sheet. Flipping an unconstrained diagonal within one parent face raised the minimum to 1.675 mm while retaining both slit tips, all vertices, faces, mass, history and velocity. This improvement does not establish that slivers caused the Mac failure. An additional rejection checks whether unexplained finite energy growth exceeds the starting energy plus bounded external work. Rigid-solid overlap at entry is estimated separately by projecting a copy of the saved pose. The full positive residual stays visible. This protects against extreme numerical divergence, without asserting that smaller residuals are acceptable physical error. The test with an invalid projection rolls back an in-progress split, reports failure and can subsequently close the blade successfully.
+
+For the nine steps containing all three recorded strokes, repeating with no extra pieces, two distant scraps and two scraps with one touching gave 432, 468 and 792 candidate pair visits on 5653a05. The active panels had the same digest with distant scraps, with one checked interval per active component per tick and zero retries or positive residual. The contacting scrap joined the active group and the blade cut it as well. In this variant the digest first changed at the second stroke. Replacing only the new cut triangulation with 680d692 in an isolated copy reproduced the old digest. The alternate diagonal changes the coupled response even though reference area and mass agree. There is no independent physical reference for choosing between those trajectories.
+
+### Reproduction
+
+Use the Room provider directory in each checkout. For a control that predates a harness, copy just that benchmark and its fixture. Generate the synthetic component fixture once and use the same file for both checkouts. Inputs from an enrolled rig and observer snapshots belong in private temporary storage. Keep the same `PORTRAIT_PACK` and initial private state across comparisons.
+
+```sh
+scratch=$(mktemp -d)
+PRINT_FIXTURE=1 node benchmarks/textile_components.mjs 1 > "$scratch/stitched.json"
+node benchmarks/textile_components.mjs 24 "$scratch/stitched.json"
+DETAIL=1 node benchmarks/textile_strokes.mjs --single
+DETAIL=1 node benchmarks/textile_strokes.mjs
+SCRAPS=2 LAST=525 DETAIL=1 node benchmarks/textile_strokes.mjs --interact
+node benchmarks/textile_pull.mjs
+node benchmarks/textile_pull.mjs --adaptive
+for material in cotton jersey; do
+  node benchmarks/learned_rollout.mjs convergence "$material"
+  for run in 1 2 3; do
+    node benchmarks/learned_rollout.mjs capture "$material" sphere 90 .04 > "$scratch/$material-$run.jsonl"
+    node benchmarks/learned_rollout.mjs summary "$scratch/$material-$run.jsonl"
+  done
+done
+for pitch in .04 .03 .02; do
+  for hz in 45 90 180; do
+    node benchmarks/textile_drape.mjs jersey "$pitch" "$hz" 1
+  done
+done
+export PYTHONPATH=.:tests TEXTILE_TIMING=1
+python3 tests/qualify_textiles_native.py
+python3 tests/qualify_textiles_native.py --needle-only
+python3 tests/qualify_textiles_native.py --single
+mkdir "$scratch/trace" "$scratch/replay"
+TEXTILE_TRACE="$scratch/trace" python3 tests/qualify_textiles_native.py --fabricate
+TEXTILE_TRACE="$scratch/replay" node tests/room-fabric-driver.mjs < "$scratch/trace/input.ndjson" > "$scratch/replay/results.ndjson"
+python3 benchmarks/live_observer.py --snapshot "$scratch/private.json" --seconds 10
+```
+
+The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. For the ordinary untraced runs the existing broad Linux suites at 5653a05 passed 111 JavaScript and 92 Python tests, including the 390 px owner browser test, with 16 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.
+
+## Earlier mechanical checks on December 26, 2026
 
 The earlier six-pass workshop applied scalar link corrections and per-step damping. Changing pass count changed the effective stiffness. A diagonal distance could not independently express shear, axial coupling or bending moments. Repeated projection also stored large amounts of artificial energy in a new stiff shell. In the cotton impact test, a late contact pass raised membrane energy from 3.14 J to 59.56 J on a drop with only 0.0192 J available. This motivated adaptive physical stepping. See the [ablation, convergence, archived checkpoint and inference results](LEARNED_TEXTILES.md). No pretrained predictions enter production or touch receipts.
 
