@@ -109,15 +109,53 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    bends.push({a,b,c:opposite[0],d:opposite[1],k:D*L/width,lambda:0});
  }
  if((r.relaxationFraction||r.tensileSoftening)&&!m.relaxedStrain)m.relaxedStrain=Array(tris.length*3).fill(0);
+ // Every Newton correction moves shared vertices. Its material-space
+ // trust region must hold on every incident element, including a thin
+ // adjacent seam triangle, not only the currently solved element.
+ const coupled=m.integration?.shell==="coupled-implicit";
+ if(coupled){
+ const incident=m.p.map(()=>[]),hinges=m.p.map(()=>[]);
+ for(const t of tris)for(const i of t.face)incident[i].push(t);
+ for(const h of bends)for(const i of [h.a,h.b,h.c,h.d])hinges[i].push(h);
+ for(const t of tris){
+   const touched=new Set(t.face.flatMap(i=>incident[i]));
+   t.energyFaces=[...touched];t.energyHinges=[...new Set(t.face.flatMap(i=>hinges[i]))];
+   t.coupled=[...touched].filter(q=>q!==t).map(q=>({
+     q,u:t.face.map(i=>{const j=q.face.indexOf(i);return j<0?0:q.u[j]}),
+     v:t.face.map(i=>{const j=q.face.indexOf(i);return j<0?0:q.v[j]})
+   }));
+ }
+ for(const h of bends){h.nodes=[h.a,h.b,h.c,h.d];h.energyFaces=[...new Set(h.nodes.flatMap(i=>incident[i]))];h.energyHinges=[...new Set(h.nodes.flatMap(i=>hinges[i]))];}
+ }
  const meanCellArea=2*tris.reduce((a,t)=>a+t.A,0)/tris.length;
  const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
- const shell={m,mat,r,edges,neighbors,bendingRateSquared,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
+ const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:[triple(),triple(),triple()],stress:zeros(),diagonal:zeros(),rhs:zeros(),K:new Float64Array(9),
-   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V()};
+   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
  for(const h of bends)h.rest=m.referenceP?(angle(shell,h,m.referenceP,false)??0):0;
  return shell;
 }
 
+// Incremental implicit objective on the material affected by an element
+// correction. It includes the same constitutive law, Kelvin-Voigt rate
+// term and inertial mass as the XPBD update. Neighboring triangles sharing
+// a vertex must not receive an unbounded increase merely because the
+// local Newton system decreased the selected element.
+function localImplicitObjective(s,t,nodes,dt){
+ const {r,m,inv,predicted}=s,e=s.trustE,C=r.membrane;
+ let energy=0;
+ for(const q of t.energyFaces){
+   frame(q,m.p,e);
+   let viscous=0;
+   for(let i=0;i<3;i++)for(let j=0;j<3;j++)
+     viscous+=(e[i]-q.start[i])*C[i][j]*(e[j]-q.start[j]);
+   energy+=q.A*(responseAt(r,e,q.q,s.lineResponse).energy+.5*r.viscosity/dt*viscous);
+ }
+ for(const h of t.energyHinges){const theta=angle(s,h,m.p,false);if(theta==null)return Infinity;const x=wrap(theta-h.rest),y=wrap(theta-h.start);energy+=.5*h.k*(x*x+r.viscosity/dt*y*y);}
+ energy*=dt*dt;
+ for(const i of nodes)if(inv[i])energy+=.5*m.p[i].distanceToSquared(predicted[i])/inv[i];
+ return energy;
+}
 function membrane(s,t,dt){
  const {r,inv,grad,K,rhs}=s,{face,e,start,lambda,u,v,U,W}=t,p=s.m.p;
  if(!frame(t,p,e))return;
@@ -166,9 +204,39 @@ function membrane(s,t,dt){
  }
  const size=Math.max(du.lengthSq(),dv.lengthSq());
  const radius=.5*Math.max(1,e[0]+1,e[1]+1);
- const fraction=size>radius*radius?radius/Math.sqrt(size):1;
+ let fraction=size>radius*radius?radius/Math.sqrt(size):1;
+ if(!s.coupled){
+   lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
+   for(let i=0;i<3;i++)p[face[i]].addScaledVector(grad[i][0],fraction);return;
+ }
+ // Apply the existing relative basis trust criterion to the actual
+ // neighboring material gradients. This does not cap strain or travel;
+ // it globalizes the nonlinear numerical increment at shared vertices.
+ for(const {q,u,v} of t.coupled){
+   frame(q,p,s.trustE);
+   const adjacentRadius=.5*Math.max(1,s.trustE[0]+1,s.trustE[1]+1);
+   du.set(0,0,0);dv.set(0,0,0);
+   for(let i=0;i<3;i++){
+     du.addScaledVector(grad[i][0],u[i]);dv.addScaledVector(grad[i][0],v[i]);
+   }
+   const adjacentSize=Math.max(du.lengthSq(),dv.lengthSq());
+   if(adjacentSize*fraction*fraction>adjacentRadius*adjacentRadius)
+     fraction=adjacentRadius/Math.sqrt(adjacentSize);
+ }
+ // Globalize against the actual local implicit objective. A rejected
+ // trial restores its exact material coordinates and multiplier. This
+ // is numerical descent, not a maximum deformation or garment-size cap.
+ const before=localImplicitObjective(s,t,face,dt);
+ for(let i=0;i<3;i++)s.lineStart[i].copy(p[face[i]]);
+ let accepted=false;
+ while(fraction>Number.EPSILON){
+   for(let i=0;i<3;i++)p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i][0],fraction);
+   const after=localImplicitObjective(s,t,face,dt);
+   if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
+   fraction*=.5;
+ }
+ if(!accepted){for(let i=0;i<3;i++)p[face[i]].copy(s.lineStart[i]);return;}
  lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
- for(let i=0;i<3;i++)p[face[i]].addScaledVector(grad[i][0],fraction);
 }
 
 function angle(s,h,p,derivatives){
@@ -193,9 +261,29 @@ function bend(s,h,dt){
  const w=inv[a]*ga.lengthSq()+inv[b]*gb.lengthSq()+inv[c]*na.lengthSq()+inv[d]*nb.lengthSq();
  const scale=dt*dt*h.k,rate=s.r.viscosity/dt;
  const dl=-(h.lambda+scale*(wrap(theta-h.rest)+rate*wrap(theta-h.start)))/(1+scale*(1+rate)*w);
- h.lambda+=dl;
- p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
- p[c].addScaledVector(na,dl*inv[c]);p[d].addScaledVector(nb,dl*inv[d]);
+ if(!s.coupled){
+   h.lambda+=dl;
+   p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
+   p[c].addScaledVector(na,dl*inv[c]);p[d].addScaledVector(nb,dl*inv[d]);return;
+ }
+ // A hinge also moves vertices shared with membrane triangles.
+ // Backtrack the same implicit objective, including adjacent membranes
+ // and hinges, before committing the bending multiplier.
+ const nodes=h.nodes;
+ for(let i=0;i<4;i++){
+   s.lineStart[i].copy(p[nodes[i]]);
+   s.lineDelta[i].copy([ga,gb,na,nb][i]).multiplyScalar(dl*inv[nodes[i]]);
+ }
+ const before=localImplicitObjective(s,h,nodes,dt);
+ let fraction=1,accepted=false;
+ while(fraction>Number.EPSILON){
+   for(let i=0;i<4;i++)p[nodes[i]].copy(s.lineStart[i]).addScaledVector(s.lineDelta[i],fraction);
+   const after=localImplicitObjective(s,h,nodes,dt);
+   if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
+   fraction*=.5;
+ }
+ if(!accepted){for(let i=0;i<4;i++)p[nodes[i]].copy(s.lineStart[i]);return;}
+ h.lambda+=dl*fraction;
 }
 // A large dt² B / (density pitch⁴) makes sequential hinge and support
 // projections converge slowly. Seed the same nonlinear constraints by
@@ -283,6 +371,7 @@ export function predictBending(s,dt,links,stiffness){
 export function beginShell(s,dt){
  if(!(dt>0&&Number.isFinite(dt)))throw RangeError('Positive finite timestep required');
  s.pass=0;
+ if(s.coupled)for(let i=0;i<s.m.p.length;i++)s.predicted[i].copy(s.m.p[i]);
  for(const t of s.tris){t.lambda.fill(0);frame(t,s.m.prev,t.start);}
  for(const h of s.bends){h.lambda=0;h.start=angle(s,h,s.m.prev,false)??0;}
 }

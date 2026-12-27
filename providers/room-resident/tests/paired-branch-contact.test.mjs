@@ -65,3 +65,25 @@ test('variable paired seam reconstructs a manifold and keeps all dense source ad
    assert.equal(count,panel.used.size);
  }
 });
+
+test('coupled shell descent includes adjacent thin membrane and hinge elements without changing existing integration',async()=>{
+ const {beginShell,solveShell,shellEnergy}=await import('../web/textile_shell.js');
+ const {pack,unpack}=await import('../web/textile_mesh.js');
+ const h=.0001,shift=.005;
+ const base=[V(0,1,0),V(.02,1,0),V(.02,h+1,0),V(.04,1.02,0),V(.04,1,0),V(0,1.02,0)];
+ const uv=base.map(p=>[p.x,p.y-1]),faces=[[0,1,2],[1,4,2],[2,4,3],[0,2,5],[2,3,5]];
+ const pos=base.map(p=>p.clone());pos[1].z+=shift;pos[4].x+=shift;pos[5].z+=shift*.5;
+ const m=authoredPiece('mesh',PRESETS.cotton,base,{uv,faces,integration:{shell:'coupled-implicit'}},pos).m;
+ const restored=unpack(JSON.parse(JSON.stringify(pack(m))));
+ assert.deepEqual(restored.integration,m.integration);
+ const s=constraints(restored),dt=1/45;
+ assert.equal(s.coupled,true);
+ beginShell(s,dt);
+ const before=shellEnergy(s,dt);
+ solveShell(s,dt);
+ const after=shellEnergy(s,dt);
+ assert.ok(after.membraneJ+after.bendingJ<before.membraneJ+before.bendingJ);
+ assert.ok(restored.p.every(p=>p.toArray().every(Number.isFinite)));
+ const ordinary=authoredPiece('ordinary',PRESETS.cotton,base,{uv,faces},pos).m;
+ assert.equal(constraints(ordinary).coupled,false);
+});

@@ -12,3 +12,32 @@ The enrolled structured trouser source has two complete 20-column × 41-row cyli
 For fitted lower charts, derive the branching row and varying front/back arcs from the actual joined dense chart. The current Lime, Short, Sport and Studio source first complete seam rows are 21, 23, 13 and 25 respectively. All eight resulting dense panels are connected manifolds, each with two boundary loops and no invalid boundary stars. Their existing max-weight sparse projection produces 2–12 nonmanifold edges per leg. The topology-preserving coarsener with reference orientation, boundary preservation and physical thickness conditioning reaches the existing native site counts (Lime 378/378, Short 496/485, Sport 420/419, Studio 462/462 in the recorded trial). Retained dense material positions reconstructed by periodic chart barycentric bindings agree with authored reference positions to 2e−15 m in that trial. This does not establish deformed shape fidelity, mass equivalence or contact convergence. Sub-thickness straight boundary samples may be condensed only when the original material boundary remains unchanged, retaining their dense addresses. Adjacent constructed boundary seams have explicit contact topology; unrelated/interior stacked stitches retain collision. Tests cover that distinction.
 
 The physical migration remains **not qualified**. Raw Lime pose plus length-only topology-preserving coarsening produced 14086 J left membrane energy on a reference triangle with ~11 µm height; thickness-aware conditioning reduced that to 31.38 J, and conditional boundary condensation to 25.44 J (right 7.58 J). After actual skin projection, current-pose energy 33.02→55.60 J, fresh placement could not descend, and the isolated coupled adaptive step did not return during 90 seconds with the new boundary adjacency. The trial was stopped. Starting from reference instead gives 215.22 J after skin projection. The reconstructed jeans current-pose trial accepted one shared step in 1.15 s, after contact projection raising 104.06→332.33 J, placement descent to 183.47 J and an accepted step at 149.79 J, peak ratio 1.99. This is not acceptable physical dressing qualification. The actual current resident remains on the verified deployed compatibility path. No production garment selects the new construction utilities. Integration must still stabilize posed-skin placement, preserve dense source bindings and true garment seams under deformation, and qualify ordinary and tight fit, movement, hand interaction, layered contact and render parity. Do not substitute the topology-only or neutral seam tests for that physical qualification.
+
+### Coupled nonlinear shell descent (source-only numerical candidate)
+
+Actual fitted Lime shorts staged solve on the reconstructed charts showed the first
+independent membrane increment increased the left membrane from 44.91 J to
+2.686e17 J, before seam or skin contact. Bounding the same material-space basis
+increment on adjacent faces reduced that catastrophic increase; the subsequent
+independent hinge increment still increased the right membrane from 26.76 J to
+6.69e6 J. The shared local implicit objective now accounts for inertial mass,
+constitutive energy, rate energy and all affected neighboring hinges and faces.
+Both types of increment use exact rollback/line descent before committing
+multipliers. This is an opt-in numerical integration policy
+`integration.shell="coupled-implicit"`; no current wearable or workshop path
+selects it. Global selection was disqualified by the existing cut-impact energy
+oracle (unresolved .000896 J and increased total energy). All 47 existing broad
+tests pass with the original default preserved.
+
+In the enrolled fixture, Lime after posed skin projection had 55.60 J membrane
+plus bending; initial settling reduced it to 31.53 J. A complete original-six-pass
+dynamic interval was accepted with one substep, zero retries/unresolved work,
+and -6.87 J gain. Final membrane energy was 12.06 J and 12.88 J; maximum stretch
+1.37x and 2.13x. Dense reconstructed panel edges were at most 22.3 mm and p95
+strain 1.08x; the oracle found two panel triangles crossing six skin triangles.
+No render visibility filtering was introduced. Direct inverse-mass transfer
+of all dense sample penetrations to coarse control vertices cleared the crossings
+but injected over 90 kJ, so is not an acceptable physical correction. Short's
+first placement fell 91.69 J to 4.66 J but its dynamic interval still requires
+investigation. Do not activate either new panel path merely on these partial
+results. Actual garments still choose the existing compatibility solver.
