@@ -559,7 +559,7 @@ def _sample(s,now):
     if a.get('articulationPlan'):
         result.update(jointOffsets=articulation.sample(a['articulationPlan'],result['progress']),directArticulation=True)
     if a.get('learnedMotion'):
-        result['progress']=articulation.policy_phase(a,result['progress'])
+        result['progress']=articulation.policy_phase(a,result['progress'],result['clock'])
         prediction=articulation.policy_proposal(s,a,result['progress'])
         result.update(jointOffsets=prediction['jointOffsets'],directArticulation=True,
                       policyGeneration=a.get('policyGeneration'),policyStatus=prediction['status'])

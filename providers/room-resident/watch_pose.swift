@@ -91,6 +91,9 @@ func observe(_ image: Data, readLabels: Bool) throws -> [String:Any] {
     let people=visible.results ?? []
     let candidates=(faces.results ?? []).filter { $0.confidence>0.55 && $0.boundingBox.width>0.07 }
     result["ambiguousSubject"]=people.count>1 || candidates.count>1
+    // Distinguish no corroborating detection from a legacy producer that
+    // predates per-joint confidence. Face and hand fragments remain useful.
+    result["jointConfidence"]=Array(repeating:Float(0),count:13)
     if tracked, people.count==1, let person=people.first {
         let names:[VNHumanBodyPoseObservation.JointName] = [
             .leftHip,.rightHip,.leftShoulder,.rightShoulder,.leftElbow,.rightElbow,

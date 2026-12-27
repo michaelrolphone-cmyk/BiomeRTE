@@ -196,6 +196,32 @@ def _matches(a,b):
     return set(a)==set(b) and all(len(a[k])==len(b[k]) and
        all(abs(x-y)<1e-5 for x,y in zip(a[k],b[k])) for k in a)
 
+def _pad_feedback(value,stock,operation,prior):
+    # Only the renderer reports this same-solve channel. The action, solver
+    # epoch and monotone sequence must agree. Never back-fill missing slip.
+    if not isinstance(value,dict) or not stock or value.get('epoch')!=stock.get('epoch'):
+        return None
+    seq=value.get('sequence')
+    if (value.get('op')!=operation or type(seq)!=int or seq<stock.get('seq',0)
+            or not isinstance(value.get('readings'),dict)):
+        return None
+    before=(prior or {}).get('padFeedbackCursor') or (prior or {}).get('padFeedback') or {}
+    if before.get('epoch')==value['epoch'] and seq<=before.get('sequence',-1):return None
+    rows={}
+    for side,touch in value['readings'].items():
+        if (side not in ('left','right') or not isinstance(touch,dict)
+                or not isinstance(touch.get('id'),str)
+                or any(type(touch.get(k))!=bool for k in ('held','lost'))
+                or touch['held'] and touch['lost']):return None
+        reading={k:touch[k] for k in ('id','held','lost')}
+        for k in ('gap','slipM'):
+            if k in touch:
+                if not _finite(touch[k]) or touch[k]<0:return None
+                reading[k]=touch[k]
+        rows[side]=reading
+    return dict(sequence=seq,epoch=value['epoch'],readings=rows)
+
+
 def receive(world,data,now,clock):
     # The shared appearance entrypoint has already verified renderer identity,
     # current room revision/action, wardrobe, fit identity and simulation clock.
@@ -267,6 +293,17 @@ def receive(world,data,now,clock):
         if stock and a.get('id') and stock.get('observation',{}).get('op')==a['id']:
             import textiles
             record['textileContact']=textiles.feedback(stock)
+        cursor=(prior or {}).get('padFeedbackCursor')
+        if cursor and stock and cursor['epoch']==stock.get('epoch'):
+            record['padFeedbackCursor']=cursor
+        if 'padFeedback' in data or 'padFeedbackCursor' in record:
+            feedback=_pad_feedback(data.get('padFeedback'),stock,a.get('id',''),prior)
+            if feedback:
+                record['padFeedback']=feedback
+                record['padFeedbackCursor']={k:feedback[k] for k in ('epoch','sequence')}
+            # A missing, stale, lost or rejected grip cannot silently reuse a
+            # positive grip from the last durable (lower frequency) packet.
+            if 'textileContact' in record:record['textileContact'].pop('touches',None)
         surfaces=_textile_surfaces(data.get('textileSurfaces'))
         if surfaces:record.setdefault('textileContact',{})['surfaces']=surfaces
         import physical_state
@@ -391,7 +428,7 @@ def measurement_effect(read):
     if not isinstance(read,dict) or not read:return dict(status='unavailable')
     if read.get('status')=='last measured operation':read=(read.get('receipt') or {}).get('measurement') or {}
     return {k:deepcopy(read[k]) for k in ('status','revision','actionId','observedAt','progress','posture','requested','applied',
-      'constraints','nativeFlex','bodyPoseError','bodyPoseConstraints','requestedFace') if k in read}
+      'constraints','nativeFlex','bodyPoseError','bodyPoseConstraints','requestedFace','padFeedback') if k in read}
 
 def model_delta(before,after):
     def unwrap(r):
@@ -480,12 +517,18 @@ def start_policy(a,reading):
     a.update(policyObservation=reading,policyGeneration=0)
 
 
-def policy_phase(a,progress):
+def policy_phase(a,progress,clock):
     # A dropped stream must not fast-forward directly to the final posture.
     # At most one eighth of a trajectory per acknowledged measurement.
     prior=a.get('policyObservation') or {}
-    last=prior.get('progress',0.) if prior.get('actionId')==a.get('id') else 0.
-    return min(max(last,progress),last+.125,1.)
+    same=prior.get('actionId')==a.get('id')
+    last=prior.get('progress',0.) if same else 0.
+    cap=min(last+.125,1.)
+    if same:
+        # Do not burn accumulated wall time at the refresh rate after a stall.
+        elapsed=max(0.,clock-prior['clock'])/a['learnedMotion']['duration']
+        if progress-last>elapsed+1e-9:cap=min(cap,last+elapsed)
+    return min(max(last,progress),cap)
 
 
 def _visual(skill,plan,p):
@@ -614,7 +657,7 @@ def observe_policy(s,a,data,record,now):
             or data['policyGeneration']!=a.get('policyGeneration')):return False
     p=record['progress']
     before=a.get('policyObservation') or {}
-    if (record['clock']<before.get('clock',0) or policy_phase(a,p)!=p
+    if (record['clock']<before.get('clock',0) or policy_phase(a,p,record['clock'])!=p
             or (before.get('actionId')==a['id'] and record['clock']==before.get('clock'))):return False
     proposal=policy_proposal(s,a,p)
     if not proposal['valid']:

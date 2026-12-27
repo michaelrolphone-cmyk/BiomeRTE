@@ -111,6 +111,15 @@ class MotionObserver(unittest.TestCase):
         self.assertNotEqual(d['net']['weights'],new['net']['weights'])
         self.assertEqual(actual,[r[idx] for r in nn.decode(new['net']['weights'],new['net']['size'])])
 
+    def test_unconfirmed_full_body_does_not_erase_independent_face(self):
+        obs=dict(confidence=.99,xyz=skeleton(.5,.7,.85),jointConfidence=[0]*13,
+                 angles=[.3,.2,.1],faceConfidence=.82)
+        pose,_,parts,_=vision._body(obs,None)
+        self.assertIsNone(pose)
+        self.assertFalse(parts)
+        controls,_=vision._detail(obs)
+        self.assertIn('head_pitch',controls)
+
     def test_contact_is_hypothesis_and_occlusion_is_unavailable(self):
         c=vision.Collector(self.w)
         for i in range(12):

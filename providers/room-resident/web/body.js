@@ -1441,6 +1441,7 @@ async function bindPortrait(gltf,physics,kit){
        model.parent.updateWorldMatrix(true,false);
        const worn=fabric?.textileSurfaces?.(model.parent.matrixWorld)?.meshes??[];
        readingWithGeometry.textileSurfaces=[...worn.map(m=>textileReading(m)).filter(Boolean),...(external?.readings?.()??[])];
+       if(external?.padFeedback)readingWithGeometry.padFeedback=external.padFeedback(state)??null;
        return readingWithGeometry;
      }};
 

@@ -133,7 +133,7 @@ class Catalog:
                         channels=[v.get("name") for v in native.get("channels",[]) if isinstance(v,dict)])
         if practice:
             meta["practice"]={k:practice[k] for k in ("status","operationId","modelVersion","transitions",
-                              "contact","inverseEligible","updated","posture") if k in practice}
+                              "contact","workshop","inverseEligible","updated","posture") if k in practice}
             inputs={x[0] for heads in record.get("practiceModel",{}).values()
                     for head in heads.values() for x in head.get("features",[])}
             if inputs:meta.setdefault("sensors",[]).extend(sorted(inputs))

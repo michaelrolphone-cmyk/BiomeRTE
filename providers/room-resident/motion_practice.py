@@ -54,7 +54,10 @@ def signals(observation):
             if row.get('measured'):
                 put('proxyCount/'+side,row.get('overlapCount'))
                 put('clearanceM/'+side,(row.get('closest') or {}).get('clearanceM'))
-        t=(textile.get('touches') or {}).get(side) or {}
+        current=observation.get('padFeedback')
+        t=((current['readings'] if current else textile.get('touches')) or {}).get(side) or {}
+        if type(t.get('held')) is bool:s['held/'+side]=int(t['held'])
+        put('padGapM/'+side,t.get('gap'))
         put('slipM/'+side,t.get('slipM'))
         if type(t.get('lost')) is bool:s['lost/'+side]=int(t['lost'])
     for name,row in (textile.get('surfaces') or {}).items():
@@ -62,6 +65,20 @@ def signals(observation):
         for key in ('kineticFriction','staticFriction','massKg','kineticJ'):
             put(key+'/'+name,row.get(key))
     for name,row in (textile.get('panels') or {}).items():put('tension/'+name,row.get('tension'))
+    # The physical interaction controller owns opposition and obstruction.
+    # Do not reconstruct a grasp from the hand-to-object distance.
+    rigid=observation.get('rigidContact') or {}
+    if (rigid.get('clock') is not None and rigid['clock']==observation.get('clock')
+            and rigid.get('status') in ('measured-grasp','measured-touch','lost-contact',
+                                        'contact-missed','obstructed')):
+        put('objectDisplacementM',rigid.get('displacementM'))
+        for row in rigid.get('hands',[]):
+            side=row.get('hand')
+            if side not in ('left','right'):continue
+            put('rigidGapM/'+side,row.get('gapM'))
+            if type(row.get('opposed')) is bool and row.get('gapM') is not None:
+                s['opposed/'+side]=int(row['opposed'])
+            if row.get('obstruction'):s['blocked/'+side]=1
     quilt=observation.get('beddingContact') or {}
     if quilt.get('accepted') and quilt.get('grip'):put('slipM/bedding',quilt.get('handSlipM'))
     return s
@@ -96,7 +113,7 @@ def transition(plan,prior,record,bones):
             i=4*j
             for axis,x in enumerate(difference(r[i:i+4],q[i:i+4])):
                 errors[f'rotation/{k}/{axis}']=x
-    effects={k:v for k,v in signals(record).items() if k.startswith(('clearanceM/','proxyCount/','lost/','slipM/'))}
+    effects={k:v for k,v in signals(record).items() if k.startswith(('clearanceM/','proxyCount/','lost/','held/','slipM/','padGapM/'))}
     effects['constraint']=int(bool(record.get('constraints') or record.get('bodyPoseConstraints')))
     return dict(inputs=_inputs(prior,record['requested'],record['requestedFace'],q),
                 errors=errors,effects=effects,posture=prior.get('posture'),priorClock=prior.get('clock'),
@@ -191,7 +208,12 @@ def adjust(skill,observation,p,targets,face,body,bones):
             factor=min(1.,math.radians(3)/max(1e-8,math.hypot(*delta)))
             i=j*4
             body[i:i+4]=rotate(body[i:i+4],[v*factor for v in delta])
-    return dict(predictedResponse=_predict(heads.get('effects'),p,_inputs(observation,targets,face,body)),
+    actual_inputs=_inputs(observation,targets,face,body)
+    prediction=_predict(heads.get('effects'),p,actual_inputs)
+    for key,head in heads.items():
+        if key.startswith('touch/') and key[6:] in actual_inputs:
+            prediction.update(_predict(head,p,actual_inputs))
+    return dict(predictedResponse=prediction,
                 corrected=bool(errors),meaning='Estimated response only. The renderer measures actual motion and contact.')
 
 
@@ -233,11 +255,35 @@ def refine(skill,plan,samples,outcome):
             unit:dict(count=n,rms=math.sqrt(error/n),priorPredictionRMSE=math.sqrt(loss/n))
             for unit,(n,error,loss) in stats.items()}
         if group=='errors' and not complete:continue
+        if group=='effects':
+            # Touch can begin or end halfway through a movement. Learn each
+            # intermittent channel from consecutive measurements. Never label
+            # a missing or rejected solve as zero slip or a negative grip.
+            keys={key for _,_,y in values for key in y if key.startswith(
+                ('held/', 'lost/', 'slipM/', 'padGapM/'))}
+            for key in sorted(keys):
+                name='touch/'+key
+                supported=[(p,x,{key:y[key]}) for p,x,y in values if key in y and key in x]
+                contact=_fit(supported,heads.get(name))
+                if contact and any(contact[k]!=heads.get(name,{}).get(k)
+                                   for k in ('net','features','outputs')):
+                    contact.update(operationId=op,transitions=len(supported))
+                    heads[name]=contact
+                    summary['updated'].append(name)
+            values=[(p,x,{k:v for k,v in y.items() if k not in keys}) for p,x,y in values]
         head=_fit(values,heads.get(group))
         if head and any(head[k]!=heads.get(group,{}).get(k) for k in ('net','features','outputs')):
             head['operationId']=op
             heads[group]=head
             summary['updated'].append(group)
+    for side in ('left','right'):
+        rows_with_contact=[d['effects'] for p,d in rows if 'held/'+side in d['effects']]
+        if rows_with_contact:
+            slips=[r['slipM/'+side] for r in rows_with_contact if 'slipM/'+side in r]
+            summary.setdefault('workshop',{})[side]=dict(
+                samples=len(rows_with_contact),heldSamples=sum(r['held/'+side] for r in rows_with_contact),
+                lossSamples=sum(r.get('lost/'+side,0) for r in rows_with_contact),
+                peakSlipM=max(slips,default=None))
     model['trials']=skill.get('trials',0)+1
     model['runs']=skill.get('runs',0)+int(complete)
     model['version']=skill['version']+1

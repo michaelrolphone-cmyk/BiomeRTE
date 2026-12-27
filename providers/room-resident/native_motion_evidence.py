@@ -59,7 +59,7 @@ def finalize(world,action,now,error):
     n=world.db.execute("SELECT count(*) FROM native_motion_samples WHERE operation=?",(operation,)).fetchone()[0]
     if not n:return None
     actual=deepcopy(world.s.get('lastOutcome') or {})
-    if actual.get('id',operation)!=operation:actual={}
+    if actual.get('id')!=operation:actual={}
     art=actual.get('articulation') or {}
     verified=art.get('requestedControlsReached') is True and art.get('fittedBodyStatus')!='measured' and actual.get('receiptStatus')!='measured-partial'
     verified=verified or (actual.get('toolContact') or {}).get('verification')=='observed-contact'
