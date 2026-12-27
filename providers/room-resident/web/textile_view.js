@@ -104,11 +104,23 @@ function release(o){
 export function sceneSolver(pose,shouldYield,transport){
  function* solve(meshes,shapes,seams,handles,options){
    let report,body;
-   if(transport&&shouldYield){
+   if(transport&&shouldYield&&(transport.driver.select?.(meshes,seams,handles,options,transport.owner)??true)){
      const candidate=yield {kind:'textile-session',promise:transport.driver.propose(meshes,shapes,seams,handles,options,transport.owner)};
      if(candidate){body=pose?.textileSurfaces?.();report=candidate.adopt(body);}
    }
-   if(!report){report=yield* stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield});body=pose?.textileSurfaces?.();}
+   if(!report){
+     // Measure only active solver slices, excluding presentation/event loop
+     // yields. Wall separately captures the actual frame duration.
+     const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield}),start=performance.now();
+     let active=0,method='next',value;
+     while(true){
+       const t=performance.now(),r=steps[method](value);active+=performance.now()-t;
+       if(r.done){report=r.value;break;}
+       try{value=yield r.value;method='next';}catch(e){method='throw';value=e;}
+     }
+     transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
+     body=pose?.textileSurfaces?.();
+   }
    if(body?.meshes.some(m=>m.rejection)){
      // The rig rolled back. Exchanging an impulse here would move the
      // room side while its equal and opposite reaction cannot commit.

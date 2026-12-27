@@ -88,7 +88,8 @@ class Coordinator:
     Lost acknowledgement is safe: the unaccepted candidate has no effects.
     Checkpoints plus accepted input journal reconstruct the exact local state.
     """
-    def __init__(self,asset,kernel,local,remote=None,*,body_frame,checkpoint_frames,state_path=None):
+    def __init__(self,asset,kernel,local,remote=None,*,body_frame,checkpoint_frames,state_path=None,remote_only=False):
+        self.remote_only=remote_only
         if type(checkpoint_frames) is not int or checkpoint_frames<=0:raise ValueError("Positive recovery journal interval required")
         self.asset=wire(asset).decode();self.asset_hash=digest(self.asset.encode());self.kernel=kernel
         self.local=local;self.remote=remote;self.interval=checkpoint_frames;self.path=pathlib.Path(state_path) if state_path else None
@@ -98,6 +99,9 @@ class Coordinator:
             saved=json.loads(self.path.read_text())
             if saved.get("protocol")!=PROTOCOL or saved["kernel"]!=kernel or saved["assetHash"]!=self.asset_hash:raise SessionUnavailable("Saved session topology differs")
             self.checkpoint=saved["checkpoint"];self.journal=saved["journal"];self.seq=saved["seq"];self.body_frame=saved["bodyFrame"];self.state_hash=saved["stateHash"]
+        if self.remote_only:
+            if not self.remote:raise SessionUnavailable("No prepared remote channel")
+            self._start(self.remote,"remote");return
         self._start(self.local,"local")
         if self.remote:
             try:self._start(self.remote,"remote")
@@ -113,9 +117,17 @@ class Coordinator:
         if self.channel:self.channel.close();self.channel=None
         self.epoch=uuid.uuid4().hex;self.mode=mode
         self.channel=factory(self.epoch)
-        start=time.perf_counter()
+        start=time.perf_counter();out,inc=self.channel.sent,self.channel.received
         try:
+            if len(self.asset.encode())>self.channel.limit:raise SessionUnavailable("Asset exceeds declared allocation")
             q=dict(kind="init",**self._id(),asset=self.asset,bodyFrame=self.body_frame,checkpoint=self.checkpoint)
+            prime=getattr(self.channel,"primed_asset",None)
+            if prime:
+                a=prime.encode();b=self.asset.encode();x=bytes(v^(a[i] if i<len(a) else 0) for i,v in enumerate(b))
+                delta=dict(baseHash=digest(a),length=len(b),data=base64.b64encode(zlib.compress(x)).decode())
+                if len(wire(delta))<len(wire(self.asset)):
+                    q.pop("asset");q["assetDelta"]=delta
+                self.channel.primed_asset=None
             r=self.channel.call(q)
             self._check(r,"ready")
             if not self.checkpoint:
@@ -127,7 +139,7 @@ class Coordinator:
                     replay=self._candidate(row["input"],row["seq"],row["previousHash"])
                     self._check(replay,"candidate",stateHash=row["stateHash"])
                     self._commit(replay)
-            self.stats.append(dict(kind="initialization",mode=mode,bytesOut=self.channel.sent,bytesIn=self.channel.received,wallMs=(time.perf_counter()-start)*1000))
+            self.stats.append(dict(kind="initialization",mode=mode,bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,wallMs=(time.perf_counter()-start)*1000,assetBytes=len(self.asset.encode()),assetDeltaBytes=len(wire(q.get("assetDelta"))) if "assetDelta" in q else 0))
         except BaseException:
             self.channel.close();self.channel=None;raise
     def _candidate(self,input_string,seq,prev):
@@ -175,7 +187,7 @@ class Coordinator:
                       sensoryBytes=len(wire(r["sensory"])),inputBytes=len(text.encode())))
                     return r
                 except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError) as exc:
-                    if mode!="remote":raise
+                    if mode!="remote" or self.remote_only:raise
                     self.stats.append(dict(kind="fallback",seq=self.seq,reason=str(exc),category=getattr(exc,"category","transport"),wallMs=(time.perf_counter()-started)*1000))
                     self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
                     self._start(self.local,"local")

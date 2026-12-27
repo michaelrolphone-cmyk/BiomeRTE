@@ -33,7 +33,7 @@ async function api(path,opts={}){
 }
 const remoteTextiles=source&&!presentation?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
-  receipt=>{metrics.textileTransport=receipt}):null;
+  receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){

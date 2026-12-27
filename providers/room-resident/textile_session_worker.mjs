@@ -1,7 +1,7 @@
 // Fixed-code textile session. No caller-provided executable, imports or URLs.
 import {createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
-import {deflateSync} from 'node:zlib';
+import {deflateSync,inflateSync} from 'node:zlib';
 const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
 import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
@@ -66,12 +66,21 @@ const handles=v=>{
  if(!Array.isArray(v))fail('Complete handle set required');
  return v.map(h=>({...h,goal:toVec(h.goal),...(h.origin?{origin:toVec(h.origin)}:{})}));
 };
-let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null;
+let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null,primed;
 function identity(q){
  if(q.protocol!==PROTOCOL||q.epoch!==epoch||q.kernel!==kernel||q.assetHash!==assetHash)fail('Session identity mismatch');
 }
 function init(q){
  if(asset)fail('One session per worker');
+ if(q.assetDelta){
+  const d=q.assetDelta;
+  if(typeof primed!=='string'||d.baseHash!==hash(primed)||!Number.isSafeInteger(d.length)||d.length<=0)fail('Prepared asset identity differs');
+  const a=Buffer.from(primed),x=inflateSync(Buffer.from(d.data,'base64'),{maxOutputLength:d.length});
+  if(x.length!==d.length)fail('Prepared asset delta differs');
+  for(let i=0;i<x.length;i++)x[i]^=a[i]??0;
+  q.asset=x.toString('utf8');
+ }
+ primed=undefined;
  if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
  asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
  meshes=asset.meshes.map(m=>unpack(m));
@@ -156,7 +165,7 @@ const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false}
 for await(const line of io){
  try{
   const q=JSON.parse(line);let r;
-  switch(q.kind){case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
+  switch(q.kind){case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
   process.stdout.write(JSON.stringify(r)+'\n');
  }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
 }
