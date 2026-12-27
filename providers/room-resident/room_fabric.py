@@ -1,6 +1,6 @@
 """Native point-grip commands and measured bedding state. Rendering is the
 single physics authority; an elapsed animation never proves a successful grip."""
-import math,json
+import base64,binascii,math,json,re,struct
 from pathlib import Path
 from copy import deepcopy
 import grasp
@@ -79,6 +79,8 @@ def observe(s):
     uv=[[0,0],[1,0],[.5,.5],[0,1],[1,1]]
     result=dict(status='measured',materialAxes='u across quilt, v from head edge to foot/fringe; room positions in metres',landmarks=[dict(uv=p,xyz=surface_point(s,p)) for p in uv],
                  contactNodes=q['contacts'],held=q.get('grip'),shapeSequence=q['seq'])
+    if q.get('mechanics'):
+        result['mechanics']={**q['mechanics'],'provenance':'Authored quilt, assumed material. Reaction forces are solver estimates.'}
     if q.get('armGeometry'):
         arms=deepcopy(q['armGeometry'])
         for side,arm in arms.items():
@@ -120,6 +122,33 @@ def contact_diagnostic(data,cmd):
     result['meaning']='Renderer measured physical contact attempts. Distances are millimetres, points are world metres. Measured arm path is an observed reach estimate, not proof of maximum reach or a new action constraint.'
     return result
 
+def valid_checkpoint(q):
+    d=q.get('dynamics')
+    if not isinstance(d,dict) or d.get('format')!='f64le-v1' or set(d)!={'format','data','stepSeconds','refinement','refinementPhase'}:return False
+    if any(type(d.get(k))!=int or not 0<=d[k]<=limit for k,limit in (('refinement',7),('refinementPhase',3))):return False
+    if not numbers([d.get('stepSeconds')],1) or d['stepSeconds'] not in {1/(45*2**k) for k in range(8)}:return False
+    # Two xyz samples and three branch strains per triangle.
+    n=6*COLS*ROWS+6*(COLS-1)*(ROWS-1)
+    if not isinstance(d.get('data'),str) or len(d['data'])!=4*((8*n+2)//3):return False
+    try:
+        raw=base64.b64decode(d['data'],validate=True)
+    except (ValueError,binascii.Error):return False
+    if len(raw)!=8*n:return False
+    values=struct.unpack(f'<{n}d',raw)
+    if not all(math.isfinite(x) for x in values):return False
+    return all(abs(1000*x-y)<=.500000001 for x,y in zip(values,q['positions']+q['previous']))
+
+def valid_mechanics(d):
+    fields={'thicknessM','densityKgM2','massKg','peakAxialExtension','estimatedSupportN',
+            'handForceEstimateN','handSlipM','membraneJ','bendingJ','kineticJ','gravityJ','totalJ',
+            'unresolvedJ','workBoundJ','substeps','retries'}
+    if not isinstance(d,dict) or type(d.get('accepted',False))!=bool:return False
+    fields.update(k for k in ('importWorkJ','importCorrectionM') if k in d)
+    return (set(d)-{'accepted'}==fields|{'material','checked'}
+            and d['material']=='quilt' and type(d['checked'])==bool
+            and numbers([d[k] for k in fields],len(fields))
+            and all(type(d[k])==int and d[k]>=0 for k in ('substeps','retries')))
+
 def receive(world,data):
     s=world.s;a=s.get('activity') or {};q=data
     if not isinstance(q,dict) or not s.get('silk') or q.get('revision')!=s.get('roomRevision') or q.get('operationId')!=a.get('id',''):return False
@@ -127,7 +156,15 @@ def receive(world,data):
     for key in ('positions','previous'):
         v=q.get(key);n=COLS*ROWS*3
         if not isinstance(v,list) or len(v)!=n or any(type(i)!=int or abs(i)>1000000 for i in v):return False
-    if not isinstance(q.get('contacts'),dict) or any((k=='quilt' or k not in grasp.OBJECTS and k not in {'resident','clothing','floor'}) or type(v)!=int or not 0<=v<=COLS*ROWS for k,v in q['contacts'].items()):return False
+    def known_contact(k):
+        return (isinstance(k,str) and k!='quilt' and
+                (k in grasp.OBJECTS or k in {'resident','clothing','floor','finger'} or
+                 re.fullmatch(r'cloth-[0-9]+|wardrobe(?:[:./_-][a-zA-Z0-9. /:_-]+)?',k) or
+                 any(t['id']==k for t in (s.get('textiles') or {}).get('tools',[]))))
+    if not isinstance(q.get('contacts'),dict) or any(not known_contact(k) or type(v)!=int or not 0<=v<=COLS*ROWS for k,v in q['contacts'].items()):return False
+    if 'dynamics' in q and not valid_checkpoint(q):return False
+    if 'mechanics' in q and not valid_mechanics(q['mechanics']):return False
+    if 'gripOffset' in q and (not q.get('grip') or not numbers(q['gripOffset'],3) or math.hypot(*q['gripOffset'])>.06500001):return False
     if 'grip' not in q or any(k in q and type(q[k])!=bool for k in ('viewerHolding','settled')):return False
     grip=q.get('grip')
     if grip is not None and (not isinstance(grip,dict) or grip.get('hand') not in ('left','right') or not numbers(grip.get('uv'),2) or any(v<0 or v>1 for v in grip['uv'])):return False
@@ -136,6 +173,8 @@ def receive(world,data):
     if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
     # Only copy the validated schema, never arbitrary renderer fields into state.
     s['quiltSurface']={k:deepcopy(q[k]) for k in ('cols','rows','positions','previous','contacts','revision','operationId','seq','grip')}
+    for k in ('dynamics','mechanics','gripOffset'):
+        if k in q:s['quiltSurface'][k]=deepcopy(q[k])
     arms=q.get('armGeometry')
     if isinstance(arms,dict):
         clean={}
@@ -146,6 +185,7 @@ def receive(world,data):
         if clean:s['quiltSurface']['armGeometry']=clean
     xyz=q['positions'];s['quiltSurface']['center']=[round((max(xyz[i::3])+min(xyz[i::3]))*.0005,4) for i in range(3)]
     cmd=a.get('fabricOperation');out=q.get('outcome')
+    if not grip and out=='lost-contact':s.pop('fabricHold',None)
     if cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach'):
         ok={'grasp_fabric':'held','move_fabric':'moved','release_fabric':'released','carry_fabric':'carried'}[cmd['action']]==out
         if ok and cmd['action'] not in ('release_fabric','carry_fabric'):ok=bool(grip and grip['hand']==cmd['hand'] and grip['uv']==cmd['uv'] and numbers(q.get('hand'),3))
