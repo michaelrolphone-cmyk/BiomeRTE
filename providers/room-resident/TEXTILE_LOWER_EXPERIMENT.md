@@ -65,3 +65,48 @@ Isolated fixture launcher /tmp/room-native-fixture-run.sh, neutral actual
 enrolled rig only. Last audits /tmp/paired-direct-embedding.out and
 /tmp/paired-assembled-rebind.out. No live resident, style, media, Android,
 or provider mutation was made.
+
+## Full source chart and local transition refinement (Dec 27)
+
+The second detached experiment preserves all original retained main source
+vertices (3,946 + 3,943) and rebuilt dense/trim/waist/crotch material
+addresses, with all 90 actual crotch stitches at mean posed gap 4.6e-18
+m. A conservative contraction check retained all main vertices because
+the intrinsic source geometry could not be certified to authored
+coordinate precision. This is a useful negative finding, not a reason
+to delete material or relax its metric. Full five-row folded hems use
+actual arclength boundary correspondence without assuming adhesion.
+
+Adaptive exact dyadic orientation eliminates 27 false near-coplanar
+proper main-shell crossing reports. Actual direct main-shell proper
+self-crossings now zero. Full physical assembly had zero proper shell
+crossings and 2–4 dense proper crossings (still unresolved). Raw main
+body crossings decreased 28→6 with actual slab-clipped posed skin
+geometry in a consistent moving separator frame; all six are in four
+left physical source triangles spanning row 22→23, at columns 22–24
+(branch split 23, source stride 85). Six disputed row-22 interior signs
+(winding >.5) lie at left columns17–20 and right65–66. Exact full-skin
+cross-sections in the neighboring rows give genuine 14–15 mm gap;
+vertical medial seam placement did not eliminate the six raw triangle
+crossings. Actual constrained horizontal ray tests give no exits inside
+that measured separator for any of the six disputed signs. No points
+were moved by that experiment. This rules out further radial expansion
+as a justified correction, not actual material feasibility.
+
+New independent affine conforming refinement utility splits all incident
+triangles of an edge, retains the original piecewise planar intrinsic
+reference, periodic UV and exact parent barycentric addresses. Three
+neutral tests pass, including a folded two-face material, adjacent edge
+refinement, exact original area and arbitrary attachment transfer. This
+utility is not yet connected to the dense actual wardrobe topology;
+remeshing alone cannot eliminate a real intersection. Next required:
+build a valid nonplanar source-chart embedding of the branch transition
+spans in the measured actual skin volume, and refine corresponding
+source and dense topology together. New vertices must inherit reference
+metric, stitch/trim attachment addresses and actual contact state. Local
+candidate must pass independent raw body/self and swept tests before
+shared dynamics. No simulated motion, physical acceptance, energy
+qualification or operational speed is claimed for this assembly.
+
+This experiment is source-only, detached and unqualified. Do not deploy.
+The independently live skirt repair remains unchanged.

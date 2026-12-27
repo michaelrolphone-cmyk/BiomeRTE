@@ -291,20 +291,27 @@ function chartTriangle(uv,face,period){
  const x=chartDelta(b[0],a[0],period),y=b[1]-a[1],u=chartDelta(c[0],a[0],period),v=c[1]-a[1];
  return {a,x,y,u,v,det:x*v-y*u};
 }
-export function coarsenSewnChart(panel,reference,target,thickness=0){
+export function fullSewnChart(panel){
+ const sites=[...panel.used].sort((a,b)=>a-b),map=new Map(sites.map((v,i)=>[v,i])),edges=new Map();
+ const faces=panel.pattern.faces.map(f=>f.map(v=>map.get(v)));
+ for(const f of faces)for(let j=0;j<3;j++){const a=f[j],b=f[(j+1)%3],key=Math.min(a,b)+":"+Math.max(a,b);const row=edges.get(key)??{a,b,n:0};row.n++;edges.set(key,row);}
+ const protectedSites=[...new Set([...edges.values()].filter(e=>e.n===1).flatMap(e=>[e.a,e.b]))];
+ return {faces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,sites,sourceMap:Array.from({length:panel.pattern.uv.length},(_,i)=>map.get(i)??null),protectedSites,target:sites.length,achieved:sites.length};
+}
+export function coarsenSewnChart(panel,reference,target,thickness=0,{assembled=null,protectedSource=[]}={}){
  const source=panel.pattern.faces,faces=source.map(f=>f.slice()),n=reference.length;
  const incident=Array.from({length:n},()=>new Set()),used=new Set(),parent=Int32Array.from({length:n},(_,i)=>i),version=new Uint32Array(n);
  for(let i=0;i<faces.length;i++)for(const v of faces[i]){incident[v].add(i);used.add(v);}
  const edgeFaces=(a,b)=>[...incident[a]].filter(i=>faces[i]?.includes(b));
  const neighbors=a=>{const out=new Set();for(const i of incident[a])for(const b of faces[i]??[])if(b!==a)out.add(b);return out;};
- const protectedSites=new Set();
+ const protectedSites=new Set(protectedSource);
  for(const a of used)for(const b of neighbors(a))if(edgeFaces(a,b).length===1){protectedSites.add(a);protectedSites.add(b);}
  // A boundary edge shorter than the physical thickness can be
  // condensed only when the authored material boundary is unchanged
  // in its own chart. Preserve the dense point as an interpolated
  // address; no visible material or distinct corner is discarded.
  function redundantBoundary(a,b){
-   if(!(thickness>0)||!protectedSites.has(a)||!protectedSites.has(b)||reference[a].distanceTo(reference[b])>=thickness||edgeFaces(a,b).length!==1)return false;
+   if(assembled||!(thickness>0)||!protectedSites.has(a)||!protectedSites.has(b)||reference[a].distanceTo(reference[b])>=thickness||edgeFaces(a,b).length!==1)return false;
    const other=[...neighbors(b)].find(v=>v!==a&&edgeFaces(b,v).length===1);
    if(other==null)return false;
    const uv=panel.pattern.uv,period=panel.pattern.periodU,u=uv[a],v=uv[b],w=uv[other];
@@ -328,7 +335,16 @@ export function coarsenSewnChart(panel,reference,target,thickness=0){
  };
  for(const a of used)for(const b of neighbors(a))if(a<b)push(a,b);
  const r=V(),normal=(face,out)=>out.subVectors(reference[face[1]],reference[face[0]]).cross(r.subVectors(reference[face[2]],reference[face[0]]));
- const oldNormal=V(),nextNormal=V();
+ const oldNormal=V(),nextNormal=V(),normalAt=(p,f)=>p[f[1]].clone().sub(p[f[0]]).cross(p[f[2]].clone().sub(p[f[0]]));
+ const coordinatePrecision=reference.reduce((max,p)=>Math.max(max,...p.toArray().map(x=>Math.abs(x)*2**-23)),Number.MIN_VALUE);
+ const preserved=assembled?new Map([...used].map(i=>[i,new Set([i])])):null;
+ function exactChartPoint(i,f,geometry){
+   const t=chartTriangle(panel.pattern.uv,f,panel.pattern.periodU),coord=panel.pattern.uv[i];if(!t.det)return null;
+   const x=chartDelta(coord[0],t.a[0],panel.pattern.periodU),y=coord[1]-t.a[1],b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c,eps=32*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b),Math.abs(c));
+   if(a<-eps||b<-eps||c<-eps)return null;
+   return geometry[f[0]].clone().multiplyScalar(a).addScaledVector(geometry[f[1]],b).addScaledVector(geometry[f[2]],c);
+ }
+
  const longest=face=>Math.max(reference[face[0]].distanceTo(reference[face[1]]),reference[face[1]].distanceTo(reference[face[2]]),reference[face[2]].distanceTo(reference[face[0]]));
  const height=(face,normal)=>normal.length()/longest(face);
  while(heap.length){
@@ -345,8 +361,28 @@ export function coarsenSewnChart(panel,reference,target,thickness=0){
      const f=faces[i];if(f.includes(a))continue;
      const g=f.map(v=>v===b?a:v);
      normal(f,oldNormal);normal(g,nextNormal);
+     if(assembled&&normalAt(assembled,f).dot(normalAt(assembled,g))<=0){valid=false;break;}
      if(!(oldNormal.dot(nextNormal)>0)||!(chartTriangle(panel.pattern.uv,f,panel.pattern.periodU).det*chartTriangle(panel.pattern.uv,g,panel.pattern.periodU).det>0)||height(g,nextNormal)<Math.min(thickness,height(f,oldNormal))){valid=false;break;}
      replace.push([i,g]);
+   }
+   if(valid&&assembled){
+     const patch=[...incident[a]].filter(i=>!faces[i]?.includes(b)).map(i=>faces[i]).concat(replace.map(([,f])=>f)),originals=new Set([...preserved.get(a),...preserved.get(b)]);
+     // Every source address previously represented by a neighboring
+     // vertex must remain represented if its old chart face changes.
+     for(const v of [...na,...nb])for(const i of preserved.get(v)??[])originals.add(i);
+     for(const i of originals){
+       let certified=false;
+       for(const f of patch){
+         const q=exactChartPoint(i,f,reference),p=exactChartPoint(i,f,assembled);
+         // Preserve intrinsic source metric to its authored coordinate
+         // precision, and assembled geometry within its actual cloth
+         // half thickness. Independent raw geometry validation follows.
+         if(q&&p&&q.distanceTo(reference[i])<=coordinatePrecision&&p.distanceTo(assembled[i])<=thickness*.5){certified=true;break;}
+       }
+       // Addresses outside the affected chart patch keep their old
+       // faces. Only a removed site itself requires a new address.
+       if(!certified&&preserved.get(b).has(i)){valid=false;break;}
+     }
    }
    if(!valid)continue;
    const affected=new Set([...na,...nb,a,b]);
@@ -355,13 +391,14 @@ export function coarsenSewnChart(panel,reference,target,thickness=0){
    }
    for(const [i,f] of replace){faces[i]=f;for(const v of f)incident[v].add(i);}
    used.delete(b);if(boundary)protectedSites.delete(b);parent[b]=a;
+   if(preserved){for(const i of preserved.get(b))preserved.get(a).add(i);preserved.delete(b);}
    for(const v of affected)version[v]++;
    for(const v of affected)if(used.has(v))for(const w of neighbors(v))push(v,w);
  }
  const sites=[...used].sort((a,b)=>a-b),map=new Map(sites.map((v,i)=>[v,i]));
  const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
  const compactFaces=faces.filter(Boolean).map(f=>f.map(v=>map.get(v)));
- if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU);
+ if(thickness>0&&!assembled)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU);
  return {faces:compactFaces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,
    sites,sourceMap:Array.from({length:n},(_,i)=>map.get(root(i))??null),
    protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
@@ -373,12 +410,14 @@ export function coarsenSewnChart(panel,reference,target,thickness=0){
 // Residual detail follows the triangle's tangent and normal frame.
 export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,nearestMaterial=false}={}){
  const {uv,periodU}=coarse,triangles=coarse.faces.map((f,index)=>({f,index,...chartTriangle(uv,f,periodU)}));
- const bindings=new Map(),base=baseOverride??coarse.sites.map(i=>reference[i]);
+ const bindings=new Map(),base=baseOverride??coarse.sites.map(i=>reference[i]),retained=new Map(coarse.sites.map((v,i)=>[v,i])),incident=new Map();
+ for(const t of triangles)for(const i of t.f)if(!incident.has(i)&&t.det)incident.set(i,t);
  const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
  for(const i of panel.used){
    const coord=panel.pattern.uv[i];
    let hit=null,weights;
-   for(const t of triangles){
+   if(retained.has(i)&&incident.has(retained.get(i))){const k=retained.get(i),t=incident.get(k);hit=t;weights=t.f.map(v=>v===k?1:0);}
+   for(const t of hit?[]:triangles){
      if(!t.det)continue;
      const x=chartDelta(coord[0],t.a[0],periodU),y=coord[1]-t.a[1];
      const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
@@ -539,7 +578,7 @@ export function transferStructuredTrim(dense,part,chart,positions,sourcePose,sou
 // The source addresses and render bindings remain available to the native
 // physical/renderer adapter. A pair without sufficient sewing evidence
 // remains the original article rather than fabricating a branch.
-export function reconstructPairedFitted(g,material,{identity='fitted',position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i)}={}){
+export function reconstructPairedFitted(g,material,{identity='fitted',position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false}={}){
  const charts=[];
  for(const part of g.parts??[]){
    const it=part.mesh?.it,geo=it?.o?.geometry;
@@ -572,12 +611,12 @@ export function reconstructPairedFitted(g,material,{identity='fitted',position=(
  for(const {a,b,pairs} of links.values()){
    const pair=[charts[a],charts[b]],sewn=sewnPanelPatterns(pair,pairs);
    if(!sewn)continue;
-   const coarse=sewn.panels.map((panel,side)=>coarsenSewnChart(panel,pair[side].p,pair[side].part.s.sites.length,material.thickness));
+   const coarse=sewn.panels.map((panel,side)=>fullResolution?fullSewnChart(panel):coarsenSewnChart(panel,pair[side].p,pair[side].part.s.sites.length,material.thickness,{assembled:assembled?.[side]??null}));
    const pieces=coarse.map((c,side)=>{
-     const ch=pair[side],base=c.sites.map(i=>ch.p[i]),posed=c.sites.map(i=>position(ch.it,ch.first+i));
+     const ch=pair[side],base=c.sites.map(i=>ch.p[i]),posed=c.sites.map(i=>assembled?assembled[side][i]:position(ch.it,ch.first+i));
      return authoredPiece(identity+'/'+ch.part.start+'/'+side,material,base,{...c,integration:{shell:'coupled-implicit'}},posed);
    });
-   const dense=coarse.map((c,side)=>bindSewnChart(sewn.panels[side],pair[side].p,c));
+   const dense=coarse.map((c,side)=>bindSewnChart(sewn.panels[side],assembled?assembled[side]:pair[side].p,c));
    const binding=(edge,side)=>{
      const weights=new Map(),samples=[];
      for(let j=0;j<edge.f.length;j++){

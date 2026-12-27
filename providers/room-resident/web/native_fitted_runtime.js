@@ -46,7 +46,21 @@ export function fittedMetric(result){
  return {set,get fit(){return factors.slice();}};
 }
 export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identity,initialFit,supportRing){
- const result=fittedLowerConstruction(id,g,sim.weave,material,identity);
+ const preliminary=fittedLowerConstruction(id,g,sim.weave,material,identity);
+ if(!preliminary||preliminary.evidence.unresolvedSections.length)return null;
+ const assemblyBody=posedBodySurface(sim,[],material,null,null),assembly=supportFittedConstruction(preliminary,sim,supportRing,1/45,assemblyBody);
+ sim.pairedFittedObserver?.({phase:"limbGapAudit",rows:preliminary.assemblyEvidence});
+ if(sim.pairedFittedObserver){
+   const clearance=material.thickness*.5,skin=skinObstacle(barrier),surfaces=preliminary.pair.sewn.panels.map((p,i)=>({id:preliminary.pair.pieces[i].m.id,p:preliminary.assembled[i],faces:p.pattern.faces,used:p.pattern.uv.map((_,j)=>j),gradient:(i,n)=>new Map(),material}));
+   const counts=surfaces.map((s,side)=>{
+     const crossings=staticMaterialContactRows([s],assemblyBody,clearance,(_,n)=>n,{collectFaces:true}),inside=[];
+     for(const i of new Set(s.faces.flat())){const p=s.p[i],q=p.clone();if(skin.project(q,p,false)){const w=posedSkinWinding(assemblyBody,p);if(Math.abs(w)>.5)inside.push({i,w});}}
+     return {id:s.id,crossings:crossings.intersections,split:preliminary.pair.sewn.split,stride:preliminary.pair.charts[side].stride,inside:inside.map(q=>({...q,row:Math.floor(q.i/preliminary.pair.charts[side].stride),col:q.i%preliminary.pair.charts[side].stride,crotch:preliminary.pair.sewn.panels[side].crotch.ids.includes(q.i)})),faces:crossings.crossingFaces.map(q=>q.face)};
+   });
+   sim.pairedFittedObserver({phase:"directAssemblyAudit",counts,self:assembly.embedding.directSelf?.proper,conflicts:preliminary.assemblyEvidence?.conflicts});
+ }
+ const result=fittedLowerConstruction(id,g,sim.weave,material,identity,{assembled:preliminary.assembled,fullResolution:false,fullFold:true});
+ sim.pairedFittedObserver?.({phase:"adaptivePhysicalRemesh",nodes:result?.pair.pieces.map(a=>a.m.p.length),sourceNodes:result?.pair.sewn.panels.map(a=>a.used.size),faces:result?.pair.pieces.map(a=>a.m.faces.length),seams:result?.seams.length});
  if(!result||result.evidence.unresolvedSections.length)return null;
  const {meshes,pieces,seams,recipes}=result,items=[...recipes.keys()];
  for(const a of pieces){a.slot='bottom';a.m.integration={shell:'coupled-implicit',coupledLinks:true};invalidate(a.m);}
@@ -123,7 +137,8 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        profile.initialSupport=supportFittedConstruction(result,sim,supportRing,dt,bodySurface);
        if(sim.pairedFittedObserver){
          const current=result.contactSurfaces(result.denseOutput()),body=materialFeasibility(),shell=staticSelfIntersections(meshes),dense=staticSelfIntersections(current);
-         sim.pairedFittedObserver({phase:"supportGeometryAudit",support:profile.initialSupport,body:{intersections:body.intersections,inside:body.inside,maxInsideM:body.maxInsideM},shell,dense});
+         const bySurface=current.map(s=>{const a=staticMaterialContactRows([s],bodySurface,clearance,orient),b=signedMaterialContactRows([s],bodySurface,clearance,orient,occupancy);return {id:s.id,intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,winding:b.rows.flatMap(row=>(row.sources??[]).map(v=>({i:v.i,w:posedSkinWinding(bodySurface,s.p[s.used.indexOf(v.i)])}))),vertices:[...new Set([...a.rows,...b.rows].flatMap(r=>r.sources??[]).map(v=>v.i))]};});
+         sim.pairedFittedObserver({phase:"supportGeometryAudit",support:profile.initialSupport,body:{intersections:body.intersections,inside:body.inside,maxInsideM:body.maxInsideM,bySurface},shell,dense});
        }
        const before=meshes.map(m=>shellEnergy(constraints(m),dt)),passes=[];
        // The old raster nearest exit can send adjacent medial nodes to

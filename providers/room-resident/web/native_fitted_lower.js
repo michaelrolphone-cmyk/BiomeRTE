@@ -7,14 +7,14 @@ import {materialSample,materialAttachmentPoint} from './textile_attachment_geome
 import {Triangle,Vector3} from 'three';
 import {materialPointGradient} from './textile_bound_contact.js';
 import {buildGroup,reconstructPairedFitted,authoredPiece,bindSewnChart} from './wardrobe_textiles.js';
-const unit=.0024,V=(...a)=>new Vector3(...a);
+const unit=.0024,V=(...a)=>new Vector3(...a),meanVectors=points=>points.reduce((q,p)=>q.add(p),V()).divideScalar(points.length);
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
 function ringSection(g,a,material,identity,position){
  const parts=g.parts.filter(p=>p.start===a.first);
  if(parts.length!==1||parts[0].i!==0)return null;
  return authoredRingSection(parts[0],a,material,identity,position,parts[0].s.sites.length);
 }
-function authoredRingSection(part,a,material,identity,position,siteCount,{preserveCrossSection=false}={}){
+function authoredRingSection(part,a,material,identity,position,siteCount,{preserveCrossSection=false,fullResolution=false}={}){
  const it=part.mesh.it,geo=it.o.geometry,index=geo.userData.garmentPattern??geo.index.array,source=it.fitOriginalSource??it.source;
  let first=0,at=0,count=null;
  for(const [,n,v] of it.labels){if(first===part.begin&&v===part.count){count=n;break;}at+=3*n;first+=v;}
@@ -55,7 +55,7 @@ function authoredRingSection(part,a,material,identity,position,siteCount,{preser
  for(let c=0;c<columns;c++)for(let r=1;r<rows;r++)height+=p[r*stride+c].distanceTo(p[(r-1)*stride+c])/columns;
  const pitch=Math.sqrt(area/siteCount);
  if(!(pitch>0&&circumference>0&&height>0))throw RangeError('Degenerate authored ring metric');
- const physicalColumns=Math.min(columns,Math.max(3,Math.ceil(circumference/pitch))),physicalRows=preserveCrossSection?rows:Math.min(rows,Math.max(2,Math.ceil(height/pitch)+1));
+ const physicalColumns=fullResolution?columns:Math.min(columns,Math.max(3,Math.ceil(circumference/pitch))),physicalRows=preserveCrossSection?rows:Math.min(rows,Math.max(2,Math.ceil(height/pitch)+1));
  const cols=Array.from({length:physicalColumns},(_,i)=>Math.floor(i*columns/physicalColumns)),rr=Array.from({length:physicalRows},(_,i)=>Math.round(i*(rows-1)/(physicalRows-1)));
  const sites=rr.flatMap(r=>cols.map(c=>r*stride+c)),faces=[];
  for(let r=1;r<physicalRows;r++)for(let c=0;c<physicalColumns;c++){
@@ -126,7 +126,10 @@ export function referenceDenseBoundaryAttachment(section,target){
    const ids=new Set(vertices),edges2=[...counts.values()].filter(e=>e.n===1&&ids.has(e.a)&&ids.has(e.b));
    const distances=edges.map(edge=>edge.map(i=>{let best=Infinity;for(const {a,b} of edges2){const p=chart.p[a],d=chart.p[b].clone().sub(p),q=m.referenceP[i].clone().sub(p),t=Math.max(0,Math.min(1,q.dot(d)/(d.lengthSq()||1)));best=Math.min(best,q.addScaledVector(d,-t).length());}return best;}));
    const row={vertices:vertices.length,closed:vertices.every(v=>adj.get(v).length===2),distances:distances.map(a=>({mean:a.reduce((x,y)=>x+y,0)/a.length,max:Math.max(...a)}))};
-   loops.push(row);if(row.closed)closed.push({row,edges:edges2});
+   loops.push(row);if(row.closed){
+     const order=[vertices[0]];let prior=-1,at=vertices[0];for(;;){const next=adj.get(at).find(v=>v!==prior);if(next===order[0])break;order.push(next);prior=at;at=next;}
+     closed.push({row,edges:edges2,order});
+   }
  }
 
  const mean=rows=>rows.reduce((sum,r)=>sum+r.slack,0)/rows.length;
@@ -141,23 +144,28 @@ export function referenceDenseBoundaryAttachment(section,target){
  }
  if(boundaryMatch){
    boundary=boundaryMatch.boundary;
-   links=edges[boundary].map(i=>{
-     let best=null,distance=Infinity;
-     for(const {a,b} of boundaryMatch.loop.edges){
-       const p=chart.p[a],d=chart.p[b].clone().sub(p),q=m.referenceP[i].clone().sub(p),t=Math.max(0,Math.min(1,q.dot(d)/(d.lengthSq()||1))),dist=q.addScaledVector(d,-t).lengthSq();
-       if(dist>=distance)continue;
-       const coeff=new Map(),samples=[];
-       for(const [v,weight] of [[a,1-t],[b,t]])if(weight){const row=dense.bindings.get(v);if(!row)throw RangeError('Missing real open seam address');samples.push(materialSample(row,weight));for(let k=0;k<row.f.length;k++)coeff.set(row.f[k],(coeff.get(row.f[k])??0)+row.weights[k]*weight);}
-       const f=[...coeff.keys()];distance=dist;best={a:point(m,i),b:{id:target.m.id,binding:{f,w:f.map(k=>coeff.get(k)),samples}},slack:0,boundaryJoin:true,authoredGapM:Math.sqrt(dist)};
-     }
-     return best;
+   const sourceIds=edges[boundary],source=sourceIds.map(i=>m.referenceP[i]),parentIds=boundaryMatch.loop.order,parent=parentIds.map(i=>chart.p[i]);
+   const arc=p=>{const a=[0];for(let i=1;i<p.length;i++)a.push(a.at(-1)+p[i].distanceTo(p[i-1]));const total=a.at(-1)+p[0].distanceTo(p.at(-1));return {a:a.map(v=>v/total),total};};
+   const sourceArc=arc(source),parentArc=arc(parent),at=t=>{
+     t=(t%1+1)%1;let i=parentArc.a.findIndex((x,j)=>j+1===parent.length||t<parentArc.a[j+1]);if(i<0)i=parent.length-1;
+     const j=(i+1)%parent.length,k=(t-parentArc.a[i])/((j?parentArc.a[j]:1)-parentArc.a[i]||1);
+     return {i,j,k,p:parent[i].clone().lerp(parent[j],k)};
+   };
+   let best=null;for(const sense of [-1,1])for(const phase of parentArc.a){
+     let cost=0;for(let i=0;i<source.length;i++)cost+=source[i].distanceToSquared(at(phase+sense*sourceArc.a[i]).p);
+     if(!best||cost<best.cost)best={sense,phase,cost};
+   }
+   links=sourceIds.map((i,n)=>{
+     const q=at(best.phase+best.sense*sourceArc.a[n]),coeff=new Map(),samples=[];
+     for(const [v,weight] of [[parentIds[q.i],1-q.k],[parentIds[q.j],q.k]])if(weight){const row=dense.bindings.get(v);if(!row)throw RangeError('Missing real open seam address');samples.push(materialSample(row,weight));for(let k=0;k<row.f.length;k++)coeff.set(row.f[k],(coeff.get(row.f[k])??0)+row.weights[k]*weight);}
+     const f=[...coeff.keys()];return {a:point(m,i),b:{id:target.m.id,binding:{f,w:f.map(k=>coeff.get(k)),samples}},slack:0,boundaryJoin:true,authoredGapM:m.referenceP[i].distanceTo(q.p)};
    });
  }
  const values=options.flat().map(q=>q.referenceSide),outside=values.filter(v=>v>0).length,inside=values.filter(v=>v<0).length;
  return {links,evidence:{boundary,count:links.length,meanM:mean(links),maxM:Math.max(...links.map(l=>l.slack)),otherMeanM:mean(options[1-boundary]),layerSide:{outside,inside,meanM:values.reduce((a,b)=>a+b,0)/values.length},boundaryLoops:loops,openBoundary:boundaryMatch&&{vertices:boundaryMatch.loop.row.vertices,meanM:boundaryMatch.mean,maxM:Math.max(...links.map(l=>l.authoredGapM))}},outside:outside>inside};
 }
-export function fittedLowerConstruction(id,g,weave,material,identity,{position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i)}={}){
- const pairs=reconstructPairedFitted(g,material,{identity,position});
+export function fittedLowerConstruction(id,g,weave,material,identity,{position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false,fullFold=fullResolution}={}){
+ const pairs=reconstructPairedFitted(g,material,{identity,position,assembled,fullResolution});
  if(pairs.length!==1)return null;
  const pair=pairs[0],sectionStarts=new Set(pair.charts.map(c=>c.part.start));
  const original=buildGroup(id,g.p,weave,{upper:()=>false,identity:{bottom:identity,top:identity},material:{bottom:material,top:material}});
@@ -183,7 +191,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
      for(const other of bounds){
        const sites=[...trimSites].filter(k=>part.s.sites[k]>=other.i&&part.s.sites[k]<other.i+other.count);
        if(!sites.length)continue;
-       const section=authoredRingSection(other,{first:part.start,n:sites.length,slot:'bottom',id:identity+'/attached/'+part.start+'/'+other.i},material,identity,position,sites.length,{preserveCrossSection:true});
+       const section=authoredRingSection(other,{first:part.start,n:sites.length,slot:'bottom',id:identity+'/attached/'+part.start+'/'+other.i},material,identity,position,sites.length,{preserveCrossSection:true,fullResolution:fullFold});
        if(!section)throw RangeError('Unresolved authored attached material topology');
        pieces.push(section);attached.push(section);
        for(const k of sites){
@@ -407,7 +415,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
      return surface;
    });
  }
- return {id,g,pair,pieces,meshes,seams,bindings,removed,remaining,attached,evidence,nativePosition,original,recipes,denseOutput,contactSurfaces,gradient,densePoint,projectDenseNode,activateContactRows};
+ return {id,g,pair,pieces,meshes,seams,assembledInput:assembled,bindings,removed,remaining,attached,evidence,nativePosition,original,recipes,denseOutput,contactSurfaces,gradient,densePoint,projectDenseNode,activateContactRows};
 }
 
 // Initial cloth placement transports attached material from its actual
@@ -447,12 +455,12 @@ export function transportAttachedMaterial(m,known){
 export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
  const {pair,remaining}=result,items=new Set(result.recipes.keys()),unit=.0024;
  const before=new Map(result.meshes.map(m=>[m.id,m.p.map(p=>p.clone())]));
- const surface=[[],[]],wholeBody=[];let offset=0;
+ const surface=[[],[]],wholeBody=[],bodySides=new Map();let offset=0;
  for(const [it,n] of sim.fabric.base){
    let first=0;
    for(const [label,,count] of it.labels??[]){
      const side=/^(?:Skin|Covered|Pelvic foundation|Foot contour)\.([LR])(?: upper)?$/.exec(label);
-     if(side||/^(Midriff|Torso foundation)$/.test(label))for(let i=first;i<first+count;i++){const k=12*(offset+i),B=sim.fabric.B,p=[B[k],B[k+1],B[k+2]];wholeBody.push(V(...p).multiplyScalar(unit));if(side)surface[side[1]==='L'?0:1].push(p);}
+     if(side||/^(Midriff|Torso foundation)$/.test(label))for(let i=first;i<first+count;i++){const k=12*(offset+i),B=sim.fabric.B,p=[B[k],B[k+1],B[k+2]];wholeBody.push(V(...p).multiplyScalar(unit));if(side){const s=side[1]==='L'?0:1;surface[s].push(p);const local=body?.global.get(offset+i);if(local!=null)bodySides.set(local,s);}}
      first+=count;
    }offset+=n;
  }
@@ -475,17 +483,20 @@ export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
  const foldClearance=pair.pieces.map((piece,side)=>{
    const rows=(result.attached??[]).filter(a=>a.supportParent===piece.m.id&&!a.exteriorLayer),extents=[];
    for(const a of rows){
-     const p=a.m.p,{physicalRows,physicalColumns}=a.ring.coarse,base=p.slice(0,physicalColumns),center=base.reduce((q,v)=>q.add(v),V()).divideScalar(base.length);
-     let depth=0,lo=Infinity,hi=-Infinity;
-     for(let r=0;r<physicalRows;r++)for(let c=0;c<physicalColumns;c++){
-       const q=p[r*physicalColumns+c],n=base[c].clone().sub(center);n.y=0;n.normalize();depth=Math.max(depth,base[c].clone().sub(q).dot(n));lo=Math.min(lo,q.y);hi=Math.max(hi,q.y);
+     const {p,rows,columns,stride}=a.ring,base=p.slice(0,columns),center=meanVectors(base);
+     let depth=0,outer=0,lo=Infinity,hi=-Infinity;
+     for(let r=0;r<rows;r++){
+       const radial=[];for(let c=0;c<columns;c++){const q=p[r*stride+c],n=base[c].clone().sub(center);n.y=0;n.normalize();radial.push(q.clone().sub(base[c]).dot(n));lo=Math.min(lo,q.y);hi=Math.max(hi,q.y);}
+       radial.sort((a,b)=>a-b);const n=radial.length,d=n%2?radial[(n-1)/2]:(radial[n/2-1]+radial[n/2])/2;depth=Math.max(depth,-d);outer=Math.max(outer,d);
      }
-     extents.push({lo,hi,depth:depth+a.m.material.thickness*.5});
+     extents.push({lo,hi,depth:depth+a.m.material.thickness*.5,outer:outer+a.m.material.thickness*.5});
    }return extents;
  });
- const embedded=embedPairedSewnCharts(pair,dense,association.map(i=>surface[i-1].map(p=>V(...p).multiplyScalar(unit))),wholeBody,body,pair.pieces[0].m.material.thickness,(side,y)=>foldClearance[side].reduce((v,r)=>Math.max(v,y>=r.lo&&y<=r.hi?r.depth:0),0));
+ const embedded=result.assembledInput?{positions:result.assembledInput,conflicts:0,branchRows:1}:embedPairedSewnCharts(pair,dense,association.map(i=>surface[i-1].map(p=>V(...p).multiplyScalar(unit))),wholeBody,body,pair.pieces[0].m.material.thickness,(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0||y>=r.lo&&y<=r.hi?r.depth:0),0),(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0?r.outer:0),0),new Map([...bodySides].map(([i,s])=>[i,association.indexOf(s+1)])));
+ result.assembled=embedded.positions;result.assemblyEvidence={rows:embedded.gapAudit,conflicts:embedded.conflicts,refined:embedded.refined};
  const direct=pair.sewn.panels.map((panel,i)=>({id:pair.pieces[i].m.id,material:pair.pieces[i].m.material,p:embedded.positions[i],prev:embedded.positions[i],faces:panel.pattern.faces}));
  const directSelf=sim.pairedFittedObserver?staticSelfIntersections(direct):null;
+ if(directSelf)directSelf.properPairs=directSelf.properPairs.map(q=>{const a=pair.pieces.findIndex(p=>p.m.id===q.a),b=pair.pieces.findIndex(p=>p.m.id===q.b);return {a,b,f:q.f.map(i=>pair.sewn.panels[a].pattern.uv[i]),g:q.g.map(i=>pair.sewn.panels[b].pattern.uv[i])};});
  // Isolated geometric proof: bind the visible material addresses to
  // the physically assembled chart, retaining every source triangle.
  // Full seam sample and physical adaptive remesh migration remains
@@ -516,15 +527,28 @@ export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
  const byId=new Map(result.meshes.map(m=>[m.id,m])),transport=[];
  for(const a of result.attached??[]){
    const m=a.m,{physicalRows,physicalColumns}=a.ring.coarse;
+   if(sim.pairedFittedObserver){
+     const {p,rows,columns,stride}=a.ring,base=p.slice(0,columns),center=base.reduce((q,v)=>q.add(v),V()).divideScalar(base.length),summary=[];
+     for(let r=0;r<rows;r++){const radial=[],axial=[],tangent=[];for(let c=0;c<columns;c++){const n=base[c].clone().sub(center);n.y=0;n.normalize();const v=p[r*stride+c].clone().sub(base[c]);radial.push(v.dot(n));axial.push(v.y);tangent.push(v.dot(V(-n.z,0,n.x)));}
+       const stats=a=>({min:Math.min(...a),mean:a.reduce((x,y)=>x+y,0)/a.length,max:Math.max(...a)});summary.push({r,radial:stats(radial),axial:stats(axial),tangent:stats(tangent)});
+     }sim.pairedFittedObserver({phase:"foldCrossSection",id:m.id,summary});
+   }
    let moved=0,maxM=0;
-   for(const h of result.seams)if(h.boundaryJoin&&h.a.id===m.id&&h.a.binding.f.length===1){
-     const i=h.a.binding.f[0],column=i%physicalColumns,target=materialAttachmentPoint(h.b.binding,byId.get(h.b.id).p),delta=target.sub(m.p[i]);
-     maxM=Math.max(maxM,delta.length());
-     for(let r=0;r<physicalRows;r++){const k=r*physicalColumns+column;m.p[k].add(delta);m.prev[k].add(delta);moved++;}
+   const seam=result.seams.filter(h=>h.boundaryJoin&&h.a.id===m.id&&h.a.binding.f.length===1),targets=new Map();
+   for(const h of seam)targets.set(h.a.binding.f[0]%physicalColumns,materialAttachmentPoint(h.b.binding,byId.get(h.b.id).p));
+   if(targets.size===physicalColumns){
+     const {p,rows,columns,stride}=a.ring,sourceRow=Math.floor(seam[0].a.binding.f[0]/physicalColumns)===0?0:rows-1,source=p.slice(sourceRow*stride,sourceRow*stride+columns),sourceCenter=meanVectors(source),center=meanVectors([...targets.values()]);
+     const median=vs=>{vs.sort((a,b)=>a-b);const n=vs.length;return n%2?vs[(n-1)/2]:(vs[n/2-1]+vs[n/2])/2;};
+     const profile=Array.from({length:rows},(_,r)=>{const radial=[],axial=[];for(let c=0;c<columns;c++){const n=source[c].clone().sub(sourceCenter);n.y=0;n.normalize();const d=p[r*stride+c].clone().sub(source[c]);radial.push(d.dot(n));axial.push(d.y);}return {radial:median(radial),axial:median(axial)};});
+     for(let r=0;r<physicalRows;r++)for(let c=0;c<physicalColumns;c++){
+       const k=r*physicalColumns+c,row=Math.round(r*(rows-1)/(physicalRows-1)),q=targets.get(c),n=q.clone().sub(center);n.y=0;n.normalize();
+       const next=q.clone().addScaledVector(n,profile[row].radial);next.y+=profile[row].axial;
+       maxM=Math.max(maxM,next.distanceTo(m.p[k]));m.p[k].copy(next);m.prev[k].copy(next);moved++;
+     }
    }
    transport.push({id:m.id,nodes:moved,maxM});
  }
- return {association,rows:pair.sewn.split+1,ordered,transport,embedding:{conflicts:embedded.conflicts,branchRows:embedded.branchRows,directSelf}};
+ return {association,rows:pair.sewn.split+1,ordered,transport,embedding:{conflicts:embedded.conflicts,branchRows:embedded.branchRows,diagnostics:embedded.diagnostics,gapAudit:embedded.gapAudit,directSelf}};
 }
 
 // During a new garment's nonphysical placement only, exact attached

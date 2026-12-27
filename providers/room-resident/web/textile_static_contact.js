@@ -6,7 +6,26 @@ import {Box3,Triangle,Vector3} from 'three';
 import {kinematicTriangleQuery} from './textile_contact.js';
 const V=()=>new Vector3();
 const edge=(a,b)=>V().subVectors(a,b);
+// Adaptive determinant sign of the exact IEEE-754 coordinates. The
+// expensive integer fallback is used only when the floating error bound
+// cannot certify an orientation (e.g. adjacent coplanar material faces).
+const orientationBits=new DataView(new ArrayBuffer(8));
+function exactDouble(value){
+ orientationBits.setFloat64(0,value,false);const bits=orientationBits.getBigUint64(0,false),exponent=Number((bits>>52n)&2047n),fraction=bits&((1n<<52n)-1n);
+ return {n:(bits>>63n?-1n:1n)*(exponent?fraction+(1n<<52n):fraction),e:exponent?exponent-1075:-1074};
+}
+export function orient3dSign(a,b,c,d){
+ const x=edge(a,d),y=edge(b,d),z=edge(c,d),det=x.dot(V().crossVectors(y,z));
+ const permanent=Math.abs(x.x)*(Math.abs(y.y*z.z)+Math.abs(y.z*z.y))+Math.abs(x.y)*(Math.abs(y.x*z.z)+Math.abs(y.z*z.x))+Math.abs(x.z)*(Math.abs(y.x*z.y)+Math.abs(y.y*z.x));
+ if(Math.abs(det)>16*Number.EPSILON*permanent)return Math.sign(det);
+ const values=[a,b,c,d].flatMap(p=>p.toArray()).map(exactDouble),e=Math.min(...values.filter(v=>v.n!==0n).map(v=>v.e));
+ if(!Number.isFinite(e))return 0;
+ const v=values.map(x=>x.n===0n?0n:x.n<<BigInt(x.e-e)),X=v.slice(0,3).map((u,i)=>u-v[9+i]),Y=v.slice(3,6).map((u,i)=>u-v[9+i]),Z=v.slice(6,9).map((u,i)=>u-v[9+i]);
+ const q=X[0]*(Y[1]*Z[2]-Y[2]*Z[1])-X[1]*(Y[0]*Z[2]-Y[2]*Z[0])+X[2]*(Y[0]*Z[1]-Y[1]*Z[0]);
+ return q>0n?1:q<0n?-1:0;
+}
 function segmentTriangle(a,b,[x,y,z]){
+ const sa=orient3dSign(x,y,z,a),sb=orient3dSign(x,y,z,b);if(!sa||!sb||sa===sb)return null;
  const e=edge(y,x),f=edge(z,x),d=edge(b,a),p=V().crossVectors(d,f),det=e.dot(p);
  if(Math.abs(det)<=Number.EPSILON*Math.sqrt(e.lengthSq()*p.lengthSq()))return null;
  const q=edge(a,x),u=q.dot(p)/det;
@@ -17,8 +36,8 @@ function segmentTriangle(a,b,[x,y,z]){
  return t>1e-8&&t<1-1e-8?{t,bary:[1-u-v,u,v]}:null;
 }
 function box(p){return new Box3().setFromPoints(p);}
-export function staticMaterialContactRows(surfaces,body,clearance,orient){
- const query=kinematicTriangleQuery(body),rows=[];let intersections=0;
+export function staticMaterialContactRows(surfaces,body,clearance,orient,{collectFaces=false}={}){
+ const query=kinematicTriangleQuery(body),rows=[],crossingFaces=[];let intersections=0;
  for(const surface of surfaces)for(const face of surface.faces){
    const p=face.map(i=>surface.p[i]),b=box(p);
    query(b,ids=>{
@@ -42,7 +61,7 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
          candidates.push({w,depth:clearance+depth});
        }
        for(const hit of faceHits)candidates.push({w:hit.bary,depth:clearance});
-       intersections++;
+       intersections++;if(collectFaces)crossingFaces.push({surface:surface.id,face:face.slice(),body:ids.slice()});
        for(const [candidate,{w,depth}] of candidates.entries()){
          const gradient=new Map();
          for(let i=0;i<3;i++)if(w[i])for(const [k,v] of surface.gradient(surface.used[face[i]],normal)){
@@ -52,7 +71,7 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
        }
    });
  }
- return {intersections,rows};
+ return {intersections,rows,crossingFaces};
 }
 
 // A physical coarse panel is a real control metric, with exact direct
@@ -107,7 +126,7 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
 // only actual shared endpoints are not counted as a crossing.
 export function staticSelfIntersections(surfaces,{witnesses=false}={}){
  const queries=surfaces.map(s=>kinematicTriangleQuery(s)),indices=surfaces.map(s=>new Map(s.faces.map((f,i)=>[f,i])));
- const groups={},result={proper:0,boundary:0,coplanar:0,pairs:0,groups,rows:[],ambiguous:0};
+ const groups={},result={proper:0,boundary:0,coplanar:0,pairs:0,groups,rows:[],ambiguous:0,properPairs:[]};
  const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
  function coplanarOverlap(a,b){
    const n=edge(a[1],a[0]).cross(edge(a[2],a[0])),length=n.length();if(!length)return false;n.divideScalar(length);
@@ -158,7 +177,7 @@ export function staticSelfIntersections(surfaces,{witnesses=false}={}){
          if(gradient.size)result.rows.push({gradient,depth:clearance+depth,bodyNormalTravel:0,key:"self-cross:"+u.id+":"+F.join(",")+"/"+v.id+":"+G.join(",")+":"+t});
        }
        const overlap=!proper&&coplanarOverlap(p,q);
-       if(proper||boundary||overlap){group.pairs++;if(proper)group.proper++;else if(overlap)group.coplanar++;else group.boundary++;}
+       if(proper||boundary||overlap){group.pairs++;if(proper){group.proper++;result.properPairs.push({a:a.id,b:b.id,f:f.slice(),g:g.slice()});}else if(overlap)group.coplanar++;else group.boundary++;}
      });
    }
    if(group.pairs){groups[key]=group;for(const k of ["proper","boundary","coplanar","pairs"])result[k]+=group[k];}

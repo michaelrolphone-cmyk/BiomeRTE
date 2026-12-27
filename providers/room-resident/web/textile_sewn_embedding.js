@@ -4,6 +4,7 @@
 import {Box3,Vector3} from 'three';
 import {kinematicTriangleQuery} from './textile_contact.js';
 import {posedSkinWinding} from './textile_kinematic_surface.js';
+import {staticMaterialContactRows} from './textile_static_contact.js';
 const V=(...x)=>new Vector3(...x);
 const mean=points=>points.reduce((q,p)=>q.add(p),V()).divideScalar(points.length);
 const cross2=(a,b,c)=>(b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x);
@@ -23,6 +24,12 @@ function radius(poly,c,d){
    if(t>=0&&u>=0&&u<=1)best=Math.max(best,t);
  }
  return best;
+}
+function circumscribedRadius(poly,center,d,neighbor,clearance){
+ const n=d.clone().add(neighbor);if(!n.lengthSq())return 0;n.normalize();
+ const cosine=d.dot(n);if(!(cosine>0))return 0;
+ let support=0;for(const q of poly)support=Math.max(support,q.clone().sub(center).dot(n));
+ return (support+clearance)/cosine;
 }
 function row(ch,p,r){return p.slice(r*ch.stride,r*ch.stride+ch.columns);}
 function bands(points,ch,p,r){
@@ -47,7 +54,38 @@ function lowerExit(body,p,clearance){
  });
  return Number.isFinite(nearest)?p.clone().addScaledVector(dir,nearest+clearance):p;
 }
-export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearance,layerDepth=()=>0){
+// Construct a shared crotch curve below the exact posed skin section
+// along its vertical material plane. Each material interval preserves
+// clearance at its entire span, not just the sampled stitch endpoints.
+function medialSeam(body,x,y,parameters,clearance){
+ const ts=[...new Set(parameters)].sort((a,b)=>a-b),points=ts.map(t=>lowerExit(body,x.clone().lerp(y,t),clearance));
+ if(!body)return new Map(ts.map((t,i)=>[t,points[i]]));
+ const d=y.clone().sub(x);d.y=0;const length=d.length();if(!length)return new Map(ts.map((t,i)=>[t,points[i]]));
+ d.divideScalar(length);const n=V(-d.z,0,d.x),limits=Array(ts.length-1).fill(Infinity);
+ for(const f of body.faces){
+   const p=f.map(i=>body.p[i]),signed=p.map(q=>q.clone().sub(x).dot(n));
+   if(signed.every(s=>s>0)||signed.every(s=>s<0))continue;
+   const hits=[];
+   for(let i=0;i<3;i++){
+     const j=(i+1)%3,a=signed[i],b=signed[j];if(a===0)hits.push(p[i]);if(a*b<0)hits.push(p[i].clone().lerp(p[j],a/(a-b)));
+   }
+   if(hits.length<2)continue;
+   for(let a=0;a<hits.length;a++)for(let b=a+1;b<hits.length;b++){
+     let u=hits[a].clone().sub(x).dot(d)/length,v=hits[b].clone().sub(x).dot(d)/length,Y=hits[a].y,Z=hits[b].y;
+     if(u>v){[u,v]=[v,u];[Y,Z]=[Z,Y];}
+     if(v<0||u>1||v===u)continue;
+     for(let k=0;k+1<ts.length;k++){
+       const lo=Math.max(u,ts[k]),hi=Math.min(v,ts[k+1]);if(hi<lo)continue;
+       const at=t=>Y+(Z-Y)*(t-u)/(v-u);limits[k]=Math.min(limits[k],at(lo),at(hi));
+     }
+   }
+ }
+ for(let k=0;k<limits.length;k++)if(Number.isFinite(limits[k])&&limits[k]<Math.max(points[k].y,points[k+1].y)+clearance){
+   const limit=limits[k]-clearance;points[k].y=Math.min(points[k].y,limit);points[k+1].y=Math.min(points[k+1].y,limit);
+ }
+ return new Map(ts.map((t,i)=>[t,points[i]]));
+}
+export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearance,layerDepth=()=>0,layerOuter=()=>0,bodySides=new Map()){
  const charts=pair.charts,rows=charts[0].rows,split=pair.sewn.split,output=dense.map(p=>p.map(q=>q.clone()));
  const centres=dense.map((p,i)=>Array.from({length:rows},(_,r)=>mean(row(charts[i],p,r))));
  // A single material frame across the entire branching join. Recomputing
@@ -75,8 +113,8 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    }
    if(r===split){
      const a=pair.sewn.panels[0].crotch,first=a.ids[0]%charts[0].stride,[f,b]=frontColumns[0],forward=cyclic(first,f,charts[0].columns)<=cyclic(first,b,charts[0].columns);
-     const x=forward?front:back,y=forward?back:front,cache=new Map();
-     for(const panel of pair.sewn.panels)for(const t of panel.crotch.t)if(!cache.has(t)){const q=lowerExit(body,x.clone().lerp(y,t),clearance);cache.set(t,q);seamMin=Math.min(seamMin,q.y);}
+     const x=forward?front:back,y=forward?back:front,cache=medialSeam(body,x,y,pair.sewn.panels.flatMap(panel=>panel.crotch.t),clearance);
+     for(const q of cache.values())seamMin=Math.min(seamMin,q.y);
      for(let side=0;side<2;side++){const edge=pair.sewn.panels[side].crotch;for(let i=0;i<edge.ids.length;i++)output[side][edge.ids[i]].copy(cache.get(edge.t[i]));}
      branchRows++;
    }
@@ -95,22 +133,113 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    // the branch, the preceding physical rings must remain below it.
    return old.slice(0,split).map((y,r)=>old[split]===hem?y:hem+(top-hem)*(y-hem)/(old[split]-hem));
  });
+ const slices=new Map();
+ const exactSlice=y=>{
+   if(slices.has(y))return slices.get(y);
+   const points=[[],[]],allSegments=[];
+   if(body)for(const f of body.faces){
+     const labels=f.map(i=>bodySides.get(i)).filter(i=>i!=null),side=labels.length&&labels.every(v=>v===labels[0])?labels[0]:null;
+     const p=f.map(i=>body.p[i]);if(p.every(q=>q.y<y)||p.every(q=>q.y>y))continue;
+     const hits=[];for(let k=0;k<3;k++){
+       const a=p[k],b=p[(k+1)%3];if((a.y-y)*(b.y-y)>0||a.y===b.y)continue;
+       const q=a.clone().lerp(b,(y-a.y)/(b.y-a.y));hits.push(q);if(side!=null)points[side].push(q);
+     }if(hits.length>1)allSegments.push(hits);
+   }
+   const polys=points.map(hull),extent=polys.map(p=>({min:Math.min(...p.map(q=>q.dot(axis))),max:Math.max(...p.map(q=>q.dot(axis)))}));
+   const gap=extent.every(e=>Number.isFinite(e.min)&&Number.isFinite(e.max))?extent[1].min-extent[0].max:null,sep=gap!=null?(extent[0].max+extent[1].min)*.5:0;
+   let left=-Infinity,right=Infinity,crossingSegments=0;const full=[[],[]];
+   for(const hits of allSegments){
+     const values=hits.map(q=>q.dot(axis)-sep);if(Math.min(...values)<0&&Math.max(...values)>0)crossingSegments++;
+     for(const q of hits){const d=q.dot(axis)-sep;if(d<=0){left=Math.max(left,d);full[0].push(q);}if(d>=0){right=Math.min(right,d);full[1].push(q);}}
+   }
+   const result={polys,extent,gap,actualGap:crossingSegments?0:right-left,crossingSegments,full:full.map(hull)};slices.set(y,result);return result;
+ };
+ const commonHeights=heights[0].map((y,r)=>(y+heights[1][r])*.5),gapAudit=commonHeights.map((y,r)=>({r,gap:exactSlice(y).gap,actualGap:exactSlice(y).actualGap,crossingSegments:exactSlice(y).crossingSegments}));
+ const frames=commonHeights.map((y,r)=>{
+   const slice=exactSlice(y),polys=slice.polys.map((p,i)=>p.length>2?p:hull(bands(support[i],charts[i],dense[i],r))),centers=polys.map((p,i)=>p.length>2?mean(p):centres[i][r].clone().setY(0));
+   const separator=slice.gap!=null?(slice.extent[0].max+slice.extent[1].min)*.5:(centers[0].dot(axis)+centers[1].dot(axis))*.5;
+   return {y,polys,centers,separator};
+ });
+ const frameAt=y=>{
+   let i=0;while(i+1<frames.length&&frames[i+1].y<y)i++;
+   const a=frames[i],b=frames[Math.min(i+1,frames.length-1)],t=b.y===a.y?0:Math.max(0,Math.min(1,(y-a.y)/(b.y-a.y)));
+   return {separator:a.separator+(b.separator-a.separator)*t,centers:a.centers.map((p,k)=>p.clone().lerp(b.centers[k],t))};
+ };
+ // Collect exact triangle vertices and edge intersections in each
+ // incident slab and express them in the shared moving separator frame.
+ const actualFaces=body?body.faces.map(f=>f.map(i=>body.p[i])):[];
+ function clipPolygon(poly,signed){
+   const out=[];for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],u=signed(a),v=signed(b);if(u>=0)out.push(a);if((u>=0)!==(v>=0))out.push(a.clone().lerp(b,u/(u-v)));}return out;
+ }
+ function slabHull(r,side){
+   const f=frames[r],points=[];
+   const add=q=>{const at=frameAt(q.y),p=q.clone().addScaledVector(axis,f.separator-at.separator).addScaledVector(perpendicular,f.centers[side].clone().sub(at.centers[side]).dot(perpendicular));points.push(p);};
+   for(const [lo,hi] of [[frames[Math.max(0,r-1)].y,f.y],[f.y,frames[Math.min(frames.length-1,r+1)].y]]){
+     if(hi<lo)continue;
+     for(const tri of actualFaces){
+       if(tri.every(p=>p.y<lo)||tri.every(p=>p.y>hi))continue;
+       let poly=clipPolygon(tri,q=>q.y-lo);if(!poly.length)continue;poly=clipPolygon(poly,q=>hi-q.y);if(!poly.length)continue;
+       // The actual separator is linear within each row interval. All
+       // posed skin triangles, regardless of authored label, contribute
+       // their exact clipped geometry on the appropriate material side.
+       poly=clipPolygon(poly,q=>(side?1:-1)*(q.dot(axis)-frameAt(q.y).separator));for(const q of poly)add(q);
+     }
+   }
+   return points.length>2?hull(points):f.polys[side];
+ }
+
+ const radialAddress=[new Map(),new Map()];
  for(let r=0;r<split;r++){
-   const supports=charts.map((ch,i)=>{
-     const y=heights[i][r],a=heights[i][Math.max(0,r-1)],b=r+1<split?heights[i][r+1]:Math.min(centres[i][split].y,seamMin),low=y-Math.abs(y-a)/2,high=y+Math.abs(b-y)/2;
-     return hull(support[i].filter(q=>q.y>=low&&q.y<=high));
-   });
-   const c=supports.map((h,i)=>h.length>2?mean(h):centres[i][r].clone().setY(0)),middle=c[0].clone().add(c[1]).multiplyScalar(.5);
+   const {y,centers:c,separator}=frames[r],supports=[slabHull(r,0),slabHull(r,1)];
+
    for(let side=0;side<2;side++){
      const ch=charts[side],source=row(ch,dense[side],r),center=centres[side][r],toward=axis.clone().multiplyScalar(side?-1:1);
      for(let i=0;i<source.length;i++){
        const angle=angles[side][i],d=V(Math.cos(angle),0,Math.sin(angle)),delta=source[i].clone().sub(center);delta.y=0;
-       const needed=radius(supports[side],c[side],d)+clearance+layerDepth(side,heights[side][r]),desired=Math.max(needed,delta.length());let length=desired;
-       if(d.dot(toward)>0){const limit=(middle.clone().sub(c[side]).dot(toward)-clearance)/d.dot(toward);if(limit>=needed)length=Math.min(length,limit);else conflicts++;}
-       output[side][r*ch.stride+i].copy(c[side]).addScaledVector(d,length).setY(heights[side][r]);
+       const prev=angles[side][(i+source.length-1)%source.length],next=angles[side][(i+1)%source.length],gap=clearance+layerDepth(side,y,r);
+       const needed=Math.max(radius(supports[side],c[side],d)+gap,circumscribedRadius(supports[side],c[side],d,V(Math.cos(prev),0,Math.sin(prev)),gap),circumscribedRadius(supports[side],c[side],d,V(Math.cos(next),0,Math.sin(next)),gap)),desired=Math.max(needed,delta.length());let length=desired,limit=Infinity;
+       if(d.dot(toward)>0){
+         limit=((side?-1:1)*(separator-c[side].dot(axis))-clearance-layerOuter(side,y,r))/d.dot(toward);
+         if(limit<needed)conflicts++;
+         if(!(limit>0))throw RangeError('No physical separate limb support at this material row');
+         length=Math.min(length,limit);
+       }
+       output[side][r*ch.stride+i].copy(c[side]).addScaledVector(d,length).setY(y);radialAddress[side].set(r*ch.stride+i,{center:c[side].clone().setY(y),d,length,limit,needed});
      }
      if(ch.stride>ch.columns)output[side][r*ch.stride+ch.columns].copy(output[side][r*ch.stride]);
    }
  }
- return {positions:output,conflicts,branchRows};
+ // Refine the actual affected material rays, never the other side of
+ // the body. This is an initial chart construction, not a constraint on
+ // subsequent cloth motion. Original row/angle coordinates and the
+ // shared separator remain unchanged.
+ const refined=[];
+ if(body){
+   const bounds=new Box3().setFromPoints(body.p),span=bounds.getSize(V()).length(),query=kinematicTriangleQuery(body);
+   const rayHits=(origin,d,limit)=>{
+     const range=new Box3().setFromPoints([origin,origin.clone().addScaledVector(d,Math.min(span,limit))]),hits=[];
+     query(range,f=>{
+       const [a,b,c]=f.map(i=>body.p[i]),e=b.clone().sub(a),g=c.clone().sub(a),cross=V().crossVectors(d,g),det=e.dot(cross);if(Math.abs(det)<=Number.EPSILON*Math.sqrt(e.lengthSq()*cross.lengthSq()))return;
+       const q=origin.clone().sub(a),u=q.dot(cross)/det;if(u<0||u>1)return;const z=V().crossVectors(q,e),v=d.dot(z)/det;if(v<0||u+v>1)return;
+       const t=g.dot(z)/det;if(t>=0&&t<=Math.min(span,limit))hits.push(t);
+     });return hits.sort((a,b)=>a-b);
+   };
+   const surfaces=pair.sewn.panels.map((p,i)=>({id:pair.pieces[i].m.id,p:output[i],faces:p.pattern.faces,used:p.pattern.uv.map((_,i)=>i),gradient:()=>new Map(),material:pair.pieces[i].m.material}));
+   const raw=staticMaterialContactRows(surfaces,body,clearance,(_,n)=>n,{collectFaces:true}),affected=[new Set(),new Set()];
+   for(const hit of raw.crossingFaces){const side=surfaces.findIndex(s=>s.id===hit.surface);for(const i of hit.face)if(radialAddress[side].has(i))affected[side].add(i);}
+   for(let side=0;side<2;side++)for(const [i,r] of radialAddress[side])if(r.needed>r.limit||Math.floor(i/charts[side].stride)===split-1)affected[side].add(i);
+   for(let side=0;side<2;side++)for(const i of affected[side]){
+     const r=radialAddress[side].get(i),p=output[side][i],w=posedSkinWinding(body,p);
+     if(Math.abs(w)<=.5)continue;
+     const hits=rayHits(r.center,r.d,r.limit);
+     let exit=null;
+     for(const h of hits)if(h>=r.length&&h+clearance<=r.limit){
+       const q=r.center.clone().addScaledVector(r.d,h+clearance);
+       if(Math.abs(posedSkinWinding(body,q))<=.5){exit=h+clearance;break;}
+     }
+     if(exit!=null){const old=r.length;p.copy(r.center).addScaledVector(r.d,exit);r.length=exit;refined.push({side,i,success:true,moveM:exit-old,w});}
+     else refined.push({side,i,success:false,w,hits:hits.length,limit:r.limit,length:r.length});
+   }
+ }
+ return {positions:output,conflicts,branchRows,gapAudit,refined};
 }
