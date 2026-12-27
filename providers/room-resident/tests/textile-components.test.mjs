@@ -90,3 +90,21 @@ test('sustained floor traction converges to the drag plus kinetic-friction solut
    near(p.distanceTo(m.prev[0]),0);
  }
 });
+test('the blade severs only intersected threads, then the cut panels can be restitched and reloaded',()=>{
+ const shop=new Workshop(state([patch('a',0),patch('b',0,.201)]));
+ const needle={id:'needle-3',thread:1};
+ for(const z of [0,.03])assert.ok(shop.stitch(needle,V(0,.2,z)));
+ const [crossed,clear]=shop.seams,initial=shop.meshes.reduce((n,m)=>n+mass(m),0);
+ const stroke=y=>shop.slice(V(-.05,y,0),V(.05,y,0),.007);
+ assert.equal(stroke(.22),false);
+ assert.equal(shop.seams.length,2);
+ assert.ok(stroke(.2));
+ assert.deepEqual(shop.seams.map(s=>s.id),[clear.id]);
+ assert.ok(shop.events.some(e=>e.kind==='thread cut'&&e.id===crossed.id));
+ assert.equal(shop.meshes.length,4);
+ assert.ok(shop.stitch(needle,V(0,.2,-.025)));
+ const saved=new Workshop(JSON.parse(JSON.stringify(shop.snapshot())));
+ assert.equal(saved.seams.length,2);
+ for(const s of saved.seams)assert.ok(saved.point(s.a)&&saved.point(s.b));
+ near(saved.meshes.reduce((n,m)=>n+mass(m),0),initial);
+});

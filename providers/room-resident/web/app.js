@@ -1833,7 +1833,9 @@ function refreshTextiles(force=false){
   }
   const m=entries.find(m=>m.id===select.value);if(!m)return;
   const fit=$('#tx-fit');fit.disabled=!m.material;
+  $('#tx-change').disabled=!m.material;
   if(force||fit.dataset.piece!==m.id){
+    $('#tx-replacement').value=m.material?.name||'';
     fit.dataset.piece=m.id;
     for(const key of ['width','length','depth'])$('#tx-fit-'+key).value=m.fit?.[key]??1;
     $('#tx-scale').value=m.fit?.scale??1;$('#tx-anchor').checked=m.fit?.anchoring!==false;
@@ -1873,6 +1875,19 @@ if(!source&&$('#workshop')){
     if(bedding||$('#tx-width').value==='150'&&$('#tx-length').value==='190'){
       $('#tx-width').value=bedding?150:42;$('#tx-length').value=bedding?190:32;
     }
+  };
+  $('#tx-replacement').replaceChildren(...Array.from($('#tx-mat').options,o=>o.cloneNode(true)));
+  $('#tx-change').onclick=async()=>{
+    const id=$('#tx-inspect').value,material=$('#tx-replacement').value;
+    const status=$('#tx-status'),button=$('#tx-change');
+    if(!id||!material){status.textContent='Select a fabric and a piece.';return;}
+    button.disabled=true;status.textContent='Changing fabric…';
+    try{
+      await api('/api/textiles',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({kind:'material',id,material})});
+      status.textContent='Changed '+id+' to '+material+'.';
+    }catch(error){status.textContent='Could not change fabric. '+error.message;}
+    finally{button.disabled=false;}
   };
   $('#tx-add').onclick=()=>supplyTextiles(false);$('#tx-fit').onclick=()=>supplyTextiles(true);
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);

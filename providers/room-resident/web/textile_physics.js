@@ -108,6 +108,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
  // Refit on every sweep for stacks, slits and seams. Leaving that
  // overlap until the final projection can create very high strain.
 
+ const trial=layered?{}:undefined;
  for(let pass=0;pass<passes;pass++){
    for(const m of meshes)solveShell(constraints(m),dt,profile);
    const beforeLinks=profile&&performance.now();
@@ -116,7 +117,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    if(profile)profile.gripSeamMs+=beforeContacts-beforeLinks;
    if(track)for(const m of meshes)observe(track.get(m),m);
    const check=layered||pass===Math.floor((passes-1)/2)||pass===passes-1;
-   if(check)softContacts(meshes,constraints,dt,profile);
+   if(check)softContacts(meshes,constraints,dt,profile,trial);
    for(const m of meshes){
      const s=constraints(m),{r,inv}=s,local=nearby.get(m);
      const projection=projectCapsules(m,local,inv,dt);

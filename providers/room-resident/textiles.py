@@ -46,6 +46,25 @@ def supply(s,opts):
         if not item or not all(number(x) and x>0 for x in fit.values()):raise ValueError('Choose a piece and positive dimensions')
         item['fit']=dict(fit,anchoring=opts.get('anchoring',True) is True)
         keys=[]
+    elif kind=='material':
+        item=lookup(stock['pieces'],opts.get('id'))
+        if not item or 'material' not in opts:raise ValueError('Select a piece and a material')
+        previous=item['material']
+        replacement=material(dict(color=previous.get('color','#609ead'),pattern=previous.get('pattern','solid'),**{
+            k:v for k,v in opts.items() if k in ('material','properties')}))
+        # Fabric substitution deliberately changes areal density. It is
+        # an owner edit, not a time step or an implicit loss of cloth.
+        if 'mass' in item:item['mass']*=replacement['density']/previous['density']
+        item['material']=replacement
+        item['revision']=item.get('revision',0)+1
+        item.pop('contactEstimate',None)
+        for seam in stock['seams']:
+            if item['id'] not in (seam['a']['id'],seam['b']['id']):continue
+            seam.pop('forceEstimateN',None)
+            if 'threadSlackM' in seam:
+                layers=[lookup(stock['pieces'],seam[k]['id']) for k in ('a','b')]
+                seam['slack']=max(seam['threadSlackM'],sum(m['material']['thickness'] for m in layers)/2)
+        keys=[]
     elif kind=='kit':keys=[*TOOLS,'panel']
     elif kind in (*TOOLS,'roll','panel','bedding'):keys=[kind]
     else:raise ValueError('Unknown supply')
@@ -212,7 +231,7 @@ def wardrobe(stock):
             worn=any(pieces[k].get('anchor') and pieces[k].get('fit',{}).get('anchoring',True) for k in members))
     return articles
 
-SEAM_FIELDS = ('stiffnessNPerM','strengthN','forceEstimateN','spacingM')
+SEAM_FIELDS = ('stiffnessNPerM','strengthN','forceEstimateN','spacingM','threadSlackM')
 
 def feedback(q):
     """Latest confirmed solver sample. Never substitute the intended grip or destination."""
@@ -324,9 +343,18 @@ def validate(old,q):
         if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch','threadAxialN','threadStrengthN')):return False
         if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vy','phase','feedLeft','thread')):return False
     totals=defaultdict(float)
+    inherited=defaultdict(float)
     authored=defaultdict(list)
     for m in q['pieces']:
-        src=original[m['root']];n=len(m['p'])
+        # A detached child may have been assigned a different fabric from
+        # its sibling. Follow only new cuts to the last accepted owner.
+        parent=m;seen=set()
+        while parent['id'] not in before:
+            if parent['id'] in seen:return False
+            seen.add(parent['id'])
+            parent=by_id[parent['parent']]
+        src=before[parent['id']];n=len(m['p'])
+        if m['root']!=src.get('root',src['id']):return False
         if any(m[k]!=src[k] for k in ('material','width','length')):return False
         if m['id']!=m['root'] and (m['parent'] not in by_id or by_id[m['parent']]['root']!=m['root']):return False
         if not (n==len(m['prev'])==len(m['uv']) and m['faces']):return False
@@ -358,7 +386,11 @@ def validate(old,q):
             area+=tri
         if not math.isclose(m['mass'],area*m['material']['density'],abs_tol=1e-10):return False
         totals[m['root']]+=area
+        inherited[src['id']]+=area
         if m.get('anchor') and (m['anchor']['joint'] not in JOINTS or not vector(m['anchor']['offset']) or not vector(m['anchor']['uv'],2)):return False
+    for key,source in before.items():
+        if 'mass' in source and not math.isclose(inherited[key]*source['material']['density'],source['mass'],abs_tol=1e-10):
+            return False
     for k,m in original.items():
         if k in authored:
             sources=[p for p in old['pieces'] if p.get('root',p['id'])==k]
@@ -394,7 +426,7 @@ def receive(world,packet):
             if op=='release_textile':
                 ok=ok and not grip and any(e['kind']=='released' and e['id']==key for e in events)
             elif op=='operate_tool':
-                ok=ok and any(row['kind'] in ('cut','stitch','clip','unclipped','unpicked','length','threaded','tape-start') and row.get('source')==key for row in events)
+                ok=ok and any(row['kind'] in ('cut','thread cut','stitch','clip','unclipped','unpicked','length','threaded','tape-start') and row.get('source')==key for row in events)
             elif op=='move_textile':
                 ok=ok and held and math.dist(grip['at'],cmd['goal'])<.06
             elif op in ('wear_textile','remove_textile'):

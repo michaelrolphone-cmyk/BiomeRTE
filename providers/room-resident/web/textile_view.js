@@ -188,6 +188,7 @@ export function textileController(root,catalog,items){
      const solveStart=performance.now(),count=Math.floor(carry/H);let steps=0;
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
+     if(this.trace)shop.trace=this.trace;
      while(carry>=H){
        steps++;
        const ok=shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'');

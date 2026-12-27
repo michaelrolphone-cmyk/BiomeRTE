@@ -33,6 +33,25 @@ export function toolShapes(t,prior=t){
  default:return [block(0,0,0,...t.size)];
  }
 }
+// Intersect the actual solved thread segment with the finite rectangle
+// swept by the blade. Clip coplanar stitches along both blade dimensions.
+function crossesBlade(start,end,depth,a,b){
+ const axis=end.clone().sub(start),length=axis.length();
+ if(length<1e-8||!a||!b)return false;
+ axis.normalize();
+ const normal=V().crossVectors(axis,up).normalize();
+ if(!normal.lengthSq())return false;
+ const height=V().crossVectors(normal,axis),base=a.clone().sub(start),delta=b.clone().sub(a);
+ let lo=0,hi=1;
+ for(const [dir,min,max] of [[normal,-1e-8,1e-8],[axis,0,length],[height,-depth,depth]]){
+   const x=base.dot(dir),v=delta.dot(dir);
+   if(Math.abs(v)<1e-14){if(x<min||x>max)return false;continue;}
+   const t0=(min-x)/v,t1=(max-x)/v;
+   lo=Math.max(lo,Math.min(t0,t1));hi=Math.min(hi,Math.max(t0,t1));
+   if(hi<lo)return false;
+ }
+ return true;
+}
 function padReading(pads){
  if(!pads?.thumb||!pads.index)return;
  const a=V(...pads.thumb),b=V(...pads.index),gap=a.distanceTo(b);
@@ -61,8 +80,10 @@ export class Workshop{
  piece(id){return this.meshes.find(m=>m.id===id);}
  point(r){const t=this.tool(r.id);return t?V(...t.p):binding(this.meshes,r)?.p;}
  slice(start,end,depth){
-   const links=[...this.seams.flatMap(s=>[s.a,s.b]),...Object.values(this.holds),this.viewer].filter(Boolean);
    const before=this.meshes,updates=[],begin=this.profile&&performance.now();
+   const severed=this.seams.filter(s=>s.kind==='stitch'&&crossesBlade(start,end,depth,this.point(s.a),this.point(s.b)));
+   const remaining=this.seams.filter(s=>!severed.includes(s));
+   const links=[...remaining.flatMap(s=>[s.a,s.b]),...Object.values(this.holds),this.viewer].filter(Boolean);
    const after=before.flatMap(m=>{
      const fragments=cut(m,start,end,up,depth,()=>this.id('cloth'));
      if(fragments[0]===m)return [m];
@@ -80,12 +101,13 @@ export class Workshop{
      return fragments;
    });
    if(this.profile)this.profile.topologyMs+=performance.now()-begin;
-   const changed=after.filter(m=>!before.includes(m));if(!changed.length)return false;
-   updates.forEach(fn=>fn());this.meshes=after;
-   this.record('cut',{start:start.toArray(),end:end.toArray(),pieces:changed.map(m=>m.id),
+   const changed=after.filter(m=>!before.includes(m));if(!changed.length&&!severed.length)return false;
+   updates.forEach(fn=>fn());this.meshes=after;this.seams=remaining;
+   for(const s of severed)this.record('thread cut',{id:s.id,pieces:[s.a.id,s.b.id]});
+   if(changed.length)this.record('cut',{start:start.toArray(),end:end.toArray(),pieces:changed.map(m=>m.id),
      faces:changed.map(m=>m.faces.length),depthM:depth});
    if(this.trace)this.trace({kind:'cut',seq:this.seq,start:start.toArray(),end:end.toArray(),depth,
-     seams:structuredClone(this.seams),holds:structuredClone(this.holds),
+     severed:severed.map(s=>s.id),seams:structuredClone(this.seams),holds:structuredClone(this.holds),
      pieces:changed.map(m=>{
        let minAltitudeM=Infinity;
        for(const f of m.faces){
@@ -115,7 +137,7 @@ export class Workshop{
      const a=layers[i-1],b=layers[i];
      const seam={id:this.id('join'),a:{...a},b:{...b},kind:clip?'clip':'stitch',tool:t.id,slack:clip?.002:.001,color:t.threadColor||'#e7d6c3'};
      // Nominal thread EA and breaking load, awaiting spool measurements.
-     seam.spacingM=spacing;
+     seam.spacingM=spacing;seam.threadSlackM=seam.slack;
      seam.stiffnessNPerM=clip?1600:(t.threadAxialN??4)/Math.max(.003,length);
      seam.strengthN=clip?6:(t.threadStrengthN??12);
      seam.slack=Math.max(seam.slack,(this.piece(a.id).material.thickness+this.piece(b.id).material.thickness)/2);
@@ -180,6 +202,9 @@ export class Workshop{
    if(this.profile)this.profile.topologyMs=0;
    try{
      this.advance(pose,environment,command,progress,op);
+     if(this.trace)this.trace({kind:'accepted',seq:this.seq,tools:this.tools,holds:this.holds,
+       joins:this.seams,profile:this.profile,integration:this.observation.integration,
+       pieces:this.meshes.map(m=>({id:m.id,faces:m.faces.length,tension:m.tension,contacts:m.contacts}))});
      return true;
    }catch(error){
      if(!(error instanceof RangeError&&error.detail))throw error;

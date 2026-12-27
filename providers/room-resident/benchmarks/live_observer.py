@@ -2,7 +2,8 @@
 
 Run from the candidate Room root. The working Mac server receives no controls,
 appearance samples, camera writes, signaling or other mutations. No frame or
-model data is recorded. Set ROOM_SOURCE to the reference checkout for a
+model data is recorded. Keep an optional state fixture private and delete
+it after the paired replay. Set ROOM_SOURCE to the reference checkout for a
 pre-change measurement with the same harness.
 """
 import argparse
@@ -10,6 +11,7 @@ import collections
 import gzip
 import io
 import json
+import math
 import os
 from pathlib import Path
 import secrets
@@ -28,7 +30,43 @@ from browser_page import owner_page
 
 PROBE = b"""<script>
 const send=(p,b)=>fetch(p,{method:'POST',body:JSON.stringify(b)});
-let reports=0;
+// Keep the instrumentation here, outside production. Measure every
+// presentation assignment and successful upload, not the latest second.
+let reports=0,batch={},metrics;
+function sample(name,value){(batch[name]??=[]).push(value)}
+Object.defineProperty(globalThis,'__roomPerformance',{
+ get(){return metrics},
+ set(o){
+   metrics=o;
+   for(const key of ['blendMs','presentationMs','updateMs','senseMs']){
+     let current;
+     Object.defineProperty(o,key,{enumerable:true,get(){return current},set(v){
+       current=v;sample(key,v);
+       if(key==='presentationMs'&&o.blendMs!=null)sample('observeMs',v-o.blendMs);
+     }});
+   }
+ }
+});
+const originalFetch=globalThis.fetch.bind(globalThis);
+globalThis.fetch=async(url,options)=>{
+ if(!String(url).endsWith('/api/observer')||options?.method!=='PUT')return originalFetch(url,options);
+ const start=performance.now(),reply=await originalFetch(url,options);
+ const type=new Headers(options.headers).get('Content-Type')||'unknown';
+ sample(type+(reply.ok?' uploadRttMs':' rejectedRttMs'),performance.now()-start);
+ if(reply.ok)sample(type+' bytes',options.body.byteLength??options.body.size);
+ return reply;
+};
+if(globalThis.VideoEncoder){
+ const Base=globalThis.VideoEncoder;
+ globalThis.VideoEncoder=class extends Base{
+   constructor(options){
+     super({...options,output:(chunk,...args)=>{
+       sample('frameToAvcMs',performance.now()-chunk.timestamp/1000);
+       options.output(chunk,...args);
+     }});
+   }
+ };
+}
 window.addEventListener('webglcontextlost',()=>log('WebGL context lost'),true);
 function log(...args){
  if(reports++<4)send('/diagnostic',args.map(v=>String(v).slice(0,160)));
@@ -42,7 +80,8 @@ setInterval(async()=>{
  busy=true;
  try{
    const m=globalThis.__roomPerformance;
-   await send('/probe',{...m,gpu:globalThis.__roomComputeStats,media:await m.video?.()});
+   const stages=batch;batch={};
+   await send('/probe',{...m,stages,gpu:globalThis.__roomComputeStats,media:await m.video?.()});
  }finally{busy=false}
 },1000);
 
@@ -96,6 +135,7 @@ def main():
     options.add_argument('--seconds', type=int, default=16)
     options.add_argument('--baseline', action='store_true')
     options.add_argument('--jpeg', action='store_true')
+    options.add_argument('--snapshot',type=Path,help='Reuse a private, sanitized fixture or create it on first read')
     args = options.parse_args()
     data = Path.home()/'.local/share/biome-room/data'
     token = (data/'owner.token').read_text().strip()
@@ -105,12 +145,16 @@ def main():
                              headers={'Authorization':'Bearer '+token}),timeout=45) as response:
             return response.read()
 
-    state = json.loads(read('/api/state'))
+    stored=args.snapshot and args.snapshot.exists()
+    state=json.loads(args.snapshot.read_bytes() if stored else read('/api/state'))
     assert state.get('silk') and state.get('portraitDigest'), 'No active Silk rig'
     for field in ('brain','messages','appearance','handset','playSetup','observer','recording',
                   'viewCapture','shutter','portraitVersions','notes','motionLearning','conversation'):
         state.pop(field,None)
     state['screen']=False
+    if args.snapshot and not stored:
+        with os.fdopen(os.open(args.snapshot,os.O_CREAT|os.O_WRONLY|os.O_EXCL,0o600),'w') as out:
+            json.dump(state,out)
     nonce=secrets.token_hex(20)
     camera=dict(lens=args.lens,yaw=0,pitch=0,zoom=1,aspect=9/16)
     jpeg_only=args.baseline or args.jpeg
@@ -287,7 +331,18 @@ def main():
         dt=rows[-1][0]-rows[0][0]
         print(role,'seconds',round(dt,2),'rates',{k:round((b[k]-a[k])/dt,2) for k in
              ('updates','senses','poses','draws','jpegs','phone','eyes','count','frames','dropped') if k in b})
-        print('last', {k:v for k,v in b.items() if k not in ('gaps','started','last')})
+        print('last', {k:v for k,v in b.items() if k not in ('gaps','started','last','stages')})
+        stages=collections.defaultdict(list)
+        # The first report can include samples from warmup.
+        for _,row in rows[1:]:
+            for key,values in row.get('stages',{}).items():
+                stages[key].extend(x for x in values if x is not None and math.isfinite(x))
+            stages['gapMs'].extend(row.get('gaps',[]))
+        for key,values in stages.items():
+            if not values:continue
+            values.sort()
+            print('distribution',role,key,len(values),'p50 p95 p99 max',
+                  [round(values[math.ceil(len(values)*q)-1],4) for q in (.5,.95,.99,1)])
         if role=='receiver':
             gaps=[g for _,r in rows for g in r['gaps']]
             if gaps:print('gaps_ms_median_max',statistics.median(gaps),max(gaps))

@@ -97,12 +97,24 @@ function materialSeparationSquared(a,b){
  }
  return x*x+y*y;
 }
-function sweep(A,B){
+function sweep(A,B,trial){
  const split=A.ids.length,aa=A.owner,bb=B.owner,skin=aa.r+bb.r;
  for(let i=0;i<4;i++){
    const owner=i<split?aa:bb,k=i<split?A.ids[i]:B.ids[i-split];
    p[i]=owner.m.p[k];old[i]=owner.m.prev[k];inv[i]=owner.inv[k];
    travel[i].subVectors(p[i],old[i]);
+ }
+ // During a single trial all sweeps share the exact same previous
+ // geometry. Cache only an initial witness. Updated displacements,
+ // friction, mass and gap corrections are always recomputed below.
+ let witness;
+ if(trial){
+   witness=A.witnesses?.get(B);
+   if(witness?.trial===trial){
+     n.copy(witness.n);
+     for(let i=0;i<4;i++)w[i]=witness.w[i];
+     return 0;
+   }
  }
  let t=0;
  for(let iter=0;;iter++){
@@ -120,7 +132,17 @@ function sweep(A,B){
      const positive=aa===bb?A.ids[0]>B.ids[0]:aa.m.id>bb.m.id;
      if(positive!==(sign>0))n.negate();
    }
-   if(gap<=skin+tol)return t;
+   if(gap<=skin+tol){
+     if(trial&&t===0){
+       if(!witness){
+         witness={trial,n:V(),w:[0,0,0,0]};
+         (A.witnesses??=new WeakMap()).set(B,witness);
+       }
+       witness.trial=trial;witness.n.copy(n);
+       for(let i=0;i<4;i++)witness.w[i]=w[i];
+     }
+     return t;
+   }
    // No convex combination of endpoint velocities can close the current
    // separating plane faster than this. It is safe to advance by clearance
    // divided by that speed, even when the closest feature changes.
@@ -168,7 +190,7 @@ function referenceClearance(A,B){
  return distance;
 }
 function contact(A,B,report,touch){
- const toi=sweep(A,B);if(toi===undefined)return;
+ const toi=sweep(A,B,report.trial);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
  if(a===b&&samePatch(A,B))return;
  if(toi<0)report.uncertain++;
@@ -274,8 +296,8 @@ function refitSurface(o){
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  update(o.triTree);update(o.edgeTree);
 }
-export function softContacts(meshes,constraints,dt,profile){
- const owners=[],report=diagnostics(dt);
+export function softContacts(meshes,constraints,dt,profile,trial){
+ const owners=[],report=diagnostics(dt);report.trial=trial;
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
    o.neighbors=neighbors;

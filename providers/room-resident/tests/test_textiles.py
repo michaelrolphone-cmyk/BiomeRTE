@@ -45,6 +45,48 @@ console.log(JSON.stringify(w.snapshot()));
             self.assertIn('edges',other.observe(105)['textiles']['pieces'][0])
             self.assertIn('textiles',sensenova_manual.facts(other,105)['objects'])
         finally:other.db.close()
+    def test_cut_piece_substitution_preserves_history_and_sibling_then_reloads(self):
+        stale=self.render(True)
+        prior=deepcopy(self.s['textiles'])
+        root,child=prior['pieces']
+        textiles.supply(self.s,dict(kind='fit',id=child['id'],width=1.01,anchoring=False))
+        textiles.supply(self.s,dict(kind='material',id=child['id'],material='jersey'))
+        changed=self.s['textiles']
+        self.assertFalse(textiles.receive(self.w,stale))
+        self.assertEqual(changed['pieces'][0],root)
+        panel=changed['pieces'][1]
+        for key in ('id','root','parent','p','prev','stepSeconds','uv','faces','relaxedStrain'):
+            self.assertEqual(panel.get(key),child.get(key),key)
+        self.assertEqual(panel['material']['pattern'],'dots')
+        self.assertEqual(panel['material']['name'],'jersey')
+        self.assertAlmostEqual(panel['mass']/child['mass'],
+                               panel['material']['density']/child['material']['density'])
+        self.assertFalse(panel['fit']['anchoring'])
+        # Recut the two fabrics across the old slit. Newly allocated IDs
+        # must inherit the correct parent's material.
+        script='''
+import fs from 'node:fs';
+import {Workshop} from './web/textile_shop.js';
+import {V} from './web/textile_mesh.js';
+const shop=new Workshop(JSON.parse(fs.readFileSync(0,'utf8')));
+if(!shop.slice(V(1.279,.771,1.20),V(1.279,.771,1.76),.008))throw Error('missed');
+shop.step({},[],null,0,'');
+console.log(JSON.stringify(shop.snapshot()));
+'''
+        result=subprocess.run(['node','--input-type=module','-e',script],cwd=ROOT,input=json.dumps(changed),
+                              capture_output=True,text=True,check=True)
+        q=json.loads(result.stdout)
+        self.assertEqual(len(q['pieces']),4)
+        self.assertEqual(sorted(m['material']['name'] for m in q['pieces']),['jersey']*2+['satin']*2)
+        forged=deepcopy(q)
+        textiles.lookup(forged['pieces'],child['id'])['material']=deepcopy(root['material'])
+        self.assertFalse(textiles.validate(changed,forged))
+        self.assertTrue(textiles.receive(self.w,dict(revision=self.s['roomRevision'],state=q)))
+        with self.w.db:self.w.persist()
+        other=world.World(self.path,now=105,silk=True)
+        try:self.assertEqual(other.s['textiles'],self.s['textiles'])
+        finally:other.db.close()
+
     def test_reject_stale_missing_and_invalid_evidence(self):
         for mutation in ('epoch','revision','mass','face','nonfinite','op','missing'):
             packet=deepcopy(dict(state=self.s['textiles'],revision=self.s['roomRevision']))

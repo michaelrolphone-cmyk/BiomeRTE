@@ -20,6 +20,9 @@ try{
  const selected=$('#tx-inspect').value;
  $('#tx-fit-width').value='1.25';$('#tx-fit-length').value='1.1';$('#tx-anchor').checked=false;
  $('#tx-fit').click();await until(()=>$('#tx-status').textContent.includes('Piece settings saved'));
+ $('#tx-replacement').value='jersey';$('#tx-change').click();
+ await until(()=>$('#tx-status').textContent.includes('Changed '+selected));
+ await until(()=>$('#tx-detail').textContent.includes('jersey'));
  const panel=$('#workshop'),bounds=panel.getBoundingClientRect();
  const result={ok:true,selected,items:$('#tx-inspect').options.length,viewport:innerWidth,panelWidth:bounds.width,bodyWidth:document.documentElement.scrollWidth,visible:bounds.width>0&&!$('#style-panel').hidden};
  if(!result.visible||result.viewport!==390||result.bodyWidth>391)throw Error(JSON.stringify(result));
@@ -78,7 +81,10 @@ class TextileOwnerBrowser(unittest.TestCase):
                     stock=resident.world.s['textiles'];self.assertEqual(len(stock['pieces']),2)
                     selected=next(x for x in stock['pieces'] if x['id']==result['selected'])
                     self.assertEqual(selected['fit']['width'],1.25);self.assertEqual(selected['fit']['length'],1.1)
-                    self.assertFalse(selected['fit']['anchoring']);self.assertEqual(selected['material']['name'],'denim')
+                    self.assertFalse(selected['fit']['anchoring']);self.assertEqual(selected['material']['name'],'jersey')
+                    self.assertEqual(selected['material']['pattern'],'check')
+                    sibling=next(x for x in stock['pieces'] if x['id']!=selected['id'])
+                    self.assertEqual(sibling['material']['name'],'denim')
                     print('mobile actual owner controls',result)
                 finally:
                     proc.terminate()

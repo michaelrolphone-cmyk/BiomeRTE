@@ -3,7 +3,10 @@ import time, json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
-def qualify(fabricate=False,learn=False,needle_only=False):
+def qualify(fabricate=False,learn=False,needle_only=False,single=False):
+    if single:
+        if learn or needle_only:raise ValueError("A single layer cannot qualify a stitch")
+        fabricate=True
     if needle_only: fabricate=learn=True
     if not os.getenv('PORTRAIT_PACK'):raise RuntimeError('Set PORTRAIT_PACK to the enrolled local portrait.gz')
     root=Path(__file__).resolve().parents[1]
@@ -16,7 +19,7 @@ def qualify(fabricate=False,learn=False,needle_only=False):
             textiles.supply(s,dict(kind='table'))
             textiles.supply(s,dict(kind='scissors'))
             textiles.supply(s,dict(kind='needle',center=[1.71,.82,1.744]))
-            textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=2))
+            textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=1 if single else 2))
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         started=time.monotonic();now=100.;costs=[];profiles=[];timings=[];observed=set();references=[]
@@ -67,10 +70,11 @@ def qualify(fabricate=False,learn=False,needle_only=False):
                 # Qualification fixture only. Every manipulation passes through
                 # command validation, native IK, the solver and effect receipts.
                 y=s['textiles']['tools'][0]['p'][1]
-                assert issue('take_textile','needle-3',hand='right')
-                assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
-                assert issue('operate_tool','needle-3',pressure=1.)
-                assert issue('release_textile','needle-3')
+                if not single:
+                    assert issue('take_textile','needle-3',hand='right')
+                    assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
+                    assert issue('operate_tool','needle-3',pressure=1.)
+                    assert issue('release_textile','needle-3')
                 if not needle_only:
                     assert issue('take_textile','scissors-2',hand='right')
                     assert issue('move_textile','scissors-2',destination=[1.53,y+.09,1.56])
@@ -80,7 +84,7 @@ def qualify(fabricate=False,learn=False,needle_only=False):
                     assert issue('operate_tool','scissors-2',pressure=1.)
                     assert issue('release_textile','scissors-2')
                 stock=s['textiles']
-                assert stock['seams']
+                assert bool(stock['seams']) == (not single)
                 cut=any(e['kind']=='cut' for e in stock['events'])
                 assert cut == (not needle_only), 'Unexpected cutting outcome'
                 if learn:
@@ -121,7 +125,7 @@ def qualify(fabricate=False,learn=False,needle_only=False):
                 assert issue('release_textile','scissors-3')
             print('Measured frames',len(costs),'textile wall ms median/p95',round(statistics.median(costs),2),round(sorted(costs)[int(.95*len(costs))],2),flush=True)
             for metric in profiles[0]:
-                series=sorted(v[metric] for v in profiles)
+                series=sorted(v[metric] for v in profiles if metric in v)
                 print(metric,round(statistics.median(series),3),round(series[int(.95*len(series))],3))
             assert taken,'No enrolled material grip, inspect the measured gaps above'
         finally:
@@ -141,4 +145,4 @@ def qualify(fabricate=False,learn=False,needle_only=False):
             print('TEXTILE_RESULT',json.dumps(info),flush=True)
 if __name__=='__main__':
     qualify('--fabricate' in sys.argv or '--learn' in sys.argv,
-            '--learn' in sys.argv,'--needle-only' in sys.argv)
+            '--learn' in sys.argv,'--needle-only' in sys.argv,'--single' in sys.argv)
