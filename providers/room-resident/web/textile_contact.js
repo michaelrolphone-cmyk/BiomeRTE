@@ -141,7 +141,16 @@ function contact(A,B,report,touch){
  for(let i=0;i<4;i++){
    effective+=w[i]*w[i]*inv[i];d.addScaledVector(p[i],w[i]);q.addScaledVector(travel[i],w[i]);
  }
- const depth=a.r+b.r-n.dot(d);
+ // A slit initially has zero clearance. Applying full thickness
+ // immediately would wedge the lips apart and add energy. In a common
+ // material chart let the gap grow naturally and prevent reclosing
+ // through the previously achieved separation. Once open the usual
+ // full barrier applies, including when the two pieces meet again.
+ let target=a.r+b.r;
+ if(a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
+   target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
+ }
+ const depth=target-n.dot(d);
  if(depth<=0||!effective)return;
  // Coulomb cone on the *relative* step displacement, so a translating
  // support can carry fabric. Equal/opposite reactions conserve momentum.
@@ -247,11 +256,12 @@ function againstCapsule(item,bounds){
 // needs just one endpoint. Endpoint mass is infinite (kinematic rig).
 export function projectCapsules(m,shapes,inv,dt,touch){
  const report=diagnostics(dt);
+ report.workBoundJ=0;
  let o;
  for(const shape of shapes){
    if(!shape.segment)continue;
    if(!o){o=topology(m,inv);refit(o.tris);refit(o.edges);}
-   const {a,b,oldA,oldB,r}=shape.segment;
+   const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const body={m:{p:[a,b],prev:[oldA,oldB],id:shape.id},inv:[0,0],r,mu:o.mu};
    const point=primitive(body,[0]),end=primitive(body,[1]),edge=primitive(body,[0,1]);
    const sphere=a.equals(b)&&oldA.equals(oldB);
@@ -260,6 +270,10 @@ export function projectCapsules(m,shapes,inv,dt,touch){
      if(!sphere)contact(end,tri,report,touch);
    }
    if(!sphere)for(const e of o.edges)if(againstCapsule(e,shape.bounds))contact(edge,e,report,touch);
+   // An axis point moves at most as fast as the faster endpoint.
+   // Bound the magnitude of total impulse by the Coulomb cone.
+   const speed=Math.max(a.distanceTo(oldA),b.distanceTo(oldB))/dt;
+   report.workBoundJ+=(report.normalImpulseNs-previous)*Math.hypot(1,o.mu.staticFriction)*speed;
  }
  return report;
 }

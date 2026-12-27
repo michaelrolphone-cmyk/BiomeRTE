@@ -50,6 +50,7 @@ export function binding(meshes,point){
 
 function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
+ let workBoundJ=0;
  const delta=V(),before=V(),normal=V(),nearby=new Map(),links=[];
  for(const m of meshes){
    const shell=constraints(m),drag=Math.exp(-shell.r.drag*dt);
@@ -72,14 +73,20 @@ function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)links.push({a,b,h,lambda:0});
  }
+ // A support correction moves a lower layer into the upper one.
+ // Refit on every sweep for stacks, slits and seams. Leaving that
+ // overlap until the final projection can create very high strain.
+ const layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  for(let pass=0;pass<passes;pass++){
    for(const m of meshes)solveShell(constraints(m),dt);
    for(const link of links)connect(link,dt);
-   const check=pass===Math.floor((passes-1)/2)||pass===passes-1;
+   const check=layered||pass===Math.floor((passes-1)/2)||pass===passes-1;
    if(check)softContacts(meshes,constraints,dt);
    for(const m of meshes){
      const {r,inv}=constraints(m),local=nearby.get(m);
-     m.contactEstimate.forceN+=projectCapsules(m,local,inv,dt).normalImpulseNs/dt;
+     const projection=projectCapsules(m,local,inv,dt);
+     m.contactEstimate.forceN+=projection.normalImpulseNs/dt;
+     workBoundJ+=projection.workBoundJ;
      for(let i=0;i<m.p.length;i++){
        const p=m.p[i],old=m.prev[i];
        for(const o of local){
@@ -108,6 +115,7 @@ function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
    if(b)h.strain=Math.max(0,length-h.slack);
    else h.slipM=length;
  }
+ return workBoundJ;
 }
 
 // A last contact projection can store more strain energy than impact can
@@ -137,23 +145,13 @@ function restore(s,level){
 }
 export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true}={}){
  const shells=meshes.map(constraints);
- const moving=shapes.filter(o=>o.segment&&(!o.segment.a.equals(o.segment.oldA)||!o.segment.b.equals(o.segment.oldB)));
- const driven=moving.length&&meshes.some(m=>{
-   const swept=new T.Box3().setFromPoints(m.p);
-   const end=V();
-   for(let i=0;i<m.p.length;i++)
-     swept.expandByPoint(end.subVectors(m.p[i],m.prev[i]).multiplyScalar(dt/(m.stepSeconds??dt)).add(m.p[i]));
-   swept.expandByScalar(Math.abs(gravity)*dt*dt+m.material.thickness);
-   return moving.some(o=>!o.bounds||o.bounds.intersectsBox(swept));
- });
- // At a fixed target include the complete spring potential, so a changed
- // goal supplies work once at the beginning of the interval. A swept
- // collider can do additional work and is outside this passive test.
+ // At a fixed target include spring potential. Swept colliders can also
+ // supply external work, bounded from their motion and solved impulses.
  // A grasp can begin with existing pad overlap, a nonzero external
  // impulse whose magnitude cannot be recovered from a static spring.
- const passive=adaptive&&!driven&&!handles.some(h=>h.side);
+ const checkWork=adaptive&&!handles.some(h=>h.side);
  const elastic=[];
- if(passive){
+ if(checkWork){
    for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h});}
    for(const h of seams){
      const a=binding(meshes,h.a),b=binding(meshes,h.b);
@@ -169,24 +167,29 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
    for(const link of elastic)sum+=elasticWork(link);
    return sum;
  }
- const report={substeps:0,retries:0,unresolvedJ:0,checked:!!passive};
+ const report={substeps:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
- const initial=passive?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
+ const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
  const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
  function interval(from,to,level){
    const h=(to-from)*dt;
-   if(passive)for(const shell of shells)checkpoint(shell,level);
-   const start=passive?total():0;
-   advance(meshes,interpolateCapsules(shapes,from,to),seams,handles,{dt:h,passes,gravity});
-   const gain=passive?total()-start:0;
+   for(const shell of shells)checkpoint(shell,level);
+   const start=checkWork?total():0;
+   const work=advance(meshes,interpolateCapsules(shapes,from,to),seams,handles,{dt:h,passes,gravity});
+   const gain=checkWork?total()-start-work:
+     (shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))?0:NaN);
    if((!Number.isFinite(gain)||gain>1e-8*(to-from))&&level<7){
      for(const shell of shells)restore(shell,level);
      report.retries++;
      const middle=(from+to)/2;
      interval(from,middle,level+1);interval(middle,to,level+1);
    }else{
-     if(!Number.isFinite(gain))throw RangeError('Nonfinite cloth state');
+     if(!Number.isFinite(gain)){
+       for(const shell of shells)restore(shell,level);
+       throw RangeError('Nonfinite cloth state');
+     }
+     report.workBoundJ+=work;
      report.unresolvedJ+=Math.max(0,gain);report.substeps++;
    }
  }
@@ -194,7 +197,7 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
  for(let i=0;i<count;i++)interval(i/count,(i+1)/count,depth);
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
-   s.m.refinement=passive?Math.floor(Math.log2(report.substeps)):0;
+   s.m.refinement=checkWork?Math.floor(Math.log2(report.substeps)):0;
  }
  return report;
 }

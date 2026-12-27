@@ -105,20 +105,36 @@ function membrane(s,t,dt){
    }
    rhs[i]=-lambda[i]-scale*(s.stress[i]+rate*viscous);
  }
- // (I + A dt² tangent J M^-1 J^T) dl = residual.
- const a=1+K[0]*aa+K[1]*ab+K[2]*ac,b=K[0]*ab+K[1]*bb+K[2]*bc,c=K[0]*ac+K[1]*bc+K[2]*cc;
- const d=K[3]*aa+K[4]*ab+K[5]*ac,h=1+K[3]*ab+K[4]*bb+K[5]*bc,g=K[3]*ac+K[4]*bc+K[5]*cc;
- const j=K[6]*aa+K[7]*ab+K[8]*ac,k=K[6]*ab+K[7]*bb+K[8]*bc,l=1+K[6]*ac+K[7]*bc+K[8]*cc;
- const det=a*(h*l-g*k)-b*(d*l-g*j)+c*(d*k-h*j);
- if(!(det>0&&Number.isFinite(det)))return;
- const x=((h*l-g*k)*rhs[0]+(c*k-b*l)*rhs[1]+(b*g-c*h)*rhs[2])/det;
- const y=((g*j-d*l)*rhs[0]+(a*l-c*j)*rhs[1]+(c*d-a*g)*rhs[2])/det;
- const z=((d*k-h*j)*rhs[0]+(b*j-a*k)*rhs[1]+(a*h-b*d)*rhs[2])/det;
- lambda[0]+=x;lambda[1]+=y;lambda[2]+=z;
+ // Solve the symmetric system (K^-1 + J M^-1 J^T) dλ = K^-1 rhs.
+ // Forming the non-symmetric product K J M^-1 J^T and using a
+ // determinant loses significant digits on narrow cut triangles.
+ const A=K[4]*K[8]-K[5]*K[5],B=K[2]*K[5]-K[1]*K[8],C02=K[1]*K[5]-K[2]*K[4];
+ const mult=1/(K[0]*A+K[1]*B+K[2]*C02);
+ const a=A*mult,b=B*mult,c=C02*mult,d=(K[0]*K[8]-K[2]*K[2])*mult,
+       g=(K[1]*K[2]-K[0]*K[5])*mult,l=(K[0]*K[4]-K[1]*K[1])*mult;
+ const h0=Math.sqrt(aa+a),h10=(ab+b)/h0,h20=(ac+c)/h0;
+ const h1=Math.sqrt(bb+d-h10*h10),h21=(bc+g-h10*h20)/h1;
+ const h2=Math.sqrt(cc+l-h20*h20-h21*h21);
+ if(!(h2>0&&Number.isFinite(h2)))return;
+ const r0=(a*rhs[0]+b*rhs[1]+c*rhs[2])/h0;
+ const r1=(b*rhs[0]+d*rhs[1]+g*rhs[2]-h10*r0)/h1;
+ const z=(c*rhs[0]+g*rhs[1]+l*rhs[2]-h20*r0-h21*r1)/(h2*h2);
+ const y=(r1-h21*z)/h1,x=(r0-h10*y-h20*z)/h0;
+ // Trust region in material space. A linearization of the axial
+ // lengths ceases to be reliable when a basis vector rotates through
+ // a large angle. Reduce the entire Newton increment (including its
+ // multiplier) together, preserving the nodal impulse balance.
+ const du=s.side.set(0,0,0),dv=s.side2.set(0,0,0);
  for(let i=0;i<3;i++){
-   const [gu,gv,gs]=grad[i],n=face[i],w=inv[n];
-   p[n].addScaledVector(gu,w*x).addScaledVector(gv,w*y).addScaledVector(gs,w*z);
+   const [gu,gv,gs]=grad[i],w=inv[face[i]];
+   gu.multiplyScalar(x).addScaledVector(gv,y).addScaledVector(gs,z).multiplyScalar(w);
+   du.addScaledVector(gu,u[i]);dv.addScaledVector(gu,v[i]);
  }
+ const size=Math.max(du.lengthSq(),dv.lengthSq());
+ const radius=.5*Math.max(1,e[0]+1,e[1]+1);
+ const fraction=size>radius*radius?radius/Math.sqrt(size):1;
+ lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
+ for(let i=0;i<3;i++)p[face[i]].addScaledVector(grad[i][0],fraction);
 }
 
 function angle(s,h,p,derivatives){

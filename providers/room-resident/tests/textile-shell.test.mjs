@@ -8,7 +8,7 @@ import {PRESETS} from '../web/textile_presets.js';
 import {textileController} from '../web/textile_view.js';
 import {wardrobeMaterial} from '../web/garments.js';
 import {Workshop} from '../web/textile_shop.js';
-import {H,capsule} from '../web/room_fabric.js';
+import {H,box} from '../web/room_fabric.js';
 
 const near=(a,b,tol=1e-10)=>assert.ok(Math.abs(a-b)<tol, a+' expected '+b);
 const swatch=(material=PRESETS.jersey,y=.15)=>panel({id:'cloth-1',width:.16,length:.12,pitch:.04,center:[0,y,0],material});
@@ -132,4 +132,45 @@ test('a clamped vertical swatch settles under its own weight through save and re
  const weight=mass(m)*9.81;
  near(clamps.reduce((s,c)=>s+c.forceEstimateN,0),weight,.02*weight);
  assert.ok(m.p.every((p,i)=>p.distanceTo(m.prev[i])/m.stepSeconds<.001));
+});
+test('measured opening during release differs from a slip, absent hand or unopened fingers',()=>{
+ const m=swatch(),s=stock(m),at=[0,.15,0],uv=[.08,.06];
+ s.holds.right={id:m.id,at,gap:.02,offset:[0,0,0],uv};
+ const cmd={action:'release_textile',hand:'right',id:m.id};
+ function run(x,gap,exists=true){
+   const shop=new Workshop(s);
+   const right={thumb:[x-gap/2,.15,0],index:[x+gap/2,.15,0]};
+   const pose=exists?{pads:{right}}:{};
+   for(const u of [.22,1])shop.step(pose,[],cmd,u,'release');
+   assert.ok(shop.observation.complete);
+   return shop;
+ }
+ const open=run(0,.034);
+ assert.ok(open.observation.effect);assert.equal(open.events.at(-1).kind,'released');
+ near(open.events.at(-1).gapM,.034);assert.equal(open.holds.right,undefined);
+ for(const missed of [run(.1,.034),run(0,.02),run(0,.05,false)]){
+   assert.ok(!missed.observation.effect);
+   assert.ok(!missed.events.some(e=>e.kind==='released'));
+ }
+});
+for(const gap of [PRESETS.cotton.thickness,.0005])test('consecutive strokes through a stitched stack at '+gap+' m preserve mass and finite contact',()=>{
+ const pieces=[0,1].map(i=>panel({id:'cloth-'+(i+1),width:.075,length:.145,
+   center:[0,.009+i*gap,0],material:PRESETS.cotton}));
+ const s=stock(pieces[0]);s.pieces.push(pack(pieces[1]));s.serial=2;
+ const shop=new Workshop(s),initial=pieces.reduce((a,m)=>a+mass(m),0);
+ assert.ok(shop.stitch({id:'needle-3',thread:7},V(0,.009,.015)));
+ const support=box('table',[0,-.01,0],[1,.02,1]);
+ for(let j=0;j<6;j++){
+   shop.slice(V(-.040+j*.011,.010,-.009),V(-.029+j*.011,.010,-.009),.007);
+   shop.step({},[support],null,0,'');
+   near(shop.meshes.reduce((a,m)=>a+mass(m),0),initial);
+   // A 20 micron initial overlap does work as the layers separate.
+   if(gap>=PRESETS.cotton.thickness||j>=3)assert.ok(shop.observation.integration.unresolvedJ<1e-7);
+   for(const m of shop.meshes){
+     assert.ok(Number.isFinite(shellEnergy(constraints(m),m.stepSeconds).totalJ));
+     assert.ok(m.tension<.01);
+   }
+ }
+ assert.ok(shop.meshes.every(m=>m.faces.length>20));
+ assert.equal(shop.seams.length,1);
 });

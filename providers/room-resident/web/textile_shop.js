@@ -164,13 +164,17 @@ export class Workshop{
        }
      }
      const r=this.holds[side];if(!r)continue;
-     const tool=this.tool(r.id),release=active&&cmd.hand===side&&cmd.action==='release_textile'&&progress>=.6;
+     const tool=this.tool(r.id);
+     // The articulated release opens during the first half of the stroke.
+     // Wait for measured separation while still at the held point. A late
+     // progress gate would misclassify the opening as accidental slip.
+     const release=cmd?.action==='release_textile'&&cmd.id===r.id&&cmd.hand===side&&!this.done;
      const last=this.point(r);
      const lost=!pads||!last||pads.gap>.061||pads.at.distanceTo(last)>.075;
-     const opened=release&&pads&&pads.gap>r.gap+.002;
+     const opened=release&&!lost&&pads.gap>r.gap+.002;
      if(lost||opened){
        if(tool)tool.press=0;
-       delete this.holds[side];this.record(opened?'released':'lost contact',{id:r.id,hand:side});
+       delete this.holds[side];this.record(opened?'released':'lost contact',{id:r.id,hand:side,gapM:pads?.gap,heldGapM:r.gap});
        if(opened)this.changed=true;
        continue;
      }

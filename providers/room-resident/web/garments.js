@@ -2106,8 +2106,14 @@ function skirtPanel(model,sim,tube){
   const item={o:tube.mesh,id:'open-skirt',cloth:true,freeWorld:new Float32Array(tube.mesh.geometry.attributes.position.count*3)};
   const bindings=new Map(),ink=new T.Color(),p=new Float32Array(n*3),v=new Float32Array(n*3),prior=new Float32Array(n*3),rest=new Float32Array(n*3);
   const q=vec(),a=vec(),b=vec(),center=vec(),correction=vec(),support=vec();
-  const index=(r,c)=>3*(r*columns+(c+columns)%columns);
-  let previousKey,previousFactors,shell;
+  const edges=[],index=(r,c)=>3*(r*columns+(c+columns)%columns);
+  for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
+    const i=index(r,c);
+    edges.push([i,index(r,c+1),.85],[i,index(r,c+2),.10]);
+    if(r){edges.push([i,index(r-1,c),.90],[i,index(r-1,c+1),.32],[i,index(r-1,c-1),.32])}
+    if(r>1)edges.push([i,index(r-2,c),.10]);
+  }
+  let previousKey,previousFactors,lengths,shell;
   function sample(ring,c,live){
     const {a:aa,b:bb,weight}=ring[(c+columns)%columns];
     if(live)return a.fromBufferAttribute(aa.position,aa.index).lerp(b.fromBufferAttribute(bb.position,bb.index),weight);
@@ -2145,35 +2151,55 @@ function skirtPanel(model,sim,tube){
         else for(let j=0;j<3;j++)p[i+j]+= (rest[i+j]-restCenter.getComponent(j))*(factors[j]-before[j]);
       }
       v.fill(0);prior.set(p);previousFactors=factors.slice();
-      shell=authoredTube(rest,columns,rows,factors,unit,wardrobeMaterial(previousKey,'bottom'));
+      // Authored clothes without a qualified metric pattern keep their
+      // original rest lengths and fitted solver. Opt in per authored mesh.
+      const lower=outfitIdentities(previousKey)?.bottom??previousKey;
+      shell=looks.get(lower)?.bottomMechanics==='metric'?
+        authoredTube(rest,columns,rows,factors,unit,wardrobeMaterial(previousKey,'bottom')):null;
+      lengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
     }
-    if(!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
+    if(!lengths.every(Number.isFinite)||!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
     if(!(dt>0))return;
-    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*shell.r.drag);
+    const steps=Math.max(1,Math.ceil(dt*100)),h=dt/steps,gravity=9.81/unit,damp=Math.exp(-h*(shell?.r.drag??8));
     const pelvis=sim.joints.Pelvis.getWorldPosition(vec()).applyMatrix4(sim.root.matrixWorld.clone().invert()).divideScalar(unit);
     for(let step=0;step<steps;step++){
       prior.set(p);
       for(let i=columns*3;i<p.length;i+=3){v[i]*=damp;v[i+1]=v[i+1]*damp-gravity*h;v[i+2]*=damp;for(let j=0;j<3;j++)p[i+j]+=v[i+j]*h}
       for(let c=0;c<columns;c++)sample(rings[0],c,true).divideScalar(unit).toArray(p,index(0,c));
-      const state=shell.m;
-      for(let i=0;i<n;i++){
-        state.p[i].fromArray(p,3*i).multiplyScalar(unit);
-        state.prev[i].fromArray(prior,3*i).multiplyScalar(unit);
-      }
-      beginShell(shell,h);
-      for(let pass=0;pass<4;pass++){
-        solveShell(shell,h);
-        for(let k=columns;k<n;k++){
-          const i=3*k;
-          q.copy(state.p[k]).divideScalar(unit).toArray(p,i);
-          if(contact){
-            correction.set(0,0,0);contact.project(p,i,correction,prior);
-            for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j);
-            state.p[k].fromArray(p,i).multiplyScalar(unit);
+      if(shell){
+        const state=shell.m;
+        for(let i=0;i<n;i++){
+          state.p[i].fromArray(p,3*i).multiplyScalar(unit);
+          state.prev[i].fromArray(prior,3*i).multiplyScalar(unit);
+        }
+        beginShell(shell,h);
+        for(let pass=0;pass<4;pass++){
+          solveShell(shell,h);
+          for(let k=columns;k<n;k++){
+            const i=3*k;
+            q.copy(state.p[k]).divideScalar(unit).toArray(p,i);
+            if(contact){
+              correction.set(0,0,0);contact.project(p,i,correction,prior);
+              for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j);
+              state.p[k].fromArray(p,i).multiplyScalar(unit);
+            }
           }
         }
+        endShell(shell,h);
+      }else{
+        for(let pass=0;pass<4;pass++){
+          for(let k=0;k<edges.length;k++){
+            const e=pass&1?edges.length-1-k:k,[a,b,gain]=edges[e],len=lengths[e];
+            const dx=p[b]-p[a],dy=p[b+1]-p[a+1],dz=p[b+2]-p[a+2],d=Math.hypot(dx,dy,dz);
+            if(d<1e-7)continue;
+            const freeA=a>=columns*3,freeB=b>=columns*3,weight=(freeA?1:0)+(freeB?1:0);if(!weight)continue;
+            const stretch=(1-len/d)*gain/weight;
+            if(freeA){p[a]+=dx*stretch;p[a+1]+=dy*stretch;p[a+2]+=dz*stretch}
+            if(freeB){p[b]-=dx*stretch;p[b+1]-=dy*stretch;p[b+2]-=dz*stretch}
+          }
+          if(contact)for(let i=columns*3;i<p.length;i+=3){correction.set(0,0,0);contact.project(p,i,correction,prior);for(let j=0;j<3;j++)p[i+j]+=correction.getComponent(j)}
+        }
       }
-      endShell(shell,h);
       for(let i=columns*3;i<p.length;i++)v[i]=(p[i]-prior[i])/h;
     }
     // The posed cross-sections need one actual sample per displayed step,

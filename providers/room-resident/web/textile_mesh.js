@@ -87,6 +87,30 @@ export function cut(mesh,start,end,up,depth,newId){
  const m={...mesh,p:mesh.p.slice(),prev:mesh.prev.slice(),uv:mesh.uv.slice()};
  const origins=[],faces=[],breaks=new Set(),splits=new Map(),pieces=new Map();
  const edges=edgesOf(mesh.faces);
+ // Adjacent blade samples see slightly different deformed positions.
+ // Resolving both independently next to a previous crack tip can create
+ // nanometre slivers with singular gradients. Localize the blade in the
+ // material chart to one thickness, without moving existing particles.
+ const resolution=mesh.material.thickness;
+ function localize(f,w){
+   const uv=f.map(i=>mesh.uv[i]),q=[0,1].map(j=>w.reduce((a,v,i)=>a+v*uv[i][j],0));
+   const dist=uv.map(p=>Math.hypot(q[0]-p[0],q[1]-p[1]));
+   const min=Math.min(...dist);
+   if(min<resolution)return w.map((_,i)=>+(i===dist.indexOf(min)));
+   // A hit on a shared edge must use that edge on both adjacent faces.
+   if(Math.min(...w)<eps)return w;
+   let result=w,best=resolution;
+   for(let i=0;i<3;i++){
+     const a=uv[i],b=uv[(i+1)%3],x=b[0]-a[0],y=b[1]-a[1];
+     const u=((q[0]-a[0])*x+(q[1]-a[1])*y)/(x*x+y*y);
+     if(!(u>0&&u<1))continue;
+     const d=Math.hypot(q[0]-a[0]-u*x,q[1]-a[1]-u*y);
+     if(d<best){
+       best=d;result=[0,0,0];result[i]=1-u;result[(i+1)%3]=u;
+     }
+   }
+   return result;
+ }
  function insert(f,w){
    const corner=w.findIndex(k=>k>1-eps);if(corner>=0)return f[corner];
    const on=w.findIndex(k=>Math.abs(k)<eps);
@@ -94,7 +118,7 @@ export function cut(mesh,start,end,up,depth,newId){
    const q=[0,1].map(c=>f.reduce((s,i,j)=>s+w[j]*mesh.uv[i][c],0));
    if(key){
      if(!splits.has(key))splits.set(key,[]);
-     for(const i of splits.get(key))if(Math.hypot(q[0]-m.uv[i][0],q[1]-m.uv[i][1])<eps)return i;
+     for(const i of splits.get(key))if(Math.hypot(q[0]-m.uv[i][0],q[1]-m.uv[i][1])<Math.max(eps,resolution))return i;
    }
    const id=m.p.length;
    m.p.push(blend(mesh,f,w));m.prev.push(blend(mesh,f,w,'prev'));m.uv.push(q);
@@ -102,7 +126,7 @@ export function cut(mesh,start,end,up,depth,newId){
    return id;
  }
  for(const f of mesh.faces){
-   const hit=intersect(mesh.p,f,start,axis,normal,up,length,depth);if(!hit)continue;
+   const hit=intersect(mesh.p,f,start,axis,normal,up,length,depth)?.map(w=>localize(f,w));if(!hit)continue;
    const [a,b]=hit.map(w=>insert(f,w));if(a===b)continue;
    const side=hit[0].findIndex((w,i)=>Math.abs(w)<eps&&Math.abs(hit[1][i])<eps);
    if(side>=0&&edges.get(edge(f[(side+1)%3],f[(side+2)%3])).faces.length===1)continue;
