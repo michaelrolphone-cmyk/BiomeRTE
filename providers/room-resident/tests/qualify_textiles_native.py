@@ -125,9 +125,9 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     for _ in range(3):
                         at,delta=fit_error()
                         r=math.hypot(*delta)
-                        if r<=.18:break
+                        if r<=.185:break
                         # Aim just above the existing 155 mm skin capsule.
-                        goal=[a+d*(1-.163/r) for a,d in zip(at,delta)]
+                        goal=[a+d*(1-.18/r) for a,d in zip(at,delta)]
                         assert issue('move_textile',key,destination=goal)
                     assert issue('wear_textile',key,joint='Spine')
                     assert issue('release_textile',key)

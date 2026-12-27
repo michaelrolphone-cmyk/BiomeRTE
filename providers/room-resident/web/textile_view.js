@@ -210,6 +210,16 @@ export function textileController(root,catalog,items){
      if(this.trace)shop.trace=this.trace;
      const solve=sceneSolver(pose);
      let failed=false;
+     const startPads=shop.lastPads;
+     // Sample targets and their moving colliders at the same physical time.
+     // A complete render-frame jump in the first catch-up step otherwise
+     // concentrates all of the motion at one end of the sweep.
+     function sample(previous,next,t){
+       if(!previous||!next||t>=1)return next;
+       if(Array.isArray(next))return next.map((v,i)=>Number.isFinite(previous[i])?previous[i]+(v-previous[i])*t:v);
+       if(typeof next!=='object')return next;
+       return Object.fromEntries(Object.keys(next).map(k=>[k,sample(previous[k],next[k],t)]));
+     }
      function tick(sheet=[],extra=[]){
        steps++;
        let result;
@@ -217,7 +227,8 @@ export function textileController(root,catalog,items){
          result=solve(panels.concat(sheet),colliders,seams,handles.concat(extra),options);
          return result;
        };
-       const ok=shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
+       const current={...pose,joints:sample(previousJoints,pose.joints,steps/count),pads:sample(startPads,pose.pads,steps/count)};
+       const ok=shop.step(current,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
        carry-=H;
        if(stats){
          for(const [k,v] of Object.entries(shop.profile))stats[k]=(stats[k]||0)+v;

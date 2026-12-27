@@ -1,0 +1,88 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {V,panel,pack,mass} from '../web/textile_mesh.js';
+import {Workshop} from '../web/textile_shop.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {coupleSurfaces,textileReading,stepCloth,constraints} from '../web/textile_physics.js';
+import {sceneSolver} from '../web/textile_view.js';
+import {box,capsule,H} from '../web/room_fabric.js';
+
+const make=(id,y)=>panel({id,width:.06,length:.08,center:[0,y,0],material:PRESETS.jersey});
+const store=pieces=>({epoch:'test',seq:0,serial:4,pieces,tools:[],seams:[],holds:{},events:[]});
+const grip=(p,gap=.021)=>({thumb:[p.x,p.y-gap/2,p.z],index:[p.x,p.y+gap/2,p.z]});
+const table=box('table',[0,-.025,0],[1,.05,1]);
+test('a connected article can be fitted, released, reloaded and removed by a different sewn panel',()=>{
+ const lower=make('cloth-1',.009),upper=make('cloth-2',.0097);
+ upper.fit={anchoring:true,scale:1,width:1,length:1,depth:1.4};
+ const shop=new Workshop(store([pack(lower),pack(upper)]));
+ const initial=shop.meshes.reduce((s,m)=>s+mass(m),0);
+ const needle={kind:'needle',id:'needle-3',p:[-.032,.0177,.02],yaw:0,thread:1};
+ assert.ok(shop.act(needle,1,[]));
+ assert.ok(shop.slice(V(-.1,.009,0),V(.1,.009,0),.002));
+ assert.equal(shop.meshes.length,4);
+ assert.equal(shop.seams.length,1);
+ assert.ok(Math.abs(shop.meshes.reduce((s,m)=>s+mass(m),0)-initial)<1e-14);
+ const {a,b}=shop.seams[0];
+ const xyz=shop.point(a),pose={joints:{HandL:[0,.042,0]},pads:{right:grip(xyz)},yaw:0};
+ function act(s,action,ref,gap){
+   pose.pads.right=grip(s.point(ref),gap);
+   const ok=s.step(pose,[table],{action,hand:'right',id:ref.id,uv:ref.uv,joint:'HandL'},1,action);assert.ok(ok,JSON.stringify(s.observation));
+   assert.ok(s.observation.effect,JSON.stringify(s.observation.reading));
+ }
+ act(shop,'take_textile',a);
+ act(shop,'wear_textile',a);
+ assert.equal(shop.piece(a.id).anchor.joint,'HandL');
+ act(shop,'release_textile',a,.033);
+ assert.deepEqual(shop.holds,{});
+ delete pose.pads.right;
+ for(let j=0;j<8;j++){
+   pose.joints.HandL[1]+=.003;
+   assert.ok(shop.step(pose,[table],null,0,''));
+ }
+ assert.ok(shop.point(a).y-xyz.y>.018);
+ assert.ok(shop.point(a).distanceTo(shop.point(b))<.002);
+ const copy=new Workshop(JSON.parse(JSON.stringify(shop.snapshot())));
+ assert.deepEqual(copy.assembly(b.id).map(m=>m.id).sort(),[a.id,b.id].sort());
+ assert.deepEqual(copy.piece(a.id).anchor,shop.piece(a.id).anchor);
+ act(copy,'take_textile',b);
+ act(copy,'remove_textile',b);
+ assert.ok(copy.meshes.every(m=>!m.anchor));
+ assert.equal(copy.seams.length,1);
+ assert.ok(copy.piece(a.id).article);
+});
+test('owner sizing is present on the first solve even when supplied before tessellation',()=>{
+ const fit={width:1.1,length:1.5,depth:1.2,scale:.9,anchoring:false};
+ const shop=new Workshop(store([{id:'cloth-1',width:.2,length:.1,center:[0,.1,0],fit,material:PRESETS.knit}]));
+ assert.deepEqual(shop.piece('cloth-1').fit,fit);
+ const shell=constraints(shop.piece('cloth-1'));
+ assert.ok(Math.abs(shell.tris.reduce((s,t)=>s+t.A,0)-.02*1.1*1.5*.9**2)<1e-12);
+});
+test('swept cross-clock layer collision acts on both meshes and does not repeat self contact',()=>{
+ const a=make('cloth-2',.08),b=make('wardrobe/test',.09);
+ for(const p of a.prev)p.y=.1;
+ for(const m of [a,b]){m.contactNodes={};m.contacts={};}
+ const sum=()=>[a,b].flatMap(m=>m.p.map((p,i)=>p.y/constraints(m).inv[i])).reduce((s,x)=>s+x,0);
+ const before=sum(),report=coupleSurfaces([a],[b]);
+ assert.ok(report.vertexFace+report.edgeEdge>0);
+ assert.ok(Math.abs(before-sum())<1e-13);
+ assert.ok(b.p.some(p=>p.y<.09)&&a.p.some(p=>p.y>.08));
+ assert.ok(a.contactNodes[b.id].size&&b.contactNodes[a.id].size);
+ assert.ok(Number.isFinite(report.energyChangeJ));
+ assert.equal(coupleSurfaces([a],[make('far',1)]),undefined);
+});
+test('quilt and workshop share one clock, grip interpolation, CCD and measurements',()=>{
+ const quilt=make('quilt',.091),panel=make('cloth-3',.09);
+ quilt.contactNodes={};panel.contactNodes={};
+ const solve=sceneSolver({});
+ const touch=capsule('finger',V(-.015,.087,-.02),V(-.015,.087,-.02),.004);
+ const hold={id:'quilt',binding:{f:[0,1,3,4],w:[.25,.25,.25,.25]},goal:V(-.015,.091,-.02)};
+ const r=solve([quilt,panel],[touch],[],[hold],{dt:H,preferIterations:true});
+ assert.ok(r.checked&&Number.isFinite(hold.slipM));
+ const v=textileReading(quilt);
+ assert.equal(v.nodes,quilt.p.length);
+ assert.ok(v.contacts.includes('finger'),JSON.stringify(v));
+ assert.ok(quilt.contactNodes.finger.size);
+ assert.ok(v.peakStrain.every(Number.isFinite));
+ assert.ok(Math.abs(mass(quilt)-v.massKg)<1e-12);
+ assert.throws(()=>stepCloth([quilt],[],[],[{...hold,binding:{f:[-1],w:[1]}}]),/binding/);
+});

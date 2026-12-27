@@ -130,8 +130,9 @@ def choices(s):
     take=([x['id'] for x in q['pieces']]+[x['id'] for x in q['tools'] if x['id'] not in held]) if free else []
     tools=[x['id'] for x in q['tools'] if x['id'] in held and x['kind']!='table']
     cloth=[x for x in q['pieces'] if x['id'] in held]
+    fastened={k for article in wardrobe(q).values() if article['worn'] for k in article['pieces']}
     actions=dict(take_textile=take,move_textile=held,release_textile=held,operate_tool=tools,
-                 wear_textile=[x['id'] for x in cloth],remove_textile=[x['id'] for x in cloth if x.get('anchor')])
+                 wear_textile=[x['id'] for x in cloth],remove_textile=[x['id'] for x in cloth if x.get('anchor') or x['id'] in fastened])
     return {k:v for k,v in actions.items() if v}
 def plan(s,d):
     q=s['textiles'];key=d['target'];kind=d['action']
@@ -364,6 +365,7 @@ def validate(old,q):
         src=before[parent['id']];n=len(m['p'])
         if m['root']!=src.get('root',src['id']):return False
         if any(m[k]!=src[k] for k in ('material','width','length')):return False
+        if m.get('fit')!=src.get('fit'):return False
         if m['id']!=m['root'] and (m['parent'] not in by_id or by_id[m['parent']]['root']!=m['root']):return False
         if not (n==len(m['prev'])==len(m['uv']) and m['faces']):return False
         if any(type(m.get(k,0))!=int or not 0<=m.get(k,0)<=limit
@@ -397,7 +399,8 @@ def validate(old,q):
         if not math.isclose(m['mass'],area*m['material']['density'],abs_tol=1e-10):return False
         totals[m['root']]+=area
         inherited[src['id']]+=area
-        if m.get('anchor') and (m['anchor']['joint'] not in JOINTS or not vector(m['anchor']['offset']) or not vector(m['anchor']['uv'],2)):return False
+        if m.get('anchor') and (m['anchor']['joint'] not in JOINTS or not vector(m['anchor']['offset']) or
+                not vector(m['anchor']['uv'],2) or point(m,m['anchor']['uv']) is None):return False
     for key,source in before.items():
         if 'mass' in source and not math.isclose(inherited[key]*source['material']['density'],source['mass'],abs_tol=1e-10):
             return False
@@ -441,7 +444,11 @@ def receive(world,packet):
                 ok=ok and held and math.dist(grip['at'],cmd['goal'])<.06
             elif op in ('wear_textile','remove_textile'):
                 anchor=lookup(q['pieces'],key).get('anchor')
-                ok=ok and held and (bool(anchor) if op=='wear_textile' else not anchor)
+                if op=='wear_textile':
+                    ok=ok and held and anchor and anchor['joint']==cmd['joint'] and anchor['uv']==grip['uv']
+                else:
+                    ok=ok and held and not anchor and not any(
+                        item['worn'] and key in item['pieces'] for item in wardrobe(q).values())
             else:ok=ok and held and bool(obs['reading']['opposed'])
             a['fabricReceipt']=dict(ok=bool(ok),outcome=(events[-1]['kind'] if events else op) if ok else 'no measured effect',
                                       contactDiagnostic=dict(reading=obs.get('reading'),events=events))

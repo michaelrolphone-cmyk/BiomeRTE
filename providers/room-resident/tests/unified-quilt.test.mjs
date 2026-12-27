@@ -65,3 +65,30 @@ test('source hands the measured mesh to the scene once, replay remains read-only
  controller.update({...state,quiltSurface:packet},null,false,H,advance);
  assert.equal(count,1);
 });
+
+test('standalone pad sweep, article contacts and rejection stay visible without a false grip',()=>{
+ const pivot=new Group();pivot.position.fromArray(catalog.quilt.center);
+ const controller=quiltController(pivot,catalog,new Map([['quilt',{pivot}]]));
+ const state={textiles:{},roomRevision:'sample'};
+ const pose={pads:{left:{thumb:[0,1,0],index:[0,1,.02]}}};
+ controller.update(state,()=>pose,true,0,([m],shapes)=>{
+   assert.equal(shapes.filter(o=>o.id==='finger').length,2);
+   m.contactNodes['wardrobe/top/1/0']=new Set([0,1]);
+   m.contactNodes['wardrobe/skirt/1/0']=new Set([0,2]);
+   return {checked:true};
+ });
+ assert.equal(controller.read().contacts.clothing,3);
+ pose.pads.left.index[2]=.04;
+ const sheet=controller.sheet;
+ assert.ok(sheet.grab([.5,.5],sheet.at([.5,.5])));
+ state.fabricHold={hand:'left',uv:[.5,.5]};
+ controller.update(state,()=>pose,true,H,(_,shapes)=>{
+   assert.ok(shapes.some(o=>o.id==='finger'&&o.segment.oldA.z===.02&&o.segment.a.z===.04));
+   throw Object.assign(new RangeError('Unresolved cloth energy'),{detail:{gain:1}});
+ });
+ const q=controller.read();
+ assert.equal(q.mechanics.accepted,false);
+ assert.equal(q.mechanics.unresolvedJ,1);
+ assert.equal(q.outcome,'lost-contact');
+ assert.equal(q.grip,null);
+});

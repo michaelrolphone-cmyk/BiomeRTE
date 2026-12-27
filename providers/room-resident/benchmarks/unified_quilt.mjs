@@ -15,7 +15,7 @@ const catalog=JSON.parse(readFileSync(resolve(root,'web/objects.json')));
 const scene=environment(catalog,{}),reference=collisionShapes(catalog,{});
 const sheet=new Sheet(),m=sheet.mesh||{id:'reference',p:sheet.p,prev:sheet.prev,
    material:sheet.material,uv:sheet.uv,faces:sheet.faces,referenceP:initialSheet()};
-const c=makeShell(m);
+const c=sheet.shell||makeShell(m);
 const energy=()=>shellEnergy(c,m.stepSeconds??H);
 const initial=energy();
 const uv=[.49,.43],start=sheet.at(uv),target=start.clone();

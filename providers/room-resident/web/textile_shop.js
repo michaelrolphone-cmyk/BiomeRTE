@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,panel,cut,locate,blend,mass,pack,unpack,area} from './textile_mesh.js';
 import {constraints,binding,stepCloth} from './textile_physics.js';
-import {box,capsule,H} from './room_fabric.js';
+import {box,capsule,fingerCapsules,H} from './room_fabric.js';
 
 const up=V(0,1,0);
 export const local=(t,x,y,z)=>V(x,y,z).applyAxisAngle(up,t.yaw).add(V(...t.p));
@@ -78,6 +78,15 @@ export class Workshop{
  }
  tool(id){return this.tools.find(t=>t.id===id);}
  piece(id){return this.meshes.find(m=>m.id===id);}
+ assembly(id){
+   // A clip is a tool, not part of the permanent construction.
+   const members=new Set([id]);
+   for(const key of members)for(const s of this.seams)if(s.kind==='stitch'){
+     if(s.a.id===key)members.add(s.b.id);
+     if(s.b.id===key)members.add(s.a.id);
+   }
+   return this.meshes.filter(m=>members.has(m.id));
+ }
  point(r){const t=this.tool(r.id);return t?V(...t.p):binding(this.meshes,r)?.p;}
  slice(start,end,depth){
    const before=this.meshes,updates=[],begin=this.profile&&performance.now();
@@ -305,11 +314,7 @@ export class Workshop{
      }
      shapes.push(...toolShapes(t,previous.get(t)));
    }
-   for(const [side,pad] of Object.entries(pose.pads||{}))for(const key of ['thumb','index']){
-     if(!pad[key])continue;
-     const v=V(...pad[key]),old=V(...(this.lastPads?.[side]?.[key]??pad[key]));
-     shapes.push(capsule('finger',v,v,.001,old,old));
-   }
+   shapes.push(...fingerCapsules(pose.pads,this.lastPads));
    this.lastPads=structuredClone(pose.pads);
    let fitting;
    if(active&&progress>=.65&&['wear_textile','remove_textile'].includes(cmd.action)){
@@ -320,9 +325,22 @@ export class Workshop{
          fitting={id:m.id,hand,joint:cmd.joint,anchoring:m.fit?.anchoring!==false,
            distanceAtAttemptM:joint?point.distanceTo(V(...joint)):null,reachM:.19};
        }
-       if(cmd.action==='remove_textile'&&m.anchor){delete m.anchor;this.changed=true;}
-       else if(fitting?.anchoring&&joint&&fitting.distanceAtAttemptM<fitting.reachM){
-         m.anchor={uv:r.uv,joint:cmd.joint,offset:point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw).toArray()};
+       if(cmd.action==='remove_textile'&&!this.changed){
+         const joined=this.assembly(m.id);
+         // Removing an article via a sewn panel releases its fasteners,
+         // never a temporary clip or a construction seam.
+         for(const part of joined)if(part.anchor){
+           delete part.anchor;this.changed=true;
+         }
+         if(this.changed)this.record('unfastened',{id:m.id,pieces:joined.map(x=>x.id)});
+       }
+       else if(!this.changed&&fitting?.anchoring&&joint&&fitting.distanceAtAttemptM<fitting.reachM){
+         // Bind once. Recomputing this offset on every solve makes a
+         // supposedly fixed fastener creep along with a slipping hand.
+         const offset=point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw);
+         offset.z/=m.fit?.depth??1;
+         m.anchor={uv:r.uv.slice(),joint:cmd.joint,offset:offset.toArray()};
+         this.record('fastened',{id:m.id,joint:cmd.joint,pieces:this.assembly(m.id).map(x=>x.id)});
          m.article=true;this.changed=true;
        }
      }
