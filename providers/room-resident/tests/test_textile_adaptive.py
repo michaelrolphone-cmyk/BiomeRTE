@@ -13,7 +13,7 @@ class AdaptiveTests(unittest.TestCase):
             c=Channel(['node',str(ROOT/'textile_session_worker.mjs')],memory_bytes=MEMORY,timeout=30)
             c.host=object();made.append(c);return c
         p=Placement.__new__(Placement)
-        p.lock=threading.Lock();p.warm=None;p.warming=False;p.generation=0;p.warm_report={};p.settings=None;p.remote=remote
+        p.lock=threading.Lock();p.warm=None;p.warming=False;p.generation=0;p.warm_report={};p.settings=None;p.kernel="fixture";p.remote=remote
         def local(epoch):raise AssertionError('Adaptive path must never launch redundant local Node worker')
         with patch('textile_session_placement.cpu.current',return_value=True):
             try:
@@ -40,7 +40,7 @@ class AdaptiveTests(unittest.TestCase):
         def remote(epoch):
             gate.wait(5)
             c=Channel(['node',str(ROOT/'textile_session_worker.mjs')],memory_bytes=MEMORY,timeout=30);c.host=object();made.append(c);return c
-        p=Placement.__new__(Placement);p.lock=threading.Lock();p.warm=None;p.warming=False;p.generation=0;p.warm_report={};p.settings=None;p.remote=remote
+        p=Placement.__new__(Placement);p.lock=threading.Lock();p.warm=None;p.warming=False;p.generation=0;p.warm_report={};p.settings=None;p.kernel="fixture";p.remote=remote
         with patch('textile_session_placement.cpu.current',return_value=True):
             p.prepare();p.cancel_warm();gate.set();deadline=time.monotonic()+10
             while p.warming:self.assertLess(time.monotonic(),deadline);time.sleep(.02)

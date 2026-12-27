@@ -84,7 +84,7 @@ def run(cfg):
             if not line:break
             check(len(line)<=limit and line.endswith(b"\n"),"Declared frame allocation exceeded")
             q=json.loads(line)
-            check(q.get("kind") in ("init","propose","commit","view") and q.get("kernel")==cfg["kernel"],"Untrusted session operation")
+            check(q.get("kind") in ("warm","init","propose","commit","view") and q.get("kernel")==cfg["kernel"],"Untrusted session operation")
             with fence.lock(marker/"admission.lock"):check(valid(),"Primary demand fenced session")
             proc.stdin.write(line);proc.stdin.flush()
             out=proc.stdout.readline(limit+1)

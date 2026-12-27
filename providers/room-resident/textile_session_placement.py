@@ -91,7 +91,7 @@ class Placement:
             channel=self.remote(uuid.uuid4().hex)
             nonce=uuid.uuid4().hex
             with self.lock:prime=getattr(self,"warm_asset",None)
-            packet=dict(kind="warm",nonce=nonce)
+            packet=dict(kind="warm",nonce=nonce,kernel=self.kernel)
             expected={"kind":"warm","protocol":"textile-session/2","nonce":nonce}
             if prime:
                 packet.update(asset=prime,assetHash=sha(prime.encode()));expected["assetHash"]=packet["assetHash"]
