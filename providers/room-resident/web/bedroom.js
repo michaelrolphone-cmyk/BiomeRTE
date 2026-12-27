@@ -223,7 +223,7 @@ function group(parent,x=0,y=0,z=0,angle=0) {
 
 import {textileController} from './textile_view.js';
 import {quiltController,authoredCollider,collisionShapes} from './room_fabric.js';
-export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) {
+export function buildBedroom(scene, renderer, {legacy=false,inventory=true,observerShadows=false}={}) {
   const lite = ['1','true'].includes(renderer.domElement.dataset.lite);
   renderer.shadowMap.enabled=!lite;
   renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -1155,6 +1155,14 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
   sunLight.shadow.mapSize.set(1536,1536);
   sunLight.shadow.bias=-.00035;
   sunLight.shadow.normalBias=.012;
+  // The wide, low-resolution legacy shadow has a 12 mm normal offset.
+  // Tighten the live observer's contact shadow without changing film/lens
+  // lighting or the geometry driving physical and tactile simulation.
+  if(observerShadows){
+    sunLight.shadow.mapSize.set(2048,2048);
+    sunLight.shadow.bias=-.00008;
+    sunLight.shadow.normalBias=.002;
+  }
   const fill=new THREE.DirectionalLight(0xfff2df,.6);
   fill.position.set(1.62,2.3,3.51);
   root.add(ambient,sunLight,fill);
@@ -1177,6 +1185,32 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
     totalBrightness+=brightness*lights.length;
   }
   fixture('ceiling',0xffb573,5.4,7,[[-.54,2.52,.36]]);
+  const ceilingLight=fixtures[fixtures.length-1].lights[0];
+  if(observerShadows){
+    // Real ceiling light, not a bright invented fill. Its shadows are
+    // especially useful when the window's contribution is weak at night.
+    ceilingLight.shadow.mapSize.set(512,512);
+    ceilingLight.shadow.camera.near=.05;
+    ceilingLight.shadow.camera.far=7;
+    ceilingLight.shadow.bias=-.00008;
+    ceilingLight.shadow.normalBias=.002;
+    ceilingLight.shadow.camera.updateProjectionMatrix();
+  }
+  // Only owner room/follow views enable the expensive fixture shadow.
+  // A fallback observer may share the lightweight authority renderer:
+  // temporarily enable its shadow pass and restore the eye/phone settings.
+  function withObserverShadows(paint){
+    if(!observerShadows)return paint();
+    const map=renderer.shadowMap,enabled=map.enabled;
+    const windowShadow=sunLight.castShadow,ceilingShadow=ceilingLight.castShadow;
+    map.enabled=true;sunLight.castShadow=sunLight.intensity>0;
+    ceilingLight.castShadow=ceilingLight.intensity>0;
+    if(!enabled)map.needsUpdate=true;
+    try{return paint()}finally{
+      map.enabled=enabled;sunLight.castShadow=windowShadow;
+      ceilingLight.castShadow=ceilingShadow;
+    }
+  }
   fixture('vanity',0xffc282,.85,4.8,[[.15,1.679,-2.148]],vanityGlow);
   fixture('string',0xffbd74,.128,2.65,[[-1.76,2.48,-2.11],[.86,2.48,-2.11]],stringGlow);
 
@@ -1315,9 +1349,10 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true}={}) 
       o.material?.dispose();
     });
     sunLight.shadow.dispose();
+    ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,
+  return {root, update, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

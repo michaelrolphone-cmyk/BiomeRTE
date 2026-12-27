@@ -133,3 +133,33 @@ for(const lite of [false,true]){
     assert.ok(sun.intensity>0 && sun.intensity<full);
   });
 }
+
+test('Owner shadows include real window and ceiling and restore the light renderer',t=>{
+  const gradient=()=>({addColorStop(){}});
+  const ctx={createLinearGradient:gradient,createRadialGradient:gradient};
+  for(const name of ['beginPath','bezierCurveTo','ellipse','fill','fillRect','lineTo',
+    'moveTo','quadraticCurveTo','rotate','scale','stroke','translate'])ctx[name]=()=>{};
+  globalThis.document={createElement:()=>({getContext:()=>ctx})};
+  const renderer={domElement:{dataset:{lite:'true'}},shadowMap:{}};
+  let room;
+  try{room=buildBedroom(new Scene(),renderer,{observerShadows:true});}
+  finally{delete globalThis.document;}
+  t.after(room.dispose);
+  room.update({hour:1,lamp:true},0);
+  const sun=room.root.getObjectByName('window'),ceiling=room.root.getObjectByName('ceiling');
+  assert.equal(renderer.shadowMap.enabled,false);
+  assert.equal(sun.castShadow,false);assert.equal(ceiling.castShadow,false);
+  assert.equal(sun.shadow.mapSize.x,2048);assert.equal(sun.shadow.normalBias,.002);
+  assert.equal(ceiling.shadow.mapSize.x,512);
+  assert.equal(room.withObserverShadows(()=>{
+    assert.equal(renderer.shadowMap.enabled,true);
+    assert.equal(sun.castShadow,true);assert.equal(ceiling.castShadow,true);
+    return 42;
+  }),42);
+  assert.equal(renderer.shadowMap.enabled,false);
+  assert.equal(sun.castShadow,false);assert.equal(ceiling.castShadow,false);
+  assert.throws(()=>room.withObserverShadows(()=>{throw Error('render failed');}),/render failed/);
+  assert.equal(renderer.shadowMap.enabled,false);assert.equal(ceiling.castShadow,false);
+  room.update({hour:1,lamp:false},0);
+  room.withObserverShadows(()=>assert.equal(ceiling.castShadow,false));
+});

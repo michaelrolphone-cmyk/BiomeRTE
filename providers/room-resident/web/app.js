@@ -1968,7 +1968,7 @@ async function mount(){
   // Keep the renderer's preview in one colour buffer. Captures still use
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
-  const room=buildBedroom(scene,renderer),body=buildBody(scene);
+  const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene);
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -2199,9 +2199,9 @@ async function mount(){
           body.screen.material===glass?'':screenView]),metrics.draws);
         return paint();
       });
-      return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,shot):shot();
+      return ['room','follow'].includes(which)?room.withObserverShadows(()=>observerCutaway(room.root,body,c,shot)):shot();
     }
-    if(!source&&['room','follow'].includes(which))observerCutaway(room.root,body,c,paint);else paint();
+    if(!source&&['room','follow'].includes(which))room.withObserverShadows(()=>observerCutaway(room.root,body,c,paint));else paint();
   }
   async function captureOwnerView(request){
     const {id,lens:which,width,height,view}=request;
