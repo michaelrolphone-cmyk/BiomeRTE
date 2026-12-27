@@ -119,6 +119,65 @@ export function supportSewnWaist(m,chart,sim,supportRing,{items=[],gap=m.materia
  return {rows:rings.length,perimeter:rings[0].length};
 }
 
+// Each material opening below a true sewn branch remains an independent
+// ring around the actual corresponding limb. Determine that association
+// from the measured posed leg surfaces when laying out the physical
+// garment, then retain it across crossed-leg poses and later fit changes.
+export function sewnLegRings(chart){
+ const width=chart.periodU,one=chart.sourceCount/2,split=chart.branch.r;
+ return [0,1].map(side=>Array.from({length:split},(_,r)=>Array.from({length:width},(_,c)=>chart.map[side*one+r*width+c])));
+}
+export function associateSewnLegs(m,chart,sim){
+ const rings=sewnLegRings(chart),surface=[[],[]],B=sim.fabric.B;
+ let offset=0;
+ for(const [it,n] of sim.fabric.base){
+   let start=0;
+   for(const [label,,count] of it.labels??[]){
+     const match=/^(?:Skin|Covered|Pelvic foundation|Foot contour)\.([LR])(?: upper)?$/.exec(label);
+     if(match)for(let i=start;i<start+count;i++){
+       const k=12*(offset+i);surface[match[1]==='L'?0:1].push([B[k],B[k+1],B[k+2]]);
+     }
+     start+=count;
+   }
+   offset+=n;
+ }
+ if(surface.some(s=>!s.length))return null;
+ const score=rings.map(rows=>surface.map(points=>{
+   let total=0,n=0;
+   for(const row of rows){
+     const q=row.reduce((v,i)=>v.add(m.p[i]),V()).divideScalar(row.length*unit);
+     let y=Infinity,best=Infinity;
+     // Compare the actual limb cross-section at the material row, not
+     // a fixed left/right coordinate origin.
+     for(const p of points){
+       const d=Math.abs(p[1]-q.y),horizontal=(p[0]-q.x)**2+(p[2]-q.z)**2;
+       if(d<y){y=d;best=horizontal;}else if(d===y)best=Math.min(best,horizontal);
+     }
+     total+=best;n++;
+   }
+   return total/n;
+ }));
+ return score[0][0]+score[1][1]<=score[0][1]+score[1][0]?[1,2]:[2,1];
+}
+export function supportSewnLegs(m,chart,sim,supportRing,{items=[],gap=m.material.thickness/unit,dt=m.stepSeconds??1/45,association,positionOnly=false}={}){
+ const rings=sewnLegRings(chart),sides=association??associateSewnLegs(m,chart,sim);
+ if(!sides)return null;
+ const p=new Float64Array(m.p.length*3),rest=new Float64Array(p.length),velocity=new Float64Array(p.length);
+ for(let i=0;i<m.p.length;i++)for(let j=0;j<3;j++){
+   const k=3*i+j;p[k]=m.p[i].getComponent(j)/unit;rest[k]=m.referenceP[i].getComponent(j)/unit;
+   velocity[k]=(m.p[i].getComponent(j)-m.prev[i].getComponent(j))/(unit*dt);
+ }
+ const own=new Set(items),world={...sim,list:sim.list.filter(it=>!own.has(it))};
+ for(let side=0;side<2;side++){
+   const rows=rings[side];if(!rows.length)continue;
+   supportRing(world,p,velocity,rest,(r,c)=>3*rows[r][c],rows.length,rows[0].length,0,gap,true,sides[side]);
+   for(const i of new Set(rows.flat()))for(let j=0;j<3;j++){
+     const k=3*i+j;m.p[i].setComponent(j,p[k]*unit);if(!positionOnly)m.prev[i].setComponent(j,(p[k]-velocity[k]*dt)*unit);
+   }
+ }
+ return {association:sides,rows:rings.map(r=>r.length)};
+}
+
 // Dense paired chart with a varying sewn front/back boundary per row.
 // Keep the original chart UVs and actual source vertices. A nonmatching
 // number of edge samples is sewn by material arclength, not rescaled
@@ -1056,7 +1115,7 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
  const initial=before;
  let passes=0;
  for(;passes<24;passes++){
-   for(const s of shells){if(s.coupled){s.projectTrial=skin.projectTrial;s.beginTrial=s.acceptTrial=undefined;}beginShell(s,dt);}
+   for(const s of shells){if(s.projected){s.projectTrial=skin.projectTrial;s.beginTrial=s.acceptTrial=undefined;}beginShell(s,dt);}
    joins.reset();
    for(let k=0;k<2;k++){
      for(const s of shells)solveShell(s,dt);

@@ -517,10 +517,10 @@ function hull2(points){
 // chart is a closed ring; when penetrating, its connected material chooses
 // a consistent exterior sector instead of independently taking opposite
 // nearest exits. Exterior material remains free.
-export function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap,whole=false){
+export function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap,whole=false,requiredSides=3){
   const center=(a,r)=>{const q=[0,0,0];for(let c=0;c<width;c++)for(let j=0;j<3;j++)q[j]+=a[at(r,c)+j]/width;return q};
   const centers=Array.from({length:rows},(_,r)=>center(p,r));
-  const B=sim.fabric.B,panels=sim.fabric.base,bands=Array.from({length:rows},()=>[]),sides=new Uint8Array(rows);
+  const B=sim.fabric.B,panels=sim.fabric.base,bands=Array.from({length:rows},()=>[]),oppositeBands=Array.from({length:rows},()=>[]),sides=new Uint8Array(rows);
   const activeRows=centers.map((c,r)=>(whole||c[1]<pelvisY)?r:-1).filter(r=>r>=0);
   if(!activeRows.length)return;
   const intervals=centers.map((center,r)=>{
@@ -532,13 +532,13 @@ export function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap,whole=fal
   for(const [it,n] of panels){
     let first=0;
     for(const [label,,count] of it.labels??[]){
-      const match=/^(?:Skin|Covered|Pelvic foundation)\.([LR])(?: upper)?$/.exec(label);
+      const match=(requiredSides===3?/^(?:Skin|Covered|Pelvic foundation)\.([LR])(?: upper)?$/:/^(?:Skin|Covered|Pelvic foundation|Foot contour)\.([LR])(?: upper)?$/).exec(label);
       const side=match?.[1]==='L'?1:match?.[1]==='R'?2:0;
       const torso=whole&&/^(?:Midriff|Torso foundation)$/.test(label);
       if(side||torso)for(let i=first;i<first+count;i++){
         const q=12*(offset+i),y=B[q+1];if(!whole&&y>pelvisY+4)continue;
         for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1]){
-          bands[r].push([B[q],B[q+2]]);sides[r]|=torso?3:side;
+          if((side&requiredSides)||(torso&&requiredSides===3)){bands[r].push([B[q],B[q+2]]);sides[r]|=torso?3:side;}else if(side)oppositeBands[r].push([B[q],B[q+2]]);
         }
       }
       first+=count;
@@ -550,11 +550,17 @@ export function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap,whole=fal
   for(const it of sim.list)if(it.cloth&&it.o.visible&&!upperPanel(it)&&it.garmentSupport){
     const xyz=it.garmentSupport;
     for(let i=0;i<xyz.length;i+=3){const y=xyz[i+1];if(!whole&&y>pelvisY+4)continue;
-      for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1])bands[r].push([xyz[i],xyz[i+2]]);
+      for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1]){
+        if(requiredSides!==3&&oppositeBands[r].length){
+          const nearest=values=>values.reduce((d,q)=>Math.min(d,(q[0]-xyz[i])**2+(q[1]-xyz[i+2])**2),Infinity);
+          if(nearest(oppositeBands[r])<nearest(bands[r]))continue;
+        }
+        bands[r].push([xyz[i],xyz[i+2]]);
+      }
     }
   }
   for(const r of activeRows){
-    if(sides[r]!==3)continue;
+    if((sides[r]&requiredSides)!==requiredSides)continue;
     const hull=hull2(bands[r]);if(hull.length<3)continue;
     const x=hull.reduce((a,b)=>a+b[0],0)/hull.length,z=hull.reduce((a,b)=>a+b[1],0)/hull.length;
     const restCenter=center(rest,r);

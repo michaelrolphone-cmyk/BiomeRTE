@@ -202,3 +202,36 @@ Isolated actual mixed-live owner-body entry:
 
 All test work used a disposable exact mixed source on the enrolled Mac
 and normal native owner entry; no production state or code changed.
+
+### Fast projected native element integration
+
+The qualified structured branch has a regular physical metric. Ordinary
+calibrated shell integration on the corrected topology took 172 ms but
+left 50 exact physical intersections; full coupled objective descent
+took about 10–12 s. A vertex-block coupled candidate and exact local
+energy-cache changes did not improve operational latency. The new
+`projected-native` numerical integration uses the existing calibrated
+membrane and hinge increments, with the same actual skin projection and
+accepted-only accumulated Coulomb contact at every local increment.
+It retains the same physical adaptive energy oracle and material history.
+
+Actual enrolled Mac structured jeans: full dynamic interval219 ms,
+one step/no retries or unresolved work, final membrane24.02 J vs25.05 J
+in the slower coupled method, independent physical3032-face oracle zero
+intersections. Actual mixed-live owner adapter with default anchoring:
+2.51 s initial full update, 1.23 s owner-grab update, native physical
+solver approximately0.26 s. Raw actual dense13,889-face and physical
+3,032-face oracle both zero intersections. Actual owner grab moved
+33.1 mm; ray packet exactly41,667 designed corners and native duplicate
+integration counter unchanged while shared steps advanced.
+
+The source exposes actual per-leg material rings below the sewn branch
+and separate measured limb support (whole skirt behavior remains the
+default combined support). The tested owner .8 width/1.1 length fit
+still shows actual raw187 crossings (105 cuff,82 leg), coarse155; the
+legacy final visibility oracle must not be mistaken for physical success.
+Foot support, re-placement and metric-only resize prototypes did not
+qualify; none of those fit changes are selected here. This source adapter
+is not yet selected live. Deployment requires actual physical fit contact,
+not screen-space masking or a performance claim from the fast default
+case alone.

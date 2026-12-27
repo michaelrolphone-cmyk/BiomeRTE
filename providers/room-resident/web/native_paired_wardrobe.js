@@ -3,7 +3,7 @@
 // original mechanism is used only for genuine garment transfer or for an
 // article whose source does not specify a paired sewn branch.
 import {Vector3} from 'three';
-import {authoredPiece,sewnBranchPattern,structuredDenseCharts,transferStructuredTrim,supportSewnWaist,skinObstacle,projectSkin,settlePlacement,fitPiece,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
+import {authoredPiece,sewnBranchPattern,structuredDenseCharts,transferStructuredTrim,supportSewnWaist,supportSewnLegs,associateSewnLegs,skinObstacle,projectSkin,settlePlacement,fitPiece,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
 import {constraints,invalidate,stepCloth} from './textile_physics.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
@@ -20,7 +20,7 @@ function physicalSource(g,material,identity){
  for(let i=g.nl;i<source.length;i++)source[i].x*=-1;
  const sourcePose=Array.from({length:g.p.length/3},(_,i)=>V().fromArray(g.p,3*i).multiplyScalar(unit));
  const merge=points=>chart.classes.map(ids=>ids.reduce((q,i)=>q.add(points[i]),V()).divideScalar(ids.length));
- const piece=authoredPiece(identity,material,merge(source),{...chart,integration:{shell:'coupled-implicit'}},merge(sourcePose)),m=piece.m;
+ const piece=authoredPiece(identity,material,merge(source),{...chart,integration:{shell:'projected-native'}},merge(sourcePose)),m=piece.m;
  piece.slot='bottom';
  const seams=[];
  for(let i=0;i<g.sewn.length;i+=4){
@@ -57,7 +57,7 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
  const p=new Float32Array(m.p.length*3),ref=new Float32Array(p.length);
  for(let i=0;i<m.p.length;i++)m.referenceP[i].clone().divideScalar(unit).toArray(ref,3*i);
  const group={id:'pants',p,lookup:m.p.map((_,i)=>({m,i}))};
- const skin=skinObstacle(barrier),items=recipes.map(r=>r.it);
+ const skin=skinObstacle(barrier),items=recipes.map(r=>r.it),association=associateSewnLegs(m,chart,sim);
  let initialized=false,active=false,report=null,factors=initialFit.slice();
  const publish=()=>{for(let i=0;i<m.p.length;i++)m.p[i].clone().divideScalar(unit).toArray(p,3*i);sim.contact15.live.set(group.id,{p,seen:sim.contact15.clock});};
  function output(){
@@ -103,6 +103,7 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
      const shapes=[skin],handles=[];
      handContact(sim.contact15,[group],shapes,handles);
      if(anchored)comparisonHandles(piece,sim.joints,handles);
+     supportSewnLegs(m,chart,sim,supportRing,{items,dt,association});
      supportSewnWaist(m,chart,sim,supportRing,{items,dt});
      m.skinCorrection=projectSkin(m,skin);
      const profile={};if(!initialized){const at=performance.now();profile.placement=settlePlacement([m],skin,dt,seams);profile.placementMs=performance.now()-at;}

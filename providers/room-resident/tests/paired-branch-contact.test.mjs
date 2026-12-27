@@ -209,3 +209,35 @@ test('native signed trim stencil preserves translation even when its support cro
  // the left source side so this example is exact under translation.
  assert.equal(count,1);assert.ok(result[0].distanceTo(original.clone().add(translation))<1e-12);
 });
+
+test('projected native integration preserves the calibrated solver and commits actual contact only once per sweep',async()=>{
+ const {stepCloth}=await import('../web/textile_physics.js');
+ const base=[V(0,.2,0),V(.02,.2,0),V(.02,.2,.02),V(0,.2,.02)];
+ const m=authoredPiece('supported-native',PRESETS.cotton,base,{uv:[[0,0],[.02,0],[.02,.02],[0,.02]],faces:[[0,1,2],[0,2,3]],integration:{shell:'projected-native'}}).m;
+ const s=constraints(m);assert.equal(s.coupled,false);assert.equal(s.projected,true);
+ let trials=0;
+ const project=p=>{if(p.y>=.2)return false;p.y=.2;return true};
+ const collider={id:'actualSupport',project,projectTrial:p=>{trials++;return project(p)}};
+ const report=stepCloth([m],[collider],[],[],{dt:1/45});
+ assert.ok(report.unresolvedJ<1e-8);assert.ok(trials>0);
+ assert.ok(m.p.every(p=>p.y>=.2-1e-12));
+ assert.equal(m.contacts.actualSupport,true);assert.ok(m.contactNodes.actualSupport.size>0);
+});
+
+test('paired leg support preserves separate material rings and actual assigned limb identity',async()=>{
+ const {sewnLegRings,supportSewnLegs}=await import('../web/wardrobe_textiles.js');
+ const cols=16,rows=10,one=cols*rows,joins=[];
+ for(let r=4;r<rows;r++)for(let c=5;c<=10;c++)joins.push([r*cols+c,one+r*cols+c]);
+ const chart=sewnBranchPattern(cols,rows,joins),rings=sewnLegRings(chart);
+ assert.deepEqual(rings.map(r=>r.length),[4,4]);assert.ok(rings.flat(2).every(i=>Number.isInteger(i)));
+ assert.equal(new Set(rings.flat(2)).size,2*4*cols);
+ const base=chart.classes.map(ids=>V((ids[0]<one?1:-1)*.1,Math.floor((ids[0]%one)/cols)*.02,ids[0]%cols*.002)),p=base.map(v=>v.clone());
+ const m={p,prev:p.map(v=>v.clone()),referenceP:base,material:PRESETS.cotton};
+ const observed=[];
+ const result=supportSewnLegs(m,chart,{list:[]},(world,positions,velocity,rest,at,n,w,y,gap,whole,side)=>{
+   observed.push(side);const i=at(0,0);positions[i]+=.01/.0024;
+ },{association:[2,1]});
+ assert.deepEqual(result,{association:[2,1],rows:[4,4]});assert.deepEqual(observed,[2,1]);
+ assert.ok(Math.abs(p[rings[0][0][0]].x-base[rings[0][0][0]].x-.01)<1e-12);
+ assert.ok(p[chart.map[4*cols+7]].equals(base[chart.map[4*cols+7]]));
+});

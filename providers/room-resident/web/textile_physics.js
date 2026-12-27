@@ -160,7 +160,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    swept.expandByScalar(.10);
    const local=shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
    nearby.set(m,local);
-   if(shell.coupled){
+   if(shell.projected){
      const projectors=local.filter(o=>o.projectTrial),rows=[],trialBefore=V(),trialNormal=V();
      shell.trialNormals=new Map();
      shell.beginTrial=()=>{rows.length=0;};

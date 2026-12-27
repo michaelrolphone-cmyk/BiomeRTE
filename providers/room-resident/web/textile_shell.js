@@ -112,7 +112,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  // Every Newton correction moves shared vertices. Its material-space
  // trust region must hold on every incident element, including a thin
  // adjacent seam triangle, not only the currently solved element.
- const coupled=m.integration?.shell==="coupled-implicit";
+ const coupled=m.integration?.shell==="coupled-implicit",projected=coupled||m.integration?.shell==="projected-native";
  if(coupled){
  const incident=m.p.map(()=>[]),hinges=m.p.map(()=>[]);
  for(const t of tris)for(const i of t.face)incident[i].push(t);
@@ -129,9 +129,9 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  }
  const meanCellArea=2*tris.reduce((a,t)=>a+t.A,0)/tris.length;
  const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
- const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
+ const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:[triple(),triple(),triple()],stress:zeros(),diagonal:zeros(),rhs:zeros(),K:new Float64Array(9),
-   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
+   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
  for(const h of bends)h.rest=m.referenceP?(angle(shell,h,m.referenceP,false)??0):0;
  return shell;
 }
@@ -207,7 +207,13 @@ function membrane(s,t,dt){
  let fraction=size>radius*radius?radius/Math.sqrt(size):1;
  if(!s.coupled){
    lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
-   for(let i=0;i<3;i++)p[face[i]].addScaledVector(grad[i][0],fraction);return;
+   if(s.projected)s.beginTrial?.();
+   for(let i=0;i<3;i++){
+     if(s.projected)s.projectStart.copy(p[face[i]]);
+     p[face[i]].addScaledVector(grad[i][0],fraction);
+     if(s.projected)s.projectTrial?.(p[face[i]],s.projectStart,face[i]);
+   }
+   if(s.projected)s.acceptTrial?.();return;
  }
  // Apply the existing relative basis trust criterion to the actual
  // neighboring material gradients. This does not cap strain or travel;
@@ -265,8 +271,20 @@ function bend(s,h,dt){
  const dl=-(h.lambda+scale*(wrap(theta-h.rest)+rate*wrap(theta-h.start)))/(1+scale*(1+rate)*w);
  if(!s.coupled){
    h.lambda+=dl;
-   p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
-   p[c].addScaledVector(na,dl*inv[c]);p[d].addScaledVector(nb,dl*inv[d]);return;
+   if(s.projected){
+     // Copy hinge gradients before a contact callback can touch its
+     // scratch values; apply the same native increment and actual
+     // nonpenetration together on this qualified metric.
+     s.beginTrial?.();
+     for(const [i,direction] of [[a,ga],[b,gb],[c,na],[d,nb]]){
+       s.projectStart.copy(p[i]);p[i].addScaledVector(direction,dl*inv[i]);s.projectTrial?.(p[i],s.projectStart,i);
+     }
+     s.acceptTrial?.();
+   }else{
+     p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
+     p[c].addScaledVector(na,dl*inv[c]);p[d].addScaledVector(nb,dl*inv[d]);
+   }
+   return;
  }
  // A hinge also moves vertices shared with membrane triangles.
  // Backtrack the same implicit objective, including adjacent membranes
