@@ -25,12 +25,17 @@ for await(const line of createInterface({input:process.stdin})){
    room.textiles.trace=trace;
  }
  const {state,wall,sense}=JSON.parse(line);body.update(state,wall);
- room.update(state,{wall},body.fabricBody,true);
+ // Optional instrument for isolating the workbench from the cost of
+ // unrelated bedding. The source-room test is the default.
+ if(process.env.TEXTILE_BENCH_ONLY==='1'){
+   if(!state.textiles||state.quiltSurface?.holding)throw Error('A separate workbench fixture is required');
+   room.textiles.update(state,body.fabricBody,true,wall);
+ }else room.update(state,{wall},body.fabricBody,true);
  const {hands,pads,joints}=body.fabricBody();
  const tx=state.textiles?{revision:state.roomRevision,state:room.textiles.shop.snapshot()}:null;
  if(dir&&tx)trace({kind:'frame',observation:tx.state.observation,profile:room.textiles.profile});
  const timing=sense?{}:undefined,start=sense&&performance.now();
- const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textiles.layer,timing):undefined;
+ const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textileSensors,timing):undefined;
  if(sense)timing.articulationMs=performance.now()-start;
  console.log(JSON.stringify({tx,motion,timing,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','Spine','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
 }

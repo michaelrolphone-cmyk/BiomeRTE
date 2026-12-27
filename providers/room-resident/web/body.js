@@ -10,6 +10,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
+import {textileReading} from './textile_physics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
@@ -705,7 +706,7 @@ export function buildBody(scene,{preview=false}={}) {
     const pads={};if((lastState.grip?.id==='quilt'||lastState.textiles)&&rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
-    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing};
+    return {joints,hands:measuredFabricHands,pads,garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
@@ -1366,7 +1367,11 @@ async function bindPortrait(gltf,physics,kit){
     return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,
+    textileSurfaces:fabric?.textileSurfaces&&(()=>{
+      model.parent.updateWorldMatrix(true,false);
+      return fabric.textileSurfaces(model.parent.matrixWorld);
+    }),poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
@@ -1389,6 +1394,9 @@ async function bindPortrait(gltf,physics,kit){
        const start=profile&&performance.now();
        readingWithGeometry.tactile=measureTactile(sim,joints,model.parent,external);
        if(profile)profile.tactileMs=performance.now()-start;
+       model.parent.updateWorldMatrix(true,false);
+       const worn=fabric?.textileSurfaces?.(model.parent.matrixWorld)?.meshes??[];
+       readingWithGeometry.textileSurfaces=[...worn.map(m=>textileReading(m)).filter(Boolean),...(external?.readings?.()??[])];
        return readingWithGeometry;
      }};
 

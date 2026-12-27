@@ -275,7 +275,8 @@ function collect(sim,external){
    const g=o.geometry,count=Math.floor((g.index?.count??g.attributes.position.count)/3);
    if(!count||g.drawRange.count===0)continue;
    const entry=entries.get(o),s=surface(o);
-   s.entry=entry;s.count=count;s.id=entry?.id||(o.name||o.uuid);s.kind=o.userData?.workshop?o.userData.system:classify(entry,o);
+   s.entry=entry;s.count=count;s.id=o.userData?.textileId||entry?.id||o.name||o.uuid;
+   s.kind=o.userData?.textileId?'textile':o.userData?.workshop?o.userData.system:classify(entry,o);
    s.from=Math.max(0,Math.ceil(g.drawRange.start/3));
    s.to=Math.min(count,Math.floor((g.drawRange.start+g.drawRange.count)/3));
    s.palette=paletteFor(o,seen);
