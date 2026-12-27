@@ -362,38 +362,87 @@ function crossings(owner,edges){
 // never certifies contact or produces a physical force or work allowance.
 function restorationDirection({mass,gradient,diag,terms},rows,k=1){
  const n=mass.length, x=new Float64Array(n),rhs=gradient?gradient.map(v=>-v):new Float64Array(n)
- const A=Array.from({length:n},(_,i)=>new Map([[i,mass[i]]]))
- const add=(i,j,v)=>A[i].set(j,(A[i].get(j)||0)+v)
- const tmp=[0,0,0]
- for(const {idx,G,tangent:T} of terms){
-  for(let i=0;i<idx.length;i++){
-   for(let u=0;u<T.length;u++){let s=0;for(let t=0;t<T.length;t++)s+=G[i][t]*T[t][u];tmp[u]=s}
-   for(let j=0;j<idx.length;j++){
-    let v=0;for(let t=0;t<T.length;t++)v+=tmp[t]*G[j][t]
-    add(idx[i],idx[j],v)
+ // implicitContactMetric emits all xyz axes together for each free node.
+ // The contact rows have the same 3x3 structure. Build the current pattern
+ // from these exact stencils, including zero entries. Only the scalar
+ // diagonal was inserted before the first term in the original rows.
+ // A new solve can have different contacts, skipped degenerate faces or
+ // changed topology. Reuse this structure only during its Krylov products.
+ const blocks=Array.from({length:n/3},()=>new Map())
+ for(const {idx} of terms)for(let i=0;i<idx.length;i+=3){
+   const row=blocks[idx[i]/3]
+   for(let j=0;j<idx.length;j+=3)row.set(idx[j],0)
+ }
+ for(const {gradient:g} of rows)for(const i of g.keys())for(const j of g.keys())blocks[i].set(3*j,0)
+ const starts=new Int32Array(blocks.length+1)
+ for(let i=0;i<blocks.length;i++)starts[i+1]=starts[i]+blocks[i].size
+ const cols=new Int32Array(starts[blocks.length]),values=new Float64Array(9*cols.length)
+ for(let i=0,at=0;i<blocks.length;i++){
+   const row=blocks[i]
+   for(const j of row.keys()){
+     row.set(j,9*at);cols[at++]=j
    }
-  }
+   const slot=row.get(3*i)
+   if(slot!==undefined)for(let a=0;a<3;a++)values[slot+4*a]=mass[3*i+a]
+ }
+ const tmp=new Float64Array(9)
+ for(const {idx,G,tangent:T} of terms){
+   for(let i=0;i<idx.length;i+=3){
+     for(let a=0;a<3;a++)for(let u=0;u<T.length;u++){
+       let s=0;for(let t=0;t<T.length;t++)s+=G[i+a][t]*T[t][u]
+       tmp[3*a+u]=s
+     }
+     for(let j=0;j<idx.length;j+=3){
+       let slot=blocks[idx[i]/3].get(idx[j])
+       for(let a=0;a<3;a++)for(let b=0;b<3;b++){
+         let v=0;for(let t=0;t<T.length;t++)v+=tmp[3*a+t]*G[j+b][t]
+         values[slot]=(values[slot]||0)+v;slot++
+       }
+     }
+   }
  }
  for(const {gradient:g,depth} of rows){
-  let c=0
-  for(const [i,v] of g)c+=v.lengthSq()/mass[3*i]
-  const rho=k/c
-  for(const [i,v] of g)for(let a=0;a<3;a++){
-   const t=v.getComponent(a)*rho
-   rhs[3*i+a]+=t*depth
-   for(const [j,w] of g)for(let b=0;b<3;b++)add(i*3+a,j*3+b,t*w.getComponent(b))
-  }
+   let c=0
+   for(const [i,v] of g)c+=v.lengthSq()/mass[3*i]
+   const rho=k/c
+   for(const [i,v] of g){
+     for(let a=0;a<3;a++){
+       tmp[a]=v.getComponent(a)*rho
+       rhs[3*i+a]+=tmp[a]*depth
+     }
+     for(const [j,w] of g){
+       let slot=blocks[i].get(3*j)
+       for(let a=0;a<3;a++)for(let b=0;b<3;b++){
+         values[slot]=(values[slot]||0)+tmp[a]*w.getComponent(b);slot++
+       }
+     }
+   }
  }
- const starts=new Int32Array(n+1);for(let i=0;i<n;i++)starts[i+1]=starts[i]+A[i].size
- const cols=new Int32Array(starts[n]),values=new Float64Array(cols.length)
- let j=0
- for(let i=0;i<n;i++){diag[i]=A[i].get(i);for(const [k,v] of A[i]){cols[j]=k;values[j++]=v}}
+ for(let i=0;i<blocks.length;i++){
+   const slot=blocks[i].get(3*i)
+   for(let a=0;a<3;a++)diag[3*i+a]=slot===undefined?mass[3*i+a]:values[slot+4*a]
+ }
  let d=rhs.map((v,i)=>v/diag[i]),z=0,y=new Float64Array(n)
  for(let i=0;i<n;i++)z+=d[i]*rhs[i]
  for(let it=0;it<80&&z>1e-19;it++){
    let dot=0
-   for(let i=0;i<n;i++){
-    let s=0;for(let l=starts[i];l<starts[i+1];l++)s+=d[cols[l]]*values[l];y[i]=s;dot+=s*d[i]
+   for(let r=0;r<blocks.length;r++){
+     // Diagonal first, then exactly the original column insertion order
+     // for each axis. Do not group partial sums of neighboring columns.
+     const i=3*r
+     let a=0+d[i]*diag[i],b=0+d[i+1]*diag[i+1],c=0+d[i+2]*diag[i+2]
+     for(let l=starts[r];l<starts[r+1];l++){
+       const j=cols[l],p=9*l,u=d[j],v=d[j+1],w=d[j+2]
+       if(i!==j)a+=u*values[p]
+       a+=v*values[p+1];a+=w*values[p+2]
+       b+=u*values[p+3]
+       if(i!==j)b+=v*values[p+4]
+       b+=w*values[p+5]
+       c+=u*values[p+6];c+=v*values[p+7]
+       if(i!==j)c+=w*values[p+8]
+     }
+     y[i]=a;y[i+1]=b;y[i+2]=c
+     dot+=a*d[i];dot+=b*d[i+1];dot+=c*d[i+2]
    }
    if(!(dot>0))break;const a=z/dot;let next=0
    for(let i=0;i<n;i++){x[i]+=d[i]*a;rhs[i]-=y[i]*a;next+=rhs[i]**2/diag[i]}
