@@ -10,7 +10,7 @@ import {contactPatchDirections} from './textile_contact_patch.js';
 const V=()=>new Vector3();
 export function contactAwareAssemblyProposal(shells,links,metricFor,query,{tolerance=1e-8,trace,checkpoint=null}={}){
  const nodes=shells.flatMap(s=>s.m.p),original=nodes.map(p=>p.clone()),n=3*nodes.length,zero=new Float64Array(n);
- const assess=c=>{const rows=c.rows??[],max=rows.reduce((s,r)=>Math.max(s,r.depth),0);return {rows,max,priority:c.priority??0,proper:c.selfProper??0,swept:c.swept??0,violation:rows.reduce((s,r)=>s+Math.max(0,r.depth)**2,0),feasible:c.feasible!==false&&max<=tolerance&&!(c.swept??0)};};
+ const assess=c=>{const rows=c.rows??[],max=rows.reduce((s,r)=>Math.max(s,r.depth),0);return {rows,max,geometrySites:c.geometrySites,priority:c.priority??0,proper:c.selfProper??0,swept:c.swept??0,violation:rows.reduce((s,r)=>s+Math.max(0,r.depth)**2,0),feasible:c.feasible!==false&&max<=tolerance&&!(c.swept??0)};};
  let state=assess(query(nodes,zero)),accepted=0,trials=0,preferPatch=false;const safeTravel=new Map();
  const saved=checkpoint?.({phase:"initial",nodes,shells,links,state});
  if(saved?.length===nodes.length&&saved.every(p=>p.length===3&&p.every(Number.isFinite))){
@@ -106,7 +106,16 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    }
    // The measured predicted residual decrease prioritizes local
    // candidates, but only actual nonlinear and swept evidence accepts.
-   const search=candidates.map(c=>{const startTrust=trust(c.direction,c.depth);return {...c,startTrust,fraction:startTrust.fraction};});
+   if(state.geometrySites?.size){
+     const allowed=new Set([...state.geometrySites].map(i=>manifold.map?.[i]??i));
+     const patches=contactPatchDirections(manifold.metric,manifold.rows,{tolerance,allowed});
+     trace?.({phase:"localSewnConstruction",nodes:allowed.size,patches:patches.map(p=>({nodes:p.nodes,rows:p.rows,positive:p.positive,remaining:p.remaining}))});
+     for(const patch of patches){
+       const direction=manifold.expand(patch.direction),depth=patch.maxDepth;
+       candidates.push({direction,depth,label:"sewn-construction",count:patch.rows,score:predictedAt(direction,1),fullTrial:true});
+     }
+   }
+   const search=candidates.map(c=>{const startTrust=trust(c.direction,c.depth);if(c.fullTrial)startTrust.fraction=1;return {...c,startTrust,fraction:startTrust.fraction};});
    // Interleave actual trial fractions by predicted material descent.
    // A rejected candidate no longer starves other feasible directions
    // while it repeatedly halves toward a negligible motion.

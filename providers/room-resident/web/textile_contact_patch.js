@@ -5,13 +5,14 @@
 // for this construction iteration; there are no persistent anchors.
 import {Vector3} from 'three';
 import {solveImplicitContactMetric} from './textile_contact_metric.js';
-export function contactPatchDirections(metric,rows,{sweeps=24,tolerance=1e-8}={}){
+export function contactPatchDirections(metric,rows,{sweeps=24,tolerance=1e-8,allowed=null}={}){
+ if(allowed)rows=rows.map(r=>({...r,gradient:new Map([...r.gradient].filter(([i])=>allowed.has(i)))})).filter(r=>r.gradient.size);
  const active=rows.filter(r=>r.depth>tolerance&&r.gradient.size);
  const patches=active.map(row=>({rows:[row],support:new Set(row.gradient.keys())}));
  // Include the actual incident element coordinates in each patch.
  for(const patch of patches){
    const seed=new Set(patch.support);
-   for(const term of metric.terms)if(term.idx.some(i=>seed.has(Math.floor(i/3))))for(const i of term.idx)patch.support.add(Math.floor(i/3));
+   for(const term of metric.terms)if(term.idx.some(i=>seed.has(Math.floor(i/3))))for(const i of term.idx)if(!allowed||allowed.has(Math.floor(i/3)))patch.support.add(Math.floor(i/3));
  }
  for(let i=0;i<patches.length;i++)for(let j=i+1;j<patches.length;){
    if([...patches[j].support].some(k=>patches[i].support.has(k))||rows.some(row=>[...row.gradient.keys()].some(k=>patches[i].support.has(k))&&[...row.gradient.keys()].some(k=>patches[j].support.has(k)))){

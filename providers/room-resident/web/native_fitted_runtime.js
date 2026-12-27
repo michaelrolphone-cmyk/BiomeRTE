@@ -1,6 +1,6 @@
 import {intrinsicMetricAudit} from './textile_metric_audit.js';
 import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
-import {intrinsicContactAudit} from './textile_intrinsic_contact.js';
+import {intrinsicContactAudit,intrinsicContactGraph} from './textile_intrinsic_contact.js';
 import {installRefinedRenderAttributes} from './textile_refined_render.js';
 import {qualifyTransitionEmbedding} from './textile_transition_embedding.js';
 // Native fitted sewn lower ownership. It preserves actual source material
@@ -216,7 +216,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            sim.pairedFittedObserver?.({phase:"actualSelfIntersection",shell:shellAudit,dense:denseAudit});
            jointPlacement=true;
          }
-         const selfRows=[];let selfProper=0,selfAmbiguous=0,swept=active.filter(r=>r.initialSeparation>=0&&r.target-r.depth<0).length;
+         const selfRows=[],geometrySites=new Set();let selfProper=0,selfAmbiguous=0,swept=active.filter(r=>r.initialSeparation>=0&&r.target-r.depth<0).length;
          if(jointPlacement){
            const actualShell=staticSelfIntersections(coarseMaterialSurfaces(meshes),{witnesses:true}),actualDense=staticSelfIntersections(result.contactSurfaces(result.denseOutput()),{witnesses:true});
            selfProper=actualShell.proper+actualDense.proper;selfAmbiguous=actualShell.ambiguous+actualDense.ambiguous;selfRows.push(...actualShell.rows,...actualDense.rows);
@@ -227,7 +227,20 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            finally{for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(savedPrevious[j][i]);}
            swept+=self.witnesses.filter(h=>h.initialSeparation>=0&&h.target-h.depth<0).length;
            sim.pairedFittedObserver?.({phase:"intrinsicSelfContactAudit",skipped:self.intrinsicLocal??0,...intrinsicContactAudit(meshes,seams,self.witnesses)});
+           if(sim.pairedFittedDetailedContactAudit){
+             const graph=intrinsicContactGraph(meshes,seams);const localized=self.witnesses.filter(h=>h.depth>1e-8&&h.a!==h.b).map(h=>({intrinsicUpperM:graph.witness(h,.03),a:h.a.id,b:h.b.id,aUV:h.aIds.map((i,j)=>({uv:h.a.uv[i],w:h.weights[j],i})),bUV:h.bIds.map((i,j)=>({uv:h.b.uv[i],w:h.weights[h.aIds.length+j],i})),depth:h.depth,target:h.target,
+               normal:h.normal.toArray(),axisCos:h.normal.dot(result.assemblyFrame?.axis??preliminary.assemblyFrame.axis),surfaceSeparation:h.initialSeparation}));
+             const map=seams.filter(h=>h.boundaryJoin&&h.a.id!==h.b.id&&h.a.id.startsWith("Short/216")&&h.b.id.startsWith("Short/712")).map(h=>({a:h.a.binding.f.map((i,j)=>({uv:meshes.find(m=>m.id===h.a.id).uv[i],w:h.a.binding.w[j]})).filter(x=>x.w),b:h.b.binding.f.map((i,j)=>({uv:meshes.find(m=>m.id===h.b.id).uv[i],w:h.b.binding.w[j]})).filter(x=>x.w)}));
+             sim.pairedFittedObserver({phase:"localizedCrossPanelContact",localized,map});
+           }
            for(const hit of self.witnesses){
+             // A shared sewn boundary is not a free independent leg
+             // coordinate. During construction, test movement of the
+             // actual incident off-seam material first, without moving
+             // the matching seam curve or changing reference metric.
+             if(hit.depth>1e-8&&hit.a!==hit.b&&result.pair.pieces.some(p=>p.m===hit.a)&&result.pair.pieces.some(p=>p.m===hit.b)){
+               for(const [m,ids] of [[hit.a,hit.aIds],[hit.b,hit.bIds]])for(const i of ids)if(m.uv[i]?.[1]<result.pair.sewn.split)geometrySites.add(offsets.get(m)+i);
+             }
              const gradient=new Map();
              for(const [m,ids,start] of [[hit.a,hit.aIds,0],[hit.b,hit.bIds,hit.aIds.length]])for(let i=0;i<ids.length;i++){
                const w=hit.weights[start+i],k=offsets.get(m)+ids[i];if(!w)continue;
@@ -238,7 +251,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          }
          const selfPositive=selfRows.filter(r=>r.depth>1e-8).length;
          sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,continuityVerified:c.continuityVerified,materialPathVerified:c.materialPathVerified,disputed:c.disputed,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
-         return {...c,ccd:ccd.length,self:selfPositive,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfPositive&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
+         return {...c,ccd:ccd.length,self:selfPositive,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfPositive&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows),geometrySites};
        };
        let contact=initialFeasibility();
        for(let k=0;k<24&&(contact.intersections||contact.inside||contact.ccd||contact.self||contact.selfProper);k++){
