@@ -295,11 +295,120 @@ export class Sheet {
    this.selfReport=softContacts([this.mesh],constraints,H);
  }
 }
+// The transported form is an exact snapshot of a known collider closure.
+// Unknown or changed projection functions are intentionally not serializable.
+// JSON numbers round-trip finite doubles; preserve signed zero explicitly.
+const colliderContract=new WeakMap();
+const wireNumber=n=>{
+ if(!Number.isFinite(n))throw TypeError('Nonfinite collider coordinate');
+ return Object.is(n,-0)?'-0':n;
+};
+const readNumber=n=>{
+ if(n==='-0')return -0;
+ if(!Number.isFinite(n))throw TypeError('Invalid collider coordinate');
+ return n;
+};
+const wireVec=(v,n=3)=>{
+ const values=Array.from(v);
+ if(values.length!==n)throw TypeError('Invalid collider vector length');
+ return values.map(wireNumber);
+};
+const readVec=(v,n=3)=>{
+ if(!Array.isArray(v)||v.length!==n)throw TypeError('Invalid collider vector length');
+ return v.map(readNumber);
+};
+const sameVec=(a,b)=>a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
+const vectorWire=v=>wireVec(v.toArray());
+function wireBounds(b){
+ if(!b?.isBox3)throw TypeError('Invalid collider bounds');
+ if(b.min.x===Infinity&&b.min.y===Infinity&&b.min.z===Infinity&&
+    b.max.x===-Infinity&&b.max.y===-Infinity&&b.max.z===-Infinity)return null;
+ return [vectorWire(b.min),vectorWire(b.max)];
+}
+function readBounds(v){
+ if(v===null)return new T.Box3();
+ if(!Array.isArray(v)||v.length!==2)throw TypeError('Invalid collider bounds');
+ return new T.Box3(V(...readVec(v[0])),V(...readVec(v[1])));
+}
+function knownCollider(shape,describe){
+ // Do not make array snapshots of every ephemeral swept capsule in the
+ // hot path. Only the known projection closures and segment reference
+ // are retained; their numerical descriptor is evaluated at handover.
+ colliderContract.set(shape,{describe,project:shape.project,distance:shape.distance,
+   blocks:shape.blocks,refresh:shape.refresh,segment:shape.segment});
+ return shape;
+}
+export function describeCollider(shape){
+ const known=colliderContract.get(shape);
+ if(!known||known.project!==shape.project||known.distance!==shape.distance||
+    known.blocks!==shape.blocks||known.refresh!==shape.refresh||known.segment!==shape.segment)return null;
+ try{
+   const value=known.describe(shape);
+   if(!value)return null;
+   if(Object.hasOwn(shape,'id')&&typeof shape.id!=='string')return null;
+   if(Object.hasOwn(shape,'supportEdge')&&typeof shape.supportEdge!=='boolean')return null;
+   return {version:1,...value,bounds:wireBounds(shape.bounds),
+     ...(Object.hasOwn(shape,'id')?{id:shape.id}:{}),
+     ...(Object.hasOwn(shape,'supportEdge')?{supportEdge:shape.supportEdge}:{})};
+ }catch{return null;}
+}
+export function restoreCollider(desc){
+ if(!desc||desc.version!==1||Object.hasOwn(desc,'id')&&typeof desc.id!=='string'||
+    Object.hasOwn(desc,'supportEdge')&&typeof desc.supportEdge!=='boolean')throw TypeError('Invalid collider descriptor');
+ const broad=readBounds(desc.bounds);
+ let shape;
+ switch(desc.type){
+   case 'capsule':
+     shape=capsule(desc.id,V(...readVec(desc.a)),V(...readVec(desc.b)),readNumber(desc.r),
+       V(...readVec(desc.oldA)),V(...readVec(desc.oldB)));
+     break;
+   case 'box':
+     shape=box(desc.id,readVec(desc.center),readVec(desc.size),readNumber(desc.yaw));
+     break;
+   case 'disk':{
+     if(!Array.isArray(desc.planes)||desc.planes.length<5)throw TypeError('Invalid disk planes');
+     const planes=desc.planes.map(row=>{
+       if(!Array.isArray(row)||row.length!==2)throw TypeError('Invalid disk plane');
+       return {n:V(...readVec(row[0])),k:readNumber(row[1])};
+     });
+     shape=diskPlanes(V(...readVec(desc.center)),V(...readVec(desc.normal)),planes,broad);
+     break;
+   }
+   case 'compound':{
+     if(!Array.isArray(desc.components)||!desc.components.length)throw TypeError('Invalid collider components');
+     const components=desc.components.map(restoreCollider);
+     if(components.some(c=>!c.blocks||!c.distance))throw TypeError('Invalid compound component');
+     const union=new T.Box3();
+     for(const c of components)union.union(c.bounds);
+     shape=compoundCollider(desc.id,components,union,null,new T.Matrix4().fromArray(readVec(desc.matrix,16)));
+     break;
+   }
+   case 'surface':{
+     if(!Number.isSafeInteger(desc.samples)||desc.samples<0||!Array.isArray(desc.cells))throw TypeError('Invalid surface cells');
+     const cells=new Map();
+     for(const row of desc.cells){
+       if(!Array.isArray(row)||row.length!==2||!Number.isSafeInteger(row[0])||cells.has(row[0]))throw TypeError('Invalid surface cell');
+       cells.set(row[0],readVec(row[1]));
+     }
+     if(cells.size>desc.samples)throw TypeError('Invalid surface samples');
+     shape=surfaceCells(desc.id,cells,desc.samples,broad);
+     break;
+   }
+   default:throw TypeError('Unsupported collider descriptor');
+ }
+ // Preserve the actual broad phase including any conservative expansion;
+ // the local projection function remains the exact original implementation.
+ shape.bounds.copy(broad);
+ if(Object.hasOwn(desc,'id'))shape.id=desc.id;else delete shape.id;
+ if(Object.hasOwn(desc,'supportEdge'))shape.supportEdge=desc.supportEdge;
+ return shape;
+}
 export function capsule(id,a,b,r,oldA=a,oldB=b){
  const axis=b.clone().sub(a),len=axis.lengthSq(),q=V(),delta=V(),R=r+SKIN,vel=V(),probe=V();
  const near=(p)=>{q.copy(axis).multiplyScalar(len?clamp(delta.subVectors(p,a).dot(axis)/len):0).add(a);return delta.subVectors(p,q).length();};
  const bounds=new T.Box3().setFromPoints([a,b,oldA,oldB]).expandByScalar(R+.00003);
- return {id,bounds,segment:{a,b,r,oldA,oldB},project(p,prev){
+ const segment={a,b,r,oldA,oldB};
+ const shape={id,bounds,segment,project(p,prev){
    const length=vel.subVectors(p,prev).length(),oldDist=near(prev);
    // Start-side is authoritative even if a fast pull ends *inside* the
    // opposite half rather than entirely beyond it.
@@ -319,6 +428,11 @@ export function capsule(id,a,b,r,oldA=a,oldB=b){
    if(d<1e-7){delta.subVectors(prev,q);if(!delta.lengthSq())delta.set(0,1,0);}
    p.copy(q).addScaledVector(delta.normalize(),R);return true;
  }};
+ return knownCollider(shape,current=>{
+   if(current.segment!==segment||segment.a!==a||segment.b!==b||segment.oldA!==oldA||segment.oldB!==oldB||
+      !Object.is(segment.r,r)||!sameVec(b.clone().sub(a).toArray(),axis.toArray()))return null;
+   return {type:'capsule',a:vectorWire(a),b:vectorWire(b),oldA:vectorWire(oldA),oldB:vectorWire(oldB),r:wireNumber(r)};
+ });
 }
 // Clip the solved arm against the actual unpadded solid, not the
 // surrounding cloth clearance. Touching a face is allowed.
@@ -360,7 +474,7 @@ export function box(id,center,size,yaw=0){
    }));
    return penetrates(planes,a,b);
  }
- return {id,bounds,distance,blocks,project(p,prev){
+ const shape={id,bounds,distance,blocks,project(p,prev){
    const x=p.x-center[0],z=p.z-center[2],q=[x*cs-z*sn,p.y-center[1],x*sn+z*cs];
    const depth=half.map((v,k)=>v-Math.abs(q[k]));
    const dx=prev.x-center[0],dz=prev.z-center[2],old=[dx*cs-dz*sn,prev.y-center[1],dx*sn+dz*cs];
@@ -378,6 +492,10 @@ export function box(id,center,size,yaw=0){
    }else if(depth.some(v=>v<=0))return false;
    q[k]=half[k]*Math.sign(old[k]||q[k]||1);p.set(center[0]+q[0]*cs+q[2]*sn,center[1]+q[1],center[2]+q[2]*cs-q[0]*sn);return true;
  }};
+ const originalCenter=Array.from(center).slice(0,3),originalSize=Array.from(size).slice(0,3);
+ return knownCollider(shape,()=>size.length===3&&sameVec(originalCenter,Array.from(center).slice(0,3))&&
+   sameVec(originalSize,Array.from(size).slice(0,3))?
+   {type:'box',center:wireVec(originalCenter),size:wireVec(originalSize),yaw:wireNumber(yaw)}:null);
 }
 // Actual visible Silk garment particles, in room coordinates. Their upper
 // envelope supplements (not replaces) the continuous skeleton barriers.
@@ -387,7 +505,11 @@ export function garmentSurface(take){
  const pitch=.035,cells=new Map(),bounds=new T.Box3(),v=V(),key=(i,j)=>i*32768+j;let samples=0;
  take((x,y,z)=>{if(!Number.isFinite(x+y+z))return;bounds.expandByPoint(v.set(x,y,z));const i=Math.floor(x/pitch),j=Math.floor(z/pitch),k=key(i,j),p=cells.get(k);
    if(!p||p[1]<y)cells.set(k,[x,y,z]);samples++;});
- return {id:'clothing',samples,bounds:bounds.expandByScalar(pitch),project(p,prev){
+ return surfaceCells('clothing',cells,samples,bounds.expandByScalar(pitch));
+}
+function surfaceCells(id,cells,samples,bounds){
+ const pitch=.035,key=(i,j)=>i*32768+j;
+ const shape={id,samples,bounds,project(p,prev){
    const i=Math.floor(p.x/pitch),j=Math.floor(p.z/pitch);let best=-Infinity;
    // An invalid trial can cross the bounds with a cell index so large
    // that i + 1 === i. Iterate bounded offsets, never world indices.
@@ -399,6 +521,10 @@ export function garmentSurface(take){
      if(top>p.y&&top<=prev.y+.020&&top>best)best=top;}
    if(best===-Infinity)return false;p.y=best;return true;
  }};
+ return knownCollider(shape,current=>{
+   if(current.samples!==samples||!Number.isSafeInteger(samples)||Array.from(cells.keys()).some(k=>!Number.isSafeInteger(k)))return null;
+   return {type:'surface',samples,cells:Array.from(cells,([k,v])=>[k,wireVec(v)])};
+ });
 }
 function intersectsSegmentBox(b,p,q){
    return Math.max(p.x,q.x)>=b.min.x&&Math.min(p.x,q.x)<=b.max.x&&Math.max(p.y,q.y)>=b.min.y&&Math.min(p.y,q.y)<=b.max.y&&Math.max(p.z,q.z)>=b.min.z&&Math.min(p.z,q.z)<=b.max.z;
@@ -430,7 +556,10 @@ function diskCollider(g,m,bounds){
    broad.expandByPoint(corner.clone().addScaledVector(normal,SKIN));
    broad.expandByPoint(corner.addScaledVector(normal,-SKIN));
  }
- return {bounds:broad,blocks(a,b){
+ return diskPlanes(center,normal,planes,broad);
+}
+function diskPlanes(center,normal,planes,broad){
+ const shape={bounds:broad,blocks(a,b){
    const from=normal.dot(V().subVectors(a,center)),to=normal.dot(V().subVectors(b,center));
    if(from*to>=0)return false;
    const at=a.clone().lerp(b,from/(from-to));
@@ -464,6 +593,8 @@ function diskCollider(g,m,bounds){
    p.addScaledVector(hit.n,hit.k-hit.n.dot(p));
    return true;
  }};
+ return knownCollider(shape,()=>({type:'disk',center:vectorWire(center),normal:vectorWire(normal),
+   planes:planes.map(({n,k})=>[vectorWire(n),wireNumber(k)])}));
 }
 
 // Capture bounds of actual authored components before material batching. An
@@ -480,12 +611,21 @@ export function authoredCollider(id,pivot,parts){
    components.push(component);union.union(component.bounds);
  });
  if(!components.length)return null;
+ return compoundCollider(id,components,union,pivot);
+}
+function compoundCollider(id,components,union,pivot,snapshot){
  const aa=V(),bb=V(),inverse=new T.Matrix4(),last=new T.Matrix4(),bounds=new T.Box3();
  let cold=true;
- return {id,bounds,refresh(){
-    pivot.updateWorldMatrix(true,false);if(cold||!last.equals(pivot.matrixWorld)){
-      last.copy(pivot.matrixWorld);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
-    }return this;
+ const shape={id,bounds,refresh(){
+    if(pivot){
+      pivot.updateWorldMatrix(true,false);
+      if(cold||!last.equals(pivot.matrixWorld)){
+        last.copy(pivot.matrixWorld);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
+      }
+    }else if(cold){
+      last.copy(snapshot);inverse.copy(last).invert();bounds.copy(union).applyMatrix4(last);cold=false;
+    }
+    return this;
  },blocks(a,b){
     aa.copy(a).applyMatrix4(inverse);bb.copy(b).applyMatrix4(inverse);
     return components.some(o=>intersectsSegmentBox(o.bounds,aa,bb)&&o.blocks(aa,bb));
@@ -503,6 +643,11 @@ export function authoredCollider(id,pivot,parts){
     }
     if(hit)p.copy(aa).applyMatrix4(last);return hit;
  }}.refresh();
+ return knownCollider(shape,()=>{
+   const descriptions=components.map(describeCollider);
+   if(descriptions.some(d=>!d))return null;
+   return {type:'compound',matrix:wireVec(last.toArray(),16),components:descriptions};
+ });
 }
 const softBed=k=>k==='bed'||k==='mattress'||k==='pillow'||k.startsWith('pillow_');
 // A renderer can deliver multiple physics steps at once. Sweep each bone

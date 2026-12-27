@@ -373,6 +373,71 @@ function build(items,start=0,end=items.length){
  const mid=(start+end)>>1;
  node.left=build(items,start,mid);node.right=build(items,mid,end);return node;
 }
+// Transport only the persistent leaf order. Bounds, covers, witnesses,
+// per-trial identities and pair lists are derived from the next actual
+// geometry. Never carry a speculative trial across process ownership.
+function treeOrder(root){
+ if(!root)return null;
+ const order=[];
+ function visit(n){
+   if(n.left){visit(n.left);visit(n.right);}
+   else {
+     if(n.order!==order.length)throw Error('Invalid stored contact traversal');
+     order.push(n.index);
+   }
+ }
+ visit(root);return order;
+}
+export function exportContactOrder(mesh){
+ const o=cache.get(mesh);
+ if(!o||o.faces!==mesh.faces||o.material!==mesh.material)return null;
+ if(o.tris.length!==mesh.faces.length||o.points.length!==mesh.p.length)
+   throw Error('Contact topology changed without a new owner');
+ return {version:1,triangles:treeOrder(o.triTree),edges:treeOrder(o.edgeTree),
+   topology:{faces:o.tris.map(t=>t.ids.slice()),edges:o.edges.map(e=>e.ids.slice())}};
+}
+function sameIds(a,b){
+ return Array.isArray(a)&&a.length===b.length&&a.every((ids,i)=>
+   Array.isArray(ids)&&ids.length===b[i].length&&ids.every((id,j)=>id===b[i][j]));
+}
+function validOrder(order,items){
+ if(order===null)return true;
+ if(!Array.isArray(order)||order.length!==items.length||!order.length)return false;
+ const seen=new Set(order);
+ return seen.size===items.length&&order.every(i=>Number.isSafeInteger(i)&&i>=0&&i<items.length);
+}
+// The original tree always splits exactly at the median. A permutation
+// of all leaves is therefore enough to reconstruct its exact topology,
+// min-order skips, packed preorder and subsequent contact application order.
+function buildOrdered(items,start=0,end=items.length){
+ if(start===end)return;
+ if(end===start+1){const leaf=items[start];leaf.order=start;return leaf;}
+ const node={owner:null,ids:null,order:end-1,left:null,right:null,next:null,x0:0,x1:0,y0:0,y1:0,z0:0,z1:0};
+ const mid=(start+end)>>1;
+ node.left=buildOrdered(items,start,mid);node.right=buildOrdered(items,mid,end);
+ return node;
+}
+export function importContactOrder(mesh,constraints,order){
+ if(order===null){cache.delete(mesh);return;}
+ const {inv,edges,neighbors}=typeof constraints==='function'?constraints(mesh):constraints;
+ const faces=mesh.faces,edgeIds=Array.from((edges||edgesOf(faces)).values(),({a,b})=>[a,b]);
+ if(!order||order.version!==1||!order.topology||
+    !sameIds(order.topology.faces,faces)||!sameIds(order.topology.edges,edgeIds)||
+    !validOrder(order.triangles,faces)||!validOrder(order.edges,edgeIds))
+   throw TypeError('Contact order does not match exact mesh topology');
+ // Validate before changing the cache. New owner identity invalidates
+ // every external pair-list reference to the old generation as well.
+ cache.delete(mesh);
+ const o=topology(mesh,inv,edges);o.neighbors=neighbors;
+ if(order.triangles!==null){
+   o.triTree=threaded(buildOrdered(order.triangles.map(i=>o.tris[i])));
+   refitPoints(o);refitFaces(o);update(o.triTree);
+ }
+ if(order.edges!==null){
+   o.edgeTree=threaded(buildOrdered(order.edges.map(i=>o.edges[i])));
+   refitPoints(o);refitEdges(o);update(o.edgeTree);
+ }
+}
 function update(node){
  if(!node||!node.left)return;
  const a=node.left,b=node.right;update(a);update(b);
