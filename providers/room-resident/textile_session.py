@@ -4,12 +4,13 @@ Every session uses an existing exact rental lease and the shared auxiliary
 process/epoch controls. The fixed trusted textile worker accepts data only.
 """
 from __future__ import annotations
-import hashlib,json,os,pathlib,select,shlex,subprocess,threading,time,uuid
+import base64,zlib,hashlib,json,os,pathlib,select,shlex,subprocess,threading,time,uuid
 import rental_cpu as cpu
 import vast_compute as vast
 
 def wire(x):return json.dumps(x,separators=(",",":"),allow_nan=False).encode()
 def digest(x):return hashlib.sha256(x).hexdigest()
+PROTOCOL="textile-session/2"
 class SessionUnavailable(RuntimeError):pass
 
 class Channel:
@@ -92,18 +93,18 @@ class Coordinator:
         self.checkpoint=None;self.journal=[];self.state_hash=None;self.stats=[];self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
         if self.path and self.path.exists():
             saved=json.loads(self.path.read_text())
-            if saved["kernel"]!=kernel or saved["assetHash"]!=self.asset_hash:raise SessionUnavailable("Saved session topology differs")
+            if saved.get("protocol")!=PROTOCOL or saved["kernel"]!=kernel or saved["assetHash"]!=self.asset_hash:raise SessionUnavailable("Saved session topology differs")
             self.checkpoint=saved["checkpoint"];self.journal=saved["journal"];self.seq=saved["seq"];self.body_frame=saved["bodyFrame"];self.state_hash=saved["stateHash"]
         self._start(self.local,"local")
         if self.remote:
             try:self._start(self.remote,"remote")
-            except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):self._start(self.local,"local")
-    def _id(self):return dict(epoch=self.epoch,kernel=self.kernel,assetHash=self.asset_hash)
+            except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError):self._start(self.local,"local")
+    def _id(self):return dict(protocol=PROTOCOL,epoch=self.epoch,kernel=self.kernel,assetHash=self.asset_hash)
     def _check(self,r,kind,**fields):
         wanted=dict(kind=kind,**self._id(),**fields)
         if any(r.get(k)!=v for k,v in wanted.items()):raise SessionUnavailable("Stale/mismatched textile receipt")
     def _persist(self):
-        if self.path:vast.atomic_json(self.path,dict(kernel=self.kernel,assetHash=self.asset_hash,checkpoint=self.checkpoint,
+        if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,checkpoint=self.checkpoint,
             journal=self.journal,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame))
     def _start(self,factory,mode):
         if self.channel:self.channel.close();self.channel=None
@@ -138,7 +139,7 @@ class Coordinator:
         with self.lock:
             if self.mode=="local" and self.remote and time.monotonic()>=self.next_placement:
                 self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL;self.try_remote()
-            delta=dict(delta,previousBodyFrame=self.body_frame,geometry=geometry,checkpoint=len(self.journal)+1>=self.interval)
+            delta=dict(delta,previousBodyFrame=self.body_frame,geometry=geometry,checkpoint=(self.seq+1)%self.interval==0)
             if not isinstance(delta.get("bodyFrame"),str):raise ValueError("Exact body-frame identity required")
             text=wire(delta).decode()
             while True:
@@ -146,23 +147,31 @@ class Coordinator:
                 try:
                     r=self._candidate(text,self.seq+1,self.state_hash)
                     if before_accept:before_accept(r,mode)
+                    # Lossless per-frame custody handles floating-point
+                    # differences between Mac arm64 and rented x86_64 without
+                    # re-solving a previously accepted remote frame.
+                    d=r.get("stateDelta",{});base=base64.b64decode(self.checkpoint["stateBytes"],validate=True)
+                    if d.get("baseHash")!=self.state_hash or digest(base)!=self.state_hash or d.get("codec")!="xor-deflate-v1":raise SessionUnavailable("Delta base identity differs")
+                    n=d.get("length")
+                    if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Delta exceeds declared state allocation")
+                    dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
+                    if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid lossless state delta")
+                    accepted=bytes(v^(base[i] if i<len(base) else 0) for i,v in enumerate(xor))
+                    if digest(accepted)!=r["stateHash"]:raise SessionUnavailable("Lossless state digest differs")
+                    checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(accepted).decode())
+                    if delta["checkpoint"] and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Full checkpoint disagrees with delta")
+                    journal=[]
                     self._commit(r)
-                    old=self.state_hash
-                    checkpoint=self.checkpoint;journal=list(self.journal)
-                    if delta["checkpoint"]:
-                        c=r.get("checkpoint")
-                        if not c or c["stateHash"]!=r["stateHash"] or c["seq"]!=r["seq"]:raise SessionUnavailable("Unverified checkpoint")
-                        checkpoint=c;journal=[]
-                    else:journal.append(dict(input=text,seq=r["seq"],previousHash=old,stateHash=r["stateHash"]))
-                    # Store accepted state before it can be seen by a consumer.
-                    # If local disk custody fails, no candidate is published.
-                    if self.path:vast.atomic_json(self.path,dict(kernel=self.kernel,assetHash=self.asset_hash,checkpoint=checkpoint,
+                    if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,checkpoint=checkpoint,
                         journal=journal,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"]))
                     self.checkpoint=checkpoint;self.journal=journal;self.seq=r["seq"];self.state_hash=r["stateHash"];self.body_frame=r["bodyFrame"]
                     self.stats.append(dict(kind="frame",mode=mode,seq=self.seq,bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,
-                      computeMs=r["computeMs"],wallMs=(time.perf_counter()-started)*1000,geometry=geometry,checkpoint=delta["checkpoint"]))
+                      computeMs=r["computeMs"],wallMs=(time.perf_counter()-started)*1000,geometry=geometry,checkpoint=delta["checkpoint"],
+                      deltaBytes=len(wire(d)),stateBytes=len(accepted),geometryBytes=len(wire(r["geometry"])) if geometry else 0,
+                      checkpointBytes=len(wire(r["checkpoint"])) if delta["checkpoint"] else 0,
+                      sensoryBytes=len(wire(r["sensory"])),inputBytes=len(text.encode())))
                     return r
-                except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):
+                except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError):
                     if mode!="remote":raise
                     self.stats.append(dict(kind="fallback",seq=self.seq,wallMs=(time.perf_counter()-started)*1000))
                     self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
@@ -180,7 +189,7 @@ class Coordinator:
         with self.lock:
             if not self.remote or self.mode=="remote":return False
             try:self._start(self.remote,"remote");return True
-            except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):self._start(self.local,"local");return False
+            except (SessionUnavailable,OSError,ValueError,zlib.error,subprocess.SubprocessError):self._start(self.local,"local");return False
     def close(self):
         with self.lock:
             if self.channel:self.channel.close();self.channel=None

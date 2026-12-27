@@ -1,6 +1,8 @@
 // Fixed-code textile session. No caller-provided executable, imports or URLs.
 import {createHash} from 'node:crypto';
 import {createInterface} from 'node:readline';
+import {deflateSync} from 'node:zlib';
+const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
 import {stepCloth,textileReading,constraints} from './web/textile_physics.js';
 import {capsule,box,H} from './web/room_fabric.js';
@@ -65,31 +67,38 @@ const handles=v=>{
 };
 let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null;
 function identity(q){
- if(q.epoch!==epoch||q.kernel!==kernel||q.assetHash!==assetHash)fail('Session identity mismatch');
+ if(q.protocol!==PROTOCOL||q.epoch!==epoch||q.kernel!==kernel||q.assetHash!==assetHash)fail('Session identity mismatch');
 }
 function init(q){
  if(asset)fail('One session per worker');
- if(typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
+ if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
  asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
  meshes=asset.meshes.map(m=>unpack(m));
  for(let i=0;i<meshes.length;i++)if(asset.meshes[i].contactNodes)meshes[i].contactNodes={};
  if(q.checkpoint){
   const c=q.checkpoint;
-  if(c.assetHash!==assetHash||c.kernel!==kernel||hash(stable(c.state))!==c.stateHash||!Number.isSafeInteger(c.seq))fail('Invalid checkpoint identity');
+  const raw=Buffer.from(c.stateBytes,'base64');
+  if(c.protocol!==PROTOCOL||c.assetHash!==assetHash||c.kernel!==kernel||hash(raw)!==c.stateHash||!Number.isSafeInteger(c.seq))fail('Invalid checkpoint identity');
+  const saved=JSON.parse(raw.toString('utf8'));
   // The exact deployed contact BVH keeps its initial ordering. Rebuild
   // it using the measured first physical input, then restore the accepted
   // numerical state. No whole-session replay or alternate solver.
-  seedInput=c.state.seedInput;
+  seedInput=saved.seedInput;
   if(seedInput){
    const seed=JSON.parse(seedInput);
    stepCloth(meshes,shapes(seed.shapes??[]),asset.seams,handles(seed.handles??[]),{dt:seed.dt??H});
   }
-  restore(meshes,c.state.meshes);shapeState=c.state.shapes;handleState=c.state.handles;seq=c.seq;bodyFrame=c.bodyFrame;
+  restore(meshes,saved.meshes);shapeState=saved.shapes;handleState=saved.handles;seq=c.seq;bodyFrame=c.bodyFrame;
  }else bodyFrame=q.bodyFrame;
  accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput};acceptedHash=hash(stable(accepted));
- return {kind:'ready',epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,checkpoint:checkpoint()};
+ return {kind:'ready',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,checkpoint:checkpoint()};
 }
-const checkpoint=()=>({kernel,assetHash,seq,bodyFrame,stateHash:acceptedHash,state:accepted});
+const checkpoint=()=>({protocol:PROTOCOL,kernel,assetHash,seq,bodyFrame,stateHash:acceptedHash,stateBytes:Buffer.from(stable(accepted)).toString('base64')});
+function losslessDelta(state){
+ const a=Buffer.from(stable(accepted)),b=Buffer.from(stable(state)),xor=Buffer.alloc(b.length);
+ for(let i=0;i<b.length;i++)xor[i]=b[i]^(a[i]??0);
+ return {baseHash:acceptedHash,length:b.length,codec:'xor-deflate-v1',data:deflateSync(xor).toString('base64')};
+}
 function proposal(q){
  identity(q);
  if(candidate||q.seq!==seq+1||q.previousHash!==acceptedHash||typeof q.input!=='string'||hash(q.input)!==q.inputHash)fail('Unaccepted or stale frame');
@@ -109,24 +118,24 @@ function proposal(q){
  const t=performance.now(),report=stepCloth(meshes,s,asset.seams,h,{dt}),computeMs=performance.now()-t;
  if(!report.checked||report.rejected||report.accepted===false)fail('Physical step rejected');
  const state={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput},stateHash=hash(stable(state));
- const receipt={kind:'candidate',epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
-  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,
+ const receipt={kind:'candidate',protocol:PROTOCOL,epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
+  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,stateDelta:losslessDelta(state),
   sensory:meshes.map(m=>({reading:textileReading(m),contacts:Object.keys(m.contacts??{}),
    contactCounts:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,v.size]))})),
   handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain}))};
  if(input.geometry)receipt.geometry=meshes.map(m=>({id:m.id,xyzF64LE:geom(m)}));
- if(input.checkpoint)receipt.checkpoint={kernel,assetHash,seq:q.seq,bodyFrame:input.bodyFrame,stateHash,state};
+ if(input.checkpoint)receipt.checkpoint={protocol:PROTOCOL,kernel,assetHash,seq:q.seq,bodyFrame:input.bodyFrame,stateHash,stateBytes:Buffer.from(stable(state)).toString('base64')};
  candidate={state,receipt};return receipt;
 }
 function commit(q){
  identity(q);
  if(!candidate||q.seq!==candidate.receipt.seq||q.inputHash!==candidate.receipt.inputHash||q.stateHash!==candidate.receipt.stateHash)fail('Stale commit');
  const r=candidate.receipt;accepted=candidate.state;acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
- return {kind:'committed',epoch,kernel,assetHash,seq,inputHash:r.inputHash,stateHash:acceptedHash,bodyFrame};
+ return {kind:'committed',protocol:PROTOCOL,epoch,kernel,assetHash,seq,inputHash:r.inputHash,stateHash:acceptedHash,bodyFrame};
 }
 function view(q){
  identity(q);if(candidate||q.seq!==seq||q.stateHash!==acceptedHash)fail('Unaccepted view');
- return {kind:'geometry',epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,geometry:meshes.map(m=>({id:m.id,xyzF64LE:geom(m)}))};
+ return {kind:'geometry',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,geometry:meshes.map(m=>({id:m.id,xyzF64LE:geom(m)}))};
 }
 const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
 for await(const line of io){
