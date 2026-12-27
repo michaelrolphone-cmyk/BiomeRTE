@@ -213,3 +213,32 @@ physical anchor, changes no nominal thickness or source metric,
 and does not claim an accepted dynamic timestep. Neutral local
 increment tests pass including rejected swept proposal rollback.
 Actual separate trial pending.
+
+Actual local independent placement: 15 accepted verified increments,
+28 trial evaluations, total rows384→49, max0.598→0.0955 mm, squared
+residual2.28956e-5→1.49836e-7 (99.35% reduction). Each accepted move
+had raw body, signed interior, proper self and swept crossing zero.
+Previous global correction failures contrasted with this valid local
+path. Stopped isolated slow convergence, no physical timestep accepted.
+
+Exact local material tangent patches couple overlapping contact rows
+with actual incident element coordinates and use the existing hard
+unilateral solve. Neutral coupled-patch test passes. First native
+local patches actual nodes79/76/109, rows188/32/129, linear remaining
+0/4.96/5.24 nm. Full/half patch direction introduced crossings and was
+rejected, 1/16 valid increment accepted. Actual patch candidate omitted
+nonpositive active witnesses, explaining body/contact events crossing
+into the proposed motion. Corrected to keep actual zero/negative
+active cloth/body constraints touching each patch and merge any
+connected support, with independent exact nonlinear/swept audit
+unchanged. Fourteen adjacent neutral tests passed.
+
+A neutral fixture-only, atomic local checkpoint of actually accepted
+material geometry is now present, 9,055 physical nodes, exact
+source/material/pose/stitch identity
+d5be502299ca049b679c31077d806b9dc27c4ffed19a887d9b4424cc66fcf132,
+last verified rows349, max0.5933 mm, residual1.3697e-5. No private
+geometry has been emitted. The fixture checks identity and actual
+geometry again before resuming. Latest active-contact patch experiment
+is resuming this checkpoint, not rerunning prior accepted local work.
+No operational state or live source changed.

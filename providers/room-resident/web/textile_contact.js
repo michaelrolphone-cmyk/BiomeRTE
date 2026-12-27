@@ -462,7 +462,7 @@ function pairs(a,b,edges,report){
  }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false){
- const owners=[],report=diagnostics(dt);report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
+ const owners=[],report=diagnostics(dt);report.trial=trial;report.collectOnly=collectOnly;report.collectActive=collectOnly&&trial?.collectActive===true;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.

@@ -167,7 +167,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        const densePasses=[];
        const initialDenseEnergy=meshes.map(m=>shellEnergy(constraints(m),dt));
        const offsets=new Map();let count=0;for(const m of meshes){offsets.set(m,count);count+=m.p.length;}
-       const placement=placementSeams(meshes,seams),adjacency={seamAdjacency:placement.adjacency,intrinsicContact:placement.intrinsicContact};
+       const placement=placementSeams(meshes,seams),adjacency={seamAdjacency:placement.adjacency,intrinsicContact:placement.intrinsicContact,collectActive:true};
        let jointPlacement=false;
        const initialFeasibility=(nodes=null,travel=null)=>{
          const startPositions=travel?new Map(meshes.map(m=>[m,m.p.map(p=>p.clone())])):null;
@@ -213,7 +213,6 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            swept+=self.witnesses.filter(h=>h.initialSeparation>=0&&h.target-h.depth<0).length;
            sim.pairedFittedObserver?.({phase:"intrinsicSelfContactAudit",skipped:self.intrinsicLocal??0,...intrinsicContactAudit(meshes,seams,self.witnesses)});
            for(const hit of self.witnesses){
-             if(hit.depth<=1e-8)continue;
              const gradient=new Map();
              for(const [m,ids,start] of [[hit.a,hit.aIds,0],[hit.b,hit.bIds,hit.aIds.length]])for(let i=0;i<ids.length;i++){
                const w=hit.weights[start+i],k=offsets.get(m)+ids[i];if(!w)continue;
@@ -222,15 +221,16 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
              if(gradient.size)selfRows.push({gradient,depth:hit.depth,bodyNormalTravel:0});
            }
          }
-         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
-         return {...c,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfRows.length&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
+         const selfPositive=selfRows.filter(r=>r.depth>1e-8).length;
+         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
+         return {...c,ccd:ccd.length,self:selfPositive,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfPositive&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
        };
        let contact=initialFeasibility();
        for(let k=0;k<24&&(contact.intersections||contact.inside||contact.ccd||contact.self||contact.selfProper);k++){
          densePasses.push({intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,maxInsideM:contact.maxInsideM});
          if(jointPlacement){
            const shells=meshes.map(constraints);for(const shell of shells)beginShell(shell,dt);
-           const trial=contactAwareAssemblyProposal(shells,placement.links,()=>connectedMaterialMetric(shells,placement.links,dt,placement.stiffness),initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x)});
+           const trial=contactAwareAssemblyProposal(shells,placement.links,()=>connectedMaterialMetric(shells,placement.links,dt,placement.stiffness),initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null});
            sim.pairedFittedObserver?.({phase:"placementProposal",...trial,displacement:undefined,reactions:undefined});
            if(!trial.accepted)break;
          }else solveMaterialContactRows(meshes,contact.rows,6,dt);
