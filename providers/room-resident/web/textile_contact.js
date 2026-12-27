@@ -256,7 +256,11 @@ function contact(A,B,report,touch,witness){
  const depth=target-n.dot(d);
  if(depth<=0)return;
  if(report.collectOnly){
-   if(toi>=0)report.witnesses.push({a:a.m,b:b.m,aIds:A.ids.slice(),bIds:B.ids.slice(),weights:w.slice(),normal:n.clone(),depth,toi});
+   if(toi>=0){
+     const bodyTravel=V();
+     for(let i=0;i<4;i++)if((i<A.ids.length?a:b).m.kinematicSurface)bodyTravel.addScaledVector(travel[i],w[i]);
+     report.witnesses.push({a:a.m,b:b.m,aIds:A.ids.slice(),bIds:B.ids.slice(),weights:w.slice(),normal:n.clone(),depth,toi,bodyTravel});
+   }
    return;
  }
  if(!effective)return;
@@ -266,6 +270,9 @@ function contact(A,B,report,touch,witness){
  const slide=q.length(),ms=Math.sqrt(a.mu.staticFriction*b.mu.staticFriction);
  const mk=Math.sqrt(a.mu.kineticFriction*b.mu.kineticFriction);
  d.copy(n).multiplyScalar(depth).addScaledVector(q,slide<=ms*depth?-1:-mk*depth/slide);
+ let kinematicWork=0;
+ for(let i=0;i<4;i++)if((i<A.ids.length?a:b).m.kinematicSurface)kinematicWork-=w[i]*d.dot(travel[i])/(effective*report.dt*report.dt);
+ report.workBoundJ+=Math.max(0,kinematicWork);
  for(let i=0;i<4;i++){
    if(!inv[i]||!w[i])continue;
    p[i].addScaledVector(d,inv[i]*w[i]/effective);
@@ -290,7 +297,7 @@ function contact(A,B,report,touch,witness){
  report.maxCorrectionM=Math.max(report.maxCorrectionM,depth);
  report.normalImpulseNs+=depth/(effective*report.dt);
 }
-const diagnostics=dt=>({dt,vertexFace:0,edgeEdge:0,uncertain:0,maxCorrectionM:0,normalImpulseNs:0});
+const diagnostics=dt=>({dt,vertexFace:0,edgeEdge:0,uncertain:0,maxCorrectionM:0,normalImpulseNs:0,workBoundJ:0});
 // Build once per topology, then refit the bounds from unrestricted swept
 // coordinates. A fold can affect traversal cost but not cull real pairs.
 const axes=[(a,b)=>a.x0+a.x1-b.x0-b.x1,(a,b)=>a.y0+a.y1-b.y0-b.y1,(a,b)=>a.z0+a.z1-b.z0-b.z1];

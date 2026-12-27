@@ -49,3 +49,29 @@ test('actual posed body topology reuse refits every changed sweep endpoint and p
  assert.equal(a.length,1);assert.equal(b.length,1);assert.equal(a[0].depth,b[0].depth);assert.equal(a[0].toi,b[0].toi);assert.deepEqual(a[0].normal,b[0].normal);
  it.o.geometry.index.array=new Uint16Array([0,2,1]);assert.notEqual(posedBodySurface(sim,[],PRESETS.cotton,reused.source,reused),reused);
 });
+test('additional physical contact participates in actual adaptive acceptance and rollback',async()=>{
+ const {stepCloth,constraints}=await import('../web/textile_physics.js');
+ const p=[V(0,1,0),V(.02,1,0),V(0,1,.02)];
+ const panel=()=>authoredPiece('panel',PRESETS.cotton,p,{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ const a=panel(),b=panel(),seen=[];
+ const trace=[];
+ const run=(m,work)=>stepCloth([m],[],[],[],{dt:1/45,gravity:0,passes:1,adaptive:true,trace:t=>trace.push(t),physicalContact:(meshes,h,from,to)=>{
+   seen.push([from,to,h]);const c=constraints(meshes[0]),v=meshes[0].p[0];const previous=v.x;
+   v.x+=.001; // known nonzero membrane strain after physical callback
+   return work?1000:0;
+ }});
+ const good=run(a,true);assert.ok(good.checked);assert.equal(good.unresolvedJ,0);assert.equal(seen.length,1);assert.ok(a.p[0].x>0);
+ seen.length=0;trace.length=0;
+ try{const bad=run(b,false);assert.ok(bad.unresolvedJ>0||bad.retries>0||bad.iterationRetries>0);}catch(e){assert.match(e.message,/Unresolved cloth energy/);}
+ assert.ok(seen.length>1);assert.ok(trace.some(t=>t.gain>0));
+});
+test('a moving kinematic support supplies measured positive impulse work, a stationary one supplies none',()=>{
+ const run=dy=>{
+   const p=[V(-.4,0,-.4),V(.4,0,-.4),V(0,0,.8)],body={id:'body',prev:p.map(v=>v.clone()),p,faces:[[0,1,2]],material:PRESETS.cotton,kinematicSurface:true};
+   p.forEach(v=>v.y+=dy);
+   const cloth={id:'cloth',p:[V(0,-.01,0)],prev:[V(0,.1,0)],faces:[],material:PRESETS.cotton};
+   const h=1/45,report=kinematicSurfaceContacts([cloth],()=>({inv:[1]}),body,h);
+   assert.ok(report.normalImpulseNs>0);return report;
+ };
+ assert.equal(run(0).workBoundJ,0);assert.ok(run(.05).workBoundJ>0);
+});

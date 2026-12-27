@@ -269,3 +269,31 @@ build. Candidate fit update 2.44s, subsequent diagnostic native updates
 crossing counts remained zero on the edit and two following updates.
 The measured high tighter-fit membrane energy and acceptance coupling
 remain unqualified; no operational adapter selection is changed here.
+
+### Persistent contact inside physical acceptance
+
+The fitted native adapter candidate now places dense witness projection
+inside the actual adaptive interval energy calculation, retains the true
+last accepted outer material start for the first interval, uses the
+actual accepted subinterval start thereafter, and interpolates measured
+body surface endpoints on adaptive subdivisions. The callback contributes
+only positive estimated work from actual kinematic contact impulse and
+body travel; it never fabricates work or zeroes velocity to make a trial
+pass. The normal reaction is reported as a model estimate, not a measured
+force. The added unit tests establish adaptive acceptance/rollback and
+positive moving-support work vs zero stationary-support work.
+
+The prior repeated authored ring placement outside the work oracle was
+the source of high energy in settled material. It is now used only for new
+placement and genuine metric edit. Actual qualified neutral jeans owner
+default, grab, release, width .8/length 1.1 and two subsequent intervals
+had zero independent raw crossings on all 3,032 physical and 13,889 dense
+faces with exact 41,667 ray corners. Total energy after successive accepted
+fit intervals decreased 877→247→150→144 J, with unresolved work zero.
+This candidate took 4.68 s at the explicit edit and 2.46/5.56 s on the
+subsequent complete diagnostic updates. Anchor-off stand and walk retain
+zero final visible intersections, but actual walk still took ~22.8 s,
+12 substeps/retries, residual work3.013 J despite measured moving body
+work0.00617 J. Interactive motion remains unqualified; source is not
+selected in the deployed path. This is not a claim of complete lower
+garment or motion qualification.

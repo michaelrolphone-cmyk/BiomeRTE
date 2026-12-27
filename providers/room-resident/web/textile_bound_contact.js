@@ -52,17 +52,17 @@ export function denseContactRows(meshes,body,chart,m,dt){
      }
    };
    add(hit.a,hit.aIds,0);add(hit.b,hit.bIds,hit.aIds.length);
-   if(gradient.size)rows.push({gradient,depth:hit.depth});
+   if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal)});
  }
  return rows;
 }
 // Generalized hard-contact correction over the actual physical nodes.
 // The material-basis trust region is the same nonlinear globalization as
 // the shell itself; it limits an increment, not physical garment size.
-export function solveBoundContactRows(m,rows,sweeps=6){
+export function solveBoundContactRows(m,rows,sweeps=6,dt=m.stepSeconds??1/45){
  const s=constraints(m),before=m.p.map(p=>p.clone()),incident=m.p.map(()=>[]);
  for(const t of s.tris)for(const i of t.face)incident[i].push(t);
- let corrected=0,maximum=0;
+ let corrected=0,maximum=0,workBoundJ=0,normalImpulseNs=0;
  for(let pass=0;pass<sweeps;pass++){
    let residualMax=0;
    for(const row of rows){
@@ -82,11 +82,13 @@ export function solveBoundContactRows(m,rows,sweeps=6){
        const radius=.5*Math.max(1,U.length(),W.length()),size=Math.max(du.lengthSq(),dv.lengthSq());
        if(size*step*step>radius*radius)step=radius/Math.sqrt(size);
      }
-     for(const [i,v] of move)m.p[i].addScaledVector(v,step);
+     const impulse=step*residual/(mass*dt);
+     normalImpulseNs+=impulse;workBoundJ+=Math.max(0,-(row.bodyNormalTravel??0)*impulse/dt);
+     for(const [i,v] of move){m.p[i].addScaledVector(v,step);if(m.contactNodes)(m.contactNodes['resident-surface']??=new Set()).add(i);}
      corrected++;
    }
    maximum=residualMax;
    if(!residualMax)break;
  }
- return {rows:rows.length,corrected,remaining:maximum};
+ return {rows:rows.length,corrected,remaining:maximum,workBoundJ,normalImpulseNs};
 }
