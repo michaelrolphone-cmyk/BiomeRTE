@@ -264,13 +264,17 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    const shells=meshes.map(constraints),offsets=new Map();let offset=0;
    for(const m of meshes){offsets.set(m,offset);offset+=m.p.length;for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);}
    const adjacency={seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null,collectActive:true};
-   function actualConstraints(){
+   function actualConstraints(_nodes,_travel,{endpoint=false,initial=false}={}){
+     const atStart=endpoint&&initial&&meshes.every(m=>m.p.every((p,i)=>p.equals(m.prev[i])));
+     const prior=endpoint?meshes.map(m=>m.prev.map(p=>p.clone())):null;
+     if(prior)for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
+     try{
      if(globalPhysicalQuery.trace){
        const sewn=links.filter(l=>l.h.boundaryJoin&&l.h.slack===0);
        const gaps=sewn.map(l=>materialAttachmentPoint(l.a).distanceTo(materialAttachmentPoint(l.b)));
        globalPhysicalQuery.trace({phase:"dynamicSeamAudit",joins:sewn.length,maxGapM:gaps.reduce((a,b)=>Math.max(a,b),0),meanGapM:gaps.reduce((a,b)=>a+b,0)/(gaps.length||1)});
      }
-     const actual=globalPhysicalQuery(meshes,dt),rows=[...(actual.rows??[])];
+     const actual=globalPhysicalQuery(meshes,dt,{endpoint,atStart}),rows=[...(actual.rows??[])];
      // All nonlinear iterates measure the same actual unilateral
      // families. A body-rejected candidate cannot look better simply
      // because its self/hand/floor rows were omitted from the merit.
@@ -284,18 +288,20 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
            if(!offsets.has(m))continue;
            for(let i=0;i<ids.length;i++){const w=hit.weights[start+i];if(!w)continue;const k=offsets.get(m)+ids[i];if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(hit.normal,w);}
          }
-         if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal)});
+         if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal),key:"material:"+hit.a.id+":"+hit.aIds.join(",")+"/"+hit.b.id+":"+hit.bIds.join(",")});
        }
      }
-     const self=softContacts(meshes,constraints,dt,profile,adjacency,undefined,true);
-     globalPhysicalQuery.trace?.({phase:"selfFeasibility",witnesses:self.witnesses.length,maxDepthM:self.witnesses.reduce((a,r)=>Math.max(a,r.depth),0),groups:Object.fromEntries([...new Set(self.witnesses.map(r=>r.a.id+"/"+r.b.id))].map(k=>[k,self.witnesses.filter(r=>r.a.id+"/"+r.b.id===k).length]))});
+     const self=softContacts(meshes,constraints,dt,profile,endpoint?{...adjacency}:adjacency,undefined,true);
+     globalPhysicalQuery.trace?.({phase:"selfFeasibility",endpoint,witnesses:self.witnesses.length,maxDepthM:self.witnesses.reduce((a,r)=>Math.max(a,r.depth),0),groups:Object.fromEntries([...new Set(self.witnesses.map(r=>r.a.id+"/"+r.b.id))].map(k=>[k,self.witnesses.filter(r=>r.a.id+"/"+r.b.id===k).length]))});
      append(self);
      for(const m of meshes){
-       append(projectCapsules(m,nearby.get(m),constraints(m).inv,dt,undefined,true));
+       const local=nearby.get(m),colliders=endpoint?local.map(shape=>shape.segment?{...shape,segment:{...shape.segment,a:atStart?shape.segment.oldA:shape.segment.a,b:atStart?shape.segment.oldB:shape.segment.b,oldA:atStart?shape.segment.oldA:shape.segment.a,oldB:atStart?shape.segment.oldB:shape.segment.b}}:shape):local;
+       append(projectCapsules(m,colliders,constraints(m).inv,dt,undefined,true));
        const floor=m.material.thickness*.5;
        for(let i=0;i<m.p.length;i++)if(m.p[i].y<floor)rows.push({gradient:new Map([[offsets.get(m)+i,V(0,1,0)]]),depth:floor-m.p[i].y,bodyNormalTravel:0});
      }
      return {rows,priority:actual.priority??0,selfProper:actual.selfProper??0,swept,feasible:actual.feasible!==false&&!swept&&rows.every(r=>r.depth<=1e-8)};
+     }finally{if(prior)for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(prior[j][i]);}
    }
    let accepted=0,last;
    for(let pass=0;pass<passes;pass++){
@@ -311,7 +317,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
      }
      if(result.before-result.after<=1e-12)break;
    }
-   const actual=actualConstraints();contactFeasible=actual.feasible&&actual.rows.every(r=>r.depth<=1e-8);
+   const actual=actualConstraints(),endpoint=actualConstraints(null,null,{endpoint:true});contactFeasible=actual.feasible&&endpoint.feasible;
    for(const m of meshes){if(track)observe(track.get(m),m);endShell(constraints(m),dt);}
    for(const {a,b,h} of links){const distance=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal),gap=Math.max(0,distance-(h.slack??0));h.forceEstimateN=Math.min(stiffness(h,b)*gap,h.capacityN??Infinity);if(b)h.strain=gap;else h.slipM=distance;}
    return {workBoundJ,contactFeasible,acceptedGlobal:accepted};
@@ -464,7 +470,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)elastic.push({a,b,h,lambda:0});
  }
- const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContactEachSweep,globalPhysicalQuery:globalPhysicalQuery?Object.assign((ms,h)=>globalPhysicalQuery(ms,h,from,to),{trace:globalPhysicalQuery.trace,batch:globalPhysicalQuery.batch}):undefined,physicalContact:physicalContact?(ms,h,stage)=>physicalContact(ms,h,from,to,stage):undefined});
+ const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContactEachSweep,globalPhysicalQuery:globalPhysicalQuery?Object.assign((ms,h,opts)=>globalPhysicalQuery(ms,h,from,to,opts),{trace:globalPhysicalQuery.trace,batch:globalPhysicalQuery.batch}):undefined,physicalContact:physicalContact?(ms,h,stage)=>physicalContact(ms,h,from,to,stage):undefined});
  function total(){
    let sum=0;
    for(const s of shells){

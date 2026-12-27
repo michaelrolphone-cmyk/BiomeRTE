@@ -37,3 +37,26 @@ test('global energy force and a previously separated unilateral surface share th
  assert.ok(constrained.remaining<=1e-8);
  assert.ok(Math.abs(constrained.displacement[0]+.01)<1e-8);
 });
+import {authoredPiece} from '../web/wardrobe_textiles.js';
+import {constraints,invalidate} from '../web/textile_physics.js';
+import {beginShell} from '../web/textile_shell.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {constrainedMaterialProposal} from '../web/textile_global_step.js';
+import {runPhysicalSync} from '../web/textile_async.js';
+test('a feasible swept witness cannot certify unresolved fresh endpoint thickness',()=>{
+ const m=authoredPiece('panel',PRESETS.cotton,[v(0,.01,0),v(.03,.01,0),v(0,.01,.03)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ m.integration={shell:'coupled-implicit'};invalidate(m);const shell=constraints(m),dt=1/30;
+ m.p[1].x=.045;m.prev[1].copy(m.p[1]);beginShell(shell,dt);
+ const prev=m.prev.map(p=>p.clone()),limit=.042;let rejectedEndpoint=0,sweeps=0,ends=0;
+ const query=(nodes,travel,{endpoint=false,initial=false}={})=>{
+   if(!endpoint){sweeps++;return {rows:[],feasible:true};}
+   ends++;assert.ok(!travel.some(Boolean));
+   if(initial)return {rows:[],feasible:true};
+   const depth=limit-nodes[1].x;if(depth>1e-8)rejectedEndpoint++;
+   return {rows:[{key:'actual-endpoint',gradient:new Map([[1,v(1,0,0)]]),depth}],feasible:depth<=1e-8};
+ };
+ const result=runPhysicalSync(constrainedMaterialProposal([shell],[],dt,()=>850,query,{sweeps:8}));
+ assert.ok(sweeps&&ends&&rejectedEndpoint,'a real swept endpoint disagreement must be exercised');
+ assert.ok(result.accepted);assert.ok(m.p[1].x>=limit-1e-8);
+ assert.ok(m.prev.every((p,i)=>p.equals(prev[i])),'physical prior positions remain unchanged');
+});

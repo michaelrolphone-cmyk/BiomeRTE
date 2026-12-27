@@ -49,3 +49,14 @@ test('skinny triangle proposal restores true reference material altitude and she
  assert.deepEqual([...c.direction.slice(6,9)],[...c.direction.slice(15,18)]);
  assert.equal(a.referenceP[2].y,.0002);assert.equal(a.p[2].y,.002);
 });
+import {dressMaterialEquilibrium} from '../web/textile_dressing_equilibrium.js';
+import {runPhysicalSync} from '../web/textile_async.js';
+test('one verified material geometry proposal preserves full physical-time ownership for caller retry',()=>{
+ const m=authoredPiece('panel',PRESETS.cotton,[V(0,.01,0),V(.03,.01,0),V(0,.01,.03)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ m.integration={shell:'coupled-implicit'};invalidate(m);const s=constraints(m),dt=1/30;m.p[1].x=.045;
+ const d=new Float64Array(9);d[3]=-.015;
+ const checks=[],query=(nodes,travel)=>{checks.push({position:nodes[1].x,swept:travel.some(Boolean)});return {feasible:true,rows:[],priority:0,selfProper:0,swept:0};};
+ const result=runPhysicalSync(dressMaterialEquilibrium([s],[],dt,()=>850,query,{singleProposal:true,seamCandidates:()=>[{direction:d,moveM:.015,controls:[]}]}));
+ assert.equal(result.accepted,1);assert.ok(result.final<result.initial);assert.equal(result.trials,1);
+ assert.ok(checks.some(x=>x.swept));assert.ok(checks.some(x=>!x.swept&&x.position===.03));assert.equal(m.p[1].x,.03);
+});

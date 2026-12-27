@@ -19,7 +19,7 @@ export function restrictedDressingMetric(metric,rows,support){
  const expand=x=>{const d=new Float64Array(metric.mass.length);for(const [j,i] of nodes.entries())for(let a=0;a<3;a++)d[3*i+a]=x[3*j+a];return d;};
  return {metric:{mass,diag,gradient,terms},rows:local,expand,nodes};
 }
-export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace,checkpoint,batch=false,tolerance=1e-8,rejectOnly=null,seamCandidates=null,qualificationSeamOnly=false}={}){
+export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace,checkpoint,batch=false,tolerance=1e-8,rejectOnly=null,seamCandidates=null,qualificationSeamOnly=false,singleProposal=false}={}){
  const nodes=shells.flatMap(s=>s.m.p),zero=new Float64Array(nodes.length*3),potential=()=>connectedMaterialPotential(shells,links,dt,stiffness);
  let state=query(nodes,zero),energy=potential(),accepted=0,trials=0;const initial=energy,history=new Map();
  if(!state.feasible)return {accepted:0,initial,final:energy,reason:'initial material not feasible'};
@@ -102,6 +102,7 @@ export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace
    }
  }
  if(qualificationSeamOnly)return {accepted,trials,initial,final:energy,reason:"neutral seam candidate qualification"};
+ if(singleProposal&&accepted)return {accepted,trials,initial,final:energy,reason:"measured feasible dressing proposal"};
  for(;;){
    const metric=connectedMaterialMetric(shells,links,dt,stiffness,{quasistatic:true}),manifold=assemblyManifold(shells,links,metric,state.rows),m=manifold.metric;
    const seeds=[];
@@ -169,6 +170,7 @@ export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace
      }
      if(progressed)break;history.set(key,0);
    }
+   if(singleProposal&&progressed)return {accepted,trials,initial,final:energy,reason:'measured feasible dressing proposal'};
    if(!progressed)return {accepted,trials,initial,final:energy,reason:'no measured local feasible energy descent'};
  }
 }

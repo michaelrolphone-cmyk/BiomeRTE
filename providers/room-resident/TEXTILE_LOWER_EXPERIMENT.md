@@ -349,3 +349,43 @@ actual constitutive directional gradient; the native fixture is still
 qualifying the new triangle candidate, repeated contact relinearization
 and the full requested 1/30-second physical interval. Do not deploy
 the experimental fitted lower-garment runtime as a qualified replacement.
+
+## Complete native interval and repeated endpoint custody
+
+Actual enrolled Short completed the original 1/30 s (not a subframe)
+after three local dressing proposals: 81.17118797920084 to
+77.72371005023093 J. The measured intrinsic row23/24 correction moved
+2.160876 mm with 35 physical contact rows, reducing potential by
+3.40114357 J. Native dynamic six accepted global proposals, one physical
+substep, zero retries, unresolved work zero, external work zero, energy
+gain -7.728158200157111 J. Actual body intersections, inside, raw physical
+shell and dense display intersections all zero; all 258 welded joins
+remained at exactly zero gap. Neutral trace SHA256
+b3c9909bd24837f74106fb0c089f59d672a81c188c8b78418f2a5f858c74cfb9.
+Whole qualification 618.4 seconds including dressing and reconstruction,
+physical contact solve 217.9 seconds. The saved neutral probe remains
+private; SHA256 caabeda368a82aa4810f84dd75970265f8c4b309df54c715333118ff832c6747.
+
+Independent repeat reproduced the full first interval with energy gain
+-7.728158199934455 J, but the second physical interval began with a fresh
+self-thickness witness ~1.11 µm. The first swept receipt and raw triangle
+proof did not independently certify that endpoint. Repeated functional
+motion was therefore NOT established. Actual accepted p/prev/stepSeconds
+were preserved locally. The redundant neutral retry was stopped after
+diagnosis; no live process or source changed.
+
+Corrected dynamic endpoint custody requires actual swept AND fresh static
+endpoint inequalities during every accepted nonlinear material proposal;
+it temporarily uses same-time cloth/body/capsule geometry for the latter,
+then restores authentic previous samples/velocities. Starting body state
+uses from-time only when it is the true start; endpoint checks use to-time.
+The production initialization now retains accepted material placement,
+makes one verified constitutive dressing proposal and attempts the full
+requested dynamic interval. A real physical rejection returns to that
+placed state, obtains another actual feasible repair and retries the
+same requested interval. No fixed repair count, truncated intervals,
+hidden triangles, altered masses, or fabricated success. The focused
+neutral regression proves a swept-accepted but endpoint-invalid
+candidate is not admitted, and previous physical positions are preserved.
+The exact mixed live-compatible native repeated-frame qualification is
+running; do not treat this source milestone as production activation.

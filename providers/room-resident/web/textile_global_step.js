@@ -68,7 +68,7 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
    const rows=contact.rows??[],max=rows.reduce((a,r)=>Math.max(a,r.depth),0);
    return {rows,max,priority:contact.priority??0,geometric:contact.selfProper??0,swept:contact.swept??0,violation:rows.reduce((sum,row)=>sum+Math.max(0,row.depth)**2,0),feasible:contact.feasible!==false&&max<=tolerance&&!(contact.swept??0)};
  };
- let state=assess(query(nodes,zero)),currentEnergy=before,rows=state.rows.slice();
+ let state=assess(query(nodes,zero,{endpoint:true,initial:true})),currentEnergy=before,rows=state.rows.slice();
  let lastViolation=state.max,discoveredRows=state.rows.length;
  for(let iteration=0;iteration<sweeps;iteration++){
    const start=nodes.map(p=>p.clone()),metric=connectedMaterialMetric(shells,links,dt,stiffness);
@@ -98,8 +98,14 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
      for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
      const after=base();
      if(Number.isFinite(after)&&(initialPlacement||after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after)))){
-       const contact=assess(query(nodes,travel));discoveredRows+=contact.rows.length;
-       if(contact.feasible){
+       const sweep=assess(query(nodes,travel,{endpoint:false}));discoveredRows+=sweep.rows.length;
+       // A swept separating plane is not proof of thickness at the new
+       // static endpoint. Rebuild that actual witness independently;
+       // otherwise the next interval begins in an unmeasured overlap.
+       const endpoint=sweep.feasible?assess(query(nodes,zero,{endpoint:true})):null;
+       if(endpoint)discoveredRows+=endpoint.rows.length;
+       const contact=endpoint??sweep;
+       if(sweep.feasible&&endpoint?.feasible){
          const reactions=solution.duals.filter(r=>r.impulse>0).map(r=>({row:r.row.originalRow??r.row,impulseNs:r.impulse*fraction/dt}));
          const workBoundJ=reactions.reduce((sum,r)=>sum+Math.max(0,-(r.row.bodyNormalTravel??0)*r.impulseNs/dt),0);
          return {accepted:true,before,after,workBoundJ,reactions,rows:rows.length,discoveredRows,iterations:iteration+1,displacement:nodes.flatMap((p,i)=>p.clone().sub(original[i]).toArray())};
@@ -121,7 +127,7 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
          state=contact;currentEnergy=after;rows=contact.rows.slice();lastViolation=contact.max;advanced=true;break;
        }
        if(contact.priority<candidatePriority||contact.priority===candidatePriority&&(contact.geometric<candidateGeometric||contact.geometric===candidateGeometric&&contact.violation<=candidateViolation)){
-         candidateRows=relativeContactRows(contact.rows,travel);candidateViolation=contact.violation;candidateGeometric=contact.geometric;candidatePriority=contact.priority;
+         candidateRows=relativeContactRows(contact.rows,travel).map(r=>({...r,key:r.key?(endpoint?"endpoint:":"sweep:")+r.key:r.key}));candidateViolation=contact.violation;candidateGeometric=contact.geometric;candidatePriority=contact.priority;
        }
        lastViolation=Math.min(lastViolation,contact.max);
      }
