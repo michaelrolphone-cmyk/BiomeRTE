@@ -1,0 +1,735 @@
+// Material adapters for the enrolled garment patterns. Keep the exact
+// particle count, sewing indices and dense render bindings. Metres are
+// used everywhere except when reading or writing the private rig buffers.
+import {Vector3,Box3,Matrix4,Triangle} from 'three';
+import {constraints,invalidate,stepCloth,sweepStart} from './textile_physics.js';
+import {edgesOf,edge} from './textile_mesh.js';
+import {capsule} from './room_fabric.js';
+
+export class FitGeometryError extends RangeError{constructor(message){super(message);this.name='FitGeometryError'}}
+const V=(...xyz)=>new Vector3(...xyz);
+const unit=.0024;
+const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
+const equalAxes=(a,b)=>a&&a.every((v,i)=>v===b[i]);
+
+// A periodic material coordinate is unwrapped locally by makeShell. Both
+// faces at a seam reference the same dynamic nodes, including when resized.
+export function ringPattern(columns,rows){
+ const faces=[],uv=[];
+ for(let r=0;r<rows;r++)for(let c=0;c<columns;c++){
+   const i=r*columns+c,next=r*columns+(c+1)%columns;
+   uv.push([c,r]);
+   if(r)faces.push([i-columns,next-columns,i],[i,next-columns,next]);
+ }
+ return {uv,faces,periodU:columns};
+}
+
+export function authoredPiece(id,material,base,pattern,positions=base){
+ const p=positions.map(v=>v.clone()),prev=p.map(v=>v.clone());
+ const m={id,root:id,form:'garment',parent:null,revision:0,material,...pattern,
+   p,prev,referenceP:base.map(v=>v.clone()),contactNodes:{}};
+ const shell=constraints(m);
+ const inv=shell.inv.slice();
+ const bounds=new Box3().setFromPoints(base),center=bounds.getCenter(V());
+ center.y=bounds.max.y;
+ return {m,base,center,inv,factors:[1,1,1]};
+}
+
+// Resize the unstrained metric, preserving the velocity, reference mass,
+// grain and viscoelastic memory. Redistribute new length from the opening.
+// Never contract the live surface through a body to initialize a tight fit.
+export function fitPiece(article,factors,project){
+ const {m,base,center,inv}=article;
+ if(equalAxes(article.factors,factors))return false;
+ const scaled=base.map(v=>v.clone().sub(center).multiply(V(...factors)).add(center));
+ const proposed={...m,referenceP:scaled};
+ try{
+   if(!factors.every(x=>x>0&&Math.fround(x)>0&&Number.isFinite(Math.fround(x))))throw RangeError();
+   const next=constraints(proposed);
+   if(!next.tris.every(t=>Number.isFinite(t.A)&&t.A>0))throw RangeError();
+ }catch(e){throw new FitGeometryError('Invalid garment metric');}
+ const ratio=V(...factors.map((v,i)=>Math.max(1,v)/Math.max(1,article.factors[i])));
+ const opening=V(),sum=V(),candidate=V();
+ let count=0;
+ for(let i=0;i<base.length;i++)if(base[i].y===center.y){
+   opening.add(m.p[i]);sum.add(base[i]);count++;
+ }
+ opening.addScaledVector(center,count).sub(sum).divideScalar(count);
+ const fitted=m.p.map(p=>{
+   candidate.copy(p).sub(opening).multiply(ratio).add(opening);
+   if(!candidate.toArray().every(x=>Number.isFinite(Math.fround(x/unit))))
+     throw new FitGeometryError('Fit exceeds native coordinates');
+   project?.(candidate,p);
+   return candidate.clone();
+ });
+ for(let i=0;i<m.p.length;i++){
+   const p=m.p[i],candidate=fitted[i];
+   m.prev[i].add(candidate).sub(p);
+   p.copy(candidate);
+ }
+ article.factors=factors.slice();
+ m.referenceP=scaled;
+ invalidate(m);
+ constraints(m).inv=inv.slice();
+ return true;
+}
+
+// The resident normally solves in the portrait's local frame. Expose
+// the same free vertices in room space, with last-frame motion for CCD.
+// Do not allow a late contact response to modify a replacement pattern.
+export function worldSurfaces(articles,matrix,version,commit){
+ const scale=matrix.getMaxScaleOnAxis();
+ const meshes=articles.map(article=>{
+   const {m}=article;
+   let world=article.world;
+   if(!world||world.metric!==m.referenceP||world.scale!==scale){
+     const mesh={...m,p:m.p.map(()=>V()),prev:m.prev.map(()=>V()),
+       referenceP:m.referenceP.map(q=>q.clone().multiplyScalar(scale))};
+     world=article.world={mesh,metric:m.referenceP,scale};
+     constraints(mesh).inv=article.inv.map(v=>v/(scale*scale));
+   }
+   const {mesh}=world;
+   mesh.contacts=m.contacts;mesh.tension=m.tension;
+   mesh.contactNodes=m.contactNodes;mesh.contactEstimate=m.contactEstimate;
+   mesh.stepSeconds=m.stepSeconds;
+   mesh.worldStart??=m.p.map(()=>V());
+   const lastMatrix=world.lastMatrix??matrix;
+   for(let i=0;i<m.p.length;i++){
+     if(world.frame===version)mesh.worldStart[i].copy(mesh.p[i]);
+     else sweepStart(m,i,mesh.worldStart[i]).applyMatrix4(lastMatrix);
+     mesh.p[i].copy(m.p[i]).applyMatrix4(matrix);
+     mesh.prev[i].copy(m.prev[i]).applyMatrix4(matrix);
+   }
+   world.frame=version;
+   (world.lastMatrix??=new Matrix4()).copy(matrix);
+   return mesh;
+ });
+ const inverse=new Matrix4().copy(matrix).invert();
+ let committed=false;
+ return {meshes,commit(){
+   if(committed)return false;
+   committed=true;
+   return commit(version,()=>{
+     for(let j=0;j<articles.length;j++){
+       const {m}=articles[j],mesh=meshes[j];
+       for(let i=0;i<m.p.length;i++){
+         m.p[i].copy(mesh.p[i]).applyMatrix4(inverse);
+         m.prev[i].copy(mesh.prev[i]).applyMatrix4(inverse);
+       }
+     }
+   });
+ }};
+}
+
+// An authored tape in a private pattern has a centreline and actual width
+// on its high-resolution mesh. Supply the missing transverse DOF by two
+// flanking rows. The original centreline and both sewn ends survive.
+function tape(base,placed,pattern,first,count,half){
+ const direction=V(),across=V(),previous=V(),side=V(1,0,0);
+ for(let i=0;i<count;i++){
+   const j=first+i;
+   direction.subVectors(base[Math.min(j+1,first+count-1)],base[Math.max(first,j-1)]).normalize();
+   if(i===0&&Math.abs(direction.x)>.95)side.set(0,0,1);
+   across.copy(side).addScaledVector(direction,-side.dot(direction)).normalize();
+   if(!across.lengthSq())across.copy(previous);
+   previous.copy(across);side.copy(across);
+   pattern.uv[j]=[0,i];
+   for(const sign of [-1,1]){
+     const k=base.length;
+     base.push(base[j].clone().addScaledVector(across,sign*half));
+     placed.push(placed[j].clone().addScaledVector(across,sign*half));
+     pattern.uv[k]=[sign*.25,i];
+     if(i)pattern.faces.push([j-1,k-2,j],[j,k-2,k]);
+   }
+ }
+}
+
+const xyz=(a,i)=>V().fromArray(a,3*i).multiplyScalar(unit);
+function ringInto(pattern,first,columns,rows){
+ const {faces,uv}=ringPattern(columns,rows);
+ for(const f of faces)pattern.faces.push(f.map(k=>k+first));
+ uv.forEach((q,i)=>{pattern.uv[first+i]=q;});
+ pattern.periodU=columns;
+}
+const pair=(m,i,j,slack=0)=>({a:point(m,i),b:point(m,j),slack});
+function appendLink(links,m,i,j,slack){
+ if(i!==j&&m.p[i]&&m.p[j])links.push(pair(m,i,j,slack));
+}
+function topPattern(g,base,placed,shape){
+ const pattern=ringPattern(shape.width,shape.rows);
+ const starts=g.seams.map(s=>s[0]/3);
+ for(let j=0;j<starts.length;j+=2){
+   const first=starts[j],n=starts[j+1]-first+1;
+   // Estimate half width from transverse offsets of the bound mesh.
+   const spans=[];
+   for(const {it,ix,w} of g.meshes){
+     for(let i=0;i<it.source.length/3;i++){
+       let best=0,k;
+       for(let j=16*i;j<16*i+16;j++)if(w[j]>best){best=w[j];k=ix[j]/3;}
+       if(k>=first&&k<first+n)spans.push(Math.abs(it.source[3*i]-base[k].x));
+     }
+   }
+   spans.sort((a,b)=>a-b);
+   tape(base,placed,pattern,first,n,spans[Math.floor(.9*spans.length)]||base[first].distanceTo(base[first+1])*.5);
+ }
+ return pattern;
+}
+
+// Clustering a dense render triangle onto adjacent simulation sites can
+// place one site almost on a generated diagonal. Flip only internal
+// diagonals where the shared tangent projection keeps both orientations
+// and strictly improves the worst aspect ratio. Vertex IDs, boundary
+// edges and seam bindings are immutable.
+function conditionSites(faces,base,thickness){
+ const normal=([a,b,c])=>V().subVectors(base[b],base[a]).cross(V().subVectors(base[c],base[a]));
+ const longest=([a,b,c])=>Math.max(base[a].distanceToSquared(base[b]),base[a].distanceToSquared(base[c]),base[b].distanceToSquared(base[c]));
+ const quality=f=>normal(f).length()/longest(f);
+ for(;;){
+   const edges=edgesOf(faces);
+   let changed=false;
+   for(const {faces:pair,a,b,opposite:[c,d]} of edges.values()){
+     if(pair.length!==2||edges.has(edge(c,d)))continue;
+     if(pair.every(t=>normal(t).length()>=thickness*Math.sqrt(longest(t))))continue;
+     const [f,g]=pair,u=[c,d,b],v=[d,c,a];
+     const n=normal(f).normalize(),p=normal(g).normalize();
+     if(n.dot(p)<=0||normal(u).dot(n)<=0||normal(v).dot(p)<=0)continue;
+     if(!(Math.min(quality(u),quality(v))>Math.min(quality(f),quality(g))))continue;
+     faces[faces.indexOf(f)]=u;faces[faces.indexOf(g)]=v;
+     changed=true;break;
+   }
+   if(!changed)break;
+ }
+}
+
+// Fit meshes are unstructured. Map *indexed adjacent faces*, never closest
+// world-space neighbors, back onto the authored sample sites. Keep their
+// stitch graph separate from the resulting membrane surface.
+function fittedPattern(g,parts,base,start,thickness){
+ const faces=[],seen=new Set(),incidence=base.map(()=>0),adj=base.map(()=>new Set());
+ const side=V(),other=V();
+ function add(a,b,c){
+   if(!base[a]||!base[b]||!base[c]||a===b||b===c||c===a)return;
+   const key=[a,b,c].sort((i,j)=>i-j).join(',');
+   if(seen.has(key))return;
+   const area=side.subVectors(base[b],base[a]).cross(other.subVectors(base[c],base[a])).length();
+   if(area<1e-14)return;
+   faces.push([a,b,c]);seen.add(key);
+   incidence[a]++;incidence[b]++;incidence[c]++;
+ }
+ for(const part of parts){
+   const {s,i,begin,count,mesh}=part,geometry=mesh.it.o.geometry;
+   const index=geometry.userData.garmentPattern||geometry.index.array;
+   const site=[];
+   for(let j=0;j<count;j++){
+     let best=-1;
+     for(let k=4*(i+j);k<4*(i+j+1);k++)if(s.weights[k]>best){
+       best=s.weights[k];site[begin+j]=s.ix[k]+part.start-start;
+     }
+   }
+   for(let j=0;j<index.length;j+=3)add(site[index[j]],site[index[j+1]],site[index[j+2]]);
+ }
+ // A site on a narrow binding may not dominate any output vertex. Use
+ // its incident authored edges to recover a local triangle in that case.
+ for(let j=0;j<g.edges.length;j+=4){
+   const a=g.edges[j]/3-start,b=g.edges[j+1]/3-start;
+   if(adj[a]&&adj[b]){adj[a].add(b);adj[b].add(a);}
+ }
+ for(let i=0;i<base.length;i++)if(!incidence[i]){
+   const near=[...adj[i]].sort((a,b)=>base[a].distanceToSquared(base[i])-base[b].distanceToSquared(base[i]));
+   for(let j=1;j<near.length&&!incidence[i];j++)add(i,near[0],near[j]);
+ }
+ conditionSites(faces,base,thickness);
+ const center=new Box3().setFromPoints(base).getCenter(V());
+ const uv=base.map(p=>[Math.atan2(p.x-center.x,p.z-center.z),p.y]);
+ return {faces,uv,periodU:2*Math.PI};
+}
+
+// Project by the enrolled pattern weights. Offsets contain the authored
+// piping, embroidery and trim. Always evaluate against the bind frame,
+// rather than accumulating independently rounded render displacements.
+function bindOutput(group,part){
+ const fitted=!!part.s,it=fitted?part.mesh.it:part.it;
+ const first=fitted?part.begin:0,end=fitted?first+part.count:it.freeWorld.length/3;
+ const index=fitted?part.s.ix:part.ix??part.id,w=fitted?part.s.weights:part.w??part.weight;
+ const target=it.o.geometry.attributes.position,offset=Float64Array.from(it.freeWorld);
+ const rows=new Uint32Array(end-first+1),ids=[],weights=[];
+ for(let i=first;i<end;i++){
+   const j=part.offset?part.offset[i]:fitted?4*(part.i+i-first):16*i;
+   const last=part.offset?part.offset[i+1]:j+(fitted?4:16);
+   let total=0;
+   if(index&&w&&part.data?.[8*i+7]!==2)for(let k=j;k<last;k++){
+     const a=fitted?3*(part.start+index[k]):index[k];
+     if(!w[k]||!(a>=0&&a+2<group.p.length))continue;
+     ids.push(a);weights.push(w[k]);total+=w[k];
+   }
+   if(!total&&part.data?.[8*i+7]!==2){
+     let at=0,best=Infinity;
+     for(let k=0;k<group.p.length;k+=3){
+       const d=(group.p[k]-offset[i*3])**2+(group.p[k+1]-offset[i*3+1])**2+(group.p[k+2]-offset[i*3+2])**2;
+       if(d<best){at=k;best=d;}
+     }
+     ids.push(at);weights.push(1);total=1;
+   }
+   rows[i-first+1]=ids.length;
+   if(total)for(let k=rows[i-first];k<ids.length;k++){
+     weights[k]/=total;
+     for(let d=0;d<3;d++)offset[i*3+d]-=group.p[ids[k]+d]*weights[k];
+   }
+ }
+ return ()=>{
+   if(!it.o.visible)return;
+   for(let i=first;i<end;i++){
+     const a=rows[i-first],b=rows[i-first+1];
+     if(a===b)continue;
+     for(let d=0;d<3;d++){
+       let v=offset[3*i+d];
+       for(let j=a;j<b;j++)v+=weights[j]*group.p[ids[j]+d];
+       it.freeWorld[3*i+d]=v;target.array[3*i+d]=unit*v;
+     }
+   }
+   target.needsUpdate=true;
+   it.o.geometry.boundingBox=it.o.geometry.boundingSphere=null;
+ };
+}
+
+// Permanently stitch an authored open edge to the garment surface.
+// Resolve these locations once, while the parts are laid out. Changing
+// stance and loading the seam cannot select a different material sample.
+export function sewEdge(m,edge,targets){
+ const tri=new Triangle(),near=V(),weights=V();
+ return edge.map(i=>{
+   const at=m.p[i];
+   let best=Infinity,b;
+   for(const target of targets){
+     for(const f of target.faces){
+       tri.set(target.p[f[0]],target.p[f[1]],target.p[f[2]]).closestPointToPoint(at,near);
+       const d=at.distanceToSquared(near);
+       if(d>=best||!tri.getBarycoord(near,weights))continue;
+       const w=weights.toArray().map(x=>Math.max(0,x)),sum=w[0]+w[1]+w[2];
+       if(!(sum>0))continue;
+       best=d;b={id:target.id,binding:{f,w:w.map(x=>x/sum)}};
+     }
+   }
+   if(!b)throw new RangeError('Missing garment seam surface');
+   return {a:point(m,i),b,slack:Math.sqrt(best)};
+ });
+}
+
+// The paired hosiery grids live in their parent render buffer but have
+// their own physical vertices. Import the authored foot and cuff sampling
+// intervals and reconstruct dense detail as offsets from bilinear weights.
+function hosiery(g){
+ const records=[],rest=[],parts=[];
+ for(const panel of g.panels)for(const [first,n] of panel.socks||[]){
+   const it=panel.it,src=it.fitOriginalSource??it.source;
+   const index=it.o.geometry.index.array,k=index.indexOf(first),at=k-k%3;
+   const stride=Math.max(index[at],index[at+1],index[at+2])-first;
+   const w=stride-1,h=n/stride-1;
+   if(!(w>1&&h>1&&Number.isInteger(h)))throw RangeError('Unrecognized cuff chart');
+   const foot=!(parts.length%2);
+   const cols=foot?w/3:w/4,rows=foot?h/2+1:Math.ceil(h/2)+1;
+   if(!Number.isInteger(cols)||!Number.isInteger(rows))throw RangeError('Unrecognized hosiery pitch');
+   const start=rest.length/3;
+   for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+     const v=r*h/(rows-1),i=3*(first+Math.floor(v)*stride+c*w/cols);
+     for(let d=0;d<3;d++)rest.push((src[i+d]+(v%1? (v%1)*(src[i+d+3*stride]-src[i+d]):0))/unit);
+   }
+   for(let r=0;r<=h;r++)for(let c=0;c<=w;c++){
+     const u=c*cols/w,v=r*(rows-1)/h,a=Math.floor(u),b=Math.floor(v);
+     const ids=[],weight=[];
+     for(let j=0;j<=1;j++)for(let i=0;i<=1;i++){
+       const t=(j?v-b:1-v+b)*(i?u-a:1-u+a);
+       if(t>0){ids.push(3*(start+(b+j)*cols+(a+i)%cols));weight.push(t);}
+     }
+     const o=3*(first+r*stride+c);
+     const delta=[0,1,2].map(d=>src[o+d]/unit-ids.reduce((sum,id,i)=>sum+weight[i]*rest[id+d],0));
+     records.push({it,ids,weight,delta,o});
+   }
+   parts.push({start,cols,rows,foot});
+ }
+ const p=Float32Array.from(rest);
+ return {rest,p,parts,render(){
+   for(const {it,ids,weight,delta,o} of records)for(let d=0;d<3;d++){
+     const x=ids.reduce((sum,id,i)=>sum+weight[i]*p[id+d],delta[d]);
+     it.freeWorld[o+d]=x;
+     it.o.geometry.attributes.position.array[o+d]=unit*x;
+   }
+ }};
+}
+
+export function buildGroup(id,p,weave,config){
+ const {upper,identity,material,topology}=config;
+ const g=id==='tops'?weave.upper.active:id==='pants'?weave.pants.current:id==='socks'?weave.pants.current.hosiery:
+   weave.outer.garments.find(o=>o.P===p)??weave.stretch.groups.find(c=>c.g?.p===p)?.g;
+ if(!g)return;
+ const group={id,p,g,articles:[],links:[],lookup:[]},links=group.links;
+ const parts=g.meshes&&g.rest&&g.constraint?g.meshes:g.panels&&g.dist?g.panels:g.pieces??g.parts;
+ const v=id==='tops'?weave.upper.V:g.V??g.v;
+ const source=g.rest??g.S??g.P;
+ const src=config.originals?.get(g)??source.slice();
+ config.originals?.set(g,src);
+ function panel(first,n,slot,chart){
+   const base=Array.from({length:n},(_,i)=>xyz(src,first+i));
+   if(g.nl)for(let i=g.nl;i<base.length;i++)base[i].x*=-1;
+   const placed=Array.from({length:n},(_,i)=>xyz(p,first+i));
+   const pattern=chart(base,placed);
+   const piece=authoredPiece('wardrobe/'+identity[slot]+'/'+id+'/'+first,material[slot],base,pattern,placed);
+   Object.assign(piece,{first,n,slot,group});
+   group.articles.push(piece);
+   for(let i=0;i<n;i++)group.lookup[first+i]={m:piece.m,i};
+   return piece.m;
+ }
+ if(id==='tops'){
+   const shape=topology(g);
+   const m=panel(0,p.length/3,'top',(base,placed)=>topPattern(g,base,placed,shape));
+   group.articles[0].opening=shape;
+   for(const [i,a,b,t] of g.seams)links.push({a:point(m,i/3),b:{id:m.id,binding:{f:[a/3,b/3],w:[1-t,t]}},slack:0});
+ }else if(id==='socks'){
+   let foot;
+   for(const {start,cols,rows,foot:isFoot} of g.parts){
+     const m=panel(start,cols*rows,'bottom',()=>ringPattern(cols,rows));
+     if(isFoot)foot=m;
+     else links.push(...sewEdge(m,Array.from({length:cols},(_,i)=>i),[foot]));
+   }
+ }else if(g.nl){
+   let width=0;
+   for(let i=0;i<g.dist.length;i+=5)if(g.dist[i+1]===0&&g.dist[i+3]===g.dist[3]){width=g.dist[i]/3+1;break;}
+   if(!(width>=3&&g.nl%width===0))throw RangeError('Unrecognized trouser ring');
+   const m=panel(0,p.length/3,'bottom',()=>{
+     const pattern=ringPattern(width,g.nl/width);
+     ringInto(pattern,g.nl,width,g.nl/width);
+     return pattern;
+   });
+   for(let i=0;i<g.sewn.length;i+=4)appendLink(links,m,g.sewn[i]/3,g.sewn[i+1]/3,g.sewn[i+2]*unit);
+ }else if(g.S){
+   const m=panel(0,p.length/3,'top',(base,placed)=>{
+     const pattern={uv:[],faces:[]};
+     for(const {start,w,h} of g.panels){
+       ringInto(pattern,start/3,w,h);
+       for(let i=start/3;i<start/3+w*h;i++)pattern.uv[i][0]/=w;
+     }
+     pattern.periodU=1;
+     for(const s of g.strings){
+       const i=s.start/3,end=g.panels.find(p=>p.start>s.start)?.start/3||p.length/3;
+       tape(base,placed,pattern,i,end-i,base[i].distanceTo(base[i+1])*.5);
+     }
+     return pattern;
+   });
+   group.articles[0].opening=config.outer?.(g);
+   const edges=constraints(m).edges;
+   for(let i=0;i<g.E.length;i+=4){
+     const a=g.E[i]/3,b=g.E[i+1]/3;
+     if(g.region[a]!==g.region[b]||!edges.has(Math.min(a,b)+':'+Math.max(a,b))&&g.E[i+3]>.9)
+       appendLink(links,m,a,b,g.E[i+2]*unit);
+   }
+ }else{
+   const sections=new Map();
+   for(const part of parts)if(part.mesh.it.o.visible){
+     if(!sections.has(part.start))sections.set(part.start,[]);
+     sections.get(part.start).push(part);
+   }
+   for(const [start,section] of sections){
+     const n=section[0].s.sites.length;
+     const slot=upper(section[0].mesh.it)||section[0].mesh.it.k==='Swim'?'top':'bottom';
+     panel(start,n,slot,base=>fittedPattern(g,section,base,start,material[slot].thickness));
+   }
+   const address=(xyz,index)=>{
+     const vertex=index/3;
+     const part=parts.find(p=>(p.mesh.it.freeWorld===xyz||p.mesh.xyz===xyz)&&vertex>=p.begin&&vertex<p.begin+p.count);
+     if(!part)return;
+     const o=group.lookup[part.start];
+     if(!o)return;
+     const at=4*(part.i+vertex-part.begin);
+     const f=Array.from(part.s.ix.subarray(at,at+4)),w=Array.from(part.s.weights.subarray(at,at+4));
+     const sum=w.reduce((s,v)=>s+v,0);
+     return sum?{id:o.m.id,binding:{f,w:w.map(q=>q/sum)}}:null;
+   };
+   for(const [x,i,y,j] of g.joins){
+     const a=address(x,i),b=address(y,j);
+     if(a&&b)links.push({a,b,slack:0});
+   }
+ }
+ group.render=id==='socks'?[g.render]:parts.map(part=>bindOutput(group,part));
+ group.output=()=>{
+   for(const {m,first,n} of group.articles){
+     for(let i=0;i<n;i++){
+       const k=3*(first+i);
+       for(let d=0;d<3;d++){
+         p[k+d]=m.p[i].getComponent(d)/unit;
+         if(v)v[k+d]=(p[k+d]-m.prev[i].getComponent(d)/unit)/(m.stepSeconds||1/45);
+       }
+     }
+   }
+   for(const render of group.render)render();
+ };
+ return group;
+}
+
+// Contact with skin is sampled in its original lattice. The native
+// occupancy sweep is an additional obstacle inside each shared iteration,
+// not a pose target. Fingers are analytic swept spheres against faces.
+export function skinObstacle(barrier){
+ const p=new Float64Array(3),previous=new Float64Array(3),d=V();
+ return {id:'resident',project(q,old){
+   for(let j=0;j<3;j++){p[j]=q.getComponent(j)/unit;previous[j]=old.getComponent(j)/unit;}
+   d.set(0,0,0);
+   barrier.projectParticle(p,0,d,previous,old!==q);
+   if(!d.lengthSq())return false;
+   q.addScaledVector(d,unit);
+   return true;
+ }};
+}
+// A newly visible article, a change of pose or a resize can already
+// overlap the sampled support at the beginning of an interval. Advance the
+// occupied boundary once before adaptive retries. Repeating the entire
+// imposed displacement for every shorter trial injects unbounded velocity.
+export function projectSkin(m,skin){
+ let maxDepth=0;
+ const at=V();
+ for(let i=0;i<m.p.length;i++){
+   const p=m.p[i];
+   at.copy(p);
+   if(!skin.project(p,p))continue;
+   maxDepth=Math.max(maxDepth,at.distanceTo(p));
+   if(!m.stepSeconds)m.prev[i].copy(p);
+ }
+ return maxDepth;
+}
+function handContact(contact,groups,shapes,handles){
+ function pull(hit,goal,hand){
+   const group=groups.find(g=>g.id===hit.id);
+   if(!group||!goal)return;
+   for(const {i,weight,offset} of hit.patch){
+     const binding=group.lookup[i/3];
+     if(!binding||!(weight>0))continue;
+     const {m,i:k}=binding;
+     const handle={...point(m,k),goal:goal.clone().add(offset).multiplyScalar(unit),stiffnessNPerM:3000*weight};
+     if(hand){
+       const gap=hand.index.distanceTo(hand.thumb)*unit;
+       const pads=hand.probes.filter(q=>q.tip);
+       const width=pads.reduce((w,q)=>Math.max(w,q.r*unit),0)*2;
+       handle.capacityN=2*constraints(m).r.staticFriction*180*Math.max(0,(width+m.material.thickness-gap)/2)*weight;
+       if(!handle.capacityN)continue;
+     }
+     handles.push(handle);
+   }
+ }
+ const pointer=contact.pointer;
+ if(pointer?.hit)pull(pointer.hit,pointer.cursor);
+ for(const side of ['L','R']){
+   const hand=contact.hands?.[side];
+   if(!hand)continue;
+   const hit=contact.holds[side];
+   if(hit)pull(hit,hand.probes[hit.probe]?.p??hand.pinch,hand);
+   for(const probe of hand.probes){
+     const q=probe.p.clone().multiplyScalar(unit),old=(probe.prev??probe.p).clone().multiplyScalar(unit);
+     shapes.push(capsule('hand'+side,q,q,probe.r*unit,old,old));
+   }
+ }
+}
+
+// Existing owner comparison is an explicit, unilateral support envelope.
+// Bind its opening samples once in joint space. No inverse mass is zeroed.
+// A disabled comparison, or an article being removed, has no such handles.
+function comparisonHandles(piece,joints,handles){
+ const {m,slot,center,base}=piece;
+ const joint=joints[slot==='top'?'Chest':'Pelvis'];
+ if(!joint)return;
+ if(!piece.support){
+   const inverse=new Matrix4().copy(joint.matrixWorld).invert();
+   const support=piece.support=[];
+   for(let i=0;i<base.length;i++){
+     const neighbor=constraints(m).neighbors[i];
+     if(!neighbor.size)continue;
+     let distance=0;
+     for(const j of neighbor)distance+=base[j].distanceTo(base[i]);
+     if(center.y-base[i].y>distance/neighbor.size)continue;
+     support.push({i,offset:m.p[i].clone().applyMatrix4(inverse)});
+   }
+ }
+ for(const {i,offset} of piece.support){
+   handles.push({...point(m,i),goal:offset.clone().applyMatrix4(joint.matrixWorld),slack:.035});
+ }
+}
+
+// Older private bundles close over their pattern factories. Their setup
+// methods publish the pattern immediately before any numerical integration.
+// Read that result on an isolated receiver and stop at publication. Neither
+// the live solver nor its particle buffer is advanced, even on first wear.
+function patternResult(source,key,build){
+ const receiver=Object.create(source),complete={};
+ let pattern;
+ Object.defineProperty(receiver,key,{set(value){pattern=value;throw complete;}});
+ try{build(receiver);}catch(e){if(e!==complete)throw e;}
+ if(pattern===undefined)throw new Error('Unsupported pattern factory for '+key);
+ return pattern;
+}
+function enrollPatterns(body,w,c,originals){
+ c.live.clear();
+ const register=(id,g,p)=>{
+   const source=g.rest??g.S??g.P;
+   if(!originals.has(g))originals.set(g,source.slice());
+   p.set(originals.get(g));
+   if(g.nl)for(let i=g.nl*3;i<p.length;i+=3)p[i]*=-1;
+   c.live.set(id,{p,seen:c.clock});
+ };
+ for(const it of body.list)if(it.cloth&&it.o.visible&&it.source){
+   const src=it.fitOriginalSource??it.source;
+   it.freeWorld??=new Float32Array(src.length);
+   for(let i=0;i<src.length;i++)it.freeWorld[i]=src[i]/unit;
+   const position=it.o.geometry.attributes.position;
+   position.array.set(src);position.needsUpdate=true;
+ }
+ const u=w.upper;
+ if(u){
+   u.active=patternResult(u,'active',r=>r.step(body,0,true));
+   if(u.active)register('tops',u.active,u.P);
+ }
+ const pants=w.pants;
+ if(pants){
+   const state=Object.create(w);
+   pants.current=patternResult(pants,'current',r=>r.step(body,state,0,true));
+   w.label=state.label;
+   w.cargoBinding=pants.current?.closure??null;
+   if(pants.current){
+     register('pants',pants.current,pants.current.p);
+     if(pants.current.panels.some(p=>p.socks?.length)){
+       const h=pants.current.hosiery??=hosiery(pants.current);
+       register('socks',h,h.p);
+     }
+   }
+ }
+ for(const g of w.outer?.garments??[]){
+   g.awake=g.pieces.some(piece=>piece.it.o.visible);
+   if(g.awake){if(!g.P)g.build();register('outer',g,g.P);}
+ }
+ for(const part of w.stretch?.groups??[]){
+   part.awake=part.meshes.some(m=>m.it.k===part.key&&m.it.o.visible);
+   if(!part.awake)continue;
+   if(!part.g)part.g=patternResult(part,'g',r=>{
+     const builder=Object.create(w.stretch);
+     builder.groups=[r];
+     builder.step(body,0,true);
+   });
+   register('fitted'+part.key,part.g,part.g.p);
+ }
+}
+
+export function wardrobeSolver(sim,barrier){
+ const w=sim.weave,c=sim.contact15;
+ if(!w?.step||!c?.live||!barrier)return;
+ let groups=[],articles=[],signature,inventory,version=0;
+ const skin=skinObstacle(barrier),originals=new WeakMap();
+ w.step=body=>{
+   const key=body.list.filter(it=>it.cloth&&it.o.visible).map(it=>it.id).join('|');
+   if(signature!==key){
+     enrollPatterns(body,w,c,originals);signature=key;inventory=null;
+   }else{
+     for(const {id,p} of groups)c.live.set(id,{p,seen:c.clock});
+   }
+ };
+ function output(){
+   for(const group of groups)group.output();
+   for(const a of articles)if(a.draw){
+     for(let i=0;i<a.m.p.length;i++)for(let j=0;j<3;j++)
+       a.group.p[3*i+j]=a.m.p[i].getComponent(j)/unit;
+     a.draw();
+   }
+ }
+ const api={
+   get articles(){return articles;},
+   surfaces(matrix){
+     return worldSurfaces(articles,matrix,version,(generation,apply)=>{
+       if(generation!==version)return false;
+       apply();output();
+       barrier.restore();barrier(null,true,0);
+       return true;
+     });
+   },
+   step(config,dt,state){
+     const id=JSON.stringify([signature,config.identity]);
+     if(inventory!==id){
+       const active=[];
+       for(const [key,{p}] of c.live){
+         if(key.startsWith('wardrobe/'))continue;
+         const old=groups.find(o=>o.id===key&&o.p===p&&o.articles.every(a=>a.identity===config.identity[a.slot]));
+         const group=old??buildGroup(key,p,w,{...config,originals});
+         if(group){
+           for(const a of group.articles)a.identity=config.identity[a.slot];
+           active.push(group);
+         }
+       }
+       groups=active;inventory=id;
+     }
+     articles=groups.flatMap(g=>g.articles);
+     version++;
+     const shapes=[skin],handles=[],seams=groups.flatMap(g=>g.links);
+     const fastening=groups.find(g=>g.g.closure?.pairs);
+     if(fastening){
+       const {pairs}=fastening.g.closure,m=fastening.articles[0].m;
+       const closure=[];
+       for(let k=0;k<pairs.length;k++){
+         const [a,b]=pairs[k];
+         // The original pattern supplies a fly stop, button and graded
+         // zipper pairs. Preserve the native closed and open allowances.
+         const fraction=k===0?0:k===1?Number(w.button!==false):
+            Math.max(0,Math.min(1,(w.zip??1)*(pairs.length-2)-(pairs.length-1-k)));
+         const link=pair(m,a,b,unit*(1.95-1.75*fraction));
+         seams.push(link);
+         if(fraction>0)closure.push(link);
+       }
+       fastening.fasteners=closure;
+     }
+     for(const article of articles){
+       const {m,slot}=article;
+       if(!article.placed){
+         barrier.place?.(m);
+         article.placed=true;
+       }
+       const resized=fitPiece(article,config.axes[slot],skin.project);
+       if(resized){
+         article.support=null;
+         if(article.opening&&config.axes[slot][1]>1)config.placeOpenPanel?.(article,article.opening);
+       }
+       m.fitAxes=config.axes[slot];m.anchored=config.anchored;
+       if(config.anchored)comparisonHandles(article,sim.joints,handles);
+     }
+     if(api.extensions){
+       const pieces=api.extensions(config,articles,state);
+       for(const piece of pieces){
+         fitPiece(piece,piece.axes,skin.project);
+         piece.m.fitAxes=piece.axes;piece.m.anchored=false;
+         piece.group??={id:piece.m.id,p:new Float32Array(piece.m.p.length*3),
+           lookup:piece.m.p.map((_,i)=>({m:piece.m,i}))};
+         c.live.set(piece.group.id,{p:piece.group.p,seen:c.clock});
+         seams.push(...piece.links);
+         articles.push(piece);
+       }
+     }
+     handContact(c,[...new Set(articles.map(a=>a.group))],shapes,handles);
+     const meshes=articles.map(a=>a.m);
+     if(meshes.length){
+       const profile={};
+       for(const m of meshes)m.skinCorrection=projectSkin(m,skin);
+       api.report=stepCloth(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true});
+       api.profile=profile;
+       if(fastening){
+         fastening.g.closure.closed=fastening.fasteners.length;
+         fastening.g.closure.load=fastening.fasteners.reduce((s,h)=>s+h.strain/unit,0);
+       }
+       for(const a of articles){
+         for(const side of ['L','R']){
+           const n=a.m.contactNodes['hand'+side]?.size||0;
+           if(n){
+             const key=a.group?.id??a.m.id;
+             c.hitCount+=n;c.reports[key]=(c.reports[key]||0)+n;
+           }
+         }
+         c.total+=a.m.p.length;
+       }
+       output();
+     }
+   }
+ };
+ return api;
+}
