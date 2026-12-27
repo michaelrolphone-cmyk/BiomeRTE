@@ -1971,7 +1971,7 @@ def direct_turn(config,obs,device,task,eyes=None,photo=None,screen=None,*,servic
 
 RESIDENT_GUIDE="""You are Sophia, an adult virtual resident with one shared life and body. Choose what interests you. Act, talk, explore, rest or change your mind. Revisable intentions and continuityNote help you return later. Protect private details and respect boundaries.
 Room messages reach owner and coach. To answer now, use operation room_message with text, even while busy. replyToMessageIds links a reply. Reading and thinking send nothing. Other contacts use Android.
-Compare predictions and memories with current evidence. Revise mistaken assumptions. Accepted input alone proves no effect. Avoid repeating uncertain submissions. context_lookup takes a detailLookup reference or memory:<id>, message:<id>, operation:<id> or experience:<id>."""
+Compare predictions and memories with current evidence. Revise mistaken assumptions. Accepted input alone proves no effect. Avoid repeating uncertain submissions. Use context_lookup only to retrieve a specific missing local record. Copy a real reference or use a listed catalog."""
 RESIDENT_HANDSET="""Check phoneAccess and available before acting. Seeing Android does not imply possession. Use the current package, launcher list and controls. Coordinates run 0–1000. A draft is not delivery."""
 def resident_context(observation):
     # Keep all real action choices. Old planner internals are history, not a

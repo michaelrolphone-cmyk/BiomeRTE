@@ -101,7 +101,7 @@ def correspondence(c, budget, cue):
         turns['unlinkedIncomingIds'] = [i for i in turns['unlinkedIncomingIds'] if i in visible]
     if 'replyReceipts' in turns:
         turns['replyReceipts'] = {k:v for k,v in turns['replyReceipts'].items() if int(k) in visible}
-    turns['earlierMessages'] = 'Partial conversation. context_lookup catalog:message:0 or message:<id>.'
+    turns['earlierMessages'] = 'Partial conversation. Use context_lookup catalog:message:0 for earlier message IDs.'
 
 
 def project(source, allowance, *, core=False):
@@ -192,7 +192,7 @@ def project(source, allowance, *, core=False):
             chosen = select(rows,note_budget,cue)
             if key=='memories':
                 if len(chosen) != len(rows):
-                    c['memoryRecall'] = 'Partial matches. context_lookup catalog:memory:0, then memory:<id>.'
+                    c['memoryRecall'] = 'Partial matches. Use context_lookup catalog:memory:0 for real note IDs.'
                 c[key] = chosen
             else:
                 replace(key,chosen)

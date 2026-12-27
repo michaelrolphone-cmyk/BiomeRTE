@@ -87,6 +87,20 @@ def view(mind, now, availability=None, device=None):
             previous = next((r for r in reversed(rows) if r.get("operation")), None)
             if previous:
                 result["lastOperation"] = previous
+    # Summarize the evidential limit even when the full row moves to
+    # a review or a later model assertion is the most recent event.
+    last = next((r for r in reversed(rows) if r.get("operation") or r.get("action")), None)
+    if last:
+        if last.get("operation"):
+            result["operationLookup"] = "operation:" + str(last["operation"])
+        if last.get("executed") is False:
+            result["lastAttempt"] = "Did not execute. Consider what the obstacle changes about possible methods."
+        elif (last.get("status") == "outcome-unknown" or
+              ("executed" in last and last["executed"] is None)) and not last.get("deviceEvidence"):
+            result["lastAttempt"] = ("Attempted. Execution and delivery are unknown. Report only the attempt "
+                                     "and uncertainty. Missing confirmation is no reason to repeat it.")
+        elif last.get("confidence") == "input accepted":
+            result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
     if due:
         batch = [r for r in rows if r["ordinal"] > g["reportedThrough"]]
         if any(r is result.get("lastOperation") for r in batch):

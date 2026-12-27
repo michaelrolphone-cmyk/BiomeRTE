@@ -39,12 +39,14 @@ def guidance(routing):
     mode=(routing or {}).get("mode","direct")
     if mode=="sensenova":
         return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "
-                "The latest novaGoal is shared across thoughts. Give it a remote-safe outcome covering the whole activity, "
-                "including unmet prerequisites. SenseNova sees the scene, chooses operations and observes results independently. "
+                "The latest novaGoal is shared across thoughts. To start work, include novaGoal alongside operation "
+                "(which can be think). Set novaGoal.goal to the remote-safe outcome for the whole activity including "
+                "unmet prerequisites. No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
                 "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
                 "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "
                 "to preserve its history or replace to switch activities. You can pause, resume (active) or end work. "
-                "Yielded means stopped choosing. It does not prove success. Review the latest measured effect against the aim. "
+                "Yielded means stopped choosing. Compare the measured effect to your aim. To continue after a setback, "
+                "you can set novaGoal.state to active with guidance about the obstacle or alternative, keeping the goal. "
                 "Pending work may still finish. A repeated method without useful change invites a different hypothesis, "
                 "new information or a change of focus. Never resend solely because evidence is missing. "
                 "Use the available direct reasoning, correspondence, knowledge and media operations normally.")

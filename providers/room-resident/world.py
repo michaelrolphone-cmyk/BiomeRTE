@@ -1148,7 +1148,7 @@ class World:
                     record=dict(vault.model_note(note),time=row[1],archived=bool(row[2]),
                                 links=note['links'],backlinks=note['backlinks'],sources=note['sources'],
                                 relatedEventIds=note['experienceRefs'],unresolvedRefs=note['unresolvedRefs'],
-                                meaning='Sources describe past measurements. Related IDs include previous revisions. Check experience:<id> for the original.')
+                                meaning='Sources describe past measurements. Related IDs include previous revisions. For an original event append its numeric ID to the prefix "experience:".')
                     if page_budget is not None or separator:
                         import resident_prompt
                         return resident_prompt.memory_page(record,selection,page_budget if page_budget is not None else 32768//12)

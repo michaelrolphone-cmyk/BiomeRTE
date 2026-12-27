@@ -419,7 +419,7 @@ def _region(db, episode, ident, center):
     rows = db.execute(f'''SELECT j.seq,j.body FROM {_EVENTS} e JOIN {history.TABLE} j
          ON j.seq=e.seq WHERE e.episode=? ORDER BY j.seq''', (episode,))
     records = [_record(seq, json.loads(body)) for seq, body in rows]
-    return dict(eventId=ident, xy=_coordinates(_episode_vector(db, episode), center), records=records)
+    return dict(eventId=ident, lookup=f'experience:{ident}', xy=_coordinates(_episode_vector(db, episode), center), records=records)
 
 
 def _size(obj):
@@ -487,7 +487,7 @@ def view(db, mind, topic='', byte_budget=3072):
     regions = []
     view = dict(revision=state.get('revision', 0), focus=focus, regions=regions,
                 meaning='Historical associations and linked notes suggest relevance only. '
-                        'Predictions and selections are not effects. Recall originals via context_lookup experience:<id>.')
+                        'Predictions and selections are not effects. Use a region lookup for its original record.')
     if pending is not None:
         view['indexedThrough'] = pending
     # Each transmitted region takes at least this many bytes. Candidate count

@@ -1,6 +1,8 @@
 """Isolated coordination tests. Providers here are test doubles, never resident policies."""
 from copy import deepcopy
 import json
+import re
+import resident_interface
 import time
 import unittest
 
@@ -20,6 +22,29 @@ class MotorContinuity(unittest.TestCase):
         self.addCleanup(f.doCleanups)
         f.edit(goal="Explore the room")
         self.mind = f.w.s["residentMind"]
+
+    def test_attempt_stays_uncertain_after_model_completion_claim(self):
+        goal = self.mind["novaGoal"]
+        nova._record(goal, dict(operation="op-1", status="outcome-unknown", action="submit",
+                                confidence="unknown", executed=None))
+        nova._record(goal, dict(status="goal-reported-complete", executed=False))
+        goal["state"] = "yielded"
+        view = self.fixture.view()
+        self.assertEqual(view["operationLookup"], "operation:op-1")
+        self.assertIn("delivery are unknown", view["lastAttempt"])
+        self.assertIn("review", view)
+        self.fixture.edit(self.fixture.view(), state="active", guidance="Consider a different route")
+        self.assertIn("delivery are unknown", self.fixture.view()["lastAttempt"])
+        self.assertEqual(self.fixture.view()["id"], view["id"])
+
+    def test_lookup_contract_preserves_pages_and_excludes_copied_placeholders(self):
+        schema = resident_interface.schema({"context_lookup":[]}, {})
+        pattern = schema["properties"]["operation"]["oneOf"][0]["properties"]["target"]["pattern"]
+        for ref in ("operation:7f-e", "memory:42:127", "experience:12", "catalog:memory:0",
+                    "detail:novaGoal:0", "catalog:message:7", "continuity:abc"):
+            self.assertTrue(re.fullmatch(pattern, ref), ref)
+        for ref in ("experience:<1>", "experience", "message:", "detail:<field>:0"):
+            self.assertFalse(re.fullmatch(pattern, ref), ref)
 
     def test_advice_during_selection_does_not_restart_worker(self):
         f = self.fixture

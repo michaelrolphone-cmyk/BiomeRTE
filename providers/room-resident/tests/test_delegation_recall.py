@@ -45,6 +45,7 @@ class DelegationRecall(unittest.TestCase):
             view = self.view(topic)
             first, contrast = view['regions'][:2]
             self.assertEqual(first['eventId'], j*300+299)
+            self.assertEqual(contrast["lookup"], f"experience:{contrast['eventId']}")
             decision, receipt = contrast['records']
             self.assertEqual((decision['id'], receipt['id']), (j*300+101, j*300+102))
             self.assertEqual((receipt['confidence'], receipt['parameters']), (finding, {'x':61}))
