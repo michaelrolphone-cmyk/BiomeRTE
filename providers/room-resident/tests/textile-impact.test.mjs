@@ -44,7 +44,9 @@ test('a cut fragment can resolve the recorded narrow-face impact with or without
    assert.ok(m.p.every(p=>shape.distance(p)>.1));
    const report=stepCloth([m],[obstacle],[],[]);
    assert.ok(report.restartedFrom.gain>before);
-   assert.ok(report.substeps>128);
+   assert.ok(report.substeps>256);
+   assert.equal(m.refinement,7);
+   assert.ok(m.stepSeconds<1/(45*128));
    assert.ok(report.unresolvedJ<1e-6);
    assert.equal(report.workBoundJ,0);
    assert.ok(shellEnergy(s,m.stepSeconds).totalJ<before);

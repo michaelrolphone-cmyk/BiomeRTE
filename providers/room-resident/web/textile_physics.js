@@ -220,7 +220,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  // extra halvings on a rejected step. Narrow cut faces can require a
  // much shorter interval during impact than adjacent broad faces.
  // Retain the same work test, collision checks and outer rollback.
- const maxDepth=restart?11:7;
+ const initialDepthLimit=7,maxDepth=initialDepthLimit+(restart?4:0);
  // Bind once per outer step. A retry cannot change material ownership
  // by choosing the other lip of a slit halfway through the interval.
  const elastic=[],driven=[];
@@ -393,7 +393,10 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  }
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
-   s.m.refinement=checkWork?Math.floor(Math.log2(report.substeps)):0;
+   // Only the next scheduling hint is persisted here. Python and older
+   // readers accept 0..7. Keep the real integration interval in stepSeconds
+   // and the complete count in the report, even after a deep retry.
+   s.m.refinement=checkWork?Math.min(initialDepthLimit,Math.floor(Math.log2(report.substeps))):0;
  }
  return report;
 }

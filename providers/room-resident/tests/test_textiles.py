@@ -30,6 +30,29 @@ console.log(JSON.stringify(w.snapshot()));
         packet=dict(revision=self.s['roomRevision'],state=json.loads(output.stdout))
         self.assertTrue(textiles.receive(self.w,packet))
         return packet
+    def test_deep_retry_interval_and_next_grid_hint_are_independent(self):
+        # Replay the velocity with a short final substep. Only the next
+        # scheduling hint has a 0..7 wire range, not the measured interval.
+        packet=self.render(True)
+        q=deepcopy(packet['state'])
+        q['seq']+=1
+        m=q['pieces'][1]
+        short=1/(45*2048)
+        ratio=short/m['stepSeconds']
+        m['prev']=[[x+(y-x)*ratio for x,y in zip(p,old)] for p,old in zip(m['p'],m['prev'])]
+        m.update(stepSeconds=short,refinement=9)
+        packet['state']=q
+        self.assertFalse(textiles.receive(self.w,packet))
+        m['refinement']=7
+        self.assertTrue(textiles.receive(self.w,packet))
+        with self.w.db:self.w.persist()
+        other=world.World(self.path,now=105,silk=True)
+        try:
+            loaded=other.s['textiles']['pieces'][1]
+            self.assertEqual(loaded['stepSeconds'],short)
+            self.assertEqual(loaded['refinement'],7)
+            self.assertEqual(loaded['prev'],m['prev'])
+        finally:other.db.close()
     def test_restart_cut_and_capture(self):
         prior=self.s['outfit'];packet=self.render(True);stock=self.s['textiles']
         self.assertEqual(len(stock['pieces']),2)
