@@ -1,6 +1,6 @@
 # Room textile migration and qualification
 
-**Hold deployment.** All five enrolled outfits tested at `6520d97` exceeded plausible local extension on the first update. The worst case reached 1,226%. The isolated cut-and-sew band passed passive wear and removal. The enrolled dressing test stopped before fastening. Quilt overlap and the linear bending reference improved, with a substantial regression in update time.
+**Hold deployment.** All five enrolled outfits tested at `6520d97` exceeded plausible local extension on the first update. The worst case reached 1,226%. The isolated cut-and-sew band passed passive wear and removal. The enrolled rig fastened a two-panel tag and opened the fingers. The joined panels failed the work check 14 steps later. Quilt overlap and the linear bending reference improved, with a substantial regression in update time.
 
 This PR candidate was tested in disposable databases and isolated M2 source trees. The running resident was left untouched. The reference is gold `9853180426217bfa6579515bf1b1efaad7525737`. Thirteen physics, material and integration files matched the running server's source byte for byte. The deployed Python room-fabric adapter lacked newer reach diagnostics in gold. The candidate keeps those diagnostics and incorporates concurrent lighting, observer and ordered contact-cache changes.
 
@@ -129,6 +129,33 @@ In `8f0be7d`, when an inherited subdivision count results in a catastrophic work
 
 The M2 isolated transfer repeated with the new integrator on the `324cb18` body adapter. It reproduced step 1,233, including an identical 1.054 mJ gain on retry. This rules out the inherited subdivision count as the sole cause of this failure. The 396 updates took 149.53 s with median / p95 of 9.59 / 1,181.32 ms. Changing host load precludes attributing the time difference to the retry. This run did not reach the fastening operation. The workbench flag removes the cost of bedding from both trials.
 
+### Impact replay and support geometry
+
+The last failure at step 1,233 was captured as an isolated 17-node, 16-face cut fragment. The smallest rest triangle is 7.685 mm². The fragment's only recorded support was the rug. The contact box supported it in the empty corner outside the oval. Using the transformed rim of the 96-sided polygon gives a minimum separating plane distance of 255 mm at the same positions. The new solid clips each vertex sweep against the polygon's two faces and its padded rim. Other room components still have approximate colliders.
+
+The false support by itself did not explain the failure. Replaying the recorded state in free flight also failed at the old time resolution. With box contact, doubling the uniform subdivision count from 128 to 256, 512, 1,024 and 2,048 reduced final energy from 1,657.69 to 1,009.44, 621.90, 417.14 and 331.56 µJ respectively. All started at 603.27 µJ. These are diagnostic uniform runs without the adaptive work check.
+
+At `b07fccc`, a failed refined step can repeat from the initial state with up to four further halvings. This preserves the work tolerance, velocity, failed-step rollback and all contact checks. The initial time grid remains bounded at the original resolution. The separate replay uses the original velocities and material history for both supports.
+
+| Replay of the recorded impact | Gain on first failed attempt, µJ | Accepted substeps | Final energy, µJ | Sum of positive residuals, µJ | Maximum final axial extension |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original rectangular proxy | 1,054.42 | 540 | 375.26 | 0.812 | 8.15% |
+| Authored disk | 1,245.92 | 431 | 395.76 | 0 | 8.79% |
+
+The first failure matches the Mac to numerical precision. The table reports the Linux replay. Run `node --test tests/textile-impact.test.mjs` to reproduce the impact and swept support checks without the rig. Refined retries are expensive. A single accepted impact gives no guarantee of sustained convergence, recovery or a stable layered outfit.
+
+The isolated M2 transfer with the impact and rim corrections recovered four pieces and a seam after cutting. The measured correction decreased the held point's distance from 220.85 to 177.14 mm. The grip error was 0.565 mm. At step 1,314 the explicit fastener connected `cloth-4` and `cloth-5` to the Spine joint at 177.15 mm. The test then stopped at Python packet validation. This attempt took 197.62 s for 424 updates, with median / p95 of 12.48 / 1,233.55 ms. It does not demonstrate retention after opening the fingers.
+
+A deep retry could set the next refinement hint to 8 or 9 despite a wire range of 0–7. Both values exceed what the next normal solve can use. At `2b42ca0` the next hint stays within the accepted range while the real velocity interval and substep count remain intact. The Python test rejects a hint of 9 and accepts a hint of 7 with the exact same short interval, preserving the previous positions and interval through SQLite restart. The original rejected packet was not logged in full.
+
+**Final isolated M2 transfer, failed release.** With the `2b42ca0` solver, current scene adapter and the same earlier body adapter, all 10 scene and impact tests passed. The cut and seam survived the first SQLite reload. The grip, corrected approach and explicit attachment repeated. At step 1,341 the pads opened from 21.190 to 23.564 mm and the hand released the fabric. At step 1,355 the attached two-panel assembly gained 1.02663 J beyond the work bound on 0.17214 J initial energy. This time the problem involved the joined panels, not the independent offcut. The transaction rejected that step, the release action returned no measured effect, and the final worn-state reload was never reached. The receipt for fastening alone cannot establish a wearable article.
+
+The attempt covered 432 updates, 30.933 simulated seconds and 250.97 s wall time. Median, p95 and maximum update cost were 13.02, 1,354.94 and 29,253.34 ms. Contact alone took 9.59, 1,184.95 and 27,182.69 ms at those quantiles. A follow-up needs to distinguish the moving joint fastener's work from skin contact, self-contact and seam reactions across the hand opening. No change was made to weaken rejection or count the failed action as a success.
+
+The [separately profiled layered trial](TEXTILE_PERFORMANCE.md#enrolled-fits-after-placement-changes) used a twofold increase in top length, a skirt scaled to 80% and no body anchoring. Its 2,392 vertices and 4,286 faces reached 1,211.47% peak extension and 8,795.81 J unresolved on the first installation at `6520d97`. The second cached update timed out. The garment failed qualification regardless of the placement method.
+
+For the full comparison of streamed and cached contact search, read [M2 textile performance](TEXTILE_PERFORMANCE.md). Its matched stitched-cut workload went from 30.814 to 20.479 s for 2.222 s of simulation. Those measurements predate the deeper impact retries and use a different trajectory from the dressing trial.
+
 ## Check coverage and open work
 
 The local suite at `6520d97` passed 148 JavaScript and 104 Python tests with 23 and 8 skips respectively. Some require the private rig or native runtime. The concurrent hand-fit integration at `93b6e49` then passed a targeted 62 JavaScript and 25 Python tests with 10 and 8 skips. Those are overlapping suites. The later hand-fit profile requires explicit enrollment. The earlier Mac trials did not use that profile. The observer regression harness now dispatches pointer events to the viewport that captures them and measures reversal at the camera's physical elevation limit.
@@ -140,6 +167,12 @@ On the M2 checkout of `6520d97`, all 46 tests in the scene, wardrobe, component 
 
 The retry and tool changes on the hand-fit branch passed 153 JavaScript and 104 Python tests with 24 and 8 skips. A targeted rerun after integrating the concurrent dermis work at `8f0be7d` passed 41 JavaScript tests with three skips. All 50 targeted Python tests passed on this revision.
 
+The local test run with the impact solver and disk collider passed 156 JavaScript and 104 Python tests, with 24 and 8 skips. The concurrent face and grip work integrated at `2ca8e3b` passed 41 targeted JavaScript tests with three skips and all 50 targeted Python tests. These runs overlap. Some tests that require the enrolled rig skip on Linux.
+
+On M2, a mixed checkout with the old `324cb18` scene adapter passed the two impact tests but failed the test for withholding reaction impulses after a wardrobe failure. Changing just `web/textile_view.js` to the branch version restored 10/10 passes. This confirms the importance of the adapter change to the integrated result.
+
+After integrating the concurrent dermis drag changes and the refinement hint correction, the combined run at `2b42ca0` passed 156 of 180 JavaScript tests and 112 of 120 Python tests. The 24 JavaScript skips and 8 Python skips are excluded from the passing totals. The Python command below includes the additional persistence test and fit stream suite. These checks are separate from physical acceptance.
+
 ## Reproduction
 
 Run from `providers/room-resident` after installing the provider dependencies. Use the candidate harness for both quilt providers. Set `GOLD` to a separate provider checkout at `9853180`. The independent plate check requires NumPy and SciPy. Keep the enrolled model and temporary snapshots local. Use a test database, with no live resident commands.
@@ -147,7 +180,7 @@ Run from `providers/room-resident` after installing the provider dependencies. U
 ```bash
 export PYTHONPATH=.:tests
 node --test --test-concurrency=3 tests/{hands,bedroom,closet*,garment*,wardrobe*,independent-wardrobe,clothing,observer*,owner-quilt,authored-articles,unified-quilt,textile*,body-tactile*}.test.mjs
-python3 -m unittest test_textiles test_unified_quilt test_room_fabric test_room_fabric_feedback test_textile_history test_textile_materials test_authored_articles test_native_motion_learning test_direct_articulation test_independent_wardrobe test_wardrobe_fit test_closet test_owner_garment_return test_observer test_learned_textiles
+python3 -m unittest test_textiles test_unified_quilt test_room_fabric test_room_fabric_feedback test_textile_history test_textile_materials test_authored_articles test_native_motion_learning test_direct_articulation test_independent_wardrobe test_wardrobe_fit test_closet test_owner_garment_return test_observer test_learned_textiles test_fit_stream
 node benchmarks/sewn_band.mjs
 node benchmarks/garment_metric.mjs
 for provider in "$GOLD" .; do
@@ -175,7 +208,7 @@ python3.11 tests/qualify_textiles_native.py --wear
 TEXTILE_BENCH_ONLY=1 python3.11 tests/qualify_textiles_native.py --wear
 ```
 
-To reproduce the isolated final transfer with the earlier body adapter, use a separate worktree with the enrolled model path exported as an absolute path. Both revisions must be available locally. Run from the repository root.
+To reproduce the isolated transfer at `8f0be7d` with the earlier body adapter, use a separate worktree with the enrolled model path exported as an absolute path. Both revisions must be available locally. Run from the repository root.
 
 ```bash
 root=$(mktemp -d)
@@ -183,5 +216,21 @@ git worktree add --detach "$root/bench" 324cb18
 cd "$root/bench/providers/room-resident"
 git restore --source=8f0be7d -- tests/qualify_textiles_native.py tests/room-fabric-driver.mjs web/textile_physics.js web/textile_shop.js
 npm ci
+PYTHONPATH=.:tests TEXTILE_TIMING=1 TEXTILE_BENCH_ONLY=1 python3.11 tests/qualify_textiles_native.py --wear
+```
+
+To repeat with the new retry and support geometry, from the same clean diagnostic worktree and provider directory, also run the following. The final code includes a bisector correction for simultaneous rim hits added after the transfer run. The controlled disk test includes this correction.
+
+```bash
+git restore --source=b07fccc -- web/textile_physics.js web/textile_contact.js web/room_fabric.js
+PYTHONPATH=.:tests TEXTILE_TIMING=1 TEXTILE_BENCH_ONLY=1 python3.11 tests/qualify_textiles_native.py --wear
+```
+
+For the combined rejection and impact tests, run `node --test tests/textile-impact.test.mjs tests/textile-scene.test.mjs` directly on the complete PR checkout.
+
+For the isolated transfer with the persistence correction, retain the same worktree and replace the following files before repeating the command.
+
+```bash
+git restore --source=2b42ca0 -- web/textile_physics.js web/textile_contact.js web/textile_view.js web/room_fabric.js
 PYTHONPATH=.:tests TEXTILE_TIMING=1 TEXTILE_BENCH_ONLY=1 python3.11 tests/qualify_textiles_native.py --wear
 ```
