@@ -1,0 +1,816 @@
+{
+  "schema": "textile-remote-qualification/1",
+  "date": "2026-12-27",
+  "neutral_folded": {
+    "results": [
+      {
+        "seq": 1,
+        "mode": "remote",
+        "geometryMaxM": null,
+        "centerMaxM": 2.0974653356384612e-17,
+        "velocityMaxMps": 1.5328450314600062e-15,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 782.660916,
+        "candidateComputeMs": 598.3432039999999,
+        "stateHash": "df7d857ec7ca8a236337ff42cc9a0b182432ff8d9347a60af75c9b4a28a7f4f6",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 18
+      },
+      {
+        "seq": 2,
+        "mode": "remote",
+        "geometryMaxM": null,
+        "centerMaxM": 1.3706687152469088e-17,
+        "velocityMaxMps": 5.336009412104659e-15,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 586.684958,
+        "candidateComputeMs": 428.5333449999998,
+        "stateHash": "18968a1e5ce76d682dd8f16e59cf72045b3a90e146dcffeb620c9c1ff4c15f6e",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 28
+      },
+      {
+        "seq": 3,
+        "mode": "remote",
+        "geometryMaxM": 2.5561150418518253e-15,
+        "centerMaxM": 8.283304597789254e-17,
+        "velocityMaxMps": 6.0958182945825e-15,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 971.6438330000001,
+        "candidateComputeMs": 594.702636,
+        "stateHash": "37b73ca8a71337954c43a1fb0a554566f10586c6ac9525e438f47231ae3d0277",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 36
+      },
+      {
+        "seq": 4,
+        "mode": "local",
+        "geometryMaxM": 2.538117285788566e-15,
+        "centerMaxM": 1.20346441145891e-16,
+        "velocityMaxMps": 3.008877869081772e-15,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 864.6170000000002,
+        "candidateComputeMs": 719.1856250000001,
+        "stateHash": "4cb7a6d48d18e21e7678297d88c562611944c6fc54a8a0957ea8fbffbc7e4b94",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 33
+      },
+      {
+        "seq": 5,
+        "mode": "local",
+        "geometryMaxM": 2.0799334476961917e-15,
+        "centerMaxM": 1.3534570057587014e-16,
+        "velocityMaxMps": 8.880699994828767e-16,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 240.4847920000002,
+        "candidateComputeMs": 270.112791,
+        "stateHash": "725a03d24b45915a9dcfc1799565e96f0470bba8364a23e8aa0b6d0d60b7b00e",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 16
+      },
+      {
+        "seq": 6,
+        "mode": "local",
+        "geometryMaxM": 2.0877397033380873e-15,
+        "centerMaxM": 1.246629210450989e-16,
+        "velocityMaxMps": 1.6085223430994944e-15,
+        "contactsEqual": true,
+        "reportEqual": true,
+        "directMs": 647.7287919999999,
+        "candidateComputeMs": 435.5568750000002,
+        "stateHash": "cc9b13bca44f68cfad499739c923bda687cfa21448e417c2b67126e7635848be",
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 21
+      }
+    ],
+    "eviction": [
+      {
+        "process": {
+          "start": "3530468",
+          "cpu": 3.19,
+          "rss": 139911168,
+          "threads": 3
+        },
+        "preempt": {
+          "outcome": "preempted",
+          "quiescent": true,
+          "terminated": 1,
+          "seconds": 0.05317351399571635
+        },
+        "resume": {
+          "outcome": "ready"
+        },
+        "wallMs": 8269.411124987528,
+        "utc": 1798403541.934732,
+        "candidate": "8096e35e367688ee0b3ce6c49a3883fb376e03f26540f94956516fefaa7583fc",
+        "prior": "37b73ca8a71337954c43a1fb0a554566f10586c6ac9525e438f47231ae3d0277"
+      }
+    ],
+    "stats": [
+      {
+        "kind": "initialization",
+        "mode": "local",
+        "bytesOut": 56757,
+        "bytesIn": 50337,
+        "wallMs": 791.4093330036849
+      },
+      {
+        "kind": "initialization",
+        "mode": "remote",
+        "bytesOut": 106717,
+        "bytesIn": 50337,
+        "wallMs": 4627.624292043038
+      },
+      {
+        "kind": "frame",
+        "mode": "remote",
+        "seq": 1,
+        "bytesOut": 1093,
+        "bytesIn": 47634,
+        "computeMs": 598.3432039999999,
+        "wallMs": 1774.8469170182943,
+        "geometry": false,
+        "checkpoint": false,
+        "deltaBytes": 45673,
+        "stateBytes": 72624,
+        "geometryBytes": 0,
+        "checkpointBytes": 0,
+        "sensoryBytes": 653,
+        "inputBytes": 224
+      },
+      {
+        "kind": "frame",
+        "mode": "remote",
+        "seq": 2,
+        "bytesOut": 1091,
+        "bytesIn": 60306,
+        "computeMs": 428.5333449999998,
+        "wallMs": 1635.1791670313105,
+        "geometry": false,
+        "checkpoint": false,
+        "deltaBytes": 58349,
+        "stateBytes": 72635,
+        "geometryBytes": 0,
+        "checkpointBytes": 0,
+        "sensoryBytes": 650,
+        "inputBytes": 224
+      },
+      {
+        "kind": "frame",
+        "mode": "remote",
+        "seq": 3,
+        "bytesOut": 1089,
+        "bytesIn": 163476,
+        "computeMs": 594.702636,
+        "wallMs": 2071.1366669274867,
+        "geometry": true,
+        "checkpoint": true,
+        "deltaBytes": 45805,
+        "stateBytes": 72634,
+        "geometryBytes": 18525,
+        "checkpointBytes": 97164,
+        "sensoryBytes": 655,
+        "inputBytes": 222
+      },
+      {
+        "kind": "fallback",
+        "seq": 3,
+        "wallMs": 14151.711166952737
+      },
+      {
+        "kind": "initialization",
+        "mode": "local",
+        "bytesOut": 153917,
+        "bytesIn": 97537,
+        "wallMs": 1107.2024169843644
+      },
+      {
+        "kind": "frame",
+        "mode": "local",
+        "seq": 4,
+        "bytesOut": 992,
+        "bytesIn": 76967,
+        "computeMs": 719.1856250000001,
+        "wallMs": 758.9539169566706,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 56573,
+        "stateBytes": 72546,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 654,
+        "inputBytes": 135
+      },
+      {
+        "kind": "frame",
+        "mode": "local",
+        "seq": 5,
+        "bytesOut": 992,
+        "bytesIn": 72114,
+        "computeMs": 270.112791,
+        "wallMs": 297.7233750279993,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 51721,
+        "stateBytes": 72568,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 658,
+        "inputBytes": 135
+      },
+      {
+        "kind": "frame",
+        "mode": "local",
+        "seq": 6,
+        "bytesOut": 991,
+        "bytesIn": 168403,
+        "computeMs": 435.5568750000002,
+        "wallMs": 460.23074991535395,
+        "geometry": true,
+        "checkpoint": true,
+        "deltaBytes": 50945,
+        "stateBytes": 72544,
+        "geometryBytes": 18525,
+        "checkpointBytes": 97044,
+        "sensoryBytes": 658,
+        "inputBytes": 134
+      },
+      {
+        "kind": "initialization",
+        "mode": "remote",
+        "bytesOut": 153797,
+        "bytesIn": 97417,
+        "wallMs": 5378.450708114542
+      }
+    ],
+    "lease": "68365294:room-decision-a4000c61f8b842c2b45ed2e731301040-53a2fde609",
+    "after": {
+      "outcome": "ready",
+      "cpu": 7.017139747475511,
+      "memory": 86083579904,
+      "primary_cpu": 0.005715315655609737,
+      "primary_memory": 11993669632,
+      "pressure": false,
+      "runtimes": [
+        "wasm"
+      ]
+    },
+    "info": {
+      "bundle": "3e25ef175c49f5c4e79dfb77d79d804f2c38a7c54787ba15aad0f9f21c8e0d4e",
+      "kernel": "33a0e1f656c88a76ee7ec6126ef3e1d99d2e9ca1bb196e408331cb639e8ea646",
+      "side": "c18112febb68039434312160605d723ee86e399b",
+      "gold": "e10b1b0c2bda26232720297ebe17ef80289b7e31",
+      "lease": "68365294:room-decision-a4000c61f8b842c2b45ed2e731301040-53a2fde609",
+      "nodeBytes": 0,
+      "bundleBytes": 473423
+    },
+    "rate": 0.07888888888888888,
+    "quoteDetails": {
+      "inet_up_cost": 0.00390625,
+      "inet_down_cost": 0.0026041666666666665
+    },
+    "reselected": true
+  },
+  "live_kernel_neutral": {
+    "points": [
+      {
+        "seq": 1,
+        "mode": "remote",
+        "maxM": 2.255140518769849e-16,
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 18,
+        "stats": {
+          "kind": "frame",
+          "mode": "remote",
+          "seq": 1,
+          "bytesOut": 1092,
+          "bytesIn": 101176,
+          "computeMs": 504.13508400000046,
+          "wallMs": 3601.3682920020074,
+          "geometry": true,
+          "checkpoint": false,
+          "deltaBytes": 80666,
+          "stateBytes": 132483,
+          "geometryBytes": 18525,
+          "checkpointBytes": 0,
+          "sensoryBytes": 653,
+          "inputBytes": 223
+        }
+      },
+      {
+        "seq": 2,
+        "mode": "remote",
+        "maxM": 8.829742492721948e-16,
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 28,
+        "stats": {
+          "kind": "frame",
+          "mode": "remote",
+          "seq": 2,
+          "bytesOut": 1090,
+          "bytesIn": 126883,
+          "computeMs": 365.2442579999997,
+          "wallMs": 1646.2456670124084,
+          "geometry": true,
+          "checkpoint": false,
+          "deltaBytes": 106378,
+          "stateBytes": 132494,
+          "geometryBytes": 18525,
+          "checkpointBytes": 0,
+          "sensoryBytes": 650,
+          "inputBytes": 223
+        }
+      },
+      {
+        "seq": 3,
+        "mode": "local",
+        "maxM": 1.8821749714348357e-15,
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 18,
+        "stats": {
+          "kind": "frame",
+          "mode": "local",
+          "seq": 3,
+          "bytesOut": 992,
+          "bytesIn": 127159,
+          "computeMs": 980.8503750000001,
+          "wallMs": 1038.9942498877645,
+          "geometry": true,
+          "checkpoint": false,
+          "deltaBytes": 106758,
+          "stateBytes": 132405,
+          "geometryBytes": 18525,
+          "checkpointBytes": 0,
+          "sensoryBytes": 652,
+          "inputBytes": 135
+        }
+      },
+      {
+        "seq": 4,
+        "mode": "local",
+        "maxM": 1.2611439670351388e-15,
+        "acceptedSeconds": 0.022222222222222223,
+        "substeps": 18,
+        "stats": {
+          "kind": "frame",
+          "mode": "local",
+          "seq": 4,
+          "bytesOut": 992,
+          "bytesIn": 124035,
+          "computeMs": 461.31662499999993,
+          "wallMs": 510.30458393506706,
+          "geometry": true,
+          "checkpoint": false,
+          "deltaBytes": 103630,
+          "stateBytes": 132412,
+          "geometryBytes": 18525,
+          "checkpointBytes": 0,
+          "sensoryBytes": 653,
+          "inputBytes": 135
+        }
+      }
+    ],
+    "eviction": [
+      {
+        "prior": "b2834e97e821570f7c4b97fa637f95ea55d55aa1869940ae42ac894a5c9de2e8",
+        "candidate": "68bdbf7778a8fe710bf8198e0921d46b2139fda712aed3286e58c3dba1244607",
+        "process": {
+          "start": "3732785",
+          "cpu": 2.29,
+          "rss": 138784768,
+          "threads": 3
+        },
+        "preempt": {
+          "outcome": "preempted",
+          "quiescent": true,
+          "terminated": 1,
+          "seconds": 0.05224504700163379
+        },
+        "resume": {
+          "outcome": "ready"
+        }
+      }
+    ],
+    "stats": [
+      {
+        "kind": "initialization",
+        "mode": "local",
+        "bytesOut": 56757,
+        "bytesIn": 120101,
+        "wallMs": 403.9046249818057
+      },
+      {
+        "kind": "initialization",
+        "mode": "remote",
+        "bytesOut": 176481,
+        "bytesIn": 120101,
+        "wallMs": 7365.803917055018
+      },
+      {
+        "kind": "frame",
+        "mode": "remote",
+        "seq": 1,
+        "bytesOut": 1092,
+        "bytesIn": 101176,
+        "computeMs": 504.13508400000046,
+        "wallMs": 3601.3682920020074,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 80666,
+        "stateBytes": 132483,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 653,
+        "inputBytes": 223
+      },
+      {
+        "kind": "frame",
+        "mode": "remote",
+        "seq": 2,
+        "bytesOut": 1090,
+        "bytesIn": 126883,
+        "computeMs": 365.2442579999997,
+        "wallMs": 1646.2456670124084,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 106378,
+        "stateBytes": 132494,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 650,
+        "inputBytes": 223
+      },
+      {
+        "kind": "fallback",
+        "seq": 2,
+        "reason": "Primary demand fenced session",
+        "category": "transport",
+        "wallMs": 19143.97254108917
+      },
+      {
+        "kind": "initialization",
+        "mode": "local",
+        "bytesOut": 233729,
+        "bytesIn": 177349,
+        "wallMs": 429.1812910232693
+      },
+      {
+        "kind": "frame",
+        "mode": "local",
+        "seq": 3,
+        "bytesOut": 992,
+        "bytesIn": 127159,
+        "computeMs": 980.8503750000001,
+        "wallMs": 1038.9942498877645,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 106758,
+        "stateBytes": 132405,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 652,
+        "inputBytes": 135
+      },
+      {
+        "kind": "frame",
+        "mode": "local",
+        "seq": 4,
+        "bytesOut": 992,
+        "bytesIn": 124035,
+        "computeMs": 461.31662499999993,
+        "wallMs": 510.30458393506706,
+        "geometry": true,
+        "checkpoint": false,
+        "deltaBytes": 103630,
+        "stateBytes": 132412,
+        "geometryBytes": 18525,
+        "checkpointBytes": 0,
+        "sensoryBytes": 653,
+        "inputBytes": 135
+      }
+    ],
+    "lease": "68365294:room-decision-a4000c61f8b842c2b45ed2e731301040-53a2fde609"
+  },
+  "neutral_grasp_release_idle_observation": {
+    "grasp": {
+      "rows": [
+        {
+          "frame": 1,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 3,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 0.002816312585782299,
+          "handles": [
+            {
+              "id": "quilt",
+              "forceEstimateN": 0.37543447585954076,
+              "slipM": 0.00012514482528653214
+            }
+          ],
+          "localDirectCpuMs": 468.763,
+          "macCoordinatorCpuMs": 14.757999999999994,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 1,
+            "bytesOut": 30196,
+            "bytesIn": 84771,
+            "computeMs": 382.66556800000035,
+            "wallMs": 2731.7234170623124,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 82826,
+            "stateBytes": 127984,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 661,
+            "inputBytes": 26953
+          }
+        },
+        {
+          "frame": 2,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 5,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 0.0013647605899497206,
+          "handles": [
+            {
+              "id": "quilt",
+              "forceEstimateN": 1,
+              "slipM": 0.0005696653518774542
+            }
+          ],
+          "localDirectCpuMs": 153.359,
+          "macCoordinatorCpuMs": 13.851000000000003,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 2,
+            "bytesOut": 1272,
+            "bytesIn": 120291,
+            "computeMs": 91.99226999999973,
+            "wallMs": 1609.7373749362305,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 118346,
+            "stateBytes": 128162,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 664,
+            "inputBytes": 399
+          }
+        },
+        {
+          "frame": 3,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 4,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 0.003933770659084623,
+          "handles": [],
+          "localDirectCpuMs": 63.478,
+          "macCoordinatorCpuMs": 12.983999999999995,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 3,
+            "bytesOut": 983,
+            "bytesIn": 116600,
+            "computeMs": 63.887698000000455,
+            "wallMs": 1193.0933750700206,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 114742,
+            "stateBytes": 128059,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 658,
+            "inputBytes": 126
+          }
+        },
+        {
+          "frame": 4,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 6,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 0.002262280189578858,
+          "handles": [],
+          "localDirectCpuMs": 87.247,
+          "macCoordinatorCpuMs": 19.834000000000017,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 4,
+            "bytesOut": 983,
+            "bytesIn": 118392,
+            "computeMs": 87.0575949999984,
+            "wallMs": 1972.0133749069646,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 116534,
+            "stateBytes": 128194,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 660,
+            "inputBytes": 126
+          }
+        }
+      ],
+      "wan": {
+        "bytes": 11067,
+        "wallMs": 375.5463749403134,
+        "route": "network",
+        "externalBytes": 11067
+      },
+      "local": {
+        "bytes": 8343,
+        "wallMs": 1.8754591001197696,
+        "route": "local",
+        "externalBytes": 0
+      },
+      "observationAgeMs": 585.2968692779541,
+      "sameAcceptedState": "01b4854c754050001dc4ec1b4dd53404db9ee660439245487031f24e5281d5af",
+      "localDirectTotalCpuMs": 772.8469999999999,
+      "macCpuTotalMs": 121.29799999999999,
+      "wallMs": 8632.211624993943
+    },
+    "idle": {
+      "rows": [
+        {
+          "frame": 1,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 1,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 1.3877787807814457e-17,
+          "handles": [],
+          "localDirectCpuMs": 8.984,
+          "macCoordinatorCpuMs": 3.273999999999999,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 1,
+            "bytesOut": 997,
+            "bytesIn": 4060,
+            "computeMs": 16.172255000000007,
+            "wallMs": 1528.1437078956515,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 2220,
+            "stateBytes": 3332,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 619,
+            "inputBytes": 138
+          }
+        },
+        {
+          "frame": 2,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 1,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 1.3877787807814457e-17,
+          "handles": [],
+          "localDirectCpuMs": 6.937,
+          "macCoordinatorCpuMs": 2.951000000000037,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 2,
+            "bytesOut": 983,
+            "bytesIn": 2305,
+            "computeMs": 6.869497000000138,
+            "wallMs": 2288.9590830309317,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 504,
+            "stateBytes": 3312,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 602,
+            "inputBytes": 126
+          }
+        },
+        {
+          "frame": 3,
+          "mode": "remote",
+          "acceptedSeconds": 0.022222222222222223,
+          "substeps": 1,
+          "geometryErrorM": 0.0,
+          "maxCoordinateMotionM": 6.938893903907228e-18,
+          "handles": [],
+          "localDirectCpuMs": 8.128,
+          "macCoordinatorCpuMs": 3.312000000000037,
+          "stats": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 3,
+            "bytesOut": 983,
+            "bytesIn": 1985,
+            "computeMs": 6.917465999999877,
+            "wallMs": 750.0439580762759,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 228,
+            "stateBytes": 3312,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 558,
+            "inputBytes": 126
+          }
+        }
+      ],
+      "wan": {
+        "bytes": 1242,
+        "wallMs": 359.57841703202575,
+        "route": "network",
+        "externalBytes": 1242
+      },
+      "local": {
+        "bytes": 974,
+        "wallMs": 1.8028749618679285,
+        "route": "local",
+        "externalBytes": 0
+      },
+      "observationAgeMs": 362.84518241882324,
+      "sameAcceptedState": "97d89886086c0dc904760151abbdb8697f12a4549162b4e2c3299012b4e2c4bf",
+      "localDirectTotalCpuMs": 24.049,
+      "macCpuTotalMs": 45.367999999999995,
+      "wallMs": 5800.77450000681
+    }
+  },
+  "convergence_kernel_handover": [
+    {
+      "seq": 1,
+      "mode": "remote",
+      "maxM": 2.255140518769849e-16,
+      "substeps": 18,
+      "acceptedSeconds": 0.022222222222222223
+    },
+    {
+      "seq": 2,
+      "mode": "remote",
+      "maxM": 8.829742492721948e-16,
+      "substeps": 28,
+      "acceptedSeconds": 0.022222222222222223
+    },
+    {
+      "seq": 3,
+      "mode": "local",
+      "maxM": 1.8821749714348357e-15,
+      "substeps": 18,
+      "acceptedSeconds": 0.022222222222222223
+    }
+  ],
+  "live_observation": {
+    "kernel": "455c65d899351dfe29989291bccff64c5cd56bc7cf20215771861fa92afd1f79",
+    "source": "4e5f9b7ae8af7a152c0840159135cedcc01942e4",
+    "transportSeqStart": 12,
+    "transportSeqEnd": 20,
+    "actualAttemptedStart": 2060,
+    "actualAttemptedEnd": 2068,
+    "actualAcceptedStart": 1911,
+    "actualAcceptedEnd": 1919,
+    "acceptedSimulatedSeconds": 0.17777777777777778,
+    "computeMsRange": [
+      1417.864247,
+      1922.397005
+    ],
+    "wallMsRange": [
+      2841.400959,
+      4362.577541
+    ],
+    "bytesOutRange": [
+      1130,
+      14717
+    ],
+    "bytesInRange": [
+      53103,
+      399813
+    ],
+    "geometryBytes": 0,
+    "stateBytesApprox": 691700,
+    "meaning": "actual passive resident quilt accepted clock; transport receipts and physical acceptance are separately measured; no resident action forced"
+  },
+  "proxy": {
+    "side": "d7cdca1976fb8e9411bb73c9fc142200095124bb",
+    "lanStatus": 200,
+    "signedAwayHandlerStatus": 200,
+    "moduleSha256": "bd55bcad6a597addb115cb5b71765607331a84f98f2f8416e15e3475ca9c1b28"
+  },
+  "caveats": [
+    "Same existing GPU rental, no new rental.",
+    "Neutral fixtures only for explicit grasp/release/idle and preemption, not forced resident activity.",
+    "Mac host-local accepted material replica is a real Unix IPC test, not a deployed remote eyes producer. Actual eye pixels are still generated on the Mac.",
+    "Remote wall latency can exceed local execution even when Mac CPU use falls."
+  ]
+}
