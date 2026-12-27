@@ -137,3 +137,19 @@ test('unresolved physical contact cannot be accepted by energy descent alone',as
  assert.equal(report.substeps,2);assert.ok(report.retries>0);assert.equal(report.unresolvedJ,0);
  assert.ok(seen.some(x=>x.h===dt));assert.ok(seen.some(x=>x.h===dt/2));
 });
+test('awaited contact suspends exactly one physical trial and matches synchronous integration',async()=>{
+ const {stepCloth,stepClothAsync}=await import('../web/textile_physics.js');
+ const make=()=>authoredPiece('panel',PRESETS.cotton,[V(0,1,0),V(.02,1,0),V(0,1,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ const a=make(),b=make(),seen=[];
+ function* contact(ms,h,from,to,stage){
+   const x=yield {matrix:[new Map([[0,2]])],rhs:[0]};
+   assert.equal(x.solution[0],0);seen.push(stage.pass);return {workBoundJ:0,feasible:true};
+ }
+ const options={gravity:0,passes:3,physicalContactEachSweep:true,physicalContact:contact};
+ const x=stepCloth([a],[],[],[],{...options,contactSolver:()=>({solution:[0]})});
+ const y=await stepClothAsync([b],[],[],[],{...options,contactSolver:async()=>({solution:[0]})});
+ assert.deepEqual(a.p,b.p);assert.deepEqual(x,y);assert.deepEqual(seen,[0,1,2,0,1,2]);
+ const before=b.p.map(v=>v.clone()),previous=b.prev.map(v=>v.clone());
+ await assert.rejects(stepClothAsync([b],[],[],[],{...options,contactSolver:async()=>{throw Error('neutral native interruption');}}),/neutral native interruption/);
+ assert.deepEqual(b.p,before);assert.deepEqual(b.prev,previous);
+});

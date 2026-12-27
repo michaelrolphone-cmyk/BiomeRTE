@@ -3,6 +3,7 @@ import {V,blend,locate} from './textile_mesh.js';
 import {H,interpolateCapsules} from './room_fabric.js';
 import {makeShell,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 import {softContacts,projectCapsules} from './textile_contact.js';
+import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 const cache=new WeakMap();
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
@@ -128,7 +129,7 @@ export function boundarySeamAdjacency(links){
  return map;
 }
 
-function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false}={}){
+function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0,contactFeasible=true;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
@@ -243,14 +244,14 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
      if(track)observe(track.get(m),m);
    }
    if(physicalContact&&physicalContactEachSweep){
-     const r=physicalContact(meshes,dt,{pass,final:pass===passes-1});
+     const pending=physicalContact(meshes,dt,{pass,final:pass===passes-1}),r=pending?.next?yield* pending:pending;
      workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
      if(pass===passes-1&&r?.feasible===false)contactFeasible=false;
    }
    if(profile)profile.contactMs+=performance.now()-beforeContacts;
  }
  if(physicalContact&&!physicalContactEachSweep){
-   const r=physicalContact(meshes,dt,{pass:passes-1,final:true});
+   const pending=physicalContact(meshes,dt,{pass:passes-1,final:true}),r=pending?.next?yield* pending:pending;
    workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
    if(r?.feasible===false)contactFeasible=false;
  }
@@ -300,7 +301,7 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact,physicalContactEachSweep=false},track,restart=false){
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact,physicalContactEachSweep=false},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -346,12 +347,12 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  // Each trial reconstructs both endpoints so abandoned retries add no work.
  let energy=checkWork?total():0;
  const initialEnergy=energy;
- function interval(from,to,level){
+ function* interval(from,to,level){
    const h=(to-from)*dt,tolerance=1e-8*(to-from);
    const start=energy;
    for(const shell of shells)checkpoint(shell,level);
    const trialShapes=interpolateCapsules(shapes,from,to);
-   function trial(n){
+   function* trial(n){
      let input=0;
      for(const link of driven){
        const {origin,goal}=link.source,target=link.h.goal;
@@ -360,7 +361,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
        target.lerpVectors(origin,goal,to);
        input+=Math.max(0,elasticWork(link)-before);
      }
-     const result=run(trialShapes,h,n,from,to),work=result.workBoundJ+input;
+     const result=yield* run(trialShapes,h,n,from,to),work=result.workBoundJ+input;
      const end=checkWork?total():0;
      const finite=result.contactFeasible&&Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
@@ -372,14 +373,14 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      for(const shell of shells)restore(shell,level);
      energy=start;
    }
-   let best=trial(passes);
+   let best=yield* trial(passes);
    // A contact already inside the support can be iteration-limited.
    // Try additional spatial sweeps first on those workloads. Accept only
    // under the same work test, and retain time subdivision as fallback.
    let extra;
    if(preferIterations&&best.gain>tolerance&&level<maxDepth){
      rewind();report.iterationRetries++;
-     extra=trial(2*passes);
+     extra=yield* trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
    const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps}=report;
@@ -390,18 +391,18 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      // first child alone exceeds the parent, the other child cannot
      // win. Never propagate that losing (possibly unstable) geometry.
      if(level<maxDepth)report.retries++;
-     if(level<maxDepth&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
-        interval(middle,to,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
+     if(level<maxDepth&&(yield* interval(from,middle,level+1))&&report.unresolvedJ-unresolvedJ<=best.gain&&
+        (yield* interval(middle,to,level+1))&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
      // Resolve an existing overlap by converging at the coarser step.
      // A smaller h can amplify the kinetic error of a projection by 1/h².
      const original=best;
      if(extra&&extra.gain<best.gain)best=extra;
      for(const n of extra?[4*passes]:[2*passes,4*passes]){
        rewind();report.iterationRetries++;
-       const candidate=trial(n);
+       const candidate=yield* trial(n);
        if(candidate.gain<best.gain)best=candidate;
        if(best.gain<=tolerance||n===4*passes){
-         if(candidate!==best&&Number.isFinite(best.gain)){rewind();best=trial(best.n);}
+         if(candidate!==best&&Number.isFinite(best.gain)){rewind();best=yield* trial(best.n);}
          break;
        }
      }
@@ -426,7 +427,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    energy=best.end;return true;
  }
  const count=2**depth;
- for(let i=0;i<count;i++)if(!interval(i/count,(i+1)/count,depth)){
+ for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){
    const error=new RangeError('Nonfinite cloth state');
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;
@@ -462,7 +463,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
        const prior={depth,gain,retries:report.retries,substeps:report.substeps};
        for(const s of shells)restore(s,'outer');
        try{
-         const next=integrate(meshes,shapes,seams,handles,
+         const next=yield* integrate(meshes,shapes,seams,handles,
            {dt,passes,gravity,adaptive,preferIterations,profile,trace,physicalContact,physicalContactEachSweep},track,true);
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
@@ -563,19 +564,19 @@ function components(meshes,seams,handles,dt,gravity){
  }
  merge();return {bounds,merge,groups};
 }
-export function stepCloth(meshes,shapes,seams,handles,options={}){
+export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
  const {dt=H,gravity=9.81,profile}=options;
  if(profile)Object.assign(profile,{membraneMs:0,bendingMs:0,contactMs:0,gripSeamMs:0,orderedPairs:0,candidatePairs:0});
  const rollback=transaction(meshes,[...seams,...handles]);
  try{
-   if(meshes.length<=1)return integrate(meshes,shapes,seams,handles,options);
+   if(meshes.length<=1)return yield* integrate(meshes,shapes,seams,handles,options);
    const partition=components(meshes,seams,handles,dt,gravity);
    let merges=0;
    for(;;){
      const groups=partition.groups();
      const report={checked:true,substeps:0,retries:0,iterationRetries:0,maxAcceptedSweeps:0,workBoundJ:0,unresolvedJ:0,merges,components:[]};
      for(const {pieces,joins,grips} of groups){
-       const r=integrate(pieces,shapes,joins,grips,options,groups.length>1?partition.bounds:null);
+       const r=yield* integrate(pieces,shapes,joins,grips,options,groups.length>1?partition.bounds:null);
        report.components.push({ids:pieces.map(m=>m.id),...r});
        report.checked&&=r.checked;report.maxAcceptedSweeps=Math.max(report.maxAcceptedSweeps,r.maxAcceptedSweeps);
        for(const key of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])report[key]+=r[key];
@@ -589,6 +590,13 @@ export function stepCloth(meshes,shapes,seams,handles,options={}){
  }catch(error){
    rollback();throw error;
  }
+}
+
+export function stepCloth(meshes,shapes,seams,handles,options={}){
+ return runPhysicalSync(stepClothSteps(meshes,shapes,seams,handles,options),options.contactSolver);
+}
+export async function stepClothAsync(meshes,shapes,seams,handles,options={}){
+ return runPhysicalAsync(stepClothSteps(meshes,shapes,seams,handles,options),options.contactSolver);
 }
 
 // The endpoint of the last accepted subinterval encodes velocity. It
