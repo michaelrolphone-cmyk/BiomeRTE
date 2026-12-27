@@ -32,10 +32,23 @@ async function api(path,opts={}){
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
-const nativeContact=source&&!presentation?nativeContactSolver(packet=>fetch('/api/native-contact',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream'},body:packet}),receipt=>{metrics.nativeContact=receipt}):null;
+// Only the managed physical renderer may renew the work journal. A phase
+// marker is not a camera frame, tactile receipt, or task completion.
+const rendererSession=source&&!presentation&&hash.get('renderSession');
+let renderSeq=0,workPosted=0,workPhase='';
+async function renderWork(phase,stage,force=false){
+  if(!rendererSession)return;
+  const now=performance.now();
+  if(!force&&now-workPosted<1000)return;
+  workPosted=now;workPhase=phase;
+  try{await api('/api/renderer-progress',{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({session:rendererSession,seq:++renderSeq,phase,stage})});}catch{}
+}
+const nativeContact=source&&!presentation?nativeContactSolver(packet=>fetch('/api/native-contact',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream'},body:packet}),receipt=>{metrics.nativeContact=receipt;void renderWork('physical','Native material contact solved')}):null;
+if(nativeContact)nativeContact.progress=stage=>renderWork('physical',stage);
 const remoteTextiles=source&&!presentation?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
-  receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
+  receipt=>{metrics.textileTransport=receipt;void renderWork('physical','Room textile result received')},{adaptive:true}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
@@ -1450,11 +1463,20 @@ async function observeRoom(){
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
+  const pendingPhysics=()=>s.rendererWork?.working===true;
+  function keepAccepted(){
+    if(!pendingPhysics()||!frame||!safe())return false;
+    hideMotion();fit.frameGap();clearTimeout(deadline);clearTimeout(staleTimer);
+    sceneStatus('Last accepted frame · Physics in progress');
+    return true;
+  }
   function waiting(){
+    if(keepAccepted())return;
     clearFrame();
-    sceneStatus('Connecting to the Mac’s live view…');
+    sceneStatus(pendingPhysics()?'Physics in progress · Waiting for the first accepted frame':'Connecting to the Mac’s live view…');
   }
   function expire(){
+    if(keepAccepted())return;
     // The display deadline belongs to the old pixels. A replacement
     // already in flight still belongs to this camera and must be checked.
     clearFrame(false);
@@ -1476,6 +1498,7 @@ async function observeRoom(){
     if(age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
     // Only the server can extend a safe, screen-free shot. A network
     // failure never extends the deadline and an old frame cannot be picked.
+    if(keepAccepted())return;
     if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
       clearTimeout(deadline);
       const lease=Math.min(15000,ack.stillFor,90000-age);
@@ -2120,10 +2143,12 @@ async function mount(){
   }
   async function solve(){
     const begin=performance.now();
+    await renderWork('physical','Solving body and garment contact',workPhase!=='physical'&&!drawn);
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
     await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
+    void renderWork('physical','Body and garment contact accepted');
     // Only this loop owns the journals. During a sweep the render buffers
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
@@ -2432,7 +2457,7 @@ async function mount(){
     }
   }
   while(s.portraitDigest&&!portrait){
-    try{await loadPortrait()}
+    try{await renderWork('loading','Loading the enrolled rig',true);await loadPortrait()}
     catch(e){
       console.error(e);
       if(source){setTimeout(()=>location.reload(),12000);return}
@@ -2478,7 +2503,9 @@ async function mount(){
   while(true){
     const start=performance.now();
     try{
-      await nextState();if(await dress()===false)return;
+      await nextState();
+      await renderWork('preparing','Preparing current body and garment',!drawn&&workPhase!=='preparing');
+      if(await dress()===false)return;
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
@@ -2498,6 +2525,7 @@ async function mount(){
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop);
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
+      void renderWork('publishing','Accepted scene ready');
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
       if(changed||start-lastEye>1800)camera('eyes',start);
       if(!independent&&d)observe(d);
@@ -2509,6 +2537,7 @@ async function mount(){
       }else if(!s.viewCapture)saving=null;
     }catch(e){
       replay.release();clearScreen();
+      void renderWork('error','Renderer operation failed',true);
       console.warn(e);await wait(500);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);

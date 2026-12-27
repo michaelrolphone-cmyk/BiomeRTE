@@ -56,21 +56,29 @@ class NativeSparseTest(unittest.TestCase):
         import threading
         from types import SimpleNamespace
         from server import Server
+        from renderer_progress import RendererProgress
         import studio
-        def request(port,path,key,body):
+        def request(port,path,key,body,method="POST"):
             conn=http.client.HTTPConnection("127.0.0.1",port,timeout=20)
             try:
-                conn.request("POST",path,body,{"Authorization":"Bearer "+key})
+                conn.request(method,path,body,{"Authorization":"Bearer "+key})
                 response=conn.getresponse();return response.status,response.read()
             finally:conn.close()
         with tempfile.TemporaryDirectory() as tmp:
-            folder=Path(tmp);resident=SimpleNamespace(data=folder,world=object(),keys={"renderer":"renderer-neutral","owner":"owner-neutral","coach":"coach-neutral"})
+            folder=Path(tmp);resident=SimpleNamespace(data=folder,world=object(),renderer_progress=RendererProgress(),keys={"renderer":"renderer-neutral","owner":"owner-neutral","coach":"coach-neutral"})
             with Server(resident,0) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
                 try:
                     for key,code in [("bad",401),("owner-neutral",403),("coach-neutral",403)]:
                         self.assertEqual(request(server.server_port,"/api/native-contact",key,packet())[0],code)
                     self.assertIsNone(server.native_contact.proc)
+                    resident.renderer_progress.begin("neutral-session")
+                    work=b'{"session":"neutral-session","seq":1,"phase":"physical","stage":"neutral measured material"}'
+                    for key,code in [("bad",401),("owner-neutral",403),("coach-neutral",403)]:
+                        self.assertEqual(request(server.server_port,"/api/renderer-progress",key,work,"PUT")[0],code)
+                    self.assertEqual(request(server.server_port,"/api/renderer-progress","renderer-neutral",work,"PUT")[0],200)
+                    self.assertTrue(resident.renderer_progress.snapshot()["working"])
+
                     code,raw=request(server.server_port,"/api/native-contact","renderer-neutral",packet())
                     self.assertEqual(code,200);self.assertEqual(RESPONSE.unpack_from(raw)[1],0)
                     self.assertAlmostEqual(struct.unpack("<2d",raw[RESPONSE.size:])[0],2/3)

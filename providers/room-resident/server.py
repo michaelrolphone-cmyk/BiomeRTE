@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import observer_encoder
+from renderer_progress import RendererProgress
 import appearance
 import motor
 import observation
@@ -444,6 +445,7 @@ class Resident(LiveView):
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
+        self.renderer_progress=RendererProgress()
         self.stop=threading.Event()
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
@@ -676,12 +678,16 @@ class Resident(LiveView):
             if self.stop.wait(1):return
         if not self.stop.is_set():studio.worker(self.world,self.data,self.stop,self.camera_busy)
 
-    def restart_camera(self,launched,now):
-        # A large model may need longer on a cold system. Keep the original
-        # watchdog once this browser has reported a frame.
+    def restart_camera(self,launched,now,pid=None):
+        # Frame age indicates stale observation, not necessarily failed work.
         last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
-        if not last or last<launched:return now-launched>150
-        return now-last>65
+        cold=not last or last<launched
+        horizon=150 if cold else 65
+        expired=now-(launched if cold else last)>horizon
+        progress=getattr(self,'renderer_progress',None)
+        if expired and pid is not None and progress and progress.preserve(pid,now,horizon):
+            return False
+        return expired
 
     def monitor(self,port):
         exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
@@ -689,7 +695,9 @@ class Resident(LiveView):
             print('Chrome missing. No eye or camera service.',flush=True)
             return
         while not self.stop.is_set():
-            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
+            session=uuid.uuid4().hex
+            self.renderer_progress.begin(session)
+            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&renderSession='+session
             # A surviving child from a previous release must not own the
             # new renderer's singleton lock or inherit the new tab.
             profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
@@ -701,7 +709,7 @@ class Resident(LiveView):
             launched=time.time()
             try:
                 while not self.stop.wait(4) and proc.poll() is None:
-                    if self.restart_camera(launched,time.time()):break
+                    if self.restart_camera(launched,time.time(),proc.pid):break
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -1069,13 +1077,19 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/renderer-progress':
+            if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            accepted=service.renderer_progress.record(self.data())
+            return self.reply(200,{'accepted':accepted})
         if p=='/api/native-contact':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
             from native_contact_sparse import SparseUnavailable,read_packet
             try:
                 packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
-                result,_=self.server.native_contact.solve(packet)
+                with service.renderer_progress.request():
+                    result,_=self.server.native_contact.solve(packet)
             except ValueError:return self.reply(409,{'error':'invalid native contact packet'})
             except SparseUnavailable:return self.reply(503,{'error':'native sparse contact unavailable'})
             return self.reply(200,result,'application/octet-stream')
@@ -1090,7 +1104,9 @@ class Handler(BaseHTTPRequestHandler):
                     current=w.snapshot(time.time())
                     return all(current.get(k)==owner.get(k) for k in ('roomRevision','physicalEpoch','actionId'))
             packet=self.data(32*1024*1024,renderer_gzip=True)
-            return self.reply(200,service.textile_sessions.call(packet,valid))
+            with service.renderer_progress.request():
+                result=service.textile_sessions.call(packet,valid)
+            return self.reply(200,result)
         if p=='/api/textiles':
             import textiles
             if role=='owner' and verb=='POST':
@@ -1291,6 +1307,7 @@ class Handler(BaseHTTPRequestHandler):
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner':
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
+                    state['rendererWork']=service.renderer_progress.snapshot(now)
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()

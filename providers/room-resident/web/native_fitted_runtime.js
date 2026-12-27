@@ -469,7 +469,13 @@ export function installNativeFittedLower(sim,barrier,supportRing){
  return {
    prepare({changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial}){if(changing||identity!==next)release();eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;},
    step(dt){if(!findArticle())return;accept(article.step(dt,fit,anchored));},
-   async stepAsync(dt){if(!findArticle())return;accept(await article.stepAsync(dt,fit,anchored));},
+   async stepAsync(dt){
+     const progress=sim.nativeContactSolver?.progress;
+     if(!article)await progress?.('Checking garment material and contact geometry');
+     if(!findArticle())return;
+     await progress?.('Solving fitted garment material and contact');
+     accept(await article.stepAsync(dt,fit,anchored));
+   },
    owns:it=>article?.active&&article.items.includes(it),verified:it=>article?.active&&article.items.includes(it)&&article.report?.rawBodyIntersections===0&&!article.report?.rejected,binding:(it,hit)=>article?.binding(it,hit),
    get article(){return article},get report(){return article?.report??lastReport},get telemetry(){return {...telemetry}},release
  };
