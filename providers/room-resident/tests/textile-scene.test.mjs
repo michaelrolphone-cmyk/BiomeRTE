@@ -129,3 +129,25 @@ test('an adaptive grip traverses the measured pad path once, including its work 
  assert.ok(handle.forceEstimateN<=handle.capacityN+1e-12);
  assert.ok(Math.abs(handle.slipM-end.distanceTo(a.p[4]))<1e-12);
 });
+test('a stale refinement can be retried from the same state without accepting the impact energy',()=>{
+ const a=make('a',.0096),b=make('b',.0096);
+ const plane={id:'support',project(p){if(p.y>=.01)return false;p.y=.01;return true;}};
+ a.refinement=6;a.refinementPhase=1;
+ a.stepSeconds=b.stepSeconds=H/64;
+ const result=stepCloth([a],[plane],[],[]);
+ const direct=stepCloth([b],[plane],[],[]);
+ assert.equal(result.restartedFrom.depth,6);
+ assert.ok(result.restartedFrom.gain>100*result.unresolvedJ);
+ assert.equal(result.unresolvedJ,direct.unresolvedJ);
+ assert.deepEqual(a.p,b.p);
+ assert.deepEqual(a.prev,b.prev);
+ assert.ok(a.contactNodes?.support||a.contacts.support);
+ // Persistent excess work still rejects atomically, including on retry.
+ const c=make('c',.0096),snapshot=pack(c);
+ c.refinement=6;c.refinementPhase=1;
+ const invalid={id:'bad',project(p){p.y+=.2;return true;}};
+ assert.throws(()=>stepCloth([c],[invalid],[],[]),err=>err.message==='Unresolved cloth energy'&&err.detail.retryGain>0);
+ assert.deepEqual(pack(c).p,snapshot.p);
+ assert.deepEqual(pack(c).prev,snapshot.prev);
+ assert.equal(c.refinement,6);
+});

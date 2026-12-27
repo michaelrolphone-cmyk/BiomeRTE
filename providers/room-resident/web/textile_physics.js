@@ -213,7 +213,7 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace},track){
+function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Bind once per outer step. A retry cannot change material ownership
@@ -247,7 +247,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  const report={substeps:0,iterationRetries:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
- const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
+ const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
  const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
  // A measured actuator travels with the swept hand. At fixed material
  // positions its work is the change in elastic potential, including slip.
@@ -360,6 +360,25 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    if(!Number.isFinite(imposed)||gain>Math.abs(initialEnergy)+report.workBoundJ+imposed){
      const error=new RangeError('Unresolved cloth energy');
      error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,retries:report.retries};
+     // The last successful refinement is a scheduling hint. On impact it
+     // can be too fine for an existing support overlap: a fixed projection
+     // divided by the shorter interval produces a larger apparent velocity.
+     // Retry once from the exact outer state with no inherited subdivisions.
+     // The work bound, convergence test and automatic refinement are identical.
+     if(depth>0&&!restart){
+       const prior={depth,gain,retries:report.retries,substeps:report.substeps};
+       for(const s of shells)restore(s,'outer');
+       try{
+         const next=integrate(meshes,shapes,seams,handles,
+           {dt,passes,gravity,adaptive,preferIterations,profile,trace},track,true);
+         next.restartedFrom=prior;
+         next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
+         return next;
+       }catch(retry){
+         if(!(retry instanceof RangeError&&retry.detail))throw retry;
+         error.detail.retryGain=retry.detail.gain;
+       }
+     }
      throw error;
    }
    report.initialOverlapEstimateJ=imposed;

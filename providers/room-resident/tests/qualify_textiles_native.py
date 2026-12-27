@@ -79,6 +79,12 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     assert issue('take_textile','needle-3',hand='right')
                     assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
                     assert issue('operate_tool','needle-3',pressure=1.)
+                    if wear:
+                        # Clear the puncture before trying to lift a sewn
+                        # article. Leaving the shaft on the joined point
+                        # loads the specimen against a fixed tool collider.
+                        assert issue('move_textile','needle-3',destination=[1.60,y+.055,1.568])
+                        assert issue('move_textile','needle-3',destination=[1.71,y+.05,1.744])
                     assert issue('release_textile','needle-3')
                 if not needle_only:
                     assert issue('take_textile','scissors-2',hand='right')
@@ -87,6 +93,9 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     aim=[min(p[0] for p in pts)-.047,y+.011,sum(p[2] for p in pts)/len(pts)-.009]
                     assert issue('move_textile','scissors-2',destination=aim)
                     assert issue('operate_tool','scissors-2',pressure=1.)
+                    if wear:
+                        assert issue('move_textile','scissors-2',destination=[aim[0],y+.08,aim[2]])
+                        assert issue('move_textile','scissors-2',destination=[1.48,y+.06,1.72])
                     assert issue('release_textile','scissors-2')
                 stock=s['textiles']
                 assert bool(stock['seams']) == (not single)
