@@ -87,3 +87,34 @@ test('coupled shell descent includes adjacent thin membrane and hinge elements w
  const ordinary=authoredPiece('ordinary',PRESETS.cotton,base,{uv,faces},pos).m;
  assert.equal(constraints(ordinary).coupled,false);
 });
+
+test('fresh sewn placement accounts for the same elastic seam energy as the following dynamic interval',async()=>{
+ const {placementSeams}=await import('../web/textile_physics.js');
+ const {settlePlacement}=await import('../web/wardrobe_textiles.js');
+ const panel=(id,x)=>authoredPiece(id,PRESETS.cotton,[V(x,1,0),V(x+.1,1,0),V(x+.1,1,.1),V(x,1,.1)],{uv:[[0,0],[1,0],[1,1],[0,1]],faces:[[0,1,2],[0,2,3]],integration:{shell:'coupled-implicit'}}).m;
+ const a=panel('a',0),b=panel('b',.105),p=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
+ const seams=[{a:p(a,1),b:p(b,0),slack:0,boundaryJoin:true},{a:p(a,2),b:p(b,3),slack:0,boundaryJoin:true}];
+ const joined=placementSeams([a,b],seams),before=joined.energy();
+ assert.ok(before>0);
+ const settled=settlePlacement([a,b],{project:()=>false},1/45,seams);
+ assert.ok(settled.initialJ>=before);
+ assert.ok(settled.relaxedJ<settled.initialJ);
+ assert.ok(joined.energy()<before);
+ assert.ok(a.p.concat(b.p).every(v=>v.toArray().every(Number.isFinite)));
+ assert.ok(a.p.every((v,i)=>v.equals(a.prev[i]))&&b.p.every((v,i)=>v.equals(b.prev[i])));
+});
+
+test('projected coupled trial retains real body contact receipts only after accepted physical displacement',async()=>{
+ const {stepCloth}=await import('../web/textile_physics.js');
+ const base=[V(0,.2,0),V(.02,.2,0),V(.02,.2,.02),V(0,.2,.02)];
+ const m=authoredPiece('supported',PRESETS.cotton,base,{uv:[[0,0],[.02,0],[.02,.02],[0,.02]],faces:[[0,1,2],[0,2,3]],integration:{shell:'coupled-implicit'}}).m;
+ let trials=0;
+ const project=p=>{if(p.y>=.2)return false;p.y=.2;return true};
+ const collider={id:'actualSupport',project,projectTrial:p=>{trials++;return project(p)}};
+ const report=stepCloth([m],[collider],[],[],{dt:1/45});
+ assert.equal(report.unresolvedJ,0);assert.ok(trials>0);
+ assert.ok(m.p.every(p=>p.y>=.2-1e-12));
+ assert.equal(m.contacts.actualSupport,true);
+ assert.ok(m.contactNodes.actualSupport.size>0);
+ assert.ok(m.contactEstimate.forceN>0);
+});

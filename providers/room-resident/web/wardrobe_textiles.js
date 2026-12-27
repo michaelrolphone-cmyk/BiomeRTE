@@ -2,7 +2,7 @@
 // particle count, sewing indices and dense render bindings. Metres are
 // used everywhere except when reading or writing the private rig buffers.
 import {Vector3,Box3,Matrix4,Triangle} from 'three';
-import {constraints,invalidate,stepCloth,sweepStart} from './textile_physics.js';
+import {placementSeams,constraints,invalidate,stepCloth,sweepStart} from './textile_physics.js';
 import {edgesOf,edge} from './textile_mesh.js';
 import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
@@ -766,14 +766,15 @@ export function buildGroup(id,p,weave,config){
 // not a pose target. Fingers are analytic swept spheres against faces.
 export function skinObstacle(barrier){
  const p=new Float64Array(3),previous=new Float64Array(3),d=V();
- return {id:'resident',project(q,old,relative=old!==q){
+ function project(q,old,relative=old!==q){
    for(let j=0;j<3;j++){p[j]=q.getComponent(j)/unit;previous[j]=old.getComponent(j)/unit;}
    d.set(0,0,0);
    barrier.projectParticle(p,0,d,previous,relative);
    if(!d.lengthSq())return false;
    q.addScaledVector(d,unit);
    return true;
- }};
+ }
+ return {id:"resident",project,projectTrial(q,old){return project(q,old,false);}};
 }
 // A newly visible article, a change of pose or a resize can already
 // overlap the sampled support at the beginning of an interval. Advance the
@@ -836,12 +837,12 @@ export function projectSkin(m,skin){
 // cell. Reduce the resulting prestress with the shared shell and contact
 // kernels before the first dynamic interval. Keep only descent steps.
 // Never reset a worn article, advance its history or constrain a joint.
-export function settlePlacement(meshes,skin,dt){
+export function settlePlacement(meshes,skin,dt,seams=[]){
  const fresh=meshes.filter(m=>!m.stepSeconds);
  if(!fresh.length)return;
- const shells=fresh.map(constraints);
+ const shells=fresh.map(constraints),joins=placementSeams(fresh,seams);
  function energy(){
-   let value=0;
+   let value=joins.energy();
    for(const s of shells){
      const e=shellEnergy(s,dt);
      value+=e.membraneJ+e.bendingJ;
@@ -853,11 +854,13 @@ export function settlePlacement(meshes,skin,dt){
  const initial=before;
  let passes=0;
  for(;passes<24;passes++){
-   for(const s of shells){
-     beginShell(s,dt);
-     solveShell(s,dt);solveShell(s,dt);
+   for(const s of shells){if(s.coupled){s.projectTrial=skin.projectTrial;s.beginTrial=s.acceptTrial=undefined;}beginShell(s,dt);}
+   joins.reset();
+   for(let k=0;k<2;k++){
+     for(const s of shells)solveShell(s,dt);
+     joins.solve(dt);
    }
-   softContacts(fresh,constraints,dt,undefined,{});
+   softContacts(fresh,constraints,dt,undefined,{seamAdjacency:joins.adjacency});
    for(const m of fresh)for(let i=0;i<m.p.length;i++)skin.project(m.p[i],m.prev[i],false);
    const after=energy();
    if(!(after<before)){

@@ -82,6 +82,20 @@ export function binding(meshes,point){
  return m&&locate(m,point.uv,point.near&&V(...point.near));
 }
 
+// Fresh material placement must relax the same sewn tension links as the
+// ensuing dynamic interval. The links are genuine physical constraints,
+// not extra body attachment or hidden position targets.
+export function placementSeams(meshes,seams){
+ const links=[];
+ for(const h of seams){const a=binding(meshes,h.a),b=binding(meshes,h.b);if(a&&b)links.push({a,b,h,lambda:0});}
+ return {
+   energy:()=>links.reduce((sum,link)=>sum+elasticWork(link),0),
+   reset(){for(const link of links)link.lambda=0;},
+   solve(dt){for(const link of links)connect(link,dt);},
+   adjacency:boundarySeamAdjacency(links)
+ };
+}
+
 // Only actual boundary-to-boundary joins specify sewn topology.
 // Interior stitch stacks, handles and slack ties remain separate contact
 // surfaces. Require all nonzero binding nodes to belong to the true
@@ -144,7 +158,29 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    for(const {h,b} of links)if(!b&&h.id===m.id)swept.expandByPoint(h.goal);
    if(track)track.get(m).union(swept);
    swept.expandByScalar(.10);
-   nearby.set(m,shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept)));
+   const local=shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
+   nearby.set(m,local);
+   if(shell.coupled){
+     const projectors=local.filter(o=>o.projectTrial),rows=[],trialBefore=V(),trialNormal=V(),slide=V();
+     shell.beginTrial=()=>{rows.length=0;};
+     shell.projectTrial=projectors.length?(p,old,i)=>{
+       for(const o of projectors){
+         trialBefore.copy(p);if(!o.projectTrial(p,old))continue;
+         trialNormal.subVectors(p,trialBefore);const depth=trialNormal.length();
+         if(depth<=1e-12)continue;
+         coulomb(p,m.prev[i],trialNormal.multiplyScalar(1/depth),depth,shell.r,slide);
+         rows.push({id:o.id,i,depth});
+       }
+     }:undefined;
+     shell.acceptTrial=()=>{
+       for(const {id,i,depth} of rows){
+         m.contacts[id]=true;
+         if(m.contactNodes)(m.contactNodes[id]??=new Set()).add(i);
+         if(shell.inv[i])m.contactEstimate.forceN+=depth/(shell.inv[i]*dt*dt);
+       }
+       rows.length=0;
+     };
+   }
  }
  for(const link of links)link.lambda=0;
  if(links.length){

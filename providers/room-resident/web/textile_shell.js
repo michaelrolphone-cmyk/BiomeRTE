@@ -230,12 +230,14 @@ function membrane(s,t,dt){
  for(let i=0;i<3;i++)s.lineStart[i].copy(p[face[i]]);
  let accepted=false;
  while(fraction>Number.EPSILON){
-   for(let i=0;i<3;i++)p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i][0],fraction);
+   s.beginTrial?.();
+   for(let i=0;i<3;i++){p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i][0],fraction);s.projectTrial?.(p[face[i]],s.lineStart[i],face[i]);}
    const after=localImplicitObjective(s,t,face,dt);
    if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
    fraction*=.5;
  }
  if(!accepted){for(let i=0;i<3;i++)p[face[i]].copy(s.lineStart[i]);return;}
+ s.acceptTrial?.();
  lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
 }
 
@@ -277,12 +279,14 @@ function bend(s,h,dt){
  const before=localImplicitObjective(s,h,nodes,dt);
  let fraction=1,accepted=false;
  while(fraction>Number.EPSILON){
-   for(let i=0;i<4;i++)p[nodes[i]].copy(s.lineStart[i]).addScaledVector(s.lineDelta[i],fraction);
+   s.beginTrial?.();
+   for(let i=0;i<4;i++){p[nodes[i]].copy(s.lineStart[i]).addScaledVector(s.lineDelta[i],fraction);s.projectTrial?.(p[nodes[i]],s.lineStart[i],nodes[i]);}
    const after=localImplicitObjective(s,h,nodes,dt);
    if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
    fraction*=.5;
  }
  if(!accepted){for(let i=0;i<4;i++)p[nodes[i]].copy(s.lineStart[i]);return;}
+ s.acceptTrial?.();
  h.lambda+=dl*fraction;
 }
 // A large dt² B / (density pitch⁴) makes sequential hinge and support

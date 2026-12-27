@@ -41,3 +41,35 @@ but injected over 90 kJ, so is not an acceptable physical correction. Short's
 first placement fell 91.69 J to 4.66 J but its dynamic interval still requires
 investigation. Do not activate either new panel path merely on these partial
 results. Actual garments still choose the existing compatibility solver.
+
+### Sewn placement and projected contact trial (source-only continuation)
+
+Short's independently measured initial shell relaxation reached 3.68 J, but
+its first dynamic interval added 48.63 J. The old placement relaxation did
+not include the actual sewn links; the dynamic solve suddenly introduced
+their constraint. Including the same seam elastic work and boundary adjacency
+in the placement descent lowers the first trial gain to 5.58 J. Stage-level
+measurement then identified the remaining source: left/right membrane
+1.22/1.66 J after shell, seam and soft contacts, then 225.95/25.21 J after
+the posed-skin projection alone; the next projection took left to 549.18 J.
+
+The opt-in coupled implicit solver accepts candidate shell increments only
+after evaluating the actual posed nonpenetration correction on the candidate.
+A failed trial rolls back its coordinates and its hypothetical contact
+reaction. Accepted trials use the existing Coulomb correction and contact
+normal-reaction estimate; the default integration and collision path is
+unchanged. Fresh placement may explicitly pass actual sewn links; no current
+wearable chooses these new adapters or this policy.
+
+With projected trials before the final friction/receipt parity amendment:
+native Short accepted the complete 1/45-s interval in two substeps, zero
+unresolved work, total accepted change -1.60 J, final left/right membrane
+1.22/0.74 J and peak strains 1.98x/1.58x. Lime accepted the first native
+interval in one substep, dense p95 strain 1.077x, edge maximum 22.27 mm;
+two tiny foundation/crotch triangle crossings remained (previously six).
+After applying existing Coulomb friction and accepted-only contact receipts,
+Lime accepted one substep and one iteration retry, -8.98 J energy change,
+final membrane 3.99/11.15 J. The generalized 50-test broad source suite
+passes, including fresh actual-seam relaxation and contact receipt cases;
+the actual wardrobe activation and full dense contact qualification remain
+outstanding. No runtime selection and no production deploy.
