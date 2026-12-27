@@ -216,6 +216,11 @@ function restore(s,level){
 function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
+ // Exhaust the usual subdivision budget before paying for four
+ // extra halvings on a rejected step. Narrow cut faces can require a
+ // much shorter interval during impact than adjacent broad faces.
+ // Retain the same work test, collision checks and outer rollback.
+ const maxDepth=restart?11:7;
  // Bind once per outer step. A retry cannot change material ownership
  // by choosing the other lip of a slit halfway through the interval.
  const elastic=[],driven=[];
@@ -248,7 +253,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
- const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
+ const depth=Math.min(maxDepth,initial&&!shells[0].m.refinementPhase?initial-1:initial);
  // A measured actuator travels with the swept hand. At fixed material
  // positions its work is the change in elastic potential, including slip.
  // Each trial reconstructs both endpoints so abandoned retries add no work.
@@ -285,20 +290,20 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    // Try additional spatial sweeps first on those workloads. Accept only
    // under the same work test, and retain time subdivision as fallback.
    let extra;
-   if(preferIterations&&best.gain>tolerance&&level<7){
+   if(preferIterations&&best.gain>tolerance&&level<maxDepth){
      rewind();report.iterationRetries++;
      extra=trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
    const {substeps,workBoundJ,unresolvedJ}=report;
-   if(best.gain>tolerance&&(level<7||best.gain>Math.abs(start)+best.work)){
+   if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
      const middle=(from+to)/2;
      // The selection criterion sums only positive residuals. Once the
      // first child alone exceeds the parent, the other child cannot
      // win. Never propagate that losing (possibly unstable) geometry.
-     if(level<7)report.retries++;
-     if(level<7&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
+     if(level<maxDepth)report.retries++;
+     if(level<maxDepth&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
         interval(middle,to,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
      // Resolve an existing overlap by converging at the coarser step.
      // A smaller h can amplify the kinetic error of a projection by 1/h².
@@ -364,8 +369,8 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      // can be too fine for an existing support overlap: a fixed projection
      // divided by the shorter interval produces a larger apparent velocity.
      // Retry once from the exact outer state with no inherited subdivisions.
-     // The work bound, convergence test and automatic refinement are identical.
-     if(depth>0&&!restart){
+     // The work bound and convergence test remain unchanged.
+     if(!restart&&(depth>0||report.substeps>=2**maxDepth)){
        const prior={depth,gain,retries:report.retries,substeps:report.substeps};
        for(const s of shells)restore(s,'outer');
        try{

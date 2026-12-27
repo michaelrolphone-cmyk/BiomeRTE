@@ -292,6 +292,64 @@ export function garmentSurface(take){
 function intersectsSegmentBox(b,p,q){
    return Math.max(p.x,q.x)>=b.min.x&&Math.min(p.x,q.x)<=b.max.x&&Math.max(p.y,q.y)>=b.min.y&&Math.min(p.y,q.y)<=b.max.y&&Math.max(p.z,q.z)>=b.min.z&&Math.min(p.z,q.z)<=b.max.z;
 }
+// A scaled or rotated disk is a flat convex polygon. A box provides
+// conservative bounds, but its empty corners cannot support cloth.
+// Clip the swept vertex against the rendered rim and both face planes.
+function diskCollider(g,m,bounds){
+ const pos=g.getAttribute('position'),count=pos.count-2;
+ if(count<3||g.parameters?.thetaLength!==2*Math.PI)return;
+ const point=i=>V().fromBufferAttribute(pos,i).applyMatrix4(m);
+ const center=point(0),rim=Array.from({length:count},(_,i)=>point(i+1));
+ const normal=V().crossVectors(rim[0].clone().sub(center),rim[1].clone().sub(center)).normalize();
+ if(!normal.lengthSq())return;
+ const planes=[];
+ function add(n,p){planes.push({n,k:n.dot(p)+SKIN});}
+ add(normal,center);add(normal.clone().negate(),center);
+ for(let i=0;i<count;i++){
+   const a=rim[i],b=rim[(i+1)%count],n=V().subVectors(b,a).cross(normal).normalize();
+   if(!n.lengthSq()||n.dot(center)>=n.dot(a))return;
+   add(n,a);
+ }
+ // Rim padding along two tilted axes can exceed the axis-aligned margin.
+ const broad=bounds.clone();
+ for(let i=0;i<count;i++){
+   const a=planes[2+(i+count-1)%count].n,b=planes[2+i].n,d=1+a.dot(b);
+   if(d<=1e-12)return;
+   const corner=rim[i].clone().addScaledVector(a,SKIN/d).addScaledVector(b,SKIN/d);
+   broad.expandByPoint(corner.clone().addScaledVector(normal,SKIN));
+   broad.expandByPoint(corner.addScaledVector(normal,-SKIN));
+ }
+ return {bounds:broad,distance(p){
+   let d=-Infinity;
+   for(const {n,k} of planes)d=Math.max(d,n.dot(p)-k);
+   return d;
+ },project(p,old){
+   let start=-Infinity,end=Infinity,nearest=-Infinity,hit,side,inside=true;
+   for(const plane of planes){
+     const {n,k}=plane,from=n.dot(old)-k,to=n.dot(p)-k;
+     if(from>=0)inside=false;
+     if(to>nearest){nearest=to;side=plane;}
+     if(from>=0&&to>=0)return false;
+     if(from<0&&to<0)continue;
+     const t=from/(from-to);
+     if(from>=0){
+       // Both incident edges can be reached at the same instant.
+       // Their bisector avoids an arbitrary sideways kick at the vertex.
+       if(hit&&Math.abs(t-start)<1e-12){
+         const sum=hit.n.clone().add(n),length=sum.length();
+         if(length>1e-12)hit={n:sum.divideScalar(length),k:(hit.k+k)/length};
+       }else if(t>start){hit=plane;start=t;}
+     }
+     else end=Math.min(end,t);
+     if(start>=end)return false;
+   }
+   if(inside){if(nearest>=0)return false;hit=side;}
+   if(!hit)return false;
+   p.addScaledVector(hit.n,hit.k-hit.n.dot(p));
+   return true;
+ }};
+}
+
 // Capture bounds of actual authored components before material batching. An
 // empty space between table legs must stay empty. Boxes are in pivot space;
 // the moving root inverse includes pitch/yaw/roll and inherited placement.
@@ -301,7 +359,8 @@ export function authoredCollider(id,pivot,parts){
    const g=o.geometry;if(!g.boundingBox)g.computeBoundingBox();
    if(!g.boundingBox||g.boundingBox.isEmpty())return;
    const b=g.boundingBox.clone().applyMatrix4(m.multiplyMatrices(toRoot,o.matrixWorld));
-   const component=box(id,b.getCenter(V()).toArray(),b.getSize(V()).toArray());
+   const proxy=box(id,b.getCenter(V()).toArray(),b.getSize(V()).toArray());
+   const component=g.type==='CircleGeometry'?(diskCollider(g,m,proxy.bounds)??proxy):proxy;
    components.push(component);union.union(component.bounds);
  });
  if(!components.length)return null;
