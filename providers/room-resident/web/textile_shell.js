@@ -399,10 +399,10 @@ export function predictBending(s,dt,links,stiffness){
 // Gauss-Newton metric retains all material modes, their spatial
 // coupling, calibrated anisotropy and physical mass. It is a numerical
 // contact metric, not a new constitutive law or a penalty spring in cloth.
-export function implicitContactMetric(s,dt,{gradient=false}={}){
- const {m,r,inv}=s,C=r.membrane,rate=r.viscosity/dt,dt2=dt*dt,
+export function implicitContactMetric(s,dt,{gradient=false,quasistatic=false}={}){
+ const {m,r,inv}=s,C=r.membrane,rate=quasistatic?0:r.viscosity/dt,dt2=dt*dt,
    mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),axes=triple(),rho={stress:zeros(),diagonal:zeros()};
- for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=quasistatic?(a===1?9.81*dt2/inv[i]:0):(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
  function term(nodes,grads,tangent,stress){
    const idx=[],G=[];
    for(let j=0;j<nodes.length;j++)if(inv[nodes[j]])for(let axis=0;axis<3;axis++){

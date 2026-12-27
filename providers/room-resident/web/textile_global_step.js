@@ -5,7 +5,7 @@ import {assemblyManifold} from './textile_assembly_manifold.js';
 // post-projection is accepted merely because a different energy fell.
 import {Vector3} from 'three';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
-import {implicitContactMetric,implicitMaterialObjective} from './textile_shell.js';
+import {implicitContactMetric,implicitMaterialObjective,shellEnergy} from './textile_shell.js';
 import {implicitContactMetricSteps} from './textile_contact_metric.js';
 const V=(...x)=>new Vector3(...x);
 const point=materialAttachmentPoint;
@@ -13,8 +13,8 @@ function energyLink({a,b,h},stiffness){
  const gap=Math.max(0,point(a).distanceTo(b?point(b):h.goal)-(h.slack??0)),k=stiffness(h,b),x=Math.min(gap,(h.capacityN??Infinity)/k);
  return k*x*(gap-.5*x);
 }
-export function connectedMaterialMetric(shells,links,dt,stiffness){
- const offsets=new Map(),parts=[],total=shells.reduce((sum,s)=>{offsets.set(s.m,sum/3);const m=implicitContactMetric(s,dt,{gradient:true});parts.push({m,offset:sum});return sum+m.mass.length;},0);
+export function connectedMaterialMetric(shells,links,dt,stiffness,{quasistatic=false}={}){
+ const offsets=new Map(),parts=[],total=shells.reduce((sum,s)=>{offsets.set(s.m,sum/3);const m=implicitContactMetric(s,dt,{gradient:true,quasistatic});parts.push({m,offset:sum});return sum+m.mass.length;},0);
  const mass=new Float64Array(total),diag=new Float64Array(total),gradient=new Float64Array(total),terms=[];
  for(const {m,offset} of parts){mass.set(m.mass,offset);diag.set(m.diag,offset);gradient.set(m.gradient,offset);for(const t of m.terms)terms.push({...t,idx:t.idx.map(i=>i+offset)});}
  for(const {a,b,h} of links){
@@ -45,6 +45,10 @@ export function connectedMaterialMetric(shells,links,dt,stiffness){
    if(idx.length)terms.push({idx,G,tangent});
  }
  return {mass,diag,gradient,terms};
+}
+// Actual static potential, excluding kinetic and rate-dependent damping.
+export function connectedMaterialPotential(shells,links,dt,stiffness){
+ return shells.reduce((sum,s)=>{const e=shellEnergy(s,dt);return sum+e.membraneJ+e.bendingJ+e.gravityJ;},0)+links.reduce((sum,h)=>sum+energyLink(h,stiffness),0);
 }
 // Exact correction from current physical coordinates. A newly found
 // nonlinear contact row is mapped back to the same starting coordinates

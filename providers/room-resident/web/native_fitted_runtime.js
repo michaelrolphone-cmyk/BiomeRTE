@@ -1,3 +1,4 @@
+import {dressMaterialEquilibrium} from './textile_dressing_equilibrium.js';
 import {intrinsicMetricAudit} from './textile_metric_audit.js';
 import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
 import {intrinsicContactAudit,intrinsicContactGraph} from './textile_intrinsic_contact.js';
@@ -266,8 +267,10 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        }
        densePasses.push({intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,maxInsideM:contact.maxInsideM});
        if(contact.intersections||contact.inside||contact.ccd||contact.self||contact.selfProper)throw new FitGeometryError('Unresolved initial fitted material placement',{intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,densePasses});
+       const dressing=yield* dressMaterialEquilibrium(meshes.map(constraints),placement.links,dt,placement.stiffness,initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver});
+       sim.pairedFittedObserver?.({phase:'dressingEquilibrium',...dressing});
        for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
-       profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes,densePasses,initialDenseEnergy};
+       profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes,densePasses,initialDenseEnergy,dressing};
      }
      // A voluntary body anchor references the actual supported material, not
      // the invalid intersecting authored initialization before contact.
