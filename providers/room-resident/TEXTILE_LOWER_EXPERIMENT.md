@@ -314,3 +314,38 @@ calculation or inertia bug. Several additional nearly collinear transition
 triangles share the same issue. The correct path is actual conforming
 common seam and adjacent panel geometry, not a force or strain clamp,
 permanent anchoring, inflated mass, hidden triangles, or skipped time.
+
+## Common seam geometry repair: native qualification steps
+
+All following accepted states were checked by independent fresh endpoint
+and swept contact, with no body/proper/dense/material crossing and 258
+exact zero-slack joins. They are successive neutral Short states, not
+independent comparisons or a claim of a qualified production timestep.
+
+* Common continuous seam arc: 26 affected coordinate sites, maximum
+  accepted movement 0.02372 mm; actual potential 81.8009362→81.5259497 J,
+  maximum joined acceleration 4.94223e9→4.21103e9 m/s², fresh residual zero.
+* Propagating the arc into real incident fan: 28 additional interior
+  nodes, constrained accepted movement 0.000359 mm, 81.5259497→81.5220700 J,
+  maximum joined acceleration 4.20068e9 m/s². This isolated direct repair
+  was contact-limited.
+* Contact-compatible proposal from actual assembled material mass
+  norm (not altered physical masses): 23 discovered genuine witnesses,
+  54 reduced support nodes, native Schur residual 8.79 nm. Accepted
+  0.1075043 mm actual movement, 81.5220700→81.2443496 J, maximum joined
+  acceleration 3.9006955e9 m/s².
+* Exact source refinement lineage (original parent edge interpolation
+  on both welded sides): 56 real contact witnesses, two native Schur
+  solves; maximum actual accepted motion 0.01659 mm, 81.2443496→81.1711880 J,
+  maximum joined acceleration 3.8741414e9 m/s². The actual full
+  affine candidate was rejected; only the feasible measured part was
+  accepted, not the rejected geometry.
+
+New neutral tests preserve all reference points, true joined displacement
+and actual material contact eligibility, including a general intrinsic
+triangle candidate that restores a short reference altitude and shear
+without altering the actual metric. These candidates are ordered by the
+actual constitutive directional gradient; the native fixture is still
+qualifying the new triangle candidate, repeated contact relinearization
+and the full requested 1/30-second physical interval. Do not deploy
+the experimental fitted lower-garment runtime as a qualified replacement.

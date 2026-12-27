@@ -1,3 +1,4 @@
+import {seamArcDressingCandidates,intrinsicTriangleCandidates} from './textile_dressing_seam.js';
 import {dressMaterialEquilibrium} from './textile_dressing_equilibrium.js';
 import {intrinsicMetricAudit} from './textile_metric_audit.js';
 import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
@@ -298,7 +299,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          // No positive receipt here is not an assertion of feasibility.
          return rows.length?{rows,feasible:false,partialRejection:true}:null;
        };
-       const dressing=yield* dressMaterialEquilibrium(meshes.map(constraints),placement.links,dt,placement.stiffness,initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver,rejectOnly:rejectDressingTrial});
+       const dressing=yield* dressMaterialEquilibrium(meshes.map(constraints),placement.links,dt,placement.stiffness,initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver,rejectOnly:rejectDressingTrial,seamCandidates:()=>[...seamArcDressingCandidates(result.pair,meshes,material.thickness,placement.links),...intrinsicTriangleCandidates(meshes,material.thickness,placement.links)]});
        sim.pairedFittedObserver?.({phase:'dressingEquilibrium',...dressing});
        for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
        profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes,densePasses,initialDenseEnergy,dressing};
