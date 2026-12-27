@@ -389,3 +389,33 @@ neutral regression proves a swept-accepted but endpoint-invalid
 candidate is not admitted, and previous physical positions are preserved.
 The exact mixed live-compatible native repeated-frame qualification is
 running; do not treat this source milestone as production activation.
+
+## Fresh construction: actual local numerical handoff
+
+The no-checkpoint production Short entry genuinely descended from 93
+positive intrinsic thickness witnesses to 40, actual violation
+7.635677e-6 to 2.600600e-6 m², all physical/raw crossings zero.
+The next restricted portable contact patch consumed continuing CPU
+without another accepted state for minutes. This was a real physical
+initialization blocker, not a speed/FPS criterion. The local restricted
+patch now awaits the same existing native sparse Schur/multi-right-side
+metric used by the verified dynamic solver. Portable fallback retains
+the same objective; an opt-in construction-only fixed-dual merit test
+ends a numerically indistinguishable primal iteration, never changing
+the actual residual tolerance or default shared physical path.
+Native/portable contact-patch regression checks exact displacement.
+
+Actual restarted fresh enrolled fixture returns no checkpoint at any
+stage, recording accepted geometry only for evidence. It reproduced the
+first real descent and moved past the formerly nonproductive restriction,
+dispatching native matrices with actual residual/solve receipts. In
+particular the next local restricted patches were solved/returned with
+their actual reported residuals; no unsolved candidate is certified
+without the separate full swept and fresh static contact check.
+
+A distinct real HarborTankJeans structured entry reported 6,642 raw body
+intersections in its shared proposed article despite numerical success.
+The generic ownership guard now rejects that actual geometry, preserves
+prior native ownership/repair fallback, and never claims a shared
+garment from visual culling. Actual retest rejected with the same raw
+count and nativeSteps2/sharedSteps0. This is not a Jeans clipping fix.
