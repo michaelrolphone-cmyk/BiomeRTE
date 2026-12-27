@@ -47,9 +47,7 @@ function segmentDistance2(p,q,a,b){
  if(A>0&&C>0){const det=A*C-B*B;if(det>Number.EPSILON*A*C){const s=(B*E-C*D)/det,t=(A*E-B*D)/det;if(s>=0&&s<=1&&t>=0&&t<=1)values.push(at(s,t));}}
  values.push(at(0,C?clamp(E/C):0),at(1,C?clamp((E+B)/C):0),at(A?clamp(-D/A):0,0),at(A?clamp((B-D)/A):0,1));return Math.min(...values);
 }
-export function exteriorCorridor(body,p,end,clearance,query=kinematicTriangleQuery(body)){
- const bounds=new Box3().setFromPoints(body.p);
- if(bounds.containsPoint(end))return {clear:false,distanceM:0};
+export function materialPathClearance(body,p,end,clearance,query=kinematicTriangleQuery(body)){
  const range=new Box3().setFromPoints([p,end]).expandByScalar(clearance),tri=new Triangle(),q=V();
  let distance2=Infinity,count=0;
  query(range,ids=>{
@@ -59,6 +57,10 @@ export function exteriorCorridor(body,p,end,clearance,query=kinematicTriangleQue
  });
  return {clear:clearance===0?distance2>0:distance2>=clearance*clearance,distanceM:Math.sqrt(distance2),count};
 }
+export function exteriorCorridor(body,p,end,clearance,query=kinematicTriangleQuery(body)){
+ if(new Box3().setFromPoints(body.p).containsPoint(end))return {clear:false,distanceM:0};
+ return materialPathClearance(body,p,end,clearance,query);
+ }
 export function exteriorPathWitness(body,p,clearance,axis=null,query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p)){
  const directions=[new Vector3(0,-1,0)];if(axis?.lengthSq())directions.push(axis,axis.clone().negate());
  const span=bounds.getSize(V()).length()+p.distanceTo(bounds.getCenter(V()))+clearance;
@@ -135,9 +137,9 @@ export function signedContactPoint(body,q,orient,r,t=1,query=kinematicTriangleQu
  }
  return {signed,axis,closest,distanceM:Math.sqrt(best)};
 }
-export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy,{verifyExterior=false}={}){
+export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy,{verifyExterior=false,previousExterior=false}={}){
  const query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p),rows=[];
- let checked=0,inside=0,maxInsideM=0,uncertain=0,exteriorVerified=0,exteriorClearance=0;
+ let checked=0,inside=0,maxInsideM=0,uncertain=0,exteriorVerified=0,exteriorClearance=0,continuityVerified=0;
  for(const surface of surfaces)for(let i=0;i<surface.p.length;i++){
    const q=surface.p[i],candidate=occupancy(q);if(!(candidate>0))continue;checked++;
    const {signed,axis,closest,distanceM}=signedContactPoint(body,q,orient,Math.max(clearance,candidate*2),1,query,bounds);
@@ -148,7 +150,16 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
    // material radius. This is an exterior unilateral thickness contact,
    // not penetration into an open/mirrored body surface. Keep the real
    // clearance force, oriented by the exact closest feature.
-   if(verifyExterior&&closest&&exteriorPathWitness(body,q,0,axis,query,bounds)){
+   let continuousOutside=false;
+   if(previousExterior&&surface.prev?.[i]&&closest){
+     const prior=surface.prev[i],old=signedContactPoint(body,prior,orient,Math.max(clearance,candidate*2),1,query,bounds);
+     // The prior point must itself have an independently verified path
+     // to exterior. Then a continuous centerline path through the fixed
+     // actual body triangles cannot change its solid-side membership.
+     continuousOutside=exteriorPathWitness(body,prior,0,old.axis,query,bounds)&&materialPathClearance(body,prior,q,0,query).clear;
+     if(continuousOutside)continuityVerified++;
+   }
+   if(verifyExterior&&closest&&(continuousOutside||exteriorPathWitness(body,q,0,axis,query,bounds))){
      exteriorVerified++;
      if(distanceM<clearance){
        const outward=q.clone().sub(closest).normalize();if(!outward.lengthSq()){uncertain++;continue;}
@@ -161,7 +172,7 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
    const gradient=surface.gradient(surface.used[i],axis);
    if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,key:"inside:"+surface.id+":"+surface.used[i],sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
  }
- return {rows,inside,checked,maxInsideM,uncertain,exteriorVerified,exteriorClearance};
+ return {rows,inside,checked,maxInsideM,uncertain,exteriorVerified,exteriorClearance,continuityVerified};
 }
 
 // Independent actual geometric triangle crossing audit. A positive

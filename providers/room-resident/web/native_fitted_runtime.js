@@ -139,9 +139,9 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      bindExteriorContact(bodySurface,orient,(q,t)=>{
        const d=occupancy(q);return d>0&&Math.abs(posedSkinWinding(bodySurface,q,t))>.5&&(t!==1||!exteriorPathWitness(bodySurface,q,clearance));
      });
-     const materialFeasibility=()=>{
-       const dense=result.contactSurfaces(result.denseOutput()),a=staticMaterialContactRows(dense,bodySurface,clearance,orient),b=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true});
-       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,exteriorVerified:b.exteriorVerified,rows:a.rows.concat(b.rows)};
+     const materialFeasibility=(previousDense=null,previousExterior=false)=>{
+       const dense=result.contactSurfaces(previousDense??result.denseOutput()),a=staticMaterialContactRows(dense,bodySurface,clearance,orient),b=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true,previousExterior});
+       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,exteriorVerified:b.exteriorVerified,continuityVerified:b.continuityVerified,rows:a.rows.concat(b.rows)};
      };
      if(!initialized){
        profile.initialSupport=supportFittedConstruction(result,sim,supportRing,dt,bodySurface);
@@ -172,7 +172,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        const initialFeasibility=(nodes=null,travel=null)=>{
          const startPositions=travel?new Map(meshes.map(m=>[m,m.p.map(p=>p.clone())])):null;
          if(travel){let offset=0;for(const m of meshes)for(let i=0;i<m.p.length;i++){startPositions.get(m)[i].sub(V().fromArray(travel,3*offset));offset++;}}
-         const c=materialFeasibility();
+         const c=materialFeasibility(startPositions?result.denseOutput(startPositions):null,!!startPositions);
          // The first constructed state has no accepted motion yet.
          // Once its actual static geometry is clear, verify the same
          // continuous contact side/clearance that will be used in the
@@ -222,7 +222,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            }
          }
          const selfPositive=selfRows.filter(r=>r.depth>1e-8).length;
-         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
+         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,continuityVerified:c.continuityVerified,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
          return {...c,ccd:ccd.length,self:selfPositive,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfPositive&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
        };
        let contact=initialFeasibility();

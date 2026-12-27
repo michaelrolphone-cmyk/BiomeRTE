@@ -14,3 +14,9 @@ test('open reversed normal retains real exterior thickness contact, not false so
  const r=signedMaterialContactRows([surface],body,.01,(_,n)=>n,()=>.005,{verifyExterior:true});
  assert.equal(r.inside,0);assert.equal(r.exteriorClearance,1);assert.equal(r.rows.length,1);assert.ok(Math.abs(r.rows[0].depth-.005)<1e-15);assert.ok(r.rows[0].gradient.get(0).y>0);
 });
+import {materialPathClearance} from '../web/textile_static_contact.js';
+test('continuous exact body path proves unchanged exterior membership but blocks entry into closed solid',()=>{
+ const p=[V(0,0,0),V(1,0,0),V(0,1,0),V(0,0,1)],faces=[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],body={id:"tetra",p,prev:p,faces,material};
+ assert.equal(materialPathClearance(body,V(-.1,.1,.1),V(-.01,.1,.1),0).clear,true);
+ assert.equal(materialPathClearance(body,V(-.1,.1,.1),V(.1,.1,.1),0).clear,false);
+});

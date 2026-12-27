@@ -49,25 +49,31 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
      // increment; it never caps total movement or final clearance.
      return {movement,fraction:movement>depth&&depth>0?depth/movement:1};
    }
-   function predicted(direction,depth){
-     const {fraction}=trust(direction,depth);let violation=0;
+   function predictedAt(direction,fraction){
+     let violation=0;
      for(const row of state.rows){let d=row.depth;for(const [i,v] of row.gradient)d-=v.dot(V().fromArray(direction,3*i))*fraction;violation+=Math.max(0,d)**2;}
      return state.violation-violation;
    }
-   function lineSearch(direction,group,label,depth=state.max){
-     const startTrust=trust(direction,depth);let fraction=startTrust.fraction;
-     while(direction.some(v=>Math.abs(v*fraction)>tolerance)){
+   const predicted=(direction,depth)=>predictedAt(direction,trust(direction,depth).fraction);
+   function attemptAt(direction,group,label,startTrust,fraction){
+     if(direction.some(v=>Math.abs(v*fraction)>tolerance)){
        const travel=direction.map(v=>v*fraction);for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
        const c=assess(query(nodes,travel));trials++;
        const descent=c.violation<state.violation-Math.max(tolerance*tolerance,32*Number.EPSILON*state.violation);
        if(!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
          trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
-         state=c;accepted++;preferPatch=label==="coupled-patch"||fraction<1;
+         const expected=predictedAt(direction,fraction),actual=state.violation-c.violation;state=c;accepted++;preferPatch=label==="coupled-patch"||actual<expected;
          checkpoint?.({phase:"accepted",nodes,shells,links,state});return true;
        }
        trace?.({phase:"incrementalTrial",method:label,group,fraction,initialFraction:startTrust.fraction,requestedMaxM:startTrust.movement,trials,priority:c.priority,proper:c.proper,swept:c.swept,rows:c.rows.length,max:c.max,violation:c.violation});
-       for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);fraction*=.5;
+       for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);
      }
+     return false;
+   }
+   function lineSearch(direction,group,label,depth=state.max){
+     const startTrust=trust(direction,depth);
+     for(let fraction=startTrust.fraction;direction.some(v=>Math.abs(v*fraction)>tolerance);fraction*=.5)
+       if(attemptAt(direction,group,label,startTrust,fraction))return true;
      return false;
    }
    function groupDirection(group){
@@ -90,8 +96,16 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    }
    // The measured predicted residual decrease prioritizes local
    // candidates, but only actual nonlinear and swept evidence accepts.
-   candidates.sort((a,b)=>b.score-a.score);
-   for(const c of candidates)if(lineSearch(c.direction,c.count,c.label,c.depth)){advanced=true;break;}
+   const search=candidates.map(c=>{const startTrust=trust(c.direction,c.depth);return {...c,startTrust,fraction:startTrust.fraction};});
+   // Interleave actual trial fractions by predicted material descent.
+   // A rejected candidate no longer starves other feasible directions
+   // while it repeatedly halves toward a negligible motion.
+   while(search.length&&!advanced){
+     search.sort((a,b)=>b.score-a.score);const c=search.shift();
+     if(attemptAt(c.direction,c.count,c.label,c.startTrust,c.fraction)){advanced=true;break;}
+     c.fraction*=.5;
+     if(c.direction.some(v=>Math.abs(v*c.fraction)>tolerance)){c.score=predictedAt(c.direction,c.fraction);search.push(c);}
+   }
    if(!advanced)for(const c of candidates)if(c.group?.length>1){const m=Math.ceil(c.group.length/2);if(attempt(c.group.slice(0,m))||attempt(c.group.slice(m))){advanced=true;break;}}
    if(!advanced)break;
  }
