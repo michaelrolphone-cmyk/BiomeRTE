@@ -48,9 +48,16 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
          for(let i=0;i<3;i++)if(w[i])for(const [k,v] of surface.gradient(surface.used[face[i]],normal)){
            if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(v,w[i]);
          }
-         if(gradient.size)rows.push({gradient,depth,bodyNormalTravel:0});
+         if(gradient.size)rows.push({gradient,depth,bodyNormalTravel:0,sources:surface.it?face.filter((_,i)=>w[i]).map(i=>({it:surface.it,i:surface.used[i]})):[]});
        }
    });
  }
  return {intersections,rows};
+}
+
+// A physical coarse panel is a real control metric, with exact direct
+// nodal Jacobian. Initial material construction uses actual intersecting
+// coarse triangles with the same material-thickness contact law.
+export function coarseMaterialSurfaces(meshes){
+ let offset=0;return meshes.map(m=>{const first=offset;offset+=m.p.length;return {id:m.id,p:m.p,faces:m.faces,used:m.p.map((_,i)=>i),gradient:(i,n)=>new Map([[first+i,n.clone()]])};});
 }

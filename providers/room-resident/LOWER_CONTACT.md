@@ -365,3 +365,45 @@ ownership and common garment-local fit/axis/seam scaling are source
 only, not selected for operational release. Native static contact now
 reuses the same actual posed-body BVH with an independent exact
 triangle intersection test. 66 unit/regression tests pass.
+
+### Actual native fitted ownership and repeated contact interval
+
+Actual native anchor-off Short and Lime exposed the old initial raster
+nearest-exit projection injecting thousands of joules on a medial
+physical leg. Direct nearest reference body placement and smooth rigid
+body interpolation were also disqualified on the enrolled geometry;
+neither was selected. The native fitted entry preserves the actual
+starting material when valid, uses actual unilateral per-limb open
+material contour support at construction, and resolves real initial
+coarse triangle crossings with thickness-scale static contact instead of
+wrong-sided raster displacement. No persistent body anchor is added.
+
+Actual Short catalog material, anchor-off: native initial body
+crossings152, actual static coarse progression reaches zero, leg
+membrane0.902/0.948J before dynamics; one physical step accepted with
+zero residual work, independent raw zero crossings on every22,219 dense
+face. The legacy visual correction alone was unnecessarily deleting183
+valid faces. In the isolated mixed entry, suppressing that duplicate
+visual correction only on an actually physically verified owned
+surface preserves every22,219 face and exact four ray packets, total
+66,657 corners, with no body crossing.
+
+The next native interval initially injected24.52J because its single
+late dense contact found5,106 swept witnesses, max11.58mm. An actual
+positive-thickness static clearance audit showed only113 small initial
+contacts, max0.252mm, and negligible energy change; initial thickness
+was not the cause. Exact full-surface contact at each material sweep
+and real dense material feasibility within the local implicit element
+trial now converge. The local active set consists of actual witnessed
+dense addresses from the last exact full-surface query; the complete
+physical surface remains in every sweep's collision discovery. Actual
+two consecutive native Short frames independently retained all22,219
+raw and visible faces, zero body crossings and exact ray boundaries,
+legacy steps unchanged at2, shared steps1→2. Step two initial trial
++11.93J, actual 12-sweep retry accepted −0.148J, temporal retries zero,
+unresolved work zero. Final leg membranes0.443/0.163J and real waist/hem
+low. First full native diagnostic13.28s; second29.98s, of which membrane
+7.45s, bending13.82s, and contact7.72s across the attempted sweeps.
+Interactive performance is not qualified. Source-only native adapter
+and isolated mixed hook have not been selected on the live wardrobe.
+67 unit/regression tests pass.

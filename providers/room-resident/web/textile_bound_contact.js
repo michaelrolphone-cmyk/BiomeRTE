@@ -44,11 +44,12 @@ export function denseContactRows(meshes,body,chart,m,dt){
  const report=kinematicSurfaceContacts(meshes,s=>inv.get(s),body,dt,{collectOnly:true});
  const rows=[];
  for(const hit of report.witnesses){
-   const gradient=new Map();
+   const gradient=new Map(),sources=[];
    const add=(surface,ids,offset)=>{
      if(!surface.recipe&&!surface.gradient)return;
      for(let j=0;j<ids.length;j++){
        const w=hit.weights[offset+j];if(!w)continue;
+       if(surface.it)sources.push({it:surface.it,i:surface.used[ids[j]]});
        const jac=surface.gradient?surface.gradient(surface.used[ids[j]],hit.normal):boundContactGradient(surface.recipe,chart,surface.used[ids[j]],m.p,hit.normal);
        for(const [i,v] of jac){
          if(!gradient.has(i))gradient.set(i,V());gradient.get(i).addScaledVector(v,w);
@@ -56,7 +57,7 @@ export function denseContactRows(meshes,body,chart,m,dt){
      }
    };
    add(hit.a,hit.aIds,0);add(hit.b,hit.bIds,hit.aIds.length);
-   if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal)});
+   if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal),sources});
  }
  return rows;
 }

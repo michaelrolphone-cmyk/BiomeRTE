@@ -97,3 +97,11 @@ test('a static initial triangle crossing produces actual outward physical witnes
  const before=m.p.map(p=>p.clone());solveBoundContactRows(m,a.rows);
  assert.ok(m.p.some((p,i)=>p.y>before[i].y));assert.deepEqual(body.p[0],V(-.2,0,-.2));
 });
+test('coupled material contact is solved once inside each requested physical sweep, never again as a duplicate final correction',async()=>{
+ const {stepCloth}=await import('../web/textile_physics.js');
+ const m=authoredPiece('panel',PRESETS.cotton,[V(0,1,0),V(.02,1,0),V(0,1,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m,seen=[];
+ stepCloth([m],[],[],[],{dt:1/45,passes:3,adaptive:false,physicalContactEachSweep:true,physicalContact:(ms,h,from,to,stage)=>{seen.push(stage);return 0;}});
+ assert.deepEqual(seen,[{pass:0,final:false},{pass:1,final:false},{pass:2,final:true}]);
+ seen.length=0;stepCloth([m],[],[],[],{dt:1/45,passes:3,adaptive:false,physicalContact:(ms,h,from,to,stage)=>{seen.push(stage);return 0;}});
+ assert.deepEqual(seen,[{pass:2,final:true}]);
+});

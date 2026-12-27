@@ -128,7 +128,7 @@ export function boundarySeamAdjacency(links){
  return map;
 }
 
-function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact}={}){
+function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
@@ -166,7 +166,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
      shell.beginTrial=()=>{rows.length=0;};
      shell.projectTrial=projectors.length?(p,old,i)=>{
        for(const o of projectors){
-         trialBefore.copy(p);if(!o.projectTrial(p,old))continue;
+         trialBefore.copy(p);if(!o.projectTrial(p,old,m,i))continue;
          trialNormal.subVectors(p,trialBefore);const depth=trialNormal.length();
          if(depth<=1e-12)continue;
          rows.push({id:o.id,i,depth,normal:trialNormal.clone()});
@@ -242,9 +242,10 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
      }
      if(track)observe(track.get(m),m);
    }
+   if(physicalContact&&physicalContactEachSweep)workBoundJ+=physicalContact(meshes,dt,{pass,final:pass===passes-1})??0;
    if(profile)profile.contactMs+=performance.now()-beforeContacts;
  }
- if(physicalContact)workBoundJ+=physicalContact(meshes,dt)??0;
+ if(physicalContact&&!physicalContactEachSweep)workBoundJ+=physicalContact(meshes,dt,{pass:passes-1,final:true})??0;
  for(const m of meshes){
    const s=constraints(m);
    if(s.history)for(let i=0;i<m.p.length;i++){
@@ -291,7 +292,7 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact},track,restart=false){
+function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact,physicalContactEachSweep=false},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -317,7 +318,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)elastic.push({a,b,h,lambda:0});
  }
- const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContact:physicalContact?(ms,h)=>physicalContact(ms,h,from,to):undefined});
+ const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContactEachSweep,physicalContact:physicalContact?(ms,h,stage)=>physicalContact(ms,h,from,to,stage):undefined});
  function total(){
    let sum=0;
    for(const s of shells){
@@ -453,7 +454,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
        for(const s of shells)restore(s,'outer');
        try{
          const next=integrate(meshes,shapes,seams,handles,
-           {dt,passes,gravity,adaptive,preferIterations,profile,trace,physicalContact},track,true);
+           {dt,passes,gravity,adaptive,preferIterations,profile,trace,physicalContact,physicalContactEachSweep},track,true);
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
          return next;

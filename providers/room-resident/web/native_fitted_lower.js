@@ -248,6 +248,53 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    for(let j=4*(part.i+i-part.begin);j<4*(part.i+i-part.begin+1);j++)if(part.s.weights[j])accumulate(row,nativeGradient(part.start+part.s.ix[j],direction),part.s.weights[j]);
    return row;
  }
+ // Evaluate one exact virtual material address without rebuilding
+ // the dense mesh. A local implicit trial may substitute only its moved
+ // physical node, preserving the actual previous material point.
+ function rowValue(mesh,row,override){
+   const [a,b,c]=row.f.map(k=>override?.m===mesh&&override.i===k?override.p:mesh.p[k]),e=V().subVectors(b,a),q=V().subVectors(c,a);
+   return a.clone().multiplyScalar(row.weights[0]).addScaledVector(b,row.weights[1]).addScaledVector(c,row.weights[2]).addScaledVector(e,row.detail[0]).addScaledVector(q,row.detail[1]).addScaledVector(e.clone().cross(q).normalize(),row.detail[2]);
+ }
+ function nativeValue(i,override){
+   const b=bindings.get(i);if(!b)throw RangeError('Unbound authored fitted trim address');
+   if(b.side!=null)return rowValue(b.mesh,pair.dense[b.side].bindings.get(b.vertex),override);
+   if(b.section?.ring)return rowValue(b.mesh,b.section.ring.dense.bindings.get(b.vertex),override);
+   return (override?.m===b.mesh&&override.i===b.vertex?override.p:b.mesh.p[b.vertex]).clone();
+ }
+ function densePoint(it,i,override){
+   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&i>=ch.first&&i<ch.first+ch.p.length){const row=pair.dense[side].bindings.get(i-ch.first);if(!row)throw RangeError('Removed inner material has no contact address');return rowValue(pair.pieces[side].m,row,override);}
+   for(const a of remaining)if(a.ring?.part.mesh.it===it&&i>=a.ring.part.begin&&i<a.ring.part.begin+a.ring.part.count)return rowValue(a.m,a.ring.dense.bindings.get(i-a.ring.part.begin),override);
+   const recipe=recipes.get(it),part=recipe.parts.find(p=>i>=p.begin&&i<p.begin+p.count),q=recipe.reference[i].clone();
+   if(!part)throw RangeError('Missing fitted material section');
+   for(let j=4*(part.i+i-part.begin);j<4*(part.i+i-part.begin+1);j++)if(part.s.weights[j]){const native=part.start+part.s.ix[j];q.addScaledVector(nativeValue(native,override).sub(nativeInitial.get(native)),part.s.weights[j]);}
+   return q;
+ }
+ const globalNodes=meshes.flatMap(m=>m.p.map((_,i)=>({m,i})));
+ let influence=new Map(meshes.map(m=>[m,m.p.map(()=>[])]));
+ // The exact continuous sweep still queries every actual dense face.
+ // Its current contacts define the active constraints for the next
+ // expensive local element trial, just as a nonlinear active-set solve.
+ // Nonactive points are not dropped from physics or collision admission.
+ function activateContactRows(rows){
+   influence=new Map(meshes.map(m=>[m,m.p.map(()=>[])]));const active=new Map();
+   for(const row of rows)for(const ref of row.sources??[]){if(!active.has(ref.it))active.set(ref.it,new Set());active.get(ref.it).add(ref.i);}
+   for(const [it,indices] of active)for(const i of indices){
+     const support=new Set();
+     for(const axis of [V(1,0,0),V(0,1,0),V(0,0,1)])for(const k of gradient(it,i,axis).keys())support.add(k);
+     for(const k of support){const {m,i:node}=globalNodes[k];influence.get(m)[node].push({it,i});}
+   }
+ }
+ function projectDenseNode(m,i,p,old,skin){
+   const start=p.clone(),global=offsets.get(m)+i;
+   for(const ref of influence.get(m)[i]){
+     const q=densePoint(ref.it,ref.i),prev=densePoint(ref.it,ref.i,{m,i,p:old}),intended=q.clone();
+     if(!skin.project(q,prev,false))continue;
+     const delta=q.sub(intended),depth=delta.length();if(!(depth>1e-12))continue;
+     const g=gradient(ref.it,ref.i,delta.divideScalar(depth)).get(global),mass=g?.lengthSq()??0;
+     if(mass>1e-20)p.addScaledVector(g,depth/mass);
+   }
+   return !p.equals(start);
+ }
  function contactSurfaces(previous){
    return denseOutput().map(q=>{
      const r=recipes.get(q.it),old=previous.find(p=>p.it===q.it);
@@ -256,11 +303,56 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
      if(!surface){
        const used=[...new Set(q.faces)].sort((a,b)=>a-b),map=new Map(used.map((i,k)=>[i,k])),faces=[];
        for(let i=0;i<q.faces.length;i+=3)faces.push(q.faces.slice(i,i+3).map(k=>map.get(k)));
-       surface=r.contact={id:id+'/dense/'+q.it.id,material,p:used.map(()=>V()),prev:used.map(()=>V()),faces,used,gradient:(i,n)=>gradient(q.it,i,n)};
+       surface=r.contact={id:id+'/dense/'+q.it.id,it:q.it,material,p:used.map(()=>V()),prev:used.map(()=>V()),faces,used,gradient:(i,n)=>gradient(q.it,i,n)};
      }
      for(const [k,i] of surface.used.entries()){surface.p[k].copy(q.p[i]);surface.prev[k].copy(old.p[i]);}
      return surface;
    });
  }
- return {id,g,pair,pieces,meshes,seams,bindings,removed,remaining,evidence,nativePosition,original,recipes,denseOutput,contactSurfaces,gradient};
+ return {id,g,pair,pieces,meshes,seams,bindings,removed,remaining,evidence,nativePosition,original,recipes,denseOutput,contactSurfaces,gradient,densePoint,projectDenseNode,activateContactRows};
+}
+
+// Place real open lower material rows around their actual corresponding
+// limbs, then the independent closed waist around the combined support.
+// This is initial unilateral contact only, not a permanent correspondence.
+export function supportFittedConstruction(result,sim,supportRing,dt){
+ const {pair,remaining}=result,items=new Set(result.recipes.keys()),unit=.0024;
+ const surface=[[],[]];let offset=0;
+ for(const [it,n] of sim.fabric.base){
+   let first=0;
+   for(const [label,,count] of it.labels??[]){
+     const side=/^(?:Skin|Covered|Pelvic foundation|Foot contour)\.([LR])(?: upper)?$/.exec(label);
+     if(side)for(let i=first;i<first+count;i++){const k=12*(offset+i),B=sim.fabric.B;surface[side[1]==='L'?0:1].push([B[k],B[k+1],B[k+2]]);}
+     first+=count;
+   }offset+=n;
+ }
+ if(surface.some(s=>!s.length))return null;
+ const dense=pair.charts.map((ch,side)=>{
+   const m=pair.pieces[side].m,p=ch.p.map(v=>v.clone());
+   pair.dense[side].draw(m.p,(i,q)=>p[i].copy(q));
+   return p;
+ });
+ const score=pair.charts.map((ch,side)=>surface.map(points=>{
+   let total=0,n=0;
+   for(let r=0;r<=pair.sewn.split;r++){
+     const q=V();for(let c=0;c<ch.columns;c++)q.add(dense[side][r*ch.stride+c]);q.divideScalar(ch.columns*unit);
+     let y=Infinity,d=Infinity;for(const p of points){const h=Math.abs(p[1]-q.y),x=(p[0]-q.x)**2+(p[2]-q.z)**2;if(h<y){y=h;d=x;}else if(h===y)d=Math.min(d,x);}
+     total+=d;n++;
+   }return total/n;
+ }));
+ const association=score[0][0]+score[1][1]<=score[0][1]+score[1][0]?[1,2]:[2,1],world={...sim,list:sim.list.filter(it=>!items.has(it))};
+ const layer=[];
+ for(const [side,ch] of pair.charts.entries()){
+   const piece=pair.pieces[side],m=piece.m,p=Float64Array.from(dense[side].flatMap(v=>v.clone().divideScalar(unit).toArray())),rest=Float64Array.from(ch.p.flatMap(v=>v.clone().divideScalar(unit).toArray())),velocity=new Float64Array(p.length);
+   supportRing(world,p,velocity,rest,(r,c)=>3*(r*ch.stride+c),pair.sewn.split+1,ch.columns,0,m.material.thickness/unit,true,association[side]);
+   for(const [i,k] of pair.coarse[side].sites.entries())if(Math.floor(k/ch.stride)<=pair.sewn.split){m.p[i].fromArray(p,3*k).multiplyScalar(unit);m.prev[i].copy(m.p[i]);}
+   const samples=[];pair.dense[side].draw(m.p,(i,q)=>samples.push(...q.clone().divideScalar(unit).toArray()));
+   layer.push({...ch.it,garmentSupport:Float64Array.from(samples)});
+ }
+ for(const a of remaining)if(a.ring){
+   const m=a.m,{physicalRows,physicalColumns}=a.ring.coarse,p=Float64Array.from(m.p.flatMap(v=>v.clone().divideScalar(unit).toArray())),rest=Float64Array.from(m.referenceP.flatMap(v=>v.clone().divideScalar(unit).toArray())),velocity=new Float64Array(p.length);
+   supportRing({...world,list:[...world.list,...layer]},p,velocity,rest,(r,c)=>3*(r*physicalColumns+c),physicalRows,physicalColumns,0,m.material.thickness/unit,true);
+   for(let i=0;i<m.p.length;i++){m.p[i].fromArray(p,3*i).multiplyScalar(unit);m.prev[i].copy(m.p[i]);}
+ }
+ return {association,rows:pair.sewn.split+1};
 }
