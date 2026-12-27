@@ -163,15 +163,18 @@ class MobileStream(unittest.TestCase):
   plane.setPointerCapture=id=>held.add(id);
   plane.hasPointerCapture=id=>held.has(id);
   plane.releasePointerCapture=id=>held.delete(id);
+  // The fixture has no real renderer: continuously publish varied JPEGs just as a live renderer does.
+  let running=true;
+  const pump=(async()=>{let n=0;while(running){ctx.fillStyle=n++%2?'#002000':'#001000';ctx.fillRect(0,0,36,60);await test('fresh',await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg')));await new Promise(resolve=>setTimeout(resolve,80));}})();
   for(const pointerType of ['touch','mouse']){
     skin.click();
-    await until(()=>!plane.hidden && plane.getAttribute('aria-busy')==='false','Dermis tool not ready');
+    await until(()=>!plane.hidden && plane.getAttribute('aria-busy')==='false','Dermis tool not ready: '+plane.hidden+' '+plane.getAttribute('aria-busy')+' '+document.querySelector('#fabric-status').textContent);
     const rect=plane.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
     const pointer=(type,py)=>plane.dispatchEvent(new PointerEvent(type,{
       pointerId:31,pointerType,isPrimary:true,clientX:x,clientY:py,bubbles:true,cancelable:true,button:0}));
     pointer('pointerdown',y);
     await test('dermis-start','');
-    await until(()=>pin.classList.contains('held'),'Missing real grip acknowledgement');
+    await until(()=>pin.classList.contains('held'),'Missing real grip acknowledgement: '+document.querySelector('#fabric-status').textContent);
     pointer('pointermove',y-20);
     await test('dermis-pull','');
     await until(()=>document.querySelector('#fabric-status').textContent.includes('+2.4 mm'),'Missing pull measurement');
@@ -187,6 +190,7 @@ class MobileStream(unittest.TestCase):
   detail.click();await test('contrast-on','');
   check(detail.getAttribute('aria-pressed')==='true','Missing contrast control state');
   detail.click();await test('contrast-off','');
+  running=false;await pump;
 """ + anchor)
         if switch:
             anchor = b"  Object.defineProperty(document,'hidden'"
@@ -202,6 +206,7 @@ class MobileStream(unittest.TestCase):
   check(!image.hidden,'split lost frame');
 """ + anchor)
         page = owner_page().replace(b'</body>',probe+b'</body>')
+        if dermis:page=page.replace(b'<head>',b'<head><script>Object.defineProperty(window,"RTCPeerConnection",{value:undefined});Object.defineProperty(window,"VideoDecoder",{value:undefined});</script>',1)
         bundle = patch.object(server,'owner_page',return_value=page)
         bundle.start()
         self.addCleanup(bundle.stop)
@@ -259,7 +264,7 @@ class MobileStream(unittest.TestCase):
                                 commands=resident.fabric
                                 start=commands[0] if commands else {}
                                 end=commands[-1] if commands else {}
-                                ok=start.get('tool')=='dermis' and (op=='dermis-start' or
+                                ok=start.get('tool')=='dermis' and (op=='dermis-start' and end.get('phase')!='end' and not resident.fabric_hit or
                                     op=='dermis-pull' and end.get('phase')=='move' and end['y']>start['y'] or
                                     op=='dermis-push' and end.get('phase')=='move' and end['y']<start['y'] or
                                     op=='dermis-end' and end.get('phase')=='end')
@@ -288,7 +293,7 @@ class MobileStream(unittest.TestCase):
                                 if op=='pole':pole_pitch[0]=demand['pitch']
                                 camera = resident.camera_for(demand['id'])
                                 camera.accept_observer(demand['id'],resident.world.s['roomRevision'],'',
-                                                       body,json.dumps(server.camera_pose(demand)))
+                                                       body,json.dumps(server.camera_pose(demand)),resident.fitting() if dermis else None)
                                 break
                         time.sleep(.025)
                     else:
