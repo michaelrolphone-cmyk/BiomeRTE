@@ -3,10 +3,11 @@
 // are evaluated on the same material coordinates. No independent
 // post-projection is accepted merely because a different energy fell.
 import {Vector3} from 'three';
+import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
 import {implicitContactMetric,implicitMaterialObjective} from './textile_shell.js';
 import {implicitContactMetricSteps} from './textile_contact_metric.js';
 const V=(...x)=>new Vector3(...x);
-const point=(b)=>b.f.reduce((v,i,j)=>v.addScaledVector(b.m.p[i],b.w[j]),V());
+const point=materialAttachmentPoint;
 function energyLink({a,b,h},stiffness){
  const gap=Math.max(0,point(a).distanceTo(b?point(b):h.goal)-(h.slack??0)),k=stiffness(h,b),x=Math.min(gap,(h.capacityN??Infinity)/k);
  return k*x*(gap-.5*x);
@@ -21,15 +22,19 @@ export function connectedMaterialMetric(shells,links,dt,stiffness){
    const n=d.divideScalar(len),force=Math.min(k*gap,h.capacityN??Infinity),radial=force<k*gap?0:k,transverse=force/len;
    const tangent=Array.from({length:3},(_,i)=>Array.from({length:3},(_,j)=>dt*dt*(transverse*(i===j?1:0)+(radial-transverse)*n.getComponent(i)*n.getComponent(j))));
    const coeff=new Map();
-   for(const [p,sign] of [[a,1],[b,-1]])if(p)for(let j=0;j<p.f.length;j++){
-     const i=offsets.get(p.m)+p.f[j];coeff.set(i,(coeff.get(i)??0)+sign*p.w[j]);
+   for(const [p,sign] of [[a,1],[b,-1]])if(p)for(let axis=0;axis<3;axis++){
+     const dir=V().setComponent(axis,1);
+     for(const [i,v] of materialAttachmentGradient(p,dir))for(let coordinate=0;coordinate<3;coordinate++){
+       const k=3*(offsets.get(p.m)+i)+coordinate,w=v.getComponent(coordinate)*sign;
+       if(!w||!Number.isFinite(mass[k]))continue;
+       if(!coeff.has(k))coeff.set(k,[0,0,0]);coeff.get(k)[axis]+=w;
+     }
    }
    const idx=[],G=[];
-   for(const [i,w] of coeff)for(let axis=0;axis<3;axis++){
-     const k=3*i+axis;if(!w||!Number.isFinite(mass[k]))continue;
-     const v=[0,0,0];v[axis]=w;idx.push(k);G.push(v);
-     gradient[k]+=dt*dt*force*w*n.getComponent(axis);
-     diag[k]+=w*w*tangent[axis][axis];
+   for(const [k,v] of coeff){
+     idx.push(k);G.push(v);
+     gradient[k]+=dt*dt*force*v.reduce((sum,w,i)=>sum+w*n.getComponent(i),0);
+     let value=0;for(let i=0;i<3;i++)for(let j=0;j<3;j++)value+=v[i]*tangent[i][j]*v[j];diag[k]+=value;
    }
    if(idx.length)terms.push({idx,G,tangent});
  }

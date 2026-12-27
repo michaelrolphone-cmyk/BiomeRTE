@@ -1,3 +1,4 @@
+import {materialSample} from './textile_attachment_geometry.js';
 // Material adapters for the enrolled garment patterns. Keep the exact
 // particle count, sewing indices and dense render bindings. Metres are
 // used everywhere except when reading or writing the private rig buffers.
@@ -578,14 +579,15 @@ export function reconstructPairedFitted(g,material,{identity='fitted',position=(
    });
    const dense=coarse.map((c,side)=>bindSewnChart(sewn.panels[side],pair[side].p,c));
    const binding=(edge,side)=>{
-     const weights=new Map();
+     const weights=new Map(),samples=[];
      for(let j=0;j<edge.f.length;j++){
        const row=dense[side].bindings.get(edge.f[j]);
        if(!row)throw RangeError('Unbound authored seam');
+       if(edge.w[j])samples.push(materialSample(row,edge.w[j]));
        for(let k=0;k<row.f.length;k++)if(row.weights[k]>32*Number.EPSILON)weights.set(row.f[k],(weights.get(row.f[k])??0)+row.weights[k]*edge.w[j]);
      }
      const f=[...weights.keys()],sum=[...weights.values()].reduce((x,y)=>x+y,0);
-     return {id:pieces[side].m.id,binding:{f,w:f.map(i=>weights.get(i)/sum)}};
+     return {id:pieces[side].m.id,binding:{f,w:f.map(i=>weights.get(i)/sum),samples}};
    };
    const seams=sewn.seam.map(([x,y])=>({a:binding(x,0),b:binding(y,1),slack:0,boundaryJoin:true}));
    result.push({charts:pair,sewn,coarse,pieces,dense,seams,sourceJoins:pairs});

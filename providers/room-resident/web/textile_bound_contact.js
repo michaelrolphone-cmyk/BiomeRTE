@@ -3,6 +3,7 @@
 // shell, including its authored tangent and normal detail. Move the
 // physical nodes, never the independent render vertex.
 import {Vector3} from 'three';
+import {faceMaterialGradient} from './textile_attachment_geometry.js';
 import {constraints} from './textile_physics.js';
 import {kinematicSurfaceContacts} from './textile_contact.js';
 import {transferStructuredTrim,structuredTrimBinding} from './wardrobe_textiles.js';
@@ -15,17 +16,8 @@ export function boundContactGradient(recipe,chart,vertex,positions,direction){
  if(!row)return new Map();
  return materialPointGradient(row,positions,direction);
 }
-export function materialPointGradient(row,positions,direction){
- const {f,weights,detail}=row,[a,b,c]=f.map(i=>positions[i]);
- const e=V().subVectors(b,a),q=V().subVectors(c,a),cross=V().crossVectors(e,q),length=cross.length();
- const g=[weights[0]-detail[0]-detail[1],weights[1]+detail[0],weights[2]+detail[1]].map(w=>direction.clone().multiplyScalar(w));
- if(length>0&&detail[2]){
-   const n=cross.divideScalar(length),v=direction.clone().addScaledVector(n,-n.dot(direction)).multiplyScalar(detail[2]/length);
-   const db=V().crossVectors(q,v),dc=V().crossVectors(v,e);
-   g[1].add(db);g[2].add(dc);g[0].sub(db).sub(dc);
- }
- return new Map(f.map((i,k)=>[i,g[k]]));
-}
+export const materialPointGradient=faceMaterialGradient;
+
 export function structuredDenseSurface(recipe,chart,m,sourcePose,previous){
  const values=recipe.originalDense.slice(),write=(i,p)=>p.toArray(values,3*i);
  transferStructuredTrim(recipe.dense,recipe.nativePart,chart,m.p,sourcePose,recipe.originalDense,write);

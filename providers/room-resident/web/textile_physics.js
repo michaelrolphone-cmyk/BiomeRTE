@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
+import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
 import {H,interpolateCapsules} from './room_fabric.js';
 import {makeShell,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 import {softContacts,projectCapsules} from './textile_contact.js';
@@ -10,18 +11,20 @@ export function constraints(m){
  return cache.get(m);
 }
 export function invalidate(m){cache.delete(m);}
-function compliance({m,f,w}){
- const {inv}=constraints(m);return f.reduce((s,k,i)=>s+w[i]*w[i]*inv[k],0);
+function compliance(point,direction){
+ const {inv}=constraints(point.m);let value=0;
+ for(const [i,v] of materialAttachmentGradient(point,direction))value+=v.lengthSq()*inv[i];return value;
 }
-function displace({m,f,w},delta,k){
- const {inv}=constraints(m);f.forEach((j,i)=>m.p[j].addScaledVector(delta,k*w[i]*inv[j]));
+function displace(point,direction,k){
+ const {m}=point,{inv}=constraints(m);
+ for(const [i,v] of materialAttachmentGradient(point,direction))m.p[i].addScaledVector(v,k*inv[i]);
 }
 // Tension-only link. Reset multipliers once per physical step. A hand's
 // maximum traction limits transmitted load and allows slip.
 const stiffness=(h,b)=>h.stiffnessNPerM??(b?850:3000);
 function elasticWork(link){
  const {a,b,h}=link;
- const dist=blend(a.m,a.f,a.w).distanceTo(b?blend(b.m,b.f,b.w):h.goal);
+ const dist=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
  const x=Math.max(0,dist-(h.slack??0)),k=stiffness(h,b);
  const elastic=Math.min(x,(h.capacityN??Infinity)/k);
  // Integral of the tensile force, including the constant slip limit.
@@ -29,13 +32,14 @@ function elasticWork(link){
 }
 function connect(link,dt){
  const {a,b,h}=link;
- const d=(b?blend(b.m,b.f,b.w):h.goal.clone()).sub(blend(a.m,a.f,a.w));
+ const d=(b?materialAttachmentPoint(b):h.goal.clone()).sub(materialAttachmentPoint(a));
  const len=d.length(),gap=len-(h.slack??0);
  if(len<1e-12)return;
+ d.divideScalar(len);
  const alpha=1/(dt*dt*stiffness(h,b));
- const dl=(gap-alpha*link.lambda)/(compliance(a)+(b?compliance(b):0)+alpha);
+ const dl=(gap-alpha*link.lambda)/(compliance(a,d)+(b?compliance(b,d):0)+alpha);
  const next=Math.min((h.capacityN??Infinity)*dt*dt,Math.max(0,link.lambda+dl));
- const scale=(next-link.lambda)/len;
+ const scale=next-link.lambda;
  displace(a,d,scale);if(b)displace(b,d,-scale);
  link.lambda=next;
 }
@@ -74,11 +78,12 @@ export function binding(meshes,point){
  // exact material weights. Saved workshop links always use their UVs,
  // which survive subdivision and cuts.
  if(m&&point.binding&&point.uv==null){
-   const {f,w}=point.binding;
+   const {f,w,samples}=point.binding;
    if(!f?.length||w?.length!==f.length||f.some(i=>!Number.isInteger(i)||!m.p[i])||
       w.some(k=>!Number.isFinite(k)||k<0)||Math.abs(w.reduce((a,b)=>a+b,0)-1)>1e-7)
      throw RangeError('Invalid material binding');
-   return {m,f,w,p:blend(m,f,w)};
+   if(samples&&(!Array.isArray(samples)||!samples.length||Math.abs(samples.reduce((a,b)=>a+b.weight,0)-1)>1e-7||samples.some(row=>!Number.isFinite(row.weight)||row.weight<0||row.f.length!==3||row.weights.length!==3||row.detail.length!==3||row.f.some(i=>!Number.isInteger(i)||!m.p[i])||row.weights.some(x=>!Number.isFinite(x))||row.detail.some(x=>!Number.isFinite(x)))))throw RangeError('Invalid material attachment sample');
+   const result={m,f,w,samples};result.p=materialAttachmentPoint(result);return result;
  }
  return m&&locate(m,point.uv,point.near&&V(...point.near));
 }
@@ -263,7 +268,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    endShell(s,dt);
  }
  for(const {a,b,h,lambda} of links){
-   const length=blend(a.m,a.f,a.w).distanceTo(b?blend(b.m,b.f,b.w):h.goal);
+   const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
    h.forceEstimateN=lambda/(dt*dt);
    if(b)h.strain=Math.max(0,length-h.slack);
    else h.slipM=length;

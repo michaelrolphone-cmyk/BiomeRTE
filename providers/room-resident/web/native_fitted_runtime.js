@@ -3,6 +3,7 @@
 // transfer path. The installed article is selected only for construction
 // that has a complete physical material/seam representation.
 import {Box3,Vector3} from 'three';
+import {materialAttachmentPoint} from './textile_attachment_geometry.js';
 import {fittedLowerConstruction,supportFittedConstruction} from './native_fitted_lower.js';
 import {constraints,invalidate,stepCloth} from './textile_physics.js';
 import {shellEnergy} from './textile_shell.js';
@@ -12,7 +13,7 @@ import {posedBodySurface} from './textile_kinematic_surface.js';
 import {denseContactRows,solveMaterialContactRows} from './textile_bound_contact.js';
 import {staticMaterialContactRows,coarseMaterialSurfaces} from './textile_static_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x),same=(a,b)=>a.every((x,i)=>x===b[i]);
-const point=(a,positions)=>a.binding.f.reduce((q,i,k)=>q.addScaledVector(positions[i],a.binding.w[k]),V());
+const point=(a,positions)=>materialAttachmentPoint(a.binding,positions);
 export function fittedMetric(result){
  const all=result.pieces.flatMap(a=>a.base),bounds=new Box3().setFromPoints(all),center=bounds.getCenter(V());center.y=bounds.max.y;
  const original=new Map(result.pieces.map(a=>[a.m.id,a.base])),links=result.seams.map(h=>({h,slack:h.slack,delta:point(h.a,original.get(h.a.id)).sub(point(h.b,original.get(h.b.id)))}));

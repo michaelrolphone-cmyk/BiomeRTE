@@ -1,3 +1,4 @@
+import {materialSample} from './textile_attachment_geometry.js';
 // Import a fitted native sewn branch into actual paired shell panels and
 // preserve the independent authored waist and its explicit material ties.
 // No garment name, fixed leg chart pitch, or inferred anatomical seam.
@@ -83,7 +84,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
      if(i<0||i>=ch.p.length){trimSites.add(k);continue;}
      const row=pair.dense[side].bindings.get(i),native=part.start+k;
      if(!row){removed.add(native);continue;}
-     bindings.set(native,{point:{id:m.id,binding:{f:row.f.slice(),w:row.weights.slice()}},mesh:m,side,vertex:i});
+     bindings.set(native,{point:{id:m.id,binding:{f:row.f.slice(),w:row.weights.slice(),samples:[materialSample(row)]}},mesh:m,side,vertex:i});
    }
    if(trimSites.size){
      // Native source sections may include a separately authored cuff or
@@ -107,7 +108,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    if(a.ring){
      const vertex=a.ring.part.s.sites[i],row=a.ring.dense.bindings.get(vertex);
      if(!row)throw RangeError('Unbound authored ring vertex');
-     bindings.set(a.first+i,{point:{id:a.m.id,binding:{f:row.f.slice(),w:row.weights.slice()}},mesh:a.m,side:null,vertex,section:a});
+     bindings.set(a.first+i,{point:{id:a.m.id,binding:{f:row.f.slice(),w:row.weights.slice(),samples:[materialSample(row)]}},mesh:a.m,side:null,vertex,section:a});
    }else bindings.set(a.first+i,{point:point(a.m,i),mesh:a.m,side:null,vertex:i});
  }
  const meshes=pieces.map(a=>a.m),seams=pair.seams.concat(trimSeams),evidence={trimEvidence,waistAttachment:[],nativeTies:0,occludedInteriorTies:0,retainedBySection:remaining.map(a=>({first:a.first,n:a.n})),replacedLegTies:0};
@@ -145,13 +146,13 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
      const side=pair.charts.findIndex(c=>c.part.start===part.start),ch=pair.charts[side];
      const row=part===ch.part?pair.dense[side].bindings.get(v-ch.first):null;
      if(!row)return null;
-     return {id:pair.pieces[side].m.id,binding:{f:row.f.slice(),w:row.weights.slice()}};
+     return {id:pair.pieces[side].m.id,binding:{f:row.f.slice(),w:row.weights.slice(),samples:[materialSample(row)]}};
    }
    const section=remaining.find(a=>a.first===part.start),m=section?.m;
    if(!m)return null;
    if(section.ring){
      const row=section.ring.dense.bindings.get(part.i+v-part.begin);
-     return row?{id:m.id,binding:{f:row.f.slice(),w:row.weights.slice()}}:null;
+     return row?{id:m.id,binding:{f:row.f.slice(),w:row.weights.slice(),samples:[materialSample(row)]}}:null;
    }
    const at=4*(part.i+v-part.begin),f=Array.from(part.s.ix.slice(at,at+4)),w=Array.from(part.s.weights.slice(at,at+4)),sum=w.reduce((a,b)=>a+b,0);
    return sum?{id:m.id,binding:{f,w:w.map(q=>q/sum)}}:null;
