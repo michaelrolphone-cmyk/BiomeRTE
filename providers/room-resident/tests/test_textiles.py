@@ -158,6 +158,23 @@ console.log(JSON.stringify(shop.snapshot()));
         with self.assertRaises(ValueError):textiles.plan(s,move)
         self.assertEqual(textiles.plan(s,dict(move,hand='left'))[1]['start'],cmd['goal'])
 
+    def test_fit_an_assembly_before_wearing_and_preserve_clipped_stock(self):
+        self.render(True)
+        stock=self.s['textiles'];a,b=stock['pieces']
+        c=deepcopy(b);c['id']='third';stock['pieces'].append(c)
+        def join(kind,x,y):return dict(kind=kind,a={'id':x['id']},b={'id':y['id']})
+        stock['seams']=[join('stitch',b,a),join('clip',a,c)]
+        self.assertEqual(textiles.wardrobe(stock)[a['id']]['pieces'],sorted([a['id'],b['id']]))
+        textiles.supply(self.s,dict(kind='fit',assembly=True,id=b['id'],width=.9,length=1.8,depth=1.1,anchoring=False))
+        aa,bb,cc=self.s['textiles']['pieces']
+        self.assertEqual(aa['fit'],bb['fit'])
+        self.assertEqual(bb['fit']['length'],1.8)
+        self.assertFalse(bb['fit']['anchoring'])
+        self.assertNotIn('fit',cc)
+        self.assertEqual(aa['p'],a['p'])
+        self.assertEqual(bb['material'],b['material'])
+        self.assertEqual(stock['seams'],self.s['textiles']['seams'])
+
     def test_stitches_group_wardrobe_and_clips_do_not(self):
         self.render(True)
         stock=self.s['textiles'];a,b=stock['pieces']

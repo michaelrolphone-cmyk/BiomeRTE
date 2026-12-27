@@ -454,6 +454,15 @@ export function stepCloth(meshes,shapes,seams,handles,options={}){
  }
 }
 
+// The endpoint of the last accepted subinterval encodes velocity. It
+// is not the start of a render-frame sweep. In particular, extrapolating
+// the final velocity across the entire frame misses a reversal at impact.
+export function sweepStart(m,i,out){
+ if(m.worldStart)return out.copy(m.worldStart[i]);
+ const outer=cache.get(m)?.checkpoints?.outer;
+ return outer?out.fromArray(outer,i*6):out.copy(m.prev[i]);
+}
+
 // Couple the articulated rig clock to the room clock. A mesh must only
 // receive gravity and its internal elastic update once per time interval.
 // Pass world-space sweeps, keeping actual inertial mass on both sides.
@@ -462,6 +471,7 @@ export function sweptBounds(m,dt=0){
  for(let i=0;i<m.p.length;i++){
    const p=m.p[i],last=m.prev[i];
    box.expandByPoint(p);box.expandByPoint(last);
+   if(!dt)box.expandByPoint(sweepStart(m,i,v));
    if(dt){
      v.subVectors(p,last).multiplyScalar(dt/(m.stepSeconds||dt)).add(p);
      box.expandByPoint(v);v.y-=9.81*dt*dt;box.expandByPoint(v);
@@ -483,7 +493,7 @@ export function coupleSurfaces(room,rig,dt=H){
  }));
  for(const {m,seconds,prev} of state){
    m.contacts??={};
-   if(seconds!==dt)m.prev=m.p.map((p,i)=>p.clone().lerp(prev[i],dt/seconds));
+   m.prev=m.p.map((_,i)=>sweepStart(m,i,V()));
  }
  let report;
  try{

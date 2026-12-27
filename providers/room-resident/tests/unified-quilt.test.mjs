@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {Group} from 'three';
+import {Group,Vector3} from 'three';
+import {projectCapsules} from '../web/textile_contact.js';
 import catalog from '../web/objects.json' with {type:'json'};
-import {Sheet,initialSheet,H,collisionShapes,quiltController,saveDynamics,quant,vectors} from '../web/room_fabric.js';
+import {Sheet,initialSheet,H,capsule,collisionShapes,quiltController,saveDynamics,quant,vectors} from '../web/room_fabric.js';
 import {binding,constraints,stepCloth} from '../web/textile_physics.js';
 import {shellEnergy} from '../web/textile_shell.js';
 import {mass} from '../web/textile_mesh.js';
@@ -91,4 +92,34 @@ test('standalone pad sweep, article contacts and rejection stay visible without 
  assert.equal(q.mechanics.unresolvedJ,1);
  assert.equal(q.outcome,'lost-contact');
  assert.equal(q.grip,null);
+});
+
+test('swept capsule endpoints match individual sphere sweeps at either end of a long rail',()=>{
+ const v=(x,y,z)=>new Vector3(x,y,z),source=new Sheet();
+ const make=()=>({
+   id:'patch',material:source.material,
+   p:[v(-.2,0,-.2),v(.2,0,-.2),v(0,0,.4)],
+   prev:[v(-.2,0,-.2),v(.2,0,-.2),v(0,0,.4)],
+   faces:[[0,1,2]],contacts:{},contactNodes:{}
+ });
+ for(const reversed of [false,true]){
+   // The first endpoint traverses the triangle interior. The axis
+   // extends along the normal, so no edge can reach the capsule.
+   const a=v(0,.12,0),old=v(0,-.12,0),far=v(0,-2,0);
+   const rod=reversed?capsule('probe',far,a,.01,far,old):capsule('probe',a,far,.01,old,far);
+   const sphere=capsule('probe',a,a,.01,old,old),x=make(),y=make();
+   const run=(m,shape)=>projectCapsules(m,[shape],[1,1,1],H);
+   const ref=run(x,sphere);
+   assert.equal(ref.vertexFace,1);
+   assert.deepEqual(run(y,rod),ref);
+   assert.deepEqual(y.p,x.p);
+   assert.deepEqual(y.contactNodes,x.contactNodes);
+   // The second endpoint was out of range at the initial tree refit.
+   // The preceding moving sphere now pushes the face into its sweep.
+   const second=capsule('other',far,a,.01),z=make();
+   const both=projectCapsules(z,[sphere,second],[1,1,1],H);
+   assert.equal(both.vertexFace,2);
+   assert.equal(z.contactNodes.other.size,3);
+   assert.ok(z.p.every(p=>Math.abs(p.y-.10)<1e-9));
+ }
 });

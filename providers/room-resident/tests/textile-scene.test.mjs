@@ -86,3 +86,15 @@ test('quilt and workshop share one clock, grip interpolation, CCD and measuremen
  assert.ok(Math.abs(mass(quilt)-v.massKg)<1e-12);
  assert.throws(()=>stepCloth([quilt],[],[],[{...hold,binding:{f:[-1],w:[1]}}]),/binding/);
 });
+test('coupling detects a complete crossing even if the final interval has zero velocity',()=>{
+ const a=make('cloth-3',.12),b=make('wardrobe/top',.10);
+ stepCloth([a],[],[],[],{gravity:0});
+ // Simulate an impact and rest at the end of this frame. Both velocity
+ // endpoints lie below the other layer. The frame began above it.
+ for(const p of [...a.p,...a.prev])p.y=.08;
+ a.stepSeconds=H/32;
+ const r=coupleSurfaces([a],[b]);
+ assert.ok(r?.vertexFace>0);
+ assert.ok(a.p[4].y>b.p[4].y);
+ assert.ok(Math.abs((a.p[4].y-a.prev[4].y)*32-(a.p[4].y-.08))<1e-12);
+});

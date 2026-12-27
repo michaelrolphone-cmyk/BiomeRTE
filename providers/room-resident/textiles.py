@@ -44,7 +44,12 @@ def supply(s,opts):
         item=lookup(stock['pieces'],opts.get('id'))
         fit={k:opts.get(k,1) for k in ('width','length','depth','scale')}
         if not item or not all(number(x) and x>0 for x in fit.values()):raise ValueError('Choose a piece and positive dimensions')
-        item['fit']=dict(fit,anchoring=opts.get('anchoring',True) is True)
+        members={item['id']}
+        if opts.get('assembly') is True:
+            members=next((a['pieces'] for a in wardrobe(stock).values() if item['id'] in a['pieces']),members)
+        for panel in stock['pieces']:
+            if panel['id'] in members:
+                panel['fit']=dict(fit,anchoring=opts.get('anchoring',True) is True)
         keys=[]
     elif kind=='material':
         item=lookup(stock['pieces'],opts.get('id'))
@@ -227,8 +232,10 @@ def wardrobe(stock):
         a,b=join['a']['id'],join['b']['id']
         neighbours[a].add(b);neighbours[b].add(a)
     articles={};seen=set()
-    for key,m in pieces.items():
-        if key in seen or not m.get('article'):continue
+    # Prefer the original article ID even if a stitch partner precedes
+    # it in inventory. New assemblies are available before first fitting.
+    for key,m in sorted(pieces.items(),key=lambda pair:not pair[1].get('article')):
+        if key in seen or not (m.get('article') or neighbours.get(key)):continue
         members=set();pending=[key]
         while pending:
             cur=pending.pop()
@@ -269,7 +276,7 @@ def observe(s):
             contactEstimate=m.get('contactEstimate'),
             edges=[dict(point=m['uv'][i],xyz=m['p'][i],shoulderMetres={k:round(math.dist(v,m['p'][i]),3) for k,v in arms.items()}) for i in dict.fromkeys(landmarks)]))
     return dict(units='Room XYZ and original material UV in metres. Only boundary samples shown. Shoulder distance is not proof of reach. Forces are solver estimates in N. Seam strain is extension in metres.',
-        pieces=entries,tools=q['tools'],holds=q['holds'],measured=q.get('observation'),events=q['events'][-5:],
+        pieces=entries,assemblies=[dict(id=k,pieces=a['pieces'],worn=a['worn']) for k,a in wardrobe(q).items()],tools=q['tools'],holds=q['holds'],measured=q.get('observation'),events=q['events'][-5:],
         joins=[{k:row[k] for k in ('id','kind','a','b','strain',*SEAM_FIELDS) if k in row} for row in q['seams']])
 
 def valid_estimate(row, *fields):

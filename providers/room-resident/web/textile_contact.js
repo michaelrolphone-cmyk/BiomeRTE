@@ -448,6 +448,15 @@ function candidates(o,kind,bounds){
  }
  return list;
 }
+// Reject a capsule endpoint only when the *current* swept triangle
+// lies entirely beyond its swept sphere. Projections earlier in this
+// pass can have moved a corner even after the broad-phase refit.
+function touchesEndpoint(m,f,p,q,r){
+ const a=m.p[f[0]],b=m.p[f[1]],c=m.p[f[2]],u=m.prev[f[0]],v=m.prev[f[1]],w=m.prev[f[2]];
+ return Math.min(p.x,q.x)-r<=Math.max(a.x,b.x,c.x,u.x,v.x,w.x)&&Math.max(p.x,q.x)+r>=Math.min(a.x,b.x,c.x,u.x,v.x,w.x)&&
+   Math.min(p.y,q.y)-r<=Math.max(a.y,b.y,c.y,u.y,v.y,w.y)&&Math.max(p.y,q.y)+r>=Math.min(a.y,b.y,c.y,u.y,v.y,w.y)&&
+   Math.min(p.z,q.z)-r<=Math.max(a.z,b.z,c.z,u.z,v.z,w.z)&&Math.max(p.z,q.z)+r>=Math.min(a.z,b.z,c.z,u.z,v.z,w.z);
+}
 // A capsule's closest pair with a triangle is either an endpoint vs
 // triangle or its axis vs a boundary edge before penetration. A sphere
 // needs just one endpoint. Endpoint mass is infinite (kinematic rig).
@@ -477,8 +486,8 @@ export function projectCapsules(m,shapes,inv,dt,touch){
    body.m.id=shape.id;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
    for(const tri of candidates(o,'tris',shape.bounds)){
-     contact(point,tri,report,touch);
-     if(!sphere)contact(end,tri,report,touch);
+     if(sphere||touchesEndpoint(m,tri.ids,a,oldA,r+o.r+tol))contact(point,tri,report,touch);
+     if(!sphere&&touchesEndpoint(m,tri.ids,b,oldB,r+o.r+tol))contact(end,tri,report,touch);
    }
    if(!sphere&&!edgesReady){
      refitEdges(o);edgesReady=true;
