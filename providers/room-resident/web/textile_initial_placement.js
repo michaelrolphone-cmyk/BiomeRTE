@@ -41,40 +41,58 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    if(state.priority||state.proper||state.swept)break; // no valid initial manifold
    const metric=metricFor(),manifold=assemblyManifold(shells,links,metric,state.rows),groups=groupRows(proposedRows(manifold));
    const start=nodes.map(p=>p.clone());let advanced=false;
-   function lineSearch(direction,group,label){
-     let fraction=1;
+   function trust(direction,depth){
+     let movement=0;for(let i=0;i<direction.length;i+=3)movement=Math.max(movement,Math.hypot(direction[i],direction[i+1],direction[i+2]));
+     // Start at the actual measured thickness residual displacement
+     // rather than extrapolating a linear local metric several times
+     // beyond that contact geometry. This only sets the next candidate
+     // increment; it never caps total movement or final clearance.
+     return {movement,fraction:movement>depth&&depth>0?depth/movement:1};
+   }
+   function predicted(direction,depth){
+     const {fraction}=trust(direction,depth);let violation=0;
+     for(const row of state.rows){let d=row.depth;for(const [i,v] of row.gradient)d-=v.dot(V().fromArray(direction,3*i))*fraction;violation+=Math.max(0,d)**2;}
+     return state.violation-violation;
+   }
+   function lineSearch(direction,group,label,depth=state.max){
+     const startTrust=trust(direction,depth);let fraction=startTrust.fraction;
      while(direction.some(v=>Math.abs(v*fraction)>tolerance)){
        const travel=direction.map(v=>v*fraction);for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
        const c=assess(query(nodes,travel));trials++;
        const descent=c.violation<state.violation-Math.max(tolerance*tolerance,32*Number.EPSILON*state.violation);
        if(!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
-         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
+         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
          state=c;accepted++;preferPatch=label==="coupled-patch"||fraction<1;
          checkpoint?.({phase:"accepted",nodes,shells,links,state});return true;
        }
-       trace?.({phase:"incrementalTrial",method:label,group,fraction,trials,priority:c.priority,proper:c.proper,swept:c.swept,rows:c.rows.length,max:c.max,violation:c.violation});
+       trace?.({phase:"incrementalTrial",method:label,group,fraction,initialFraction:startTrust.fraction,requestedMaxM:startTrust.movement,trials,priority:c.priority,proper:c.proper,swept:c.swept,rows:c.rows.length,max:c.max,violation:c.violation});
        for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);fraction*=.5;
      }
      return false;
    }
+   function groupDirection(group){
+     const d=new Float64Array(manifold.metric.mass.length);for(const row of group)for(const [i,v] of row.delta)d[i]+=v;return manifold.expand(d);
+   }
    function attempt(group){
      if(!group.length)return false;
-     const d=new Float64Array(manifold.metric.mass.length);for(const row of group)for(const [i,v] of row.delta)d[i]+=v;
-     if(lineSearch(manifold.expand(d),group.length,"independent-local"))return true;
+     if(lineSearch(groupDirection(group),group.length,"independent-local",Math.max(...group.map(r=>r.row.depth))))return true;
      if(group.length>1){const m=Math.ceil(group.length/2);return attempt(group.slice(0,m))||attempt(group.slice(m));}
      return false;
    }
    // A measured rejected full independent patch indicates interacting
    // rows. Solve exact incident material tangent blocks, keeping the
    // full actual nonlinear/swept acceptance below.
+   const candidates=groups.map(group=>{const direction=groupDirection(group),depth=Math.max(...group.map(r=>r.row.depth));return {direction,depth,group,label:"independent-local",count:group.length,score:predicted(direction,depth)};});
    if(preferPatch){
-     const patches=contactPatchDirections(manifold.metric,manifold.rows,{tolerance}),d=new Float64Array(manifold.metric.mass.length);
-     trace?.({phase:"localContactPatches",patches:patches.map(p=>({nodes:p.nodes,rows:p.rows,remaining:p.remaining}))});
-     for(const patch of patches)for(let i=0;i<d.length;i++)d[i]+=patch.direction[i];
-     if(patches.length&&lineSearch(manifold.expand(d),patches.reduce((s,p)=>s+p.rows,0),"coupled-patch"))advanced=true;
-     else for(const patch of patches)if(lineSearch(manifold.expand(patch.direction),patch.rows,"coupled-patch")){advanced=true;break;}
+     const patches=contactPatchDirections(manifold.metric,manifold.rows,{tolerance});
+     trace?.({phase:"localContactPatches",patches:patches.map(p=>({nodes:p.nodes,rows:p.rows,positive:p.positive,remaining:p.remaining}))});
+     for(const patch of patches){const direction=manifold.expand(patch.direction),depth=patch.maxDepth;candidates.push({direction,depth,label:"coupled-patch",count:patch.rows,score:predicted(direction,depth)});}
    }
-   if(!advanced)for(const group of groups)if(attempt(group)){advanced=true;break;}
+   // The measured predicted residual decrease prioritizes local
+   // candidates, but only actual nonlinear and swept evidence accepts.
+   candidates.sort((a,b)=>b.score-a.score);
+   for(const c of candidates)if(lineSearch(c.direction,c.count,c.label,c.depth)){advanced=true;break;}
+   if(!advanced)for(const c of candidates)if(c.group?.length>1){const m=Math.ceil(c.group.length/2);if(attempt(c.group.slice(0,m))||attempt(c.group.slice(m))){advanced=true;break;}}
    if(!advanced)break;
  }
  if(!state.feasible)for(let i=0;i<nodes.length;i++)nodes[i].copy(original[i]);

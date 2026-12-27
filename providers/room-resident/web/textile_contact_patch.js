@@ -27,7 +27,7 @@ export function contactPatchDirections(metric,rows,{sweeps=24,tolerance=1e-8}={}
    const local=rows.filter(row=>[...row.gradient.keys()].some(k=>patch.support.has(k))).map(row=>{const g=new Map();for(const [i,v] of row.gradient){const j=map.get(i);if(j!=null)g.set(j,v.clone());}return {...row,gradient:g};});
    const result=solveImplicitContactMetric([{mass,diag,gradient,terms}],local,sweeps,tolerance),direction=new Float64Array(metric.mass.length);
    for(const [j,i] of ids.entries())for(let a=0;a<3;a++)direction[3*i+a]=result.displacement[3*j+a];
-   directions.push({direction,rows:local.length,positive:patch.rows.length,nodes:ids.length,remaining:result.remaining});
+   directions.push({direction,rows:local.length,positive:patch.rows.length,maxDepth:patch.rows.reduce((m,r)=>Math.max(m,r.depth),0),nodes:ids.length,remaining:result.remaining});
  }
  return directions;
 }
