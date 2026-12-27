@@ -200,7 +200,11 @@ export function garmentSurface(take){
    if(!p||p[1]<y)cells.set(k,[x,y,z]);samples++;});
  return {id:'clothing',samples,bounds:bounds.expandByScalar(pitch),project(p,prev){
    const i=Math.floor(p.x/pitch),j=Math.floor(p.z/pitch);let best=-Infinity;
-   for(let a=i-1;a<=i+1;a++)for(let b=j-1;b<=j+1;b++){const s=cells.get(key(a,b));if(!s)continue;
+   // An invalid trial can cross the bounds with a cell index so large
+   // that i + 1 === i. Iterate bounded offsets, never world indices.
+   // Leave invalid coordinates untouched for the integration retry.
+   if(!Number.isSafeInteger(i)||!Number.isSafeInteger(j))return false;
+   for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++){const s=cells.get(key(i+a,j+b));if(!s)continue;
      const d=(s[0]-p.x)**2+(s[2]-p.z)**2;if(d>pitch*pitch*.67)continue;
      const top=s[1]+.007-d/pitch*.12;
      if(top>p.y&&top<=prev.y+.020&&top>best)best=top;}

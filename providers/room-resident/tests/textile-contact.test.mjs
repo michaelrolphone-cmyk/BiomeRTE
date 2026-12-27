@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Vector3} from 'three';
-import {COLS, Sheet, H, initialSheet, capsule, collisionShapes, interpolateCapsules} from '../web/room_fabric.js';
+import {COLS, Sheet, H, initialSheet, capsule, garmentSurface, collisionShapes, interpolateCapsules} from '../web/room_fabric.js';
 import {softContacts,projectCapsules} from '../web/textile_contact.js';
 import {PRESETS} from '../web/textile_presets.js';
 const V=(...a)=>new Vector3(...a);
@@ -134,4 +134,18 @@ test('coincident fold can recover without forcing two fresh cut lips apart',()=>
  assert.equal(softContacts([m],state,H).vertexFace,1);
  m.uv[0]=[0,0];m.p[0].copy(m.prev[0]);m.p.forEach((p,i)=>p.copy(m.prev[i]));
  assert.equal(softContacts([m],state,H).vertexFace,0);
+});
+
+test('sampled clothing lookup terminates for invalid trials and keeps ordinary support',()=>{
+ const surface=garmentSurface(add=>add(0,.1,0));
+ for(const x of [2**55,-(2**55),Infinity,NaN]){
+   for(const bad of [V(x,0,0),V(0,0,x)]){
+     const before=bad.toArray();
+     assert.equal(surface.project(bad,V(0,.11,0)),false);
+     assert.deepEqual(bad.toArray(),before);
+   }
+ }
+ const good=V(.001,.10,-.001);
+ assert.equal(surface.project(good,V(0,.11,0)),true);
+ assert.ok(good.y>.106&&good.y<.107);
 });
