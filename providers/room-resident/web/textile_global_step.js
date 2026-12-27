@@ -113,10 +113,10 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
          contact.violation<=state.violation+numerical&&after<currentEnergy)&&contact.max<=state.max+tolerance;
        const placementProgress=contact.swept<=state.swept&&(contact.priority<state.priority||contact.priority===state.priority&&
          (contact.geometric<state.geometric||contact.geometric===state.geometric&&merit));
-       if(initialPlacement?placementProgress:merit&&after<=before){
+       if(initialPlacement?placementProgress:placementProgress&&after<=before){
          state=contact;currentEnergy=after;rows=contact.rows.slice();lastViolation=contact.max;advanced=true;break;
        }
-       if(initialPlacement?(contact.priority<candidatePriority||contact.priority===candidatePriority&&(contact.geometric<candidateGeometric||contact.geometric===candidateGeometric&&contact.violation<=candidateViolation)):contact.violation<=candidateViolation){
+       if(contact.priority<candidatePriority||contact.priority===candidatePriority&&(contact.geometric<candidateGeometric||contact.geometric===candidateGeometric&&contact.violation<=candidateViolation)){
          candidateRows=relativeContactRows(contact.rows,travel);candidateViolation=contact.violation;candidateGeometric=contact.geometric;candidatePriority=contact.priority;
        }
        lastViolation=Math.min(lastViolation,contact.max);

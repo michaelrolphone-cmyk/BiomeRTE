@@ -336,7 +336,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          const ccd=staticRows.intersections||signed.inside?[]:denseContactRows(dense,surface,null,null,h,{collectActive:true});
          const rows=ccd.concat(staticRows.rows,signed.rows);
          sim.pairedFittedObserver?.({phase:"globalQuery",from,to,ccd:ccd.length,active:ccd.filter(r=>r.depth<=0).length,initialNegative:ccd.filter(r=>r.initialSeparation<0).length,initialMinM:ccd.reduce((a,r)=>Math.min(a,r.initialSeparation),Infinity),ccdInitial:ccd.filter(r=>r.toi===0).length,endMinM:ccd.reduce((a,r)=>Math.min(a,r.target-r.depth),Infinity),negativeEnd:ccd.filter(r=>r.target-r.depth<0).length,intersections:staticRows.intersections,inside:signed.inside,maxDepthM:rows.reduce((max,r)=>Math.max(max,r.depth),0)});
-         return {rows,feasible:!staticRows.intersections&&!signed.inside&&rows.every(r=>r.depth<=1e-8)};
+         return {rows,priority:staticRows.intersections+signed.inside,swept:ccd.filter(r=>r.initialSeparation>=0&&r.target-r.depth<0).length,feasible:!staticRows.intersections&&!signed.inside&&rows.every(r=>r.depth<=1e-8)};
        }finally{if(a){for(let i=0;i<surface.p.length;i++){surface.prev[i].copy(a[i]);surface.p[i].copy(b[i]);}surface.sweepRevision={};}}
      };
      globalPhysicalQuery.batch=!!sim.nativeContactSolver;

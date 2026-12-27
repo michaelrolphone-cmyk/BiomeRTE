@@ -263,7 +263,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
  if(globalPhysicalQuery){
    const shells=meshes.map(constraints),offsets=new Map();let offset=0;
    for(const m of meshes){offsets.set(m,offset);offset+=m.p.length;for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);}
-   const adjacency={seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null};
+   const adjacency={seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null,collectActive:true};
    function actualConstraints(){
      if(globalPhysicalQuery.trace){
        const sewn=links.filter(l=>l.h.boundaryJoin&&l.h.slack===0);
@@ -271,12 +271,14 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
        globalPhysicalQuery.trace({phase:"dynamicSeamAudit",joins:sewn.length,maxGapM:gaps.reduce((a,b)=>Math.max(a,b),0),meanGapM:gaps.reduce((a,b)=>a+b,0)/(gaps.length||1)});
      }
      const actual=globalPhysicalQuery(meshes,dt),rows=[...(actual.rows??[])];
-     // Lazy constraint discovery: an already rejected body candidate
-     // need not pay for self/hand/floor queries until it is feasible.
-     // Every accepted state still verifies every actual contact family.
-     if(actual.feasible===false||rows.some(r=>r.depth>1e-8))return {rows,feasible:false};
+     // All nonlinear iterates measure the same actual unilateral
+     // families. A body-rejected candidate cannot look better simply
+     // because its self/hand/floor rows were omitted from the merit.
+     // Keep near active physical contacts with nonpositive depth too.
+     let swept=actual.swept??0;
      function append(report){
        for(const hit of report.witnesses){
+         if(hit.initialSeparation>=0&&hit.target-hit.depth<0)swept++;
          const gradient=new Map();
          for(const [m,ids,start] of [[hit.a,hit.aIds,0],[hit.b,hit.bIds,hit.aIds.length]]){
            if(!offsets.has(m))continue;
@@ -293,7 +295,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
        const floor=m.material.thickness*.5;
        for(let i=0;i<m.p.length;i++)if(m.p[i].y<floor)rows.push({gradient:new Map([[offsets.get(m)+i,V(0,1,0)]]),depth:floor-m.p[i].y,bodyNormalTravel:0});
      }
-     return {rows,feasible:actual.feasible!==false&&rows.every(r=>r.depth<=1e-8)};
+     return {rows,priority:actual.priority??0,selfProper:actual.selfProper??0,swept,feasible:actual.feasible!==false&&!swept&&rows.every(r=>r.depth<=1e-8)};
    }
    let accepted=0,last;
    for(let pass=0;pass<passes;pass++){
