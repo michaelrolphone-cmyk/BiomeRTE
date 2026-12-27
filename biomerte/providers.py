@@ -1062,7 +1062,7 @@ def _settle_result(tx, ctx, provider, operation, generation, state, result):
         # A signed completion is still evidence after its lease was superseded.
         # Preserve abandonment and never rebind a guard, release a newer lease,
         # or emit the success event used by ordinary workflow continuations.
-        if a['contract'] not in ('host.terminal.run:1', 'docker.cli:1') or state not in ('succeeded', 'failed'):
+        if a['contract'] not in ('host.terminal.run:1', 'docker.cli:1', 'host.rental.cpu.run:1') or state not in ('succeeded', 'failed'):
             raise Fault('Superseded generation', 409)
         if a.get('execution_state'):
             if a['execution_state'] == state and (

@@ -69,6 +69,7 @@ class ManagedExecution:
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="controller-write",
                                          initializer=self.store.bind_writer)
         self.queue = asyncio.Queue()
+        self.pending_submissions = {}
         self.writer_task = None
         self.transaction_finished = None
         self.keys = {}
@@ -170,6 +171,40 @@ class ManagedExecution:
     async def write(self, key, fn, *, message=None, check_dirty=False, deadline=None):
         queued_at = time.monotonic()
         band = metrics.current_band()
+        envelope = (message or {}).get("envelope") or {}
+        if (envelope.get("operation") == "cap.submit" and isinstance(envelope.get("id"),str)
+                and isinstance(envelope.get("arguments"),dict) and isinstance(envelope["arguments"].get("operation"),str)):
+            # cap.submit has an immutable operation/request identity and native
+            # receipt reconciliation. Its authorized transaction can outlive a
+            # proxy response deadline, without exposing work before witness.
+            # Coalesce only byte-equivalent signed envelopes: never share a
+            # result with an independently unauthenticated request.
+            submission_key = digest([message.get("binding"), envelope])
+            existing = self.pending_submissions.get(submission_key)
+            if existing is not None:
+                return await asyncio.shield(existing)
+            admission = getattr(self.daemon, "_admission", None)
+            configured = getattr(self.daemon, "config", {}).get("admission_band_limits", {}).get("submission", 32)
+            limit = min(getattr(admission, "limit", 64), configured)
+            if len(self.pending_submissions) >= limit:
+                raise Fault("Native submission admission is full; retry the same identity", 429)
+            future = asyncio.get_running_loop().create_future()
+            self.pending_submissions[submission_key] = future
+            def settled(done):
+                if self.pending_submissions.get(submission_key) is done:
+                    self.pending_submissions.pop(submission_key, None)
+                # A disconnected caller may no longer await this result.
+                # Native receipt/operation status remains authoritative.
+                if not done.cancelled():
+                    done.exception()
+            future.add_done_callback(settled)
+            # Global writer still serializes every transaction; no per-resource
+            # lock is retained by a disconnected RPC. The native acquire,
+            # authorization, effect guard and witness checks remain unchanged.
+            self.queue.put_nowait((future, fn, message, check_dirty, None, band, queued_at))
+            if self.writer_task is None or self.writer_task.done():
+                self.writer_task = asyncio.create_task(self.drain())
+            return await asyncio.shield(future)
         async with self.serialize(key):
             future = asyncio.get_running_loop().create_future()
             self.queue.put_nowait((future, fn, message, check_dirty, deadline, band, queued_at))
