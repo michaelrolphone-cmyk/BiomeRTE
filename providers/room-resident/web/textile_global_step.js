@@ -1,3 +1,4 @@
+import {assemblyManifold} from './textile_assembly_manifold.js';
 // Global implicit proposal for connected cloth. Constitutive energy,
 // inertia, actual elastic attachments and the physical contact constraints
 // are evaluated on the same material coordinates. No independent
@@ -61,14 +62,16 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
  const before=base();
  const assess=contact=>{
    const rows=contact.rows??[],max=rows.reduce((a,r)=>Math.max(a,r.depth),0);
-   return {rows,max,priority:contact.priority??0,geometric:contact.selfProper??0,violation:rows.reduce((sum,row)=>sum+Math.max(0,row.depth)**2,0),feasible:contact.feasible!==false&&max<=tolerance};
+   return {rows,max,priority:contact.priority??0,geometric:contact.selfProper??0,swept:contact.swept??0,violation:rows.reduce((sum,row)=>sum+Math.max(0,row.depth)**2,0),feasible:contact.feasible!==false&&max<=tolerance&&!(contact.swept??0)};
  };
  let state=assess(query(nodes,zero)),currentEnergy=before,rows=state.rows.slice();
  let lastViolation=state.max,discoveredRows=state.rows.length;
  for(let iteration=0;iteration<sweeps;iteration++){
    const start=nodes.map(p=>p.clone()),metric=connectedMaterialMetric(shells,links,dt,stiffness);
    if(initialPlacement)metric.gradient.fill(0);
-   const solution=yield* implicitContactMetricSteps([metric],rows,sweeps,tolerance,trace,{batch}),direction=solution.displacement;
+   const manifold=initialPlacement?assemblyManifold(shells,links,metric,rows):{metric,rows,expand:x=>x,joins:0};
+   trace?.({phase:"assemblyManifold",joins:manifold.joins,coordinates:manifold.metric.mass.length,originalCoordinates:metric.mass.length});
+   const solution=yield* implicitContactMetricSteps([manifold.metric],manifold.rows,sweeps,tolerance,trace,{batch}),direction=manifold.expand(solution.displacement);
    let fraction=1;
    let offset=0;
    for(const s of shells){
@@ -88,7 +91,7 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
      if(Number.isFinite(after)&&(initialPlacement||after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after)))){
        const contact=assess(query(nodes,travel));discoveredRows+=contact.rows.length;
        if(contact.feasible){
-         const reactions=solution.duals.filter(r=>r.impulse>0).map(r=>({row:r.row,impulseNs:r.impulse*fraction/dt}));
+         const reactions=solution.duals.filter(r=>r.impulse>0).map(r=>({row:r.row.originalRow??r.row,impulseNs:r.impulse*fraction/dt}));
          const workBoundJ=reactions.reduce((sum,r)=>sum+Math.max(0,-(r.row.bodyNormalTravel??0)*r.impulseNs/dt),0);
          return {accepted:true,before,after,workBoundJ,reactions,rows:rows.length,discoveredRows,iterations:iteration+1,displacement:nodes.flatMap((p,i)=>p.clone().sub(original[i]).toArray())};
        }
@@ -103,8 +106,8 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
        // insisting that only the greatest witness must decrease.
        const merit=(contact.violation<state.violation-numerical||
          contact.violation<=state.violation+numerical&&after<currentEnergy)&&contact.max<=state.max+tolerance;
-       const placementProgress=contact.priority<state.priority||contact.priority===state.priority&&
-         (contact.geometric<state.geometric||contact.geometric===state.geometric&&merit);
+       const placementProgress=contact.swept<=state.swept&&(contact.priority<state.priority||contact.priority===state.priority&&
+         (contact.geometric<state.geometric||contact.geometric===state.geometric&&merit));
        if(initialPlacement?placementProgress:merit&&after<=before){
          state=contact;currentEnergy=after;rows=contact.rows.slice();lastViolation=contact.max;advanced=true;break;
        }

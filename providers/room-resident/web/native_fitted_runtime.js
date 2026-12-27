@@ -1,3 +1,4 @@
+import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
 import {intrinsicContactAudit} from './textile_intrinsic_contact.js';
 import {installRefinedRenderAttributes} from './textile_refined_render.js';
 import {qualifyTransitionEmbedding} from './textile_transition_embedding.js';
@@ -10,7 +11,7 @@ import {materialAttachmentPoint} from './textile_attachment_geometry.js';
 import {fittedLowerConstruction,supportFittedConstruction,alignAttachedMaterial} from './native_fitted_lower.js';
 import {constraints,invalidate,stepClothSteps,placementSeams} from './textile_physics.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
-import {constrainedMaterialProposal} from './textile_global_step.js';
+import {connectedMaterialMetric,constrainedMaterialProposal} from './textile_global_step.js';
 import {shellEnergy,beginShell} from './textile_shell.js';
 import {skinObstacle,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
 import {kinematicSurfaceContacts,softContacts} from './textile_contact.js';
@@ -168,13 +169,15 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        const offsets=new Map();let count=0;for(const m of meshes){offsets.set(m,count);count+=m.p.length;}
        const placement=placementSeams(meshes,seams),adjacency={seamAdjacency:placement.adjacency,intrinsicContact:placement.intrinsicContact};
        let jointPlacement=false;
-       const initialFeasibility=()=>{
+       const initialFeasibility=(nodes=null,travel=null)=>{
+         const startPositions=travel?new Map(meshes.map(m=>[m,m.p.map(p=>p.clone())])):null;
+         if(travel){let offset=0;for(const m of meshes)for(let i=0;i<m.p.length;i++){startPositions.get(m)[i].sub(V().fromArray(travel,3*offset));offset++;}}
          const c=materialFeasibility();
          // The first constructed state has no accepted motion yet.
          // Once its actual static geometry is clear, verify the same
          // continuous contact side/clearance that will be used in the
          // first physical interval, with identical endpoints.
-         const active=c.intersections||c.inside?[]:denseContactRows(result.contactSurfaces(result.denseOutput()),bodySurface,null,null,dt,{collectActive:true});
+         const active=c.intersections||c.inside?[]:denseContactRows(result.contactSurfaces(result.denseOutput(startPositions)),bodySurface,null,null,dt,{collectActive:true});
          const ccd=active.filter(r=>r.depth>1e-8);
          if(ccd.length&&sim.pairedFittedObserver){
            const source=new Map([...bodySurface.global].map(([x,i])=>[i,x])),ranges=[];let off=0;
@@ -198,12 +201,16 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            sim.pairedFittedObserver?.({phase:"actualSelfIntersection",shell:shellAudit,dense:denseAudit});
            jointPlacement=true;
          }
-         const selfRows=[];let selfProper=0,selfAmbiguous=0;
+         const selfRows=[];let selfProper=0,selfAmbiguous=0,swept=active.filter(r=>r.initialSeparation>=0&&r.target-r.depth<0).length;
          if(jointPlacement){
            const actualShell=staticSelfIntersections(coarseMaterialSurfaces(meshes),{witnesses:true}),actualDense=staticSelfIntersections(result.contactSurfaces(result.denseOutput()),{witnesses:true});
            selfProper=actualShell.proper+actualDense.proper;selfAmbiguous=actualShell.ambiguous+actualDense.ambiguous;selfRows.push(...actualShell.rows,...actualDense.rows);
-           for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
-           const self=softContacts(meshes,constraints,dt,undefined,adjacency,undefined,true);
+           const savedPrevious=meshes.map(m=>m.prev.map(p=>p.clone()));
+           for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(startPositions?.get(m)[i]??m.p[i]);
+           let self;
+           try{self=softContacts(meshes,constraints,dt,undefined,adjacency,undefined,true);}
+           finally{for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(savedPrevious[j][i]);}
+           swept+=self.witnesses.filter(h=>h.initialSeparation>=0&&h.target-h.depth<0).length;
            sim.pairedFittedObserver?.({phase:"intrinsicSelfContactAudit",skipped:self.intrinsicLocal??0,...intrinsicContactAudit(meshes,seams,self.witnesses)});
            for(const hit of self.witnesses){
              if(hit.depth<=1e-8)continue;
@@ -215,15 +222,15 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
              if(gradient.size)selfRows.push({gradient,depth:hit.depth,bodyNormalTravel:0});
            }
          }
-         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
-         return {...c,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfRows.length&&!selfProper,rows:c.rows.concat(active,selfRows)};
+         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
+         return {...c,ccd:ccd.length,self:selfRows.length,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfRows.length&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
        };
        let contact=initialFeasibility();
        for(let k=0;k<24&&(contact.intersections||contact.inside||contact.ccd||contact.self||contact.selfProper);k++){
          densePasses.push({intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,maxInsideM:contact.maxInsideM});
          if(jointPlacement){
            const shells=meshes.map(constraints);for(const shell of shells)beginShell(shell,dt);
-           const trial=yield* constrainedMaterialProposal(shells,placement.links,dt,placement.stiffness,initialFeasibility,{sweeps:24,initialPlacement:true,batch:!!sim.nativeContactSolver,trace:x=>sim.pairedFittedObserver?.({phase:"placementMetric",...x})});
+           const trial=contactAwareAssemblyProposal(shells,placement.links,()=>connectedMaterialMetric(shells,placement.links,dt,placement.stiffness),initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x)});
            sim.pairedFittedObserver?.({phase:"placementProposal",...trial,displacement:undefined,reactions:undefined});
            if(!trial.accepted)break;
          }else solveMaterialContactRows(meshes,contact.rows,6,dt);

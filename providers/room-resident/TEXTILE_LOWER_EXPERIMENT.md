@@ -175,3 +175,41 @@ Corrected exactly, including zero force, finite-difference equal/opposite
 gradient, no activation of positive-slack link. All five targeted
 global/intrinsic tests passed. Actual third isolated physical trial is
 checking this exact candidate, no deployment.
+
+Zero-gap tangent trial had valid initial 378 nonlocal thickness rows,
+385 RHS, 91.99 MB, 28.27 s full first solve. It reduced nonlocal
+contact count to 311 and max depth0.374 mm, but produced 570–576 proper
+self intersections; rejected and isolated fixture stopped.
+
+Initial assembly-only matched sewn manifold then eliminated 260 pairs
+of duplicate seam-position DOFs (27,165→26,385 coordinates) through
+exact congruence transformation of material metric and contact
+Jacobian. No body anchors, original material metric unchanged, ordinary
+post-assembly elastic dynamics unaffected. Real swept witness queries
+use the candidate's actual previous geometry, and reject any new
+swept crossing in initial line search. Six targeted neutral tests passed.
+Actual fourth fixture: full proposal reduced thickness378→335 and max
+0.598→0.468 mm, proper self/swept0 but two signed-body interior
+witnesses; not accepted. Fractional relinearized proposals achieved
+two valid intermediate placements (378→377→375 thickness rows,
+max0.598→0.590→0.586 mm) with raw body, signed inside, proper self and
+swept crossing all zero. This is real feasible incremental progress,
+but over 5m elapsed and no complete placement or physical timestep.
+
+Additional exact signed-body distinction: a demonstrated clear
+centerline path from an open/reversed body surface to exterior does
+not imply full thickness clearance. When actual nearest body distance
+is less than half thickness, retain a true exterior clearance row
+oriented from that measured closest point. Closed solid penetration
+remains rejected; neutral reversed-normal contact and closed-body
+corridor tests pass.
+
+New distinct local contact-aware construction stage uses exact sewn
+manifold, positive actual material tangent diagonal and independent
+local constraint groups, full actual nonlinear/swept verification
+for each proposed increment, strict residual descent, and rollback
+of whole placement if no feasible result. It introduces no ongoing
+physical anchor, changes no nominal thickness or source metric,
+and does not claim an accepted dynamic timestep. Neutral local
+increment tests pass including rejected swept proposal rollback.
+Actual separate trial pending.
