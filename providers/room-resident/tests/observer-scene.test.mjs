@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
 import {
-  modelNodes, observerDimensions, posePlayer, presentationChannel, publisher, readPose, prepareObserverMaterials
+  modelNodes, observerDimensions, observerOrbitDrag, posePlayer, presentationChannel, publisher, readPose, prepareObserverMaterials
 } from '../web/observer_scene.js';
 
 function figure(){
@@ -233,4 +233,19 @@ test('actual custom numeric shader values follow native poses but renderer unifo
   const shader={uniforms:{rendererOwned:{value:17}}};b.m.onBeforeCompile(shader,{});
   assert.deepEqual([...shader.uniforms.lids.value],[5,6,7,8]);
   assert.equal(shader.uniforms.rendererOwned.value,17);
+});
+
+test('five CSS pixels move smoothly and both poles reverse without accumulated dead zones',()=>{
+ for(const [w,h] of [[360,640],[640,360],[400,260],[1280,720]]){
+  const aspect=Math.max(.45,Math.min(2.5,w/h));
+  for(const lens of ['room','follow']){
+   const a=observerOrbitDrag(0,0,5,5,w,h,lens,aspect);
+   near(a.yaw,-10*Math.PI/w);near(a.pitch,5*Math.PI/h);
+   const top=observerOrbitDrag(a.yaw,a.pitch,0,10000,w,h,lens,aspect);
+   const bottom=observerOrbitDrag(a.yaw,a.pitch,0,-10000,w,h,lens,aspect);
+   near(observerOrbitDrag(top.yaw,top.pitch,0,-5,w,h,lens,aspect).pitch,top.pitch-5*Math.PI/h);
+   near(observerOrbitDrag(bottom.yaw,bottom.pitch,0,5,w,h,lens,aspect).pitch,bottom.pitch+5*Math.PI/h);
+   assert.deepEqual(observerOrbitDrag(a.yaw,a.pitch,5,5,0,0,lens,aspect),a);
+  }
+ }
 });

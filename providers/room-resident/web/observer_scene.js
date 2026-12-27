@@ -6,6 +6,19 @@ export function observerDimensions(ratio){
   const even=n=>Math.max(2,2*Math.round(n/2));
   return [even(1280*Math.min(1,aspect)),even(1280/Math.max(1,aspect))];
 }
+// The room and follow cameras apply pitch as an offset from these exact
+// initial spherical elevations. Clamp the stored offset, not merely the
+// rendered angle, so reversing a drag always leaves either pole immediately.
+export function observerOrbitDrag(yaw,pitch,dx,dy,width,height,lens,aspect){
+  if(![yaw,pitch,dx,dy,width,height,aspect].every(Number.isFinite)||width<=1||height<=1)
+    return {yaw,pitch};
+  const base=lens==='follow'?Math.atan2(1,.13):
+    Math.atan2(Math.hypot(.67,Math.max(5.95,7.12/aspect)),1.8);
+  const minimum=base-(Math.PI-.012),maximum=base-.012;
+  const normalized=Math.atan2(Math.sin(yaw-dx*Math.PI*2/width),Math.cos(yaw-dx*Math.PI*2/width));
+  const actual=Math.max(minimum,Math.min(maximum,pitch));
+  return {yaw:normalized,pitch:Math.max(minimum,Math.min(maximum,actual+dy*Math.PI/height))};
+}
 export function modelNodes(root){
   const nodes=[];
   function walk(node){

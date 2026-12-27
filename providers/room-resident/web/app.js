@@ -1,5 +1,5 @@
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials} from './observer_scene.js';
+import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -1494,35 +1494,41 @@ async function observeRoom(){
   function midpoint(){
     const [a,b]=fingers.values();return {x:(a.x+b.x)/2,y:(a.y+b.y)/2};
   }
-  function pan(dx,dy,element){
-    panX=clamp(panX-dx/Math.max(1,element.clientWidth),-4,4);
-    panY=clamp(panY+dy/Math.max(1,element.clientHeight),-4,4);
+  // Image and motion canvases are routinely hidden/replaced by the live
+  // transport. Keep pointer custody and all CSS-pixel math on the stable
+  // viewport, never the transient image (whose dimensions can become zero).
+  function size(){
+    const {width,height}=world.getBoundingClientRect();
+    return {width,height,valid:Number.isFinite(width)&&Number.isFinite(height)&&width>1&&height>1};
+  }
+  function pan(dx,dy,{width,height}){
+    panX=clamp(panX-dx/width,-4,4);
+    panY=clamp(panY+dy/height,-4,4);
   }
   image.onpointerdown=e=>{
     if(!movable()||fingers.size>=2)return;
     e.preventDefault?.();
-    (e.currentTarget||image).setPointerCapture(e.pointerId);
+    world.setPointerCapture(e.pointerId);
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,pan:e.button===1||e.button===2||e.shiftKey});
   };
   image.oncontextmenu=e=>{if(movable())e.preventDefault()};
-  image.onpointermove=e=>{
+  world.addEventListener('pointermove',e=>{
     const last=fingers.get(e.pointerId);
     if(!last)return;
-    const element=e.currentTarget||image;
+    const viewport=size();
     const before=fingers.size===2?distance():0,center=before?midpoint():null;
     fingers.set(e.pointerId,{...last,x:e.clientX,y:e.clientY});
+    if(!viewport.valid)return;
     if(before){
       const after=midpoint();
       zoom=clamp(zoom*distance()/before,.4,3);
-      pan(after.x-center.x,after.y-center.y,element);
-    }else if(last.pan||e.shiftKey)pan(e.clientX-last.x,e.clientY-last.y,element);
-    else{
-      yaw-=(e.clientX-last.x)*Math.PI*2/Math.max(1,element.clientWidth);
-      yaw=Math.atan2(Math.sin(yaw),Math.cos(yaw));
-      pitch=clamp(pitch+(e.clientY-last.y)*Math.PI/Math.max(1,element.clientHeight),-Math.PI,Math.PI);
-    }
-  };
-  image.onpointerup=image.onpointercancel=image.onlostpointercapture=e=>fingers.delete(e.pointerId);
+      pan(after.x-center.x,after.y-center.y,viewport);
+    }else if(last.pan||e.shiftKey)pan(e.clientX-last.x,e.clientY-last.y,viewport);
+    else ({yaw,pitch}=observerOrbitDrag(yaw,pitch,e.clientX-last.x,e.clientY-last.y,
+      viewport.width,viewport.height,lens,clamp(viewport.width/viewport.height,.45,2.5)));
+  });
+  for(const event of ['pointerup','pointercancel','lostpointercapture'])
+    world.addEventListener(event,e=>fingers.delete(e.pointerId));
   image.onwheel=e=>{
     if(!movable())return;
     e.preventDefault();

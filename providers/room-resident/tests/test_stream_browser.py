@@ -64,6 +64,24 @@ PROBE = b"""<script>
   check(preview().width<=384 && preview().height<=384,'oversized mobile render');
   await send('room','#ff0000',0);
   check(!preview(),'preview obscures detailed frame');
+  const world=document.querySelector('#world');
+  const rect=world.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+  let captured=0;
+  // Synthetic input cannot own browser pointer capture. Observe the real
+  // app's chosen target; send subsequent events there across a hidden frame.
+  world.setPointerCapture=id=>{captured=id};
+  const pointer=(target,type,px,py)=>target.dispatchEvent(new PointerEvent(type,{
+    pointerId:17,pointerType:'touch',clientX:px,clientY:py,bubbles:true,cancelable:true,button:0}));
+  pointer(image,'pointerdown',x,y);
+  check(captured===17,'drag capture did not use stable viewport');
+  image.hidden=true;
+  pointer(world,'pointermove',x+5,y+5);
+  await send('drag','#00ff00',1);
+  pointer(world,'pointermove',x+5,y+5000);
+  await send('pole','#0000ff',2);
+  pointer(world,'pointermove',x+5,y+4995);
+  await send('recover','#ff0000',0);
+  pointer(world,'pointerup',x+5,y+4995);
   image.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,cancelable:true}));
   await send('zoom','#00ff00',1);
   document.querySelector('[data-view=follow]').click();
@@ -150,6 +168,7 @@ class MobileStream(unittest.TestCase):
         self.addCleanup(bundle.stop)
         reports = queue.Queue()
         paths = []
+        pole_pitch=[0.]
 
         class Fixture(lan.Handler):
             def live(self):
@@ -199,8 +218,13 @@ class MobileStream(unittest.TestCase):
                     while time.monotonic()<deadline:
                         with resident.world.lock:
                             demand = resident.render_demand()
-                            lens = 'room' if op in ('room','zoom') else 'follow'
-                            if demand and demand['lens']==lens and (op!='zoom' or demand['zoom']>1):
+                            lens = 'room' if op in ('room','zoom','drag','pole','recover') else 'follow'
+                            valid=demand and demand['lens']==lens and (op!='zoom' or demand['zoom']>1)
+                            if valid and op=='drag':valid=-.25<demand['yaw']<0 and 0<demand['pitch']<.25
+                            if valid and op=='pole':valid=demand['pitch']>1
+                            if valid and op=='recover':valid=1<demand['pitch']<pole_pitch[0]-.005
+                            if valid:
+                                if op=='pole':pole_pitch[0]=demand['pitch']
                                 camera = resident.camera_for(demand['id'])
                                 camera.accept_observer(demand['id'],resident.world.s['roomRevision'],'',
                                                        body,json.dumps(server.camera_pose(demand)))
