@@ -55,6 +55,14 @@ def supply(s,opts):
         # Fabric substitution deliberately changes areal density. It is
         # an owner edit, not a time step or an implicit loss of cloth.
         if 'mass' in item:item['mass']*=replacement['density']/previous['density']
+        # The two internal strain laws have different state variables.
+        # Retain each history through material edits without using a
+        # Maxwell relaxation state as a tensile maximum, or vice versa.
+        if ('tensileSoftening' in previous.get('response',{}))!=('tensileSoftening' in replacement['response']):
+            active=item.pop('relaxedStrain',None)
+            inactive=item.pop('inactiveStrain',None)
+            if active is not None:item['inactiveStrain']=active
+            if inactive is not None:item['relaxedStrain']=inactive
         item['material']=replacement
         item['revision']=item.get('revision',0)+1
         item.pop('contactEstimate',None)
@@ -361,7 +369,9 @@ def validate(old,q):
         if any(type(m.get(k,0))!=int or not 0<=m.get(k,0)<=limit
                for k,limit in (('refinement',7),('refinementPhase',3))):return False
         if 'stepSeconds' in m and (not number(m['stepSeconds']) or m['stepSeconds']<=0):return False
-        if 'relaxedStrain' in m and not vector(m['relaxedStrain'],3*len(m['faces'])):return False
+        if any(field in m and not vector(m[field],3*len(m['faces']))
+               for field in ('relaxedStrain','inactiveStrain')):return False
+        if ('inactiveStrain' in src)!=('inactiveStrain' in m):return False
         if 'contactEstimate' in m:
             estimate=m['contactEstimate']
             if not valid_estimate(estimate,'forceN') or 'forceN' not in estimate or 'uncertainty' not in estimate:return False

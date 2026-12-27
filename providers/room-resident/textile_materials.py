@@ -58,7 +58,7 @@ MATERIALS = {v['name']: v for v in [
 
 # Jankoska & Demboski, 2017, Tables 1–2, DOI 10.35530/IT.068.01.1278.
 # Direction order throughout is [warp, weft]. Keep raw quantities visible for
-# audit. WT and RT are retained for diagnostics only, not independent samples.
+# audit. WT checks consistency. RT calibrates cyclic tensile work loss.
 KES = {
     'kes_plain': dict(family='plain', repeat=PLAIN, gPerM2=200, countPerCm=[29, 20],
                       EM=[4.526, 14.828], LT=[.613, .598], WT=[6.93, 22.19],
@@ -78,6 +78,22 @@ def fit_loading(extension, linearity, peak):
     return (2*linearity - 1)*peak/extension, 2*(1-linearity)*peak/extension**3
 
 
+def fit_tensile_softening(linearity, resilience):
+    """Both arguments are dimensionless fractions.
+
+    On return from peak Q, blend the virgin stress with its product
+    by (e/Q)^3. In units of peak force times peak strain, the loading
+    work is LT/2 and the latter branch integrates to a/5 + b/7.
+    """
+    if not (.5 < linearity <= 1 and 0 < resilience <= 1):
+        raise ValueError('Require 0.5 < LT <= 1 and 0 < RT <= 1')
+    a = 2*linearity - 1
+    loss = (1-resilience)/(1-(a/5+(1-a)/7)/(linearity/2))
+    if not 0 <= loss < 1:
+        raise ValueError('Measured return outside stable tensile softening range')
+    return loss
+
+
 def fit_kes(key, sample):
     # The tabulated cN/cm convention gives ~500 N/m from 2 WT/(EM LT).
     # See TEXTILE_MATERIALS.md for the gf/cm discrepancy on the graph.
@@ -87,7 +103,9 @@ def fit_kes(key, sample):
     response = dict(membrane=symmetric(cu, cv, shear), hardening=[hu, hv, 0],
                     bending=symmetric(bu, bv, .25*math.sqrt(bu*bv)),
                     compression=[.5, .5, 1], viscosity=0, relaxationTime=.25,
-                    relaxationFraction=0, drag=1.5, staticFriction=.52, kineticFriction=.4)
+                    relaxationFraction=0, drag=1.5, staticFriction=.52, kineticFriction=.4,
+                    tensileSoftening=[fit_tensile_softening(lt, rt/100)
+                                      for lt, rt in zip(sample['LT'], sample['RT'])])
     construction = dict(family=sample['family'], repeat=sample['repeat'],
                         threadsPerMetre=[100*x for x in sample['countPerCm']],
                         linearDensityTex=[36, 36], twistPerMetre=[700, 700],
@@ -95,7 +113,7 @@ def fit_kes(key, sample):
                         surfaceRoughnessM=sample['SMD']*1e-6)
     provenance = dict(default='assumed', source='10.35530/IT.068.01.1278 Tables 1–2',
                       measured=['density','construction except repeat','bending uu,vv'],
-                      inferred=['membrane diagonal','hardening u,v'],
+                      inferred=['membrane diagonal','hardening u,v','tensileSoftening u,v'],
                       uncertainty='No replicate intervals given. See TEXTILE_MATERIALS.md for unit ambiguity.')
     return dict(name=key, density=sample['gPerM2']/1000, thickness=.0008,
                 friction=.4, damping=round(-math.expm1(-1.5/45), 14), roughness=.76,
@@ -137,7 +155,7 @@ def check_matrix(matrix, name, factors=(1, 1, 1)):
 
 def check_response(r):
     scalars = ('staticFriction','kineticFriction','viscosity','drag','relaxationFraction','relaxationTime')
-    require(isinstance(r, dict) and set(r) == {*scalars,'membrane','bending','hardening','compression'},
+    require(isinstance(r, dict) and set(r)-{'tensileSoftening'} == {*scalars,'membrane','bending','hardening','compression'},
             'Supply the complete response including both matrices, hardening, compression and dissipation')
     require(all(finite(r[k]) and r[k] >= 0 for k in scalars) and
             r['staticFriction'] >= r['kineticFriction'] and r['relaxationTime'] > 0 and
@@ -150,6 +168,12 @@ def check_response(r):
     # Restoring the full tensile diagonal adds a positive semidefinite matrix.
     check_matrix(r['membrane'], 'membrane', comp)
     check_matrix(r['bending'], 'bending')
+    if 'tensileSoftening' in r:
+        loss = r['tensileSoftening']
+        require(vector(loss, 2) and all(0 <= x < 1 for x in loss) and r['relaxationFraction'] == 0,
+                'Use two tensile softening factors in [0,1) without exponential strain memory')
+        # Check every mix of compression and the weakest unloading tangent.
+        check_matrix(r['membrane'], 'unloading', [min(comp[i], 1-loss[i]) for i in range(2)]+[1])
 
 
 def check_construction(c):

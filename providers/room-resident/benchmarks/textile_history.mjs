@@ -11,7 +11,7 @@ export function replay(response, samples) {
     material:{density:1,thickness:.001,response}});
   const shell=makeShell(m);
   let previousTime=0, previous=[0,0,0], stored=0;
-  let work=0, viscosity=0, relaxation=0, residual=0;
+  let work=0, viscosity=0, relaxation=0, softening=0, residual=0;
   const resultants=[];
   for(const {timeS,strain} of samples){
     const dt=timeS-previousTime;
@@ -38,13 +38,14 @@ export function replay(response, samples) {
     const dot=v=>v.reduce((s,c,i)=>s+c*increment[i],0);
     work+=dot(traction);
     viscosity+=dot(visc);
-    relaxation+=atEnd.energy-after;
+    if(response.tensileSoftening)softening+=atEnd.energy-after;
+    else relaxation+=atEnd.energy-after;
     residual+=dot(atEnd.stress)-(atEnd.energy-stored);
     stored=after;
     previous=strain;
     previousTime=timeS;
   }
-  return {resultants,energyJm2:{work,stored,viscosity,relaxation,residual}};
+  return {resultants,energyJm2:{work,stored,viscosity,relaxation,softening,residual}};
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){

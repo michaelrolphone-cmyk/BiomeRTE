@@ -17,6 +17,20 @@ export function responseAt(r,e,q=zeros(),out={stress:zeros(),diagonal:zeros()}){
    out.stress[i]=(1-f)*x*(a+h*x*x)+f*y*(b+h*y*y)+t-f*u;
    out.diagonal[i]=(1-f)*(a+3*h*x*x)+f*(b+3*h*y*y);
    energy+=.5*((1-f)*x*(a*x+.5*h*x*x*x+t)+f*y*(b*y+.5*h*y*y*y+t-u));
+   // For cyclic tensile data q is the peak since zero extension. The
+   // return curve joins the virgin curve continuously at q. The energy
+   // reduction saturates above q, keeping virgin loading forces intact.
+   // Its derivative with respect to q is nonpositive, so increasing q
+   // can only dissipate work. The coupling terms stay conservative.
+   const loss=r.tensileSoftening?.[i];
+   if(loss&&x>0&&q[i]>0){
+     const z=Math.min(x,q[i]),z2=z*z,ratio=(z/q[i])**3;
+     energy-=loss*z2*(k*.5+h*z2*.25-ratio*(k/5+h*z2/7));
+     if(x<q[i]){
+       out.stress[i]-=loss*x*(k+h*z2)*(1-ratio);
+       out.diagonal[i]-=loss*((k+3*h*z2)*(1-ratio)-3*ratio*(k+h*z2));
+     }
+   }
  }
  out.energy=energy;return out;
 }
@@ -45,7 +59,9 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    const [a,b,c]=face.map(i=>uv[i]);
    let x=b[0]-a[0],y=b[1]-a[1],z=c[0]-a[0],w=c[1]-a[1];
    if(m.periodU){
-     x-=m.periodU*Math.round(x/m.periodU);z-=m.periodU*Math.round(z/m.periodU);
+     const period=m.periodU*sx;
+     x-=period*Math.round(x/period);z-=period*Math.round(z/period);
+     if(!m.referenceP)coords.set(face,[[0,0],[x,y],[z,w]]);
    }
    if(m.referenceP){
      // Non-developable authored rest shapes cannot be flattened globally.
@@ -53,8 +69,22 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
      // isometry then recovers all three intrinsic edge lengths exactly.
      const [A,B,C]=face.map(i=>m.referenceP[i]);
      const ab=B.clone().sub(A),ac=C.clone().sub(A),dir=Math.sign(x*w-y*z);
-     const U=ab.clone().multiplyScalar(w).addScaledVector(ac,-y).normalize().multiplyScalar(dir);
-     const W=V().crossVectors(ab,ac).normalize().multiplyScalar(dir).cross(U);
+     const normal=V().crossVectors(ab,ac).normalize();
+     let U,W;
+     if(dir){
+       U=ab.clone().multiplyScalar(w).addScaledVector(ac,-y).normalize().multiplyScalar(dir);
+       W=normal.multiplyScalar(dir).cross(U);
+     }else{
+       // E.g. a horizontal binding has no height gradient. Keep its
+       // original UVs and use the gradient of the surviving axis on the
+       // actual rest triangle. If neither axis varies, assume edge AB.
+       const dot=ab.dot(ac);
+       const tangent=(s,t)=>ab.clone().multiplyScalar(s*ac.lengthSq()-t*dot)
+         .addScaledVector(ac,t*ab.lengthSq()-s*dot).normalize();
+       if(x||z){U=tangent(x,z);W=normal.cross(U);}
+       else if(y||w){W=tangent(y,w);U=W.clone().cross(normal);}
+       else {U=ab.clone().normalize();W=normal.cross(U);}
+     }
      // Scale intrinsic axes, just like a flat pattern. The mass below
      // divides out this fit, so altering a fit cannot create material.
      x=ab.dot(U)*sx;y=ab.dot(W)*sy;z=ac.dot(U)*sx;w=ac.dot(W)*sy;
@@ -78,8 +108,10 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    const width=(area.get(faces[0])+area.get(faces[1]))/L;
    bends.push({a,b,c:opposite[0],d:opposite[1],k:D*L/width,lambda:0});
  }
- if(r.relaxationFraction&&!m.relaxedStrain)m.relaxedStrain=Array(tris.length*3).fill(0);
- const shell={m,mat,r,edges,neighbors,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
+ if((r.relaxationFraction||r.tensileSoftening)&&!m.relaxedStrain)m.relaxedStrain=Array(tris.length*3).fill(0);
+ const meanCellArea=2*tris.reduce((a,t)=>a+t.A,0)/tris.length;
+ const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
+ const shell={m,mat,r,edges,neighbors,bendingRateSquared,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:[triple(),triple(),triple()],stress:zeros(),diagonal:zeros(),rhs:zeros(),K:new Float64Array(9),
    axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V()};
  for(const h of bends)h.rest=m.referenceP?(angle(shell,h,m.referenceP,false)??0):0;
@@ -165,6 +197,89 @@ function bend(s,h,dt){
  p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
  p[c].addScaledVector(na,dl*inv[c]);p[d].addScaledVector(nb,dl*inv[d]);
 }
+// A large dt² B / (density pitch⁴) makes sequential hinge and support
+// projections converge slowly. Seed the same nonlinear constraints by
+// solving their linearization about the last accepted state. Only genuine
+// uncapped, zero-slack springs on a vertex are diagonal in this system.
+// Off-vertex, slipping, slack and seam constraints stay in the full solve.
+export function predictBending(s,dt,links,stiffness){
+ const {m,bends,inv}=s,rate=s.r.viscosity/dt;
+ if(!links.length||!bends.length||dt*dt*(1+rate)*s.bendingRateSquared<1)return;
+ const springs=[];
+ for(const link of links){
+   const {a,b,h}=link;
+   if(a.m!==m||b||h.capacityN!=null||h.slack)continue;
+   const j=a.w.indexOf(1);
+   if(j>=0)springs.push({i:a.f[j],k:stiffness(h,b)*dt*dt,link});
+ }
+ if(!springs.length||inv.some(w=>!w))return;
+ const n=inv.length,size=n*3;
+ const [mass,diag,rhs,x,d,y]=s.predictor??=Array.from({length:6},()=>new Float64Array(size));
+ x.fill(0);
+ for(let i=0;i<n;i++){
+   mass[i]=1/inv[i];
+   s.side.subVectors(m.p[i],m.prev[i]).multiplyScalar(mass[i]).toArray(rhs,3*i);
+ }
+ for(const {i,k,link} of springs){
+   mass[i]+=k;
+   const g=s.side.subVectors(link.h.goal,m.prev[i]).multiplyScalar(k);
+   rhs[3*i]+=g.x;rhs[3*i+1]+=g.y;rhs[3*i+2]+=g.z;
+ }
+ for(let i=0;i<n;i++)diag[3*i]=diag[3*i+1]=diag[3*i+2]=mass[i];
+ for(const h of bends){
+   const theta=angle(s,h,m.prev,true);
+   if(theta===null)return;
+   const w=(h.g??=new Float64Array(12)),idx=(h.idx??=[3*h.a,3*h.b,3*h.c,3*h.d]);
+   s.ga.toArray(w,0);s.gb.toArray(w,3);s.na.toArray(w,6);s.nb.toArray(w,9);
+   h.scale=dt*dt*h.k*(1+rate);
+   h.impulse=-dt*dt*h.k*wrap(theta-h.rest);
+   let k=0;
+   for(let j=0;j<4;j++)for(let t=idx[j];t<idx[j]+3;t++){
+     const g=w[k++];
+     diag[t]+=h.scale*g*g;
+     rhs[t]+=h.impulse*g;
+   }
+ }
+ // Matrix-free preconditioned CG. Apply Jᵀ K J at four nodes per hinge.
+ // No state or multipliers are committed on failure to converge.
+ function apply(q,out){
+   for(let i=0;i<n;i++)for(let j=3*i;j<3*i+3;j++)out[j]=mass[i]*q[j];
+   for(const h of bends){
+     const {g,idx}=h;
+     let dot=0,k=0;
+     for(let j=0;j<4;j++)for(let t=idx[j];t<idx[j]+3;t++)dot+=g[k++]*q[t];
+     k=0;dot*=h.scale;
+     for(let j=0;j<4;j++)for(let t=idx[j];t<idx[j]+3;t++)out[t]+=g[k++]*dot;
+   }
+ }
+ let error=0;
+ for(let i=0;i<size;i++){d[i]=rhs[i]/diag[i];error+=d[i]*rhs[i];}
+ const threshold=error*1e-14;
+ for(let iteration=0;iteration<size&&error>threshold;iteration++){
+   apply(d,y);
+   let norm=0;
+   for(let i=0;i<size;i++)norm+=d[i]*y[i];
+   if(!(norm>0))return;
+   const alpha=error/norm;
+   let next=0;
+   for(let i=0;i<size;i++){
+     x[i]+=alpha*d[i];rhs[i]-=alpha*y[i];next+=rhs[i]*rhs[i]/diag[i];
+   }
+   const beta=next/error;
+   for(let i=0;i<size;i++)d[i]=rhs[i]/diag[i]+beta*d[i];
+   error=next;
+ }
+ if(!(error<=threshold&&Number.isFinite(error)))return;
+ for(let i=0;i<n;i++)m.p[i].copy(m.prev[i]).add(s.side.fromArray(x,3*i));
+ for(const h of bends){
+    let dot=0,k=0;
+    for(const i of h.idx)for(let j=i;j<i+3;j++)dot+=h.g[k++]*x[j];
+    h.lambda=h.impulse-h.scale*dot;
+ }
+ for(const {i,k,link} of springs)link.lambda=m.p[i].distanceTo(link.h.goal)*k;
+ return true;
+}
+
 export function beginShell(s,dt){
  if(!(dt>0&&Number.isFinite(dt)))throw RangeError('Positive finite timestep required');
  s.pass=0;
@@ -190,6 +305,15 @@ export function endShell(s,dt){
    frame(t,m.p,t.e);
    maxStrain=Math.max(maxStrain,t.e[0],t.e[1]);
    if(alpha)for(let j=0;j<3;j++)m.relaxedStrain[i++]=t.q[j]+=alpha*(t.e[j]-t.q[j]);
+   if(r.tensileSoftening){
+     // Internal variables are committed once, never during trial sweeps.
+     // Reset only at zero (allow accumulated floating-point roundoff).
+     for(let j=0;j<2;j++){
+       const e=t.e[j];
+       m.relaxedStrain[i++]=t.q[j]=e<=1e-12?0:Math.max(t.q[j],e);
+     }
+     i++;
+   }
  }
  m.tension=maxStrain;
 }

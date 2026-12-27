@@ -59,6 +59,14 @@ class FixtureTests(unittest.TestCase):
 
 @unittest.skipIf(np is None, 'Offline fitting requires SciPy and NumPy')
 class HistoryTests(unittest.TestCase):
+    def test_independent_plate_equilibrium(self):
+        from benchmarks.textile_plate import compare
+        rows = list(compare(None))
+        self.assertEqual(len(rows), 8)
+        for row in rows:
+            self.assertLess(row['relativeResidual'], 1e-10)
+        self.assertAlmostEqual(rows[0]['linearDeg'], 1.18140423)
+
     def setUp(self):
         self.material = deepcopy(tm.MATERIALS['cotton']['response'])
         self.material.update(relaxationFraction=.28, relaxationTime=.41, viscosity=.012)

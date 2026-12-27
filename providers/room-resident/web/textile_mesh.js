@@ -236,9 +236,9 @@ export function cut(mesh,start,end,up,depth,newId){
      }
      return g.indices.get(fan);
    }));
-   if(mesh.relaxedStrain){
+   for(const field of ['relaxedStrain','inactiveStrain'])if(mesh[field]){
      const j=origins[i]*3;
-     (g.relaxedStrain??=[]).push(...mesh.relaxedStrain.slice(j,j+3));
+     (g[field]??=[]).push(...mesh[field].slice(j,j+3));
    }
    g.size+=area(m,f);
  });

@@ -7,7 +7,7 @@ const V=()=>new Vector3(), clamp=x=>Math.max(0,Math.min(1,x));
 const cache=new WeakMap(),tol=1e-8;
 
 function primitive(owner,ids){
- return {owner,ids,order:0,left:null,right:null,next:null,x0:0,x1:0,y0:0,y1:0,z0:0,z1:0};
+ return {owner,ids,index:0,order:0,left:null,right:null,next:null,x0:0,x1:0,y0:0,y1:0,z0:0,z1:0};
 }
 function topology(m,inv,edges){
  let o=cache.get(m);
@@ -18,6 +18,8 @@ function topology(m,inv,edges){
    o.fullSurface=m.faces.length>0&&new Set(m.faces.flat()).size===m.p.length&&!m.edges;
    o.points=m.p.map((_,i)=>primitive(o,[i]));
    o.edges=Array.from((edges||edgesOf(m.faces)).values(),({a,b})=>primitive(o,[a,b]));
+   o.tris.forEach((f,i)=>f.index=i);
+   o.edges.forEach((e,i)=>e.index=i);
    cache.set(m,o);
  }
  o.inv=inv;return o;
@@ -228,6 +230,13 @@ function contact(A,B,report,touch){
  for(let i=0;i<4;i++){
    if(!inv[i]||!w[i])continue;
    p[i].addScaledVector(d,inv[i]*w[i]/effective);
+   if(toi>=0&&a!==b){
+     const first=i<A.ids.length,mesh=first?a.m:b.m;
+     if(mesh.contactNodes){
+       const other=first?b.m:a.m;
+       (mesh.contactNodes[other.id]??=new Set()).add(first?A.ids[i]:B.ids[i-A.ids.length]);
+     }
+   }
    if(touch&&toi>=0){
      if(i<A.ids.length)touch(A.ids[i],b.m.id);
      else touch(B.ids[i-A.ids.length],a.m.id);
@@ -296,7 +305,7 @@ function refitSurface(o){
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  update(o.triTree);update(o.edgeTree);
 }
-export function softContacts(meshes,constraints,dt,profile,trial){
+export function softContacts(meshes,constraints,dt,profile,trial,partition){
  const owners=[],report=diagnostics(dt);report.trial=trial;
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
@@ -307,6 +316,8 @@ export function softContacts(meshes,constraints,dt,profile,trial){
    const a=owners[i];
    for(let j=0;j<owners.length;j++){
      const b=owners[j];
+     // Do not solve internal pairs twice when coupling two clocks.
+     if(partition&&partition.has(a.m)===partition.has(b.m))continue;
      if(profile)profile.orderedPairs++;
      // Reject only when all primitive bounds are covered by the root.
      // Probe-only meshes can have isolated vertices or standalone edges.
@@ -326,6 +337,28 @@ function againstCapsule(item,bounds){
  return item.x0<=bounds.max.x&&item.x1>=bounds.min.x&&item.y0<=bounds.max.y&&
     item.y1>=bounds.min.y&&item.z0<=bounds.max.z&&item.z1>=bounds.min.z;
 }
+// Traverse the swept tree for large meshes. Returning candidates in
+// native order preserves Gauss-Seidel updates (also for coincident edges).
+// Refit faces before the first capsule and edges after its face corrections,
+// exactly as for the dense traversal. No bound survives a solver sweep.
+function candidates(o,kind,bounds){
+ const items=o[kind],list=o.candidates??=[];
+ list.length=0;
+ if(items.length<128){
+   for(const item of items)if(againstCapsule(item,bounds))list.push(item);
+ }else{
+   let node=kind==='tris'?o.triTree:o.edgeTree;
+   while(node){
+     if(againstCapsule(node,bounds)){
+       if(node.left){node=node.left;continue;}
+       list.push(node);
+     }
+     node=node.next;
+   }
+   list.sort((a,b)=>a.index-b.index);
+ }
+ return list;
+}
 // A capsule's closest pair with a triangle is either an endpoint vs
 // triangle or its axis vs a boundary edge before penetration. A sphere
 // needs just one endpoint. Endpoint mass is infinite (kinematic rig).
@@ -335,17 +368,23 @@ export function projectCapsules(m,shapes,inv,dt,touch){
  let o,edgesReady=false;
  for(const shape of shapes){
    if(!shape.segment)continue;
-   if(!o){o=topology(m,inv);refitPoints(o);refitFaces(o);}
+   if(!o){
+     o=topology(m,inv);refitPoints(o);refitFaces(o);
+     if(o.tris.length>=128){o.triTree??=threaded(build(o.tris.slice()));update(o.triTree);}
+   }
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const body={m:{p:[a,b],prev:[oldA,oldB],id:shape.id},inv:[0,0],r,mu:o.mu};
    const point=primitive(body,[0]),end=primitive(body,[1]),edge=primitive(body,[0,1]);
    const sphere=a.equals(b)&&oldA.equals(oldB);
-   for(const tri of o.tris)if(againstCapsule(tri,shape.bounds)){
+   for(const tri of candidates(o,'tris',shape.bounds)){
      contact(point,tri,report,touch);
      if(!sphere)contact(end,tri,report,touch);
    }
-   if(!sphere&&!edgesReady){refitEdges(o);edgesReady=true;}
-   if(!sphere)for(const e of o.edges)if(againstCapsule(e,shape.bounds))contact(edge,e,report,touch);
+   if(!sphere&&!edgesReady){
+     refitEdges(o);edgesReady=true;
+     if(o.edges.length>=128){o.edgeTree??=threaded(build(o.edges.slice()));update(o.edgeTree);}
+   }
+   if(!sphere)for(const e of candidates(o,'edges',shape.bounds))contact(edge,e,report,touch);
    // An axis point moves at most as fast as the faster endpoint.
    // Bound the magnitude of total impulse by the Coulomb cone.
    const speed=Math.max(a.distanceTo(oldA),b.distanceTo(oldB))/dt;

@@ -1,6 +1,6 @@
 # Textile material data and calibration
 
-[Wang et al.](https://jamesobrien.com/papers/Wang-DDE-2011-08/index.html) motivate measuring anisotropic stretch and bending at several amplitudes. The published endpoints available for this fit constrain a much smaller response model. The two wool-blend coupons have published low-load measurements. Their loading fits reproduce the table inputs, but they fail the unloading check. The original seven workshop presets, the wardrobe reference and the quilt reference remain provisional. They retain the previous areal masses and thicknesses where available. The construction name never selects a constitutive equation.
+[Wang et al.](https://jamesobrien.com/papers/Wang-DDE-2011-08/index.html) motivate measuring anisotropic stretch and bending at several amplitudes. The published endpoints available for this fit constrain a much smaller response model. The two wool-blend coupons have published low-load measurements. The [migration tests](#migration-qualification) compare measured tensile return, an independent plate calculation, free recovery and drape. The original seven workshop presets, the wardrobe reference and the quilt reference remain provisional. They retain the previous areal masses and thicknesses where available. The construction name never selects a constitutive equation.
 
 ## Material interface
 
@@ -55,9 +55,79 @@ The membrane uses the arithmetic mean of the two directional shear observations 
 | kes_plain | 2496.69, 660.91 | 4174143, 123304 | 79.56 | 7.7, 13.1 | 0.20 |
 | kes_twill | 7692.31, 74.55 | 7766017, 73375 | 59.53 | 8.9, 18.8 | 0.25 |
 
-The fit describes only the loading branch up to each published endpoint. No timing data identify the relaxation constants. Both measured profiles therefore leave internal relaxation and viscosity at zero. Air drag cannot supply the missing material loss.
+The original fit describes the loading branch up to each published endpoint. No timing data identify relaxation constants. Both measured profiles leave the exponential relaxation fraction and viscosity at zero. New supplies include the rate-independent tensile work loss described below. A saved material with a full response keeps its original coefficients.
 
-## Results and limits
+## Migration qualification
+
+These comparisons used Node 24 on Linux with the PR #362 control at `9853180`. The tests isolate material, integration and fixture errors. They do not measure resident hand forces or qualify a production deployment.
+
+### Tensile energy return
+
+The two new KES responses use the reported RT in Table 2 of [Jankoska and Demboski](https://revistaindustriatextila.ro/Industria%20Textila%2001_2017.pdf#page=71). RT is the integrated fraction of tensile work returned on unloading. It gives no free-recovery time. The per-axis results are fits. A separate check uses only the other axis's RT to estimate a loss factor and retains the target direction's measured loading curve. This tests transfer within a specimen. No second specimen was available for validation.
+
+| Direction | Published RT | Zero-history control | Fitted RT | Opposite-axis loss transfer | Transfer error, percentage points |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain warp | 65.65% | 100% | 65.6505% | 62.7391% | −2.91 |
+| Plain weft | 63.27% | 100% | 63.2706% | 66.1405% | +2.87 |
+| Twill warp | 57.86% | 100% | 57.8605% | 53.0866% | −4.77 |
+| Twill weft | 62.07% | 100% | 62.0708% | 65.9304% | +3.86 |
+
+The optional response field `tensileSoftening` is a pair of dimensionless loss factors β in [0,1). The axial strain peak Q since zero extension is the internal variable. For 0 < e < Q the model multiplies the virgin axial stress `g = C e + h e³` by `1 − β + β (e/Q)³`. At Q the stress meets the virgin curve. Compression, shear and off-diagonal couplings retain their original response. The cubic transition is an assumption. Setting `a = 2 LT − 1` gives `β = (1 − RT/100) / (1 − (a/5 + (1−a)/7)/(LT/2))`. The two plain factors are 0.69849 and 0.75770. Twill gives 0.77802 and 0.86616.
+
+The shell subtracts `β [C z²/2 + h z⁴/4 − (z/Q)³ (C z²/5 + h z⁴/7)]` from the stored potential for Q > 0, with z clamped between 0 and Q. Increasing Q at fixed strain can only lower the energy. The committed peak resets at zero strain, allowing 10⁻¹² for roundoff. Partial reversals below the peak retrace the same curve. They miss minor loop loss. Static and kinetic contact friction have separate inputs.
+
+At 400 increments per leg the four fitted histories lost 2.383, 8.142, 2.513 and 9.153 J/m². Peak loads remained 500 N/m. The calibration script's `cyclic` and `transfer` fields use shell history. Its original top-level energy return and `heldOut` fields retain the memoryless control for comparison. Bending and shear loop widths still have no fitted rate-independent branch. The loss fit applies only to axial tension.
+
+The same per-face array `relaxedStrain` stores the active history. The API rejects simultaneous peak and exponential memory. It checks positive definiteness at the weakest possible unloading stiffness. Changing between the two models exchanges active and `inactiveStrain` histories. Subdivision transfers both records from the parent triangle. A new offline membrane or history calibration clears inherited tensile loss factors to avoid carrying one specimen's RT into another fit.
+
+### Bending equilibrium
+
+Sequential hinge and grip sweeps disagreed with static balance even after motion had almost stopped. For large `dt² (1 + viscosity/dt) max(Buu,Bvv) / (density × meanCellArea²)` (at least 1), the solver can initialize the shared nonlinear sweeps with a coupled sparse solve. Here mean cell area is twice the mean triangle area. The predictor includes uncapped, zero-slack vertex springs in the diagonal inertia. Each hinge contributes its four-node angle gradient to the linearized operator. Diagonally preconditioned conjugate gradients target a relative preconditioned residual of 10⁻⁷. A nonconverged prediction leaves positions and multipliers untouched. The full tensile, hinge, grip, seam, slip and collision sweeps still run.
+
+The new SciPy control assembles the linearized vertical stiffness of a triangulated plate from edge-normal slope differences, free lateral edges, gravity and the same finite jaw springs. It uses no simulation time steps. The earlier one-dimensional strip requires parallel transverse rows. It is a different boundary value problem. These tests apply the reported KES rigidities to the 25 mm wide Miguel specimens at 360 Hz, 16 sweeps and the one-second gravity ramp and hold described below.
+
+| Direction | Old dynamic, 4 / 5 intervals | New dynamic, 4 / 5 | Static plate, 4 / 5 |
+| --- | ---: | ---: | ---: |
+| Single warp | 4.237° / 4.127° | 1.182° / 1.154° | 1.181° / 1.153° |
+| Single weft | 6.119° / 3.533° | 1.744° / 1.698° | 1.743° / 1.696° |
+| Double warp | 3.517° / 3.431° | 1.175° / 1.152° | 1.174° / 1.152° |
+| Double weft | 2.991° / 3.091° | 1.045° / 1.018° | 1.045° / 1.017° |
+
+Mean absolute angle discrepancy fell from 2.6105° to 0.00066°. The largest fell from 4.3754° to 0.00120°. The largest relative force residual of the independent plate solve was 2.37 × 10⁻¹³. This comparison tests small deflections only. The corresponding large-angle FAST-input run still gave 42.16°–46.22° against 41.5°, versus 42.11°–46.22° before. The cross-instrument disagreement remains unresolved. No stiffness has been adjusted to cancel it.
+
+Periodic charts now scale the wrap period with the width fit. On a shaped face where UVs lose a direction, the surviving coordinate gradient supplies a tangent on the reference triangle. If neither coordinate varies, edge AB provides an assumed grain direction. These choices leave the original UVs intact.
+
+### Free recovery and drape
+
+The release control stretches a free 80 × 120 mm sample by 6% in the weft direction over one second, holds it for one second and releases it for two seconds under zero gravity. The settling time is the first sample after which mass-weighted RMS speed stays at or below 1 mm/s during the observed interval. This threshold is numerical. Neither loading speed nor hold duration was measured for the KES specimens.
+
+| Material | Energy available on release, old → new at 45 Hz, mJ | First step residual extension, old → new at 45 Hz | Settling time, old → new at 45 Hz, ms | Settling time, old → new at 90 Hz, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Plain | 15.256 → 8.818 | 0.230% → 0.557% | 88.9 → 88.9 | 55.6 → 55.6 |
+| Twill | 3.570 → 2.054 | 0.515% → 1.641% | 111.1 → 111.1 | 55.6 → 66.7 |
+| Jersey | 1.722 → 1.722 | 1.982% → 1.982% | 111.1 → 111.1 | 77.8 → 77.8 |
+| Elastane | 1.039 → 1.039 | 1.302% → 1.302% | 88.9 → 88.9 | 55.6 → 55.6 |
+
+All eight candidate releases reported zero accumulated positive energy increments and residual span extension below 0.00026% after two seconds. Timestep sensitivity is large. The data cannot establish correct physical recovery speed.
+
+Fifteen candidate controls used the 240 × 160 mm swatch at 40 mm pitch and 45 Hz. They covered hanging, sliding, a recess between two rails, a single cylinder and a table edge for one second each. No outer sample exceeded its initial energy. The largest accumulated positive substep error was 1.171 µJ in the plain cylinder run. Peak axial extension across the five scenes was 0.743% for plain, 3.054% for jersey and 4.059% for elastane. The respective centre clearances over the recess were 23.90, 17.92 and 11.50 mm. Final RMS speeds in the recess were 3.26, 14.39 and 79.13 mm/s. These are moving silhouettes. Independent drape scans and the measured hold and cyclic transfer tests below remain outstanding.
+
+### Reproduction
+
+Run in the Room provider directory. For a matched free-release control, also copy the new release script to an isolated checkout at `9853180`. Compare each KES JSONL with the same plate script.
+
+```sh
+node benchmarks/textile_calibration.mjs
+node benchmarks/textile_cantilever.mjs KES ramp jaw > /tmp/room-kes.jsonl
+OPENBLAS_NUM_THREADS=1 python3 benchmarks/textile_plate.py /tmp/room-kes.jsonl
+node benchmarks/textile_cantilever.mjs FAST ramp jaw
+node benchmarks/textile_release.mjs
+for key in kes_plain jersey elastane; do node benchmarks/textile_drape.mjs "$key" .04 45 1; done
+node --test tests/textile-calibration.test.mjs tests/textile-shell.test.mjs
+OPENBLAS_NUM_THREADS=1 PYTHONPATH=.:tests python3 -m unittest test_textile_materials test_textile_history test_textiles
+```
+
+## Original zero-history controls and limits
 
 Run the following commands from the Room provider directory.
 
@@ -82,7 +152,7 @@ The first command regenerates the browser module. Tests detect drift between Pyt
 | Twill warp | 3.198% | 5.964 / 5.970 | 100 / 57.86% | 59.53 / 46.98 |
 | Twill weft | 18.780% | 24.132 / 24.130 | 100 / 62.07% | 59.53 / 72.08 |
 
-The largest loading work discrepancy was 0.10%. LT, EM and WT are related, so this measures fit consistency. The held-out resilience RT check **fails** by 34.35–42.14 percentage points. At 2° of prescribed shear the mesh energy gave 79.52 and 59.51 N/m. Under imposed curvature of 50 m⁻¹, total bending energy divided by the entire coupon area underestimated rigidity by 12.50%, 6.25% and 3.125% at 8, 16 and 32 intervals per direction. The free edge half-cells have no hinges. Finer prescribed meshes reduce that boundary error.
+The largest loading work discrepancy was 0.10%. LT, EM and WT are related, so this measures fit consistency. The memoryless control misses RT by 34.35–42.14 percentage points. At 2° of prescribed shear the mesh energy gave 79.52 and 59.51 N/m. Under imposed curvature of 50 m⁻¹, total bending energy divided by the entire coupon area underestimated rigidity by 12.50%, 6.25% and 3.125% at 8, 16 and 32 intervals per direction. The free edge half-cells have no hinges. Finer prescribed meshes reduce that boundary error.
 
 ### Independent cantilever challenge
 
@@ -124,9 +194,9 @@ The FAST control range shifted from 51.04–56.64° to 42.11–46.22°. The rema
 
 Before qualifying a material, weigh multiple cut swatches, measure thickness under stated pressure and repeat warp, weft, biaxial and both bias load paths with simultaneous force and optical strain. Include reversal, fixed-strain holds and unloading at multiple rates. Measure moment versus curvature, independent cantilever lengths and supported drape silhouettes. Use inclines and pull tests against each contact substrate to separate static from sliding friction. Record conditioning, swatch orientation, uncertainty and sampling times. Reserve different swatches for validation. Require the load curve, returned energy, drift and drape errors to lie within independently established repeatability and measurement uncertainty. No physical pass threshold is inferred from the numerical test tolerances.
 
-## Follow-up qualification against measured histories
+## Earlier qualification against measured histories
 
-**The measured recovery and bending checks still fail.** No new coefficients from these trials have been applied to the preset catalogue. All reruns in this section use the offline Linux fixtures. They measure constitutive or numerical response separately from body contact, viewing and rendering.
+These historical controls failed measured recovery, cross-instrument bending and dynamic equilibrium checks. The migration addresses the KES cycle and discrete equilibrium separately. The timed hold and knit transfer failures below remain open. All reruns in this section use the offline Linux fixtures. They measure constitutive or numerical response separately from body contact, viewing and rendering.
 
 The original KES work check calls `responseAt` with zero history at every reading. Both fitted materials have zero relaxation fraction and viscosity. Stress is then the gradient of the same stored potential on both branches, so a closed strain path returns all the work even if a simulator dissipates motion. [Table 2](https://revistaindustriatextila.ro/Industria%20Textila%2001_2017.pdf#page=71) implies losses of 2.381, 8.150, 2.516 and 9.152 J/m² in the table order above. The rerun recovers the same loading work and 100% elastic return. `textile_calibration.mjs` now also reports the observed bending loop widths of 0.29–0.96 mN (moment per width), and shear gaps of 0.751–1.587 N/m and 2.37–3.11 N/m at the two reported shear settings. The elastic law gives zero for each gap. A single loop area does not determine time constants, residual strain or the shape of a reversal.
 

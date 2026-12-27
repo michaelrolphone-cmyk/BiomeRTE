@@ -1,10 +1,12 @@
 // Evaluate the runtime material law separately from mesh and solver error.
-// LT, EM, B and G are inputs. Return energy (RT) is a held-out target.
+// Compare the memoryless baseline, a per-axis cyclic fit and the prediction
+// made when only the other axis supplies measured return energy (RT).
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {PRESETS} from '../web/textile_presets.js';
 import {panel} from '../web/textile_mesh.js';
 import {responseAt, directionalBending, makeShell, shellEnergy} from '../web/textile_shell.js';
+import {replay} from './textile_history.mjs';
 
 const raw=spawnSync(process.env.PYTHON||'python3',
   ['-c','import json,textile_materials as t; print(json.dumps(t.KES))'],
@@ -38,12 +40,31 @@ function coupon(material, axis, strain, n) {
     spuriousMembraneJ:curve.membraneJ};
 }
 
+// replay calls begin/endShell on a real coupon and integrates its
+// internal history at every sample on both branches of a cycle.
+function cycle(response, axis, max, steps){
+  const samples=[];
+  for(let i=1;i<=2*steps;i++){
+    const strain=[0,0,0];
+    strain[axis]=max*(steps-Math.abs(steps-i))/steps;
+    samples.push({timeS:i/steps,strain});
+  }
+  const {resultants,energyJm2}=replay(response,samples);
+  let prior=0,loading=0,returned=0;
+  for(const [i,t] of resultants.entries()){
+    const area=.5*(prior+t[axis])*max/steps;
+    if(i<steps)loading+=area;else returned+=area;
+    prior=t[axis];
+  }
+  return {loading,returned,returnedPercent:100*returned/loading,
+    peakNPerM:resultants[steps-1][axis],energyJm2};
+}
+
 for (const [name,test] of Object.entries(JSON.parse(raw.stdout))) {
   const r=PRESETS[name].response;
   const directions=test.EM.map((percent,axis)=>{
     const e=[0,0,0], max=percent/100, steps=400;
-    // Integrate the actual loading and unloading curves in both directions.
-    // No kinematic damping or numerical dissipation counts as material loss.
+    // Retain the original zero-history diagnostic as a matched control.
     function work(from,to) {
       const step=(to-from)/steps;
       let sum=0;
@@ -68,7 +89,12 @@ for (const [name,test] of Object.entries(JSON.parse(raw.stdout))) {
       bendingGapN:.01*test.twoHB[axis],shearGapNPerM:test.twoHG[axis],
       shearGap5NPerM:test.twoHG5[axis],modelGaps:elastic?[0,0,0]:null
     };
-    return {heldOut,axis:axis?'weft':'warp',peakStrain:max,peakNPerM:peak.stress[axis],
+    const cyclic=cycle(r,axis,max,steps);
+    const transfer=cycle({...r,tensileSoftening:Array(2).fill(r.tensileSoftening[1-axis])},axis,max,steps);
+    cyclic.errorPoints=cyclic.returnedPercent-test.RT[axis];
+    transfer.errorPoints=transfer.returnedPercent-test.RT[axis];
+    return {cyclic,transfer,control:'virgin response with no state advance',heldOut,
+      axis:axis?'weft':'warp',peakStrain:max,peakNPerM:peak.stress[axis],
       workJm2,targetWorkJm2:test.WT[axis],integralErrorJm2:workJm2-peak.energy,
       returnedPercent,targetReturnedPercent:test.RT[axis],recoveryErrorPoints:returnedPercent-test.RT[axis],
       bendingNm,targetBendingNm:test.B[axis]*1e-4,shearNPerM,targetShearNPerM:test.G[axis]*180/Math.PI,

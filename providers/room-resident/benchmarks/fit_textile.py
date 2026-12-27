@@ -174,6 +174,10 @@ def fit(data):
             require(splits.setdefault(name.strip(), test) == test,
                     'Never split a swatch across train and holdout')
     response = properties['response']
+    # A new tensile or timed calibration must not silently inherit
+    # another specimen's measured cyclic response.
+    if 'membrane' in data or 'histories' in data:
+        response.pop('tensileSoftening', None)
     reports = {}
     for mode in ('membrane','bending'):
         if mode in data:

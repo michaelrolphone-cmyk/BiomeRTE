@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {H,interpolateCapsules} from './room_fabric.js';
-import {makeShell,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
+import {makeShell,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 import {softContacts,projectCapsules} from './textile_contact.js';
 const cache=new WeakMap();
 export function constraints(m){
@@ -69,6 +69,16 @@ function floorSlide(s,i,depth,dt,delta){
 }
 export function binding(meshes,point){
  const m=meshes.find(m=>m.id===point.id);
+ // Internal authored seams and four-node quilt handles already have
+ // exact material weights. Saved workshop links always use their UVs,
+ // which survive subdivision and cuts.
+ if(m&&point.binding&&point.uv==null){
+   const {f,w}=point.binding;
+   if(!f?.length||w?.length!==f.length||f.some(i=>!Number.isInteger(i)||!m.p[i])||
+      w.some(k=>!Number.isFinite(k)||k<0)||Math.abs(w.reduce((a,b)=>a+b,0)-1)>1e-7)
+     throw RangeError('Invalid material binding');
+   return {m,f,w,p:blend(m,f,w)};
+ }
  return m&&locate(m,point.uv,point.near&&V(...point.near));
 }
 
@@ -87,6 +97,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    shell.supported=!layered&&!links.length&&m.p.every((p,i)=>
      Math.abs(p.y-floor)<=Number.EPSILON&&Math.abs(m.prev[i].y-floor)<=Number.EPSILON);
    m.contacts={};m.tension=0;
+   if(m.contactNodes)m.contactNodes=Object.create(null);
    m.contactEstimate={forceN:0,model:'summed support normal impulse / dt',uncertainty:'unmeasured, depends on step and convergence'};
    const swept=new T.Box3().setFromPoints(m.p);
    for(let i=0;i<m.p.length;i++){
@@ -104,6 +115,11 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    nearby.set(m,shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept)));
  }
  for(const link of links)link.lambda=0;
+ if(links.length){
+   const start=profile&&performance.now();
+   for(const m of meshes)predictBending(constraints(m),dt,links,stiffness);
+   if(profile)profile.bendingMs+=performance.now()-start;
+ }
  // A support correction moves a lower layer into the upper one.
  // Refit on every sweep for stacks, slits and seams. Leaving that
  // overlap until the final projection can create very high strain.
@@ -131,13 +147,16 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
            Math.max(p.y,old.y)<o.bounds.min.y||Math.min(p.y,old.y)>o.bounds.max.y||
            Math.max(p.z,old.z)<o.bounds.min.z||Math.min(p.z,old.z)>o.bounds.max.z))continue;
          before.copy(p);if(!o.project(p,old))continue;
-         m.contacts[o.id]=true;normal.subVectors(p,before);
+         m.contacts[o.id]=true;
+         if(m.contactNodes)(m.contactNodes[o.id]??=new Set()).add(i);
+         normal.subVectors(p,before);
          const depth=normal.length();if(depth<1e-12)continue;
          m.contactEstimate.forceN+=depth/(inv[i]*dt*dt);
          coulomb(p,old,normal.multiplyScalar(1/depth),depth,r,delta);
        }
        const depth=m.material.thickness*.5-p.y;
        if(depth>0){
+         if(m.contactNodes)(m.contactNodes.floor??=new Set()).add(i);
          p.y+=depth;m.contacts.floor=true;m.contactEstimate.forceN+=depth/(inv[i]*dt*dt);
          if(pass===0&&s.sliding?.[i])
            floorSlide(s,i,depth,dt,delta);
@@ -176,7 +195,7 @@ function checkpoint(s,level){
  }
  if(m.relaxedStrain)saved.set(m.relaxedStrain,at);
  saved.step=m.stepSeconds;
- saved.contacts=m.contacts;saved.estimate=m.contactEstimate;saved.tension=m.tension;
+ saved.nodes=m.contactNodes;saved.contacts=m.contacts;saved.estimate=m.contactEstimate;saved.tension=m.tension;
  saved.refinement=m.refinement;saved.phase=m.refinementPhase;
 }
 function restore(s,level){
@@ -190,6 +209,7 @@ function restore(s,level){
    for(const t of s.tris)for(let j=0;j<3;j++)m.relaxedStrain[n++]=t.q[j]=saved[at++];
  }
  m.stepSeconds=saved.step;
+ if(saved.nodes)m.contactNodes=saved.nodes;
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
@@ -410,4 +430,83 @@ export function stepCloth(meshes,shapes,seams,handles,options={}){
  }catch(error){
    rollback();throw error;
  }
+}
+
+// Couple the articulated rig clock to the room clock. A mesh must only
+// receive gravity and its internal elastic update once per time interval.
+// Pass world-space sweeps, keeping actual inertial mass on both sides.
+export function sweptBounds(m,dt=0){
+ const box=new T.Box3(),v=V();
+ for(let i=0;i<m.p.length;i++){
+   const p=m.p[i],last=m.prev[i];
+   box.expandByPoint(p);box.expandByPoint(last);
+   if(dt){
+     v.subVectors(p,last).multiplyScalar(dt/(m.stepSeconds||dt)).add(p);
+     box.expandByPoint(v);v.y-=9.81*dt*dt;box.expandByPoint(v);
+   }
+ }
+ return box.expandByScalar(.5*m.material.thickness);
+}
+export function coupleSurfaces(room,rig,dt=H){
+ const a=room.map(m=>sweptBounds(m)),b=rig.map(m=>sweptBounds(m));
+ const left=room.filter((_,i)=>b.some(x=>x.intersectsBox(a[i])));
+ if(!left.length)return;
+ const right=rig.filter((_,i)=>a.some(x=>x.intersectsBox(b[i])));
+ const meshes=left.concat(right),partition=new Set(left);
+ // A correction is a change in final position over dt. Preserve the
+ // velocity increment even if the previous *accepted* substep was shorter.
+ const state=meshes.map(m=>({
+   m,seconds:m.stepSeconds??dt,prev:m.prev,p:m.p.map(v=>v.clone()),
+   before:shellEnergy(constraints(m),m.stepSeconds??dt).totalJ
+ }));
+ for(const {m,seconds,prev} of state){
+   m.contacts??={};
+   if(seconds!==dt)m.prev=m.p.map((p,i)=>p.clone().lerp(prev[i],dt/seconds));
+ }
+ let report;
+ try{
+   const trial={};
+   for(let pass=0;pass<6;pass++){
+     const r=softContacts(meshes,constraints,dt,undefined,trial,partition);
+     if(!report)report=r;
+     else{
+       for(const k of ['normalImpulseNs','uncertain','vertexFace','edgeEdge'])report[k]+=r[k];
+       report.maxCorrectionM=Math.max(report.maxCorrectionM,r.maxCorrectionM);
+     }
+     if(r.maxCorrectionM<1e-8&&!r.uncertain)break;
+   }
+ }finally{
+   for(const {m,seconds,prev,p} of state){
+     m.prev=prev;
+     if(seconds!==dt)for(let i=0;i<p.length;i++)
+       prev[i].addScaledVector(p[i].sub(m.p[i]),seconds/dt-1);
+   }
+ }
+ delete report.trial;
+ report.energyChangeJ=state.reduce((sum,{m,seconds,before})=>sum+shellEnergy(constraints(m),seconds).totalJ-before,0);
+ return report;
+}
+
+// Geometric deformation and estimated support are separate observations.
+export function textileReading(m){
+ const shell=constraints(m),{mat,r}=shell,center=V(),velocity=V();
+ let massKg=0;
+ const seconds=m.stepSeconds??H;
+ for(let i=0;i<m.p.length;i++){
+   if(!shell.inv[i])continue;
+   const mass=1/shell.inv[i];
+   center.addScaledVector(m.p[i],mass);
+   velocity.addScaledVector(m.p[i],mass).addScaledVector(m.prev[i],-mass);
+   massKg+=mass;
+ }
+ if(!massKg)return;
+ const {membraneJ,bendingJ,kineticJ}=shellEnergy(shell,seconds);
+ const strain=[0,0,0];
+ for(const t of shell.tris)for(let j=0;j<3;j++)
+   if(Math.abs(t.e[j])>Math.abs(strain[j]))strain[j]=t.e[j];
+ return {id:m.id,material:mat.name,faces:m.faces.length,nodes:m.p.length,
+   centerM:center.divideScalar(massKg).toArray(),velocityMps:velocity.divideScalar(massKg*seconds).toArray(),
+   peakStrain:strain,massKg,membraneJ,bendingJ,kineticJ,thicknessM:mat.thickness,densityKgM2:mat.density,
+   staticFriction:r.staticFriction,kineticFriction:r.kineticFriction,
+   supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})};
 }

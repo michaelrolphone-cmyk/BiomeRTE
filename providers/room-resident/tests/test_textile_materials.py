@@ -81,7 +81,7 @@ console.log(JSON.stringify([before,mat.response]));
                     self.assertEqual(resolved[k],expected[k])
             self.assertAlmostEqual(math.exp(-resolved['drag']/45),.93)
 
-    def test_kes_fit_and_held_out_unloading(self):
+    def test_kes_fit_memoryless_control_and_transfer_to_other_axis(self):
         output = subprocess.check_output(['node','benchmarks/textile_calibration.mjs'],cwd=ROOT,text=True)
         rows = {x['name']:x['directions'] for x in map(json.loads,output.splitlines())}
         self.assertEqual(set(tm.KES),set(rows))
@@ -104,8 +104,47 @@ console.log(JSON.stringify([before,mat.response]));
                 # Quantify the failure to capture RT. This is a diagnostic
                 # regression, never an acceptance test for physical fidelity.
                 self.assertAlmostEqual(q['recoveryErrorPoints'],100-q['targetReturnedPercent'])
+                cyclic = q['cyclic']
+                self.assertAlmostEqual(cyclic['peakNPerM'], 500)
+                self.assertLess(abs(cyclic['errorPoints']), .001)
+                self.assertGreater(cyclic['energyJm2']['softening'], 0)
+                self.assertAlmostEqual(cyclic['energyJm2']['stored'], 0)
+                self.assertLess(abs(cyclic['loading']-cyclic['returned']-
+                                    cyclic['energyJm2']['softening']), .0003)
+                self.assertLess(abs(q['transfer']['errorPoints']), 5)
+                self.assertGreater(abs(q['transfer']['errorPoints']), 2)
         with self.assertRaises(ValueError):
             tm.fit_loading(.08,.49,500)
+
+    def test_passive_tensile_history_and_material_edit(self):
+        with self.assertRaises(ValueError):
+            tm.fit_tensile_softening(.64, .01)
+        for bad in ([-.1, .4], [.1, 1], [.1], [True, 0]):
+            with self.assertRaises(ValueError):
+                tm.check_response(dict(tm.MATERIALS['kes_plain']['response'], tensileSoftening=bad))
+        # A positive virgin/negative unloading tangent must not be admitted.
+        with self.assertRaisesRegex(ValueError, 'unloading'):
+            tm.check_response(dict(tm.MATERIALS['kes_plain']['response'],
+                                   membrane=tm.symmetric(1, 1, 1, .35)))
+        with self.assertRaisesRegex(ValueError, 'memory'):
+            tm.check_response(dict(tm.MATERIALS['kes_plain']['response'], relaxationFraction=.1))
+        s = {}
+        textiles.supply(s, dict(kind='panel', material='cotton'))
+        piece = s['textiles']['pieces'][0]
+        piece['relaxedStrain'] = [.03, -.02, .002]
+        def change(key):
+            textiles.supply(s, dict(kind='material', id=piece['id'], material=key))
+            return s['textiles']['pieces'][0]
+        piece = change('kes_plain')
+        self.assertNotIn('relaxedStrain', piece)
+        self.assertEqual(piece['inactiveStrain'], [.03, -.02, .002])
+        piece['relaxedStrain'] = [.08, .13, 0]
+        piece = change('jersey')
+        self.assertEqual(piece['relaxedStrain'], [.03, -.02, .002])
+        self.assertEqual(piece['inactiveStrain'], [.08, .13, 0])
+        piece = change('kes_twill')
+        self.assertEqual(piece['relaxedStrain'], [.08, .13, 0])
+        self.assertEqual(piece['inactiveStrain'], [.03, -.02, .002])
 
     def test_thread_and_feed_are_physical_supply_properties(self):
         state = {}
