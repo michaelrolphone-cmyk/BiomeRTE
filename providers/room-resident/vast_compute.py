@@ -52,7 +52,7 @@ def admission_peers(settings,own_receipt,purpose):
     """Snapshot only confirmed live liabilities under rental admission lock."""
     peers=[]
     for receipt in lease_paths(settings.data):
-        if receipt==own_receipt:continue
+        if receipt.resolve()==own_receipt.resolve():continue
         row=json.loads(receipt.read_text())
         if row.get("state")=="released":continue
         if row.get("state")!="active" or not row.get("id") or not row.get("rate") or not row.get("deadline"):
