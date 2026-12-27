@@ -9,7 +9,7 @@ import {shellEnergy} from './textile_shell.js';
 import {kinematicSurfaceContacts} from './textile_contact.js';
 import {posedBodySurface} from './textile_kinematic_surface.js';
 import {structuredDenseSurface,denseContactRows,solveBoundContactRows,boundContactGradient} from './textile_bound_contact.js';
-import {staticMaterialContactRows} from './textile_static_contact.js';
+import {staticMaterialContactRows,signedMaterialContactRows,staticSelfIntersections,coarseMaterialSurfaces} from './textile_static_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
 const same=(a,b)=>a.every((x,i)=>x===b[i]);
@@ -167,10 +167,19 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
        return work;
      }:undefined;
      report=stepCloth([m],shapes,seams,handles,{dt,preferIterations:true,profile,physicalContact});report.profile=profile;
-     lastBody=bodySurface.source;
-     if(!lastBody)lastBody=bodySurface.source;
      const dense=recipes.map(r=>{const surface=structuredDenseSurface(r,chart,m,sourcePose,r.lastDense??r.originalDense);surface.gradient=(i,n)=>boundContactGradient(r,chart,i,m.p,n);return surface;});
-     report.rawBodyIntersections=staticMaterialContactRows(dense,bodySurface,m.material.thickness*.5).intersections;
+     const clearance=m.material.thickness*.5,orient=(p,n)=>{const c=p[0].clone().add(p[1]).add(p[2]).multiplyScalar(1/3),plus=c.clone().addScaledVector(n,clearance),minus=c.clone().addScaledVector(n,-clearance),a=plus.clone(),b=minus.clone();skin.project(a,a);skin.project(b,b);if(a.clone().sub(plus).dot(n)<-b.clone().sub(minus).dot(n))n.negate();return n;};
+     report.rawBodyIntersections=staticMaterialContactRows(dense,bodySurface,clearance,orient).intersections;
+     // Numerical step success alone cannot establish material custody.
+     // The existing native garment stays authoritative whenever this
+     // proposed shared article actually crosses the body or itself.
+     if(report.rawBodyIntersections)throw new FitGeometryError('Unresolved structured material body contact',{rawBodyIntersections:report.rawBodyIntersections});
+     const occupancy=q=>{const x=q.clone();return skin.project(x,q,false)?x.distanceTo(q):0;};
+     report.signedBodyInside=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true}).inside;
+     report.rawShellSelf=staticSelfIntersections(coarseMaterialSurfaces([m])).proper;
+     report.rawDenseSelf=staticSelfIntersections(dense).proper;
+     if(report.signedBodyInside||report.rawShellSelf||report.rawDenseSelf)throw new FitGeometryError('Unresolved structured material geometry',{signedBodyInside:report.signedBodyInside,rawShellSelf:report.rawShellSelf,rawDenseSelf:report.rawDenseSelf});
+     lastBody=bodySurface.source;
      initialized=true;output();
      // Native sensing and grip receipts reference the same physical nodes.
      const c=sim.contact15;
@@ -204,8 +213,9 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
 export function installNativePairedLower(sim,barrier,supportRing){
  const pants=sim.weave?.pants,c=sim.contact15;
  if(!pants||!c||!barrier?.replacePattern)return null;
- const native=pants.step;let article=null,eligible=true,identity=null,fit=[1,1,1],anchored=true,material=null,lastReport=null;
+ const native=pants.step;let article=null,eligible=true,identity=null,fit=[1,1,1],anchored=true,material=null,lastReport=null,failedPreparation=null;
  const telemetry={nativeSteps:0,sharedSteps:0};
+ const sameValues=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((v,i)=>v===b[i]);
  function release(){article?.restore();article=null;}
  pants.step=function(body,w,dt,reset){
    if(article?.active&&eligible&&!reset&&article.g===this.current&&article.items.every(it=>it.o.visible)){
@@ -216,7 +226,8 @@ export function installNativePairedLower(sim,barrier,supportRing){
  };
  return {
    prepare(options){const {changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial}=options;
-     if(changing||identity!==next)release();
+     if(changing||identity!==next){release();failedPreparation=null;}
+     if(!same(fit,nextFit)||anchored!==nextAnchor||material!==nextMaterial)failedPreparation=null;
      eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;
    },
    step(dt){
@@ -224,12 +235,20 @@ export function installNativePairedLower(sim,barrier,supportRing){
      if(!article){
        const g=pants.current;
        if(!g||c.pointer?.hit?.id==='pants'||['L','R'].some(side=>c.holds?.[side]?.id==='pants'))return;
+       // No repeated solve of the literally unchanged rejected material
+       // and posed surface. A real change of fit, body or native cloth
+       // coordinates immediately makes a new physical trial eligible.
+       if(failedPreparation?.g===g&&sameValues(failedPreparation.p,g.p)&&sameValues(failedPreparation.body,sim.fabric?.B))return;
        article=buildNativeStructuredGroup(g,sim,barrier,supportRing,material,identity,fit);
      }
-     if(article){const accepted=article.step(dt,fit,anchored);if(accepted)telemetry.sharedSteps++;lastReport=article.report;if(!accepted&&!article.active){article.restore();article=null;}}
+     if(article){
+       const accepted=article.step(dt,fit,anchored);if(accepted){telemetry.sharedSteps++;failedPreparation=null;}
+       lastReport=article.report;
+       if(!accepted&&!article.active){failedPreparation={g:article.g,p:article.g.p.slice(),body:sim.fabric?.B?.slice()};article.restore();article=null;}
+     }
    },
    owns:item=>article?.active&&article.items.includes(item),
-   verified:item=>article?.active&&article.items.includes(item)&&article.report?.rawBodyIntersections===0&&!article.report?.rejected,
+   verified:item=>article?.active&&article.items.includes(item)&&article.report?.rawBodyIntersections===0&&article.report?.signedBodyInside===0&&article.report?.rawShellSelf===0&&article.report?.rawDenseSelf===0&&!article.report?.rejected,
    binding:(item,hit)=>article?.binding(item,hit),
    get article(){return article},get report(){return article?.report??lastReport;},get telemetry(){return {...telemetry};},
    release

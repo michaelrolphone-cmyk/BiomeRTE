@@ -389,3 +389,23 @@ neutral regression proves a swept-accepted but endpoint-invalid
 candidate is not admitted, and previous physical positions are preserved.
 The exact mixed live-compatible native repeated-frame qualification is
 running; do not treat this source milestone as production activation.
+
+## Actual structured paired article compatibility and safe ownership
+
+A distinct authored HarborTankJeans neutral production entry reached
+numerical step success but had 6,642 actual body intersections (5,080 left,
+1,562 right), and the legacy visual oracle removed 69 faces. This is
+NOT a physically accepted structured article. The general structured
+ownership path now requires independent body crossing, signed inside,
+coarse physical self and dense proper intersection checks before claim.
+A genuinely failed preparation retains actual existing native ownership;
+a cached failure is skipped only on identical native cloth and posed
+body coordinates, with real fit, pose or material change eligible again.
+No garment-name condition or visual culling is used to claim success.
+
+Actual same HarborTankJeans retest: checked true, rejected true with
+rawBodyIntersections 6642, active shared article absent,
+nativeSteps2/sharedSteps0. Existing native fallback was preserved.
+The user's jeans clipping remains open; paired native Short's two
+consecutive physical frames remain independently verified. Fresh
+production initialization is still under qualification.
