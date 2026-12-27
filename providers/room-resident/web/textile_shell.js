@@ -394,6 +394,44 @@ export function predictBending(s,dt,links,stiffness){
  return true;
 }
 
+// Actual finite-strain implicit tangent M+h² Jᵀ C J. This positive
+// Gauss-Newton metric retains all material modes, their spatial
+// coupling, calibrated anisotropy and physical mass. It is a numerical
+// contact metric, not a new constitutive law or a penalty spring in cloth.
+export function implicitContactMetric(s,dt){
+ const {m,r,inv}=s,C=r.membrane,rate=r.viscosity/dt,dt2=dt*dt,
+   mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),terms=[],e=zeros(),axes=triple(),rho={stress:zeros(),diagonal:zeros()};
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++)mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;
+ function term(nodes,grads,tangent){
+   const idx=[],G=[];
+   for(let j=0;j<nodes.length;j++)if(inv[nodes[j]])for(let axis=0;axis<3;axis++){
+     idx.push(3*nodes[j]+axis);G.push(grads[j].map(v=>v.getComponent(axis)));
+   }
+   if(!idx.length)return;
+   for(let j=0;j<idx.length;j++){
+     let d=0;for(let u=0;u<tangent.length;u++)for(let v=0;v<tangent.length;v++)d+=G[j][u]*tangent[u][v]*G[j][v];
+     diag[idx[j]]+=Math.max(0,d);
+   }
+   terms.push({idx,G,tangent});
+ }
+ for(const t of s.tris){
+   if(!frame(t,m.p,e))continue;
+   responseAt(r,e,t.q,rho);
+   const grads=[];
+   for(let j=0;j<3;j++){
+     const [a,b,c]=axes;a.copy(t.U).multiplyScalar(t.u[j]*t.iu);b.copy(t.W).multiplyScalar(t.v[j]*t.iv);c.copy(t.U).multiplyScalar(t.v[j]).addScaledVector(t.W,t.u[j]);grads.push(axes.map(v=>v.clone()));
+   }
+   term(t.face,grads,C.map((row,u)=>row.map((v,j)=>dt2*t.A*((u===j?rho.diagonal[u]:v)+rate*v))));
+ }
+ for(const h of s.bends){
+   if(angle(s,h,m.p,true)==null)continue;
+   term([h.a,h.b,h.c,h.d],[[s.ga.clone()],[s.gb.clone()],[s.na.clone()],[s.nb.clone()]],[[dt2*h.k*(1+rate)]]);
+ }
+ return {mass,diag,terms};
+}
+export function implicitContactCompliance(s,dt){
+ const {diag}=implicitContactMetric(s,dt);return s.m.p.map((_,i)=>V(1/diag[3*i],1/diag[3*i+1],1/diag[3*i+2]));
+}
 export function beginShell(s,dt){
  if(!(dt>0&&Number.isFinite(dt)))throw RangeError('Positive finite timestep required');
  s.pass=0;

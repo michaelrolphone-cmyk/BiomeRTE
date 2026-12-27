@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three';
-import {responseAt,makeShell,authoredTube,shellEnergy,beginShell,solveShell,endShell} from '../web/textile_shell.js';
+import {responseAt,implicitContactCompliance,makeShell,authoredTube,shellEnergy,beginShell,solveShell,endShell} from '../web/textile_shell.js';
 import {mass,panel,V,pack,unpack,cut} from '../web/textile_mesh.js';
 import {stepCloth,constraints} from '../web/textile_physics.js';
 import {PRESETS} from '../web/textile_presets.js';
@@ -208,4 +208,16 @@ test('refining an existing rail contact does not launch a fine swatch',()=>{
    assert.ok(retries>0);
    assert.ok(Math.max(...m.p.map(p=>p.y))<.095);
  }
+});
+
+test('implicit contact metric has positive compliance bounded by actual inertial compliance',()=>{
+ const m=swatch(),s=makeShell(m),dt=H;
+ for(let i=0;i<m.p.length;i++){m.p[i].x*=1.15;m.p[i].y+=.003*Math.sin(i);}
+ const q=implicitContactCompliance(s,dt),a=implicitContactCompliance(s,dt/100);
+ assert.equal(q.length,s.inv.length);
+ for(let i=0;i<q.length;i++)for(let j=0;j<3;j++){
+   assert.ok(q[i].getComponent(j)>0&&q[i].getComponent(j)<=s.inv[i]);
+   assert.ok(a[i].getComponent(j)>=q[i].getComponent(j));
+ }
+ assert.ok(q.some((v,i)=>v.x<s.inv[i]*.9));
 });
