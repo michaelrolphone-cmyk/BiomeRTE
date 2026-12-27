@@ -4,7 +4,7 @@ No auxiliary request can rent, extend, start, or fund an instance. The controlle
 owns the action and result; the Mac adapter owns recoverable placement attempts.
 """
 from __future__ import annotations
-import argparse, fcntl, hashlib, json, os, pathlib, shlex, subprocess, sys, time, uuid
+import argparse, fcntl, hashlib, json, os, pathlib, shlex, socket, subprocess, sys, time, uuid
 from dataclasses import dataclass
 import vast_compute as vast
 
@@ -293,7 +293,7 @@ def offer(provider,adapter,data,hosts,limits):
     slots=sum(max(1,int(v["cpu"])) for _,v in available)
     return dict(contract=CONTRACT,resource="rental.cpu."+provider[:20],service="rental-cpu",
         state="ready" if slots else "offline",capacity=max(1,slots),
-        lease_class="long_command",configuration={"execution_custody":True,"execution_host":"Mac rental broker",
+        lease_class="long_command",configuration={"execution_custody":True,"execution_host":socket.gethostname(),
           "reservation_policy":{"release_after_result":True},"hosts":[{"lease":h.key,"purpose":h.row.get("purpose"),"cpu":v["cpu"],"memory_bytes":v["memory"],"runtimes":v.get("runtimes",["python"])} for h,v in available]},
         argv=[sys.executable,"-B",str(adapter),"execute",str(data)])
 
