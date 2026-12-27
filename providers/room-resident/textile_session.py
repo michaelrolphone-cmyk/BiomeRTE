@@ -64,7 +64,10 @@ class RemoteChannel(Channel):
         root="/workspace/biome-rental-cpu-runtime/textile/"+bundle
         config=dict(lease=host.key,operation=cpu.identity(["textile-session",session,host.key]),deadline=host.row["deadline"],
                     memory_bytes=memory_bytes,pids=pids,primary_reserve_bytes=cpu.primary_reserve(host),bundle=bundle,kernel=kernel)
-        argv=vast.ssh_args(host.instance,settings)+["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
+        argv=vast.ssh_args(host.instance,settings)
+        # Encrypted transport liveness, independent of long valid solver work.
+        argv[1:1]=["-o","ServerAliveInterval=1","-o","ServerAliveCountMax=3"]
+        argv+=["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
         super().__init__(argv,memory_bytes=memory_bytes,timeout=min(timeout,max(0,host.row['deadline']-time.time())) if timeout is not None else max(0,host.row['deadline']-time.time()))
     def call(self,q):
         if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental or balance fence changed")

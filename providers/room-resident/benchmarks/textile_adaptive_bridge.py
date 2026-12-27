@@ -25,8 +25,9 @@ with tempfile.TemporaryDirectory() as d:
                     try:r=dict(wallMs=(time.perf_counter()-begin)*1000,initialization=c.stats[-1])
                     finally:c.close()
                 elif q['kind']=='bench-drop':
-                    if s.session and s.session.channel:s.session.channel.close()
-                    r=dict(mode='dropped-own-fixture-only')
+                    had=bool(s.session and s.session.channel);seq=s.session.seq if had else None
+                    if had:s.session.channel.close()
+                    r=dict(mode='dropped-own-fixture-only',hadRemote=had,seq=seq)
                 else:r=s.call(q,lambda _:True)
                 print(json.dumps(dict(id=packet['id'],result=r)),flush=True)
             except Exception as e:print(json.dumps(dict(id=packet['id'],error=str(e))),flush=True)
