@@ -69,7 +69,12 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
  for(let iteration=0;iteration<sweeps;iteration++){
    const start=nodes.map(p=>p.clone()),metric=connectedMaterialMetric(shells,links,dt,stiffness);
    if(initialPlacement)metric.gradient.fill(0);
-   const manifold=initialPlacement?assemblyManifold(shells,links,metric,rows):{metric,rows,expand:x=>x,joins:0};
+   // The exact already-coincident zero-slack material stitch joins
+   // shared physical coordinates for the entire implicit time step,
+   // not only static assembly. P^T M P retains both particle masses,
+   // inertia, constitutive energy and real unilateral contact normals.
+   // Noncoincident, interpolated or non-boundary links remain elastic.
+   const manifold=assemblyManifold(shells,links,metric,rows);
    trace?.({phase:"assemblyManifold",joins:manifold.joins,coordinates:manifold.metric.mass.length,originalCoordinates:metric.mass.length});
    const solution=yield* implicitContactMetricSteps([manifold.metric],manifold.rows,sweeps,tolerance,trace,{batch}),direction=manifold.expand(solution.displacement);
    let fraction=1;

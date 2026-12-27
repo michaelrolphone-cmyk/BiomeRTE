@@ -41,3 +41,17 @@ test('zero-gap true sewn spring retains exact isotropic tangent and equal-opposi
  assert.ok(Math.abs((moved.gradient[9]-bare.gradient[9])/(2*e)+dt*dt*k)<1e-7);
  h.slack=.001;a.p[0].x-=e;b.p[0].x+=e;assert.equal(measure(links).terms.length,measure([]).terms.length);
 });
+
+
+test('physical implicit time step preserves a true coincident sewn boundary under unequal loads',()=>{
+ const a=article(),b=article();b.id='other';const sa=constraints(a),sb=constraints(b),dt=1/45;
+ const link={a:{m:a,f:[0],w:[1]},b:{m:b,f:[0],w:[1]},h:{boundaryJoin:true,slack:0,stiffnessNPerM:3000}};
+ a.p.forEach(p=>p.x+=.004);b.p.forEach(p=>p.x-=.002);beginShell(sa,dt);beginShell(sb,dt);
+ for(const m of [a,b])m.p.forEach((p,i)=>p.copy(m.prev[i]));
+ const observed=[];
+ const query=()=>{observed.push(a.p[0].distanceTo(b.p[0]));return {rows:[],feasible:true};};
+ const trace=[];
+ const r=runPhysicalSync(constrainedMaterialProposal([sa,sb],[link],dt,()=>3000,query,{sweeps:12,trace:x=>trace.push(x)}));
+ assert.ok(r.accepted);assert.ok(r.after<r.before);assert.ok(a.p[0].x>0);assert.equal(a.p[0].distanceTo(b.p[0]),0);
+ assert.ok(observed.every(g=>g===0));assert.ok(trace.some(x=>x.phase==="assemblyManifold"&&x.joins===1));
+});

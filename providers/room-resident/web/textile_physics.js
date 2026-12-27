@@ -265,6 +265,11 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    for(const m of meshes){offsets.set(m,offset);offset+=m.p.length;for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);}
    const adjacency={seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null};
    function actualConstraints(){
+     if(globalPhysicalQuery.trace){
+       const sewn=links.filter(l=>l.h.boundaryJoin&&l.h.slack===0);
+       const gaps=sewn.map(l=>materialAttachmentPoint(l.a).distanceTo(materialAttachmentPoint(l.b)));
+       globalPhysicalQuery.trace({phase:"dynamicSeamAudit",joins:sewn.length,maxGapM:gaps.reduce((a,b)=>Math.max(a,b),0),meanGapM:gaps.reduce((a,b)=>a+b,0)/(gaps.length||1)});
+     }
      const actual=globalPhysicalQuery(meshes,dt),rows=[...(actual.rows??[])];
      // Lazy constraint discovery: an already rejected body candidate
      // need not pay for self/hand/floor queries until it is feasible.
