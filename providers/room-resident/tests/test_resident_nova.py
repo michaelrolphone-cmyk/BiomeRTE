@@ -218,8 +218,9 @@ class GoalLoop(unittest.TestCase):
     def test_unknown_selection_never_turns_into_motion(self):
         self.edit(goal="Look around")
         with patch.object(self.provider,"predict",return_value={"answers":{"choice_0":{"choice":"bogus"}}}):
-            with self.assertRaises(ValueError):
-                self.step()
+            self.assertEqual(self.step(), "selection not executed")
+        self.assertEqual(self.view()["latest"]["status"], "not-started")
+        self.assertFalse(self.view()["latest"]["executed"])
         self.assertIsNone(self.w.s["activity"])
 
     def test_failure_is_visible_and_worker_recovers_without_a_new_goal(self):

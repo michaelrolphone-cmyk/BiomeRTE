@@ -15,7 +15,7 @@ DETAIL = ('mediaCatalog','capabilityEffects','actionFeedback','bodySense','makeu
           'objects','placement','hairFit','clothingFit','room','available','android',
           'activityContinuity','criticalEvidence','learnedSkills','nativeMotionEvidence',
           'spatialAttention','workingMemory','continuity','ownerRequests','roomTurns',
-          'residentMind','experienceReview')
+          'residentMind','experienceReview','novaGoal')
 
 
 def detail(snapshot, reference, budget):
@@ -118,6 +118,31 @@ def project(source, allowance, *, core=False):
         if key in c and value != c[key]:
             deferred[key] = 'detail:'+key+':0'
             c[key] = value
+    # Keep the latest operation and distinct evidence in the foreground.
+    # The original observation, all operations and review delivery cursor
+    # remain intact. Older lookalike reviews can be consulted by reference.
+    goal = c.get('novaGoal') or {}
+    review = goal.get('review') or {}
+    rows = review.get('results') or []
+    if rows and size(rows) > allowance // 9:
+        keep = {len(rows)-1}
+        real = next((j for j in reversed(range(len(rows))) if rows[j].get('operation')), None)
+        if real is not None:
+            keep.add(real)
+        left = allowance // 9 - sum(size(rows[j]) for j in keep)
+        def signature(row):
+            return tuple(row.get(k) for k in ('action','target','status','confidence','effect'))
+        seen = {signature(rows[j]) for j in keep}
+        for j in reversed(range(len(rows))):
+            key = signature(rows[j])
+            if key not in seen and size(rows[j]) <= left:
+                keep.add(j)
+                seen.add(key)
+                left -= size(rows[j])
+        if len(keep) < len(rows):
+            shown = [rows[j] for j in sorted(keep)]
+            replace('novaGoal', dict(goal, review=dict(review, results=shown,
+                omittedFromPrompt=len(rows)-len(shown))))
     # All actual choices, targets and schema remain callable.
     effects = c.get('capabilityEffects',{})
     focus = {'room_message','context_lookup','think','memory','review_progress','review_experience'} | cue

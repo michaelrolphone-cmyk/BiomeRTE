@@ -28,7 +28,7 @@ class PersonalityInstructions(unittest.TestCase):
             for phone in (True,False):
                 for custom in ('','Keep exploring.'):
                     expected=brain.RESIDENT_GUIDE+('\n'+brain.RESIDENT_HANDSET if phone else '')
-                    expected+='\nYou can explore spatialAttention by topic or event and teach it what is relevant through attention.feedback. For physical work you can give SenseNova a single outcome via novaGoal alongside think or any other choice. It can keep acting independently while you talk or think. Periodic reviews show observed results. Leave the goal alone, revise, pause or end it as you see fit. Share only a physical goal suitable for the remote worker.'
+                    expected+='\nExplore spatialAttention by topic or event. Use attention.feedback to teach relevance. Memories and past messages may be stale. Prefer current measurements.'
                     expected+='\n'+desc+'\n'+cfg['personality']
                     if custom:expected+='\nOwner-provided personality instructions:\n'+custom
                     expected+='\nBody, clothing, hair and energy are observations. Stale fit readings are uncertain; keep private measurements private.'
