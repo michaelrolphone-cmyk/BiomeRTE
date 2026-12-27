@@ -171,7 +171,11 @@ def _record(g, row):
     statuses = g.setdefault("statusCounts", {})
     status = row.get("status", "unspecified")
     statuses[status] = statuses.get(status, 0) + 1
-    g["recent"].append(dict(row, ordinal=g["outcomes"]))
+    excerpt=dict(row,ordinal=g["outcomes"])
+    if excerpt.get("interactionValidation"):
+        from android.interaction_proof import summary
+        excerpt["interactionValidation"]=summary(excerpt["interactionValidation"])
+    g["recent"].append(excerpt)
     # The full trace lives in the indexed experience journal. Keep only a
     # compact rolling excerpt in the state serialized on every world tick.
     del g["recent"][:-8]
@@ -190,7 +194,7 @@ def started(world, activity, origin, now):
     memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"])
     history.put(world.db, dict(kind="decision and dispatch result", source="resident SenseNova",
                 at=now, operation=op, action=activity["action"], target=activity.get("target"),
-                intent=g["goal"], parameters=parameters, outcome="started", expectedEffect=g.get("expectedEffect"), **origin))
+                intent=g["goal"], parameters=parameters, outcome="started", expectedEffect=g.get("expectedEffect"), interactionValidation=activity.get("interactionValidation"), **origin))
 
 
 def _parameters(activity):
@@ -215,6 +219,8 @@ def completed(world, activity, event):
     else:
         status, executed = "outcome-unknown", None
     event.update(status=status, executed=executed, goalOutcome="unverified", parameters=_parameters(activity))
+    if activity.get("interactionValidation") or activity.get("nativeInteractionValidation"):
+        event["interactionValidation"]={"dispatch":activity.get("interactionValidation"),"native":activity.get("nativeInteractionValidation")}
     g = _goal(world)
     if not g or g["id"] != origin["goalId"]:
         return
@@ -224,7 +230,7 @@ def completed(world, activity, event):
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "status", "executed",
-                                 "goalOutcome", "parameters") if k in event}
+                                 "goalOutcome", "parameters","interactionValidation") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if "energy" in effect:
         row["energy"] = effect["energy"]
@@ -237,6 +243,7 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
     if operation:
         row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
                    parameters=_parameters(operation))
+        if operation.get("interactionValidation"):row["interactionValidation"]=operation["interactionValidation"]
     if placement:
         row["placementFeedback"] = placement
     _record(g, row)
@@ -306,6 +313,7 @@ def _feedback(rows):
     for r in rows:
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
                                  "confidence", "changes", "placementFeedback") if k in r}
+        if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
         device = r.get("deviceEvidence") or {}
         if device:
             item["device"] = {k:device[k] for k in ("status", "changed", "before", "after") if k in device}
@@ -360,6 +368,11 @@ def step(service, provider=None):
         origin = dict(goalId=g["id"], goalRevision=g["revision"], thoughtId=g["thoughtId"])
         if g.get("intentionId"):
             origin["intentionId"] = g["intentionId"]
+    def refresh_android():
+        with w.lock,w.db:
+            if not _current(service,stamp):raise Superseded()
+            hybrid.refresh_android(service,mixed,time.time())
+    mixed["_refreshAndroid"]=refresh_android
     advisor = resident_atlas.wrap(_ObservedProvider(service, stamp, provider), chart, goal=goal)
     service.brain["physicalWorker"] = "considering the scene"
     try:
@@ -376,6 +389,11 @@ def step(service, provider=None):
                 return "scene changed"
             _notice(w, g, origin, str(rejection), time.time(), rejection.operation, rejection.feedback)
             return "placement not executed"
+    except ValueError as rejection:
+        with w.lock,w.db:
+            if not _current(service,stamp):return "superseded"
+            _notice(w,g,origin,"Not executed: "+str(rejection),time.time())
+            return "selection not executed"
     with w.lock, w.db:
         if not _current(service, stamp):
             return "superseded"
@@ -408,11 +426,15 @@ def step(service, provider=None):
         decision = resident_interface.decode({"operation": operation, "intent": goal})
         try:
             if android_action:
-                ui,_=hybrid.validate_input(service,selected,mixed,now)
+                ui,admission=hybrid.validate_input(service,selected,mixed,now)
                 decision["view"]=ui["view"]
-                w.begin(decision,now,resident=True,observed_android=ui,nova_origin=origin)
+                if admission.get("interactionValidation"):
+                    operation["interactionValidation"]=admission["interactionValidation"]
+                w.begin(decision,now,resident=True,observed_android=ui,nova_origin=origin,
+                        visual_proof=admission.get("interactionProof"),visual_validation=admission.get("interactionValidation"))
             else:w.begin(decision, now, resident=True, nova_origin=origin)
         except ValueError as error:
+            if hasattr(error,"interaction_validation"):operation["interactionValidation"]=error.interaction_validation
             _notice(w, g, origin, "Not executed: "+str(error), now, operation)
             return "operation rejected"
         return "started"

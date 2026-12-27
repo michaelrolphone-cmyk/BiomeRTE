@@ -1357,7 +1357,7 @@ class Handler(BaseHTTPRequestHandler):
                     if w.device.session_managed and (not w.device.session or state.get('sessionId')!=w.device.session):
                         return self.reply(409,{'error':'handset session changed'})
                     at=time.time()
-                    result=w.handset(state,at)
+                    result=w.handset(state,at,jpeg if paired else None)
                     service.owner_touch.poll(w,result)
                     if paired:
                         service.screen=jpeg or None

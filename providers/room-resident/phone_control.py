@@ -5,6 +5,7 @@ import re
 import uuid
 from urllib.parse import urlsplit
 from android.text_input import clean_text
+from android import interaction_proof as interaction
 
 ROOM = 'org.biomerte.room'
 PLAY = 'com.android.vending'
@@ -1039,13 +1040,19 @@ def _binding(ui, target, data):
     return hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
 
 
-def rebind(action, ui):
+def rebind(action, ui, frame=None):
     """Never shift a coordinate. Ignore unrelated updates only for a known target."""
     if not ui: return False
-    if action.get('residentTap') and action['target']=='tap':
-        if 'tap' not in targets(ui) or not resident_effect_safe(ui,'tap',action['input']):return False
+    if action.get('interactionProof'):
+        evidence=interaction.verify(action['interactionProof'],ui,frame,action['target'],action['input'])
+        action['interactionValidation']=evidence
+        if evidence['status']!='verified' or action['target'] not in targets(ui) or not resident_effect_safe(ui,action['target'],action['input']):return False
         action['view']=ui['view']
         return True
+    if action.get('residentTap') and action['target']=='tap':
+        # Legacy/linguistic raw input without a paired target proof cannot
+        # silently rebind to a different view, even within the same app.
+        return action['view']==ui['view'] and 'tap' in targets(ui) and resident_effect_safe(ui,'tap',action['input'])
     if action['view']==ui['view']: return True
     if not action.get('binding') or action.get('approval') or action['target'] not in targets(ui):
         return False
@@ -1067,7 +1074,8 @@ def recovery_binding(ui, action):
     return dict(package=ui['package'],surface=ui.get('surface'),device=ui.get('device'),view=ui['view'],
                 layout=facts['layout'] if facts else None,labels=facts['labels'] if facts else None)
 
-def recovery_rebind(action, ui):
+def recovery_rebind(action, ui, frame=None):
+    if action.get("interactionProof"):return rebind(action,ui,frame)
     original=action.get('recoveryBinding')
     if not original or not ui or not resident_effect_safe(ui,action['target'],action['input']):
         return False
@@ -1087,10 +1095,12 @@ def recovery_rebind(action, ui):
 
 def decision_view(before, after, decision, *, resident=False):
     """Link a slow inference to its observed control, never a replacement screen."""
-    if resident and decision.get('target')=='tap' and after:
-        # Coordinates represent actual touch input, not a named-control identity.
-        clean_input('tap',decision.get('input',{}),after)
-        return after['view']
+    if resident and decision.get('target') in TOUCH and before and after:
+        a=recovery_binding(before,decision);b=recovery_binding(after,decision)
+        if a and b and all(a[k]==b[k] for k in ('device','package','surface')) and (
+                a['view']==b['view'] or a['layout'] and a['layout']==b['layout'] and a['labels']==b['labels']):
+            clean_input(decision['target'],decision.get('input',{}),after)
+            return after['view']
     if not before or not after:
         raise ValueError('Android display unavailable. Observe the phone again.')
     if before['view']==after['view']: return before['view']
@@ -1106,7 +1116,7 @@ def plan(ui, decision, owner=False, *, resident=False):
         raise ValueError('Android action unavailable on the current screen')
     if owner and action=='compose':raise ValueError('Start from a selected Room capture')
     raw_tap=resident and not owner and action=='tap'
-    if not raw_tap and decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
+    if decision.get('view') != ui['view']: raise ValueError('The Android view changed. Look again.')
     data = clean_input(action, decision.get('input', {}), ui)
     fields=dict(input=data, view=ui['view'], approval='' if owner else approval(ui,action,data))
     if raw_tap: fields['residentTap']=True
@@ -1190,4 +1200,6 @@ class Handset:
         return event
 
     def dispatch(self, action):
-        return {k:action[k] for k in ('id','action','target','view','input')}
+        result={k:action[k] for k in ('id','action','target','view','input')}
+        if action.get('interactionProof'):result['interactionProof']=action['interactionProof']
+        return result

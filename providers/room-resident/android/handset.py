@@ -9,8 +9,10 @@ from urllib.parse import urlencode, urlsplit
 from xml.etree import ElementTree as ET
 try:
     from .text_input import clean_text
+    from . import interaction_proof as interaction
 except ImportError:
     from text_input import clean_text
+    import interaction_proof as interaction
 
 APP = "org.biomerte.room"
 PLAY = "com.android.vending"
@@ -296,7 +298,7 @@ def validate(cmd, state):
         raise Declined("Private or unavailable screen, owner input needed")
 
 
-def verify_window(adb,state,component):
+def verify_window(adb,state,component,*,command=None,evidence=None):
     """Recheck a real accessibility window and exact public/private view.
     The caller must separately enforce owner/model input permissions."""
     stream=getattr(getattr(adb,"__self__",None),"capture_stream",None)
@@ -305,8 +307,17 @@ def verify_window(adb,state,component):
     except (EOFError,OSError,RuntimeError,ValueError) as exc:raise Declined("Focused Android window unavailable") from exc
     if capture[0]!=component or not capture[4]:raise Declined("Android focused window changed")
     fresh=observation(adb,component,None,capture=capture)
-    for field in ("surface","view","focusWindow","sensitive","blocked"):
-        if fresh.get(field)!=state.get(field):raise Declined("Android focused window changed")
+    proof=(command or {}).get("interactionProof")
+    if proof is not None:
+        # Same native focus and dimensions, with the actual *new* paired image.
+        # This does not apply to owner or protected-screen gestures.
+        fresh.update(device=state.get("device"),physical=state.get("physical"))
+        check=interaction.verify(proof,fresh,capture[4],command.get("target"),command.get("input"))
+        if evidence is not None:evidence.update(check)
+        if check["status"]!="verified":raise Declined(check["reason"])
+    else:
+        for field in ("surface","view","focusWindow","sensitive","blocked"):
+            if fresh.get(field)!=state.get(field):raise Declined("Android focused window changed")
     return component
 
 

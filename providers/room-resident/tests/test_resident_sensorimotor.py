@@ -123,9 +123,9 @@ class Routing(unittest.TestCase):
             routing.validate_android_observation(before,after,decision)
             different=dict(after,nodes=[dict(label="Another control",clickable=True,x=500,y=500,bounds=[300,300,700,700])])
             with self.assertRaises(ValueError):routing.validate_android_observation(before,different,decision)
-        # Existing native/owner coordinate behavior is not modified.
+        # Lower-level resident fallback also cannot blindly accept stale raw coordinates.
         raw=dict(action="phone",target="tap",input={"x":500,"y":500})
-        self.assertEqual(phone_control.decision_view(before,different,raw,resident=True),"b"*64)
+        with self.assertRaises(ValueError):phone_control.decision_view(before,different,raw,resident=True)
 
     def test_owner_instant_style_does_not_cancel_thought_or_goal(self):
         mind=self.w.s.setdefault("residentMind",{})

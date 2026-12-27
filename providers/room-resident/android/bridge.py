@@ -421,10 +421,16 @@ class Handset:
                 self.acknowledge()
             return
         input_started=False
+        interaction_validation={}
         try:
             handset.validate(cmd, state)
             if state.get("focusWindow"):
-                handset.verify_window(self.adb,state,component)
+                if cmd.get("interactionProof"):
+                    interaction_validation.update(status="rejected",reason="Fresh native window proof not established",
+                        selectedView=cmd["interactionProof"].get("observedView"),currentView=state.get("view"))
+                handset.verify_window(self.adb,state,component,command=cmd,evidence=interaction_validation)
+            elif cmd.get("interactionProof"):
+                raise handset.Declined("Focused Android window unavailable for visual interaction proof")
             elif component != handset.focus(self.adb):
                 raise handset.Declined("Android foreground changed")
             if cmd.get("target") == "install":
@@ -455,6 +461,7 @@ class Handset:
                               error="Android input transport interrupted")
         except (TypeError, KeyError, ValueError):
             self.receipt = dict(id=uid, ok=False, inputStarted=input_started, error="Android input failed. Check the screen.")
+        if interaction_validation:self.receipt["interactionValidation"]=interaction_validation
         self.acknowledge()
 
     def owner_gesture(self,g,state,component,capture):

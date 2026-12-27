@@ -1167,7 +1167,7 @@ class World:
             if receipt is None:raise ValueError('No capture with that exact identity')
             return receipt
 
-    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None,owner_garment=None):
+    def begin(self,d,now,*,resident=False,observed_android=None,manual_room_command=None,nova_origin=None,owner_garment=None,visual_proof=None,visual_validation=None):
         with self.lock,self.db:
             resident_sleep.require_awake(self,now)
             if hasattr(self,'sleep_service'):resident_sleep.sync(self,now)
@@ -1211,7 +1211,12 @@ class World:
                 a.update(policyObservation=reading,policyGeneration=0)
                 proposal=articulation.policy_proposal(s,a,0.)
                 if not proposal['valid']:raise ValueError(proposal['status'])
-            if pending_phone:a['requiresPhoneHeld']=True
+            if pending_phone:
+                a['requiresPhoneHeld']=True
+                if visual_proof:
+                    if a['target'] not in android.TOUCH or not visual_validation or visual_validation.get('status')!='verified':
+                        raise ValueError('Native Android gesture lacks verified paired target evidence')
+                    a.update(interactionProof=visual_proof,interactionValidation=visual_validation)
             if not resident and manual_room_command is None and owner_garment is None:purpose.guard(s,d,a)
             if manual_room_command is not None:a['manualRoomCommand']=manual_room_command
             if resident:
@@ -1979,7 +1984,7 @@ class World:
             self.persist()
             return True
 
-    def recovered_android(self,now):
+    def recovered_android(self,now,frame=None):
         """Resume an undispatched operation only when its original target remains valid."""
         if resident_sleep.asleep(self,now):return None
         s=self.s;dev=self.device;a=s.get('residentPendingAndroid')
@@ -2021,7 +2026,7 @@ class World:
             import sensenova_android
             try:
                 sensenova_android.safe_operation(ui,a['target'],a['input'])
-                if a.get('manualAndroidVisual') and a['view']!=ui['view']:
+                if a.get('manualAndroidVisual') and not a.get('interactionProof') and a['view']!=ui['view']:
                     raise ValueError('Grounded visual target changed')
                 if a.get('manualAndroidControl') and not android.matches_reviewed_control(ui,a['target'],a['input'],a['manualAndroidControl']):
                     raise ValueError('Named Android control changed')
@@ -2029,8 +2034,8 @@ class World:
                 a['notExecuted']=True
                 self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
                 return None
-        if not android.recovery_rebind(a,ui):
-            self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
+        if not android.recovery_rebind(a,ui,frame):
+            self.finish(now,(a.get('interactionValidation') or {}).get('reason','Android recovered on a different or protected target; input not executed'),pending_android=True)
             return None
         a.update(issued=True,bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryPending=False)
         event=dev.action_evidence.start(a,ui,now)
@@ -2042,7 +2047,7 @@ class World:
         self.persist()
         return dev.dispatch(a)
 
-    def handset(self, data, now):
+    def handset(self, data, now, frame=None):
         # The app and the device have independent heartbeats. Only the
         # sidecar can pull gestures. An issued touch must never be replayed.
         with self.lock,self.db:
@@ -2073,7 +2078,7 @@ class World:
                 self.s['activity']=None
                 self.persist()
             if not sleeping and self.s.get('residentPendingAndroid') and (not self.s['paused'] or (self.s['residentPendingAndroid'].get('manualAndroidCommand'))):
-                command=self.recovered_android(now)
+                command=self.recovered_android(now,frame)
                 return dict(command=command)
             a=self.s['activity']
             t=self.s.get('phoneTask')
@@ -2136,9 +2141,9 @@ class World:
                     if not resident_phone.held(self.s):return dict(command=None)
                 if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
                     return dict(command=None)
-                if not android.rebind(a,dev.ui) and (manual or not tiktok.refresh(t,dev.ui,a,now)):
+                if not android.rebind(a,dev.ui,frame) and (a.get('interactionProof') or manual or not tiktok.refresh(t,dev.ui,a,now)):
                     if manual: dev.complete('Screen changed. Try again.')
-                    else: self.finish(now,'Android view changed. Look again.')
+                    else: self.finish(now,(a.get('interactionValidation') or {}).get('reason','Android view changed. Look again.'))
                 elif not a['approval'] and (manual or now>=a['start']+a['duration']):
                     a['issued']=True
                     if not manual:
@@ -2206,6 +2211,8 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
+                if a.get('interactionProof') and isinstance(data.get('interactionValidation'),dict):
+                    a['nativeInteractionValidation']=data['interactionValidation']
                 if not a.get('sleepInterrupted') and (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
                     # A proven pre-input transport failure is not a terminal receipt.
                     a['issued']=False
@@ -2234,7 +2241,7 @@ class World:
                     if data.get('inputStarted') is False:a['notExecuted']=True
                 else:self.device.await_next=True
             if k=='phone' and a.get('manualAndroidCommand'):
-                a['manualNativeReceipt']={key:data[key] for key in ('ok','inputStarted','uncertain','retryableBeforeInput','transportInterrupted') if key in data}
+                a['manualNativeReceipt']={key:data[key] for key in ('ok','inputStarted','uncertain','retryableBeforeInput','transportInterrupted','interactionValidation') if key in data}
                 self.device.await_next=True
             self.db.execute('INSERT INTO receipts VALUES(?,?)',(uid,digest))
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True

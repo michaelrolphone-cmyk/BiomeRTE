@@ -56,7 +56,7 @@ fi
     mkdir -p ~/phone
     sudo docker image inspect redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa >/dev/null 2>&1 || sudo docker pull redroid/redroid@sha256:0a611199ba2e0b5d60af39b3327a517f6407231f4352114ed3bd3cbfe2be69aa'
 
-COPYFILE_DISABLE=1 tar -cf - Dockerfile .dockerignore run.sh build-apk.sh launch.py bridge.py handset.py catalog.py |
+COPYFILE_DISABLE=1 tar -cf - Dockerfile .dockerignore run.sh build-apk.sh launch.py bridge.py handset.py catalog.py interaction_proof.py |
     "${remote[@]}" "lima-$vm" 'cd ~/phone && tar -xf -'
 if [[ -n "${ROOM_APK:-}" ]]; then
     "${remote[@]}" "lima-$vm" 'cd ~/phone && mkdir -p app/build && cat >app/build/room.apk' \

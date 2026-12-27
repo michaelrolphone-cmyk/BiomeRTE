@@ -5,6 +5,7 @@ import hashlib,io,json,re,threading,time,uuid
 from PIL import Image
 from copy import deepcopy
 import phone_control as pc
+from android import interaction_proof as interaction
 import resident_sleep
 import resident_phone
 import sensenova_manual as motor
@@ -89,6 +90,7 @@ def _meta(service,now):
                          ageSeconds=max(0,now-stamp) if isinstance(stamp,(int,float)) and stamp else None,
                          connected=world.device.live_observation(),protected=protected,blocked=ui.get("blocked"),matched=matched,
                          screenSHA256=_hash(frame) if matched else None,screenSize=size,surface=ui.get("surface"),
+                          focusWindow=ui.get("focusWindow") if not protected else None,
                          phoneAccess=resident_phone.access(world.s))
 
 
@@ -134,6 +136,29 @@ def capture(service,now=None,*,resident=False):
             raise ValueError("No current matched physical view or physically available authenticated Android viewport")
         return result
 
+
+def refresh_android(service,snapshot,now):
+    """New paired observation immediately before choosing/grounding a touch.
+    A changed physical surface is a new action choice, not a relabeled point.
+    """
+    world=service.world
+    with world.lock,world.db:
+        resident_sleep.require_awake(world,now)
+        resident_phone.require(world.s)
+        if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or (world.s.get("activity") or {}).get("action")=="phone":
+            raise ValueError("Existing native Android input is unresolved")
+        ui,frame,meta=_meta(service,now)
+        if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
+        before=snapshot["meta"]
+        if any(meta.get(k)!=before.get(k) for k in ("device","package","surface","focusWindow","screenSize")):
+            raise ValueError("Android focused surface or coordinate mapping changed; select from the new observation")
+        snapshot.update(ui=deepcopy(ui),frame=bytes(frame),meta=meta)
+
+def _fresh_selection(snapshot,goal):
+    refresh=snapshot.get("_refreshAndroid")
+    if refresh:
+        refresh()
+        snapshot["inventory"]=inventory(snapshot["ui"],goal)
 
 def _option(value,description):
     ident="a_"+_hash(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode())[:24]
@@ -285,6 +310,7 @@ def select(provider,snapshot,goal):
         if not operation and physical_stages and physical_stages[-1].get("reportedComplete"):
             return dict(target="done"),stages+physical_stages
         return (dict(domain="room",operation=operation) if operation else dict(target="none")),stages+physical_stages
+    _fresh_selection(snapshot,goal)
     ui=snapshot["ui"]
     resident=snapshot.get("residentGoal")
     prefix=("Resident's desired outcome: " if resident else "Owner goal: ")+goal
@@ -303,7 +329,10 @@ def select(provider,snapshot,goal):
                         reason="No eligible literal or package for the selected Android action."),stages
         data=choose(provider,snapshot,prefix+". Select the exact available literal input for "+verb+".",values,stages)
     elif verb in pc.TOUCH and index<0:
+        _fresh_selection(snapshot,goal);ui=snapshot["ui"]
+        if verb not in pc.targets(ui):raise ValueError("Selected Android gesture is no longer available")
         data=ground(provider,snapshot,prefix+". Ground the next "+verb+" precisely on the observed Android screenshot.",verb=="swipe",stages)
+        stages[-1]["groundingObservation"]={k:snapshot["meta"].get(k) for k in ("view","screenSHA256","screenSize","surface","focusWindow","observedAt")}
     else:data={}
     if index>=0:data,binding=pc.direct_action_input(ui,entry,data)
     else:
@@ -314,7 +343,12 @@ def select(provider,snapshot,goal):
         if not resident:raise
         return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
                     reason=str(exc)),stages
-    return dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0)),stages
+    selected=dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0))
+    if verb in pc.TOUCH:
+        boxes=[b["box"] for b in stages[-1].get("boxes",[])] if selected["visual"] else []
+        proof=interaction.create(ui,snapshot["frame"],verb,data,boxes,binding)
+        if proof:selected["interactionProof"]=proof
+    return selected,stages
 
 
 def validate_input(service,operation,snapshot,now):
@@ -325,14 +359,30 @@ def validate_input(service,operation,snapshot,now):
     if world.s.get("residentPendingAndroid") or world.device.manual or world.device.await_next or (world.s.get("activity") or {}).get("action")=="phone":
         raise ValueError("Existing native Android input is unresolved")
     if not meta["matched"]:raise ValueError("Authenticated Android screen no longer matches")
-    # The interaction revision, package, surface and actual screenshot
-    # dimensions identify the normalized coordinate mapping. Animated pixels,
-    # loading spinners, clocks or game motion do not by themselves move it.
-    same_mapping=all(meta.get(k)==before.get(k) for k in ("device","package","view","surface","screenSize"))
+    same_mapping=all(meta.get(k)==before.get(k) for k in ("device","package","surface","focusWindow","screenSize"))
+    same_view=meta.get("view")==before.get("view")
     named=bool(operation.get("control") and pc.matches_reviewed_control(ui,operation["target"],operation["input"],operation["control"]))
-    if operation.get("visual") and not same_mapping:
-        raise ValueError("Android interaction view or coordinate mapping changed before visual input")
-    if not same_mapping and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
+    proof=operation.get("interactionProof")
+    if operation["target"] in pc.TOUCH and not proof:
+        proof=interaction.create(snapshot.get("ui"),snapshot.get("frame"),operation["target"],operation["input"],control=operation.get("control"))
+    if operation["target"] in pc.TOUCH:
+        if not same_mapping:
+            meta["interactionValidation"]={"status":"rejected","reason":"Android focused surface or coordinate mapping changed","selectedView":before.get("view"),"currentView":meta.get("view")}
+            error=ValueError("Android focused surface or coordinate mapping changed before visual input")
+            error.interaction_validation=meta["interactionValidation"];raise error
+        if proof:
+            check=interaction.verify(proof,ui,frame,operation["target"],operation["input"])
+            meta["interactionValidation"]=check
+            if check["status"]!="verified":
+                error=ValueError(check["reason"]);error.interaction_validation=check;raise error
+            meta["interactionProof"]=proof
+        elif ui.get("focusWindow"):
+            # A native paired visual observation must yield an actual local
+            # proof; older fixture/legacy transports retain exact-view behavior.
+            raise ValueError("Android local visual evidence unavailable")
+        elif not same_view and not named:
+            raise ValueError("Android interaction view or coordinate mapping changed before visual input")
+    elif not (same_mapping and same_view) and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
     safe_operation(ui,operation["target"],operation["input"])
@@ -350,6 +400,8 @@ def admit(service,key,operation,snapshot,now):
     native=dict(id=uuid.uuid4().hex,action="phone",target=operation["target"],**fields,issued=False,
                 manualAndroidCommand=key,manualAndroidVisual=operation.get("visual",False),manualAndroidControl=operation.get("control"),
                 start=now,duration=0,recoveryPending=False,requiresPhoneHeld=True)
+    if meta.get("interactionProof"):
+        native.update(interactionProof=meta["interactionProof"],interactionValidation=meta["interactionValidation"])
     native["recoveryBinding"]=pc.recovery_binding(ui,native)
     world.s["residentPendingAndroid"]=native
     # Same durable slot, transactional with the receipt; no tasks/intent or Qwen.
@@ -402,6 +454,7 @@ def run(service,key,provider):
     try:
         provider=resident_sleep.ManualProvider(service,provider)
         row=status(service,key);snapshot=capture(service)
+        snapshot["_refreshAndroid"]=lambda:refresh_android(service,snapshot,time.time())
         with world.lock,world.db:
             past,integrity=episode.ancestry(lambda ident:read(world,ident),row.get("continueFrom"))
         snapshot["goalEpisode"]=episode.project(past,snapshot["meta"],row["command"],integrity,episode.history_target(provider))
@@ -432,7 +485,8 @@ def run(service,key,provider):
         with world.lock,world.db:
             pending=world.s.get("residentPendingAndroid") or {}
             if pending.get("manualAndroidCommand")==key or (world.s.get("activity") or {}).get("manualRoomCommand")==key:return status(service,key)
-            return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,meaning=str(error) if isinstance(error,ValueError) else type(error).__name__)
+            extra={"interactionValidation":error.interaction_validation} if hasattr(error,"interaction_validation") else {}
+            return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,meaning=str(error) if isinstance(error,ValueError) else type(error).__name__,**extra)
     finally:
         service.sensenova_android_threads.discard(key)
 
@@ -467,7 +521,7 @@ def submit(service,spec):
 def dispatched(world,action,now):
     row=read(world,action["manualAndroidCommand"])
     if not row:return
-    row.setdefault("dispatchHistory",[]).append(dict(operationId=action["id"],at=now,view=action.get("view")))
+    row.setdefault("dispatchHistory",[]).append(dict(operationId=action["id"],at=now,view=action.get("view"),interactionValidation=action.get("interactionValidation")))
     row.update(status="pending-input",operationId=action["id"],dispatchedAt=now,executed=False,updatedAt=now,
                meaning="Bridge command issued. Waiting for actual native input receipt.")
     write(world,row)
@@ -484,11 +538,12 @@ def recovery_event(world,action,now,kind):
 def native_receipt(world,action,now,error,data=None):
     row=read(world,action["manualAndroidCommand"])
     if not row:return
-    evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted") if isinstance(data,dict) and k in data}
+    evidence={k:data[k] for k in ("ok","inputStarted","uncertain","retryableBeforeInput","transportInterrupted","interactionValidation") if isinstance(data,dict) and k in data}
     outcome=dict(id=action["id"],action="phone",target=action["target"],ok=not bool(error),inputStarted=evidence.get("inputStarted"),
                  uncertain=bool(action.get("outcomeUncertain")),notExecuted=bool(action.get("notExecuted") or not action.get("issued")),bridge=evidence,
                  manualIntervened=bool(action.get("manualIntervened")))
     row.update(status="awaiting-observation",receiptAt=now,outcome=outcome,updatedAt=now,
+               interactionValidation=action.get("interactionValidation"),nativeInteractionValidation=action.get("nativeInteractionValidation"),
                actualResult=str(error) if error else "Android bridge accepted "+action["target"],
                executed=bool(action.get("issued") and not outcome["notExecuted"] and not outcome["uncertain"]),
                meaning="Native input receipt only; waiting for a fresh observed screen.")

@@ -118,7 +118,7 @@ class AndroidManual(unittest.TestCase):
         snapshot,operation=self.raw()
         for changed in (dict(self.ui,view="c"*64),dict(self.ui,package="org.other.app"),dict(self.ui,surface="c"*64)):
             self.pair(changed,12)
-            with self.assertRaisesRegex(ValueError,"interaction view or coordinate mapping changed"):
+            with self.assertRaisesRegex(ValueError,"(?:interaction view or|focused surface or) coordinate mapping changed"):
                 nova.admit(self.svc,"d"*32,operation,snapshot,12)
             self.assertIsNone(self.world.s.get("residentPendingAndroid"))
         self.pair(self.ui,13)

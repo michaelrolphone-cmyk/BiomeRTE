@@ -34,7 +34,7 @@ class Evidence:
             old['status']='effect not established before subsequent input'
             event=self.event(old,now,'unknown')
         self.dispatched=dict(operation=action['id'],target=action['target'],dispatchedAt=now,
-                             before=visible_summary(screen_facts(ui)))
+                             before=visible_summary(screen_facts(ui)),interactionValidation=action.get("interactionValidation"))
         self.before=screen_facts(ui)
         return event
 
@@ -45,14 +45,15 @@ class Evidence:
                 'input outcome unknown' if data.get('uncertain') else
                 'not executed' if data.get('inputStarted') is False else 'input reported failure')
         self.current=dict(operation=action['id'],target=action['target'],receiptAt=now,status=status,
-                          before=before.get('before'),observation='No correlated post-receipt observation yet')
+                          before=before.get('before'),observation='No correlated post-receipt observation yet',
+                          interactionValidation={"dispatch":before.get("interactionValidation"),"native":data.get("interactionValidation")} if action.get("interactionProof") else None)
         self.dispatched=None
 
     def event(self,record,now,confidence):
         return dict(kind='device observation',operation=record['operation'],action='phone',target=record['target'],
                     observation=record['status']+'; '+record.get('observation',''),
                     confidence=confidence,at=now,before=record.get('before'),after=record.get('after'),
-                    screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'))
+                    screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'),interactionValidation=record.get('interactionValidation'))
 
     def observe(self,raw,ui,now):
         r=self.current
@@ -110,7 +111,11 @@ class Evidence:
                         status=('waiting for Android recovery; original operation retained' if activity.get('recoveryPending') else
                                 'dispatched; receipt pending' if activity.get('issued') else 'selected; not yet dispatched'))
         if not (active or self.current):return None
-        return dict(activeInput=active,lastReceipt={k:v for k,v in self.current.items() if k!='screenChanges'} if self.current else None,
+        compact={k:v for k,v in self.current.items() if k not in ('screenChanges','interactionValidation')} if self.current else None
+        if compact is not None and self.current.get('interactionValidation'):
+            from android.interaction_proof import summary
+            compact['interactionValidation']=summary(self.current['interactionValidation'])
+        return dict(activeInput=active,lastReceipt=compact,
                     meaning='Input receipt and visible outcome are separate. Pending or unchanged evidence is not an instruction, success, or failure. Any later observed difference may be independent of the input.')
 
 def historical_event(row):

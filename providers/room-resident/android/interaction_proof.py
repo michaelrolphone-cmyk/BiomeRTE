@@ -1,0 +1,155 @@
+"""Local Android gesture evidence, shared by resident and native bridge.
+
+A display mapping is not its full accessibility list. A coordinate is valid
+only in the same authenticated focused surface and against the observed local
+target/corridor. No screenshot, text, or inferred completion is retained.
+"""
+import hashlib
+import io
+import json
+
+TOUCH = ('tap','hold','swipe')
+FLAGS = ('label','x','y','bounds','editable','focused','clickable','selected','checked','editorState','textUnits','showingHint','hint')
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+def public_mapping(ui, size):
+    if not ui or ui.get('device')!='play' or ui.get('physical') or ui.get('sensitive') or ui.get('blocked'):
+        return None
+    focus=ui.get('focusWindow')
+    if not isinstance(focus,dict) or focus.get('protection') or focus.get('package')!=ui.get('package'):
+        return None
+    if not ui.get('surface') or not size or len(size)!=2 or any(type(v) is not int or not 0<v<=16384 for v in size):
+        return None
+    if ui.get('width') is not None and [ui.get('width'),ui.get('height')]!=list(size):
+        return None
+    return dict(device='play',package=ui.get('package'),surface=ui['surface'],
+                focusWindow={k:focus.get(k) for k in ('kind','package','resumedPackage','windowId','windowType','protection')},
+                screenSize=list(size))
+
+def _image(frame):
+    # Pillow is already used by the resident and installed on the Mac Play
+    # bridge. Legacy sidecars never generate a relaxed visual proof.
+    if not frame:return None
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(frame)) as im:
+            return im.convert('RGB')
+    except (ImportError,OSError,ValueError):
+        return None
+
+def _coords(target, data):
+    keys=('x','y','x2','y2') if target=='swipe' else ('x','y')
+    if not isinstance(data,dict) or any(type(data.get(k)) is not int or not 0<=data[k]<=1000 for k in keys):
+        raise ValueError('Invalid Android visual coordinates')
+    return {k:data[k] for k in keys}
+
+def _pixels(point,size):
+    return tuple(round(n*(d-1)/1000) for n,d in zip(point,size))
+
+def _region(target, data, size, boxes=(), control=None):
+    # A gesture samples its actual swept corridor, not an enclosing rectangle
+    # full of unrelated changing controls. The radius is a physical touch
+    # contact margin, scaled by display resolution (about 12px at 720px).
+    from PIL import Image,ImageDraw
+    w,h=size;radius=max(2,round(min(size)/60))
+    start=_pixels((data['x'],data['y']),size)
+    end=_pixels((data['x2'],data['y2']),size) if target=='swipe' else start
+    mask=Image.new('1',size,0);draw=ImageDraw.Draw(mask)
+    if target=='swipe':
+        draw.line([start,end],fill=1,width=radius*2+1)
+    for x,y in (start,end):
+        draw.ellipse((x-radius,y-radius,x+radius,y+radius),fill=1)
+    if target!='swipe':
+        rectangles=[]
+        if control and isinstance(control.get('bounds'),list):rectangles.append(control['bounds'])
+        for box in boxes:
+            if isinstance(box,dict) and all(isinstance(box.get(k),(int,float)) and 0<=box[k]<=1 for k in ('x1','y1','x2','y2')):
+                rectangles.append([round(box[k]*1000) for k in ('x1','y1','x2','y2')])
+        for left,top,right,bottom in rectangles:
+            if left<=data['x']<=right and top<=data['y']<=bottom:
+                a=_pixels((left,top),size);b=_pixels((right,bottom),size)
+                draw.rectangle((a[0]-radius,a[1]-radius,b[0]+radius,b[1]+radius),fill=1)
+    return mask
+
+def _local_nodes(ui, mask):
+    w,h=mask.size;rows=[]
+    for n in ui.get('nodes',[]):
+        if not isinstance(n,dict) or type(n.get('x')) is not int or type(n.get('y')) is not int:continue
+        point=_pixels((n['x'],n['y']),(w,h))
+        b=n.get('bounds')
+        if isinstance(b,list) and len(b)==4 and all(type(v) is int and 0<=v<=1000 for v in b):
+            a=_pixels(b[:2],(w,h));z=_pixels(b[2:],(w,h))
+            hit=mask.crop((a[0],a[1],z[0]+1,z[1]+1)).getbbox() is not None
+        else:hit=bool(mask.getpixel(point))
+        if hit:
+            # Hash the local semantic identity, including controls that might
+            # newly cover the gesture. A label is never retained in the proof.
+            rows.append({k:n[k] for k in FLAGS if k in n})
+    return digest(sorted(digest(n) for n in rows))
+
+def _local_pixels(image,mask):
+    from PIL import Image
+    # Exact decoded pixels within the actual selected contact/target region.
+    # Outside animation and JPEG container differences do not enter the hash.
+    selected=Image.new('RGB',image.size);selected.paste(image,mask=mask)
+    bbox=mask.getbbox()
+    return hashlib.sha256(selected.crop(bbox).tobytes()).hexdigest()
+
+def _proof(ui,frame,target,data,boxes,control):
+    image=_image(frame)
+    if image is None:return None
+    mapping=public_mapping(ui,list(image.size))
+    if not mapping:return None
+    coords=_coords(target,data)
+    mask=_region(target,coords,image.size,boxes,control)
+    return dict(version=1,mapping=mapping,target=target,coordinates=coords,
+                boxes=list(boxes),controlBounds=control.get('bounds') if control else None,
+                observedView=ui.get('view'),screenSHA256=hashlib.sha256(frame).hexdigest(),
+                localControls=_local_nodes(ui,mask),localPixels=_local_pixels(image,mask))
+
+def create(ui,frame,target,data,boxes=(),control=None):
+    if target not in TOUCH:return None
+    return _proof(ui,frame,target,data,boxes,control)
+
+def verify(proof,ui,frame,target,data):
+    """Return non-disclosing before/current evidence, never authority to replay."""
+    result=dict(status='rejected',selectedView=(proof or {}).get('observedView'),
+                currentView=(ui or {}).get('view'),mapping=(proof or {}).get('mapping'))
+    if not isinstance(proof,dict) or proof.get('version')!=1 or target not in TOUCH or proof.get('target')!=target:
+        return dict(result,reason='No valid local Android interaction proof')
+    try:
+        if proof.get('coordinates')!=_coords(target,data):
+            return dict(result,reason='Android gesture coordinates changed')
+        current=_proof(ui,frame,target,data,proof.get('boxes',()),
+                       {'bounds':proof['controlBounds']} if proof.get('controlBounds') else None)
+    except (TypeError,ValueError,KeyError,OSError):
+        current=None
+    if current is None:
+        return dict(result,reason='Current authenticated Android target image unavailable')
+    result.update(currentMapping=current['mapping'],selectedScreenSHA256=proof.get('screenSHA256'),
+                  currentScreenSHA256=current['screenSHA256'],selectedTargetSHA256=proof.get('localPixels'),
+                  currentTargetSHA256=current['localPixels'],selectedControlsSHA256=proof.get('localControls'),
+                  currentControlsSHA256=current['localControls'])
+    if current['mapping']!=proof['mapping']:
+        return dict(result,reason='Android focused surface or coordinate mapping changed')
+    if current['localControls']!=proof.get('localControls'):
+        return dict(result,reason='Android gesture target or overlapping controls changed')
+    if current['localPixels']!=proof.get('localPixels'):
+        return dict(result,reason='Android gesture target pixels changed; reobserve')
+    return dict(result,status='verified',reason='Same focused surface and local gesture evidence')
+
+def audit(proof):
+    if not proof:return None
+    return {k:proof.get(k) for k in ('observedView','screenSHA256','mapping','target','coordinates','localControls','localPixels')}
+
+
+def summary(value):
+    """Compact decision context; keep full digests in the durable receipt."""
+    if not isinstance(value,dict):return None
+    if "dispatch" in value or "native" in value:
+        return {k:summary(v) for k,v in value.items() if k in ("dispatch","native") and v}
+    return dict(status=value.get("status"),reason=value.get("reason"),
+                viewChanged=bool(value.get("selectedView") and value.get("currentView") and value["selectedView"]!=value["currentView"]),
+                mappingChanged=bool(value.get("mapping") and value.get("currentMapping") and value["mapping"]!=value["currentMapping"]))
