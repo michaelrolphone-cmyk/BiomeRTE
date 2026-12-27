@@ -58,7 +58,7 @@ export function lowerExit(body,p,clearance){
 // along its vertical material plane. Each material interval preserves
 // clearance at its entire span, not just the sampled stitch endpoints.
 function medialSeam(body,x,y,parameters,clearance){
- const ts=[...new Set(parameters)].sort((a,b)=>a-b),points=ts.map(t=>lowerExit(body,x.clone().lerp(y,t),clearance));
+ const ts=[...new Set(parameters)].sort((a,b)=>a-b),points=ts.map(t=>lowerExit(body,x.clone().lerp(y,t),clearance)),beforePlane=points.map(p=>p.clone());
  if(!body)return new Map(ts.map((t,i)=>[t,points[i]]));
  const d=y.clone().sub(x);d.y=0;const length=d.length();if(!length)return new Map(ts.map((t,i)=>[t,points[i]]));
  d.divideScalar(length);const n=V(-d.z,0,d.x),limits=Array(ts.length-1).fill(Infinity);
@@ -83,7 +83,8 @@ function medialSeam(body,x,y,parameters,clearance){
  for(let k=0;k<limits.length;k++)if(Number.isFinite(limits[k])&&limits[k]<Math.max(points[k].y,points[k+1].y)+clearance){
    const limit=limits[k]-clearance;points[k].y=Math.min(points[k].y,limit);points[k+1].y=Math.min(points[k+1].y,limit);
  }
- return new Map(ts.map((t,i)=>[t,points[i]]));
+ const result=new Map(ts.map((t,i)=>[t,points[i]]));
+ result.evidence={knots:ts.length,loweredByPlane:points.filter((p,i)=>p.y<beforePlane[i].y).length,maxPlaneDropM:Math.max(...points.map((p,i)=>beforePlane[i].y-p.y)),maxCombinedDropM:Math.max(...points.map((p,i)=>x.clone().lerp(y,ts[i]).y-p.y))};return result;
 }
 export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearance,layerDepth=()=>0,layerOuter=()=>0,bodySides=new Map()){
  const charts=pair.charts,rows=charts[0].rows,split=pair.sewn.split,output=dense.map(p=>p.map(q=>q.clone()));
@@ -96,7 +97,7 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    const seq=pair.sewn.panels[side].exterior[split],p=dense[side][split*ch.stride+seq[0]],q=dense[side][split*ch.stride+seq.at(-1)];
    return p.clone().sub(q).dot(perpendicular)>=0?[seq[0],seq.at(-1)]:[seq.at(-1),seq[0]];
  });
- let conflicts=0,branchRows=0,seamMin=Infinity;
+ let conflicts=0,branchRows=0,seamMin=Infinity,seamAudit=null;
  const cyclic=(a,b,n)=>Math.min(Math.abs(a-b),n-Math.abs(a-b));
  for(let r=split;r<rows;r++){
    const center=centres[0][r].clone().add(centres[1][r]).multiplyScalar(.5),source=charts.flatMap((ch,i)=>row(ch,dense[i],r)),actual=charts.flatMap((ch,i)=>bands(wholeBody,ch,dense[i],r));
@@ -114,7 +115,7 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    if(r===split){
      const a=pair.sewn.panels[0].crotch,first=a.ids[0]%charts[0].stride,[f,b]=frontColumns[0],forward=cyclic(first,f,charts[0].columns)<=cyclic(first,b,charts[0].columns);
      const x=forward?front:back,y=forward?back:front,cache=medialSeam(body,x,y,pair.sewn.panels.flatMap(panel=>panel.crotch.t),clearance);
-     for(const q of cache.values())seamMin=Math.min(seamMin,q.y);
+     for(const q of cache.values())seamMin=Math.min(seamMin,q.y);seamAudit=cache.evidence??null;
      for(let side=0;side<2;side++){const edge=pair.sewn.panels[side].crotch;for(let i=0;i<edge.ids.length;i++)output[side][edge.ids[i]].copy(cache.get(edge.t[i]));}
      branchRows++;
    }
@@ -241,5 +242,16 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
      else refined.push({side,i,success:false,w,hits:hits.length,limit:r.limit,length:r.length});
    }
  }
- return {positions:output,conflicts,branchRows,gapAudit,refined,materialFrame:{axis,split,separatorAt:y=>frameAt(y).separator}};
+ const transitionMetrics=charts.map((ch,side)=>{
+   const r=split-1,rows=[];
+   for(let c=0;c<ch.columns;c++){
+     const i=r*ch.stride+c,j=split*ch.stride+c,a=ch.p[i],b=ch.p[j],p=output[side][i],q=output[side][j],d=b.clone().sub(a),e=q.clone().sub(p);
+     const x=p.clone().sub(frames[r].centers[side]),y=q.clone().sub(frames[r].centers[side]);x.y=y.y=0;
+     rows.push({column:c,refM:d.length(),posedM:e.length(),ratio:e.length()/d.length(),refVerticalM:Math.abs(d.y),posedVerticalM:Math.abs(e.y),refHorizontalM:Math.hypot(d.x,d.z),posedHorizontalM:Math.hypot(e.x,e.z),azimuthMismatchRad:x.angleTo(y),sewn:pair.sewn.panels[side].crotch.ids.includes(j)});
+   }
+   rows.sort((a,b)=>b.ratio-a.ratio);
+   const stat=a=>{a.sort((x,y)=>x-y);return {median:a[Math.floor(a.length/2)],max:a.at(-1)};};
+   return {side,vertical:stat(rows.map(q=>q.posedVerticalM)),horizontal:stat(rows.map(q=>q.posedHorizontalM)),azimuth:stat(rows.map(q=>q.azimuthMismatchRad)),seamBelowReferenceBranchMeanM:centres[side][split].y-seamMin,top:rows.slice(0,12)};
+ });
+ return {positions:output,conflicts,branchRows,gapAudit,refined,seamAudit,transitionMetrics,materialFrame:{axis,split,separatorAt:y=>frameAt(y).separator}};
 }

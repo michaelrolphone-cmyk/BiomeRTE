@@ -517,7 +517,7 @@ export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
    }return extents;
  });
  const embedded=result.assembledInput?{positions:result.assembledInput,conflicts:0,branchRows:1}:embedPairedSewnCharts(pair,dense,association.map(i=>surface[i-1].map(p=>V(...p).multiplyScalar(unit))),wholeBody,body,pair.pieces[0].m.material.thickness,(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0||y>=r.lo&&y<=r.hi?r.depth:0),0),(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0?r.outer:0),0),new Map([...bodySides].map(([i,s])=>[i,association.indexOf(s+1)])));
- result.assembled=embedded.positions;result.assemblyFrame=embedded.materialFrame;result.assemblyEvidence={rows:embedded.gapAudit,conflicts:embedded.conflicts,refined:embedded.refined};
+ result.assembled=embedded.positions;result.assemblyFrame=embedded.materialFrame;result.assemblyEvidence={rows:embedded.gapAudit,conflicts:embedded.conflicts,refined:embedded.refined,seamAudit:embedded.seamAudit,transitionMetrics:embedded.transitionMetrics};
  const direct=pair.sewn.panels.map((panel,i)=>({id:pair.pieces[i].m.id,material:pair.pieces[i].m.material,p:embedded.positions[i],prev:embedded.positions[i],faces:panel.pattern.faces}));
  const directSelf=sim.pairedFittedObserver?staticSelfIntersections(direct):null;
  if(directSelf)directSelf.properPairs=directSelf.properPairs.map(q=>{const a=pair.pieces.findIndex(p=>p.m.id===q.a),b=pair.pieces.findIndex(p=>p.m.id===q.b);return {a,b,f:q.f.map(i=>pair.sewn.panels[a].pattern.uv[i]),g:q.g.map(i=>pair.sewn.panels[b].pattern.uv[i])};});

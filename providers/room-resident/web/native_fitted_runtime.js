@@ -1,3 +1,4 @@
+import {intrinsicMetricAudit} from './textile_metric_audit.js';
 import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
 import {intrinsicContactAudit} from './textile_intrinsic_contact.js';
 import {installRefinedRenderAttributes} from './textile_refined_render.js';
@@ -246,6 +247,20 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      if(anchored)for(const a of result.remaining)if(a.ring)comparisonHandles(a,sim.joints,handles);
      for(const m of meshes){m.integration.globalContactMetric=true;if(sim.pairedFittedMatrixProbe)m.integration.contactMetricProbe=sim.pairedFittedMatrixProbe;if(sim.pairedFittedObserver)m.integration.contactMetricObserver=x=>sim.pairedFittedObserver({phase:"contactMetric",...x});}
      sim.pairedFittedObserver?.({phase:'initialPlacement',...profile});
+     if(sim.pairedFittedObserver){
+       const evidence=meshes.map(m=>{
+         const side=result.pair.pieces.findIndex(p=>p.m===m);
+         if(side<0)return intrinsicMetricAudit(constraints(m));
+         const ch=result.pair.charts[side],old=ch.it.o.geometry.userData.garmentPattern??ch.it.o.geometry.index.array;
+         let at=0,first=0,native=new Set();
+         const address=i=>i%ch.stride===ch.columns?i-ch.columns:i,faceKey=f=>f.map(address).sort((a,b)=>a-b).join(',');
+         for(const [,count,n] of ch.it.labels){if(first===ch.first){for(let j=at;j<at+3*count;j+=3)native.add(faceKey(Array.from(old.slice(j,j+3),k=>k-first)));break;}at+=3*count;first+=n;}
+         return intrinsicMetricAudit(constraints(m),(i,f)=>{
+           const refined=ch.refinement,source=refined?.sourceFaces?.[refined.parents[i]]??f.map(k=>result.pair.coarse[side].sites[k]);
+           return native.has(faceKey(source))?'authored':'retessellated';
+         });
+       });sim.pairedFittedObserver({phase:"intrinsicMetricAudit",split:result.pair.sewn.split,evidence});
+     }
      const physicalContact=function*(members,h,from,to,stage){
        if(members.length!==meshes.length)throw new FitGeometryError('Disconnected fitted material section');
        const start=performance.now(),passes=[],surface=bodySurface,activeRows=[];

@@ -50,7 +50,7 @@ export function qualifyTransitionEmbedding(panels,body,clearance,flagged=[],fram
    }
    for(const {i} of next.newSites)affected.add(i);
    addresses.push(map);
-   out.push({...panel,...next,seamArc:{ids:knots.map(t=>map.get(t).i),t:knots.slice()},affected,sewnSites});
+   out.push({...panel,...next,sourceFaces:faces,seamArc:{ids:knots.map(t=>map.get(t).i),t:knots.slice()},affected,sewnSites});
    stats.push({id,before:raw.intersections,added:next.newSites.length});
  }
  // Corresponding physical seam points on both charts share one actual

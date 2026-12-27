@@ -41,6 +41,11 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    if(state.priority||state.proper||state.swept)break; // no valid initial manifold
    const metric=metricFor(),manifold=assemblyManifold(shells,links,metric,state.rows),groups=groupRows(proposedRows(manifold));
    const start=nodes.map(p=>p.clone());let advanced=false;
+   // A contact constraint can need a displacement below the residual
+   // tolerance from each of several nodes. Stop only when the actual
+   // coordinates cannot represent further motion, not at an
+   // individual-coordinate threshold unrelated to the constraint.
+   const moves=(direction,fraction)=>direction.some((v,i)=>{const x=start[Math.floor(i/3)].getComponent(i%3);return x+v*fraction!==x;});
    function trust(direction,depth){
      let movement=0;const support=[];
      for(let i=0;i<direction.length;i+=3){const d=Math.hypot(direction[i],direction[i+1],direction[i+2]);if(d>0)support.push(i/3);movement=Math.max(movement,d);}
@@ -61,10 +66,10 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    }
    const predicted=(direction,depth)=>predictedAt(direction,trust(direction,depth).fraction);
    function attemptAt(direction,group,label,startTrust,fraction){
-     if(direction.some(v=>Math.abs(v*fraction)>tolerance)){
+     if(moves(direction,fraction)){
        const travel=direction.map(v=>v*fraction);for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
        const c=assess(query(nodes,travel));trials++;
-       const descent=c.violation<state.violation-Math.max(tolerance*tolerance,32*Number.EPSILON*state.violation);
+       const descent=c.violation<state.violation-Math.max(Number.MIN_VALUE,32*Number.EPSILON*state.violation);
        if(!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
          trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,previousSafeM:startTrust.proven,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
          const expected=predictedAt(direction,fraction),actual=state.violation-c.violation;state=c;accepted++;safeTravel.set(startTrust.key,startTrust.movement*fraction);preferPatch=label==="coupled-patch"||actual<expected;
@@ -77,7 +82,7 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    }
    function lineSearch(direction,group,label,depth=state.max){
      const startTrust=trust(direction,depth);
-     for(let fraction=startTrust.fraction;direction.some(v=>Math.abs(v*fraction)>tolerance);fraction*=.5)
+     for(let fraction=startTrust.fraction;moves(direction,fraction);fraction*=.5)
        if(attemptAt(direction,group,label,startTrust,fraction))return true;
      return false;
    }
@@ -109,7 +114,7 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
      search.sort((a,b)=>b.score-a.score);const c=search.shift();
      if(attemptAt(c.direction,c.count,c.label,c.startTrust,c.fraction)){advanced=true;break;}
      c.fraction*=.5;
-     if(c.direction.some(v=>Math.abs(v*c.fraction)>tolerance)){c.score=predictedAt(c.direction,c.fraction);search.push(c);}
+     if(moves(c.direction,c.fraction)){c.score=predictedAt(c.direction,c.fraction);search.push(c);}
    }
    if(!advanced)for(const c of candidates)if(c.group?.length>1){const m=Math.ceil(c.group.length/2);if(attempt(c.group.slice(0,m))||attempt(c.group.slice(m))){advanced=true;break;}}
    if(!advanced)break;

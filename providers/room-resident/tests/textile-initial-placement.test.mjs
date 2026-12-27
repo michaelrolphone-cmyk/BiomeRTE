@@ -11,3 +11,8 @@ test('failed actual swept proposal restores original geometry instead of accepti
  const query=nodes=>({rows:[{depth:.1,gradient:new Map([[0,V(1,0,0)]])}],priority:0,selfProper:0,swept:nodes[0].x>0?1:0,feasible:false});
  const r=contactAwareAssemblyProposal(shells,[],metric,query);assert.equal(r.accepted,false);assert.deepEqual(a.p[0].toArray(),[0,0,0]);
 });
+test('distributed correction below per-coordinate tolerance still satisfies the actual contact residual',()=>{
+ const a={p:[V(0,0,0),V(0,0,0)]},shells=[{m:a}],metric=()=>({mass:Float64Array.from({length:6},()=>1),diag:Float64Array.from({length:6},()=>1),gradient:new Float64Array(6),terms:[]});
+ const query=nodes=>{const depth=Math.max(0,1.5e-8-nodes[0].x-nodes[1].x);return {rows:depth?[{depth,gradient:new Map([[0,V(1,0,0)],[1,V(1,0,0)]])}]:[],priority:0,selfProper:0,swept:0,feasible:depth<=1e-8};};
+ const r=contactAwareAssemblyProposal(shells,[],metric,query);assert.equal(r.accepted,true);assert.ok(a.p[0].x>0&&a.p[0].x<1e-8);assert.ok(a.p[1].x>0&&a.p[1].x<1e-8);
+});
