@@ -4,14 +4,30 @@
 
 ## Source, assets and licensing
 
-Inspected on 26 December 2026. Both pinned git checkouts were read directly. The code licenses below refer to the repositories. No separate grant covering the external archives was found in the repositories. Check the archive and obtain any necessary model and dataset permissions before use or redistribution.
+Inspected on 26 December 2026. Both pinned git checkouts were read directly. The code licenses below refer to the repositories. No separate grant covering the external archives was found in the repositories. Confirm the applicable model and dataset permissions before use or redistribution.
 
 | Source | Official demo | Assets |
 | --- | --- | --- |
 | [HOOD 9bc1076](https://github.com/Dolorousrtur/HOOD/tree/9bc1076195979ac6c027fdd729c6e960cad62f2a), [MIT](https://github.com/Dolorousrtur/HOOD/blob/9bc1076195979ac6c027fdd729c6e960cad62f2a/LICENSE) | `Inference_from_any_pose.ipynb` with the shipped mesh config, T-shirt, `postcvpr.pth`. The README also lists `cvpr_submission.pth`, `fine15.pth` and `fine48.pth`. | [hood_data.zip](https://drive.google.com/file/d/1RdA4L6Fy50VsKZ8k7ySp5ps5YtWoHSgs/view), 604,239,517 bytes. The [actual loader](https://github.com/Dolorousrtur/HOOD/blob/9bc1076195979ac6c027fdd729c6e960cad62f2a/datasets/from_any_pose.py) also opens the configured female [SMPL](https://smpl.is.tue.mpg.de/modellicense.html) model, even with mesh inputs. That model has separate academic-use terms. |
 | [ContourCraft d606432](https://github.com/Dolorousrtur/ContourCraft/tree/d606432c2f7e96b05664e6a4ffb9d1cb98705baf), [MIT](https://github.com/Dolorousrtur/ContourCraft/blob/d606432c2f7e96b05664e6a4ffb9d1cb98705baf/LICENSE) | `Inference_from_mesh_sequence.ipynb`, skirt with its authored pins, `contourcraft.pth`. [INSTALL](https://github.com/Dolorousrtur/ContourCraft/blob/d606432c2f7e96b05664e6a4ffb9d1cb98705baf/INSTALL.md) also lists `hood_cvpr.pth` and `hood_final.pth`. | [ccraft_data.zip](https://drive.google.com/file/d/1NfxAeaC2va8TWMjiO_gbAcVPnZ8BYFPD/view), 883,651,710 bytes. Its mesh loader skips body model construction. [CCCollisions](https://github.com/Dolorousrtur/CCCollisions) says the [torch-mesh-isect license](https://github.com/vchoutas/torch-mesh-isect/blob/master/LICENSE) applies. The referenced license lists noncommercial scientific research, education and artistic projects. Check its full terms before reuse. |
 
-Drive returned both archive names, lengths and SHA-256 digests, pinned in `benchmarks/learned_textiles.py`. The connector refused both transfers over its 256 MiB limit and Drive could neither preview nor scan the archives. The individual checkpoints and any terms inside the archives remain unverified. Source and archive metadata verification alone cannot establish permission to package the weights.
+### Archive verification on 26 December
+
+The public download links supplied the complete ZIPs. Both matched their Drive byte lengths and the SHA-256 values pinned in `benchmarks/learned_textiles.py`. The preflight now streams each required input to compute its hash before deserialization. It verifies the staged copies again before the upstream example can load them. The file digests below come from this download, with the outer Drive hashes providing the independent check.
+
+| Demo input | Uncompressed bytes | SHA-256 |
+| --- | ---: | --- |
+| HOOD `postcvpr.pth` | 20,777,971 | `155d2dd25e54756fc04b0d27996ebca3446b2a59d3a715bb1fb73407753ce5ea` |
+| ContourCraft `contourcraft.pth` | 102,452,597 | `1ab8727a26652ce2f50965b89ddef1c8e1fc361ff05c820bf5d8d86d39ccc6df` |
+| Both `mesh_sequence.pkl` files | 32,245,368 each | `1ad213334bf1bdb01bcc831f3c579afc063e832f0d7b99407a6f187d07b3059a` |
+
+The HOOD checkpoint also matches `hood_final.pth` in the ContourCraft archive. Both ZIPs contain the same `contourcraft.pth`. The demo OBJ meshes had finite coordinates and in-range triangle indices. The T-shirt had 4,424 vertices and 8,710 triangles. The skirt had 7,755 vertices and 15,231 triangles. These are different physical inputs despite the identical motion file.
+
+The two ZIP directories contained 66 and 173 entries respectively. Neither had an apparent license, README, terms or notice file, or a ZIP comment. Neither contained `SMPL_FEMALE.pkl`. A canonical OBJ cannot supply the model parameters. Checkpoint and example asset usage rights remain unverified. No pickle was deserialized, external terms accepted or assets added to this repository.
+
+- The [HOOD training instructions](https://github.com/Dolorousrtur/HOOD/tree/9bc1076195979ac6c027fdd729c6e960cad62f2a#training) point to the [VTO dataset](https://github.com/isantesteban/vto-dataset). Its README describes CMU motions converted through SURREAL and simulated garments. No explicit data license was evident in the repository listing or README.
+- ContourCraft describes CMU sequences from AMASS for training and evaluation. The [AMASS dataset license](https://amass.is.tue.mpg.de/license.html) limits use to designated noncommercial purposes and restricts redistribution and training for commercial use. The mesh demo reads an example sequence directly. Neither training dataset is a prerequisite for running the provided mesh examples.
+- The code, data, SMPL model and collision extension have separate terms. No permission to redistribute weights or incorporate them in a commercial workflow was established. The noncommercial [collision dependency terms](https://github.com/vchoutas/torch-mesh-isect/blob/master/LICENSE) also restrict training for commercial use.
 
 The supplied Linux environments use Python 3.10. HOOD pins PyTorch 2.0.1 with CUDA 11.7, PyTorch3D 0.7.4 and PyG. ContourCraft pins PyTorch 2.5.1 with CUDA 12.4 and PyG 2.4.0, plus PyTorch3D, Warp, cuDF, cuGraph and the compiled CUDA collision extension. Both configs target `cuda:0`. An Apple M2 lacks an NVIDIA CUDA device. Enabling Metal in PyTorch would still leave the compiled CUDA graph and collision operations unresolved. A separate compatible NVIDIA host is the shortest test path. No machine was rented.
 
@@ -27,7 +43,7 @@ PYTHONPATH=.:tests python3 -m unittest test_learned_textiles
 
 The runner compiles the pinned example cells and executes the authors' model calls unchanged. The checkout's HOOD configuration already selects the mesh example. Its repeated notebook block points at an author's local drive, so the runner uses the equivalent earlier load and rollout cells that read the configured data root. It supplies paths in memory, stages only required files and discards outputs after measurement. It seeds random material sampling, synchronizes CUDA, separates setup from sample loading through output serialization and reports PyTorch peak allocation, actual material values and predicted steps. ContourCraft's two input history states do not count as predictions. Its collision counts come from the demo's cloth triangle detector. They omit body penetration depth. Repeat in fresh processes and retain each timing. These two examples have different geometry and workloads.
 
-On the M2, preflight also found no CUDA device and missing graph dependencies. On Linux x86-64 with Python 3.12.16 both clean source checks and cell compilations succeeded. Both requested runs exited 2 before inference. PyTorch, PyTorch3D, PyG, CUDA and model inputs were unavailable. No official or hybrid timings, tactile validity, speedup or training estimate can be inferred.
+The earlier M2 preflight found no CUDA device and missing graph dependencies. On Linux x86-64 with Python 3.12.16 both clean source checks and cell compilations succeeded. With both archives and all six selected entries verified, the two `--run` commands exited 2 with null measurements. No NVIDIA device was exposed. Missing common imports were `torch`, `torch_geometric`, `pytorch3d`, `smplx`, `omegaconf`, `munch` and `trimesh`. ContourCraft additionally lacked `cccollisions`, `cudf`, `cugraph`, `warp` and `torch_scatter`. HOOD still needs a licensed female SMPL model. The runner can report ContourCraft's own CUDA event time per forward call separately from the synchronized sample-to-save throughput. Neither example produced any predictions, memory or timing samples. No official or hybrid timings, tactile validity, speedup or training estimate can be inferred.
 
 ## Matched Room trajectories
 
@@ -38,9 +54,32 @@ node benchmarks/learned_rollout.mjs convergence cotton
 node benchmarks/learned_rollout.mjs compare native.jsonl candidate.jsonl
 ```
 
-Use any preset, `drop`, `sphere`, `cut` or `layers`, the count of 45 Hz steps and material grid pitch in metres. The first line stores the initial state. Each subsequent JSON line records experiment settings, frame index, elapsed step milliseconds and the full workshop snapshot. The cut occurs before the first dynamics step. Time includes any cut, excludes scene drawing and offline snapshot export. Capture contains no private avatar data. Keep inputs and initial state identical for the candidate run. Record all transfer, inference and mechanical correction inside its step timing. The final comparison requires an independently produced Room trace. The official demos do not use those inputs.
+Use any preset, `drop`, `sphere`, `cut`, `layers`, `stitched` or `sweep`, the count of 45 Hz steps and material grid pitch in metres. The first line stores the initial state. Each subsequent JSON line records experiment settings, frame index, elapsed step milliseconds and the full workshop snapshot. The cut occurs before the first dynamics step. Time includes any cut, excludes scene drawing and offline snapshot export. Capture contains no private avatar data. Keep inputs and initial state identical for the candidate run. Record all transfer, inference and mechanical correction inside its step timing. The final comparison requires an independently produced Room trace. The official demos do not use those inputs.
 
-The comparison matches identities across reordered pieces and requires identical material, UVs, faces, revisions and time. It computes mass-weighted RMS position and velocity errors, largest edge strain difference, contact and grip disagreements and support-force estimate discrepancies where available. It recomputes shell, kinetic and gravitational energy, floor clearance, and sphere depth at the closest point of every triangle. Peak energy gain is relative to the release state in these passive scenes. Trace size describes verbose JSON storage. It says nothing about available network bandwidth. Unknown or failed runs cannot qualify for production. Diagnostics printed by the tool establish no physical acceptance tolerance.
+The comparison matches identities across reordered pieces and requires identical material, UVs, faces, revisions and time. It computes mass-weighted RMS position and velocity errors, largest edge strain difference, contact and grip disagreements and support-force estimate discrepancies where available. It recomputes shell, kinetic and gravitational energy, floor clearance, and sphere depth at the closest point of every triangle. Peak energy gain is relative to release. The moving support can do external work, and its reported work bound is an estimate. Trace size describes verbose JSON storage. It says nothing about available network bandwidth. Unknown or failed runs cannot qualify for production. Diagnostics printed by the tool establish no physical acceptance tolerance.
+
+### Dynamic and joined controls
+
+```sh
+for scene in stitched sweep
+do
+  node benchmarks/learned_rollout.mjs capture jersey "$scene" 450 .05 > "$scene.jsonl"
+  node benchmarks/learned_rollout.mjs summary "$scene.jsonl"
+done
+```
+
+For `stitched`, two panels begin 2 mm apart and a single workshop stitch joins both layers 10 mm to the side of centre. The stitch is set up before timing. For `sweep`, the sphere moves laterally with 45 mm amplitude at 1 Hz. Both its start and end coordinates are recorded on every step. Comparator checks include the motion, time continuity, tool state, fitted rest charts, attachment references, seam material points, stiffness and strength. It computes the seam extension from the solved triangles, adds tensile spring energy, compares strain history and force estimates and counts touch and grip disagreements. Touch comparisons cannot establish physical contact accuracy on their own. No model generates contact receipts.
+
+These are newly measured cold Linux x86-64 Node 24 controls on the deployed textile source at `ac1f4f0`, using the new offline harness. Each row covers 10 simulated seconds under variable shared load. Step quantiles use nearest rank. Timing excludes drawing, serialization, transfer, sensing and inference.
+
+| Jersey, 50 mm pitch | Wall s | Median / p95 / p99 / max ms | Accepted substeps | Interval retries | Positive residual J |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Stitched | 5.224 | 8.10 / 22.08 / 58.01 / 264.32 | 450 | 0 | 1.25 × 10⁻⁸ |
+| Moving sphere | 1.737 | 2.85 / 9.36 / 18.96 / 33.41 | 1,114 | 191 | 0 |
+
+All 450 steps per scene reported work checks. Peak post-step seam extension was 1.78 µm with 1.18 mN estimated peak tension. The moving sphere reached 0.10053 mm peak sampled penetration and a cumulative 0.226 J external work bound. Two additional independent 45-step controls per scene agreed exactly on mass-weighted position and velocity, strain history, contact flags and seam extension where applicable. These runs used the same native solver. They provide a repeatability check, with no evidence of learned speedup or physical calibration.
+
+For a paired candidate measurement, add a top-level `profile` on **every** post-initial row of both traces. Supply disjoint measured milliseconds for `graph`, `transfer`, `inference`, `correction`, `fallback`, `native` and `render`, plus the boolean `fell_back`. Count the entire discarded proposal and subsequent native fallback in `elapsed_ms`. Include transfer both directions and synchronize asynchronous work. Time the render separately after the solve. Use zero only for stages that genuinely did no work. Keep the hardware, workload, renderer and timing boundaries matched. The tool rejects incomplete profiles, negative costs and stage sums that exceed wall time. End-to-end savings are the reference mean minus candidate mean including rendering and failures. A positive value only describes the recorded timing difference. With no profiles, the fallback rate and savings remain null. Break-even, held-out accuracy, correction quality and long-term learned stability are still unknown.
 
 ## Solver experiments before considering supervision
 

@@ -4,7 +4,14 @@ import * as T from 'three';
 export const V=(...a)=>new T.Vector3(...a);
 export const edge=(a,b)=>a<b?a+':'+b:b+':'+a;
 const eps=1e-8, cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
-export const area=(m,f)=>Math.abs(cross(...f.map(i=>m.uv[i])))/2;
+// On a shaped article the print chart is for addressing and texturing.
+// Integrate area in the authored reference surface, never in a posed mesh.
+const ab=V(),ac=V();
+export function area(m,f){
+ if(!m.referenceP)return Math.abs(cross(...f.map(i=>m.uv[i])))/2;
+ const p=m.referenceP,a=p[f[0]];
+ return .5*ab.subVectors(p[f[1]],a).cross(ac.subVectors(p[f[2]],a)).length();
+}
 export const mass=m=>m.faces.reduce((sum,f)=>sum+area(m,f),0)*m.material.density;
 export function weights(m,f,q){
  const [a,b,c]=f.map(i=>m.uv[i]),d=cross(a,b,c);
@@ -49,8 +56,10 @@ export function panel({id,width,length,material,center,form='panel',angle=0,pitc
  }
  return {id,root:id,parent:null,material,width,length,form,uv,p,prev:p.map(v=>v.clone()),faces,revision:0};
 }
-export const pack=m=>({...m,p:m.p.map(v=>v.toArray()),prev:m.prev.map(v=>v.toArray())});
-export const unpack=m=>({...m,p:m.p.map(a=>V(...a)),prev:m.prev.map(a=>V(...a))});
+export const pack=m=>({...m,p:m.p.map(v=>v.toArray()),prev:m.prev.map(v=>v.toArray()),
+ ...(m.referenceP&&{referenceP:m.referenceP.map(v=>v.toArray())})});
+export const unpack=m=>({...m,p:m.p.map(a=>V(...a)),prev:m.prev.map(a=>V(...a)),
+ ...(m.referenceP&&{referenceP:m.referenceP.map(a=>V(...a))})});
 
 // Clip the intersection of a deformed triangle and the blade plane against
 // both the closing interval along the blades and their finite throat depth.
@@ -85,6 +94,7 @@ export function cut(mesh,start,end,up,depth,newId){
  if(!normal.lengthSq())return [mesh];
  up=V().crossVectors(normal,axis);
  const m={...mesh,p:mesh.p.slice(),prev:mesh.prev.slice(),uv:mesh.uv.slice()};
+ if(mesh.referenceP)m.referenceP=mesh.referenceP.slice();
  const origins=[],faces=[],breaks=new Set(),splits=new Map(),pieces=new Map();
  const edges=edgesOf(mesh.faces);
  // Adjacent blade samples see slightly different deformed positions.
@@ -122,6 +132,7 @@ export function cut(mesh,start,end,up,depth,newId){
    }
    const id=m.p.length;
    m.p.push(blend(mesh,f,w));m.prev.push(blend(mesh,f,w,'prev'));m.uv.push(q);
+   if(m.referenceP)m.referenceP.push(blend(mesh,f,w,'referenceP'));
    if(key)splits.get(key).push(id);
    return id;
  }
@@ -181,6 +192,7 @@ export function cut(mesh,start,end,up,depth,newId){
      if(!g.indices.has(fan)){
        g.indices.set(fan,g.p.length);g.uv.push(m.uv[k].slice());
        g.p.push(m.p[k].clone());g.prev.push(m.prev[k].clone());
+       if(m.referenceP)(g.referenceP??=[]).push(m.referenceP[k].clone());
      }
      return g.indices.get(fan);
    }));

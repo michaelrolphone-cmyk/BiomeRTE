@@ -31,6 +31,8 @@ MODELS = {
         cells=(6, 7, 14, 15, 17), history=0,
         files=("trained_models/postcvpr.pth", "fromanypose/tshirt.obj",
                "fromanypose/mesh_sequence.pkl"),
+        checkpoint_sha="155d2dd25e54756fc04b0d27996ebca3446b2a59d3a715bb1fb73407753ce5ea",
+        mesh_sha="33d82264415a0bd30faf894ef0c8dcda4ce994d2e8682147d410990f95ae93bc",
         extra=(),
     ),
     "contourcraft": dict(
@@ -41,17 +43,48 @@ MODELS = {
         cells=(4, 5, 6, 10, 11, 13, 15), history=2,
         files=("trained_models/contourcraft.pth", "examples/fromanypose/skirt.obj",
                "examples/fromanypose/mesh_sequence.pkl"),
+        checkpoint_sha="1ab8727a26652ce2f50965b89ddef1c8e1fc361ff05c820bf5d8d86d39ccc6df",
+        mesh_sha="eb569031d4a660c4146efb0ee1ffecbdfff7585ca75ede6c53e1f52e2b3062a8",
         extra=("cccollisions", "cudf", "cugraph", "warp", "torch_scatter"),
     ),
 }
 
 
-def sha256(path):
+# Same motion in both official archives. Hash streams without deserializing
+# any executable pickle data, including during a CPU-only preflight.
+MOTION_SHA = "1ad213334bf1bdb01bcc831f3c579afc063e832f0d7b99407a6f187d07b3059a"
+
+
+def stream_sha256(src):
     digest = hashlib.sha256()
-    with path.open("rb") as src:
-        for chunk in iter(lambda: src.read(1024 * 1024), b""):
-            digest.update(chunk)
+    for chunk in iter(lambda: src.read(1024 * 1024), b""):
+        digest.update(chunk)
     return digest.hexdigest()
+
+
+def sha256(path):
+    with path.open("rb") as src:
+        return stream_sha256(src)
+
+
+def verified_files(archive, spec, root=None):
+    selected = members(archive, spec["files"])
+    expected = (spec["checkpoint_sha"], spec["mesh_sha"], MOTION_SHA)
+    hashes = {}
+    for (rel, item), pin in zip(selected.items(), expected, strict=True):
+        with archive.open(item) as src:
+            if root is None:
+                digest = stream_sha256(src)
+            else:
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with dst.open("xb") as target:
+                    shutil.copyfileobj(src, target)
+                digest = sha256(dst)
+        if digest != pin:
+            raise ValueError("unverified demo file " + rel)
+        hashes[rel] = digest
+    return hashes
 
 
 def source_cells(repo, spec):
@@ -103,10 +136,11 @@ def preflight(args):
             try:
                 with zipfile.ZipFile(args.archive) as z:
                     selected = members(z, spec["files"])
+                    result["file_sha256"] = verified_files(z, spec)
                     result["file_bytes"] = {k: v.file_size for k, v in selected.items()}
                     result["possible_terms"] = [p for p in z.namelist() if any(
-                        k in p.lower() for k in ("licen", "terms", "readme", "copyright"))]
-            except (zipfile.BadZipFile, ValueError) as exc:
+                        k in p.lower() for k in ("licen", "terms", "readme", "copyright", "eula", "notice"))]
+            except (zipfile.BadZipFile, ValueError, OSError, RuntimeError) as exc:
                 blockers.append(str(exc))
     else:
         blockers.append("official data ZIP not supplied")
@@ -141,14 +175,26 @@ def summarize(out, history, wall_ms):
         raise ValueError("invalid or empty rollout")
     if out["metrics"].get("fail_reason", "SUCCESS") != "SUCCESS":
         raise ValueError(out["metrics"]["fail_reason"])
+    if not np.isfinite(wall_ms) or wall_ms <= 0:
+        raise ValueError("invalid rollout duration")
     count = len(p) - history
     stats = dict(predicted_steps=count, initial_states=history, vertices=p.shape[1],
                  obstacle_vertices=body.shape[1], sample_to_save_ms=wall_ms,
-                 ms_per_predicted_step=wall_ms / count)
+                 ms_per_predicted_step=wall_ms / count, predicted_steps_s=count * 1000 / wall_ms)
+    # ContourCraft records its model calls with CUDA events, in milliseconds.
+    # Includes work inside model.forward. Excludes the separate collision count.
+    timers = out["metrics"].get("hood_time")
+    if timers is not None:
+        values = np.asarray(timers, dtype=float)
+        if values.shape != (count,) or not np.isfinite(values).all() or (values < 0).any():
+            raise ValueError("invalid model timing series")
+        stats["forward_cuda_ms"] = dict(zip(("median", "p95", "p99", "max"),
+                                           np.percentile(values, (50, 95, 99, 100)).tolist()))
     collisions = out["metrics"].get("ncoll")
     if collisions is not None:
         # ContourCraft includes an initial measurement, before any prediction.
-        if len(collisions) != count + 1:
+        if (len(collisions) != count + 1
+                or any(not np.isfinite(c) or c < 0 or c != int(c) for c in collisions)):
             raise ValueError("incomplete collision series")
         stats.update(initial_intersections=int(collisions[0]),
                      peak_predicted_intersections=max(map(int, collisions[1:])),
@@ -161,11 +207,7 @@ def benchmark(args, root):
     spec = MODELS[args.model]
     cells = source_cells(args.repo, spec)
     with zipfile.ZipFile(args.archive) as z:
-        for rel, item in members(z, spec["files"]).items():
-            dst = root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(item) as src, dst.open("xb") as target:
-                shutil.copyfileobj(src, target)
+        verified_files(z, spec, root)
     if args.model == "hood":
         folder = root / "aux_data/smpl"
         folder.mkdir(parents=True)

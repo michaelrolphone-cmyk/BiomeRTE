@@ -3,8 +3,8 @@
 import * as T from 'three';
 import {PRESETS,resolveMaterial} from './textile_presets.js';
 import {projectCapsules,softContacts} from './textile_contact.js';
-import {edgesOf} from './textile_mesh.js';
-import {makeShell,beginShell,solveShell,endShell} from './textile_shell.js';
+import {edgesOf,mass,pack} from './textile_mesh.js';
+import {makeShell,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
@@ -56,6 +56,48 @@ export class Sheet {
    this.shell=patternUV?makeShell(this,this.material):null;
    this.constraints=this.shell??{edges:sheetEdges,inv:rest.map(()=>1/(this.material.density*warp.at(-1)*weft.at(-1)/N))};
    this.mark=(i,id)=>this.touch(i,id);
+ }
+ // Prepare a detached Workshop record. No change of live owner, grip or
+ // draw binding. Callers must resolve conflicting supports before handing
+ // over a save. A four-node legacy hold cannot silently become a three-node
+ // Workshop hold. Occupancy is a preflight, not a rollout qualification.
+ workshopCandidate(id,shapes){
+   if(!/^cloth-[0-9]+$/.test(id)||!Array.isArray(shapes))throw TypeError('Supply a cloth ID and the collision environment');
+   const issues=[],overlaps={};
+   if(this.grip||this.viewerGrip)issues.push('active-grip');
+   const [width,length]=this.uv.at(-1);
+   const m={id,root:id,parent:null,form:'bedding',revision:0,width,length,
+     material:this.material,uv:this.uv,faces:this.faces,stepSeconds:H,
+     p:this.p.map(p=>p.clone()),prev:this.prev.map(p=>p.clone())};
+   if(!this.shell)m.referenceP=initialSheet();
+   if(this.relaxedStrain)m.relaxedStrain=this.relaxedStrain.slice();
+   if(![...m.p,...m.prev].every(p=>Number.isFinite(p.x+p.y+p.z)))
+     throw RangeError('Nonfinite saved quilt');
+   const shell=makeShell(m),energy=shellEnergy(shell,H);
+   if(!Number.isFinite(energy.totalJ))issues.push('nonfinite-energy');
+   const q=V(),record=(id,d)=>{
+     if(!(d>0))return;
+     const o=overlaps[id]??={nodes:0,maximumM:0};
+     o.nodes++;o.maximumM=Math.max(o.maximumM,d);
+   };
+   for(const p of m.p){
+     record('floor',m.material.thickness*.5-p.y);
+     for(const shape of shapes){
+       if(shape.segment||shape.bounds&&!shape.bounds.containsPoint(p))continue;
+       if(shape.project(q.copy(p),p))record(shape.id,q.distanceTo(p));
+     }
+   }
+   // Capsule witnesses include edge and face interiors. Test on the copy
+   // with no simulated motion, then discard every trial displacement.
+   if(shapes.some(o=>o.segment)){
+     const probe={...m,p:m.p.map(p=>p.clone()),prev:m.p};
+     const hit=projectCapsules(probe,shapes,shell.inv,H);
+     if(hit.uncertain)issues.push('unresolved-capsule');
+     probe.p.forEach((p,i)=>record('capsules',p.distanceTo(m.p[i])));
+   }
+   if(Object.keys(overlaps).length)issues.push('support-overlap');
+   const massKg=mass(m);
+   return {issues,overlaps,energy,massKg,piece:issues.length?null:structuredClone({...pack(m),mass:massKg})};
  }
  at(uv){return blend(this.p,weights(uv));}
  grab(uv,actualHand){

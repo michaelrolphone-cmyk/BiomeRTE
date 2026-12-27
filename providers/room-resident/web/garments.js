@@ -1930,8 +1930,26 @@ export function garmentBarrier(sim){
   // warp constraints get to pull the pattern through to the opposite side.
   solve.limit=(from,to)=>{
     const s=scale*unit;
+    if(!(s>0))return;
     const n=Math.ceil(2*s*from.distanceTo(to));
-    for(let i=1;i<=n;i++){
+    if(!Number.isSafeInteger(n))throw new FitGeometryError('Skin sweep cannot resolve this displacement');
+    let first=1,last=n;
+    // Skin occupancy is identically zero outside this field. Clip long
+    // sweeps to its slabs, retaining the original sample lattice and its
+    // predecessor for first entry. A diverging trial must not scan metres
+    // of empty space before it reaches the posed body.
+    if(n>2*(nx+ny+nz)){
+      for(let axis=0;axis<3;axis++){
+        const offset=axis===0?ox:axis===1?oy:oz,extent=(axis===0?nx:axis===1?ny:nz)-1;
+        const p=from.getComponent(axis)*s+offset,d=(to.getComponent(axis)-from.getComponent(axis))*s;
+        if(!d){if(p<0||p>=extent)return;continue;}
+        const a=(-p/d)*n,b=((extent-p)/d)*n;
+        first=Math.max(first,Math.floor(Math.min(a,b))-1);
+        last=Math.min(last,Math.ceil(Math.max(a,b))+1);
+        if(first>last)return;
+      }
+    }
+    for(let i=first;i<=last;i++){
       point.lerpVectors(from,to,i/n);
       if(sample(point.x*s+ox,point.y*s+oy,point.z*s+oz)<=.38)continue;
       to.lerpVectors(from,to,(i-1)/n);
@@ -2098,6 +2116,23 @@ function clothTube(model,name,columns,rows){
   }};
 }
 
+// Only transfer state when resizing the same sewn pattern. A fit changes
+// the rest metric but does not add fabric or erase the material history.
+// Chart connectivity is fixed for the lifetime of this panel.
+export function refitSkirtShell(rest,columns,rows,factors,material,previous=null){
+  const next=authoredTube(rest,columns,rows,factors,unit,material);
+  const source=previous??(neutralSize(factors)?next:authoredTube(rest,columns,rows,neutralFit(),unit,material));
+  if(source.inv.length!==next.inv.length||source.tris.length!==next.tris.length)
+    throw new FitGeometryError('Incompatible skirt topology');
+  if(source!==next)next.inv=source.inv.slice();
+  if(previous?.m.relaxedStrain&&next.m.relaxedStrain){
+    const memory=previous.m.relaxedStrain;
+    next.m.relaxedStrain=memory.slice();
+    for(let i=0;i<next.tris.length;i++)for(let k=0;k<3;k++)next.tris[i].q[k]=memory[i*3+k];
+  }
+  return next;
+}
+
 // Independent open skirt sewn to its own underlying waistband. The existing
 // authored pleated cut supplies rest material, not a continually imposed
 // shape from the two-leg shorts. Its hem and all lower nodes are free.
@@ -2143,20 +2178,39 @@ function skirtPanel(model,sim,tube){
     const change=!previousFactors||!sameFit(previousFactors,factors);
     if(change){
       const before=previousFactors||neutralFit();
+      const lower=outfitIdentities(previousKey)?.bottom??previousKey;
+      const metric=looks.get(lower)?.bottomMechanics==='metric';
+      // Prepare the resize off the live particle buffer. For extreme
+      // fits even a finite axis factor can overflow Float32 coordinates.
+      const proposed=p.slice();
       // Resize in the skirt's existing material frame on the current pose,
       // leaving future shape to the actual contact and elastic solver.
       for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
         const i=index(r,c);
-        if(!previousFactors){for(let j=0;j<3;j++)p[i+j]=waistCenter.getComponent(j)+(rest[i+j]-restCenter.getComponent(j))*factors[j];}
-        else for(let j=0;j<3;j++)p[i+j]+= (rest[i+j]-restCenter.getComponent(j))*(factors[j]-before[j]);
+        if(!previousFactors){for(let j=0;j<3;j++)proposed[i+j]=waistCenter.getComponent(j)+(rest[i+j]-restCenter.getComponent(j))*factors[j];}
+        else if(metric){
+          // A rest-offset translation assumes the current cloth is still
+          // aligned with the original pattern. On a draped return from a
+          // wide fit this could send the hem through the opposite skin.
+          // Transform the current offsets and sweep from the old pose.
+          if(!r)continue;
+          for(let j=0;j<3;j++)correction.setComponent(j,
+            (p[i+j]-waistCenter.getComponent(j))*(factors[j]/before[j]-1));
+          if(contact)contact.project(p,i,correction,p);
+          for(let j=0;j<3;j++)proposed[i+j]+=correction.getComponent(j);
+        }else for(let j=0;j<3;j++)proposed[i+j]+= (rest[i+j]-restCenter.getComponent(j))*(factors[j]-before[j]);
       }
-      v.fill(0);prior.set(p);previousFactors=factors.slice();
+      const resizedLengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
+      if(!resizedLengths.every(Number.isFinite)||!proposed.every(Number.isFinite))
+        throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
+      const resizing=!!previousFactors;
       // Authored clothes without a qualified metric pattern keep their
       // original rest lengths and fitted solver. Opt in per authored mesh.
-      const lower=outfitIdentities(previousKey)?.bottom??previousKey;
-      shell=looks.get(lower)?.bottomMechanics==='metric'?
-        authoredTube(rest,columns,rows,factors,unit,wardrobeMaterial(previousKey,'bottom')):null;
-      lengths=edges.map(([a,b])=>Math.hypot((rest[a]-rest[b])*factors[0],(rest[a+1]-rest[b+1])*factors[1],(rest[a+2]-rest[b+2])*factors[2]));
+      shell=metric?
+        refitSkirtShell(rest,columns,rows,factors,wardrobeMaterial(previousKey,'bottom'),resizing?shell:null):null;
+      if(!shell||!resizing)v.fill(0);
+      p.set(proposed);prior.set(p);previousFactors=factors.slice();
+      lengths=resizedLengths;
     }
     if(!lengths.every(Number.isFinite)||!p.every(Number.isFinite))throw new FitGeometryError('Requested skirt material geometry cannot be represented in native coordinates');
     if(!(dt>0))return;
@@ -2165,7 +2219,13 @@ function skirtPanel(model,sim,tube){
     for(let step=0;step<steps;step++){
       prior.set(p);
       for(let i=columns*3;i<p.length;i+=3){v[i]*=damp;v[i+1]=v[i+1]*damp-gravity*h;v[i+2]*=damp;for(let j=0;j<3;j++)p[i+j]+=v[i+j]*h}
-      for(let c=0;c<columns;c++)sample(rings[0],c,true).divideScalar(unit).toArray(p,index(0,c));
+      for(let c=0;c<columns;c++){
+        const k=index(0,c),target=sample(rings[0],c,true).divideScalar(unit);
+        // Spread actual motion of the sewn edge over the native substeps.
+        // At the end of the interval it still coincides with the real ring.
+        if(shell&&step+1<steps)q.fromArray(prior,k).lerp(target,1/(steps-step)).toArray(p,k);
+        else target.toArray(p,k);
+      }
       if(shell){
         const state=shell.m;
         for(let i=0;i<n;i++){

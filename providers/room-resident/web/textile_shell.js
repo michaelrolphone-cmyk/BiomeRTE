@@ -55,7 +55,9 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
      const ab=B.clone().sub(A),ac=C.clone().sub(A),dir=Math.sign(x*w-y*z);
      const U=ab.clone().multiplyScalar(w).addScaledVector(ac,-y).normalize().multiplyScalar(dir);
      const W=V().crossVectors(ab,ac).normalize().multiplyScalar(dir).cross(U);
-     x=ab.dot(U);y=ab.dot(W);z=ac.dot(U);w=ac.dot(W);
+     // Scale intrinsic axes, just like a flat pattern. The mass below
+     // divides out this fit, so altering a fit cannot create material.
+     x=ab.dot(U)*sx;y=ab.dot(W)*sy;z=ac.dot(U)*sx;w=ac.dot(W)*sy;
      coords.set(face,[[0,0],[x,y],[z,w]]);
    }
    const det=x*w-y*z,A=Math.abs(det)*.5;
@@ -169,10 +171,16 @@ export function beginShell(s,dt){
  for(const t of s.tris){t.lambda.fill(0);frame(t,s.m.prev,t.start);}
  for(const h of s.bends){h.lambda=0;h.start=angle(s,h,s.m.prev,false)??0;}
 }
-export function solveShell(s,dt){
+export function solveShell(s,dt,profile){
+ const start=profile&&performance.now();
  const reverse=s.pass++%2;
  for(let i=0,n=s.tris.length;i<n;i++)membrane(s,s.tris[reverse?n-i-1:i],dt);
+ const middle=profile&&performance.now();
  for(let i=0,n=s.bends.length;i<n;i++)bend(s,s.bends[reverse?n-i-1:i],dt);
+ if(profile){
+   profile.membraneMs+=middle-start;
+   profile.bendingMs+=performance.now()-middle;
+ }
 }
 export function endShell(s,dt){
  const {m,r}=s;

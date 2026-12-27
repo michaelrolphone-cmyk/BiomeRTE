@@ -57,7 +57,18 @@ for (const [name,test] of Object.entries(JSON.parse(raw.stdout))) {
     const returnedPercent=-100*work(max,0)/workJm2;
     const bendingNm=directionalBending(r.bending,1-axis,axis);
     const shearNPerM=responseAt(r,[0,0,0]).diagonal[2];
-    return {axis:axis?'weft':'warp',peakStrain:max,peakNPerM:peak.stress[axis],
+    // Table 2. Two-branch gaps at fixed curvature or shear. cN cm/cm
+    // is 0.01 N. cN/cm is 1 N/m. No time axis was reported, so a rate
+    // dependent gap cannot be evaluated here. The two purely elastic
+    // presets give identical forces on the forward and return branches.
+    const elastic=r.relaxationFraction===0 && r.viscosity===0;
+    const heldOut={
+      lostWorkJm2:test.WT[axis]*(1-test.RT[axis]/100),
+      modelLostWorkJm2:workJm2*(1-returnedPercent/100),
+      bendingGapN:.01*test.twoHB[axis],shearGapNPerM:test.twoHG[axis],
+      shearGap5NPerM:test.twoHG5[axis],modelGaps:elastic?[0,0,0]:null
+    };
+    return {heldOut,axis:axis?'weft':'warp',peakStrain:max,peakNPerM:peak.stress[axis],
       workJm2,targetWorkJm2:test.WT[axis],integralErrorJm2:workJm2-peak.energy,
       returnedPercent,targetReturnedPercent:test.RT[axis],recoveryErrorPoints:returnedPercent-test.RT[axis],
       bendingNm,targetBendingNm:test.B[axis]*1e-4,shearNPerM,targetShearNPerM:test.G[axis]*180/Math.PI,

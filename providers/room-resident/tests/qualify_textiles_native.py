@@ -1,5 +1,5 @@
 """Drive a separate native World with the enrolled contact rig and no autonomous brain."""
-import json, math, os, statistics, subprocess, sys, tempfile, uuid
+import time, json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
@@ -19,7 +19,7 @@ def qualify(fabricate=False,learn=False,needle_only=False):
             textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=2))
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-        now=100.;costs=[];profiles=[];timings=[];observed=set();references=[]
+        started=time.monotonic();now=100.;costs=[];profiles=[];timings=[];observed=set();references=[]
         def step(interval=.072):
             nonlocal now
             now+=interval
@@ -126,6 +126,19 @@ def qualify(fabricate=False,learn=False,needle_only=False):
             assert taken,'No enrolled material grip, inspect the measured gaps above'
         finally:
             driver.stdin.close();driver.wait(timeout=20);w.db.close()
+            def quantiles(values):
+                samples=sorted(values)
+                if not samples:return None
+                return [round(samples[math.ceil(len(samples)*p)-1],8) for p in (.5,.95,.99,1)]
+            info=dict(wall_s=time.monotonic()-started,frames=len(costs),updates=len(profiles),
+                      simulated_s=sum(v['steps'] for v in profiles)/45,
+                      quantiles='p50 p95 p99 max',update_ms=quantiles(costs),
+                      stages={k:quantiles(row[k] for row in profiles if k in row)
+                              for k in sorted(set().union(*(v.keys() for v in profiles)))},
+                      totals={k:sum(v.get(k,0) for v in profiles) for k in
+                              ('steps','substeps','retries','iterationRetries','checked','unresolvedJ')},
+                      tactile_ms=quantiles(row['tactileMs'] for row in timings))
+            print('TEXTILE_RESULT',json.dumps(info),flush=True)
 if __name__=='__main__':
     qualify('--fabricate' in sys.argv or '--learn' in sys.argv,
             '--learn' in sys.argv,'--needle-only' in sys.argv)

@@ -186,23 +186,34 @@ export function textileController(root,catalog,items){
        cover.id='quilt';shapes.push(cover);
      }
      const solveStart=performance.now(),count=Math.floor(carry/H);let steps=0;
+     const stats=this.measure?{}:null;
+     if(stats)shop.profile={};
      while(carry>=H){
        steps++;
-       shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'');
+       const ok=shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'');
        carry-=H;
+       if(stats){
+         for(const [k,v] of Object.entries(shop.profile))stats[k]=(stats[k]||0)+v;
+         const report=shop.observation.integration;
+         for(const k of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])
+           stats[k]=(stats[k]||0)+(report[k]||0);
+         stats.checked=(stats.checked||0)+Number(!!report.checked);
+       }
+       if(!ok){carry=0;break;}
      }
+     shop.profile=undefined;
      previousJoints=pose.joints&&structuredClone(pose.joints);
      const syncStart=performance.now();
      // Sleep only below numerical noise on supported pieces. No velocity
      // edits. A prescribed motion or active relaxation always wakes the solve.
-     const moving=shop.meshes.some(m=>!Object.keys(m.contacts).length||
+     const moving=shop.meshes.some(m=>!Object.keys(m.contacts||{}).length||
        m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>1e-18))||shop.tools.some(t=>Math.abs(t.vy)>.001);
      rest=moving||cmd||pointer||pose.garmentSurface||shop.seams.length||Object.keys(shop.holds).length?0:rest+steps;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
-     this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps};
+     this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps,...stats};
    },
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch)return;
-     if(now-lastSent<250&&!shop.done&&rest<45)return;
+     if(now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
      return {revision:state.roomRevision,state:shop.snapshot(),settled:rest>=45};
    },

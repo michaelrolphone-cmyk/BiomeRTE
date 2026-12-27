@@ -43,47 +43,82 @@ function coulomb(p,old,n,depth,r,slide){
  const length=slide.length();
  if(length>0)p.addScaledVector(slide,length<=r.staticFriction*depth?-1:-r.kineticFriction*depth/length);
 }
+// On sustained support the terminal speed is not the mean speed over
+// the interval. Integrate dv/dt = -drag*v - mu_k*N/m up to the stop
+// event, including the last fraction of a sliding step. Store the
+// endpoint velocity only after the sweeps finish, so CCD still sees
+// the actual previous geometry during every projection.
+function floorSlide(s,i,depth,dt,delta){
+ const {m,r}=s,p=m.p[i],old=m.prev[i],b=r.drag;
+ delta.subVectors(p,old);delta.y=0;
+ const distance=delta.length();
+ if(!distance)return;
+ const acceleration=r.kineticFriction*depth/(dt*dt);
+ const v=distance*Math.exp(b*dt)/dt;
+ const stop=acceleration===0?Infinity:b?Math.log1p(v*b/acceleration)/b:v/acceleration;
+ const t=Math.min(stop,dt);
+ const k=b*t,decay=k?-Math.expm1(-k)/k:1;
+ // Evaluate (1-decay)/k by series close to zero.
+ const integral=k<1e-4?.5-k/6+k*k/24:(1-decay)/k;
+ const travel=t*(v*decay-acceleration*t*integral);
+ const speed=t===stop?0:v*Math.exp(-k)-acceleration*t*decay;
+ const offset=(travel-speed*dt)/distance;
+ const history=s.history??=new Float64Array(2*m.p.length);
+ history[2*i]=delta.x*offset;history[2*i+1]=delta.z*offset;
+ p.addScaledVector(delta,travel/distance-1);
+}
 export function binding(meshes,point){
  const m=meshes.find(m=>m.id===point.id);
  return m&&locate(m,point.uv,point.near&&V(...point.near));
 }
 
-function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
+function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0;
- const delta=V(),before=V(),normal=V(),nearby=new Map(),links=[];
+ const delta=V(),before=V(),normal=V(),nearby=new Map();
  for(const m of meshes){
    const shell=constraints(m),drag=Math.exp(-shell.r.drag*dt);
    if(m.stepSeconds!=null&&!(m.stepSeconds>0&&Number.isFinite(m.stepSeconds)))throw RangeError('Invalid velocity interval');
+   shell.history?.fill(0);
+   // The constant support approximation requires a continuously
+   // supported panel. Partial contact (drape, impact, layered load)
+   // still uses the coupled impulse solve.
+   const floor=.5*m.material.thickness;
+   shell.supported=!layered&&!links.length&&m.p.every((p,i)=>
+     Math.abs(p.y-floor)<=Number.EPSILON&&Math.abs(m.prev[i].y-floor)<=Number.EPSILON);
    m.contacts={};m.tension=0;
    m.contactEstimate={forceN:0,model:'summed support normal impulse / dt',uncertainty:'unmeasured, depends on step and convergence'};
    const swept=new T.Box3().setFromPoints(m.p);
    for(let i=0;i<m.p.length;i++){
      const p=m.p[i],old=m.prev[i];
+     if(shell.supported&&(p.x!==old.x||p.z!==old.z)){
+       (shell.sliding??=new Uint8Array(m.p.length))[i]=1;
+     }else if(shell.sliding)shell.sliding[i]=0;
      delta.subVectors(p,old).multiplyScalar(drag*dt/(m.stepSeconds??dt));
      old.copy(p);p.add(delta);p.y-=gravity*dt*dt;swept.expandByPoint(p);
    }
    m.stepSeconds=dt;beginShell(shell,dt);
-   for(const h of handles)if(h.id===m.id)swept.expandByPoint(h.goal);
+   for(const {h,b} of links)if(!b&&h.id===m.id)swept.expandByPoint(h.goal);
+   if(track)track.get(m).union(swept);
    swept.expandByScalar(.10);
    nearby.set(m,shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept)));
  }
- for(const h of handles){const a=binding(meshes,h);if(a)links.push({a,h,lambda:0});}
- for(const h of seams){
-   const a=binding(meshes,h.a),b=binding(meshes,h.b);
-   if(a&&b)links.push({a,b,h,lambda:0});
- }
+ for(const link of links)link.lambda=0;
  // A support correction moves a lower layer into the upper one.
  // Refit on every sweep for stacks, slits and seams. Leaving that
  // overlap until the final projection can create very high strain.
- const layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
+
  for(let pass=0;pass<passes;pass++){
-   for(const m of meshes)solveShell(constraints(m),dt);
+   for(const m of meshes)solveShell(constraints(m),dt,profile);
+   const beforeLinks=profile&&performance.now();
    for(const link of links)connect(link,dt);
+   const beforeContacts=profile&&performance.now();
+   if(profile)profile.gripSeamMs+=beforeContacts-beforeLinks;
+   if(track)for(const m of meshes)observe(track.get(m),m);
    const check=layered||pass===Math.floor((passes-1)/2)||pass===passes-1;
-   if(check)softContacts(meshes,constraints,dt);
+   if(check)softContacts(meshes,constraints,dt,profile);
    for(const m of meshes){
-     const {r,inv}=constraints(m),local=nearby.get(m);
+     const s=constraints(m),{r,inv}=s,local=nearby.get(m);
      const projection=projectCapsules(m,local,inv,dt);
      m.contactEstimate.forceN+=projection.normalImpulseNs/dt;
      workBoundJ+=projection.workBoundJ;
@@ -103,12 +138,22 @@ function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
        const depth=m.material.thickness*.5-p.y;
        if(depth>0){
          p.y+=depth;m.contacts.floor=true;m.contactEstimate.forceN+=depth/(inv[i]*dt*dt);
-         coulomb(p,old,normal.set(0,1,0),depth,r,delta);
+         if(pass===0&&s.sliding?.[i])
+           floorSlide(s,i,depth,dt,delta);
+         else coulomb(p,old,normal.set(0,1,0),depth,r,delta);
        }
      }
+     if(track)observe(track.get(m),m);
    }
+   if(profile)profile.contactMs+=performance.now()-beforeContacts;
  }
- for(const m of meshes)endShell(constraints(m),dt);
+ for(const m of meshes){
+   const s=constraints(m);
+   if(s.history)for(let i=0;i<m.p.length;i++){
+     m.prev[i].x+=s.history[2*i];m.prev[i].z+=s.history[2*i+1];
+   }
+   endShell(s,dt);
+ }
  for(const {a,b,h,lambda} of links){
    const length=blend(a.m,a.f,a.w).distanceTo(b?blend(b.m,b.f,b.w):h.goal);
    h.forceEstimateN=lambda/(dt*dt);
@@ -130,6 +175,8 @@ function checkpoint(s,level){
  }
  if(m.relaxedStrain)saved.set(m.relaxedStrain,at);
  saved.step=m.stepSeconds;
+ saved.contacts=m.contacts;saved.estimate=m.contactEstimate;saved.tension=m.tension;
+ saved.refinement=m.refinement;saved.phase=m.refinementPhase;
 }
 function restore(s,level){
  const {m}=s,saved=s.checkpoints[level];
@@ -142,22 +189,21 @@ function restore(s,level){
    for(const t of s.tris)for(let j=0;j<3;j++)m.relaxedStrain[n++]=t.q[j]=saved[at++];
  }
  m.stepSeconds=saved.step;
+ m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
+ m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true}={}){
- const shells=meshes.map(constraints);
- // At a fixed target include spring potential. Swept colliders can also
- // supply external work, bounded from their motion and solved impulses.
- // A grasp can begin with existing pad overlap, a nonzero external
- // impulse whose magnitude cannot be recovered from a static spring.
- const checkWork=adaptive&&!handles.some(h=>h.side);
+function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,profile,trace},track){
+ const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
+ const checkWork=adaptive;
+ // Bind once per outer step. A retry cannot change material ownership
+ // by choosing the other lip of a slit halfway through the interval.
  const elastic=[];
- if(checkWork){
-   for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h});}
-   for(const h of seams){
-     const a=binding(meshes,h.a),b=binding(meshes,h.b);
-     if(a&&b)elastic.push({a,b,h});
-   }
+ for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h,lambda:0});}
+ for(const h of seams){
+   const a=binding(meshes,h.a),b=binding(meshes,h.b);
+   if(a&&b)elastic.push({a,b,h,lambda:0});
  }
+ const run=(colliders,seconds,n)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered});
  function total(){
    let sum=0;
    for(const s of shells){
@@ -172,57 +218,168 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
  const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
+ // Reuse each accepted endpoint as the next start. The target and
+ // material bindings are fixed over the outer interval, even for grips.
+ // Grip capture / target changes between steps remain external work.
+ let energy=checkWork?total():0;
  function interval(from,to,level){
-   const h=(to-from)*dt;
+   const h=(to-from)*dt,tolerance=1e-8*(to-from);
+   const start=energy;
    for(const shell of shells)checkpoint(shell,level);
-   const start=checkWork?total():0;
    const trialShapes=interpolateCapsules(shapes,from,to);
-   const work=advance(meshes,trialShapes,seams,handles,{dt:h,passes,gravity});
-   const gain=checkWork?total()-start-work:
-     (shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))?0:NaN);
-   if((!Number.isFinite(gain)||gain>1e-8*(to-from))&&level<7){
-     for(const shell of shells)restore(shell,level);
-     report.retries++;
-     const middle=(from+to)/2;
-     const {substeps,workBoundJ,unresolvedJ}=report;
-     interval(from,middle,level+1);interval(middle,to,level+1);
-     // Resolving an existing overlap in a shorter time can *increase*
-     // kinetic energy as 1/h². If that happened, return to the coarser
-     // interval and converge the constraints further before accepting
-     // the lower-residual solution. Keep identical swept endpoints.
-     if(Number.isFinite(gain)&&report.unresolvedJ-unresolvedJ>gain){
-       let best=gain,bestPasses=passes,last=passes,extraWork;
-       for(const n of [2*passes,4*passes]){
-         for(const shell of shells)restore(shell,level);
-         report.iterationRetries++;
-         extraWork=advance(meshes,trialShapes,seams,handles,{dt:h,passes:n,gravity});
-         const error=total()-start-extraWork;
-         last=n;
-         if(Number.isFinite(error)&&error<best){best=error;bestPasses=n;}
-         if(best<=1e-8*(to-from))break;
-       }
-       if(last!==bestPasses){
-         for(const shell of shells)restore(shell,level);
-         extraWork=advance(meshes,trialShapes,seams,handles,{dt:h,passes:bestPasses,gravity});
-       }
-       report.workBoundJ=workBoundJ+extraWork;
-       report.unresolvedJ=unresolvedJ+Math.max(0,best);
-       report.substeps=substeps+1;
-     }
-   }else{
-     if(!Number.isFinite(gain)){
-       for(const shell of shells)restore(shell,level);
-       throw RangeError('Nonfinite cloth state');
-     }
-     report.workBoundJ+=work;
-     report.unresolvedJ+=Math.max(0,gain);report.substeps++;
+   function trial(n){
+     const work=run(trialShapes,h,n);
+     const end=checkWork?total():0;
+     const finite=Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
+       &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
+     const gain=finite?end-start-work:Infinity;
+     if(trace)trace({ids:meshes.map(m=>m.id),from,to,level,passes:n,gain,work});
+     return {gain,end,work,n};
    }
+   function rewind(){
+     for(const shell of shells)restore(shell,level);
+     energy=start;
+   }
+   let best=trial(passes);
+   const {substeps,workBoundJ,unresolvedJ}=report;
+   if(best.gain>tolerance&&level<7){
+     rewind();report.retries++;
+     const middle=(from+to)/2;
+     // The selection criterion sums only positive residuals. Once the
+     // first child alone exceeds the parent, the other child cannot
+     // win. Never propagate that losing (possibly unstable) geometry.
+     if(interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
+        interval(middle,to,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
+     // Resolve an existing overlap by converging at the coarser step.
+     // A smaller h can amplify the kinetic error of a projection by 1/h².
+     const original=best;
+     for(const n of [2*passes,4*passes]){
+       rewind();report.iterationRetries++;
+       const candidate=trial(n);
+       if(candidate.gain<best.gain)best=candidate;
+       if(best.gain<=tolerance||n===4*passes){
+         if(candidate!==best&&Number.isFinite(best.gain)){rewind();best=trial(best.n);}
+         break;
+       }
+     }
+     if(trace)trace({from,to,level,decision:'coarser',passes:best.n,gain:best.gain,initialGain:original.gain});
+   }
+   if(!Number.isFinite(best.gain)){rewind();return false;}
+   report.workBoundJ=workBoundJ+best.work;
+   report.unresolvedJ=unresolvedJ+Math.max(0,best.gain);report.substeps=substeps+1;
+   energy=best.end;return true;
  }
  const count=2**depth;
- for(let i=0;i<count;i++)interval(i/count,(i+1)/count,depth);
+ for(let i=0;i<count;i++)if(!interval(i/count,(i+1)/count,depth)){
+   const error=new RangeError('Nonfinite cloth state');
+   error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
+   throw error;
+ }
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
    s.m.refinement=checkWork?Math.floor(Math.log2(report.substeps)):0;
  }
  return report;
+}
+
+// An outer snapshot includes successful left siblings of a failed retry.
+function transaction(meshes,links){
+ const shells=meshes.map(constraints);
+ for(const s of shells)checkpoint(s,'outer');
+ const saved=links.map(h=>[h,h.forceEstimateN,h.slipM,h.strain]);
+ return ()=>{
+   for(const s of shells)restore(s,'outer');
+   for(const [h,force,slip,strain] of saved){
+     if(force===undefined)delete h.forceEstimateN;else h.forceEstimateN=force;
+     if(slip===undefined)delete h.slipM;else h.slipM=slip;
+     if(strain===undefined)delete h.strain;else h.strain=strain;
+   }
+ };
+}
+function observe(box,m){
+ for(const p of m.p)box.expandByPoint(p);
+}
+// Sweep on the longest scene axis. Test all three axes before union.
+// Include free flight and prescribed targets, then audit projections.
+function components(meshes,seams,handles,dt,gravity){
+ const nodes=new Map(),bounds=new Map(),domain=new T.Box3(),v=V();
+ for(const m of meshes){
+   const box=new T.Box3();
+   for(let i=0;i<m.p.length;i++){
+     const p=m.p[i];
+     box.expandByPoint(p);
+     v.subVectors(p,m.prev[i]).multiplyScalar(dt/(m.stepSeconds??dt)).add(p);
+     box.expandByPoint(v);v.y-=gravity*dt*dt;box.expandByPoint(v);
+   }
+   domain.union(box);bounds.set(m,box);
+   nodes.set(m.id,{m,box,parent:null,skin:m.material.thickness/2});
+ }
+ for(const h of handles)nodes.get(h.id)?.box.expandByPoint(h.goal);
+ function root(a){
+   while(a.parent){a.parent=a.parent.parent||a.parent;a=a.parent;}
+   return a;
+ }
+ function join(a,b){
+   if(!a||!b)return false;
+   a=root(a);b=root(b);
+   if(a===b)return false;
+   b.parent=a;return true;
+ }
+ for(const s of seams)join(nodes.get(s.a.id),nodes.get(s.b.id));
+ domain.getSize(v);
+ const axis=v.x>=v.y&&v.x>=v.z?'x':v.y>=v.z?'y':'z';
+ const list=[...nodes.values()];
+ function merge(){
+   let changed=false;
+   for(const n of list)n.padded=(n.padded??new T.Box3()).copy(n.box).expandByScalar(n.skin);
+   list.sort((a,b)=>a.padded.min[axis]-b.padded.min[axis]);
+   for(let i=0;i<list.length;i++){
+     const a=list[i];
+     for(let j=i+1;j<list.length;j++){
+       const b=list[j];
+       if(b.padded.min[axis]>a.padded.max[axis])break;
+       if(a.padded.intersectsBox(b.padded)&&join(a,b))changed=true;
+     }
+   }
+   return changed;
+ }
+ function groups(){
+   const rows=new Map();
+   for(const node of nodes.values()){
+     const k=root(node);
+     if(!rows.has(k))rows.set(k,{pieces:[],joins:[],grips:[]});
+     rows.get(k).pieces.push(node.m);
+   }
+   for(const s of seams)if(nodes.has(s.a.id))rows.get(root(nodes.get(s.a.id))).joins.push(s);
+   for(const h of handles)if(nodes.has(h.id))rows.get(root(nodes.get(h.id))).grips.push(h);
+   return [...rows.values()];
+ }
+ merge();return {bounds,merge,groups};
+}
+export function stepCloth(meshes,shapes,seams,handles,options={}){
+ const {dt=H,gravity=9.81,profile}=options;
+ if(profile)Object.assign(profile,{membraneMs:0,bendingMs:0,contactMs:0,gripSeamMs:0,orderedPairs:0,candidatePairs:0});
+ const rollback=transaction(meshes,[...seams,...handles]);
+ try{
+   if(meshes.length<=1)return integrate(meshes,shapes,seams,handles,options);
+   const partition=components(meshes,seams,handles,dt,gravity);
+   let merges=0;
+   for(;;){
+     const groups=partition.groups();
+     const report={checked:true,substeps:0,retries:0,iterationRetries:0,workBoundJ:0,unresolvedJ:0,merges,components:[]};
+     for(const {pieces,joins,grips} of groups){
+       const r=integrate(pieces,shapes,joins,grips,options,groups.length>1?partition.bounds:null);
+       report.components.push({ids:pieces.map(m=>m.id),...r});
+       report.checked&&=r.checked;
+       for(const key of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])report[key]+=r[key];
+     }
+     // A tool, collision or stored strain can push cloth outside its
+     // predicted sweep. Rewind before accepting any cross-contact.
+     // Every replay strictly decreases the number of components.
+     if(groups.length===1||!partition.merge())return report;
+     merges++;rollback();
+   }
+ }catch(error){
+   rollback();throw error;
+ }
 }

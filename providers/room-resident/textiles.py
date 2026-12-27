@@ -252,6 +252,59 @@ def valid_estimate(row, *fields):
         if not (isinstance(value,str) and value or number(value) and value>=0):return False
     return True
 
+def _reference_area(ref,f):
+    a,b,c=(ref[i] for i in f)
+    x,y,z=(t-s for s,t in zip(a,b))
+    u,v,w=(t-s for s,t in zip(a,c))
+    return .5*math.hypot(y*w-z*v,z*u-x*w,x*v-y*u)
+
+def _authored_partition(sources,children):
+    """A cut partitions old faces in the print chart and in the rest metric.
+
+    The renderer cannot introduce a new reference shape by conserving only
+    a scalar area. The common case (motion alone) never needs a chart lookup.
+    """
+    old={m['id']:m for m in sources}
+    if len(old)==len(children) and all(m['id'] in old and all(
+            old[m['id']][key]==m[key] for key in ('faces','referenceP','uv')) for m in children):
+        return True
+    # Build a sparse UV grid for the old faces only on a topology change.
+    width,length=sources[0]['width'],sources[0]['length']
+    resolution=math.isqrt(sum(len(m['faces']) for m in sources))
+    def cell(p):
+        return math.floor(p[0]/width*resolution),math.floor(p[1]/length*resolution)
+    def cross(a,b,c):
+        return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+    bins=defaultdict(list)
+    remaining=[]
+    for m in sources:
+        for f in m['faces']:
+            uv=[m['uv'][i] for i in f]
+            det=cross(*uv)
+            if abs(det)<1e-15:return False
+            source=(len(remaining),uv,det,[m['referenceP'][i] for i in f])
+            remaining.append(abs(det))
+            x,y=zip(*(cell(p) for p in uv))
+            for i in range(min(x),max(x)+1):
+                for j in range(min(y),max(y)+1):bins[i,j].append(source)
+    for m in children:
+        for f in m['faces']:
+            triangle=[m['uv'][i] for i in f]
+            center=[sum(axis)/3 for axis in zip(*triangle)]
+            for k,(a,b,c),det,reference in bins[cell(center)]:
+                # All three rest points must interpolate on one source face,
+                # including any attached edge duplicated by the blade.
+                for p,index in zip(triangle,f):
+                    weights=[d/det for d in (cross(p,b,c),cross(a,p,c),cross(a,b,p))]
+                    if min(weights)<-1e-8:break
+                    value=[sum(w*x for w,x in zip(weights,axis)) for axis in zip(*reference)]
+                    if math.dist(value,m['referenceP'][index])>1e-9:break
+                else:
+                    remaining[k]-=abs(cross(*triangle))
+                    break
+            else:return False
+    return all(abs(area)<1e-10 for area in remaining)
+
 def validate(old,q):
     if q['epoch']!=old['epoch'] or type(q['seq'])!=int or q['seq']<=old['seq']:return False
     if type(q['serial'])!=int or q['serial']<old['serial']:return False
@@ -271,6 +324,7 @@ def validate(old,q):
         if any(t.get(field)!=old_tools[k].get(field) for field in ('kind','size','bottom','grip','pitch','threadAxialN','threadStrengthN')):return False
         if not vector(t['p']) or not all(number(t.get(field,0)) for field in ('yaw','press','vy','phase','feedLeft','thread')):return False
     totals=defaultdict(float)
+    authored=defaultdict(list)
     for m in q['pieces']:
         src=original[m['root']];n=len(m['p'])
         if any(m[k]!=src[k] for k in ('material','width','length')):return False
@@ -286,17 +340,33 @@ def validate(old,q):
             if not isinstance(estimate.get('model'),str) or not estimate['model']:return False
         if not all(vector(v) for field in ['p','prev'] for v in m[field]):return False
         if not all(vector(v,2) and -1e-7<=v[0]<=src['width']+1e-7 and -1e-7<=v[1]<=src['length']+1e-7 for v in m['uv']):return False
+        if ('referenceP' in m)!=('referenceP' in src):return False
+        if m.get('periodU')!=src.get('periodU'):return False
+        ref=m.get('referenceP')
+        if 'referenceP' in m:
+            if not isinstance(ref,list) or len(ref)!=n or not all(vector(p) for p in ref):return False
+            authored[m['root']].append(m)
         area=0
         for f in m['faces']:
             if len(f)!=3 or not all(type(i)==int and 0<=i<n for i in f):return False
             a,b,c=(m['uv'][i] for i in f)
             tri=abs((a[0]-b[0])*(a[1]-c[1])-(a[1]-b[1])*(a[0]-c[0]))/2
             if tri<=1e-15:return False
+            if ref is not None:
+                tri=_reference_area(ref,f)
+                if not math.isfinite(tri) or tri<=1e-15:return False
             area+=tri
         if not math.isclose(m['mass'],area*m['material']['density'],abs_tol=1e-10):return False
         totals[m['root']]+=area
         if m.get('anchor') and (m['anchor']['joint'] not in JOINTS or not vector(m['anchor']['offset']) or not vector(m['anchor']['uv'],2)):return False
-    if any(not math.isclose(totals[k],m['width']*m['length'],abs_tol=1e-9) for k,m in original.items()):return False
+    for k,m in original.items():
+        if k in authored:
+            sources=[p for p in old['pieces'] if p.get('root',p['id'])==k]
+            if not _authored_partition(sources,authored[k]):return False
+            expected=sum(_reference_area(p['referenceP'],f) for p in sources for f in p['faces'])
+        else:
+            expected=m['width']*m['length']
+        if not math.isclose(totals[k],expected,abs_tol=1e-9):return False
     for seam in q['seams']:
         if seam['kind'] not in ('clip','stitch') or seam['tool'] not in tools:return False
         if not valid_estimate(seam,*SEAM_FIELDS,'strain','slack'):return False

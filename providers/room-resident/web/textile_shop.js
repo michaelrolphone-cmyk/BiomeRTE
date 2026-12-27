@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {V,panel,cut,locate,blend,mass,pack,unpack} from './textile_mesh.js';
+import {V,panel,cut,locate,blend,mass,pack,unpack,area} from './textile_mesh.js';
 import {constraints,binding,stepCloth} from './textile_physics.js';
 import {box,capsule,H} from './room_fabric.js';
 
@@ -62,7 +62,7 @@ export class Workshop{
  point(r){const t=this.tool(r.id);return t?V(...t.p):binding(this.meshes,r)?.p;}
  slice(start,end,depth){
    const links=[...this.seams.flatMap(s=>[s.a,s.b]),...Object.values(this.holds),this.viewer].filter(Boolean);
-   const before=this.meshes,updates=[];
+   const before=this.meshes,updates=[],begin=this.profile&&performance.now();
    const after=before.flatMap(m=>{
      const fragments=cut(m,start,end,up,depth,()=>this.id('cloth'));
      if(fragments[0]===m)return [m];
@@ -79,9 +79,24 @@ export class Workshop{
      }else for(const x of fragments.slice(1))delete x.article;
      return fragments;
    });
+   if(this.profile)this.profile.topologyMs+=performance.now()-begin;
    const changed=after.filter(m=>!before.includes(m));if(!changed.length)return false;
    updates.forEach(fn=>fn());this.meshes=after;
-   this.record('cut',{start:start.toArray(),end:end.toArray(),pieces:changed.map(m=>m.id)});
+   this.record('cut',{start:start.toArray(),end:end.toArray(),pieces:changed.map(m=>m.id),
+     faces:changed.map(m=>m.faces.length),depthM:depth});
+   if(this.trace)this.trace({kind:'cut',seq:this.seq,start:start.toArray(),end:end.toArray(),depth,
+     seams:structuredClone(this.seams),holds:structuredClone(this.holds),
+     pieces:changed.map(m=>{
+       let minAltitudeM=Infinity;
+       for(const f of m.faces){
+         const twice=2*area(m,f);
+         for(let j=0;j<3;j++){
+           const a=m.uv[f[j]],b=m.uv[f[(j+1)%3]];
+           minAltitudeM=Math.min(minAltitudeM,twice/Math.hypot(a[0]-b[0],a[1]-b[1]));
+         }
+       }
+       return {id:m.id,faces:m.faces.length,massKg:mass(m),minAltitudeM};
+     })});
    return true;
  }
  stitch(t,tip,clip=false){
@@ -155,6 +170,30 @@ export class Workshop{
    return false;
  }
  step(pose,environment,command,progress,op){
+   // The solver journals numeric buffers. Keep the corresponding tool
+   // and ownership changes atomic, including a cut earlier in this tick.
+   const saved={...this,tools:this.tools.map(t=>({...t})),events:this.events.slice(),
+     seams:this.seams.map(s=>({...s,a:{...s.a},b:{...s.b}})),
+     holds:Object.fromEntries(Object.entries(this.holds).map(([k,h])=>[k,{...h}])),
+     viewer:this.viewer&&{...this.viewer}};
+   const fit=this.meshes.map(m=>[m,m.anchor,m.article]);
+   if(this.profile)this.profile.topologyMs=0;
+   try{
+     this.advance(pose,environment,command,progress,op);
+     return true;
+   }catch(error){
+     if(!(error instanceof RangeError&&error.detail))throw error;
+     Object.assign(this,saved);
+     for(const [m,anchor,article] of fit){m.anchor=anchor;m.article=article;}
+     this.seq++;
+     this.record('integration rejected',error.detail);
+     this.observation={op,touches:{},effect:false,complete:!!command,failed:true,
+       integration:{accepted:false,reason:error.message,...error.detail}};
+     this.trace?.({kind:'rejected',seq:this.seq,...error.detail});
+     return false;
+   }
+ }
+ advance(pose,environment,command,progress,op){
    this.seq++;
    if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
@@ -265,7 +304,7 @@ export class Workshop{
        handles.push({id:m.id,uv:a.uv,goal:offset.applyAxisAngle(up,pose.yaw).add(V(...xyz))});
      }
    }
-   const integration=stepCloth(this.meshes,shapes,this.seams,handles);
+   const integration=stepCloth(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace});
    this.seams=this.seams.filter(s=>{
      if(!(s.forceEstimateN>s.strengthN))return true;
      this.record('join failed',{id:s.id,forceEstimateN:s.forceEstimateN,strengthN:s.strengthN});

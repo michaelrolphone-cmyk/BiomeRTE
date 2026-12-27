@@ -15,23 +15,38 @@ function topology(m,inv,edges){
    const material=resolveMaterial(m.material);
    o={m,faces:m.faces,material:m.material,mu:material.response,r:material.thickness*.5};
    o.tris=m.faces.map(f=>primitive(o,f));
+   o.fullSurface=m.faces.length>0&&new Set(m.faces.flat()).size===m.p.length&&!m.edges;
    o.points=m.p.map((_,i)=>primitive(o,[i]));
    o.edges=Array.from((edges||edgesOf(m.faces)).values(),({a,b})=>primitive(o,[a,b]));
    cache.set(m,o);
  }
  o.inv=inv;return o;
 }
-function refit(items){
- for(const item of items){
-   const {m,r}=item.owner;
-   let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
-   for(const i of item.ids){
-     const a=m.prev[i],b=m.p[i];
-     x=Math.min(x,a.x,b.x);X=Math.max(X,a.x,b.x);
-     y=Math.min(y,a.y,b.y);Y=Math.max(Y,a.y,b.y);
-     z=Math.min(z,a.z,b.z);Z=Math.max(Z,a.z,b.z);
-   }
-   item.x0=x-r;item.x1=X+r;item.y0=y-r;item.y1=Y+r;item.z0=z-r;item.z1=Z+r;
+// Compute each vertex sweep once. Faces and edges use the exact union
+// of the incident vertex sweeps, including both endpoints and thickness.
+function refitPoints(o){
+ const {m,r,points}=o;
+ for(let i=0;i<points.length;i++){
+   const t=points[i],a=m.prev[i],b=m.p[i];
+   t.x0=Math.min(a.x,b.x)-r;t.x1=Math.max(a.x,b.x)+r;
+   t.y0=Math.min(a.y,b.y)-r;t.y1=Math.max(a.y,b.y)+r;
+   t.z0=Math.min(a.z,b.z)-r;t.z1=Math.max(a.z,b.z)+r;
+ }
+}
+function refitFaces(o){
+ for(const t of o.tris){
+   const f=t.ids,a=o.points[f[0]],b=o.points[f[1]],c=o.points[f[2]];
+   t.x0=Math.min(a.x0,b.x0,c.x0);t.x1=Math.max(a.x1,b.x1,c.x1);
+   t.y0=Math.min(a.y0,b.y0,c.y0);t.y1=Math.max(a.y1,b.y1,c.y1);
+   t.z0=Math.min(a.z0,b.z0,c.z0);t.z1=Math.max(a.z1,b.z1,c.z1);
+ }
+}
+function refitEdges(o){
+ for(const e of o.edges){
+   const a=o.points[e.ids[0]],b=o.points[e.ids[1]];
+   e.x0=Math.min(a.x0,b.x0);e.x1=Math.max(a.x1,b.x1);
+   e.y0=Math.min(a.y0,b.y0);e.y1=Math.max(a.y1,b.y1);
+   e.z0=Math.min(a.z0,b.z0);e.z1=Math.max(a.z1,b.z1);
  }
 }
 
@@ -131,11 +146,34 @@ function samePatch(a,b){
  if(neighbors)for(const i of a.ids)for(const j of b.ids)if(neighbors[i].has(j))return true;
  return false;
 }
+// Rest separation of the primitives, including the possibility that the
+// nearest barycentric witnesses have changed since the previous sweep.
+const savedNormal=V(),savedWeights=[0,0,0,0];
+function referenceClearance(A,B){
+ const split=A.ids.length;
+ savedNormal.copy(n);
+ for(let i=0;i<4;i++){
+   const f=i<split?A:B;
+   now[i].copy(f.owner.m.referenceP[f.ids[i<split?i:i-split]]);
+   savedWeights[i]=w[i];
+ }
+ if(split===1)closestFace();else closestEdge();
+ // Evaluate the same dot product as the live contact. Using length()
+ // here makes identical rest and live states disagree by roundoff.
+ q.set(0,0,0);
+ for(let i=0;i<4;i++)q.addScaledVector(now[i],w[i]);
+ const distance=Math.max(0,q.dot(n.normalize()));
+ n.copy(savedNormal);
+ for(let i=0;i<4;i++)w[i]=savedWeights[i];
+ return distance;
+}
 function contact(A,B,report,touch){
  const toi=sweep(A,B);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
  if(a===b&&samePatch(A,B))return;
  if(toi<0)report.uncertain++;
+ const sameRoot=a===b||a.m.root&&a.m.root===b.m.root;
+ const clearance=sameRoot&&a.m.referenceP&&b.m.referenceP?referenceClearance(A,B):Infinity;
  let effective=0;
  d.set(0,0,0);q.set(0,0,0);
  for(let i=0;i<4;i++){
@@ -147,7 +185,14 @@ function contact(A,B,report,touch){
  // through the previously achieved separation. Once open the usual
  // full barrier applies, including when the two pieces meet again.
  let target=a.r+b.r;
- if(a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
+ // A material edge shorter than nominal thickness cannot be stretched
+ // to that thickness by self-contact. Locally connected features retain
+ // their geometric clearance. Separate preloaded folds reopen like slits.
+ let preloaded=clearance<target;
+ if(preloaded&&clearance>tol&&a===b&&a.neighbors&&A.ids.some(i=>B.ids.some(j=>a.neighbors[i].has(j)))){
+   target=clearance;preloaded=false;
+ }
+ if(preloaded||a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
    target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
  }
  const depth=target-n.dot(d);
@@ -223,23 +268,31 @@ function scan(a,b,minOrder,report){
  }
 }
 function refitSurface(o){
- refit(o.tris);refit(o.edges);
+ refitPoints(o);refitFaces(o);refitEdges(o);
  // Preserve original index order for the constraint sweep. Spatial sorting
  // must not change the order in which capsule reactions are applied.
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  update(o.triTree);update(o.edgeTree);
 }
-export function softContacts(meshes,constraints,dt){
+export function softContacts(meshes,constraints,dt,profile){
  const owners=[],report=diagnostics(dt);
  for(const m of meshes){
    const {inv,edges,neighbors}=constraints(m),o=topology(m,inv,edges);
    o.neighbors=neighbors;
-   refit(o.points);refitSurface(o);owners.push(o);
+   refitSurface(o);owners.push(o);
  }
  for(let i=0;i<owners.length;i++){
    const a=owners[i];
    for(let j=0;j<owners.length;j++){
      const b=owners[j];
+     if(profile)profile.orderedPairs++;
+     // Reject only when all primitive bounds are covered by the root.
+     // Probe-only meshes can have isolated vertices or standalone edges.
+     if(i!==j&&a.fullSurface&&b.fullSurface){
+       const x=a.triTree,y=b.triTree;
+       if(x.x0>y.x1||x.x1<y.x0||x.y0>y.y1||x.y1<y.y0||x.z0>y.z1||x.z1<y.z0)continue;
+     }
+     if(profile)profile.candidatePairs++;
      for(const point of a.points)scan(point,b.triTree,-1,report);
      if(i<=j)for(const edge of a.edges)scan(edge,b.edgeTree,i===j?edge.order:-1,report);
    }
@@ -257,10 +310,10 @@ function againstCapsule(item,bounds){
 export function projectCapsules(m,shapes,inv,dt,touch){
  const report=diagnostics(dt);
  report.workBoundJ=0;
- let o;
+ let o,edgesReady=false;
  for(const shape of shapes){
    if(!shape.segment)continue;
-   if(!o){o=topology(m,inv);refit(o.tris);refit(o.edges);}
+   if(!o){o=topology(m,inv);refitPoints(o);refitFaces(o);}
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const body={m:{p:[a,b],prev:[oldA,oldB],id:shape.id},inv:[0,0],r,mu:o.mu};
    const point=primitive(body,[0]),end=primitive(body,[1]),edge=primitive(body,[0,1]);
@@ -269,6 +322,7 @@ export function projectCapsules(m,shapes,inv,dt,touch){
      contact(point,tri,report,touch);
      if(!sphere)contact(end,tri,report,touch);
    }
+   if(!sphere&&!edgesReady){refitEdges(o);edgesReady=true;}
    if(!sphere)for(const e of o.edges)if(againstCapsule(e,shape.bounds))contact(edge,e,report,touch);
    // An axis point moves at most as fast as the faster endpoint.
    // Bound the magnitude of total impulse by the Coulomb cone.
