@@ -2,7 +2,7 @@
 // used when constructing a newly visible article with no accepted prior
 // exterior surface. It must not infer a continuous contact side by
 // sweeping from an already penetrated source. Ordinary motion still uses CCD.
-import {Box3,Vector3} from 'three';
+import {Box3,Triangle,Vector3} from 'three';
 import {kinematicTriangleQuery} from './textile_contact.js';
 const V=()=>new Vector3();
 const edge=(a,b)=>V().subVectors(a,b);
@@ -60,4 +60,43 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
 // coarse triangles with the same material-thickness contact law.
 export function coarseMaterialSurfaces(meshes){
  let offset=0;return meshes.map(m=>{const first=offset;offset+=m.p.length;return {id:m.id,p:m.p,faces:m.faces,used:m.p.map((_,i)=>i),gradient:(i,n)=>new Map([[first+i,n.clone()]])};});
+}
+
+// A completely embedded material point may have no triangle crossing.
+// For samples flagged by the enrolled broad-phase occupancy, verify the
+// signed distance to the nearest actual posed triangle before applying
+// any correction. Raster clearance alone does not establish penetration.
+// The nearest point's normal is interpreted with actual surface winding
+// and the same orientation probe as the continuous contact.
+export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy){
+ const query=kinematicTriangleQuery(body),triangle=new Triangle(),near=V(),normal=V(),margin=new Box3(),rows=[];
+ const bounds=new Box3().setFromPoints(body.p),extent=bounds.getSize(V()).length(),center=bounds.getCenter(V());
+ let checked=0,inside=0,maxInsideM=0,uncertain=0;
+ for(const surface of surfaces)for(let i=0;i<surface.p.length;i++){
+   const q=surface.p[i],candidate=occupancy(q);
+   if(!(candidate>0))continue;
+   checked++;
+   let best=Infinity,signed=0,axis=null,r=Math.max(clearance,candidate*2);
+   // Expand until the nearest feature is proven nearer than every
+   // excluded point. The geometry's own extent bounds this search.
+   const span=extent+q.distanceTo(center);
+   while(r<=span*2){
+     margin.min.copy(q).addScalar(-r);margin.max.copy(q).addScalar(r);
+     query(margin,ids=>{
+       const p=ids.map(i=>body.p[i]);triangle.set(...p);triangle.closestPointToPoint(q,near);
+       const dist=q.distanceToSquared(near);if(dist>=best)return;
+       triangle.getNormal(normal);if(!normal.lengthSq())return;
+       const n=orient?orient(p,normal.clone()):normal.clone();
+       best=dist;signed=q.clone().sub(near).dot(n);axis=n;
+     });
+     if(best<=r*r)break;
+     r*=2;
+   }
+   if(!axis){uncertain++;continue;}
+   if(signed>=0)continue;
+   inside++;maxInsideM=Math.max(maxInsideM,-signed);
+   const gradient=surface.gradient(surface.used[i],axis);
+   if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
+ }
+ return {rows,inside,checked,maxInsideM,uncertain};
 }

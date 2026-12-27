@@ -54,3 +54,36 @@ export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=
  }
  return {id:'resident-surface',kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{},p:points,prev:old,faces,material,source,global,skinTopology:meshes.length?null:skinTopology};
 }
+
+// A kinematic body has an exterior side independent of the relative
+// mesh identifiers. Actual incident posed triangles determine its
+// normal, corrected for authored mirrored/open sections by the same
+// enrolled occupancy orientation used for static contact.
+export function bindExteriorContact(body,orient){
+ if(!body.contactIncident){
+   body.contactIncident=body.p.map(()=>[]);
+   for(const f of body.faces)for(const i of f)body.contactIncident[i].push(f);
+ }
+ let revision=body.sweepRevision;const cache=new Map(),sample=(i,t)=>body.prev[i].clone().lerp(body.p[i],t);
+ body.exteriorContactNormal=(ids,t)=>{
+   if(revision!==body.sweepRevision){cache.clear();revision=body.sweepRevision;}
+   const faces=ids.length===3?[ids]:body.contactIncident[ids[0]].filter(f=>ids.every(i=>f.includes(i)));
+   const sum=V();
+   for(const face of faces){
+     const address=face.join(',');
+     let normal=t===0?cache.get(address):null;
+     if(!normal){
+       const p=face.map(i=>sample(i,t)),cross=V().subVectors(p[1],p[0]).cross(V().subVectors(p[2],p[0]));
+       if(!cross.lengthSq())continue;
+       normal=orient(p,cross.normalize());
+       if(t===0)cache.set(address,normal.clone());
+     }
+     // At an actual shared edge/vertex, incident outward faces each
+     // contribute. Never choose a side by object name or index order.
+     sum.add(normal);
+   }
+   if(sum.lengthSq())return sum.normalize();
+   return null;
+ };
+ return body;
+}

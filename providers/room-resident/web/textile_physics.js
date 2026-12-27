@@ -130,7 +130,7 @@ export function boundarySeamAdjacency(links){
 
 function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
- let workBoundJ=0;
+ let workBoundJ=0,contactFeasible=true;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
  for(const m of meshes){
    const shell=constraints(m),drag=Math.exp(-shell.r.drag*dt);
@@ -242,10 +242,18 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
      }
      if(track)observe(track.get(m),m);
    }
-   if(physicalContact&&physicalContactEachSweep)workBoundJ+=physicalContact(meshes,dt,{pass,final:pass===passes-1})??0;
+   if(physicalContact&&physicalContactEachSweep){
+     const r=physicalContact(meshes,dt,{pass,final:pass===passes-1});
+     workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
+     if(pass===passes-1&&r?.feasible===false)contactFeasible=false;
+   }
    if(profile)profile.contactMs+=performance.now()-beforeContacts;
  }
- if(physicalContact&&!physicalContactEachSweep)workBoundJ+=physicalContact(meshes,dt,{pass:passes-1,final:true})??0;
+ if(physicalContact&&!physicalContactEachSweep){
+   const r=physicalContact(meshes,dt,{pass:passes-1,final:true});
+   workBoundJ+=typeof r==='number'?r:r?.workBoundJ??0;
+   if(r?.feasible===false)contactFeasible=false;
+ }
  for(const m of meshes){
    const s=constraints(m);
    if(s.history)for(let i=0;i<m.p.length;i++){
@@ -259,7 +267,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    if(b)h.strain=Math.max(0,length-h.slack);
    else h.slipM=length;
  }
- return workBoundJ;
+ return {workBoundJ,contactFeasible};
 }
 
 // A last contact projection can store more strain energy than impact can
@@ -352,9 +360,9 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
        target.lerpVectors(origin,goal,to);
        input+=Math.max(0,elasticWork(link)-before);
      }
-     const work=run(trialShapes,h,n,from,to)+input;
+     const result=run(trialShapes,h,n,from,to),work=result.workBoundJ+input;
      const end=checkWork?total():0;
-     const finite=Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
+     const finite=result.contactFeasible&&Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
      const gain=finite?end-start-work:Infinity;
      if(trace)trace({ids:meshes.map(m=>m.id),from,to,level,passes:n,gain,work});

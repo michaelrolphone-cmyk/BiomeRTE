@@ -150,10 +150,24 @@ function sweep(A,B,trial,witness){
      // Never tear them apart with an arbitrary normal on the first step.
      if((aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
      if(split===1)tri.getNormal(n);else n.crossVectors(u,v).normalize();
-     if(!n.lengthSq())return;
-     const sign=n.y||n.x||n.z;
-     const positive=aa===bb?A.ids[0]>B.ids[0]:aa.m.id>bb.m.id;
-     if(positive!==(sign>0))n.negate();
+     const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
+     if(body?.m.exteriorContactNormal){
+       const outward=body.m.exteriorContactNormal(body===aa?A.ids:B.ids,t,n);
+       if(!outward)return;
+       n.copy(outward).multiplyScalar(body===aa?-1:1);
+     }else{
+       if(!n.lengthSq())return;
+       const sign=n.y||n.x||n.z;
+       const positive=aa===bb?A.ids[0]>B.ids[0]:aa.m.id>bb.m.id;
+       if(positive!==(sign>0))n.negate();
+     }
+   }
+   if(gap<=skin+tol){
+     const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
+     if(body?.m.exteriorContactNormal){
+       const outward=body.m.exteriorContactNormal(body===aa?A.ids:B.ids,t,n);
+       if(outward&&n.dot(outward)*(body===aa?-1:1)<0)n.copy(outward).multiplyScalar(body===aa?-1:1);
+     }
    }
    if(!witness&&trial&&iter===0&&gap<=skin+tol){
      witness=A.touching?.get(B);

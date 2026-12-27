@@ -106,3 +106,34 @@ test('coupled material contact is solved once inside each requested physical swe
  seen.length=0;stepCloth([m],[],[],[],{dt:1/45,passes:3,adaptive:false,physicalContact:(ms,h,from,to,stage)=>{seen.push(stage);return 0;}});
  assert.deepEqual(seen,[{pass:2,final:true}]);
 });
+test('actual kinematic body exterior determines contact side for initially overlapping material',async()=>{
+ const {kinematicSurfaceContacts}=await import('../web/textile_contact.js');
+ const {bindExteriorContact}=await import('../web/textile_kinematic_surface.js');
+ const body={id:'body',p:[V(-.2,0,-.2),V(.2,0,-.2),V(0,0,.2)],faces:[[0,1,2]],sweepRevision:{},material:PRESETS.cotton,kinematicSurface:true};
+ body.prev=body.p.map(p=>p.clone());bindExteriorContact(body,(_,n)=>n.y<0?n.negate():n);
+ const m=authoredPiece('cloth',PRESETS.cotton,[V(0,-.0001,0),V(.02,-.0001,0),V(0,-.0001,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ m.prev=m.p.map(p=>p.clone());m.p.forEach(p=>p.y-=.002);
+ const r=kinematicSurfaceContacts([m],()=>({inv:m.p.map(()=>1)}),body,1/45,{collectOnly:true});
+ const witnesses=r.witnesses.filter(h=>h.a===m&&h.aIds.length===1&&h.b===body);
+ assert.ok(witnesses.length>0);
+ assert.ok(witnesses.every(h=>h.normal.y>.99&&h.depth>.002));
+});
+test('signed actual surface checks detect fully embedded cloth without treating raster clearance as penetration',async()=>{
+ const {signedMaterialContactRows,staticMaterialContactRows}=await import('../web/textile_static_contact.js');
+ const body={p:[V(-.2,0,-.2),V(0,0,.2),V(.2,0,-.2)],faces:[[0,1,2]],sweepRevision:{},material:PRESETS.cotton,kinematicSurface:true};
+ const m=authoredPiece('cloth',PRESETS.cotton,[V(-.02,-.005,0),V(.02,-.005,0),V(0,-.005,.02),V(0,.005,0)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1],[.5,.5]]}).m;
+ const surface={p:m.p,faces:m.faces,used:[0,1,2,3],gradient:(i,n)=>new Map([[i,n.clone()]])};
+ assert.equal(staticMaterialContactRows([surface],body,.0005).intersections,0);
+ const r=signedMaterialContactRows([surface],body,.0005,(_,n)=>n.y<0?n.negate():n,()=>.005);
+ assert.equal(r.checked,4);assert.equal(r.inside,3);assert.equal(r.uncertain,0);
+ assert.ok(r.rows.every(x=>x.depth>.005&&[...x.gradient.values()].every(v=>v.y>.99)));
+ assert.ok(Math.abs(r.maxInsideM-.005)<1e-12);
+});
+test('unresolved physical contact cannot be accepted by energy descent alone',async()=>{
+ const {stepCloth}=await import('../web/textile_physics.js');
+ const dt=1/45,m=authoredPiece('panel',PRESETS.cotton,[V(0,1,0),V(.02,1,0),V(0,1,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ const seen=[];
+ const report=stepCloth([m],[],[],[],{dt,gravity:0,physicalContact:(ms,h,from,to,stage)=>{seen.push({h,from,to});return {workBoundJ:0,feasible:h<dt};}});
+ assert.equal(report.substeps,2);assert.ok(report.retries>0);assert.equal(report.unresolvedJ,0);
+ assert.ok(seen.some(x=>x.h===dt));assert.ok(seen.some(x=>x.h===dt/2));
+});
