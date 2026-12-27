@@ -1,0 +1,939 @@
+{
+  "fixture": "neutral real Mac-to-existing-rental adaptive physical contact sets; no resident action, no new rental",
+  "intervalUtcUnix": [
+    1798410939.138827,
+    1798411025.367859
+  ],
+  "source": {
+    "side": "eff8448953094e17cfc939e1eb1194807bf2d5d2",
+    "gold": "cf0918a28073194963129661afb629d7e2b993fb",
+    "adaptive": "7afd6479ebebeae2ad9c7d22dc9536adc93bdad7",
+    "garment": "9dee50940f3b7f1abdd5089dc6c9b332a222ac7e",
+    "paths": [
+      "package.json",
+      "rental_cpu_sandbox.py",
+      "textile_session.py",
+      "textile_session_guard.py",
+      "textile_session_placement.py",
+      "textile_session_service.py",
+      "textile_session_worker.mjs",
+      "web/app.js",
+      "web/room_fabric.js",
+      "web/room_fabric_rest.json",
+      "web/textile_assembly_manifold.js",
+      "web/textile_async.js",
+      "web/textile_attachment_geometry.js",
+      "web/textile_contact.js",
+      "web/textile_contact_metric.js",
+      "web/textile_global_step.js",
+      "web/textile_intrinsic_contact.js",
+      "web/textile_mesh.js",
+      "web/textile_physics.js",
+      "web/textile_presets.js",
+      "web/textile_remote_client.js",
+      "web/textile_shell.js",
+      "web/textile_view.js"
+    ]
+  },
+  "kernel": "22a55a71c6671b9b3a5cd7130ddcce06cdad9d92e2b2abafdea66edb48c1cdb0",
+  "bundle": "e7ea69ed622a5cef9516b2df7bb4cf066ee3e1cdfa364306db4d9e5a91e8185b",
+  "existingRental": 68365294,
+  "acceptedPhysicalFrames": 21,
+  "acceptedPhysicalSeconds": 0.46666666666666645,
+  "maximumBoundaryCoordinateErrorM": 8.799975449078726e-14,
+  "qualification": {
+    "results": [
+      {
+        "phase": "idle-before",
+        "i": 0,
+        "wallMs": 22.08820899999978,
+        "cpuMs": 16.071,
+        "directMs": 3.920749999999998,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 17.308625999999776,
+            "wallMs": 20.883584000000155,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 17.308625999999776,
+              "wallMs": 20.883584000000155,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "idle-before",
+        "i": 1,
+        "wallMs": 53.90174999999999,
+        "cpuMs": 4.046,
+        "directMs": 1.6016250000000127,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 51.68983400000002,
+            "wallMs": 53.07300000000009,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 51.68983400000002,
+              "wallMs": 53.07300000000009,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "idle-before",
+        "i": 2,
+        "wallMs": 1.2855000000001837,
+        "cpuMs": 2.156,
+        "directMs": 2.0541659999998956,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 1.212041999999883,
+            "wallMs": 1.2127920000000358,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 1.212041999999883,
+              "wallMs": 1.2127920000000358,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 0,
+        "wallMs": 554.4636249999999,
+        "cpuMs": 591.177,
+        "directMs": 488.02787499999977,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 467.86166699999944,
+            "wallMs": 554.4019169999999,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 467.86166699999944,
+              "wallMs": 554.4019169999999,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 1,
+        "wallMs": 349.0590000000002,
+        "cpuMs": 341.521,
+        "directMs": 574.6977499999998,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 303.92312299999776,
+            "wallMs": 348.79758300000003,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 303.92312299999776,
+              "wallMs": 348.79758300000003,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 2,
+        "wallMs": 686.2470410000005,
+        "cpuMs": 581.655,
+        "directMs": 696.8929579999995,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 587.0151669999977,
+            "wallMs": 686.0539999999996,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 587.0151669999977,
+              "wallMs": 686.0539999999996,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 3,
+        "wallMs": 504.6099999999997,
+        "cpuMs": 379.592,
+        "directMs": 398.3079579999994,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 444.3240450000003,
+            "wallMs": 504.4514170000002,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 444.3240450000003,
+              "wallMs": 504.4514170000002,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 4,
+        "wallMs": 1031.0431669999998,
+        "cpuMs": 747.092,
+        "directMs": 527.1635000000006,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 910.4786299999987,
+            "wallMs": 1030.8549589999993,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 910.4786299999987,
+              "wallMs": 1030.8549589999993,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 5,
+        "wallMs": 1581.2109579999997,
+        "cpuMs": 1038.421,
+        "directMs": 1802.126791999999,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 1395.96362699999,
+            "wallMs": 1580.7566669999997,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 1395.96362699999,
+              "wallMs": 1580.7566669999997,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 6,
+        "wallMs": 1069.3930830000008,
+        "cpuMs": 719.451,
+        "directMs": 705.2354999999989,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 920.8932450000084,
+            "wallMs": 1058.059041999999,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 920.8932450000084,
+              "wallMs": 1058.059041999999,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 7,
+        "wallMs": 1084.6826660000006,
+        "cpuMs": 742.798,
+        "directMs": 1051.4190419999977,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 958.7876670000041,
+            "wallMs": 1084.0575409999983,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 958.7876670000041,
+              "wallMs": 1084.0575409999983,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 8,
+        "wallMs": 1736.1306250000016,
+        "cpuMs": 1193.884,
+        "directMs": 2234.348582999999,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 1484.7567959999978,
+            "wallMs": 1735.3824999999997,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 1484.7567959999978,
+              "wallMs": 1735.3824999999997,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 9,
+        "wallMs": 2344.229625,
+        "cpuMs": 1597.737,
+        "directMs": 2140.099374999998,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 2060.336375000017,
+            "wallMs": 2343.7305419999975,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 2060.336375000017,
+              "wallMs": 2343.7305419999975,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 10,
+        "wallMs": 2976.6783749999995,
+        "cpuMs": 1902.907,
+        "directMs": 2214.019500000002,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 2574.920167999888,
+            "wallMs": 2976.1759999999995,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 2574.920167999888,
+              "wallMs": 2976.1759999999995,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 11,
+        "wallMs": 2899.361041999997,
+        "cpuMs": 2076.415,
+        "directMs": 2782.9451249999984,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 2567.7009179999877,
+            "wallMs": 2898.7402499999953,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": true,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 2567.7009179999877,
+              "wallMs": 2898.7402499999953,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": true,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 12,
+        "wallMs": 5354.394625000001,
+        "cpuMs": 112.504,
+        "directMs": 2857.536874999998,
+        "coordinateErrorM": 5.680905833258085e-14,
+        "boundaryErrorM": 5.680905833258085e-14,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "remote",
+          "session": "6c1b2bd6-ae06-4842-86e9-caa50ba609b9",
+          "seq": 1,
+          "stateHash": "9b65be952e2548b5c671a871546aa5922f7fc8a03178fd9ef9c14bbce15ead6a",
+          "acceptedSeconds": 0.022222222222222223,
+          "metrics": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 1,
+            "bytesOut": 1206,
+            "bytesIn": 98679,
+            "computeMs": 2862.564936999999,
+            "wallMs": 3938.6544169392437,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 96574,
+            "stateBytes": 132596,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 654,
+            "inputBytes": 309,
+            "handoffMs": 1148.0848750798032,
+            "handoffBytesOut": 185957,
+            "handoffBytesIn": 176975,
+            "assetBytes": 250625,
+            "assetDeltaBytes": 185617,
+            "ownerCpuMs": 79.37445799999998,
+            "ownerWallMs": 5163.764166994952,
+            "ownerLoad": 4.2259521484375
+          },
+          "placement": {
+            "mode": "remote",
+            "estimatedLocalMs": 2567.7009179999877,
+            "estimatedBenefitMs": 2085.6185587208447,
+            "warmMs": 10959.685166948475,
+            "handoffMs": 1148.0848750798032
+          }
+        },
+        "events": [
+          {
+            "mode": "remote",
+            "session": "6c1b2bd6-ae06-4842-86e9-caa50ba609b9",
+            "seq": 1,
+            "stateHash": "9b65be952e2548b5c671a871546aa5922f7fc8a03178fd9ef9c14bbce15ead6a",
+            "acceptedSeconds": 0.022222222222222223,
+            "metrics": {
+              "kind": "frame",
+              "mode": "remote",
+              "seq": 1,
+              "bytesOut": 1206,
+              "bytesIn": 98679,
+              "computeMs": 2862.564936999999,
+              "wallMs": 3938.6544169392437,
+              "geometry": false,
+              "checkpoint": false,
+              "deltaBytes": 96574,
+              "stateBytes": 132596,
+              "geometryBytes": 0,
+              "checkpointBytes": 0,
+              "sensoryBytes": 654,
+              "inputBytes": 309,
+              "handoffMs": 1148.0848750798032,
+              "handoffBytesOut": 185957,
+              "handoffBytesIn": 176975,
+              "assetBytes": 250625,
+              "assetDeltaBytes": 185617,
+              "ownerCpuMs": 79.37445799999998,
+              "ownerWallMs": 5163.764166994952,
+              "ownerLoad": 4.2259521484375
+            },
+            "placement": {
+              "mode": "remote",
+              "estimatedLocalMs": 2567.7009179999877,
+              "estimatedBenefitMs": 2085.6185587208447,
+              "warmMs": 10959.685166948475,
+              "handoffMs": 1148.0848750798032
+            }
+          }
+        ]
+      },
+      {
+        "phase": "heavy",
+        "i": 13,
+        "wallMs": 3185.730666999996,
+        "cpuMs": 79.155,
+        "directMs": 2433.7711250000066,
+        "coordinateErrorM": 3.26322440210204e-13,
+        "boundaryErrorM": 8.799975449078726e-14,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "remote",
+          "session": "6c1b2bd6-ae06-4842-86e9-caa50ba609b9",
+          "seq": 2,
+          "stateHash": "584df7300152a39944c1ba4494a7604496206fbde408ed5a8e48d1bf33b3e738",
+          "acceptedSeconds": 0.022222222222222223,
+          "metrics": {
+            "kind": "frame",
+            "mode": "remote",
+            "seq": 2,
+            "bytesOut": 1098,
+            "bytesIn": 93155,
+            "computeMs": 1763.2454819999984,
+            "wallMs": 2883.012207923457,
+            "geometry": false,
+            "checkpoint": false,
+            "deltaBytes": 91046,
+            "stateBytes": 132594,
+            "geometryBytes": 0,
+            "checkpointBytes": 0,
+            "sensoryBytes": 660,
+            "inputBytes": 219,
+            "ownerCpuMs": 18.091166000000047,
+            "ownerWallMs": 2883.756332914345,
+            "ownerLoad": 4.24786376953125
+          },
+          "placement": {
+            "mode": "remote",
+            "estimatedLocalMs": 1581.6189824275516,
+            "estimatedBenefitMs": 1025.452806092199,
+            "warmMs": 10959.685166948475,
+            "handoffMs": 1148.0848750798032
+          }
+        },
+        "events": [
+          {
+            "mode": "remote",
+            "session": "6c1b2bd6-ae06-4842-86e9-caa50ba609b9",
+            "seq": 2,
+            "stateHash": "584df7300152a39944c1ba4494a7604496206fbde408ed5a8e48d1bf33b3e738",
+            "acceptedSeconds": 0.022222222222222223,
+            "metrics": {
+              "kind": "frame",
+              "mode": "remote",
+              "seq": 2,
+              "bytesOut": 1098,
+              "bytesIn": 93155,
+              "computeMs": 1763.2454819999984,
+              "wallMs": 2883.012207923457,
+              "geometry": false,
+              "checkpoint": false,
+              "deltaBytes": 91046,
+              "stateBytes": 132594,
+              "geometryBytes": 0,
+              "checkpointBytes": 0,
+              "sensoryBytes": 660,
+              "inputBytes": 219,
+              "ownerCpuMs": 18.091166000000047,
+              "ownerWallMs": 2883.756332914345,
+              "ownerLoad": 4.24786376953125
+            },
+            "placement": {
+              "mode": "remote",
+              "estimatedLocalMs": 1581.6189824275516,
+              "estimatedBenefitMs": 1025.452806092199,
+              "warmMs": 10959.685166948475,
+              "handoffMs": 1148.0848750798032
+            }
+          }
+        ]
+      },
+      {
+        "phase": "evicted-fallback",
+        "i": 14,
+        "wallMs": 2654.899541000006,
+        "cpuMs": 1730.078,
+        "directMs": 1706.629667000001,
+        "coordinateErrorM": 3.9003556695421875e-13,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 2312.353579999937,
+            "wallMs": 2644.144833000013,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Session process ended"
+          },
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 2312.353579999937,
+              "wallMs": 2644.144833000013,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "idle-after",
+        "i": 0,
+        "wallMs": 0.6971249999915017,
+        "cpuMs": 0.91,
+        "directMs": 0.25925000000279397,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 0.5051660000026459,
+            "wallMs": 0.5140419999952428,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 0.5051660000026459,
+              "wallMs": 0.5140419999952428,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "idle-after",
+        "i": 1,
+        "wallMs": 0.30162500000733417,
+        "cpuMs": 0.264,
+        "directMs": 0.17120799999975134,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 0.2510410000104457,
+            "wallMs": 0.25133299999288283,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 0.2510410000104457,
+              "wallMs": 0.25133299999288283,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      },
+      {
+        "phase": "idle-after",
+        "i": 2,
+        "wallMs": 0.1693329999980051,
+        "cpuMs": 0.288,
+        "directMs": 0.14574999999604188,
+        "coordinateErrorM": 0,
+        "boundaryErrorM": 0,
+        "acceptedSeconds": 0.022222222222222223,
+        "receipt": {
+          "mode": "local",
+          "reason": "Measured adaptive placement",
+          "placement": {
+            "cpuMs": 0.15516700000443961,
+            "wallMs": 0.15554200000769924,
+            "frameBudgetMs": 22.22222222222222,
+            "warmReady": false,
+            "estimatedBenefitMs": 0
+          }
+        },
+        "events": [
+          {
+            "mode": "local",
+            "reason": "Measured adaptive placement",
+            "placement": {
+              "cpuMs": 0.15516700000443961,
+              "wallMs": 0.15554200000769924,
+              "frameBudgetMs": 22.22222222222222,
+              "warmReady": false,
+              "estimatedBenefitMs": 0
+            }
+          }
+        ]
+      }
+    ],
+    "prep": [
+      {
+        "ready": false,
+        "pending": true,
+        "mode": "preparing",
+        "ownerLoad": 4.147705078125
+      },
+      {
+        "ready": false,
+        "pending": true,
+        "mode": "preparing",
+        "ownerLoad": 4.0257568359375
+      },
+      {
+        "ready": false,
+        "pending": true,
+        "mode": "preparing",
+        "ownerLoad": 4.083740234375
+      },
+      {
+        "ready": false,
+        "pending": true,
+        "mode": "preparing",
+        "ownerLoad": 4.083740234375
+      },
+      {
+        "ready": false,
+        "pending": true,
+        "mode": "preparing",
+        "ownerLoad": 4.1717529296875
+      },
+      {
+        "warmMs": 10959.685166948475,
+        "selectionMs": 5392.842666944489,
+        "primeMs": 5566.8468329822645,
+        "bytesOut": 251460,
+        "bytesIn": 169,
+        "spare": {
+          "cpu": 6.951830188785597,
+          "memory": 86114148352,
+          "pressure": false
+        },
+        "ready": true,
+        "mode": "preparing",
+        "ownerLoad": 4.037841796875
+      }
+    ],
+    "cold": {
+      "wallMs": 10673.677749931812,
+      "initialization": {
+        "kind": "initialization",
+        "mode": "remote",
+        "bytesOut": 251122,
+        "bytesIn": 176903,
+        "wallMs": 5375.8750420529395,
+        "assetBytes": 250625,
+        "assetDeltaBytes": 0
+      }
+    },
+    "dropped": {
+      "mode": "dropped-own-fixture-only",
+      "hadRemote": true,
+      "seq": 2
+    }
+  },
+  "caveats": [
+    "Browser active solver slice duration is elapsed active execution, not direct CPU accounting; benchmark Node caller CPU measured independently.",
+    "Remote frame wall time includes physical computation, network and adoption; prewarm runs independently with continued local accepted steps. The initialization boundary improved, but the first remote frame remains slower in this fixture.",
+    "Mac normalized load includes concurrent actual workloads and this neutral paired reference qualification; not a general utilization benchmark.",
+    "Deliberate disconnect affected only the neutral fixture's own channel, not live resident or primary GPU. Earlier shared primary epoch qualification is separately recorded.",
+    "Exact fallback compared a clone of the last jointly accepted state with local continuation; independent local trajectory additionally reported."
+  ]
+}
