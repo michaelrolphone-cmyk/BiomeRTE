@@ -1,6 +1,7 @@
 // Opt-in Node diagnostics. Use with --import, never in the app or timing runs.
 // Wrap the same named functions in both trees, without changing their bodies.
 // The clocks include instrumentation overhead. Report nested costs separately.
+// TEXTILE_SETUP=1 additionally splits enrolled pre-solve setup by interval.
 import {registerHooks} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {PerformanceObserver} from 'node:perf_hooks';
@@ -8,6 +9,9 @@ import {Session} from 'node:inspector';
 const stats={},counts={},gc=[],cpu=process.cpuUsage(),start=performance.now();
 const session=new Session();
 const heap=!!process.env.TEXTILE_HEAP;
+const setup=process.env.TEXTILE_SETUP==='1'?['buildGroup','fitPiece','projectSkin','settlePlacement']:[];
+const preSolve=[];
+let placement;
 if(heap)session.connect();
 const post=(method,args={})=>new Promise((resolve,reject)=>session.post(method,args,(err,r)=>err?reject(err):resolve(r)));
 if(heap)await post('HeapProfiler.startSampling',{samplingInterval:16384,includeObjectsCollectedByMajorGC:true,includeObjectsCollectedByMinorGC:true});
@@ -16,6 +20,20 @@ observe.observe({entryTypes:['gc']});
 // The synchronous harness drains the generator before returning. Time
 // the body, including yields, rather than creation of the iterator.
 function timed(key,fn){
+ if(setup.includes(key))return function(...args){
+   const step=counts.stepCloth??0,prior=placement;
+   const row=preSolve[step]??={beforeStep:step+1};
+   placement=row[key]??={calls:0,wallMs:0,cpuMs:0,projectionCalls:0,projectionMs:0};
+   const usage=process.cpuUsage(),t=performance.now();
+   try{return fn(...args);}
+   finally{
+     placement.wallMs+=performance.now()-t;
+     const used=process.cpuUsage(usage);
+     placement.cpuMs+=(used.user+used.system)/1000;
+     placement.calls++;
+     placement=prior;
+   }
+ };
  if(fn.constructor.name==='GeneratorFunction')return function*(...args){
    const t=performance.now();
    try{return yield* fn(...args);}
@@ -25,7 +43,12 @@ function timed(key,fn){
    }
  };
  return function(...args){
-   if(!active&&key!=='stepCloth')return fn(...args);
+   if(!active&&key!=='stepCloth'){
+     if(!placement||key!=='skinProjection')return fn(...args);
+     const t=performance.now();
+     try{return fn(...args);}
+     finally{placement.projectionMs+=performance.now()-t;placement.projectionCalls++;}
+   }
    if(key==='stepCloth')active=true;
    if(key==='contact')keyForPair(args[0],args[1]);
    const t=performance.now();
@@ -45,7 +68,7 @@ function keyForPair(a,b){
    a.owner.m.kinematicSurface||b.owner.m.kinematicSurface?'bodyNarrow':'interlayerNarrow';
 }
 const wrap={
- wardrobe_textiles:['project'],
+ wardrobe_textiles:['project',...setup],
  textile_contact:['softContacts','projectCapsules','contact','sweep','refitSurface','kinematicSurfaceContacts'],
  textile_shell:['solveShell','shellEnergy','responseAt','beginShell','endShell','membrane','bend'],
  textile_physics:['stepCloth','advance','connect','checkpoint','restore']
@@ -90,6 +113,7 @@ process.once('beforeExit',async()=>{
  stats.integrationAndSupport=sum('advance')-sum('solveShell','connect','softContacts','projectCapsules','beginShell','endShell');
  stats.adaptiveAndSetup=sum('stepCloth')-sum('advance','shellEnergy','checkpoint','restore');
  const summary={node:process.version,wallMs,cpuMs:(used.user+used.system)/1000,maxRSSKiB:process.resourceUsage().maxRSS,
+   ...(setup.length?{preSolve}:{}),
    gcEvents:gc.length,gcMs:gc.reduce((a,b)=>a+b,0),sampledAllocationBytes:heap?bytes:null,
    allocationSites:Object.entries(byFunction).sort((a,b)=>b[1]-a[1]).slice(0,12),counts,inclusiveMs:stats};
  console.error(JSON.stringify(summary));
