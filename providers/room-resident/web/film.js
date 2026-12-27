@@ -1,5 +1,5 @@
-// Offline shutter replay for the private renderer. Only raster passes need
-// WebGL. The Android framebuffer and chat history never enter the export.
+// Offline shutter replay for the private renderer. No WebGL context, Android
+// framebuffer, chat history, or browser storage participates in the export.
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
@@ -420,7 +420,7 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load){
+export async function createStudio(job,load,{nativeContact=null}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
      !['front','rear'].includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
@@ -431,14 +431,11 @@ export async function createStudio(job,load){
   const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
   if(renderer)scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects,inventory:job.state.roomInventoryVersion==='college-v1'});
-  const body=buildBody(scene);
+  const body=buildBody(scene,{nativeContact});
   await loadCast(body,room,job,load);
   if(job.timeline && job.timeline.length!==job.frames)throw Error('Incomplete recorded timeline');
   const state={...job.state,...(!job.timeline?{action:'photo',progress:1}:{}),lens:job.lens,
     captureKind:job.frames>1||job.state.captureKind==='video'?'video':'photo'};
-  // Advance the simulation at every shutter time. Geometry deltas are relative
-  // to the previous packet sent to Cycles, including across skipped frames.
-  const rays=new Map((job.traceIndices??[]).map((frame,ordinal)=>[frame,ordinal]));
   let cast,next=0,busy=false;
   return {
     async frame(index){
@@ -451,7 +448,7 @@ export async function createStudio(job,load){
           Object.assign(state,change.set);
           state.lens=job.lens;state.captureKind='video';
         }else state.clock=job.state.clock+index/job.fps;
-        body.update(state,state.clock);
+        if(nativeContact)await body.updateAsync(state,state.clock);else body.update(state,state.clock);
         room.update(state);
         scene.updateMatrixWorld(true);
         const focus=setLens(camera,body,state);
@@ -465,17 +462,8 @@ export async function createStudio(job,load){
         let blob;
         if(job.rawReplay){
           if(index<job.rawStart)blob=new Blob([]);
-          else{
-            const ordinal=rays.get(index);
-            const ray=ordinal===undefined?null:await encode(ordinal,camera,focus,cast,job.lens,pose,reflections);
-            const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>paint());
-            const raster=JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:job.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus}}});
-            if(ray){
-              const size=new DataView(new ArrayBuffer(4));
-              size.setUint32(0,ray.size,true);
-              blob=new Blob([size,ray,raster],{type:'application/octet-stream'});
-            }else blob=new Blob([raster],{type:'application/json'});
-          }
+          else{const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>paint());
+            blob=new Blob([JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:job.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus}}})],{type:'application/json'});}
         }else blob=await encode(index,camera,focus,cast,job.lens,pose,reflections);
         next++;
         return blob;

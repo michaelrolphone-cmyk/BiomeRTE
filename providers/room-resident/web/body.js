@@ -296,7 +296,7 @@ function walkingSegment(segment){
   };
 }
 
-export function buildBody(scene,{preview=false}={}) {
+export function buildBody(scene,{preview=false,nativeContact=null}={}) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
@@ -648,7 +648,7 @@ export function buildBody(scene,{preview=false}={}) {
     const n=++version;
     let prepared;
     try{
-      prepared=await bindPortrait(gltf,physics,kit);
+      prepared=await bindPortrait(gltf,physics,kit,nativeContact);
     }catch(error){
       releaseSkin(gltf.scene);
       throw error;
@@ -1065,7 +1065,7 @@ export function environmentWind(state){
   const wind=state.environmentAirflow?.wind;
   return Number.isFinite(wind)?wind:0;
 }
-async function bindPortrait(gltf,physics,kit){
+async function bindPortrait(gltf,physics,kit,nativeContact){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
   expandWardrobe(wardrobe);
@@ -1076,6 +1076,7 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  if(nativeContact)sim.nativeContactSolver=nativeContact;
   // Only separately enrolled packs that explicitly carry the hand fit
   // revision opt in. Existing selectable model bundles remain unchanged.
   const handProfile=kit.roomHandFitProfile;

@@ -150,7 +150,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
 // term and inertial mass as the XPBD update. Neighboring triangles sharing
 // a vertex must not receive an unbounded increase merely because the
 // local Newton system decreased the selected element.
-function localImplicitObjective(s,t,nodes,dt){
+export function localImplicitObjective(s,t,nodes,dt){
  const {r,m,inv,predicted}=s,e=s.trustE,C=r.membrane;
  let energy=0;
  for(const q of t.energyFaces){
@@ -431,10 +431,10 @@ export function predictBending(s,dt,links,stiffness){
 // Gauss-Newton metric retains all material modes, their spatial
 // coupling, calibrated anisotropy and physical mass. It is a numerical
 // contact metric, not a new constitutive law or a penalty spring in cloth.
-export function implicitContactMetric(s,dt,{gradient=false}={}){
- const {m,r,inv}=s,C=r.membrane,rate=r.viscosity/dt,dt2=dt*dt,
+export function implicitContactMetric(s,dt,{gradient=false,quasistatic=false}={}){
+ const {m,r,inv}=s,C=r.membrane,rate=quasistatic?0:r.viscosity/dt,dt2=dt*dt,
    mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),rho={stress:zeros(),diagonal:zeros()};
- for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=quasistatic?(a===1?9.81*dt2/inv[i]:0):(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
  // Each emitted term owns its numeric rows. Reuse the source vectors
  // immediately after copying them, even across a suspended native solve.
  const basis=[triple(),triple(),triple()],hinge=s.hingeGrad.map(g=>[g]);
