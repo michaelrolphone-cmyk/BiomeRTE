@@ -19,7 +19,7 @@ export function restrictedDressingMetric(metric,rows,support){
  const expand=x=>{const d=new Float64Array(metric.mass.length);for(const [j,i] of nodes.entries())for(let a=0;a<3;a++)d[3*i+a]=x[3*j+a];return d;};
  return {metric:{mass,diag,gradient,terms},rows:local,expand,nodes};
 }
-export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace,checkpoint,batch=false,tolerance=1e-8}={}){
+export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace,checkpoint,batch=false,tolerance=1e-8,rejectOnly=null}={}){
  const nodes=shells.flatMap(s=>s.m.p),zero=new Float64Array(nodes.length*3),potential=()=>connectedMaterialPotential(shells,links,dt,stiffness);
  let state=query(nodes,zero),energy=potential(),accepted=0,trials=0;const initial=energy,history=new Map();
  if(!state.feasible)return {accepted:0,initial,final:energy,reason:'initial material not feasible'};
@@ -53,7 +53,7 @@ export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace
        for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
        const after=potential();trials++;let newRows=[];
        if(Number.isFinite(after)&&after<energy-tolerance){
-         const next=query(nodes,travel);
+         const next=rejectOnly?.(nodes,travel)??query(nodes,travel);
          if(next.feasible&&!next.priority&&!next.selfProper&&!next.swept){
            trace?.({phase:'dressingAccepted',accepted:accepted+1,seed,support:local.nodes.length,joins,fraction,trials,beforeJ:energy,afterJ:after,maxResidualM:next.rows.reduce((a,r)=>Math.max(a,r.depth),0),predictedJ:-predicted*fraction/(dt*dt)});
            history.set(key,energy-after);state=next;energy=after;accepted++;progressed=true;checkpoint?.({phase:'dressingAccepted',nodes,shells,links,state,energy});return {accepted:true};

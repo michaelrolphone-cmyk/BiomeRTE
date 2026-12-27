@@ -224,7 +224,11 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            const savedPrevious=meshes.map(m=>m.prev.map(p=>p.clone()));
            for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(startPositions?.get(m)[i]??m.p[i]);
            let self;
-           try{self=softContacts(meshes,constraints,dt,undefined,adjacency,undefined,true);}
+           // Each accepted assembly increment changes actual t=0 geometry.
+           // Touching normals/barycentric weights are cacheable only
+           // inside one invariant start geometry, never across these
+           // independently reconstructed material placement queries.
+           try{self=softContacts(meshes,constraints,dt,undefined,{...adjacency},undefined,true);}
            finally{for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(savedPrevious[j][i]);}
            swept+=self.witnesses.filter(h=>h.initialSeparation>=0&&h.target-h.depth<0).length;
            sim.pairedFittedObserver?.({phase:"intrinsicSelfContactAudit",skipped:self.intrinsicLocal??0,...intrinsicContactAudit(meshes,seams,self.witnesses)});
@@ -267,7 +271,34 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        }
        densePasses.push({intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,maxInsideM:contact.maxInsideM});
        if(contact.intersections||contact.inside||contact.ccd||contact.self||contact.selfProper)throw new FitGeometryError('Unresolved initial fitted material placement',{intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,densePasses});
-       const dressing=yield* dressMaterialEquilibrium(meshes.map(constraints),placement.links,dt,placement.stiffness,initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver});
+       const rejectDressingTrial=(nodes,travel)=>{
+         const start=performance.now(),changed=new Map(),savedPrevious=meshes.map(m=>m.prev.map(p=>p.clone()));
+         let global=0;
+         for(const m of meshes){
+           const sites=new Set();
+           for(let i=0;i<m.p.length;i++,global++){
+             const d=V().fromArray(travel,3*global);if(d.lengthSq())sites.add(i);
+             m.prev[i].copy(m.p[i]).sub(d);
+           }
+           if(sites.size)changed.set(m,sites);
+         }
+         let self;
+         try{self=softContacts(meshes,constraints,dt,undefined,{...adjacency,collectActive:false,rejectOnlyChanged:changed},undefined,true);}
+         finally{for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(savedPrevious[j][i]);}
+         const rows=[];
+         for(const hit of self.witnesses)if(hit.depth>1e-8){
+           const gradient=new Map();
+           for(const [m,ids,start] of [[hit.a,hit.aIds,0],[hit.b,hit.bIds,hit.aIds.length]])for(let i=0;i<ids.length;i++){
+             const w=hit.weights[start+i],k=offsets.get(m)+ids[i];if(!w)continue;
+             if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(hit.normal,w);
+           }
+           if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:0,key:"self:"+hit.a.id+":"+hit.aIds.join(",")+"/"+hit.b.id+":"+hit.bIds.join(",")});
+         }
+         sim.pairedFittedObserver?.({phase:"dressingRejectOnly",changed:[...changed.values()].reduce((a,b)=>a+b.size,0),rows:rows.length,maxResidualM:rows.reduce((a,r)=>Math.max(a,r.depth),0),elapsedMs:performance.now()-start});
+         // No positive receipt here is not an assertion of feasibility.
+         return rows.length?{rows,feasible:false,partialRejection:true}:null;
+       };
+       const dressing=yield* dressMaterialEquilibrium(meshes.map(constraints),placement.links,dt,placement.stiffness,initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver,rejectOnly:rejectDressingTrial});
        sim.pairedFittedObserver?.({phase:'dressingEquilibrium',...dressing});
        for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
        profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes,densePasses,initialDenseEnergy,dressing};

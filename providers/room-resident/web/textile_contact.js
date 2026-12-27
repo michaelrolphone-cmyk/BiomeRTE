@@ -244,6 +244,11 @@ function sewnNeighbor(A,B,trial){
  return rows.some(([a,b])=>a.every(i=>A.ids.includes(i))&&b.every(i=>B.ids.includes(i)));
 }
 function contact(A,B,report,touch,witness){
+ // A reject-only local construction query may restrict expensive CCD
+ // to the actual changed material primitives. It never certifies a
+ // complete state; the caller must run the full query for acceptance.
+ const changed=report.trial?.rejectOnlyChanged;
+ if(changed&&!A.ids.some(i=>changed.get(A.owner.m)?.has(i))&&!B.ids.some(i=>changed.get(B.owner.m)?.has(i)))return;
  if(sewnNeighbor(A,B,report.trial))return;
  const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
