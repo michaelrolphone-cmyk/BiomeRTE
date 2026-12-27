@@ -68,10 +68,14 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    function attemptAt(direction,group,label,startTrust,fraction){
      if(moves(direction,fraction)){
        const travel=direction.map(v=>v*fraction);for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
-       const c=assess(query(nodes,travel));trials++;
+       const sweep=assess(query(nodes,travel));trials++;
+       // An accepted construction coordinate is the next actual static
+       // base, not the previous swept interval. Recompute all closest
+       // features on that endpoint before storing its gradients.
+       const c=!sweep.priority&&!sweep.proper&&!sweep.swept?assess(query(nodes,zero)):sweep;
        const descent=c.violation<state.violation-Math.max(Number.MIN_VALUE,32*Number.EPSILON*state.violation);
-       if(!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
-         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,previousSafeM:startTrust.proven,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept}});
+       if(!sweep.priority&&!sweep.proper&&!sweep.swept&&!c.priority&&!c.proper&&!c.swept&&(c.feasible||descent)){
+         trace?.({phase:"incrementalAssembly",method:label,accepted:accepted+1,group,requestedMaxM:startTrust.movement,previousSafeM:startTrust.proven,initialFraction:startTrust.fraction,joins:manifold.joins,fraction,trials,before:{rows:state.rows.length,max:state.max,violation:state.violation},after:{rows:c.rows.length,max:c.max,violation:c.violation,proper:c.proper,swept:c.swept},sweptResidualM:sweep.max});
          const expected=predictedAt(direction,fraction),actual=state.violation-c.violation;state=c;accepted++;safeTravel.set(startTrust.key,startTrust.movement*fraction);preferPatch=label==="coupled-patch"||actual<expected;
          checkpoint?.({phase:"accepted",nodes,shells,links,state});return true;
        }

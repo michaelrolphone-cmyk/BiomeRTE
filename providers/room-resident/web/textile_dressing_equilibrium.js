@@ -53,8 +53,9 @@ export function* dressMaterialEquilibrium(shells,links,dt,stiffness,query,{trace
        for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
        const after=potential();trials++;let newRows=[];
        if(Number.isFinite(after)&&after<energy-tolerance){
-         const next=rejectOnly?.(nodes,travel)??query(nodes,travel);
-         if(next.feasible&&!next.priority&&!next.selfProper&&!next.swept){
+         const sweep=rejectOnly?.(nodes,travel)??query(nodes,travel);
+         const next=sweep.feasible&&!sweep.priority&&!sweep.selfProper&&!sweep.swept?query(nodes,zero):sweep;
+         if(sweep.feasible&&!sweep.priority&&!sweep.selfProper&&!sweep.swept&&next.feasible&&!next.priority&&!next.selfProper&&!next.swept){
            trace?.({phase:'dressingAccepted',accepted:accepted+1,seed,support:local.nodes.length,joins,fraction,trials,beforeJ:energy,afterJ:after,maxResidualM:next.rows.reduce((a,r)=>Math.max(a,r.depth),0),predictedJ:-predicted*fraction/(dt*dt)});
            history.set(key,energy-after);state=next;energy=after;accepted++;progressed=true;checkpoint?.({phase:'dressingAccepted',nodes,shells,links,state,energy});return {accepted:true};
          }
