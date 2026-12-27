@@ -1,6 +1,7 @@
+import {immediate,resultOf} from './textile_async.js';
 import * as T from 'three';
 import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
-import {stepCloth,sweptBounds,coupleSurfaces} from './textile_physics.js';
+import {stepClothSteps,sweptBounds,coupleSurfaces} from './textile_physics.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
 import {resolveMaterial} from './textile_presets.js';
@@ -100,9 +101,9 @@ function release(o){
 // The rig has its own clock. All room fabrics on the 45 Hz clock enter
 // one transaction with the same collision shapes, grips and thread links.
 // A sleeping or absent consumer never advances the other one twice.
-export function sceneSolver(pose){
- return (meshes,shapes,seams,handles,options)=>{
-   const report=stepCloth(meshes,shapes,seams,handles,options);
+export function sceneSolver(pose,shouldYield){
+ function* solve(meshes,shapes,seams,handles,options){
+   const report=yield* stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield});
    const body=pose?.textileSurfaces?.();
    if(body?.meshes.some(m=>m.rejection)){
      // The rig rolled back. Exchanging an impulse here would move the
@@ -118,7 +119,8 @@ export function sceneSolver(pose){
      if(r)report.rigContact=r;
    }
    return report;
- };
+ }
+ return shouldYield?solve:(...args)=>immediate(solve(...args));
 }
 
 export function textileController(root,catalog,items){
@@ -168,6 +170,11 @@ export function textileController(root,catalog,items){
  return {
    layer,awake:()=>!!shop&&(rest<45||!!pointer||!!Object.keys(shop.holds).length),
    get shop(){return shop;},
+   invalidate(){
+     for(const o of views.values())release(o);
+     views.clear();shop=previousStamp=previousJoints=pointer=last=null;
+     dirty=false;carry=rest=0;lastSent=-Infinity;signature='';
+   },
    input(command,camera,scene){
      if(!shop)return false;
      const {phase,x,y,id}=command;
@@ -187,7 +194,8 @@ export function textileController(root,catalog,items){
      }else return false;
      rest=0;return true;
    },
-   update(state,rig,authority,wall=performance.now()/1000,withSheet){
+   update(...args){return immediate(this.updateSteps(...args));},
+   *updateSteps(state,rig,authority,wall=performance.now()/1000,withSheet,shouldYield){
      const begin=performance.now();
      this.elapsedMs=0;this.profile=null;
      const saved=state.textiles;
@@ -229,21 +237,21 @@ export function textileController(root,catalog,items){
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
      if(this.trace)shop.trace=this.trace;
-     const solve=sceneSolver(pose);
+     const solve=sceneSolver(pose,shouldYield);
      let failed=false;
      const startPads=shop.lastPads;
      // Sample targets and their moving colliders at the same physical time.
      // A complete render-frame jump in the first catch-up step otherwise
      // concentrates all of the motion at one end of the sweep.
-     function tick(sheet=[],extra=[],sheetReset){
+     function* tick(sheet=[],extra=[],sheetReset){
        steps++;
        let result;
-       const together=(panels,colliders,seams,handles,options)=>{
-         result=solve(panels.concat(sheet),colliders,seams,handles.concat(extra),{...options,sweepBreak:reset||sheetReset});
+       function* together(panels,colliders,seams,handles,options){
+         result=yield* resultOf(solve(panels.concat(sheet),colliders,seams,handles.concat(extra),{...options,sweepBreak:reset||sheetReset}));
          return result;
        };
        const current={...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,steps/count),pads:interpolatePose(startPads,pose.pads,steps/count)};
-       const ok=shop.step(current,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
+       const ok=yield* shop.stepSteps(current,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
        carry-=H;
        if(stats){
          for(const [k,v] of Object.entries(shop.profile))stats[k]=(stats[k]||0)+v;
@@ -258,16 +266,19 @@ export function textileController(root,catalog,items){
      }
      if(withSheet){
        const combine=(meshes,colliders,seams,handles,options)=>{
-         if(steps<count&&!failed)return tick(meshes,handles,options?.sweepBreak);
+         if(steps<count&&!failed){
+           const next=tick(meshes,handles,options?.sweepBreak);
+           return shouldYield?next:immediate(next);
+         }
          return solve(meshes,colliders,seams,handles,options);
        };
        combine.wake=mesh=>{
          const box=sweptBounds(mesh,H);
          return shop.meshes.some(m=>box.intersectsBox(sweptBounds(m,H)));
        };
-       withSheet(combine);
+       yield* resultOf(withSheet(combine));
      }
-     while(steps<count&&!failed)tick();
+     while(steps<count&&!failed)yield* tick();
      shop.profile=undefined;
      previousStamp=failed?null:stamp;
      previousJoints=!failed&&pose.joints&&structuredClone(pose.joints);

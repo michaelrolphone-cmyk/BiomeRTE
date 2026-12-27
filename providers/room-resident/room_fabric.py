@@ -1,6 +1,6 @@
 """Native point-grip commands and measured bedding state. Rendering is the
 single physics authority; an elapsed animation never proves a successful grip."""
-import base64,binascii,math,json,re,struct
+import base64,binascii,math,json,re,struct,time
 from pathlib import Path
 from copy import deepcopy
 import grasp
@@ -73,12 +73,64 @@ def apply_sample(p,a=None):
         p['fabricOperation']=cmd;sample(p,cmd,p['progress'])
     elif hold and not p.get('grip'):
         at=hold['handPosition'];sample(p,dict(action='held',hand=hold['hand'],start=at,goal=at),1)
-def observe(s):
+def valid_material_clock(clock):
+    if not isinstance(clock,dict) or set(clock)!={'attemptedSteps','acceptedSteps','acceptedAt'}:return False
+    attempts,steps,at=clock['attemptedSteps'],clock['acceptedSteps'],clock['acceptedAt']
+    if type(attempts)!=int or type(steps)!=int or not 0<=steps<=attempts<2**53:return False
+    if not steps:return at is None
+    return type(at) in (int,float) and 0<at<2**53
+
+def valid_progress(q,old):
+    # One report may include several accepted intervals and end in a
+    # rollback. Only the accepted prefix can move the material boundary.
+    clock=q['materialClock']
+    if not valid_material_clock(clock) or 'dynamics' not in q:return False
+    accepted=q.get('mechanics',{}).get('accepted')
+    if type(accepted)!=bool:return False
+    if q.get('settled') and (not accepted or q.get('grip') or q.get('viewerHolding')):return False
+    prior=old.get('materialClock') or {}
+    attempted=clock['attemptedSteps']-prior.get('attemptedSteps',0)
+    advanced=clock['acceptedSteps']-prior.get('acceptedSteps',0)
+    if attempted<=0 or not 0<=advanced<=attempted:return False
+    if accepted and not advanced or not accepted and advanced==attempted:return False
+    if not advanced:
+        if clock['acceptedAt']!=prior.get('acceptedAt'):return False
+        if old.get('dynamics') and any(q[k]!=old[k] for k in ('dynamics','positions','previous')):return False
+    return True
+
+def material_observation(clock,settled,accepted,now):
+    """Wall age belongs to the solver sample, independent of the camera."""
+    at=clock['acceptedAt']
+    return dict(**clock,ageSeconds=now-at if at is not None and now>=at else None,
+                acceptedSeconds=clock['acceptedSteps']/45,
+                rejectedSteps=clock['attemptedSteps']-clock['acceptedSteps'],
+                settled=settled,lastAttemptAccepted=accepted)
+
+def material_status(s):
+    q=s.get('quiltSurface')
+    if not q:return 'awaiting rendered fabric'
+    if not q.get('mechanics'):
+        # A legacy grid cannot establish an accepted sequence or a time.
+        return 'last measured' if q.get('positions')!=q.get('previous') else 'measured'
+    if not q['mechanics'].get('accepted'):return 'last measured'
+    # An unchanged, settled sheet needs no touch or periodic proof of rest.
+    # A moving sheet can only be described at its own last sample.
+    unchanged=(q.get('settled') and q['revision']==s.get('roomRevision')
+               and q.get('physicalEpoch')==s.get('physicalEpoch')
+               and not (s.get('activity') or {}).get('fabricOperation'))
+    return 'measured' if unchanged else 'last measured'
+
+def observe(s,now=None):
     q=s.get('quiltSurface')
     if not q:return {'status':'awaiting rendered fabric'}
     uv=[[0,0],[1,0],[.5,.5],[0,1],[1,1]]
-    result=dict(status='measured',materialAxes='u across quilt, v from head edge to foot/fringe; room positions in metres',landmarks=[dict(uv=p,xyz=surface_point(s,p)) for p in uv],
-                 contactNodes=q['contacts'],held=q.get('grip'),shapeSequence=q['seq'])
+    result=dict(status=material_status(s),materialAxes='u across quilt, v from head edge to foot/fringe; room positions in metres',landmarks=[dict(uv=p,xyz=surface_point(s,p)) for p in uv],
+                 contactNodes=q['contacts'],held=q.get('grip'),reportSequence=q['seq'])
+    clock=q.get('materialClock')
+    # A historical publication sequence is not an acceptance counter.
+    result['shapeSequence']=clock['acceptedSteps'] if clock else None
+    result['materialClock']=material_observation(clock,q.get('settled',False),q['mechanics']['accepted'],
+                                                 time.time() if now is None else now) if clock else None
     if q.get('mechanics'):
         result['mechanics']={**q['mechanics'],'provenance':'Authored quilt, assumed material. Reaction forces are solver estimates.'}
     if q.get('armGeometry'):
@@ -205,9 +257,16 @@ def receive(world,data):
     if q.get('hand') is not None and not numbers(q['hand'],3):return False
     old=s.get('quiltSurface') or {}
     if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
+    if 'materialClock' in q:
+        if q['seq']<=old.get('seq',-1) or not valid_progress(q,old):return False
+    elif 'materialClock' in old:
+        # Never overwrite a clocked checkpoint with a delayed legacy report.
+        return False
     import physical_state
     if not physical_state.capture(s,a,q):return False
     cmd=a.get('fabricOperation');out=q.get('outcome')
+    if q.get('mechanics',{}).get('accepted') is False and out in ('held','moved','released','carried'):
+        out='integration-rejected'
     prior=s.get('fabricHold') or {}
     retained=grip and all(prior.get(k)==grip[k] for k in ('hand','uv'))
     if grip and not retained and getattr(world,'native_contact',False):
@@ -221,7 +280,7 @@ def receive(world,data):
             out=problem
     # Only copy the validated schema, never arbitrary renderer fields into state.
     s['quiltSurface']={k:deepcopy(q[k]) for k in ('cols','rows','positions','previous','contacts','revision','operationId','seq','grip')}
-    for k in ('dynamics','mechanics','gripOffset'):
+    for k in ('dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch'):
         if k in q:s['quiltSurface'][k]=deepcopy(q[k])
     arms=q.get('armGeometry')
     if isinstance(arms,dict):

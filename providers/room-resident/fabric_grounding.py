@@ -5,7 +5,7 @@ import room_fabric
 import sensenova_spatial as sp
 def select(snapshot,goal,action,ground,target=None,field=None,hand=None):
     s=snapshot['geometryState'];q=s.get('quiltSurface')
-    origin='measured material' if q else 'authored starting pose (not yet measured)'
+    origin=room_fabric.material_status(s)+' material' if q else 'authored starting pose (not yet measured)'
     # The material view remains invertible even if an edge is folded behind itself.
     def panel(title,labels,project,marks,material=None):
         im,draw=sp._picture(snapshot['eye'],title)
@@ -56,14 +56,8 @@ def select(snapshot,goal,action,ground,target=None,field=None,hand=None):
             _,h=panel('Hand elevation','Current grip at centre. +/- 0.5 m. Up +Y.',lambda a:(.5+a[0]-x,.5+y-a[1]),marks)
             return [x+u-.5,y+.5-h,z+v-.5]
     if action=='grasp_fabric':
-        marks=[(p,n+': '+','.join(f'{v:.2f}' for v in room_fabric.surface_point(s,p))) for p,n in zip(uv,names)]
-        current=room_fabric.observe(s).get('armGeometry') or {}
-        if current.get('current'):
-            for side,arm in current['arms'].items():
-                for joint in ('Shoulder','Wrist'):
-                    sample=arm.get('nearestMaterialTo'+joint)
-                    if sample:marks.append((sample['uv'],side+' '+joint.lower()+': '+str(round(sample['distanceMm']))+'mm'))
-        return list(panel('Choose material point to pinch','Right = u; down = v toward fringe. XYZ metres; nearest arm points are measured distances, not limits.',lambda p:p,marks))
+        return list(panel('Choose material point to pinch','Right = u; down = v toward fringe. Labels are room XYZ metres.',lambda p:p,
+          [(p,n+': '+','.join(f'{v:.2f}' for v in room_fabric.surface_point(s,p))) for p,n in zip(uv,names)]))
     # Two continuous views rather than a fixed handful of destination slots.
     import grasp
     room=[((s['x'],0,s['z']),'resident')]

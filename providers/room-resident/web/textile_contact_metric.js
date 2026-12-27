@@ -115,6 +115,12 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
    for(let i=0;i<n;i++)x[i]=startX[i]+step*direction[i];
    return step;
  }
+ // Base coefficients, gradients and constraint identities are fixed only
+ // inside this invocation. Dual changes affect RHS. Penalty or membership
+ // changes also alter A and invalidate both cached objects. The solver
+ // callback receives a read-only matrix and a private RHS, as for Schur.
+ let priorRows,penalties,A,portable;
+ const assemblyMs=trace&&performance.now()-started;
  let iterations=0,remaining=Infinity;
  for(let sweep=0;sweep<sweeps;sweep++){
    // Solve the fixed-dual convex primal objective across changes of
@@ -122,18 +128,27 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
    // has converged or no positive merit descent remains.
    let previousStep=Infinity;
    for(;;){
+     const selecting=trace&&performance.now();
      active.length=0;for(let i=0;i<n;i++)rhs[i]=-linear[i];pre.set(diag);startX.set(x);
      for(const row of constraints){
        if(row.dual+row.rho*(row.depth-jdot(row,x))<=0)continue;
        active.push(row);const v=row.dual+row.rho*row.depth;
        for(let j=0;j<row.ids.length;j++){const k=row.ids[j],g=row.g[j];rhs[k]+=g*v;pre[k]+=row.rho*g*g;}
      }
-     const A=activeMatrix();
+     const selected=trace&&performance.now();
+     const reused=priorRows?.length===active.length&&active.every((r,i)=>r===priorRows[i]&&r.rho===penalties[i]);
+     if(!reused){
+       A=activeMatrix();priorRows=active.slice();penalties=active.map(r=>r.rho);portable=undefined;
+     }
+     const assembled=trace&&performance.now();
      // The native and portable paths consume the same active matrix.
      // Yielding only this numerical solve allows the authoritative
      // renderer to await host IPC without duplicating the integrator.
      const candidate=yield {matrix:A,rhs:rhs.slice()};
-     const F=candidate?{direct:candidate.solution??candidate}:factor(A);
+     const received=trace&&performance.now(),factorReused=!candidate&&portable!==undefined;
+     if(!candidate&&!factorReused)portable=factor(A);
+     const F=candidate?{direct:candidate.solution??candidate}:portable;
+     const factored=trace&&performance.now();
      let rz=0;
      if(F?.direct){
        if(F.direct.length!==n||F.direct.some(v=>!Number.isFinite(v)))throw RangeError('Invalid direct contact solution');
@@ -153,8 +168,12 @@ export function* implicitContactMetricSteps(metrics,rows,sweeps,tolerance=1e-8,t
        const beta=next/rz;for(let k=0;k<n;k++)p[k]=z[k]+beta*p[k];rz=next;
      }
      }
+     const solved=trace&&performance.now();
      const step=meritStep(),moved=Math.sqrt(dot(direction,direction))*step;
-     trace?.({phase:"primal",sweep,active:active.length,iterations,preconditioner:!!F,step,moved,residual:rz,elapsedMs:performance.now()-started});
+     trace?.({phase:"primal",sweep,reused,factorReused,assemblyMs,
+       activeSetMs:selected-selecting,activeAssemblyMs:assembled-selected,dispatchMs:received-assembled,
+       factorMs:factored-received,solveMs:solved-factored,lineSearchMs:performance.now()-solved,
+       active:active.length,iterations,preconditioner:!!F,step,moved,residual:rz,elapsedMs:performance.now()-started});
      if(!(moved>tolerance)||moved>=previousStep&&step<=Math.sqrt(Number.EPSILON))break;
      previousStep=moved;
    }

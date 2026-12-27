@@ -274,12 +274,22 @@ def receive(world,data,now,clock):
         # requested controls also match. An old reply must not replace it.
         trial=dict(a)
         if not physical_state.capture(s,trial,data,record=record):return False
+        if 'quilt' in surfaces:
+            # The high-rate skin packet may lead (or trail) the persisted
+            # quilt receipt. Never stamp it with that other packet's clock.
+            # Keep time counters outside the learner's physical features.
+            import room_fabric
+            for row in data['textileSurfaces']:
+                if not isinstance(row,dict) or row.get('id')!='quilt':continue
+                if room_fabric.valid_material_clock(row.get('materialClock')):
+                    record['quiltMeasurement']=dict(clock=dict(row['materialClock']),
+                        settled=row.get('settled') is True,epoch=s.get('physicalEpoch'))
         quilt=s.get('quiltSurface') or {}
         if (a.get('id') and quilt.get('operationId')==a['id'] and quilt.get('revision')==s['roomRevision']
                 and quilt.get('mechanics',{}).get('accepted') is True):
             # A separate, validated solver stream. Do not call its sequence a
             # synchronous skin sample or infer slip when there was no grip.
-            record['beddingContact']=dict(sequence=quilt['seq'],accepted=True,
+            record['beddingContact']=dict(sequence=quilt.get('materialClock',{}).get('acceptedSteps',quilt['seq']),accepted=True,
                 center=quilt.get('center'),grip=deepcopy(quilt.get('grip')),
                 handSlipM=quilt['mechanics'].get('handSlipM') if quilt.get('grip') else None,
                 alignment='latest accepted sample for this operation')
@@ -320,7 +330,14 @@ def receive(world,data,now,clock):
 def observed(world,now):
     s=world.s;record=getattr(world,"articulation_observation",None)
     if record and record["revision"]==s.get("roomRevision") and record["actionId"]==(s.get("activity") or {}).get("id",""):
-        return dict(deepcopy(record),ageSeconds=max(0,now-record["observedAt"]))
+        reading=dict(deepcopy(record),ageSeconds=max(0,now-record["observedAt"]))
+        measurement=reading.get('quiltMeasurement')
+        if measurement:
+            latest=(s.get('quiltSurface') or {}).get('materialClock',{})
+            if (measurement['epoch']!=s.get('physicalEpoch') or
+                    latest.get('attemptedSteps',0)>measurement['clock']['attemptedSteps']):
+                measurement['settled']=False
+        return reading
     previous=s.get("lastArticulation")
     if previous:return dict(status="last measured operation",receipt=deepcopy(previous))
     return dict(status="awaiting actual rig observation")
@@ -372,7 +389,7 @@ def model_view(read):
        parts={part:[r['object'],round(r['clearance']*10000),round(r['radius']*10000),
                     [[x['object'],round(x['clearance']*10000)] for x in r['contacts']]]
                     for part,r in environment.get('parts',{}).items()},unknown=environment.get('unknown',[]))
-    return dict(status=read['status'],observedAt=read['observedAt'],ageSeconds=read.get('ageSeconds'),
+    result=dict(status=read['status'],observedAt=read['observedAt'],ageSeconds=read.get('ageSeconds'),
       posture=read['posture'],frameUnits='world position mm; quaternion xyzw scaled by 10000 (divide to recover unit quaternion)',
       skeletonColumns=['worldXYZmm','worldQuaternionX10000','localQuaternionX10000'],skeleton=skeleton,
       jointRangeColumns=['axis','currentOffsetCentiDegrees','nativeControlMinCentiDegrees','nativeControlMaxCentiDegrees','remainingDeltaMinCentiDegrees','remainingDeltaMaxCentiDegrees'],
@@ -385,6 +402,20 @@ def model_view(read):
       support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))
+    surfaces=read.get('textileContact',{}).get('surfaces',{})
+    if 'quilt' in surfaces:
+        import room_fabric
+        row=dict(surfaces['quilt'],status='last measured')
+        measurement=read.get('quiltMeasurement')
+        if measurement:
+            clock=measurement['clock']
+            accepted=row.get('accepted') is not False and clock['acceptedSteps']>0
+            settled=accepted and measurement['settled']
+            now=read['observedAt']+(read.get('ageSeconds') or 0)
+            row['materialClock']=room_fabric.material_observation(clock,settled,accepted,now)
+            if settled:row['status']='measured'
+        result['textileSurfaces']=dict(surfaces,quilt=row)
+    return result
 
 def measurement_effect(read):
     if not isinstance(read,dict) or not read:return dict(status='unavailable')

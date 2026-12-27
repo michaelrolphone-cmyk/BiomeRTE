@@ -6,7 +6,10 @@ const wrap=x=>x-2*Math.PI*Math.round(x/(2*Math.PI));
 
 // Elastic branch in parallel with a relaxing branch, including the
 // off-diagonal terms. Both the stress and tangent derive from the energy.
-export function responseAt(r,e,q=zeros(),out={stress:zeros(),diagonal:zeros()}){
+// Scratch callers may request only the energy or only the derivatives.
+// Other fields in their reusable output buffer then remain untouched.
+export function responseAt(r,e,q=zeros(),out={stress:zeros(),diagonal:zeros()},fields='all'){
+ const needEnergy=fields!=='derivatives',needDerivatives=fields!=='energy';
  const C=r.membrane,f=r.relaxationFraction;
  let energy=0;
  for(let i=0;i<3;i++){
@@ -14,9 +17,11 @@ export function responseAt(r,e,q=zeros(),out={stress:zeros(),diagonal:zeros()}){
    const a=x<0?k*r.compression[i]:k,b=y<0?k*r.compression[i]:k;
    const j=(i+1)%3,l=(i+2)%3;
    const t=C[i][j]*e[j]+C[i][l]*e[l],u=C[i][j]*q[j]+C[i][l]*q[l];
-   out.stress[i]=(1-f)*x*(a+h*x*x)+f*y*(b+h*y*y)+t-f*u;
-   out.diagonal[i]=(1-f)*(a+3*h*x*x)+f*(b+3*h*y*y);
-   energy+=.5*((1-f)*x*(a*x+.5*h*x*x*x+t)+f*y*(b*y+.5*h*y*y*y+t-u));
+   if(needDerivatives){
+     out.stress[i]=(1-f)*x*(a+h*x*x)+f*y*(b+h*y*y)+t-f*u;
+     out.diagonal[i]=(1-f)*(a+3*h*x*x)+f*(b+3*h*y*y);
+   }
+   if(needEnergy)energy+=.5*((1-f)*x*(a*x+.5*h*x*x*x+t)+f*y*(b*y+.5*h*y*y*y+t-u));
    // For cyclic tensile data q is the peak since zero extension. The
    // return curve joins the virgin curve continuously at q. The energy
    // reduction saturates above q, keeping virgin loading forces intact.
@@ -25,24 +30,28 @@ export function responseAt(r,e,q=zeros(),out={stress:zeros(),diagonal:zeros()}){
    const loss=r.tensileSoftening?.[i];
    if(loss&&x>0&&q[i]>0){
      const z=Math.min(x,q[i]),z2=z*z,ratio=(z/q[i])**3;
-     energy-=loss*z2*(k*.5+h*z2*.25-ratio*(k/5+h*z2/7));
-     if(x<q[i]){
+     if(needEnergy)energy-=loss*z2*(k*.5+h*z2*.25-ratio*(k/5+h*z2/7));
+     if(needDerivatives&&x<q[i]){
        out.stress[i]-=loss*x*(k+h*z2)*(1-ratio);
        out.diagonal[i]-=loss*((k+3*h*z2)*(1-ratio)-3*ratio*(k+h*z2));
      }
    }
  }
- out.energy=energy;return out;
+ if(needEnergy)out.energy=energy;
+ return out;
 }
 
 // F = Ds Dm^-1. Shape gradients sum to zero even on newly split faces.
 function frame(t,p,e){
- const [i,j,k]=t.face,A=p[i],B=p[j],D=p[k],U=t.U,W=t.W;
- U.subVectors(B,A).multiplyScalar(t.u[1]);
- W.subVectors(D,A);U.addScaledVector(W,t.u[2]);
- W.multiplyScalar(t.v[2]).addScaledVector(B,t.v[1]).addScaledVector(A,-t.v[1]);
- const du=U.length(),dv=W.length();
- e[0]=du-1;e[1]=dv-1;e[2]=U.dot(W);
+ // Retain the exact order of the affine sums, including the separate
+ // B and A terms in W. Reassociating them can change an adaptive trial.
+ const {face,u,v,U,W}=t,A=p[face[0]],B=p[face[1]],D=p[face[2]];
+ const dx=D.x-A.x,dy=D.y-A.y,dz=D.z-A.z;
+ const ux=(B.x-A.x)*u[1]+dx*u[2],uy=(B.y-A.y)*u[1]+dy*u[2],uz=(B.z-A.z)*u[1]+dz*u[2];
+ const wx=dx*v[2]+B.x*v[1]+A.x*(-v[1]),wy=dy*v[2]+B.y*v[1]+A.y*(-v[1]),wz=dz*v[2]+B.z*v[1]+A.z*(-v[1]);
+ U.set(ux,uy,uz);W.set(wx,wy,wz);
+ const du=Math.sqrt(ux*ux+uy*uy+uz*uz),dv=Math.sqrt(wx*wx+wy*wy+wz*wz);
+ e[0]=du-1;e[1]=dv-1;e[2]=ux*wx+uy*wy+uz*wz;
  if(du<1e-12||dv<1e-12)return false;
  t.iu=1/du;t.iv=1/dv;return true;
 }
@@ -130,9 +139,9 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  const meanCellArea=2*tris.reduce((a,t)=>a+t.A,0)/tris.length;
  const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
  const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
-   grad:[triple(),triple(),triple()],stress:zeros(),diagonal:zeros(),rhs:zeros(),K:new Float64Array(9),
-   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
- for(const h of bends)h.rest=m.referenceP?(angle(shell,h,m.referenceP,false)??0):0;
+   grad:triple(),stress:zeros(),diagonal:zeros(),rhs:zeros(),
+   hingeGrad:[V(),V(),V(),V()],side:V(),side2:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
+ for(const h of bends)h.rest=m.referenceP?(angle(h,m.referenceP)??0):0;
  return shell;
 }
 
@@ -149,41 +158,46 @@ function localImplicitObjective(s,t,nodes,dt){
    let viscous=0;
    for(let i=0;i<3;i++)for(let j=0;j<3;j++)
      viscous+=(e[i]-q.start[i])*C[i][j]*(e[j]-q.start[j]);
-   energy+=q.A*(responseAt(r,e,q.q,s.lineResponse).energy+.5*r.viscosity/dt*viscous);
+   energy+=q.A*(responseAt(r,e,q.q,s.lineResponse,'energy').energy+.5*r.viscosity/dt*viscous);
  }
- for(const h of t.energyHinges){const theta=angle(s,h,m.p,false);if(theta==null)return Infinity;const x=wrap(theta-h.rest),y=wrap(theta-h.start);energy+=.5*h.k*(x*x+r.viscosity/dt*y*y);}
+ for(const h of t.energyHinges){const theta=angle(h,m.p);if(theta==null)return Infinity;const x=wrap(theta-h.rest),y=wrap(theta-h.start);energy+=.5*h.k*(x*x+r.viscosity/dt*y*y);}
  energy*=dt*dt;
  for(const i of nodes)if(inv[i])energy+=.5*m.p[i].distanceToSquared(predicted[i])/inv[i];
  return energy;
 }
 function membrane(s,t,dt){
- const {r,inv,grad,K,rhs}=s,{face,e,start,lambda,u,v,U,W}=t,p=s.m.p;
+ const {r,inv,grad,rhs}=s,{face,e,start,lambda,u,v,U,W}=t,p=s.m.p;
  if(!frame(t,p,e))return;
  const C=r.membrane,rate=r.viscosity/dt,scale=t.A*dt*dt;
- responseAt(r,e,t.q,s);
+ // Sweeps need stress and tangent only. Energy is evaluated separately
+ // at the actual work tests, line searches and observation boundaries.
+ responseAt(r,e,t.q,s,'derivatives');
  // Block XPBD Newton increment for lambda + A dt² stress(e) = 0.
  // Include the Kelvin-Voigt rate in both the residual and tangent.
  let aa=0,bb=0,cc=0,ab=0,ac=0,bc=0;
  for(let i=0;i<3;i++){
-   const [a,b,c]=grad[i],mass=inv[face[i]];
-   a.copy(U).multiplyScalar(u[i]*t.iu);b.copy(W).multiplyScalar(v[i]*t.iv);
-   c.copy(U).multiplyScalar(v[i]).addScaledVector(W,u[i]);
-   aa+=mass*a.lengthSq();bb+=mass*b.lengthSq();cc+=mass*c.lengthSq();
-   ab+=mass*a.dot(b);ac+=mass*a.dot(c);bc+=mass*b.dot(c);
-   let viscous=0;
-   for(let j=0;j<3;j++){
-     viscous+=C[i][j]*(e[j]-start[j]);
-     K[3*i+j]=scale*((i===j?s.diagonal[i]:C[i][j])+rate*C[i][j]);
-   }
+   const mass=inv[face[i]],ui=u[i],vi=v[i],du=ui*t.iu,dv=vi*t.iv;
+   const ax=U.x*du,ay=U.y*du,az=U.z*du;
+   const bx=W.x*dv,by=W.y*dv,bz=W.z*dv;
+   const cx=U.x*vi+W.x*ui,cy=U.y*vi+W.y*ui,cz=U.z*vi+W.z*ui;
+   aa+=mass*(ax*ax+ay*ay+az*az);bb+=mass*(bx*bx+by*by+bz*bz);cc+=mass*(cx*cx+cy*cy+cz*cz);
+   ab+=mass*(ax*bx+ay*by+az*bz);ac+=mass*(ax*cx+ay*cy+az*cz);bc+=mass*(bx*cx+by*cy+bz*cz);
+   const row=C[i];
+   // Retain the initial +0 and left-to-right reduction, including signed zero.
+   const viscous=0+row[0]*(e[0]-start[0])+row[1]*(e[1]-start[1])+row[2]*(e[2]-start[2]);
    rhs[i]=-lambda[i]-scale*(s.stress[i]+rate*viscous);
  }
+ // Only the upper triangle enters the symmetric solve.
+ const k00=scale*(s.diagonal[0]+rate*C[0][0]),k01=scale*(C[0][1]+rate*C[0][1]),k02=scale*(C[0][2]+rate*C[0][2]);
+ const k11=scale*(s.diagonal[1]+rate*C[1][1]),k12=scale*(C[1][2]+rate*C[1][2]);
+ const k22=scale*(s.diagonal[2]+rate*C[2][2]);
  // Solve the symmetric system (K^-1 + J M^-1 J^T) dλ = K^-1 rhs.
  // Forming the non-symmetric product K J M^-1 J^T and using a
  // determinant loses significant digits on narrow cut triangles.
- const A=K[4]*K[8]-K[5]*K[5],B=K[2]*K[5]-K[1]*K[8],C02=K[1]*K[5]-K[2]*K[4];
- const mult=1/(K[0]*A+K[1]*B+K[2]*C02);
- const a=A*mult,b=B*mult,c=C02*mult,d=(K[0]*K[8]-K[2]*K[2])*mult,
-       g=(K[1]*K[2]-K[0]*K[5])*mult,l=(K[0]*K[4]-K[1]*K[1])*mult;
+ const A=k11*k22-k12*k12,B=k02*k12-k01*k22,C02=k01*k12-k02*k11;
+ const mult=1/(k00*A+k01*B+k02*C02);
+ const a=A*mult,b=B*mult,c=C02*mult,d=(k00*k22-k02*k02)*mult,
+       g=(k01*k02-k00*k12)*mult,l=(k00*k11-k01*k01)*mult;
  const h0=Math.sqrt(aa+a),h10=(ab+b)/h0,h20=(ac+c)/h0;
  const h1=Math.sqrt(bb+d-h10*h10),h21=(bc+g-h10*h20)/h1;
  const h2=Math.sqrt(cc+l-h20*h20-h21*h21);
@@ -196,13 +210,19 @@ function membrane(s,t,dt){
  // lengths ceases to be reliable when a basis vector rotates through
  // a large angle. Reduce the entire Newton increment (including its
  // multiplier) together, preserving the nodal impulse balance.
- const du=s.side.set(0,0,0),dv=s.side2.set(0,0,0);
+ // Recomputing the local basis products saves nine gradient vector
+ // writes and reads. Preserve the order of every product.
+ let ux=0,uy=0,uz=0,vx=0,vy=0,vz=0;
  for(let i=0;i<3;i++){
-   const [gu,gv,gs]=grad[i],w=inv[face[i]];
-   gu.multiplyScalar(x).addScaledVector(gv,y).addScaledVector(gs,z).multiplyScalar(w);
-   du.addScaledVector(gu,u[i]);dv.addScaledVector(gu,v[i]);
+   const ui=u[i],vi=v[i],a=ui*t.iu,b=vi*t.iv,w=inv[face[i]];
+   const dx=(U.x*a*x+W.x*b*y+(U.x*vi+W.x*ui)*z)*w;
+   const dy=(U.y*a*x+W.y*b*y+(U.y*vi+W.y*ui)*z)*w;
+   const dz=(U.z*a*x+W.z*b*y+(U.z*vi+W.z*ui)*z)*w;
+   grad[i].set(dx,dy,dz);
+   ux+=dx*ui;uy+=dy*ui;uz+=dz*ui;
+   vx+=dx*vi;vy+=dy*vi;vz+=dz*vi;
  }
- const size=Math.max(du.lengthSq(),dv.lengthSq());
+ const size=Math.max(ux*ux+uy*uy+uz*uz,vx*vx+vy*vy+vz*vz);
  const radius=.5*Math.max(1,e[0]+1,e[1]+1);
  let fraction=size>radius*radius?radius/Math.sqrt(size):1;
  if(!s.coupled){
@@ -210,7 +230,7 @@ function membrane(s,t,dt){
    if(s.projected)s.beginTrial?.();
    for(let i=0;i<3;i++){
      if(s.projected)s.projectStart.copy(p[face[i]]);
-     p[face[i]].addScaledVector(grad[i][0],fraction);
+     p[face[i]].addScaledVector(grad[i],fraction);
      if(s.projected)s.projectTrial?.(p[face[i]],s.projectStart,face[i]);
    }
    if(s.projected)s.acceptTrial?.();return;
@@ -218,12 +238,13 @@ function membrane(s,t,dt){
  // Apply the existing relative basis trust criterion to the actual
  // neighboring material gradients. This does not cap strain or travel;
  // it globalizes the nonlinear numerical increment at shared vertices.
+ const du=s.side,dv=s.side2;
  for(const {q,u,v} of t.coupled){
    frame(q,p,s.trustE);
    const adjacentRadius=.5*Math.max(1,s.trustE[0]+1,s.trustE[1]+1);
    du.set(0,0,0);dv.set(0,0,0);
    for(let i=0;i<3;i++){
-     du.addScaledVector(grad[i][0],u[i]);dv.addScaledVector(grad[i][0],v[i]);
+     du.addScaledVector(grad[i],u[i]);dv.addScaledVector(grad[i],v[i]);
    }
    const adjacentSize=Math.max(du.lengthSq(),dv.lengthSq());
    if(adjacentSize*fraction*fraction>adjacentRadius*adjacentRadius)
@@ -238,7 +259,7 @@ function membrane(s,t,dt){
  let accepted=false;
  while(fraction>Number.EPSILON){
    s.beginTrial?.();
-   for(let i=0;i<3;i++){p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i][0],fraction);s.projectTrial?.(p[face[i]],s.lineStart[i],face[i]);}
+   for(let i=0;i<3;i++){p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i],fraction);s.projectTrial?.(p[face[i]],s.lineStart[i],face[i]);}
    const after=localImplicitObjective(s,t,face,dt);
    if(s.profile)s.profile.membraneLineEvaluations=(s.profile.membraneLineEvaluations??0)+1;
    if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
@@ -249,25 +270,38 @@ function membrane(s,t,dt){
  lambda[0]+=x*fraction;lambda[1]+=y*fraction;lambda[2]+=z*fraction;
 }
 
-function angle(s,h,p,derivatives){
- const {axis,side,side2,na,nb,cross}=s;
- const A=p[h.a];axis.subVectors(p[h.b],A);
- const len=axis.length();if(len<1e-12)return null;
- axis.multiplyScalar(1/len);side.subVectors(p[h.c],A);side2.subVectors(p[h.d],A);
- na.crossVectors(axis,side);nb.crossVectors(side2,axis);
- const u=na.length(),v=nb.length();if(Math.min(u,v)<1e-12)return null;
- const theta=Math.atan2(axis.dot(cross.crossVectors(na,nb)),na.dot(nb));
- if(derivatives){
-   na.multiplyScalar(-1/(u*u));nb.multiplyScalar(-1/(v*v));
-   const x=side.dot(axis)/len,y=side2.dot(axis)/len;
-   s.ga.copy(na).multiplyScalar(x-1).addScaledVector(nb,y-1);
-   s.gb.copy(na).multiplyScalar(-x).addScaledVector(nb,-y);
+function angle(h,p,grad){
+ // Keep the hinge frame in local scalars. Store the four gradients
+ // only when a correction uses them.
+ const A=p[h.a],B=p[h.b],C=p[h.c],D=p[h.d];
+ const x=B.x-A.x,y=B.y-A.y,z=B.z-A.z;
+ const len=Math.sqrt(x*x+y*y+z*z);if(len<1e-12)return null;
+ const inv=1/len,ax=x*inv,ay=y*inv,az=z*inv;
+ const cx=C.x-A.x,cy=C.y-A.y,cz=C.z-A.z;
+ const dx=D.x-A.x,dy=D.y-A.y,dz=D.z-A.z;
+ const nx=ay*cz-az*cy,ny=az*cx-ax*cz,nz=ax*cy-ay*cx;
+ const mx=dy*az-dz*ay,my=dz*ax-dx*az,mz=dx*ay-dy*ax;
+ const u=Math.sqrt(nx*nx+ny*ny+nz*nz),v=Math.sqrt(mx*mx+my*my+mz*mz);
+ if(Math.min(u,v)<1e-12)return null;
+ const sin=ax*(ny*mz-nz*my)+ay*(nz*mx-nx*mz)+az*(nx*my-ny*mx);
+ const theta=Math.atan2(sin,nx*mx+ny*my+nz*mz);
+ if(grad){
+   const na=grad[2].set(nx,ny,nz).multiplyScalar(-1/(u*u));
+   const nb=grad[3].set(mx,my,mz).multiplyScalar(-1/(v*v));
+   const a=(cx*ax+cy*ay+cz*az)/len,b=(dx*ax+dy*ay+dz*az)/len;
+   grad[0].copy(na).multiplyScalar(a-1).addScaledVector(nb,b-1);
+   grad[1].copy(na).multiplyScalar(-a).addScaledVector(nb,-b);
  }
  return theta;
 }
+function projectHinge(s,p,i,direction,delta){
+ s.projectStart.copy(p[i]);p[i].addScaledVector(direction,delta);
+ s.projectTrial?.(p[i],s.projectStart,i);
+}
 function bend(s,h,dt){
- const {m:{p},inv,ga,gb,na,nb}=s,{a,b,c,d}=h;
- const theta=angle(s,h,p,true);if(theta===null)return;
+ const {m:{p},inv,hingeGrad:g}=s,{a,b,c,d}=h;
+ const ga=g[0],gb=g[1],na=g[2],nb=g[3];
+ const theta=angle(h,p,g);if(theta===null)return;
  const w=inv[a]*ga.lengthSq()+inv[b]*gb.lengthSq()+inv[c]*na.lengthSq()+inv[d]*nb.lengthSq();
  const scale=dt*dt*h.k,rate=s.r.viscosity/dt;
  const dl=-(h.lambda+scale*(wrap(theta-h.rest)+rate*wrap(theta-h.start)))/(1+scale*(1+rate)*w);
@@ -278,9 +312,8 @@ function bend(s,h,dt){
      // scratch values; apply the same native increment and actual
      // nonpenetration together on this qualified metric.
      s.beginTrial?.();
-     for(const [i,direction] of [[a,ga],[b,gb],[c,na],[d,nb]]){
-       s.projectStart.copy(p[i]);p[i].addScaledVector(direction,dl*inv[i]);s.projectTrial?.(p[i],s.projectStart,i);
-     }
+     projectHinge(s,p,a,ga,dl*inv[a]);projectHinge(s,p,b,gb,dl*inv[b]);
+     projectHinge(s,p,c,na,dl*inv[c]);projectHinge(s,p,d,nb,dl*inv[d]);
      s.acceptTrial?.();
    }else{
      p[a].addScaledVector(ga,dl*inv[a]);p[b].addScaledVector(gb,dl*inv[b]);
@@ -294,7 +327,7 @@ function bend(s,h,dt){
  const nodes=h.nodes;
  for(let i=0;i<4;i++){
    s.lineStart[i].copy(p[nodes[i]]);
-   s.lineDelta[i].copy([ga,gb,na,nb][i]).multiplyScalar(dl*inv[nodes[i]]);
+   s.lineDelta[i].copy(g[i]).multiplyScalar(dl*inv[nodes[i]]);
  }
  const before=localImplicitObjective(s,h,nodes,dt);
  if(s.profile)s.profile.bendingLocalSolves=(s.profile.bendingLocalSolves??0)+1;
@@ -341,10 +374,10 @@ export function predictBending(s,dt,links,stiffness){
  }
  for(let i=0;i<n;i++)diag[3*i]=diag[3*i+1]=diag[3*i+2]=mass[i];
  for(const h of bends){
-   const theta=angle(s,h,m.prev,true);
+   const theta=angle(h,m.prev,s.hingeGrad);
    if(theta===null)return;
    const w=(h.g??=new Float64Array(12)),idx=(h.idx??=[3*h.a,3*h.b,3*h.c,3*h.d]);
-   s.ga.toArray(w,0);s.gb.toArray(w,3);s.na.toArray(w,6);s.nb.toArray(w,9);
+   for(let i=0;i<4;i++)s.hingeGrad[i].toArray(w,3*i);
    h.scale=dt*dt*h.k*(1+rate);
    h.impulse=-dt*dt*h.k*wrap(theta-h.rest);
    let k=0;
@@ -400,12 +433,18 @@ export function predictBending(s,dt,links,stiffness){
 // contact metric, not a new constitutive law or a penalty spring in cloth.
 export function implicitContactMetric(s,dt,{gradient=false}={}){
  const {m,r,inv}=s,C=r.membrane,rate=r.viscosity/dt,dt2=dt*dt,
-   mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),axes=triple(),rho={stress:zeros(),diagonal:zeros()};
+   mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),rho={stress:zeros(),diagonal:zeros()};
  for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ // Each emitted term owns its numeric rows. Reuse the source vectors
+ // immediately after copying them, even across a suspended native solve.
+ const basis=[triple(),triple(),triple()],hinge=s.hingeGrad.map(g=>[g]);
  function term(nodes,grads,tangent,stress){
    const idx=[],G=[];
    for(let j=0;j<nodes.length;j++)if(inv[nodes[j]])for(let axis=0;axis<3;axis++){
-     idx.push(3*nodes[j]+axis);G.push(grads[j].map(v=>v.getComponent(axis)));if(G0&&stress)for(let u=0;u<stress.length;u++)G0[idx.at(-1)]+=G.at(-1)[u]*stress[u];
+     const k=3*nodes[j]+axis,g=grads[j];
+     const row=g.length===1?[g[0].getComponent(axis)]:[g[0].getComponent(axis),g[1].getComponent(axis),g[2].getComponent(axis)];
+     idx.push(k);G.push(row);
+     if(G0&&stress)for(let u=0;u<stress.length;u++)G0[k]+=row[u]*stress[u];
    }
    if(!idx.length)return;
    for(let j=0;j<idx.length;j++){
@@ -416,16 +455,18 @@ export function implicitContactMetric(s,dt,{gradient=false}={}){
  }
  for(const t of s.tris){
    if(!frame(t,m.p,e))continue;
-   responseAt(r,e,t.q,rho);
-   const grads=[];
+   responseAt(r,e,t.q,rho,'derivatives');
    for(let j=0;j<3;j++){
-     const [a,b,c]=axes;a.copy(t.U).multiplyScalar(t.u[j]*t.iu);b.copy(t.W).multiplyScalar(t.v[j]*t.iv);c.copy(t.U).multiplyScalar(t.v[j]).addScaledVector(t.W,t.u[j]);grads.push(axes.map(v=>v.clone()));
+     const [a,b,c]=basis[j];
+     a.copy(t.U).multiplyScalar(t.u[j]*t.iu);
+     b.copy(t.W).multiplyScalar(t.v[j]*t.iv);
+     c.copy(t.U).multiplyScalar(t.v[j]).addScaledVector(t.W,t.u[j]);
    }
-   term(t.face,grads,C.map((row,u)=>row.map((v,j)=>dt2*t.A*((u===j?rho.diagonal[u]:v)+rate*v))),G0?rho.stress.map((v,u)=>dt2*t.A*(v+rate*C[u].reduce((sum,c,j)=>sum+c*(e[j]-t.start[j]),0))):null);
+   term(t.face,basis,C.map((row,u)=>row.map((v,j)=>dt2*t.A*((u===j?rho.diagonal[u]:v)+rate*v))),G0?rho.stress.map((v,u)=>dt2*t.A*(v+rate*C[u].reduce((sum,c,j)=>sum+c*(e[j]-t.start[j]),0))):null);
  }
  for(const h of s.bends){
-   const theta=angle(s,h,m.p,true);if(theta==null)continue;
-   term([h.a,h.b,h.c,h.d],[[s.ga.clone()],[s.gb.clone()],[s.na.clone()],[s.nb.clone()]],[[dt2*h.k*(1+rate)]],G0?[dt2*h.k*(wrap(theta-h.rest)+rate*wrap(theta-h.start))]:null);
+   const theta=angle(h,m.p,s.hingeGrad);if(theta==null)continue;
+   term([h.a,h.b,h.c,h.d],hinge,[[dt2*h.k*(1+rate)]],G0?[dt2*h.k*(wrap(theta-h.rest)+rate*wrap(theta-h.start))]:null);
  }
  return {mass,diag,terms,gradient:G0};
 }
@@ -441,7 +482,7 @@ export function beginShell(s,dt){
  s.pass=0;
  if(s.coupled)for(let i=0;i<s.m.p.length;i++)s.predicted[i].copy(s.m.p[i]);
  for(const t of s.tris){t.lambda.fill(0);frame(t,s.m.prev,t.start);}
- for(const h of s.bends){h.lambda=0;h.start=angle(s,h,s.m.prev,false)??0;}
+ for(const h of s.bends){h.lambda=0;h.start=angle(h,s.m.prev)??0;}
 }
 export function solveShell(s,dt,profile){
  s.profile=profile;
@@ -479,9 +520,9 @@ export function endShell(s,dt){
 export function shellEnergy(s,dt){
  let membraneJ=0,bendingJ=0,kineticJ=0,gravityJ=0;
  for(const t of s.tris){
-   frame(t,s.m.p,t.e);membraneJ+=t.A*responseAt(s.r,t.e,t.q,s).energy;
+   frame(t,s.m.p,t.e);membraneJ+=t.A*responseAt(s.r,t.e,t.q,s,'energy').energy;
  }
- for(const h of s.bends)bendingJ+=.5*h.k*wrap((angle(s,h,s.m.p,false)??0)-h.rest)**2;
+ for(const h of s.bends)bendingJ+=.5*h.k*wrap((angle(h,s.m.p)??0)-h.rest)**2;
  for(let i=0;i<s.inv.length;i++)if(s.inv[i]){
    kineticJ+=.5*s.m.p[i].distanceToSquared(s.m.prev[i])/(s.inv[i]*dt*dt);
    gravityJ+=9.81*s.m.p[i].y/s.inv[i];

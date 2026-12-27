@@ -2,7 +2,6 @@
 from copy import deepcopy
 import hashlib,json,math,threading,time,uuid
 import resident_interface as interface
-import procedural_memory
 import resident_sleep
 import sensenova_provider as sp
 import remote_sensenova as remote
@@ -36,7 +35,7 @@ def facts(world,now,measured=None):
         placement[key]={"name":name,"position":list(position),"support":next((other for other in grasp.OBJECTS if other!=key and grasp._supports(s,other,key)),None)}
     if 'quilt' in placement:
         import room_fabric
-        placement['quilt']['fabric']=room_fabric.observe(s)
+        placement['quilt']['fabric']=room_fabric.observe(s,now)
     if s.get('textiles'):
         import textiles
         placement['textiles']=textiles.observe(s)
@@ -86,15 +85,7 @@ def capture(service,now=None):
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available),"nativeMotionModels":articulation.learned_catalog(world.s)}
         return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
                 "nativeObservation":{k:observed[k] for k in ("lipRig","toolContactSurfaces") if k in observed},
-                "geometryState":deepcopy({k:v for k,v in world.s.items() if k not in ("motorSkills","motionRig")})}
-
-def recall(world,snapshot,goal):
-    if not snapshot or 'learned_motion' not in snapshot.get('available',{}):
-        return
-    with world.lock:
-        procedural_memory.include_matches(world.s,snapshot['available'],goal)
-        snapshot['telemetry']['proceduralMemory']=procedural_memory.context(world.s,goal,2304)
-
+                "geometryState":deepcopy(world.s)}
 
 def _option(value,description):
     key="a_"+hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
@@ -319,7 +310,6 @@ def run(service,key,provider):
     try:
         provider=resident_sleep.ManualProvider(service,provider)
         row=status(world,key);snapshot=capture(service)
-        recall(world,snapshot,row['command'])
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
             snapshot["telemetry"]["previousManualEffect"]={k:deepcopy(prior.get(k)) for k in ("selected","actualResult","changes","outcome","meaning","placementFeedback")}
@@ -344,7 +334,7 @@ def run(service,key,provider):
             if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
             available=world.choices(time.time(),room_only=True)
-            if not procedural_memory.offered(world.s,available,operation):
+            if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Native action no longer available.")
             update(world,key,status="dispatching",selected=operation,decisions=stages,executed=False)
             action=world.begin(interface.decode({"operation":operation}),time.time(),manual_room_command=key)
@@ -362,6 +352,13 @@ def run(service,key,provider):
         return update(world,key,status="not-started" if isinstance(error,ValueError) else "error",executed=False,
                       meaning=str(error),remainingGoal=receipt["command"],**evidence)
 
+def _object_effect(value):
+    # Keep the full timing evidence in both snapshots. A camera refresh,
+    # duplicate report or older wall age alone is not a physical effect.
+    if not isinstance(value,dict) or not isinstance(value.get('fabric'),dict):return value
+    return dict(value,fabric={k:v for k,v in value['fabric'].items()
+                              if k not in ('materialClock','reportSequence','status')})
+
 def record_completion(world,activity,now,error):
     key=activity["manualRoomCommand"];row=read(world,key)
     if not row:return
@@ -374,7 +371,8 @@ def record_completion(world,activity,now,error):
     for group in ("body","objects","appearance") if not observation_error else ():
         a=before.get(group,{});b=after.get(group,{})
         if isinstance(a,dict) and isinstance(b,dict):
-            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys() if a.get(k)!=b.get(k)}
+            delta={k:{"before":a.get(k),"after":b.get(k)} for k in a.keys()|b.keys()
+                   if a.get(k)!=b.get(k) and (group!='objects' or _object_effect(a.get(k))!=_object_effect(b.get(k)))}
             if delta:changes[group]=delta
     row.update(status="operation-failed" if error else "operation-complete",operationId=activity["id"],executed=True,
                outcome=deepcopy(world.s.get("lastOutcome")),actualResult=world.s.get("last"),after=after,changes=changes,
