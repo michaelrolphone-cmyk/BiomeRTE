@@ -9,7 +9,7 @@ import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
 import {capsule} from './room_fabric.js';
 
-export class FitGeometryError extends RangeError{constructor(message){super(message);this.name='FitGeometryError'}}
+export class FitGeometryError extends RangeError{constructor(message,detail){super(message);this.name='FitGeometryError';if(detail)this.detail=detail;}}
 const V=(...xyz)=>new Vector3(...xyz);
 const unit=.0024;
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
@@ -1150,8 +1150,8 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
  }
  return {initialJ:initial,relaxedJ:before,passes};
 }
-export function handContact(contact,groups,shapes,handles){
- function pull(hit,goal,hand){
+export function handContact(contact,groups,shapes,handles,actuator){
+ function pull(hit,goal,hand,initialGoal){
    const group=groups.find(g=>g.id===hit.id);
    if(!group||!goal)return;
    for(const {i,weight,offset} of hit.patch){
@@ -1166,16 +1166,17 @@ export function handContact(contact,groups,shapes,handles){
        handle.capacityN=2*constraints(m).r.staticFriction*180*Math.max(0,(width+m.material.thickness-gap)/2)*weight;
        if(!handle.capacityN)continue;
      }
+     if(actuator)actuator(hit,handle,initialGoal?.clone().add(offset).multiplyScalar(unit));
      handles.push(handle);
    }
  }
  const pointer=contact.pointer;
- if(pointer?.hit)pull(pointer.hit,pointer.cursor);
+ if(pointer?.hit)pull(pointer.hit,pointer.cursor,null,actuator?pointer.cursor?.clone().sub(pointer.viewerDisplacement??V()):undefined);
  for(const side of ['L','R']){
    const hand=contact.hands?.[side];
    if(!hand)continue;
    const hit=contact.holds[side];
-   if(hit)pull(hit,hand.probes[hit.probe]?.p??hand.pinch,hand);
+   if(hit)pull(hit,hand.probes[hit.probe]?.p??hand.pinch,hand,hand.probes[hit.probe]?.prev??hand.probes[hit.probe]?.p??hand.pinch);
    for(const probe of hand.probes){
      const q=probe.p.clone().multiplyScalar(unit),old=(probe.prev??probe.p).clone().multiplyScalar(unit);
      shapes.push(capsule('hand'+side,q,q,probe.r*unit,old,old));

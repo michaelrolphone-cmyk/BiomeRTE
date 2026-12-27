@@ -2,9 +2,10 @@ import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
 import {H,interpolateCapsules} from './room_fabric.js';
-import {makeShell,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
+import {makeShell,localImplicitObjective,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 import {softContacts,projectCapsules} from './textile_contact.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
+import {constrainedMaterialProposal} from './textile_global_step.js';
 const cache=new WeakMap();
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
@@ -42,6 +43,51 @@ function connect(link,dt){
  const scale=next-link.lambda;
  displace(a,d,scale);if(b)displace(b,d,-scale);
  link.lambda=next;
+}
+// Couple tensile seam/actuator proposals with the same implicit membrane,
+// hinge, inertia and neighboring tensile energy used by the shell. A
+// single highly loaded stitch cannot inject unchecked adjacent strain
+// after the material solve. The actual final continuous contact remains.
+function coupledConnect(link,dt,incidence){
+ const {a,b,h}=link,d=(b?materialAttachmentPoint(b):h.goal.clone()).sub(materialAttachmentPoint(a)),len=d.length();
+ if(len<1e-12)return;
+ d.divideScalar(len);
+ const alpha=1/(dt*dt*stiffness(h,b)),dl=(len-(h.slack??0)-alpha*link.lambda)/(compliance(a,d)+(b?compliance(b,d):0)+alpha);
+ const next=Math.min((h.capacityN??Infinity)*dt*dt,Math.max(0,link.lambda+dl)),increment=next-link.lambda;
+ if(!increment)return;
+ const regions=new Map(),neighbors=new Set([link]);
+ for(const [point,sign] of [[a,1],[b,-1]])if(point){
+   const {m,f,w}=point,s=constraints(m);
+   if(!s.coupled){connect(link,dt);return;}
+   if(!regions.has(s))regions.set(s,new Map());
+   const nodes=regions.get(s);
+   for(const [i,v] of materialAttachmentGradient(point,d)){
+     if(!v.lengthSq()||!s.inv[i])continue;
+     if(!nodes.has(i))nodes.set(i,{old:m.p[i].clone(),move:V()});
+     nodes.get(i).move.addScaledVector(v,increment*sign*s.inv[i]);
+     for(const other of incidence.get(m)?.[i]??[])neighbors.add(other);
+   }
+ }
+ const terms=[...regions].map(([s,rows])=>{
+   const nodes=[...rows.keys()];
+   return {s,rows,nodes,element:{energyFaces:[...new Set(nodes.flatMap(i=>s.incident[i]))],energyHinges:[...new Set(nodes.flatMap(i=>s.hinges[i]))]}};
+ });
+ const objective=()=>terms.reduce((sum,{s,element,nodes})=>sum+localImplicitObjective(s,element,nodes,dt),0)+dt*dt*[...neighbors].reduce((sum,l)=>sum+elasticWork(l),0);
+ const start=objective();
+ if(!Number.isFinite(start))return;
+ let step=1;
+ while(step>Number.EPSILON){
+   for(const {s,rows} of terms){
+     s.beginTrial?.();
+     for(const [i,{old,move}] of rows){const p=s.m.p[i];p.copy(old).addScaledVector(move,step);s.projectTrial?.(p,old,i);}
+   }
+   const end=objective();
+   if(Number.isFinite(end)&&end<=start+32*Number.EPSILON*Math.max(Math.abs(start),Math.abs(end))){
+     for(const {s} of terms)s.acceptTrial?.();link.lambda+=increment*step;return;
+   }
+   step*=.5;
+ }
+ for(const {s,rows} of terms)for(const [i,{old}] of rows)s.m.p[i].copy(old);
 }
 function coulomb(p,old,n,depth,r,slide){
  slide.subVectors(p,old);slide.addScaledVector(n,-slide.dot(n));
@@ -95,6 +141,7 @@ export function placementSeams(meshes,seams){
  const links=[];
  for(const h of seams){const a=binding(meshes,h.a),b=binding(meshes,h.b);if(a&&b)links.push({a,b,h,lambda:0});}
  return {
+   links,stiffness,
    energy:()=>links.reduce((sum,link)=>sum+elasticWork(link),0),
    reset(){for(const link of links)link.lambda=0;},
    solve(dt){for(const link of links)connect(link,dt);},
@@ -129,12 +176,18 @@ export function boundarySeamAdjacency(links){
  for(const {a,b,h} of links){
    if(!b||a.m===b.m||h.boundaryJoin!==true)continue;
    const x=boundary(a),y=boundary(b);
-   if(x&&y){add(a.m,b.m,x,y);add(b.m,a.m,y,x);}
+   if(x&&y){
+     add(a.m,b.m,x,y);add(b.m,a.m,y,x);
+     // A physical stitch at an interpolated boundary edge is incident
+     // to both endpoint neighborhoods, just like a subdivided welded
+     // material edge. Interior layer stitches are still excluded above.
+     for(const i of x)for(const j of y){add(a.m,b.m,[i],[j]);add(b.m,a.m,[j],[i]);}
+   }
  }
  return map;
 }
 
-function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false}={}){
+function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,physicalContact,physicalContactEachSweep=false,globalPhysicalQuery}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0,contactFeasible=true;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
@@ -192,6 +245,55 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    }
  }
  for(const link of links)link.lambda=0;
+ if(globalPhysicalQuery){
+   const shells=meshes.map(constraints),offsets=new Map();let offset=0;
+   for(const m of meshes){offsets.set(m,offset);offset+=m.p.length;for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);}
+   const adjacency={seamAdjacency:boundarySeamAdjacency(links)};
+   function actualConstraints(){
+     const actual=globalPhysicalQuery(meshes,dt),rows=[...(actual.rows??[])];
+     // Lazy constraint discovery: an already rejected body candidate
+     // need not pay for self/hand/floor queries until it is feasible.
+     // Every accepted state still verifies every actual contact family.
+     if(actual.feasible===false||rows.some(r=>r.depth>1e-8))return {rows,feasible:false};
+     function append(report){
+       for(const hit of report.witnesses){
+         const gradient=new Map();
+         for(const [m,ids,start] of [[hit.a,hit.aIds,0],[hit.b,hit.bIds,hit.aIds.length]]){
+           if(!offsets.has(m))continue;
+           for(let i=0;i<ids.length;i++){const w=hit.weights[start+i];if(!w)continue;const k=offsets.get(m)+ids[i];if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(hit.normal,w);}
+         }
+         if(gradient.size)rows.push({gradient,depth:hit.depth,bodyNormalTravel:hit.bodyTravel.dot(hit.normal)});
+       }
+     }
+     const self=softContacts(meshes,constraints,dt,profile,adjacency,undefined,true);
+     globalPhysicalQuery.trace?.({phase:"selfFeasibility",witnesses:self.witnesses.length,maxDepthM:self.witnesses.reduce((a,r)=>Math.max(a,r.depth),0),groups:Object.fromEntries([...new Set(self.witnesses.map(r=>r.a.id+"/"+r.b.id))].map(k=>[k,self.witnesses.filter(r=>r.a.id+"/"+r.b.id===k).length]))});
+     append(self);
+     for(const m of meshes){
+       append(projectCapsules(m,nearby.get(m),constraints(m).inv,dt,undefined,true));
+       const floor=m.material.thickness*.5;
+       for(let i=0;i<m.p.length;i++)if(m.p[i].y<floor)rows.push({gradient:new Map([[offsets.get(m)+i,V(0,1,0)]]),depth:floor-m.p[i].y,bodyNormalTravel:0});
+     }
+     return {rows,feasible:actual.feasible!==false&&rows.every(r=>r.depth<=1e-8)};
+   }
+   let accepted=0,last;
+   for(let pass=0;pass<passes;pass++){
+     const start=profile&&performance.now();
+     const result=yield* constrainedMaterialProposal(shells,links,dt,stiffness,actualConstraints,{sweeps:passes,trace:globalPhysicalQuery.trace,batch:globalPhysicalQuery.batch});
+     if(profile){profile.contactMs+=performance.now()-start;(profile.globalProposals??=[]).push({accepted:result.accepted,before:result.before,after:result.after,rows:result.rows,remaining:result.remaining});}
+     last=result;if(!result.accepted)break;
+     accepted++;workBoundJ+=result.workBoundJ;
+     const lookup=meshes.flatMap(m=>m.p.map((_,i)=>({m,i})));
+     for(const {row,impulseNs} of result.reactions??[]){
+       const total=[...row.gradient.values()].reduce((sum,v)=>sum+v.length(),0);
+       for(const [i,v] of row.gradient){const {m,i:k}=lookup[i],id=row.contactId??'material-contact';m.contacts[id]=true;if(m.contactNodes)(m.contactNodes[id]??=new Set()).add(k);m.contactEstimate.forceN+=impulseNs*v.length()/(dt*total||1);}
+     }
+     if(result.before-result.after<=1e-12)break;
+   }
+   const actual=actualConstraints();contactFeasible=actual.feasible&&actual.rows.every(r=>r.depth<=1e-8);
+   for(const m of meshes){if(track)observe(track.get(m),m);endShell(constraints(m),dt);}
+   for(const {a,b,h} of links){const distance=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal),gap=Math.max(0,distance-(h.slack??0));h.forceEstimateN=Math.min(stiffness(h,b)*gap,h.capacityN??Infinity);if(b)h.strain=gap;else h.slipM=distance;}
+   return {workBoundJ,contactFeasible,acceptedGlobal:accepted};
+ }
  if(links.length){
    const start=profile&&performance.now();
    for(const m of meshes)predictBending(constraints(m),dt,links,stiffness);
@@ -202,10 +304,18 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
  // overlap until the final projection can create very high strain.
 
  const trial=layered?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
+ const incidence=new Map();
+ for(const link of links)for(const point of [link.a,link.b])if(point){
+   if(!incidence.has(point.m))incidence.set(point.m,point.m.p.map(()=>[]));
+   for(let j=0;j<point.f.length;j++)if(point.w[j])incidence.get(point.m)[point.f[j]].push(link);
+ }
  for(let pass=0;pass<passes;pass++){
    for(const m of meshes){const s=constraints(m);s.trialNormals?.clear();solveShell(s,dt,profile);}
    const beforeLinks=profile&&performance.now();
-   for(const link of links)connect(link,dt);
+   for(const link of links){
+     if(link.a.m.integration?.coupledLinks&&(!link.b||link.b.m.integration?.coupledLinks))coupledConnect(link,dt,incidence);
+     else connect(link,dt);
+   }
    const beforeContacts=profile&&performance.now();
    if(profile)profile.gripSeamMs+=beforeContacts-beforeLinks;
    if(track)for(const m of meshes)observe(track.get(m),m);
@@ -306,7 +416,7 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact,physicalContactEachSweep=false},track,restart=false){
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,physicalContact,physicalContactEachSweep=false,globalPhysicalQuery},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -332,7 +442,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)elastic.push({a,b,h,lambda:0});
  }
- const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContactEachSweep,physicalContact:physicalContact?(ms,h,stage)=>physicalContact(ms,h,from,to,stage):undefined});
+ const run=(colliders,seconds,n,from,to)=>advance(meshes,colliders,elastic,{dt:seconds,passes:n,gravity,profile,track,layered,physicalContactEachSweep,globalPhysicalQuery:globalPhysicalQuery?Object.assign((ms,h)=>globalPhysicalQuery(ms,h,from,to),{trace:globalPhysicalQuery.trace,batch:globalPhysicalQuery.batch}):undefined,physicalContact:physicalContact?(ms,h,stage)=>physicalContact(ms,h,from,to,stage):undefined});
  function total(){
    let sum=0;
    for(const s of shells){
@@ -469,7 +579,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes,gravity,adaptive,preferIterations,profile,trace,physicalContact,physicalContactEachSweep},track,true);
+           {dt,passes,gravity,adaptive,preferIterations,profile,trace,physicalContact,physicalContactEachSweep,globalPhysicalQuery},track,true);
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
          return next;

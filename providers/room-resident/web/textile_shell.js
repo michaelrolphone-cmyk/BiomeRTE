@@ -113,8 +113,9 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  // trust region must hold on every incident element, including a thin
  // adjacent seam triangle, not only the currently solved element.
  const coupled=m.integration?.shell==="coupled-implicit",projected=coupled||m.integration?.shell==="projected-native";
+ let incident,hinges;
  if(coupled){
- const incident=m.p.map(()=>[]),hinges=m.p.map(()=>[]);
+ incident=m.p.map(()=>[]);hinges=m.p.map(()=>[]);
  for(const t of tris)for(const i of t.face)incident[i].push(t);
  for(const h of bends)for(const i of [h.a,h.b,h.c,h.d])hinges[i].push(h);
  for(const t of tris){
@@ -131,7 +132,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
  const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:[triple(),triple(),triple()],stress:zeros(),diagonal:zeros(),rhs:zeros(),K:new Float64Array(9),
-   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
+   axis:V(),na:V(),nb:V(),side:V(),side2:V(),ga:V(),gb:V(),cross:V(),...(projected?{projectStart:V()}:{}),...(coupled?{incident,hinges,trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
  for(const h of bends)h.rest=m.referenceP?(angle(shell,h,m.referenceP,false)??0):0;
  return shell;
 }
@@ -141,7 +142,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
 // term and inertial mass as the XPBD update. Neighboring triangles sharing
 // a vertex must not receive an unbounded increase merely because the
 // local Newton system decreased the selected element.
-function localImplicitObjective(s,t,nodes,dt){
+export function localImplicitObjective(s,t,nodes,dt){
  const {r,m,inv,predicted}=s,e=s.trustE,C=r.membrane;
  let energy=0;
  for(const q of t.energyFaces){

@@ -18,7 +18,7 @@ test('global implicit proposal adds actual swept constraint before accepting mat
  m.p.forEach(p=>p.y-=.03);beginShell(s,dt);m.p.forEach((p,i)=>p.copy(m.prev[i]));
  const query=nodes=>{const rows=[];for(let i=0;i<nodes.length;i++)if(nodes[i].y<.001)rows.push({gradient:new Map([[i,V(0,1,0)]]),depth:.001-nodes[i].y});return {rows,feasible:rows.every(r=>r.depth<=1e-8)};};
  const r=runPhysicalSync(constrainedMaterialProposal([s],[],dt,()=>3000,query,{sweeps:40,tolerance:1e-8}));
- assert.ok(r.accepted);assert.ok(r.rows>0);assert.ok(r.after<r.before);
+ assert.ok(r.accepted);assert.ok(r.discoveredRows>0);assert.ok(r.after<r.before);
  assert.ok(m.p.every(p=>p.y>=.001-1e-8&&p.y<.01));
 });
 test('global implicit owner attachment uses actual load without an artificial fixed point',()=>{

@@ -43,12 +43,12 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
        }
        for(const hit of faceHits)candidates.push({w:hit.bary,depth:clearance});
        intersections++;
-       for(const {w,depth} of candidates){
+       for(const [candidate,{w,depth}] of candidates.entries()){
          const gradient=new Map();
          for(let i=0;i<3;i++)if(w[i])for(const [k,v] of surface.gradient(surface.used[face[i]],normal)){
            if(!gradient.has(k))gradient.set(k,V());gradient.get(k).addScaledVector(v,w[i]);
          }
-         if(gradient.size)rows.push({gradient,depth,bodyNormalTravel:0,sources:surface.it?face.filter((_,i)=>w[i]).map(i=>({it:surface.it,i:surface.used[i]})):[]});
+         if(gradient.size)rows.push({gradient,depth,bodyNormalTravel:0,key:"static:"+surface.id+":"+face.join(",")+"/"+ids.join(",")+":"+candidate,sources:surface.it?face.filter((_,i)=>w[i]).map(i=>({it:surface.it,i:surface.used[i]})):[]});
        }
    });
  }
@@ -59,7 +59,7 @@ export function staticMaterialContactRows(surfaces,body,clearance,orient){
 // nodal Jacobian. Initial material construction uses actual intersecting
 // coarse triangles with the same material-thickness contact law.
 export function coarseMaterialSurfaces(meshes){
- let offset=0;return meshes.map(m=>{const first=offset;offset+=m.p.length;return {id:m.id,p:m.p,faces:m.faces,used:m.p.map((_,i)=>i),gradient:(i,n)=>new Map([[first+i,n.clone()]])};});
+ let offset=0;return meshes.map(m=>{const first=offset;offset+=m.p.length;return {id:m.id,p:m.p,reference:m.referenceP,material:m.material,faces:m.faces,used:m.p.map((_,i)=>i),gradient:(i,n)=>new Map([[first+i,n.clone()]])};});
 }
 
 // A completely embedded material point may have no triangle crossing.
@@ -68,35 +68,35 @@ export function coarseMaterialSurfaces(meshes){
 // any correction. Raster clearance alone does not establish penetration.
 // The nearest point's normal is interpreted with actual surface winding
 // and the same orientation probe as the continuous contact.
+export function signedContactPoint(body,q,orient,r,t=1,query=kinematicTriangleQuery(body),extent=null){
+ const triangle=new Triangle(),near=V(),normal=V(),margin=new Box3();
+ const bounds=extent??new Box3().setFromPoints(body.p),span=bounds.getSize(V()).length()+q.distanceTo(bounds.getCenter(V()));
+ let best=Infinity,signed=0,axis=null;
+ for(;r<=span*2;r*=2){
+   margin.min.copy(q).addScalar(-r);margin.max.copy(q).addScalar(r);
+   query(margin,ids=>{
+     const points=ids.map(i=>t===1?body.p[i]:body.prev[i].clone().lerp(body.p[i],t));
+     triangle.set(...points);triangle.closestPointToPoint(q,near);
+     const dist=q.distanceToSquared(near);if(dist>=best)return;
+     triangle.getNormal(normal);if(!normal.lengthSq())return;
+     const n=orient?orient(points,normal.clone()):normal.clone();
+     best=dist;signed=q.clone().sub(near).dot(n);axis=n;
+   });
+   if(best<=r*r)break;
+ }
+ return {signed,axis,distanceM:Math.sqrt(best)};
+}
 export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy){
- const query=kinematicTriangleQuery(body),triangle=new Triangle(),near=V(),normal=V(),margin=new Box3(),rows=[];
- const bounds=new Box3().setFromPoints(body.p),extent=bounds.getSize(V()).length(),center=bounds.getCenter(V());
+ const query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p),rows=[];
  let checked=0,inside=0,maxInsideM=0,uncertain=0;
  for(const surface of surfaces)for(let i=0;i<surface.p.length;i++){
-   const q=surface.p[i],candidate=occupancy(q);
-   if(!(candidate>0))continue;
-   checked++;
-   let best=Infinity,signed=0,axis=null,r=Math.max(clearance,candidate*2);
-   // Expand until the nearest feature is proven nearer than every
-   // excluded point. The geometry's own extent bounds this search.
-   const span=extent+q.distanceTo(center);
-   while(r<=span*2){
-     margin.min.copy(q).addScalar(-r);margin.max.copy(q).addScalar(r);
-     query(margin,ids=>{
-       const p=ids.map(i=>body.p[i]);triangle.set(...p);triangle.closestPointToPoint(q,near);
-       const dist=q.distanceToSquared(near);if(dist>=best)return;
-       triangle.getNormal(normal);if(!normal.lengthSq())return;
-       const n=orient?orient(p,normal.clone()):normal.clone();
-       best=dist;signed=q.clone().sub(near).dot(n);axis=n;
-     });
-     if(best<=r*r)break;
-     r*=2;
-   }
+   const q=surface.p[i],candidate=occupancy(q);if(!(candidate>0))continue;checked++;
+   const {signed,axis}=signedContactPoint(body,q,orient,Math.max(clearance,candidate*2),1,query,bounds);
    if(!axis){uncertain++;continue;}
    if(signed>=0)continue;
    inside++;maxInsideM=Math.max(maxInsideM,-signed);
    const gradient=surface.gradient(surface.used[i],axis);
-   if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
+   if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,key:"inside:"+surface.id+":"+surface.used[i],sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
  }
  return {rows,inside,checked,maxInsideM,uncertain};
 }
@@ -105,9 +105,9 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
 // thickness proximity is not by itself evidence that material crosses
 // its own centre surface. Distinct sewn layers are tested as geometry;
 // only actual shared endpoints are not counted as a crossing.
-export function staticSelfIntersections(surfaces){
+export function staticSelfIntersections(surfaces,{witnesses=false}={}){
  const queries=surfaces.map(s=>kinematicTriangleQuery(s)),indices=surfaces.map(s=>new Map(s.faces.map((f,i)=>[f,i])));
- const groups={},result={proper:0,boundary:0,coplanar:0,pairs:0,groups};
+ const groups={},result={proper:0,boundary:0,coplanar:0,pairs:0,groups,rows:[],ambiguous:0};
  const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
  function coplanarOverlap(a,b){
    const n=edge(a[1],a[0]).cross(edge(a[2],a[0])),length=n.length();if(!length)return false;n.divideScalar(length);
@@ -136,9 +136,26 @@ export function staticSelfIntersections(surfaces){
        if(i===j&&indices[j].get(g)<=k)return;
        const q=g.map(v=>b.p[v]);if(!range.intersectsBox(box(q)))return;
        let proper=false,boundary=false;
-       for(const [x,y] of [[p,q],[q,p]])for(let t=0;t<3;t++){
-         const hit=segmentTriangle(x[t],x[(t+1)%3],y);if(!hit)continue;
-         if(hit.bary.every(v=>v>1e-8))proper=true;else boundary=true;
+       for(const [u,v,x,y,F,G] of [[a,b,p,q,f,g],[b,a,q,p,g,f]])for(let t=0;t<3;t++){
+         const j=(t+1)%3,hit=segmentTriangle(x[t],x[j],y);if(!hit)continue;
+         if(!hit.bary.every(w=>w>1e-8)){boundary=true;continue;}
+         proper=true;
+         if(!witnesses)continue;
+         if(!u.reference||!v.reference||!u.gradient||!v.gradient){result.ambiguous++;continue;}
+         const ref=F.map(k=>u.reference[k]),other=G.map(k=>v.reference[k]),refNormal=edge(other[1],other[0]).cross(edge(other[2],other[0])).normalize();
+         const rp=ref[t].clone().lerp(ref[j],hit.t),rq=other.reduce((p,v,k)=>p.addScaledVector(v,hit.bary[k]),V()),side=edge(rp,rq).dot(refNormal);
+         const span=Math.max(...ref.flatMap(a=>other.map(b=>a.distanceTo(b))));
+         if(!refNormal.lengthSq()||Math.abs(side)<=64*Number.EPSILON*span){result.ambiguous++;continue;}
+         const normal=edge(y[1],y[0]).cross(edge(y[2],y[0])).normalize().multiplyScalar(Math.sign(side));
+         if(!normal.lengthSq()){result.ambiguous++;continue;}
+         const d0=edge(x[t],y[0]).dot(normal),d1=edge(x[j],y[0]).dot(normal),inside=d0<d1?t:j;
+         const clearance=.5*(u.material.thickness+v.material.thickness),depth=Math.min(clearance,Math.max(0,-Math.min(d0,d1))),where=hit.t+(inside===t?-1:1)*depth/(Math.abs(d0-d1)||1);
+         const weights=[0,0,0];weights[t]=1-where;weights[j]=where;
+         const gradient=new Map();
+         for(const [s,face,w,sign] of [[u,F,weights,1],[v,G,hit.bary,-1]])for(let k=0;k<3;k++)if(w[k])for(const [id,n] of s.gradient(s.used[face[k]],normal)){
+           if(!gradient.has(id))gradient.set(id,V());gradient.get(id).addScaledVector(n,w[k]*sign);
+         }
+         if(gradient.size)result.rows.push({gradient,depth:clearance+depth,bodyNormalTravel:0,key:"self-cross:"+u.id+":"+F.join(",")+"/"+v.id+":"+G.join(",")+":"+t});
        }
        const overlap=!proper&&coplanarOverlap(p,q);
        if(proper||boundary||overlap){group.pairs++;if(proper)group.proper++;else if(overlap)group.coplanar++;else group.boundary++;}

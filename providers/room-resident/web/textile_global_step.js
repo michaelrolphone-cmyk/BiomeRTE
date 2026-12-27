@@ -50,17 +50,21 @@ export function relativeContactRows(rows,displacement){
    return {...row,depth};
  });
 }
-export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sweeps=6,tolerance=1e-8,trace}={}){
- const nodes=shells.flatMap(s=>s.m.p),start=nodes.map(p=>p.clone()),metric=connectedMaterialMetric(shells,links,dt,stiffness);
- const zero=new Float64Array(nodes.length*3),base=()=>shells.reduce((sum,s)=>sum+implicitMaterialObjective(s,dt),0)+dt*dt*links.reduce((sum,l)=>sum+energyLink(l,stiffness),0);
- const before=base(),initial=query(nodes,zero),rows=relativeContactRows(initial.rows??[],zero);
- let best=null,lastViolation=Infinity;
+export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sweeps=6,tolerance=1e-8,trace,batch=false,initialPlacement=false}={}){
+ const nodes=shells.flatMap(s=>s.m.p),original=nodes.map(p=>p.clone()),zero=new Float64Array(nodes.length*3);
+ const base=()=>shells.reduce((sum,s)=>sum+implicitMaterialObjective(s,dt),0)+dt*dt*links.reduce((sum,l)=>sum+energyLink(l,stiffness),0);
+ const before=base();
+ const assess=contact=>{
+   const rows=contact.rows??[],max=rows.reduce((a,r)=>Math.max(a,r.depth),0);
+   return {rows,max,priority:contact.priority??0,geometric:contact.selfProper??0,violation:rows.reduce((sum,row)=>sum+Math.max(0,row.depth)**2,0),feasible:contact.feasible!==false&&max<=tolerance};
+ };
+ let state=assess(query(nodes,zero)),currentEnergy=before,rows=state.rows.slice();
+ let lastViolation=state.max,discoveredRows=state.rows.length;
  for(let iteration=0;iteration<sweeps;iteration++){
-   for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);
-   const solution=yield* implicitContactMetricSteps([metric],rows,sweeps,tolerance,trace),direction=solution.displacement;
+   const start=nodes.map(p=>p.clone()),metric=connectedMaterialMetric(shells,links,dt,stiffness);
+   if(initialPlacement)metric.gradient.fill(0);
+   const solution=yield* implicitContactMetricSteps([metric],rows,sweeps,tolerance,trace,{batch}),direction=solution.displacement;
    let fraction=1;
-   // Existing local material trust region evaluated on every actual
-   // affected triangle before a nonlinear candidate is considered.
    let offset=0;
    for(const s of shells){
      const p=s.m.p;
@@ -71,33 +75,52 @@ export function* constrainedMaterialProposal(shells,links,dt,stiffness,query,{sw
      }
      offset+=p.length;
    }
-   for(;;){
+   let candidateRows=[],candidateViolation=Infinity,candidateGeometric=Infinity,candidatePriority=Infinity,advanced=false;
+   while(fraction>Number.EPSILON&&direction.some(v=>Math.abs(v*fraction)>tolerance)){
      const travel=direction.map(v=>v*fraction);
      for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]).add(V().fromArray(travel,3*i));
      const after=base();
-     if(!Number.isFinite(after)||after>before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){
-       if(!(fraction>Number.EPSILON))break;
-       fraction*=.5;continue;
+     if(Number.isFinite(after)&&(initialPlacement||after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after)))){
+       const contact=assess(query(nodes,travel));discoveredRows+=contact.rows.length;
+       if(contact.feasible){
+         const reactions=solution.duals.filter(r=>r.impulse>0).map(r=>({row:r.row,impulseNs:r.impulse*fraction/dt}));
+         const workBoundJ=reactions.reduce((sum,r)=>sum+Math.max(0,-(r.row.bodyNormalTravel??0)*r.impulseNs/dt),0);
+         return {accepted:true,before,after,workBoundJ,reactions,rows:rows.length,discoveredRows,iterations:iteration+1,displacement:nodes.flatMap((p,i)=>p.clone().sub(original[i]).toArray())};
+       }
+       // An intermediate nonlinear iterate is not a physical state.
+       // Advance it only on actual constraint descent and relinearize
+       // at the new geometry. Do not accumulate outdated separating
+       // planes from several incompatible configurations.
+       const numerical=Math.max(tolerance*tolerance,32*Number.EPSILON*state.violation);
+       // A crossing's local clearance can remain constant until its
+       // intersecting edge leaves the solid. Use the full actual
+       // unilateral residual and energy as the filter, rather than
+       // insisting that only the greatest witness must decrease.
+       const merit=(contact.violation<state.violation-numerical||
+         contact.violation<=state.violation+numerical&&after<currentEnergy)&&contact.max<=state.max+tolerance;
+       const placementProgress=contact.priority<state.priority||contact.priority===state.priority&&
+         (contact.geometric<state.geometric||contact.geometric===state.geometric&&merit);
+       if(initialPlacement?placementProgress:merit&&after<=before){
+         state=contact;currentEnergy=after;rows=contact.rows.slice();lastViolation=contact.max;advanced=true;break;
+       }
+       if(initialPlacement?(contact.priority<candidatePriority||contact.priority===candidatePriority&&(contact.geometric<candidateGeometric||contact.geometric===candidateGeometric&&contact.violation<=candidateViolation)):contact.violation<=candidateViolation){
+         candidateRows=relativeContactRows(contact.rows,travel);candidateViolation=contact.violation;candidateGeometric=contact.geometric;candidatePriority=contact.priority;
+       }
+       lastViolation=Math.min(lastViolation,contact.max);
      }
-     const contact=query(nodes,travel),violations=contact.rows??[];
-     const violation=violations.reduce((max,row)=>Math.max(max,row.depth),0);
-     const feasible=contact.feasible!==false&&violation<=tolerance;
-     if(feasible&&Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){
-       const reactions=solution.duals.filter(r=>r.impulse>0).map(r=>({row:r.row,impulseNs:r.impulse*fraction/dt}));
-       const workBoundJ=reactions.reduce((sum,r)=>sum+Math.max(0,-(r.row.bodyNormalTravel??0)*r.impulseNs/dt),0);
-       return {accepted:true,before,after,workBoundJ,reactions,rows:rows.length,iterations:iteration+1,displacement:travel};
-     }
-     if(!feasible){
-       // A real candidate witness is a separating constraint in the
-       // common quadratic, including initially separated surfaces.
-       rows.push(...relativeContactRows(violations,travel));
-       lastViolation=Math.min(lastViolation,violation);
-       break;
-     }
-     if(!(fraction>Number.EPSILON))break;
      fraction*=.5;
    }
+   if(advanced)continue;
+   for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);
+   if(!candidateRows.length)break;
+   // Constraints generated from the closest rejected candidate are
+   // linearized at the same current iterate. The next actual query,
+   // not a prior plane, determines final physical feasibility.
+   const known=new Map(state.rows.filter(row=>row.key).map(row=>[row.key,row]));
+   const anonymous=state.rows.filter(row=>!row.key);
+   for(const row of candidateRows){if(row.key)known.set(row.key,row);else anonymous.push(row);}
+   rows=[...known.values(),...anonymous];
  }
- for(let i=0;i<nodes.length;i++)nodes[i].copy(start[i]);
- return {accepted:false,before,after:before,workBoundJ:0,rows:rows.length,remaining:lastViolation,iterations:sweeps};
+ for(let i=0;i<nodes.length;i++)nodes[i].copy(original[i]);
+ return {accepted:false,before,after:before,workBoundJ:0,rows:rows.length,discoveredRows,remaining:lastViolation,iterations:sweeps};
 }
