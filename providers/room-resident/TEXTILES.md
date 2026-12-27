@@ -251,6 +251,8 @@ The isolated enrolled test of that change used the same two 75 × 145 mm cotton 
 
 The extended fixture selected the upper layer at the stitch, enabled fitting, took cloth-5 with 0.638 mm error and moved it toward the torso. The first attempt to wear it returned no effect. That run through the failed wear attempt took 97.99 s for 20.11 simulated s, with 905 checks, 22,620 substeps, 6,398 bisections, 887 sweep retries and 1.025 J summed positive residual. Per-update cost was 8.14 / 769.38 / 2,034.99 / 5,919.20 ms. The fitting is the existing optional attachment of a small two-layer tag. No garment recipe or practice command was added to the resident.
 
+The later fitting diagnostic reports the joint, whether anchoring is enabled, the existing 190 mm attachment range, the material-point distance at the attempt and the distance after the solve if the grip remains. It reports the actual anchor and grip states separately. The earlier miss predates those readings, so it cannot establish why the attachment failed. The regression in `tests/textiles.test.mjs` checks both a miss and a valid attachment on solved geometry, followed by recutting and removal.
+
 ### Reproduction
 
 Use the Room provider directory in each checkout. For a control that predates a harness, copy just that benchmark and its fixture. Generate the synthetic component fixture once and use the same file for both checkouts. Inputs from an enrolled rig and observer snapshots belong in private temporary storage. Keep the same `PORTRAIT_PACK` and initial private state across comparisons.
@@ -280,11 +282,12 @@ export PYTHONPATH=.:tests TEXTILE_TIMING=1
 python3 tests/qualify_textiles_native.py
 python3 tests/qualify_textiles_native.py --needle-only
 python3 tests/qualify_textiles_native.py --single
-python3 tests/qualify_textiles_native.py --wear
 mkdir "$scratch/trace" "$scratch/replay"
 TEXTILE_TRACE="$scratch/trace" python3 tests/qualify_textiles_native.py --fabricate
 TEXTILE_TRACE="$scratch/replay" node tests/room-fabric-driver.mjs < "$scratch/trace/input.ndjson" > "$scratch/replay/results.ndjson"
-python3 benchmarks/live_observer.py --snapshot "$scratch/private.json" --seconds 10
+python3 benchmarks/live_observer.py --snapshot "$scratch/private.json" --seconds 9
+# Extended tag fixture, with an independent assertion on attachment.
+python3 tests/qualify_textiles_native.py --wear
 ```
 
 The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. The extended Linux suites with the saved forearm and withdrawal regressions passed 119 JavaScript and 100 Python tests, including the 390 px owner browser test, with 24 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.

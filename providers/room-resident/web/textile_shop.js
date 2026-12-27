@@ -311,12 +311,17 @@ export class Workshop{
      shapes.push(capsule('finger',v,v,.001,old,old));
    }
    this.lastPads=structuredClone(pose.pads);
+   let fitting;
    if(active&&progress>=.65&&['wear_textile','remove_textile'].includes(cmd.action)){
      const r=this.holds[hand],m=this.piece(cmd.id),joint=pose.joints?.[cmd.joint];
      if(r&&r.id===cmd.id&&m){
        const point=this.point(r);
+       if(cmd.action==='wear_textile'){
+         fitting={id:m.id,hand,joint:cmd.joint,anchoring:m.fit?.anchoring!==false,
+           distanceAtAttemptM:joint?point.distanceTo(V(...joint)):null,reachM:.19};
+       }
        if(cmd.action==='remove_textile'&&m.anchor){delete m.anchor;this.changed=true;}
-       else if(cmd.action==='wear_textile'&&joint&&m.fit?.anchoring!==false&&point.distanceTo(V(...joint))<.19){
+       else if(fitting?.anchoring&&joint&&fitting.distanceAtAttemptM<fitting.reachM){
          m.anchor={uv:r.uv,joint:cmd.joint,offset:point.sub(V(...joint)).applyAxisAngle(up,-pose.yaw).toArray()};
          m.article=true;this.changed=true;
        }
@@ -346,6 +351,12 @@ export class Workshop{
      }
    }
    for(const r of Object.values(this.holds))if(r.uv)r.near=this.point(r)?.toArray();
+   if(fitting){
+     const r=this.holds[hand],joint=pose.joints?.[fitting.joint];
+     const point=r?.id===fitting.id?this.point(r):null;
+     this.lastReading={...fitting,held:!!point,attached:!!this.piece(fitting.id)?.anchor,
+       distanceAfterSolveM:joint&&point?point.distanceTo(V(...joint)):null};
+   }
    if(active&&cmd.action==='move_textile'&&this.holds[hand]?.id===cmd.id){
      const r=this.holds[hand];
      this.changed=this.point(r).distanceTo(V(...cmd.goal))<.04;

@@ -152,7 +152,17 @@ test('worn patch follows a measured joint, survives a recut and comes off withou
  const id='cloth-1',s=new Workshop(state([original(id,.009)])),p=[-.1,.009,.05],uv=[.1,.20];
  const pose={pads:{right:pad(p,.021)},joints:{HandR:[-.12,.04,.05]},yaw:0};
  const run=action=>s.step(pose,[table],{action,id,uv,hand:'right',goal:p,joint:'HandR'},1,action);
- run('take_textile');run('wear_textile');
+ run('take_textile');
+ const joint=pose.joints.HandR;
+ pose.joints.HandR=[-.12,.34,.05];
+ run('wear_textile');
+ const miss=s.observation.reading;
+ assert.equal(miss.attached,false);
+ assert.ok(miss.held&&miss.distanceAtAttemptM>miss.reachM);
+ assert.equal(miss.distanceAfterSolveM,s.point(s.holds.right).distanceTo(V(...pose.joints.HandR)));
+ pose.joints.HandR=joint;
+ s.step(pose,[table],{action:'wear_textile',id,uv,hand:'right',goal:p,joint:'HandR'},1,'retry');
+ assert.equal(s.observation.reading.attached,true);
  assert.equal(s.piece(id).anchor.joint,'HandR');
  assert.ok(s.slice(V(-.3,.009,-.02),V(.3,.009,-.02),.007));
  assert.equal(s.meshes.filter(m=>m.article).length,1);
