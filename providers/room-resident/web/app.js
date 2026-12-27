@@ -1847,15 +1847,12 @@ function refreshTextiles(force=false){
   if(force||fit.dataset.piece!==m.id){
     $('#tx-replacement').value=m.material?.name||'';
     fit.dataset.piece=m.id;
-    $('#tx-assembly').checked=false;
     for(const key of ['width','length','depth'])$('#tx-fit-'+key).value=m.fit?.[key]??1;
     $('#tx-scale').value=m.fit?.scale??1;$('#tx-anchor').checked=m.fit?.anchoring!==false;
   }
   const xyz=p=>p?.map(x=>x.toFixed(3)).join(', ')||'awaiting measurement';
   const seams=stock.seams.filter(t=>[t.a.id,t.b.id].includes(m.id));
   const article=Object.values(s.constructedWardrobe||{}).find(a=>a.pieces.includes(m.id));
-  $('#tx-assembly').disabled=!article||article.pieces.length<2;
-  if($('#tx-assembly').disabled)$('#tx-assembly').checked=false;
   $('#tx-detail').textContent=m.material?
     [m.material.name+' · '+m.material.color+' · '+m.material.pattern,
      m.p?m.faces.length+' triangles · '+(1000*m.mass).toFixed(2)+' g · '+seams.length+' joins':'Awaiting renderer',
@@ -1872,13 +1869,13 @@ function refreshTextiles(force=false){
 async function supplyTextiles(fitting){
   const button=$(fitting?'#tx-fit':'#tx-add'),status=$('#tx-status');
   const data=fitting?{kind:'fit',id:$('#tx-inspect').value,scale:+$('#tx-scale').value,
-    width:+$('#tx-fit-width').value,length:+$('#tx-fit-length').value,depth:+$('#tx-fit-depth').value,assembly:$('#tx-assembly').checked,anchoring:$('#tx-anchor').checked}:
+    width:+$('#tx-fit-width').value,length:+$('#tx-fit-length').value,depth:+$('#tx-fit-depth').value,anchoring:$('#tx-anchor').checked}:
     {kind:$('#tx-kind').value,quantity:+$('#tx-count').value,material:$('#tx-mat').value,
      pattern:$('#tx-pattern').value,color:$('#tx-color').value,threadColor:$('#tx-color').value,width:$('#tx-width').value/100,length:$('#tx-length').value/100};
   button.disabled=true;status.textContent='Saving…';
   try{
     await api('/api/textiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    status.textContent=fitting?(data.assembly?'Stitched panels updated.':'Piece settings saved.'):'Supplies added to the room.';
+    status.textContent=fitting?'Piece settings saved.':'Supplies added to the room.';
   }catch(error){status.textContent='Could not save. Check dimensions and any motion in progress. '+error.message;}
   finally{button.disabled=false;}
 }

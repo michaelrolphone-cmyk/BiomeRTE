@@ -1971,7 +1971,7 @@ def direct_turn(config,obs,device,task,eyes=None,photo=None,screen=None,*,servic
 
 RESIDENT_GUIDE="""You are Sophia, an adult virtual resident with one shared life and body. Choose what interests you. Act, talk, explore, rest or change your mind. Revisable intentions and continuityNote help you return later. Protect private details and respect boundaries.
 Room messages reach owner and coach. To answer now, use operation room_message with text, even while busy. replyToMessageIds links a reply. Reading and thinking send nothing. Other contacts use Android.
-Compare predictions and memories with current evidence. Revise mistaken assumptions. Accepted input alone proves no effect. Avoid repeating uncertain submissions. Use context_lookup only to retrieve a specific missing local record. Copy a real reference or use a listed catalog."""
+Compare predictions and memories with current evidence. Revise mistaken assumptions. Accepted input alone proves no effect. Avoid repeating uncertain submissions. context_lookup takes a detailLookup reference or memory:<id>, message:<id>, operation:<id> or experience:<id>."""
 RESIDENT_HANDSET="""Check phoneAccess and available before acting. Seeing Android does not imply possession. Use the current package, launcher list and controls. Coordinates run 0–1000. A draft is not delivery."""
 def resident_context(observation):
     # Keep all real action choices. Old planner internals are history, not a
@@ -2006,7 +2006,7 @@ def resident_context(observation):
             if row.get('action')!='think' or row.get('physicalGoalUpdate') or row.get('memoryResult'):break
             idle+=1
         o['recentDecisions']=dict(last={k:recent[-1][k] for k in
-            ('action','depth','result','operation','at','expectedEffect','physicalGoalUpdate') if k in recent[-1]},
+            ('action','depth','result','operation','at','expectedEffect') if k in recent[-1]},
             consecutiveThinkOnlyInHistory=idle,
             meaning='Your choices. Physical work may run independently. Expected effects are predictions.')
     import articulation
@@ -2062,7 +2062,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting'))
+    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','sensorimotorRouting'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2092,7 +2092,7 @@ def default_resident_prompt(config):
     # The editable default explicitly contains every static system instruction.
     def block(name,body):return '{{#'+name+'}}'+body+'{{/'+name+'}}'
     result=RESIDENT_GUIDE+block('phone','\n'+RESIDENT_HANDSET)
-    result+='\nExplore spatialAttention by topic or event. Use attention.feedback to teach relevance. Memories and past messages may be stale. Prefer current measurements.'
+    result+='\nYou can explore spatialAttention by topic or event and teach it what is relevant through attention.feedback. For physical work you can give SenseNova a single outcome via novaGoal alongside think or any other choice. It can keep acting independently while you talk or think. Periodic reviews show observed results. Leave the goal alone, revise, pause or end it as you see fit. Share only a physical goal suitable for the remote worker.'
     for depth,(_,guidance) in RESIDENT_DEPTHS.items():result+=block(depth,'\n'+guidance)
     persona=str(config.get('personality',''))
     if persona:result+='\n'+persona
@@ -2114,18 +2114,11 @@ def resident_learning_context(world,context,topic,depth):
         fresh=cue.get('query','') if isinstance(cue,dict) else cue
         query=' '.join(str(v) for v in (fresh,topic,(context.get('lastOutcome') or {}).get('action'),
             (context.get('android') or {}).get('package'),(mind.get('spatialAttention') or {}).get('topic')) if v).strip()
-        import procedural_memory
-        motions=procedural_memory.context(world.s,query,max(512,capacity//14))
-        if motions:
-            context['proceduralMemory']=motions
-            if context.get('available'):
-                procedural_memory.include_matches(world.s,context['available'],query)
         learned=world.vault.learning_skills(query)
         if learned:
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
         context['spatialAttention']=resident_spatial.view(world.db,mind,cue,byte_budget=max(512,capacity//12))
-        resident_spatial.attach_knowledge(world.db,context['spatialAttention'],capacity//40,
-            exclude={n['id'] for key in ('learnedSkills','memories') for n in context.get(key,[]) if 'id' in n})
+        resident_spatial.attach_knowledge(world.db,context['spatialAttention'],capacity//40)
         context['activityContinuity']=resident_experience.activity_continuity(world.db,(context.get('android') or {}).get('package'),topic,(context.get('lastOutcome') or {}).get('action'),max(1024,capacity//12))
         if depth=='critical':
             context['criticalEvidence']=resident_experience.recent_for_assessment(world.db,capacity//6)
@@ -2177,18 +2170,12 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
             owner_app=None
         if owner_app:
             observation['ownerAppInstructions']={'package':package,'instructions':owner_app,'source':'owner configuration, separate from resident memories'}
-    default_template=default_resident_prompt(config)
-    template=resident_interface.read_system_prompt(data,default_template)
+    template=resident_interface.read_system_prompt(data,default_resident_prompt(config))
     custom=resident_interface.read_personality_instructions(data) if data is not None else ''
     guide=resident_interface.render_system_prompt(template,depth,'phone' in actions,custom)
     if execution and execution['profile']['instruction']:
         guide+='\nOwner-defined lane instruction:\n'+execution['profile']['instruction']
-    route_guide=resident_sensorimotor.guidance(routing)
-    if template==default_template:
-        guide+='\n'+route_guide
-    else:
-        # Keep the owner's literal template intact. Routing is live capability information.
-        observation['sensorimotorRouting']=dict(routing, guidance=route_guide)
+    guide+='\n'+resident_sensorimotor.guidance(routing)
     content=[]
     if config.get('vision'):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
@@ -2293,8 +2280,6 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                             answerReserve=answer_reserve if answer_reserve is not None else thought_budget.FINAL_RESERVE,outputLimit=body.get('max_tokens'),
                             windowAfterReasoning=capacity-prompt-allowed,slotWaitMs=slot_ms,
                             preparationAndWaitMs=round((monotonic()-started)*1000),
-                            delegation={k:v for k,v in (context.get("novaGoal") or {}).items()
-                                        if k in ("id","revision","editVersion","state","inFlight","outcomes")},
                             projectedBytes={k:size(v) for k,v in context.items()},
                             schemaBytes=size(body.get('response_format',{})))
                         marker=model_log.accounting.set(metrics)
@@ -3214,20 +3199,6 @@ def loop(service):
                 elif review_only:
                     thought.update(result={'review_progress':'progress assessed','review_experience':'experience reviewed','think':'thought only'}[decision['action']],feedback='No physical action or message issued by this operation.')
                     proposal=decision.get('learnMotion') if decision.get('action')=='review_experience' else None
-                    combination=decision.get('combineMotion') if decision.get('action')=='review_experience' else None
-                    if combination:
-                        import procedural_memory
-                        receipt=procedural_memory.combine(world,combination,ticket,now)
-                        thought['motionCombination']=receipt
-                        purpose.resident_event(world.s,dict(kind='motion combination',thoughtId=ticket,at=now,
-                            observation=receipt['meaning'],motionCombination=receipt))
-                    naming=decision.get('nameMotion') if decision.get('action')=='review_experience' else None
-                    if naming:
-                        import procedural_memory
-                        receipt=procedural_memory.name(world,naming,ticket,now)
-                        thought['motionName']=receipt
-                        purpose.resident_event(world.s,dict(kind='motion name',thoughtId=ticket,at=now,
-                            observation=receipt['meaning'],motionName=receipt))
                     if proposal:
                         import native_motion_learning
                         model=native_motion_learning.train(world,proposal['label'],proposal['operationIds'])

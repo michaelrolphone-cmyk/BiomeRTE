@@ -716,13 +716,10 @@ class Server(ThreadingHTTPServer):
     def __init__(self,resident,port):
         self.resident=resident
         super().__init__(('127.0.0.1',port),Handler)
-        from native_contact_sparse import NativeSparse
-        self.native_contact=NativeSparse(Path(resident.data)/'native-contact-cache')
     def server_close(self):
         session=getattr(self.resident,'textile_sessions',None)
         if session:session.close()
-        try:self.native_contact.close()
-        finally:super().server_close()
+        super().server_close()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -1048,8 +1045,8 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/textile_remote_client.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
+        if get and p in ('/app.js','/textile_remote_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+                         '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_async.js','/textile_attachment_geometry.js','/wardrobe_textiles.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -1067,19 +1064,6 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
-        if p=='/api/native-contact':
-            # Only the Mac's authorized renderer has access. Owner,
-            # away relay, phone, coach and app capabilities do not
-            # acquire access to this numerical execution route.
-            if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
-                return self.reply(403,{'error':'local renderer only'})
-            from native_contact_sparse import SparseUnavailable,read_packet
-            try:
-                packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
-                result,_=self.server.native_contact.solve(packet)
-            except SparseUnavailable:
-                return self.reply(503,{'error':'native sparse contact unavailable'})
-            return self.reply(200,result,'application/octet-stream')
         if p=='/api/textile-session':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             from textile_session_service import TextileSessions
