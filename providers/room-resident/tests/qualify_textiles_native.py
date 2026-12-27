@@ -3,7 +3,8 @@ import json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
-def qualify(fabricate=False,learn=False):
+def qualify(fabricate=False,learn=False,needle_only=False):
+    if needle_only: fabricate=learn=True
     if not os.getenv('PORTRAIT_PACK'):raise RuntimeError('Set PORTRAIT_PACK to the enrolled local portrait.gz')
     root=Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as tmp:
@@ -70,15 +71,18 @@ def qualify(fabricate=False,learn=False):
                 assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
                 assert issue('operate_tool','needle-3',pressure=1.)
                 assert issue('release_textile','needle-3')
-                assert issue('take_textile','scissors-2',hand='right')
-                assert issue('move_textile','scissors-2',destination=[1.53,y+.09,1.56])
-                pts=s['textiles']['pieces'][0]['p']
-                aim=[min(p[0] for p in pts)-.047,y+.011,sum(p[2] for p in pts)/len(pts)-.009]
-                assert issue('move_textile','scissors-2',destination=aim)
-                assert issue('operate_tool','scissors-2',pressure=1.)
-                assert issue('release_textile','scissors-2')
+                if not needle_only:
+                    assert issue('take_textile','scissors-2',hand='right')
+                    assert issue('move_textile','scissors-2',destination=[1.53,y+.09,1.56])
+                    pts=s['textiles']['pieces'][0]['p']
+                    aim=[min(p[0] for p in pts)-.047,y+.011,sum(p[2] for p in pts)/len(pts)-.009]
+                    assert issue('move_textile','scissors-2',destination=aim)
+                    assert issue('operate_tool','scissors-2',pressure=1.)
+                    assert issue('release_textile','scissors-2')
                 stock=s['textiles']
-                assert stock['seams'] and any(e['kind']=='cut' for e in stock['events'])
+                assert stock['seams']
+                cut=any(e['kind']=='cut' for e in stock['events'])
+                assert cut == (not needle_only), 'Unexpected cutting outcome'
                 if learn:
                     import native_motion_learning as learning, native_motion_evidence as evidence
                     for key in ('tactileMs','articulationMs'):
@@ -122,4 +126,6 @@ def qualify(fabricate=False,learn=False):
             assert taken,'No enrolled material grip, inspect the measured gaps above'
         finally:
             driver.stdin.close();driver.wait(timeout=20);w.db.close()
-if __name__=='__main__':qualify('--fabricate' in sys.argv or '--learn' in sys.argv,'--learn' in sys.argv)
+if __name__=='__main__':
+    qualify('--fabricate' in sys.argv or '--learn' in sys.argv,
+            '--learn' in sys.argv,'--needle-only' in sys.argv)
