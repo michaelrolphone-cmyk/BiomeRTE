@@ -319,6 +319,66 @@ export function bindSewnChart(panel,reference,coarse){
  }};
 }
 
+// Derive actual two-panel branch construction from indexed native chart
+// geometry and explicit sewing relations, without interpreting garment names.
+// The source addresses and render bindings remain available to the native
+// physical/renderer adapter. A pair without sufficient sewing evidence
+// remains the original article rather than fabricating a branch.
+export function reconstructPairedFitted(g,material,{identity='fitted',position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i)}={}){
+ const charts=[];
+ for(const part of g.parts??[]){
+   const it=part.mesh?.it,geo=it?.o?.geometry;
+   if(!geo||!it.o.visible)continue;
+   const index=geo.userData.garmentPattern??geo.index?.array;
+   const source=it.fitOriginalSource??it.source;
+   if(!index||!source)continue;
+   let first=0,at=0;
+   for(const [,faces,count] of it.labels??[]){
+     if(part.begin===first&&part.count===count){
+       const stride=index[at+2]-first,rows=count/stride;
+       const columns=faces===2*(rows-1)*stride?stride:stride-1;
+       if(Number.isInteger(rows)&&rows>1&&columns>=3&&faces===2*(rows-1)*columns){
+         charts.push({it,part,first,stride,rows,columns,p:Array.from({length:count},(_,i)=>V().fromArray(source,3*(first+i)))});
+       }
+     }
+     first+=count;at+=3*faces;
+   }
+ }
+ const links=new Map();
+ const chartAt=(array,index)=>charts.findIndex(c=>(array===c.it.freeWorld||array===c.part.mesh.xyz)&&index/3>=c.first&&index/3<c.first+c.part.count);
+ for(const [x,i,y,j] of g.joins??[]){
+   let a=chartAt(x,i),b=chartAt(y,j);
+   if(a<0||b<0||a===b)continue;
+   let u=i/3-charts[a].first,v=j/3-charts[b].first;
+   if(a>b){[a,b]=[b,a];[u,v]=[v,u];}
+   const key=a+':'+b,join=links.get(key)??{a,b,pairs:[]};join.pairs.push([u,v]);links.set(key,join);
+ }
+ const result=[];
+ for(const {a,b,pairs} of links.values()){
+   const pair=[charts[a],charts[b]],sewn=sewnPanelPatterns(pair,pairs);
+   if(!sewn)continue;
+   const coarse=sewn.panels.map((panel,side)=>coarsenSewnChart(panel,pair[side].p,pair[side].part.s.sites.length,material.thickness));
+   const pieces=coarse.map((c,side)=>{
+     const ch=pair[side],base=c.sites.map(i=>ch.p[i]),posed=c.sites.map(i=>position(ch.it,ch.first+i));
+     return authoredPiece(identity+'/'+ch.part.start+'/'+side,material,base,{...c,integration:{shell:'coupled-implicit'}},posed);
+   });
+   const dense=coarse.map((c,side)=>bindSewnChart(sewn.panels[side],pair[side].p,c));
+   const binding=(edge,side)=>{
+     const weights=new Map();
+     for(let j=0;j<edge.f.length;j++){
+       const row=dense[side].bindings.get(edge.f[j]);
+       if(!row)throw RangeError('Unbound authored seam');
+       for(let k=0;k<row.f.length;k++)if(row.weights[k]>32*Number.EPSILON)weights.set(row.f[k],(weights.get(row.f[k])??0)+row.weights[k]*edge.w[j]);
+     }
+     const f=[...weights.keys()],sum=[...weights.values()].reduce((x,y)=>x+y,0);
+     return {id:pieces[side].m.id,binding:{f,w:f.map(i=>weights.get(i)/sum)}};
+   };
+   const seams=sewn.seam.map(([x,y])=>({a:binding(x,0),b:binding(y,1),slack:0,boundaryJoin:true}));
+   result.push({charts:pair,sewn,coarse,pieces,dense,seams,sourceJoins:pairs});
+ }
+ return result;
+}
+
 export function authoredPiece(id,material,base,pattern,positions=base){
  const p=positions.map(v=>v.clone()),prev=p.map(v=>v.clone());
  const m={id,root:id,form:'garment',parent:null,revision:0,material,...pattern,

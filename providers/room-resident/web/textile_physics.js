@@ -161,22 +161,25 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
    const local=shapes.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
    nearby.set(m,local);
    if(shell.coupled){
-     const projectors=local.filter(o=>o.projectTrial),rows=[],trialBefore=V(),trialNormal=V(),slide=V();
+     const projectors=local.filter(o=>o.projectTrial),rows=[],trialBefore=V(),trialNormal=V();
+     shell.trialNormals=new Map();
      shell.beginTrial=()=>{rows.length=0;};
      shell.projectTrial=projectors.length?(p,old,i)=>{
        for(const o of projectors){
          trialBefore.copy(p);if(!o.projectTrial(p,old))continue;
          trialNormal.subVectors(p,trialBefore);const depth=trialNormal.length();
          if(depth<=1e-12)continue;
-         coulomb(p,m.prev[i],trialNormal.multiplyScalar(1/depth),depth,shell.r,slide);
-         rows.push({id:o.id,i,depth});
+         rows.push({id:o.id,i,depth,normal:trialNormal.clone()});
        }
      }:undefined;
      shell.acceptTrial=()=>{
-       for(const {id,i,depth} of rows){
+       for(const {id,i,depth,normal} of rows){
          m.contacts[id]=true;
          if(m.contactNodes)(m.contactNodes[id]??=new Set()).add(i);
          if(shell.inv[i])m.contactEstimate.forceN+=depth/(shell.inv[i]*dt*dt);
+         if(!shell.trialNormals.has(id))shell.trialNormals.set(id,new Map());
+         const byNode=shell.trialNormals.get(id),row=byNode.get(i);
+         if(row){row.depth+=depth;row.normal.add(normal);}else byNode.set(i,{depth,normal});
        }
        rows.length=0;
      };
@@ -194,7 +197,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
 
  const trial=layered?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
  for(let pass=0;pass<passes;pass++){
-   for(const m of meshes)solveShell(constraints(m),dt,profile);
+   for(const m of meshes){const s=constraints(m);s.trialNormals?.clear();solveShell(s,dt,profile);}
    const beforeLinks=profile&&performance.now();
    for(const link of links)connect(link,dt);
    const beforeContacts=profile&&performance.now();
@@ -214,13 +217,19 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
          if(o.bounds&&(Math.max(p.x,old.x)<o.bounds.min.x||Math.min(p.x,old.x)>o.bounds.max.x||
            Math.max(p.y,old.y)<o.bounds.min.y||Math.min(p.y,old.y)>o.bounds.max.y||
            Math.max(p.z,old.z)<o.bounds.min.z||Math.min(p.z,old.z)>o.bounds.max.z))continue;
-         before.copy(p);if(!o.project(p,old))continue;
+         before.copy(p);const projected=o.project(p,old),trial=s.trialNormals?.get(o.id)?.get(i);
+         if(!projected&&!trial)continue;
          m.contacts[o.id]=true;
          if(m.contactNodes)(m.contactNodes[o.id]??=new Set()).add(i);
          normal.subVectors(p,before);
-         const depth=normal.length();if(depth<1e-12)continue;
-         m.contactEstimate.forceN+=depth/(inv[i]*dt*dt);
-         coulomb(p,old,normal.multiplyScalar(1/depth),depth,r,delta);
+         const depth=normal.length();
+         if(depth>=1e-12)m.contactEstimate.forceN+=depth/(inv[i]*dt*dt);
+         // The normal reaction from all accepted nonlinear trials is
+         // physical, but Coulomb friction acts once per contact sweep,
+         // not once for each iterative candidate touching the same node.
+         if(trial)normal.add(trial.normal);
+         const total=depth+(trial?.depth??0);
+         if(total>=1e-12&&normal.lengthSq()>1e-24)coulomb(p,old,normal.normalize(),total,r,delta);
        }
        const depth=m.material.thickness*.5-p.y;
        if(depth>0){

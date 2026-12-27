@@ -73,3 +73,37 @@ final membrane 3.99/11.15 J. The generalized 50-test broad source suite
 passes, including fresh actual-seam relaxation and contact receipt cases;
 the actual wardrobe activation and full dense contact qualification remain
 outstanding. No runtime selection and no production deploy.
+
+### Single-sweep Coulomb reaction and native source constructor
+
+Applying Coulomb friction for each accepted local nonlinear increment duplicates
+friction that should act once per physical contact sweep. On the actual Short
+pattern the earlier per-increment implementation could again stall. Normal
+reactions now accumulate per actual node and collider during accepted line
+trials; the existing sweep applies Coulomb once against the summed reaction,
+while preserving accepted-only contact node and force estimates. Ordinary
+workshop and bedding paths continue to use their original integration.
+
+With the final single-sweep friction, actual Short completed one 1/45-s
+interval in two accepted substeps, one adaptive/iteration retry, zero unresolved
+work and accepted energy change -1.408 J. Native final membrane1.261/0.895 J,
+dense visible oracle zero intersections, all46,875 designed/full visible
+faces, maximum edge24.87 mm and p95 strain1.079x. Actual Lime with previous
+per-increment friction had zero visible intersections and max edge23.37 mm;
+with single-sweep friction the new constructor accepted the native interval
+at one substep/one iteration retry (-10.69 J and membrane2.99/10.44 J).
+Sport and Studio also previously accepted full actual intervals (Sport
+membrane .383/.344 J; Studio15.04/31.58 J, exceptional local peak strain
+9.84x, not yet an acceptable result). Structured actual jeans accepted a
+single full interval (projected332.33 J, settled85.50 J, final76.59 J;
+maximum physical edge stretch 1.83x; 1549/3032 physical vertices/faces).
+
+`reconstructPairedFitted` now builds physical pieces, dense barycentric
+bindings and sewn material constraints from the actual indexed native
+source charts, original sparse site count and cross-chart joins; no names
+or garment-specific rows choose a branch. Missing sewing evidence produces
+no reconstructed branch. The fixture used the exact native source for Lime,
+not a private rig export. This does not yet replace native wardrobe
+ownership. Fit, grasp, multiple active articles, repeated native motion,
+and actual dense trouser geometry require integration/qualification before
+activation. Existing production defaults remain unchanged.

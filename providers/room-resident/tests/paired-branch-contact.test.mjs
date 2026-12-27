@@ -118,3 +118,30 @@ test('projected coupled trial retains real body contact receipts only after acce
  assert.ok(m.contactNodes.actualSupport.size>0);
  assert.ok(m.contactEstimate.forceN>0);
 });
+
+test('reconstruct native paired material from actual indexed chart and sewing, never names',async()=>{
+ const {reconstructPairedFitted,ringPattern}=await import('../web/wardrobe_textiles.js');
+ const {BufferGeometry,Float32BufferAttribute,Mesh}=await import('three');
+ const columns=16,rows=10,count=columns*rows;
+ const parts=[0,1].map(side=>{
+   const p=Array.from({length:count},(_,i)=>{
+     const c=i%columns,r=Math.floor(i/columns),a=c*2*Math.PI/columns;
+     return V((side?-.075:.075)+.075*Math.cos(a),.02*r,.075*Math.sin(a));
+   });
+   const geo=new BufferGeometry();geo.setAttribute('position',new Float32BufferAttribute(p.flatMap(v=>v.toArray()),3));geo.setIndex(ringPattern(columns,rows).faces.flat());
+   const it={o:new Mesh(geo),labels:[['arbitrary label '+side,geo.index.count/3,count]],source:geo.attributes.position.array.slice(),freeWorld:new Float32Array(3*count)};
+   return {mesh:{it,xyz:it.freeWorld},begin:0,count,start:70*side,s:{sites:Array(70)}};
+ });
+ const [a,b]=parts.map(p=>p.mesh.it);
+ const g={parts,joins:[]};
+ for(let r=4;r<rows;r++)g.joins.push([a.freeWorld,3*(r*columns+5),b.freeWorld,3*(r*columns+3)],[a.freeWorld,3*(r*columns+11),b.freeWorld,3*(r*columns+13)]);
+ const result=reconstructPairedFitted(g,PRESETS.cotton,{identity:'arbitrary'});
+ assert.equal(result.length,1);
+ const {sewn,pieces,dense,seams}=result[0];
+ assert.equal(sewn.split,4);assert.equal(pieces.length,2);assert.ok(seams.length>0);
+ assert.notEqual(pieces[0].m.id,pieces[1].m.id);
+ assert.equal(pieces[0].m.integration.shell,'coupled-implicit');
+ let samples=0;dense.forEach((d,side)=>d.draw(d.base,(i,p)=>{assert.ok(p.distanceTo(V().fromArray(parts[side].mesh.it.source,3*i))<1e-8);samples++;}));
+ assert.equal(samples,sewn.panels.reduce((sum,p)=>sum+p.used.size,0));
+ assert.deepEqual(reconstructPairedFitted({...g,joins:[]},PRESETS.cotton),[]);
+});
