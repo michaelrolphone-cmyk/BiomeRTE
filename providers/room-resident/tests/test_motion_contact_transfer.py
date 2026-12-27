@@ -103,12 +103,22 @@ class ContactTransfer(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('node') and (ROOT/'node_modules/three').exists(),'requires npm ci')
     def test_changed_panel_placements_and_contact_conditions(self):
+        self.compare({},.0255,.004,.0325,(-.002,.003))
+
+    @unittest.skipUnless(shutil.which('node') and (ROOT/'node_modules/three').exists(),'requires npm ci')
+    def test_pad_dimensions_from_enrolled_physical_qualification(self):
+        # PHYSICAL_CONTINUITY_INTEGRATION.md, six measured approach poses.
+        # The test borrows radii only. It never moves the enrolled hand.
+        self.compare(dict(indexRadiusM=.007092,thumbRadiusM=.008758),
+                     .013,.002,.01635,(-.0005,.001))
+
+    def compare(self,radii,opening,excursion,weak,offsets):
         n=25
         # The training set includes a lost contact. Never call a proximity or
         # a command success. Measure lift from the same material coordinates.
-        demo=[dict(x=x,gap=[.0255-.004*math.sin(math.pi*i/(n-1)) for i in range(n)],steps=n)
+        demo=[dict(radii,x=x,gap=[opening-excursion*math.sin(math.pi*i/(n-1)) for i in range(n)],steps=n)
               for x in (-.12,.12)]
-        demo.append(dict(x=.01,gap=.0325,steps=n))
+        demo.append(dict(radii,x=.01,gap=weak,steps=n))
         data=[episode(str(i),rows) for i,rows in enumerate(solve(demo))]
         self.assertEqual([e['outcome']['ok'] for e in data],[True,True,False])
         self.assertTrue(any(motion_practice.signals(o).get('lost/right') for o in data[-1]['samples']))
@@ -120,12 +130,12 @@ class ContactTransfer(unittest.TestCase):
         # phase prior is available before the first test contact.
         gaps=[learner.infer(model,i/(n-1),{'posture':'bench'})['jointOffsets']['apertureMm'][0]/1000
               for i in range(n)]
-        tests=[dict(x=x,offset=dx,friction=f,steps=n) for x,dx,f in
-                [(-.2,0.,.43),(.08,-.002,.5),(.22,.003,.56),(.15,.085,.48)]]
-        results=solve([dict(t,gap=g) for g in (.0325,gaps) for t in tests])
+        tests=[dict(radii,x=x,offset=dx,friction=f,steps=n) for x,dx,f in
+                [(-.2,0.,.43),(.08,offsets[0],.5),(.22,offsets[1],.56),(.15,.085,.48)]]
+        results=solve([dict(t,gap=g) for g in (weak,gaps) for t in tests])
         trials=[episode('test'+str(i),r) for i,r in enumerate(results)]
         self.assertEqual([e['outcome']['ok'] for e in trials],[False]*4+[True]*3+[False])
         self.assertFalse(any(row['held'] for row in results[-1]))
-        print('workshop contact transfer',json.dumps(dict(weakGapMm=32.5,learnedMm=[min(gaps)*1000,max(gaps)*1000],
+        print('workshop contact transfer',json.dumps(dict(weakGapMm=weak*1000,learnedMm=[min(gaps)*1000,max(gaps)*1000],
             heldFrames=[sum(r['held'] for r in rows) for rows in results],
             finalLiftMm=[round(1000*(r[-1]['position'][1]-r[0]['position'][1]),3) for r in results])))

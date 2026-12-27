@@ -1,6 +1,8 @@
 # Learning movement from observation and touch
 
-## What exists, and where it stops
+See [procedural motion qualification](MOTION_QUALIFICATION.md) for the current implementation, migration behavior, measured results and limits on PR #362. This earlier design describes the starting system and evaluation goals.
+
+## Starting system
 
 Apple Vision supplies visual landmarks for body, face and hands. Keep it. The observer retargets visible movement, aligns demonstrations of different timing, and fits a compact phase-conditioned radial-basis model. This is a set of weights, not just recorded frames. A source signature in the existing collection hashes cleaned UI caption text: a signature is neither a verified distinct video nor a different performer. The expression-only neutral body is a compatibility placeholder, **not** an observed motion of the torso.
 
@@ -35,7 +37,7 @@ A probabilistic motion primitive can preserve distinct and variable pose paths i
 
 ## Storage and rollout
 
-The entry-cap fix is separate from storage activation. `motor_catalog.py` is an additive SQLite store primitive: immutable revisions and parent links, deduplicated float weight blobs, content-verified reads, compare-and-swap writes, metadata paging and exact legacy import/export. It does **not** automatically import the operating database, change the global state, schedule a rollout or deploy anything.
+Before the December 27 integration, the entry-cap fix was separate from storage activation. `motor_catalog.py` is an additive SQLite store primitive: immutable revisions and parent links, deduplicated float weight blobs, content-verified reads, compare-and-swap writes, metadata paging and exact legacy import/export. The current branch connects this store to the world lifecycle. The live database remains on its prior implementation until an authorized rollout.
 
 A safe switch requires: build catalog in the same transaction as current state, check legacy names and all payloads exactly, compare old/new outputs at representative phases and sensors, then select the new reader/writer atomically. Do not drop the old representation as proof of migration. Keep a verified explicit rollback/export path; protect the latest model and lineage if selected memory categories are reset. Replace the hot world-save JSON dump of all model weights, the observation worker's full-book copy, and all-model UI/prompt expansion. Use targeted metadata selection by kind/duration/label and geometric motion descriptors, reliable similarity lookup that can retrieve unlabeled matches, and a paged browse/search UI. Query/active-cache budgets may bound one interaction without removing knowledge or hiding later pages. Keep older weights, rejected candidates and evidence distinct.
 
