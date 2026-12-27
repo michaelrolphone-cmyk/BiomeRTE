@@ -174,3 +174,21 @@ for(const gap of [PRESETS.cotton.thickness,.0005])test('consecutive strokes thro
  assert.ok(shop.meshes.every(m=>m.faces.length>20));
  assert.equal(shop.seams.length,1);
 });
+test('a needle moving above two panels does not launch them off the table',()=>{
+ const panels=[0,1].map(i=>panel({id:'cloth-'+(i+1),width:.075,length:.145,
+   center:[0,.009+i*PRESETS.cotton.thickness,0],material:PRESETS.cotton}));
+ const s=stock(panels[0]);s.pieces.push(pack(panels[1]));s.serial=3;
+ const start=[.07,.011,.204],goal=[-.04,.013,.028];
+ s.tools=[{id:'needle-3',kind:'needle',size:[.07,.003,.003],p:start,yaw:0,thread:2,press:0}];
+ s.holds.right={id:'needle-3',at:start,offset:[0,0,0],gap:.036};
+ const shop=new Workshop(s),table=box('bench',[0,-.01,0],[1,.02,1]);
+ const cmd={action:'move_textile',id:'needle-3',goal,hand:'right'};
+ for(let i=1;i<=75;i++){
+   const u=i/75,at=V(...start).lerp(V(...goal),u*u*(3-2*u));
+   const right={index:at.clone().add(V(-.018,0,0)).toArray(),thumb:at.add(V(.018,0,0)).toArray()};
+   shop.step({pads:{right}},[table],cmd,u,'move');
+   assert.ok(shop.observation.integration.unresolvedJ<1e-7);
+   for(const m of shop.meshes)assert.ok(m.p.every(p=>p.y>.0089&&Math.abs(p.z)<.073));
+ }
+ assert.ok(shop.act(shop.tools[0],1,[]));assert.equal(shop.seams.length,1);
+});

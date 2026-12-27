@@ -18,12 +18,18 @@ export function nearLayers(meshes,point,radius){
  // Reject neighbours of the same patch but retain a fold of the same piece.
  return hits.filter((a,i)=>!hits.slice(0,i).some(b=>a.id===b.id&&Math.hypot(a.uv[0]-b.uv[0],a.uv[1]-b.uv[1])<2*radius));
 }
-export function toolShapes(t){
+export function toolShapes(t,prior=t){
+ // Use actual shaft diameters and interpolate the previous tool pose
+ // on adaptive retries. A box with the furniture margin turned the
+ // needle into a 21 mm obstacle appearing inside the cloth each tick.
+ const shaft=(a,b,r)=>capsule(t.id,local(t,a,0,0),local(t,b,0,0),r,
+   local(prior,a,0,0),local(prior,b,0,0));
  const block=(x,y,z,w,h,d)=>box(t.id,local(t,x,y,z).toArray(),[w,h,d],t.yaw);
  switch(t.kind){
  case 'table':return [block(0,-.022,0,1.22,.044,.7),...[-.56,.56].flatMap(x=>[-.30,.30].map(z=>block(x,-.39,z,.04,.70,.04)))];
  case 'machine':return [block(.105,-.014,0,.36,.028,.19),block(.235,.105,0,.075,.21,.16),block(.112,.201,0,.314,.052,.115)];
- case 'scissors':return [capsule(t.id,local(t,-.05,0,0),local(t,.025,0,0),.007)];
+ case 'scissors':return [shaft(-.05,.025,.007)];
+ case 'needle':return [shaft(-.034,.034,.001)];
  default:return [block(0,0,0,...t.size)];
  }
 }
@@ -153,6 +159,9 @@ export class Workshop{
    if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
    const handles=[],touches={},held=new Set(),shapes=[...environment];
+   const previous=new Map();
+   for(const t of this.tools)if(t.kind==='needle'||t.kind==='scissors')
+     previous.set(t,{p:t.p.slice(),yaw:t.yaw});
    for(const side of ['left','right']){
      const pads=padReading(pose.pads?.[side]);
      if(active&&hand===side&&cmd.action==='take_textile'&&!this.holds[side]){
@@ -230,7 +239,7 @@ export class Workshop{
        for(const a of nearLayers(this.meshes,local(t,0,.01,0),.016))handles.push({...a,goal:V(...a.near).add(dir)});
        t.feedLeft-=advance;
      }
-     shapes.push(...toolShapes(t));
+     shapes.push(...toolShapes(t,previous.get(t)));
    }
    for(const [side,pad] of Object.entries(pose.pads||{}))for(const key of ['thumb','index']){
      if(!pad[key])continue;

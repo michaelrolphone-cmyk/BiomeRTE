@@ -76,9 +76,18 @@ function toolVisual(t){
  }
  case 'thread':
    spindle(0,0,0,.02,.058,t.threadColor);for(const y of [-.03,.03])spindle(0,y,0,.024,.005,enamel);break;
- case 'needle':case 'ripper':
+ case 'needle':{
+   block(0,0,0,t.size[0],.002,.002,steel);
+   const point=spindle(.032,0,0,.00045,.008,steel);
+   group.userData.animate=t=>{
+     const stroke=Math.min(1,(t.press||0)/.55);
+     point.visible=stroke>0;point.scale.y=stroke;point.position.y=-.004*stroke;
+   };
+   break;
+ }
+ case 'ripper':
    block(0,0,0,t.size[0],.002,.002,steel).rotation.z=-.19;
-   if(t.kind==='ripper')block(-.02,0,0,.06,.012,.012,rose);break;
+   block(-.02,0,0,.06,.012,.012,rose);break;
  case 'clip':for(const sign of [-1,1])block(0,sign*.004,0,.066,.005,.02,rose).rotation.z=-sign*.12;break;
  case 'tape':spindle(0,0,0,.034,.021,0xfac856);spindle(0,.011,0,.011,.003,ink);break;
  }
