@@ -1,3 +1,4 @@
+import {intrinsicContactGraph} from './textile_intrinsic_contact.js';
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
@@ -145,7 +146,7 @@ export function placementSeams(meshes,seams){
    energy:()=>links.reduce((sum,link)=>sum+elasticWork(link),0),
    reset(){for(const link of links)link.lambda=0;},
    solve(dt){for(const link of links)connect(link,dt);},
-   adjacency:boundarySeamAdjacency(links)
+   adjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,seams):null
  };
 }
 
@@ -248,7 +249,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
  if(globalPhysicalQuery){
    const shells=meshes.map(constraints),offsets=new Map();let offset=0;
    for(const m of meshes){offsets.set(m,offset);offset+=m.p.length;for(let i=0;i<m.p.length;i++)m.p[i].copy(m.prev[i]);}
-   const adjacency={seamAdjacency:boundarySeamAdjacency(links)};
+   const adjacency={seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null};
    function actualConstraints(){
      const actual=globalPhysicalQuery(meshes,dt),rows=[...(actual.rows??[])];
      // Lazy constraint discovery: an already rejected body candidate
@@ -303,7 +304,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
  // Refit on every sweep for stacks, slits and seams. Leaving that
  // overlap until the final projection can create very high strain.
 
- const trial=layered?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
+ const trial=layered?{seamAdjacency:boundarySeamAdjacency(links),intrinsicContact:meshes.every(m=>m.integration?.intrinsicContact)?intrinsicContactGraph(meshes,links.map(l=>l.h)):null}:undefined;
  const incidence=new Map();
  for(const link of links)for(const point of [link.a,link.b])if(point){
    if(!incidence.has(point.m))incidence.set(point.m,point.m.p.map(()=>[]));

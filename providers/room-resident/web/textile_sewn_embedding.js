@@ -42,7 +42,7 @@ function arclength(points,closed){
  const len=t.at(-1)+(closed?points[0].distanceTo(points.at(-1)):0);
  return t.map(x=>len?x/len:0);
 }
-function lowerExit(body,p,clearance){
+export function lowerExit(body,p,clearance){
  if(!body||Math.abs(posedSkinWinding(body,p))<=.5)return p;
  const bounds=new Box3().setFromPoints(body.p),end=V(p.x,bounds.min.y-clearance,p.z),range=new Box3().setFromPoints([p,end]).expandByScalar(clearance),query=kinematicTriangleQuery(body),dir=V(0,-1,0);let nearest=Infinity;
  query(range,f=>{
@@ -241,5 +241,5 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
      else refined.push({side,i,success:false,w,hits:hits.length,limit:r.limit,length:r.length});
    }
  }
- return {positions:output,conflicts,branchRows,gapAudit,refined};
+ return {positions:output,conflicts,branchRows,gapAudit,refined,materialFrame:{axis,split,separatorAt:y=>frameAt(y).separator}};
 }

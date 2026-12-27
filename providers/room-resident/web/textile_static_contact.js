@@ -35,6 +35,36 @@ function segmentTriangle(a,b,[x,y,z]){
  const t=f.dot(r)/det;
  return t>1e-8&&t<1-1e-8?{t,bary:[1-u-v,u,v]}:null;
 }
+export function properTriangleCrossing(p,q){for(const [a,b] of [[p,q],[q,p]])for(let i=0;i<3;i++){const h=segmentTriangle(a[i],a[(i+1)%3],b);if(h&&h.bary.every(w=>w>1e-8))return true;}return false;}
+// Exact centerline/triangle clearance: endpoint-to-face, segment-to-edge
+// and proper segment/face intersection. An exterior corridor is evidence
+// that a point can traverse to a known exterior location through no skin
+// surface; it is not inferred from open authored surface winding alone.
+function segmentDistance2(p,q,a,b){
+ const u=edge(q,p),v=edge(b,a),w=edge(p,a),A=u.lengthSq(),B=u.dot(v),C=v.lengthSq(),D=u.dot(w),E=v.dot(w);
+ const clamp=x=>Math.max(0,Math.min(1,x)),values=[];
+ const at=(s,t)=>w.clone().addScaledVector(u,s).addScaledVector(v,-t).lengthSq();
+ if(A>0&&C>0){const det=A*C-B*B;if(det>Number.EPSILON*A*C){const s=(B*E-C*D)/det,t=(A*E-B*D)/det;if(s>=0&&s<=1&&t>=0&&t<=1)values.push(at(s,t));}}
+ values.push(at(0,C?clamp(E/C):0),at(1,C?clamp((E+B)/C):0),at(A?clamp(-D/A):0,0),at(A?clamp((B-D)/A):0,1));return Math.min(...values);
+}
+export function exteriorCorridor(body,p,end,clearance,query=kinematicTriangleQuery(body)){
+ const bounds=new Box3().setFromPoints(body.p);
+ if(bounds.containsPoint(end))return {clear:false,distanceM:0};
+ const range=new Box3().setFromPoints([p,end]).expandByScalar(clearance),tri=new Triangle(),q=V();
+ let distance2=Infinity,count=0;
+ query(range,ids=>{
+   count++;const f=ids.map(i=>body.p[i]);if(segmentTriangle(p,end,f)){distance2=0;return;}
+   tri.set(...f);distance2=Math.min(distance2,p.distanceToSquared(tri.closestPointToPoint(p,q)),end.distanceToSquared(tri.closestPointToPoint(end,q)));
+   for(let j=0;j<3;j++)distance2=Math.min(distance2,segmentDistance2(p,end,f[j],f[(j+1)%3]));
+ });
+ return {clear:distance2>=clearance*clearance,distanceM:Math.sqrt(distance2),count};
+}
+export function exteriorPathWitness(body,p,clearance,axis=null,query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p)){
+ const directions=[new Vector3(0,-1,0)];if(axis?.lengthSq())directions.push(axis,axis.clone().negate());
+ const span=bounds.getSize(V()).length()+p.distanceTo(bounds.getCenter(V()))+clearance;
+ for(const d of directions){const end=p.clone().addScaledVector(d,span);if(exteriorCorridor(body,p,end,clearance,query).clear)return true;}
+ return false;
+}
 function box(p){return new Box3().setFromPoints(p);}
 export function staticMaterialContactRows(surfaces,body,clearance,orient,{collectFaces=false}={}){
  const query=kinematicTriangleQuery(body),rows=[],crossingFaces=[];let intersections=0;
@@ -105,19 +135,20 @@ export function signedContactPoint(body,q,orient,r,t=1,query=kinematicTriangleQu
  }
  return {signed,axis,distanceM:Math.sqrt(best)};
 }
-export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy){
+export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy,{verifyExterior=false}={}){
  const query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p),rows=[];
- let checked=0,inside=0,maxInsideM=0,uncertain=0;
+ let checked=0,inside=0,maxInsideM=0,uncertain=0,exteriorVerified=0;
  for(const surface of surfaces)for(let i=0;i<surface.p.length;i++){
    const q=surface.p[i],candidate=occupancy(q);if(!(candidate>0))continue;checked++;
    const {signed,axis}=signedContactPoint(body,q,orient,Math.max(clearance,candidate*2),1,query,bounds);
    if(!axis){uncertain++;continue;}
    if(signed>=0)continue;
+   if(verifyExterior&&exteriorPathWitness(body,q,clearance,axis,query,bounds)){exteriorVerified++;continue;}
    inside++;maxInsideM=Math.max(maxInsideM,-signed);
    const gradient=surface.gradient(surface.used[i],axis);
    if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,key:"inside:"+surface.id+":"+surface.used[i],sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
  }
- return {rows,inside,checked,maxInsideM,uncertain};
+ return {rows,inside,checked,maxInsideM,uncertain,exteriorVerified};
 }
 
 // Independent actual geometric triangle crossing audit. A positive

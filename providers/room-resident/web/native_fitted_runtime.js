@@ -1,3 +1,6 @@
+import {intrinsicContactAudit} from './textile_intrinsic_contact.js';
+import {installRefinedRenderAttributes} from './textile_refined_render.js';
+import {qualifyTransitionEmbedding} from './textile_transition_embedding.js';
 // Native fitted sewn lower ownership. It preserves actual source material
 // addresses, owner grip, independent fit scales and the ordinary native
 // transfer path. The installed article is selected only for construction
@@ -13,7 +16,7 @@ import {skinObstacle,handContact,comparisonHandles,FitGeometryError} from './war
 import {kinematicSurfaceContacts,softContacts} from './textile_contact.js';
 import {posedBodySurface,bindExteriorContact,bodyUnionRayAudit,posedSkinWinding} from './textile_kinematic_surface.js';
 import {denseContactRows,solveMaterialContactRows,materialContactSteps} from './textile_bound_contact.js';
-import {staticMaterialContactRows,signedMaterialContactRows,signedContactPoint,coarseMaterialSurfaces,staticSelfIntersections} from './textile_static_contact.js';
+import {staticMaterialContactRows,signedMaterialContactRows,exteriorPathWitness,signedContactPoint,coarseMaterialSurfaces,staticSelfIntersections} from './textile_static_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x),same=(a,b)=>a.every((x,i)=>x===b[i]);
 const point=(a,positions)=>materialAttachmentPoint(a.binding,positions);
 export function fittedMetric(result){
@@ -50,20 +53,25 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  if(!preliminary||preliminary.evidence.unresolvedSections.length)return null;
  const assemblyBody=posedBodySurface(sim,[],material,null,null),assembly=supportFittedConstruction(preliminary,sim,supportRing,1/45,assemblyBody);
  sim.pairedFittedObserver?.({phase:"limbGapAudit",rows:preliminary.assemblyEvidence});
- if(sim.pairedFittedObserver){
+ let refinement=null;
+ {
    const clearance=material.thickness*.5,skin=skinObstacle(barrier),surfaces=preliminary.pair.sewn.panels.map((p,i)=>({id:preliminary.pair.pieces[i].m.id,p:preliminary.assembled[i],faces:p.pattern.faces,used:p.pattern.uv.map((_,j)=>j),gradient:(i,n)=>new Map(),material}));
    const counts=surfaces.map((s,side)=>{
      const crossings=staticMaterialContactRows([s],assemblyBody,clearance,(_,n)=>n,{collectFaces:true}),inside=[];
      for(const i of new Set(s.faces.flat())){const p=s.p[i],q=p.clone();if(skin.project(q,p,false)){const w=posedSkinWinding(assemblyBody,p);if(Math.abs(w)>.5)inside.push({i,w});}}
      return {id:s.id,crossings:crossings.intersections,split:preliminary.pair.sewn.split,stride:preliminary.pair.charts[side].stride,inside:inside.map(q=>({...q,row:Math.floor(q.i/preliminary.pair.charts[side].stride),col:q.i%preliminary.pair.charts[side].stride,crotch:preliminary.pair.sewn.panels[side].crotch.ids.includes(q.i)})),faces:crossings.crossingFaces.map(q=>q.face)};
    });
-   sim.pairedFittedObserver({phase:"directAssemblyAudit",counts,self:assembly.embedding.directSelf?.proper,conflicts:preliminary.assemblyEvidence?.conflicts});
+   const proof=qualifyTransitionEmbedding(preliminary.pair.sewn.panels.map((p,i)=>({id:surfaces[i].id,material,reference:preliminary.pair.charts[i].p,positions:surfaces[i].p,faces:p.pattern.faces,uv:p.pattern.uv,periodU:p.pattern.periodU,crotch:p.crotch,sewnSites:new Set(preliminary.pair.sewn.seam.flatMap(x=>x[i].f))})),assemblyBody,clearance,counts.map(s=>s.inside.map(q=>q.i)),preliminary.assemblyFrame);
+   sim.pairedFittedObserver?.({phase:"transitionProof",stats:proof.stats,self:proof.self,pairs:proof.pairs,passes:proof.passes,accepted:proof.accepted,sharedMoves:proof.sharedMoves,knots:proof.knots,corridors:proof.corridors,corridorMinM:proof.corridorMinM});
+   if(proof.self===0&&proof.stats.every(s=>!s.after&&!s.inside))refinement=proof.panels;
+   sim.pairedFittedObserver?.({phase:"directAssemblyAudit",counts,self:assembly.embedding.directSelf?.proper,conflicts:preliminary.assemblyEvidence?.conflicts});
  }
- const result=fittedLowerConstruction(id,g,sim.weave,material,identity,{assembled:preliminary.assembled,fullResolution:false,fullFold:true});
+ if(!refinement)return null;
+ const result=fittedLowerConstruction(id,g,sim.weave,material,identity,{assembled:refinement?.map(p=>p.positions)??preliminary.assembled,fullResolution:false,fullFold:true,refinement});
  sim.pairedFittedObserver?.({phase:"adaptivePhysicalRemesh",nodes:result?.pair.pieces.map(a=>a.m.p.length),sourceNodes:result?.pair.sewn.panels.map(a=>a.used.size),faces:result?.pair.pieces.map(a=>a.m.faces.length),seams:result?.seams.length});
  if(!result||result.evidence.unresolvedSections.length)return null;
  const {meshes,pieces,seams,recipes}=result,items=[...recipes.keys()];
- for(const a of pieces){a.slot='bottom';a.m.integration={shell:'coupled-implicit',coupledLinks:true};invalidate(a.m);}
+ for(const a of pieces){a.slot='bottom';a.m.integration={shell:'coupled-implicit',coupledLinks:true,intrinsicContact:true};invalidate(a.m);}
  if(sim.pairedFittedObserver){
    const boundaries=new Map(meshes.map(m=>{const vertices=new Set();for(const {a,b,faces} of constraints(m).edges.values())if(faces.length===1){vertices.add(a);vertices.add(b);}return [m.id,vertices];}));
    const groups={};
@@ -87,15 +95,16 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  reference();
  const skin=skinObstacle(barrier),trialSkin={...skin,project:()=>false};
  let active=false,initialized=false,previous=null,lastBody=null,bodySurface=null,report=null,acceptedSweeps=null;
- const originalLabels=new Map(items.map(it=>[it,it.labels])),acceptedGoals=new WeakMap();
+ const originalLabels=new Map(items.map(it=>[it,it.labels])),acceptedGoals=new WeakMap(),restoreRender=new Map();
  const publish=()=>{for(let i=0;i<lookup.length;i++)lookup[i].m.p[lookup[i].i].clone().divideScalar(unit).toArray(p,3*i);sim.contact15.live.set(id,{p,seen:sim.contact15.clock});};
  function output(){
    const dense=result.denseOutput();
    for(const q of dense){
      if(q.missing.length)throw new FitGeometryError('Incomplete native fitted material address',{missing:q.missing.length});
-     const geo=q.it.o.geometry,target=geo.attributes.position;
-     if(!active){barrier.replacePattern(q.it,q.faces);q.it.labels=q.labels;}
-     for(const [i,v] of q.p.entries()){v.toArray(target.array,3*i);if(q.it.freeWorld)v.clone().divideScalar(unit).toArray(q.it.freeWorld,3*i);}
+     const geo=q.it.o.geometry;
+     if(!active){const recipe=recipes.get(q.it);restoreRender.set(q.it,installRefinedRenderAttributes(geo,recipe.refined,q.p.length));barrier.replacePattern(q.it,q.faces);q.it.labels=q.labels;}
+     const target=geo.attributes.position;
+     for(const [i,v] of q.p.entries()){v.toArray(target.array,3*i);if(q.it.freeWorld&&3*i+2<q.it.freeWorld.length)v.clone().divideScalar(unit).toArray(q.it.freeWorld,3*i);}
      target.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;geo.computeVertexNormals();
      const seam=q.it.map?.seams;
      if(seam){const normals=geo.attributes.normal.array,used=new Set(q.faces);for(let i=0;i<seam.length;i+=2){const a=seam[i],b=seam[i+1];if(!used.has(a)||!used.has(b))continue;const n=V().fromArray(normals,3*a).add(V().fromArray(normals,3*b)).normalize();n.toArray(normals,3*a);n.toArray(normals,3*b);}}
@@ -127,18 +136,19 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      const profile={},clearance=material.thickness*.5,orient=(p,n)=>{const c=p[0].clone().add(p[1]).add(p[2]).multiplyScalar(1/3),plus=c.clone().addScaledVector(n,clearance),minus=c.clone().addScaledVector(n,-clearance),a=plus.clone(),b=minus.clone();skin.project(a,a);skin.project(b,b);if(a.clone().sub(plus).dot(n)<-b.clone().sub(minus).dot(n))n.negate();return n;};
      const occupancy=q=>{const p=q.clone();return skin.project(p,q,false)?p.distanceTo(q):0;};
      bindExteriorContact(bodySurface,orient,(q,t)=>{
-       const d=occupancy(q);return d>0&&Math.abs(posedSkinWinding(bodySurface,q,t))>.5;
+       const d=occupancy(q);return d>0&&Math.abs(posedSkinWinding(bodySurface,q,t))>.5&&(t!==1||!exteriorPathWitness(bodySurface,q,clearance));
      });
      const materialFeasibility=()=>{
-       const dense=result.contactSurfaces(result.denseOutput()),a=staticMaterialContactRows(dense,bodySurface,clearance,orient),b=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy);
-       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,rows:a.rows.concat(b.rows)};
+       const dense=result.contactSurfaces(result.denseOutput()),a=staticMaterialContactRows(dense,bodySurface,clearance,orient),b=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true});
+       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,exteriorVerified:b.exteriorVerified,rows:a.rows.concat(b.rows)};
      };
      if(!initialized){
        profile.initialSupport=supportFittedConstruction(result,sim,supportRing,dt,bodySurface);
        if(sim.pairedFittedObserver){
          const current=result.contactSurfaces(result.denseOutput()),body=materialFeasibility(),shell=staticSelfIntersections(meshes),dense=staticSelfIntersections(current);
-         const bySurface=current.map(s=>{const a=staticMaterialContactRows([s],bodySurface,clearance,orient),b=signedMaterialContactRows([s],bodySurface,clearance,orient,occupancy);return {id:s.id,intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,winding:b.rows.flatMap(row=>(row.sources??[]).map(v=>({i:v.i,w:posedSkinWinding(bodySurface,s.p[s.used.indexOf(v.i)])}))),vertices:[...new Set([...a.rows,...b.rows].flatMap(r=>r.sources??[]).map(v=>v.i))]};});
-         sim.pairedFittedObserver({phase:"supportGeometryAudit",support:profile.initialSupport,body:{intersections:body.intersections,inside:body.inside,maxInsideM:body.maxInsideM,bySurface},shell,dense});
+         const bySurface=current.map(s=>{const a=staticMaterialContactRows([s],bodySurface,clearance,orient),b=signedMaterialContactRows([s],bodySurface,clearance,orient,occupancy,{verifyExterior:true});return {id:s.id,intersections:a.intersections,inside:b.inside,exteriorVerified:b.exteriorVerified,maxInsideM:b.maxInsideM,winding:b.rows.flatMap(row=>(row.sources??[]).map(v=>({i:v.i,w:posedSkinWinding(bodySurface,s.p[s.used.indexOf(v.i)])}))),vertices:[...new Set([...a.rows,...b.rows].flatMap(r=>r.sources??[]).map(v=>v.i))]};});
+         const seamGaps=result.seams.filter(s=>s.boundaryJoin).map(s=>materialAttachmentPoint(s.a.binding,meshes.find(m=>m.id===s.a.id).p).distanceTo(materialAttachmentPoint(s.b.binding,meshes.find(m=>m.id===s.b.id).p)));
+         sim.pairedFittedObserver({phase:"supportGeometryAudit",support:profile.initialSupport,seamMaxM:Math.max(...seamGaps),seamMeanM:seamGaps.reduce((a,b)=>a+b,0)/seamGaps.length,body:{intersections:body.intersections,inside:body.inside,maxInsideM:body.maxInsideM,bySurface},shell,dense});
        }
        const before=meshes.map(m=>shellEnergy(constraints(m),dt)),passes=[];
        // The old raster nearest exit can send adjacent medial nodes to
@@ -156,7 +166,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        const densePasses=[];
        const initialDenseEnergy=meshes.map(m=>shellEnergy(constraints(m),dt));
        const offsets=new Map();let count=0;for(const m of meshes){offsets.set(m,count);count+=m.p.length;}
-       const placement=placementSeams(meshes,seams),adjacency={seamAdjacency:placement.adjacency};
+       const placement=placementSeams(meshes,seams),adjacency={seamAdjacency:placement.adjacency,intrinsicContact:placement.intrinsicContact};
        let jointPlacement=false;
        const initialFeasibility=()=>{
          const c=materialFeasibility();
@@ -194,6 +204,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            selfProper=actualShell.proper+actualDense.proper;selfAmbiguous=actualShell.ambiguous+actualDense.ambiguous;selfRows.push(...actualShell.rows,...actualDense.rows);
            for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
            const self=softContacts(meshes,constraints,dt,undefined,adjacency,undefined,true);
+           sim.pairedFittedObserver?.({phase:"intrinsicSelfContactAudit",skipped:self.intrinsicLocal??0,...intrinsicContactAudit(meshes,seams,self.witnesses)});
            for(const hit of self.witnesses){
              if(hit.depth<=1e-8)continue;
              const gradient=new Map();
@@ -269,7 +280,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
        if(from!==0||to!==1){a=surface.prev.map(p=>p.clone());b=surface.p.map(p=>p.clone());for(let i=0;i<surface.p.length;i++){surface.prev[i].lerpVectors(a[i],b[i],from);surface.p[i].lerpVectors(a[i],b[i],to);}surface.sweepRevision={};}
        try{
          const dense=result.contactSurfaces(before),staticRows=staticMaterialContactRows(dense,surface,clearance,orient),
-           signed=signedMaterialContactRows(dense,surface,clearance,orient,occupancy);
+           signed=signedMaterialContactRows(dense,surface,clearance,orient,occupancy,{verifyExterior:true});
          // Static crossing is already a physical rejection. Discover
          // continuous witnesses once the candidate is geometrically
          // feasible; an accepted state must pass both exact tests.
@@ -306,7 +317,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  async function stepAsync(dt,fit,anchored){return runPhysicalAsync(stepTrial(dt,fit,anchored),sim.nativeContactSolver??sim.pairedFittedMatrixProbe);}
  function restore(){
    if(!active)return;
-   for(const r of recipes.values()){barrier.replacePattern(r.it,r.original);r.it.labels=originalLabels.get(r.it);}
+   for(const r of recipes.values()){restoreRender.get(r.it)?.();barrier.replacePattern(r.it,r.original);r.it.labels=originalLabels.get(r.it);}restoreRender.clear();
    const previousPositions=new Map(meshes.map(m=>[m,m.prev]));
    for(const i of result.bindings.keys()){
      const q=result.nativePosition(i),old=result.nativePosition(i,previousPositions);q.clone().divideScalar(unit).toArray(g.p,3*i);

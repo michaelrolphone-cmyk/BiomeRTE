@@ -455,6 +455,7 @@ export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,
  }
  return {bindings,base,draw(positions,write){
    for(const [i,{f,weights,detail}] of bindings){
+     const direct=weights.indexOf(1);if(direct>=0&&detail.every(x=>x===0)){write(i,positions[f[direct]]);continue;}
      const [a,b,c]=f.map(k=>positions[k]);
      tangent.subVectors(b,a);bitangent.subVectors(c,a);normal.crossVectors(tangent,bitangent).normalize();
      point.copy(a).multiplyScalar(weights[0]).addScaledVector(b,weights[1]).addScaledVector(c,weights[2])
@@ -578,7 +579,7 @@ export function transferStructuredTrim(dense,part,chart,positions,sourcePose,sou
 // The source addresses and render bindings remain available to the native
 // physical/renderer adapter. A pair without sufficient sewing evidence
 // remains the original article rather than fabricating a branch.
-export function reconstructPairedFitted(g,material,{identity='fitted',position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false}={}){
+export function reconstructPairedFitted(g,material,{identity='fitted',position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false,refinement=null}={}){
  const charts=[];
  for(const part of g.parts??[]){
    const it=part.mesh?.it,geo=it?.o?.geometry;
@@ -611,7 +612,25 @@ export function reconstructPairedFitted(g,material,{identity='fitted',position=(
  for(const {a,b,pairs} of links.values()){
    const pair=[charts[a],charts[b]],sewn=sewnPanelPatterns(pair,pairs);
    if(!sewn)continue;
-   const coarse=sewn.panels.map((panel,side)=>fullResolution?fullSewnChart(panel):coarsenSewnChart(panel,pair[side].p,pair[side].part.s.sites.length,material.thickness,{assembled:assembled?.[side]??null}));
+   const sourceCount=pair.map(ch=>ch.p.length),renderSites=pair.map(()=>new Map()),oldCrotchCount=new Set(sewn.panels.flatMap(p=>p.crotch.t)).size;
+   if(refinement)for(let side=0;side<2;side++){
+     const r=refinement[side],panel=sewn.panels[side],ch=pair[side];
+     if(!r)continue;
+     const originalUsed=panel.used,free=Array.from({length:ch.p.length},(_,i)=>i).filter(i=>!originalUsed.has(i));
+     panel.pattern={...panel.pattern,faces:r.faces,uv:r.uv};panel.used=new Set(r.faces.flat());if(r.seamArc)panel.crotch=r.seamArc;
+     // Keep every original material and attachment index. New physical
+     // sites borrow only unreferenced display storage; this is not a
+     // material identity or an alteration of source reference geometry.
+     for(const i of panel.used)if(i<sourceCount[side])renderSites[side].set(i,i);
+     for(const q of r.newSites){renderSites[side].set(q.i,free.length?free.shift():null);}
+     ch.p=r.reference;ch.sourceCount=sourceCount[side];ch.renderSites=renderSites[side];ch.renderSource=new Map([...renderSites[side]].filter(([,j])=>j!=null).map(([i,j])=>[j,i]));ch.refinement=r;
+   }
+   if(refinement?.every(r=>r.seamArc)){
+     const [a,b]=sewn.panels.map(p=>p.crotch);
+     if(a.t.length!==b.t.length||a.t.some((t,i)=>t!==b.t[i]))throw RangeError('Refined sewn curve lacks matched knots');
+     sewn.seam=a.ids.map((i,j)=>[{f:[i],w:[1]},{f:[b.ids[j]],w:[1]}]).concat(sewn.seam.slice(oldCrotchCount));
+   }
+   const coarse=sewn.panels.map((panel,side)=>fullResolution||refinement?.[side]?.newSites.length?fullSewnChart(panel):coarsenSewnChart(panel,pair[side].p,pair[side].part.s.sites.length,material.thickness,{assembled:assembled?.[side]??null}));
    const pieces=coarse.map((c,side)=>{
      const ch=pair[side],base=c.sites.map(i=>ch.p[i]),posed=c.sites.map(i=>assembled?assembled[side][i]:position(ch.it,ch.first+i));
      return authoredPiece(identity+'/'+ch.part.start+'/'+side,material,base,{...c,integration:{shell:'coupled-implicit'}},posed);

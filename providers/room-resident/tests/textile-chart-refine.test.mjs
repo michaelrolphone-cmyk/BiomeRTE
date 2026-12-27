@@ -24,3 +24,14 @@ test('invalid edge and nonfinite placement fail without modifying source',()=>{
  assert.throws(()=>refineMaterialChart({faces,uv,reference,positions},[[0,1]],()=>V(Infinity,0,0)),/Non-finite/);
  assert.equal(reference.length,4);assert.equal(faces.length,2);
 });
+test('matching multiple fractional seam knots retain both material sides and exact attachment parameters',()=>{
+ const q=refineMaterialChart({faces,uv,reference,positions,periodU:84},[[0,1,.25],[1,0,.25]]);
+ assert.equal(q.faces.length,6);assert.equal(q.reference.length,6);
+ assert.deepEqual(q.newSites.map(r=>r.t),[.25,.75]);
+ for(let i=0;i<faces.length;i++){
+  assert.equal(q.faces.reduce((s,f,j)=>s+(q.parents[j]===i?area(q.reference,f):0),0),area(reference,faces[i]));
+  for(const w of [[.2,.3,.5],[.75,.25,0],[.25,.75,0],[0,0,1]]){
+   const row=q.rebind(i,w);assert.ok(mix(q.reference,row.f,row.w).distanceTo(mix(reference,faces[i],w))<1e-15);
+  }
+ }
+});

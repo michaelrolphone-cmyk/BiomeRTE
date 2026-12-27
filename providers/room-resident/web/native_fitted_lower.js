@@ -62,6 +62,13 @@ function authoredRingSection(part,a,material,identity,position,siteCount,{preser
    const n=(c+1)%physicalColumns,a=(r-1)*physicalColumns+c,b=(r-1)*physicalColumns+n,z=r*physicalColumns+c,w=r*physicalColumns+n;
    faces.push(...(orientation<0?[[a,z,b],[z,w,b]]:[[a,b,z],[z,b,w]]));
  }
+ if(fullResolution&&physicalRows===rows&&physicalColumns===columns){
+   const address=new Map(sites.map((i,j)=>[i,j]));
+   // The authored dense ring may use a different cell diagonal.
+   // Full resolution means the exact same native material triangles,
+   // not an independently retessellated visual approximation.
+   faces.splice(0,faces.length,...pattern.faces.map(f=>f.map(i=>address.get(i))));
+ }
  const coarse={sites,faces,uv:sites.map(i=>pattern.uv[i]),periodU:columns,pitch,physicalColumns,physicalRows};
  // Preserve the actual closed circumference even when the native render
  // duplicates a UV edge vertex. Both authored addresses bind to it.
@@ -133,7 +140,7 @@ export function referenceDenseBoundaryAttachment(section,target){
  }
 
  const mean=rows=>rows.reduce((sum,r)=>sum+r.slack,0)/rows.length;
- let boundary=mean(options[0])<=mean(options[1])?0:1,links=options[boundary],boundaryMatch=null;
+ let boundary=mean(options[0])<=mean(options[1])?0:1,links=options[boundary],boundaryMatch=null,correspondence=null;
  // An associated closed layer may continue a real open material edge.
  // Compare boundary-to-boundary evidence rather than selecting an
  // arbitrary interior face simply because a folded layer overlaps it.
@@ -155,17 +162,29 @@ export function referenceDenseBoundaryAttachment(section,target){
      let cost=0;for(let i=0;i<source.length;i++)cost+=source[i].distanceToSquared(at(phase+sense*sourceArc.a[i]).p);
      if(!best||cost<best.cost)best={sense,phase,cost};
    }
+   // Where both real open boundary charts have the same number of
+   // material intervals, pair their cyclic topology directly. Independent
+   // arclength vertices on different parent edges produce two unequal
+   // chord paths despite matching each stitch point. A one-to-one sewn
+   // edge correspondence keeps the whole piecewise linear seam shared.
+   let discrete=null;
+   if(source.length===parent.length)for(const sense of [-1,1])for(let phase=0;phase<parent.length;phase++){
+     let cost=0;for(let i=0;i<source.length;i++)cost+=source[i].distanceToSquared(parent[(phase+sense*i+parent.length)%parent.length]);
+     if(!discrete||cost<discrete.cost)discrete={sense,phase,cost};
+   }
+   correspondence={source:source.length,parent:parent.length,continuousRmsM:Math.sqrt(best.cost/source.length),discreteRmsM:discrete?Math.sqrt(discrete.cost/source.length):null,mode:discrete?'matched-boundary-edges':'arclength'};
    links=sourceIds.map((i,n)=>{
-     const q=at(best.phase+best.sense*sourceArc.a[n]),coeff=new Map(),samples=[];
+     const j=discrete?(discrete.phase+discrete.sense*n+parent.length)%parent.length:null;
+     const q=discrete?{i:j,j:(j+1)%parent.length,k:0,p:parent[j]}:at(best.phase+best.sense*sourceArc.a[n]),coeff=new Map(),samples=[];
      for(const [v,weight] of [[parentIds[q.i],1-q.k],[parentIds[q.j],q.k]])if(weight){const row=dense.bindings.get(v);if(!row)throw RangeError('Missing real open seam address');samples.push(materialSample(row,weight));for(let k=0;k<row.f.length;k++)coeff.set(row.f[k],(coeff.get(row.f[k])??0)+row.weights[k]*weight);}
      const f=[...coeff.keys()];return {a:point(m,i),b:{id:target.m.id,binding:{f,w:f.map(k=>coeff.get(k)),samples}},slack:0,boundaryJoin:true,authoredGapM:m.referenceP[i].distanceTo(q.p)};
    });
  }
  const values=options.flat().map(q=>q.referenceSide),outside=values.filter(v=>v>0).length,inside=values.filter(v=>v<0).length;
- return {links,evidence:{boundary,count:links.length,meanM:mean(links),maxM:Math.max(...links.map(l=>l.slack)),otherMeanM:mean(options[1-boundary]),layerSide:{outside,inside,meanM:values.reduce((a,b)=>a+b,0)/values.length},boundaryLoops:loops,openBoundary:boundaryMatch&&{vertices:boundaryMatch.loop.row.vertices,meanM:boundaryMatch.mean,maxM:Math.max(...links.map(l=>l.authoredGapM))}},outside:outside>inside};
+ return {links,evidence:{boundary,count:links.length,meanM:mean(links),maxM:Math.max(...links.map(l=>l.slack)),otherMeanM:mean(options[1-boundary]),layerSide:{outside,inside,meanM:values.reduce((a,b)=>a+b,0)/values.length},boundaryLoops:loops,correspondence,openBoundary:boundaryMatch&&{vertices:boundaryMatch.loop.row.vertices,meanM:boundaryMatch.mean,maxM:Math.max(...links.map(l=>l.authoredGapM))}},outside:outside>inside};
 }
-export function fittedLowerConstruction(id,g,weave,material,identity,{position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false,fullFold=fullResolution}={}){
- const pairs=reconstructPairedFitted(g,material,{identity,position,assembled,fullResolution});
+export function fittedLowerConstruction(id,g,weave,material,identity,{position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i),assembled=null,fullResolution=false,fullFold=fullResolution,refinement=null}={}){
+ const pairs=reconstructPairedFitted(g,material,{identity,position,assembled,fullResolution,refinement});
  if(pairs.length!==1)return null;
  const pair=pairs[0],sectionStarts=new Set(pair.charts.map(c=>c.part.start));
  const original=buildGroup(id,g.p,weave,{upper:()=>false,identity:{bottom:identity,top:identity},material:{bottom:material,top:material}});
@@ -177,7 +196,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    for(const [k,site] of part.s.sites.entries()){
      const i=site-part.i;
      if(!Number.isInteger(i))throw RangeError('Unrecognized authored fitted site address');
-     if(i<0||i>=ch.p.length){trimSites.add(k);continue;}
+     if(i<0||i>=(ch.sourceCount??ch.p.length)){trimSites.add(k);continue;}
      const row=pair.dense[side].bindings.get(i),native=part.start+k;
      if(!row){removed.add(native);continue;}
      bindings.set(native,{point:{id:m.id,binding:{f:row.f.slice(),w:row.weights.slice(),samples:[materialSample(row)]}},mesh:m,side,vertex:i});
@@ -299,10 +318,15 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    const q={it,original,faces:[],labels:[],reference:Array.from({length:vertices},(_,i)=>position(it,i)),parts:g.parts.filter(p=>p.mesh.it===it)};
    let first=0,at=0;
    for(const [label,count,n] of it.labels){
-     const side=pair.charts.findIndex(c=>c.it===it&&c.first===first&&c.p.length===n);
+     const side=pair.charts.findIndex(c=>c.it===it&&c.first===first&&(c.sourceCount??c.p.length)===n);
      const section=[...remaining,...attached].find(a=>a.ring?.part.mesh.it===it&&a.ring.part.begin===first&&a.ring.part.count===n);
+     const chart=side>=0?pair.charts[side]:null;
      const faces=side>=0?pair.sewn.panels[side].pattern.faces:section?section.ring.pattern.faces:null;
-     if(faces){for(const f of faces)q.faces.push(...f.map(i=>i+first));q.labels.push([label,faces.length,n]);}
+     if(chart?.refinement){q.refined??=[];for(const row of chart.refinement.newSites){
+       if(chart.renderSites.get(row.i)==null){const address=q.reference.length-first;q.reference.push(chart.refinement.positions[row.i].clone());chart.renderSites.set(row.i,address);chart.renderSource.set(address,row.i);}
+       q.refined.push({i:first+chart.renderSites.get(row.i),edge:row.edge.map(i=>first+i),t:row.t,reference:chart.p[row.i]});
+     }}
+     if(faces){for(const f of faces)q.faces.push(...f.map(i=>first+(chart?.renderSites?.get(i)??i)));q.labels.push([label,faces.length,n]);}
      else {q.faces.push(...original.slice(at,at+3*count));q.labels.push([label,count,n]);}
      first+=n;at+=3*count;
    }
@@ -313,7 +337,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    const current=new Map([...bindings.keys()].map(i=>[i,nativePosition(i,positions)])),surfaces=[];
    for(const r of recipes.values()){
      const p=r.reference.map(v=>v.clone()),written=new Set(),missing=[];
-     for(const [side,ch] of pair.charts.entries())if(ch.it===r.it)pair.dense[side].draw(positions?.get(pair.pieces[side].m)??pair.pieces[side].m.p,(i,q)=>{p[ch.first+i].copy(q);written.add(ch.first+i);});
+     for(const [side,ch] of pair.charts.entries())if(ch.it===r.it)pair.dense[side].draw(positions?.get(pair.pieces[side].m)??pair.pieces[side].m.p,(i,q)=>{const k=ch.first+(ch.renderSites?.get(i)??i);p[k].copy(q);written.add(k);});
      for(const a of [...remaining,...attached])if(a.ring?.part.mesh.it===r.it)a.ring.dense.draw(positions?.get(a.m)??a.m.p,(i,q)=>{const k=a.ring.part.begin+i;p[k].copy(q);written.add(k);});
      for(const part of r.parts)for(let i=0;i<part.count;i++){
        const k=part.begin+i;if(written.has(k))continue;
@@ -341,8 +365,8 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    return new Map([[offsets.get(b.mesh)+b.vertex,direction.clone()]]);
  };
  function gradient(it,i,direction){
-   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&i>=ch.first&&i<ch.first+ch.p.length){
-     const row=pair.dense[side].bindings.get(i-ch.first);
+   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&(ch.renderSource?ch.renderSource.has(i-ch.first):i>=ch.first&&i<ch.first+(ch.sourceCount??ch.p.length))){
+     const row=pair.dense[side].bindings.get(ch.renderSource?.get(i-ch.first)??i-ch.first);
      if(!row)throw RangeError('Removed inner material has no contact address');
      return virtual(pair.pieces[side].m,row,direction);
    }
@@ -367,7 +391,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
    return (override?.m===b.mesh&&override.i===b.vertex?override.p:b.mesh.p[b.vertex]).clone();
  }
  function densePoint(it,i,override){
-   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&i>=ch.first&&i<ch.first+ch.p.length){const row=pair.dense[side].bindings.get(i-ch.first);if(!row)throw RangeError('Removed inner material has no contact address');return rowValue(pair.pieces[side].m,row,override);}
+   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&(ch.renderSource?ch.renderSource.has(i-ch.first):i>=ch.first&&i<ch.first+(ch.sourceCount??ch.p.length))){const row=pair.dense[side].bindings.get(ch.renderSource?.get(i-ch.first)??i-ch.first);if(!row)throw RangeError('Removed inner material has no contact address');return rowValue(pair.pieces[side].m,row,override);}
    for(const a of [...remaining,...attached])if(a.ring?.part.mesh.it===it&&i>=a.ring.part.begin&&i<a.ring.part.begin+a.ring.part.count)return rowValue(a.m,a.ring.dense.bindings.get(i-a.ring.part.begin),override);
    const recipe=recipes.get(it),part=recipe.parts.find(p=>i>=p.begin&&i<p.begin+p.count),q=recipe.reference[i].clone();
    if(!part)throw RangeError('Missing fitted material section');
@@ -409,7 +433,7 @@ export function fittedLowerConstruction(id,g,weave,material,identity,{position=(
        const used=[...new Set(q.faces)].sort((a,b)=>a-b),map=new Map(used.map((i,k)=>[i,k])),faces=[];
        for(let i=0;i<q.faces.length;i+=3)faces.push(q.faces.slice(i,i+3).map(k=>map.get(k)));
        const source=q.it.fitOriginalSource??q.it.source;
-       surface=r.contact={id:id+'/dense/'+q.it.id,it:q.it,material,p:used.map(()=>V()),prev:used.map(()=>V()),reference:used.map(i=>V().fromArray(source,3*i)),faces,used,gradient:(i,n)=>gradient(q.it,i,n)};
+       surface=r.contact={id:id+'/dense/'+q.it.id,it:q.it,material,p:used.map(()=>V()),prev:used.map(()=>V()),reference:used.map(i=>r.refined?.find(q=>q.i===i)?.reference.clone()??V().fromArray(source,3*i)),faces,used,gradient:(i,n)=>gradient(q.it,i,n)};
      }
      for(const [k,i] of surface.used.entries()){surface.p[k].copy(q.p[i]);surface.prev[k].copy(old.p[i]);}
      return surface;
@@ -493,7 +517,7 @@ export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
    }return extents;
  });
  const embedded=result.assembledInput?{positions:result.assembledInput,conflicts:0,branchRows:1}:embedPairedSewnCharts(pair,dense,association.map(i=>surface[i-1].map(p=>V(...p).multiplyScalar(unit))),wholeBody,body,pair.pieces[0].m.material.thickness,(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0||y>=r.lo&&y<=r.hi?r.depth:0),0),(side,y,row)=>foldClearance[side].reduce((v,r)=>Math.max(v,row===0?r.outer:0),0),new Map([...bodySides].map(([i,s])=>[i,association.indexOf(s+1)])));
- result.assembled=embedded.positions;result.assemblyEvidence={rows:embedded.gapAudit,conflicts:embedded.conflicts,refined:embedded.refined};
+ result.assembled=embedded.positions;result.assemblyFrame=embedded.materialFrame;result.assemblyEvidence={rows:embedded.gapAudit,conflicts:embedded.conflicts,refined:embedded.refined};
  const direct=pair.sewn.panels.map((panel,i)=>({id:pair.pieces[i].m.id,material:pair.pieces[i].m.material,p:embedded.positions[i],prev:embedded.positions[i],faces:panel.pattern.faces}));
  const directSelf=sim.pairedFittedObserver?staticSelfIntersections(direct):null;
  if(directSelf)directSelf.properPairs=directSelf.properPairs.map(q=>{const a=pair.pieces.findIndex(p=>p.m.id===q.a),b=pair.pieces.findIndex(p=>p.m.id===q.b);return {a,b,f:q.f.map(i=>pair.sewn.panels[a].pattern.uv[i]),g:q.g.map(i=>pair.sewn.panels[b].pattern.uv[i])};});
@@ -515,7 +539,7 @@ export function supportFittedConstruction(result,sim,supportRing,dt,body=null){
  for(const [side,ch] of pair.charts.entries()){
    const piece=pair.pieces[side],m=piece.m,p=embedded.positions[side],support=[];
    for(const [i,k] of pair.coarse[side].sites.entries()){m.p[i].copy(p[k]);m.prev[i].copy(p[k]);}
-   const samples=[];pair.dense[side].draw(m.p,(i,q)=>samples.push(...q.clone().divideScalar(unit).toArray()));
+   const samples=Array.from({length:(ch.sourceCount??ch.p.length)*3},()=>0);pair.dense[side].draw(m.p,(i,q)=>q.clone().divideScalar(unit).toArray(samples,3*(ch.renderSites?.get(i)??i)));
    const main={...ch.it,garmentSupport:Float64Array.from(samples)};
    layer.push(main);
  }

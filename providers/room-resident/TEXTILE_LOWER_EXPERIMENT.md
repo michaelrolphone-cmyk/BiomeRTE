@@ -110,3 +110,52 @@ qualification or operational speed is claimed for this assembly.
 
 This experiment is source-only, detached and unqualified. Do not deploy.
 The independently live skirt repair remains unchanged.
+
+## Valid full actual Short initial assembly (next isolated stage)
+
+A finite local candidate graph at actual intersecting transition faces
+now reduces direct main body and proper self crossings to zero. It uses
+physical skin-distance candidates and actual incident-face checks against
+the complete posed body and cloth, preserving every original reference
+triangle. The common seam is refined on both sheets at the ordered union
+of measured source and new fractional material knots (34 crotch knots).
+Exact open-surface exterior corridor tests establish that points whose
+open-body winding appeared inside actually have a full physically clear
+path (0.35 mm half-thickness lower bound) to outside the body. This does
+not bypass raw or continuous contact.
+
+Full native Short garment has 3,970 + 3,960 main material nodes, 317 total
+links, zero gap at all actual boundary seams, 0 raw body intersections,
+0 unresolved signed interior, 0 proper physical-shell intersections and
+0 proper dense intersections. Both 84-site folded hems match the actual
+parent seam edge topology one-to-one (left reference correspondence RMS
+3.26 mm continuous vs 3.43 mm discrete; right 3.77 mm vs 3.77 mm), using
+the exact authored physical/display cell diagonals rather than
+retessellating the fold. The original rest shape and actual separate
+fold are retained. Original material addresses remain intact; refined
+render vertices use unused buffer slots or expanded display attributes
+with actual fractional UV and attribute interpolation and restoration.
+
+The first actual native physical candidate attempt had body CCD zero
+but 746 positive thickness-self witnesses, max 0.697 mm for 0.7 mm
+material. Native 753-RHS first solve 33.07 s end-to-end, 172 MB transfer;
+linear residual 7.64 nm after 15 sweeps, but candidate geometry developed
+138–142 proper self intersections and was not accepted. Isolated
+experiment stopped after over six minutes of repeatedly invalid
+candidate line search; no production process affected.
+
+Exact intrinsic connected-material path audit proves 359 of the 746
+positive witnesses within a physical thickness along actual continuous
+material, including 278 across the common crotch seam. Contact
+correction for this actual proof skips 512 broad-phase hits (including
+already nonpositive hits), leaving exactly all 387 unproven/nonlocal
+positive constraints, no local ones. No proximity/garment-name
+exclusions, no change to nonlocal contact clearance and independent
+proper intersection verification retained. Eight neutral tests passed,
+including fractional remesh, reference/attachment preservation,
+closed-solid exterior corridor and insufficient clearance, render
+attribute interpolation/expansion/restoration, sewn local distance
+versus superimposed disconnected material.
+
+No accepted dynamic step yet; current source remains experimental,
+detached and NOT a release. Other paired garments not yet qualified.
