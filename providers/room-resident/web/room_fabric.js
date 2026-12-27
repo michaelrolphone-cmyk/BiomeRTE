@@ -3,8 +3,9 @@
 import * as T from 'three';
 import {PRESETS,resolveMaterial} from './textile_presets.js';
 import {projectCapsules,softContacts} from './textile_contact.js';
-import {edgesOf,mass,pack} from './textile_mesh.js';
-import {makeShell,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
+import {mass,pack} from './textile_mesh.js';
+import {constraints,stepCloth} from './textile_physics.js';
+import {makeShell,beginShell,solveShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
 const FOREARM_RADIUS=.044,UPPER_ARM_RADIUS=.056;
@@ -56,24 +57,26 @@ const sheetUV=rest.map((_,i)=>[warp[i%COLS],weft[i/COLS|0]]),sheetFaces=[];
 for(let j=0;j<ROWS-1;j++)for(let i=0;i<COLS-1;i++){
  const x=ri(i,j);sheetFaces.push([x,x+1,x+COLS],[x+COLS+1,x+COLS,x+1]);
 }
-const sheetEdges=edgesOf(sheetFaces);
-const links=[];
-for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)
- for(const [di,dj,k] of [[1,0,.94],[0,1,.94],[1,1,.64],[-1,1,.64],[2,0,.05],[0,2,.05]]){
-   if(i+di<0||i+di>=COLS||j+dj>=ROWS)continue;
-   const a=ri(i,j),b=ri(i+di,j+dj);links.push([a,b,rest[a].distanceTo(rest[b]),k]);
- }
+// The public sheet keeps the original normalized chart, controls and render
+// bindings. The actual article lives in the same solver as any cut panel.
+// The median arcs address material points only. Original local XYZ triangles
+// supply the metric, mass and signed rest angles on the non-flat authored grid.
 export class Sheet {
- // Original saves retain non-planar authored link lengths. Reconstructing a
- // flat metric from this draped pose alone creates severe prestress. Use the
- // common shell only when a pattern in metres is actually supplied.
- constructor(points=initialSheet(),prior,material=PRESETS.quilt,patternUV=null){
+ constructor(points=initialSheet(),prior,material=PRESETS.quilt,patternUV=null,history=null){
    this.material=resolveMaterial(material);this.faces=sheetFaces;this.uv=patternUV??sheetUV;this.id='quilt';
-   this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.viewerGrip=null;this.contacts={};this.contactNodes=new Set();this.scratch=V();
-   this.shell=patternUV?makeShell(this,this.material):null;
-   this.constraints=this.shell??{edges:sheetEdges,inv:rest.map(()=>1/(this.material.density*warp.at(-1)*weft.at(-1)/N))};
-   this.mark=(i,id)=>this.touch(i,id);
+   this.p=points;this.prev=prior||points.map(x=>x.clone());this.grip=null;this.viewerGrip=null;
+   this.contacts={};this.contactNodes=new Set();
+   const [width,length]=this.uv.at(-1);
+   this.mesh={id:this.id,root:this.id,parent:null,form:'bedding',width,length,
+     revision:0,material:this.material,uv:this.uv,faces:this.faces,
+     p:this.p,prev:this.prev,stepSeconds:H,contactNodes:{},
+     ...(!patternUV&&{referenceP:initialSheet()})};
+   if(history)restoreDynamics(this.mesh,history);
+   this.shell=constraints(this.mesh);
+   this.needsPlacement=!history;
  }
+ get tension(){return this.mesh.tension;}
+ get relaxedStrain(){return this.mesh.relaxedStrain;}
  // Prepare a detached Workshop record. No change of live owner, grip or
  // draw binding. Callers must resolve conflicting supports before handing
  // over a save. A four-node legacy hold cannot silently become a three-node
@@ -84,13 +87,13 @@ export class Sheet {
    if(this.grip||this.viewerGrip)issues.push('active-grip');
    const [width,length]=this.uv.at(-1);
    const m={id,root:id,parent:null,form:'bedding',revision:0,width,length,
-     material:this.material,uv:this.uv,faces:this.faces,stepSeconds:H,
+     material:this.material,uv:this.uv,faces:this.faces,stepSeconds:this.mesh.stepSeconds,
      p:this.p.map(p=>p.clone()),prev:this.prev.map(p=>p.clone())};
-   if(!this.shell)m.referenceP=initialSheet();
+   if(this.mesh.referenceP)m.referenceP=initialSheet();
    if(this.relaxedStrain)m.relaxedStrain=this.relaxedStrain.slice();
    if(![...m.p,...m.prev].every(p=>Number.isFinite(p.x+p.y+p.z)))
      throw RangeError('Nonfinite saved quilt');
-   const shell=makeShell(m),energy=shellEnergy(shell,H);
+   const shell=makeShell(m),energy=shellEnergy(shell,m.stepSeconds);
    if(!Number.isFinite(energy.totalJ))issues.push('nonfinite-energy');
    const q=V(),record=(id,d)=>{
      if(!(d>0))return;
@@ -121,65 +124,73 @@ export class Sheet {
    const w=weights(uv),at=blend(this.p,w);if(at.distanceTo(actualHand)>.065)return false;
    this.grip={uv:[...uv],w,at:actualHand.clone(),offset:at.sub(actualHand)};return true;
  }
- step(colliders,hand){
-   const delta=this.scratch,norm=V(),tangent=V(),beforeProjection=V(); this.contacts={}; this.contactNodes.clear();
-   const {drag,staticFriction,kineticFriction}=this.material.response,decay=Math.exp(-drag*H);
+ // Static feasibility at import only. The original bed and pillow bounds
+ // intersected the authored surface. A dynamic 1/h² impulse at import
+ // produces energy unrelated to the incoming state. Distribute the correction
+ // with the common block solver and apply the same offset to both samples.
+ place(colliders){
+   const {mesh:m,shell}=this,env=colliders.filter(c=>!c.segment&&c.distance);
+   const rails=colliders.filter(c=>c.supportEdge);
+   const q=V(),source=m.p.map(p=>p.clone()),delta=m.prev.map((p,i)=>p.clone().sub(source[i]));
+   let overlap=0;
+   for(const p of m.p)for(const o of env)if(!o.bounds||o.bounds.containsPoint(p)){
+     if(o.project(q.copy(p),p))overlap=Math.max(overlap,q.distanceTo(p));
+   }
+   if(rails.length){
+     const probe={...m,p:source.map(p=>p.clone()),prev:source,contactNodes:null};
+     projectCapsules(probe,rails,shell.inv,H);
+     for(let i=0;i<N;i++)overlap=Math.max(overlap,probe.p[i].distanceTo(source[i]));
+   }
+   if(!overlap)return;
+   const input=shellEnergy(shell,m.stepSeconds);
+   for(let i=0;i<N;i++)m.prev[i].copy(m.p[i]);
+   beginShell(shell,H);
+   let best=Infinity;
+   const feasible=source.map(p=>p.clone());
+   for(let pass=0;pass<48;pass++){
+     solveShell(shell,H);
+     if(pass%3===2)softContacts([m],constraints,H);
+     if(rails.length)projectCapsules(m,rails,shell.inv,H);
+     for(const p of m.p)for(const o of env)if(!o.bounds||o.bounds.containsPoint(p))o.project(p,p);
+     if(pass%3===2){
+       const e=shellEnergy(shell,H),residual=e.membraneJ+e.bendingJ;
+       if(residual<best){best=residual;for(let i=0;i<N;i++)feasible[i].copy(m.p[i]);}
+     }
+   }
    for(let i=0;i<N;i++){
-     const p=this.p[i],old=this.prev[i];delta.subVectors(p,old).multiplyScalar(decay);
-     old.copy(p);p.add(delta);p.y-=9.81*H*H;
+     m.p[i].copy(feasible[i]);
+     m.prev[i].copy(m.p[i]).add(delta[i]);
    }
-   // Broad phase includes rest, predicted and previous positions and the actual grip trajectory.
-   // A nearby furniture assembly then tests only its own overlapping pieces.
-   const swept=new T.Box3().setFromPoints(this.p);
-   for(const p of this.prev)swept.expandByPoint(p);
-   if(hand)swept.expandByPoint(hand);
-   if(this.viewerGrip)swept.expandByPoint(this.viewerGrip.goal);
-   swept.expandByScalar(.12);colliders=colliders.filter(o=>!o.bounds||o.bounds.intersectsBox(swept));
-   // Follow only the contacted material point. A barycentric constraint
-   // moves its four surrounding particles according to their true weights.
-   const grip=this.grip,goal=grip&&hand?hand.clone().add(grip.offset):null;
+   const placed=shellEnergy(shell,m.stepSeconds);
+   this.placement={overlapM:overlap,maximumCorrectionM:Math.max(...m.p.map((p,i)=>p.distanceTo(source[i]))),
+     energyChangeJ:placed.totalJ-input.totalJ};
+ }
+ prepare(colliders,hand){
+   if(this.needsPlacement){this.place(colliders);this.needsPlacement=false;}
    const handles=[];
-   if(goal)handles.push({w:grip.w,goal});
-   if(this.viewerGrip)handles.push(this.viewerGrip);
-   const inv=this.constraints.inv;
-   if(this.shell)beginShell(this.shell,H);
-   for(let n=0;n<5;n++){
-     if(this.shell)solveShell(this.shell,H);
-     else for(const [a,b,len,k] of links){
-       const A=this.p[a],B=this.p[b];delta.subVectors(B,A);
-       const d=delta.length();if(d<1e-8)continue;
-       delta.multiplyScalar(.5*k*(d-len)/d);A.add(delta);B.sub(delta);
-     }
-     for(const {w,goal} of handles){
-       const dp=goal.clone().sub(blend(this.p,w)),sum=w.reduce((s,[i,k])=>s+(this.shell?inv[i]:1)*k*k,0);
-       for(const [i,k] of w)this.p[i].addScaledVector(dp,.94*(this.shell?inv[i]:1)*k/sum);
-     }
-     if(n===2||n===4)this.selfContact();
-     // A support reaction must feed the next stretch pass. Delaying all
-     // capsule corrections until the end can trap excess length in a fold.
-     this.capsuleContact=projectCapsules(this,colliders,this.constraints.inv,H,this.mark);
-     for(let i=0;i<N;i++){
-       const p=this.p[i],old=this.prev[i];
-       const gap=this.material.thickness*.5-p.y;
-       if(gap>0){
-         p.y+=gap;this.touch(i,'floor');
-         tangent.subVectors(p,old);tangent.y=0;
-         const slide=tangent.length();
-         if(slide>0)p.addScaledVector(tangent,slide<=staticFriction*gap?-1:-kineticFriction*gap/slide);
-       }
-       for(const shape of colliders){
-         if(shape.segment||shape.bounds&&!intersectsSegmentBox(shape.bounds,p,old))continue;
-         beforeProjection.copy(p);
-         if(shape.project(p,old)){
-           this.touch(i,shape.id);
-           norm.subVectors(p,beforeProjection);const depth=norm.length();if(depth<1e-10)continue;
-           norm.multiplyScalar(1/depth);tangent.subVectors(p,old);tangent.addScaledVector(norm,-tangent.dot(norm));
-           const len=tangent.length();if(len>1e-8)p.addScaledVector(tangent,len<=staticFriction*depth?-1:-kineticFriction*depth/len);
-         }
-       }
-     }
+   // Exact four-node interpolation. Replacing this with a triangle lookup
+   // moves an off-grid grip when loading a folded save.
+   const bind=({w},goal,capacityN)=>handles.push({id:this.id,
+     binding:{f:w.map(a=>a[0]),w:w.map(a=>a[1])},goal,capacityN});
+   if(this.grip&&hand)bind(this.grip,hand.clone().add(this.grip.offset),this.grip.capacityN);
+   if(this.viewerGrip)bind(this.viewerGrip,this.viewerGrip.goal);
+   this.handles=handles;
+   return {mesh:this.mesh,handles};
+ }
+ finish(report){
+   const m=this.mesh;
+   this.integration=report?.components?.find(c=>c.ids.includes(m.id))??report;
+   this.contacts={};this.contactNodes.clear();
+   for(const [id,indices] of Object.entries(m.contactNodes)){
+     for(const i of indices)this.touch(i,id);
    }
-   if(this.shell)endShell(this.shell,H);
+   this.capsuleContact=m.contactEstimate;
+ }
+ step(colliders,hand,advance=stepCloth){
+   const {mesh,handles}=this.prepare(colliders,hand);
+   const result=advance([mesh],colliders,[],handles,{});
+   this.finish(result);
+   return result;
  }
  touch(i,id){this.contactNodes.add(i);(this.contacts[id]??=new Set()).add(i);}
  quiet(origin){
@@ -187,14 +198,14 @@ export class Sheet {
       this.selfReport?.uncertain||this.capsuleContact?.uncertain)return false;
    let sum=0;
    for(let i=0;i<N;i++){
-     const d2=this.p[i].distanceToSquared(this.prev[i]);
+     const d2=this.p[i].distanceToSquared(this.prev[i])*(H/this.mesh.stepSeconds)**2;
      if(d2>(PEAK_SPEED*H)**2||this.p[i].distanceToSquared(origin[i])>MAX_DRIFT**2)return false;
      sum+=d2;
    }
    return sum<=N*(RMS_SPEED*H)**2;
  }
  selfContact(){
-   this.selfReport=softContacts([this],()=>this.constraints,H);
+   this.selfReport=softContacts([this.mesh],constraints,H);
  }
 }
 export function capsule(id,a,b,r,oldA=a,oldB=b){
@@ -331,8 +342,42 @@ export function collisionShapes(catalog,poses,joints={},items=null,previousJoint
      if(!item.fabricCollider&&!softBed(key))continue; // no registered source geometry
    }
    const pos=poses[key]||def.center;let size=def.size,center=pos;
-   if(key==='bed'){const top=pos[1]+def.surface;size=[size[0],top,size[2]];center=[pos[0],top/2,pos[2]];}
-   list.push(box(key,center,size,pos[3]||0));
+   if(key==='bed'){
+     // The catalogue extent includes the headboard. Use the actual deck
+     // dimensions and pivot offsets from bedroom.js instead of extruding
+     // the wider headboard through both hanging sides.
+     const yaw=pos[3]||0,at=(dy,dz)=>[pos[0]+S(yaw)*dz,pos[1]+dy,pos[2]+C(yaw)*dz];
+     list.push(box(key,at(-.038,-1.085),[1.78,1.23,.12],yaw));
+     size=[1.72,.218,2.24];center=at(-.430,.025);
+   }else if(def.support==='mattress'&&catalog.mattress){
+     // The rigid cushion proxies extend below the support they sit on,
+     // leaving no possible gap for a textile. Approximate local underside
+     // compression only for cushions still resting on their support.
+     const bed=catalog.mattress,at=poses.mattress||bed.center;
+     const x=pos[0]-at[0],z=pos[2]-at[2],yaw=at[3]||0;
+     const height=at[1]+bed.size[1]/2,base=pos[1]-size[1]/2;
+     if(Math.abs(x*C(yaw)-z*S(yaw))<=bed.size[0]/2&&Math.abs(x*S(yaw)+z*C(yaw))<=bed.size[2]/2&&
+       pos[1]>height&&base<height+2*SKIN){
+       const compressed=height+2*SKIN+PRESETS.quilt.thickness-base;
+       size=[size[0],size[1]-compressed,size[2]];
+       center=[pos[0],pos[1]+compressed/2,pos[2]];
+     }
+   }
+   const yaw=pos[3]||0;
+   list.push(box(key,center,size,yaw));
+   // A rounded furniture edge can enter the interior of a triangle while
+   // all its vertices pass either side of the corner. Use the radii from
+   // bedroom.js as continuous capsule supports at the perimeter as well.
+   // Position the fillet on the padded collision boundary. Capsule
+   // contact adds the fabric half-thickness separately.
+   const radius=key==='mattress'?.092:key==='bed'?.055:0,corner=radius-SKIN;
+   if(corner>0){
+     const x=size[0]/2-corner,z=size[2]/2-corner,y=center[1]+size[1]/2-corner;
+     const point=(u,v)=>V(center[0]+C(yaw)*u+S(yaw)*v,y,center[2]+C(yaw)*v-S(yaw)*u);
+     for(const side of [-1,1])for(const [a,b] of [[point(x*side,-z),point(x*side,z)],[point(-x,z*side),point(x,z*side)]]){
+       const edge=capsule(key,a,b,corner);edge.supportEdge=true;list.push(edge);
+     }
+   }
  }
  for(const [a,b,r] of [['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
                       ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],
@@ -389,6 +434,42 @@ const quant=p=>p.flatMap(v=>v.toArray().map(n=>Math.round(1000*n)));
 const vectors=a=>Array.from({length:N},(_,i)=>V(...a.slice(3*i,3*i+3)).multiplyScalar(.001));
 export {H,quant,vectors};
 
+// Keep the old millimetre grids for replay and target selection. Quantizing a
+// previous sample made at 1/5760 s can change velocity by metres per second.
+// Preserve both exact samples, constitutive memory and accepted substep in a
+// compact little-endian checkpoint inside the existing 64 KiB receipt.
+export function saveDynamics(m){
+ const strain=m.relaxedStrain??[],bytes=new Uint8Array(8*(6*N+strain.length));
+ const view=new DataView(bytes.buffer);
+ let k=0;
+ const write=v=>{view.setFloat64(k,v,true);k+=8;};
+ for(const row of [m.p,m.prev])for(const p of row){write(p.x);write(p.y);write(p.z);}
+ for(const v of strain)write(v);
+ return {format:'f64le-v1',data:btoa(String.fromCharCode(...bytes)),stepSeconds:m.stepSeconds,
+   refinement:m.refinement??0,refinementPhase:m.refinementPhase??0};
+}
+function restoreDynamics(m,d){
+ const n=m.material.response.relaxationFraction?m.faces.length*3:0;
+ const raw=atob(d.data);
+ if(d.format!=='f64le-v1'||raw.length!==8*(6*N+n))throw RangeError('Invalid quilt checkpoint');
+ const view=new DataView(Uint8Array.from(raw,c=>c.charCodeAt(0)).buffer);
+ let k=0;
+ const read=()=>{const value=view.getFloat64(k,true);k+=8;return value;};
+ for(const row of [m.p,m.prev])for(const p of row)p.set(read(),read(),read());
+ if(n)m.relaxedStrain=Array.from({length:n},read);
+ m.stepSeconds=d.stepSeconds;m.refinement=d.refinement;m.refinementPhase=d.refinementPhase;
+}
+function response(cloth){
+ const m=cloth.mesh,i=cloth.integration;
+ return {material:m.material.name,thicknessM:m.material.thickness,densityKgM2:m.material.density,
+   massKg:mass(m),peakAxialExtension:m.tension??0,estimatedSupportN:m.contactEstimate?.forceN??0,
+   handForceEstimateN:cloth.grip?cloth.handles?.[0]?.forceEstimateN??0:0,
+   handSlipM:cloth.grip?cloth.handles?.[0]?.slipM??0:0,
+   ...shellEnergy(cloth.shell,m.stepSeconds),checked:!!i?.checked,
+   unresolvedJ:i?.unresolvedJ??0,workBoundJ:i?.workBoundJ??0,
+   substeps:i?.substeps??0,retries:i?.retries??0};
+}
+
 // No second solver in the viewer or an offline capture: replay the frame that
 // the authoritative source renderer actually measured.
 // Both clothing and detached sheets use the existing owner gesture path;
@@ -438,12 +519,13 @@ export function quiltController(pivot,catalog,items){
  function initialize(state){
    if(cloth)return;
    const saved=state.quiltSurface,held=state.fabricHold;
-   if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous));seq=saved.seq||0;}
+   if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous),PRESETS.quilt,null,saved.dynamics);seq=saved.seq||0;}
    else {
      const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
      cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
    }
-   if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));}
+   if(saved?.grip&&held){gripHand=saved.grip.hand;const uv=saved.grip.uv;cloth.grab(uv,cloth.at(uv));
+     if(saved.gripOffset)cloth.grip.offset.fromArray(saved.gripOffset);}
  }
  function packet(id,revision,hand,joints){
    const arms={};for(const [side,suffix] of [['left','L'],['right','R']]){
@@ -451,12 +533,15 @@ export function quiltController(pivot,catalog,items){
      if(shoulder&&elbow&&wrist)arms[side]={shoulder,elbow,wrist};
    }
    return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
+     dynamics:saveDynamics(cloth.mesh),mechanics:response(cloth),
+     ...(cloth.grip&&{gripOffset:cloth.grip.offset.toArray()}),
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
      operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
      viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=REST_STEPS,
      ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
  }
  return {
+ get sheet(){return cloth;},
  viewerHeld(){return !!viewer;},
  viewerActive(){return viewerOnly&&(!!viewer||resting<REST_STEPS);},
  input(command,camera,scene,radius){
@@ -485,7 +570,7 @@ export function quiltController(pivot,catalog,items){
    cloth.viewerGrip.goal.copy(viewer.spot).add(target.sub(viewer.origin));resting=0;
    return true;
  },
- update(state,rig,authority,wall=performance.now()/1000){
+ update(state,rig,authority,wall=performance.now()/1000,advance=stepCloth){
    current={state,authority};
    const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
    if(!authority&&!this.viewerActive()){
@@ -537,9 +622,11 @@ export function quiltController(pivot,catalog,items){
    const poseSig=Object.values(nearby?pose.joints:{}).flat().map(n=>Math.round(n*1000)).join(',')+'|'+
       JSON.stringify(state.objects||{});
    const key=poseSig+'|'+(nearby?state.outfit:'');
-   if(signature!==key)resting=0; // keep awake across the next fixed step after a furniture move
+   if(signature!==key||advance.wake?.(cloth.mesh))resting=0; // keep awake across the next fixed step after a furniture move
    const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<REST_STEPS;signature=key;
-   if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);lastClock=wall;
+   if(lastClock!==null)carry+=clamp(wall-lastClock,0,.18);
+   else if(state.textiles)carry=H;
+   lastClock=wall;
    if(!needs){carry=0;return;}
    if(action==='carry_fabric'){
      if(!attempt&&suppliedT>.16&&suppliedT<.8&&contact(point)){gripHand=side;attempt=true;outcome='';}
@@ -555,15 +642,24 @@ export function quiltController(pivot,catalog,items){
    }else if(!action&&cloth.grip&&!held){
      cloth.grip=null;gripHand=null;outcome='';
    }
+   if(cloth.grip&&fingers){
+     // Same pad closure and friction model used for workshop pieces.
+     const gap=V(...fingers.thumb).distanceTo(V(...fingers.index));
+     const indent=Math.max(0,.04+cloth.material.thickness-gap);
+     cloth.grip.capacityN=2*cloth.material.response.staticFriction*180*indent;
+   }
    if(cloth.grip&&!hand&&cmd&&progress>=.99){outcome='lost-contact';attempt=true;cloth.grip=null;gripHand=null;}
    const poses={};for(const [k,item] of items){if(!softBed(k))continue;
      const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
    const shapes=collisionShapes(catalog,poses,pose.joints,items,previousJoints);
-   if(nearby&&pose.garmentSurface){const shell=garmentSurface(pose.garmentSurface);if(shell.samples)shapes.push(shell);}
+   if(nearby&&!pose.textileSurfaces&&pose.garmentSurface){const shell=garmentSurface(pose.garmentSurface);if(shell.samples)shapes.push(shell);}
    const count=Math.floor(carry/H),simulated=count>0;
    for(let step=0;step<count;step++){
      if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
-     cloth.step(interpolateCapsules(shapes,step/count,(step+1)/count),hand);
+     cloth.step(interpolateCapsules(shapes,step/count,(step+1)/count),hand,advance);
+     if(cloth.grip&&fingers&&(!cloth.grip.capacityN||cloth.at(cloth.grip.uv).distanceTo(hand)>.065)){
+       cloth.grip=null;gripHand=null;outcome='lost-contact';attempt=true;
+     }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
    }
    carry-=count*H;

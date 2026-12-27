@@ -1,0 +1,67 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {Group} from 'three';
+import catalog from '../web/objects.json' with {type:'json'};
+import {Sheet,initialSheet,H,collisionShapes,quiltController,saveDynamics,quant,vectors} from '../web/room_fabric.js';
+import {binding,constraints,stepCloth} from '../web/textile_physics.js';
+import {shellEnergy} from '../web/textile_shell.js';
+import {mass} from '../web/textile_mesh.js';
+
+test('live quilt uses the persistent shell and the same off-grid grip through load',()=>{
+ const item=new Sheet(),u=[.613,.473],q=item.at(u),old=initialSheet();
+ assert.equal(item.shell,constraints(item.mesh));
+ assert.equal(item.shell.tris.length,576);
+ assert.ok(Math.abs(mass(item.mesh)-2.131654)<1e-6);
+ assert.ok(item.grab(u,q));
+ const {handles:[h]}=item.prepare([],q);
+ assert.equal(h.binding.w.length,4);
+ assert.deepEqual(binding([item.mesh],h).p,item.at(u));
+ const step=item.step([],q);
+ assert.ok(step.checked);
+ assert.ok(item.handles[0].forceEstimateN>0);
+ assert.deepEqual(item.mesh.referenceP,old);
+ assert.notDeepEqual(item.mesh.p,old);
+ const m=item.mesh;
+ m.stepSeconds=H/8;m.refinement=3;m.refinementPhase=1;
+ m.relaxedStrain[0]=.008;
+ const checkpoint=JSON.parse(JSON.stringify(saveDynamics(m)));
+ const loaded=new Sheet(vectors(quant(item.p)),vectors(quant(item.prev)),item.material,null,checkpoint);
+ assert.equal(loaded.shell.tris[0].q[0],.008);
+ assert.deepEqual(loaded.p,item.p);assert.deepEqual(loaded.prev,item.prev);
+ assert.deepEqual(saveDynamics(loaded.mesh),checkpoint);
+});
+
+test('incompatible authored solids receive an explicit import correction, then a work-checked solve',()=>{
+ const q=new Sheet(),bed=collisionShapes(catalog,{}),before=shellEnergy(q.shell,H);
+ const first=q.step(bed,null);
+ assert.ok(q.placement.overlapM>0);
+ assert.ok(q.placement.maximumCorrectionM<.025);
+ assert.ok(Math.abs(q.placement.energyChangeJ)<.05);
+ assert.equal(first.checked,true);
+ assert.ok(first.unresolvedJ<1e-8);
+ assert.ok(shellEnergy(q.shell,q.mesh.stepSeconds).totalJ<=before.totalJ+q.placement.energyChangeJ+1e-8);
+ assert.ok(q.contacts.mattress?.size>0);
+ assert.deepEqual(q.mesh.referenceP,initialSheet());
+});
+
+test('source hands the measured mesh to the scene once, replay remains read-only',()=>{
+ const pivot=new Group();pivot.position.fromArray(catalog.quilt.center);
+ const items=new Map([['quilt',{pivot}]]);
+ const controller=quiltController(pivot,catalog,items);
+ const state={textiles:{},roomRevision:'test'};
+ let count=0;
+ const advance=(surfaces,...args)=>{
+   assert.equal(surfaces[0],controller.sheet.mesh);
+   count++;
+   return stepCloth(surfaces,...args);
+ };
+ controller.update(state,null,true,0,advance);
+ assert.equal(count,1);
+ const packet=controller.read();
+ assert.ok(Buffer.byteLength(JSON.stringify(packet))<65536);
+ assert.ok(packet.mechanics.checked);
+ assert.equal(packet.mechanics.material,'quilt');
+ assert.equal(packet.mechanics.estimatedSupportN,0);
+ controller.update({...state,quiltSurface:packet},null,false,H,advance);
+ assert.equal(count,1);
+});
