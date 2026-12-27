@@ -72,7 +72,7 @@ def _record(seq, event):
     row = history._continuity_row(seq, event)
     keys = ('id', 'kind', 'at', 'action', 'target', 'operation', 'activeOperation',
             'intentionId', 'thoughtId', 'intent', 'expectedEffect', 'outcome',
-            'observation', 'confidence', 'observedApp')
+            'observation', 'observationSource', 'confidence', 'observedApp')
     item = {k: row[k] for k in keys if isinstance(row.get(k), (str, int, float))}
     if event.get('kind') == 'resident physical goal':
         for k in ('guidance', 'reason'):

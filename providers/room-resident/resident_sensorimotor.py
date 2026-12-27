@@ -36,6 +36,14 @@ def offered(available, routing):
             if mode=="direct" or not sensorimotor(k)}
 
 def guidance(routing):
+    return _routing_guidance(routing) + (
+        " Placement support is a geometric classification. supportClassified=false or on=unresolved "
+        "means the support was not established, not that an object is hovering, detached or falling. "
+        "Original support is an authored reference, not current evidence. "
+        "Use measured geometry and contact receipts to establish actual physical effects.")
+
+
+def _routing_guidance(routing):
     mode=(routing or {}).get("mode","direct")
     if mode=="sensenova":
         return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "

@@ -141,8 +141,13 @@ def nova_context(world, worker=None, compute=None, *, since=None):
                'updated','inFlight','outcomes','measurements','sourceMessageIds') if k in g}
     import resident_progress
     progress = resident_progress.view(world.s.get('residentMind') or {})
-    if progress:
+    if 'method' in progress:
         summary['method'] = progress['method']
+    if 'selectionMethod' in progress:
+        summary['selectionMethod'] = progress['selectionMethod']
+        summary['lastRejectedChoice'] = {k:deepcopy(progress['lastRejectedChoice'][k]) for k in
+            ('action','target','status','executed','observation','observationSource','at','placementFeedback','physical')
+            if k in progress['lastRejectedChoice']}
     if g.get('originalIntent') and g['originalIntent']!=g['goal']:
         summary.update(originalIntent=g['originalIntent'],intentSource=g.get('intentSource'))
     summary.update(instruction=g['goal'], worker=worker or 'No current worker status observed',

@@ -2424,7 +2424,7 @@ class World:
                     entry=grasp.OBJECTS[key]
                     if key not in self.s.get('objects',{}) and not entry.get('support'):continue
                     base=next((b for b in grasp.OBJECTS if b!=key and grasp._supports(self.s,b,key)),None)
-                    p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'))
+                    p['placement'][key]=dict(on=base or 'unresolved',original=entry.get('support'),supportClassified=base is not None)
             if 'textiles' in p:
                 p['textiles']=textiles.observe(self.s)
             if 'quiltSurface' in p:

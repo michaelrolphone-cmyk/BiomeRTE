@@ -82,10 +82,13 @@ def view(mind, now, availability=None, device=None):
                        or g["state"] != "active")
     rows = _results(mind, device)
     evidence = resident_progress.view(mind, device)
-    if evidence:
+    if "method" in evidence:
         result["method"] = evidence["method"]
         if not any(r.get("operation") for r in rows):
             result["lastOperation"] = evidence["last"]
+    if "selectionMethod" in evidence:
+        result["selectionMethod"] = evidence["selectionMethod"]
+        result["lastRejectedChoice"] = evidence["lastRejectedChoice"]
     if mind.get("priorMotorPending"):
         result["earlierOperationInFlight"] = deepcopy(mind["priorMotorPending"])
     if rows:
@@ -332,8 +335,8 @@ def completed(world, activity, event):
                 ("operation", "action", "target", "at", "status", "effect") if k in compact}
 
 
-def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started"):
-    row = dict(at=now, goalRevision=origin["goalRevision"], observation=status, status=outcome,
+def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started", reason_source="selection/admission result"):
+    row = dict(at=now, goalRevision=origin["goalRevision"], observation=status, observationSource=reason_source, status=outcome,
                executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
     if operation:
         row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
@@ -343,6 +346,11 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
         if operation.get("interactionValidation"):row["interactionValidation"]=operation["interactionValidation"]
     if placement:
         row["placementFeedback"] = placement
+    compact = dict(row, goalId=origin["goalId"])
+    if compact.get("interactionValidation"):
+        from android.interaction_proof import summary
+        compact["interactionValidation"] = summary(compact["interactionValidation"])
+    resident_progress.record_selection(world.s["residentMind"], compact)
     _record(g, row)
     history.put(world.db, dict(row, kind="physical selection", source="resident SenseNova", **origin))
     world.persist()
@@ -423,7 +431,7 @@ def _feedback(rows):
     steps = []
     for r in rows:
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
-                                 "confidence", "changes", "placementFeedback", "localization") if k in r}
+                                 "confidence", "changes", "placementFeedback", "localization", "physical", "fabricContact") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
         device = r.get("deviceEvidence") or {}
         if device:
@@ -482,15 +490,28 @@ def step(service, provider=None):
                 "Resuming work is not evidence of failure.")
         if g.get("guidance"):
             episode["guidance"] = g["guidance"]
-        if evidence:
+        if "method" in evidence:
             episode["method"] = evidence["method"]
             if not any(row.get("operation") for row in g["recent"]):
                 episode["previousOperation"] = _feedback([evidence["last"]])[0]
+        if "selectionMethod" in evidence:
+            episode["selectionMethod"] = evidence["selectionMethod"]
+            rejected = evidence["lastRejectedChoice"]
+            # Keep the actual rejection reason, not a claim of motion or a
+            # private model rationale. Existing physical/placement data
+            # describes the precondition or measured obstacle.
+            episode["lastRejectedChoice"] = {k:deepcopy(rejected[k]) for k in
+                ("action","target","status","executed","observation","observationSource","parameters","physical","placementFeedback","at")
+                if k in rejected}
         chart = {}
         if snap:
             snap["residentGoal"] = True
             snap["telemetry"]["previousPhysicalEffects"] = steps
             snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal")}
+            snap["telemetry"]["supportEvidenceMeaning"] = (
+                "Object support names are geometric classifications, not force or contact receipts. "
+                "A null/unknown support means no support match was established; it is not evidence of hovering, "
+                "falling, detachment or a gap. Use current observed geometry, fabric state and measured contact separately.")
             chart = resident_spatial.view(w.db, mind, goal)
             evidence = resident_atlas.focused_evidence(chart)
             if evidence:
@@ -523,12 +544,12 @@ def step(service, provider=None):
                 return "superseded"
             if motor.geometry(motor.facts(w, time.time())) != motor.geometry(snap["facts"]):
                 return "scene changed"
-            _notice(w, g, origin, str(rejection), time.time(), rejection.operation, rejection.feedback)
+            _notice(w, g, origin, str(rejection), time.time(), rejection.operation, rejection.feedback, reason_source="native placement rejection")
             return "placement not executed"
     except ValueError as rejection:
         with w.lock,w.db:
             if not _current(service,stamp):return "superseded"
-            _notice(w,g,origin,"Not executed: "+str(rejection),time.time())
+            _notice(w,g,origin,"Not executed: "+str(rejection),time.time(),reason_source="selection failure; no execution")
             return "selection not executed"
     with w.lock, w.db:
         if not _current(service, stamp):
@@ -550,13 +571,13 @@ def step(service, provider=None):
                 "done": ("goal-reported-complete", "SenseNova reports completion. Outcome unverified."),
                 "unavailable": ("action-unavailable", "Selected action unavailable. Outcome unverified.")
             }[selected["target"]]
-            _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status)
+            _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status, reason_source="model selection report")
             return "yielded"
         android_action=operation.get("action")=="phone"
         available=w.choices(now,room_only=not android_action)
         if not motor.procedural_memory.offered(w.s,available,operation):
             _notice(w, g, origin, "Action no longer available before execution.", now, operation,
-                    outcome="action-unavailable")
+                    outcome="action-unavailable", reason_source="current native availability")
             return "scene changed"
         decision = resident_interface.decode({"operation": operation, "intent": goal})
         try:
@@ -572,7 +593,7 @@ def step(service, provider=None):
             if hasattr(error,"interaction_validation"):operation["interactionValidation"]=error.interaction_validation
             if hasattr(error,"approach"):
                 operation["approach"]=error.approach
-            _notice(w, g, origin, "Not executed: "+str(error), now, operation)
+            _notice(w, g, origin, "Not executed: "+str(error), now, operation, reason_source="native operation admission")
             return "operation rejected"
         return "started"
 

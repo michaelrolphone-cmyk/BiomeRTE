@@ -218,7 +218,7 @@ def source_summaries(db, ids):
     sources = []
     for seq, text in rows:
         event = json.loads(text)
-        item = {k: event[k] for k in ('kind', 'at', 'action', 'target', 'confidence', 'status', 'goalOutcome')
+        item = {k: event[k] for k in ('kind', 'at', 'action', 'target', 'confidence', 'status', 'goalOutcome', 'observationSource')
                 if isinstance(event.get(k), (str, int, float))}
         item['id'] = seq
         effect = physical_effect(event)
@@ -311,7 +311,7 @@ def recent_for_assessment(db,byte_budget):
     rows=[];used=0
     for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
         obj=json.loads(body)
-        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','confidence','observation','parameters','before','after','fabricContact','physical','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','confidence','observation','observationSource','parameters','before','after','fabricContact','physical','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
         row.update(_feedback(obj))
         row['id']=seq
         if obj.get('android'):
@@ -372,7 +372,7 @@ def _continuity_row(seq,obj):
     for k in ('goalId','goalRevision','attentionEventId','through','placementFeedback','physicalGoalUpdate',
               'status','executed','goalOutcome'):
         if obj.get(k) is not None:row[k]=obj[k]
-    for k in ('kind','at','operation','thoughtId','intentionId','action','target','intent','expectedEffect','outcome','confidence','observation','activeAction','activeOperation'):
+    for k in ('kind','at','operation','thoughtId','intentionId','action','target','intent','expectedEffect','outcome','confidence','observation','observationSource','activeAction','activeOperation'):
         if obj.get(k) is not None:row[k]=obj[k]
     if isinstance(obj.get('feedback'),str) or obj.get('action')=='context_lookup':
         row.update(_feedback(obj))
