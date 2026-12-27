@@ -30,7 +30,7 @@ function hang(sample,axis,n,hz,passes){
   const distance=i=>(axis?m.p[i].z:m.p[i].x)+size/2-pitch;
   const angles=tip.map(i=>Math.atan2(1-m.p[i].y,distance(i))*180/Math.PI);
   const angleDeg=angles.reduce((a,b)=>a+b)/angles.length;
-  const maxSpeedMPerS=Math.max(...m.p.map((p,i)=>p.distanceTo(m.prev[i])/dt));
+  const maxSpeedMPerS=Math.max(...m.p.map((p,i)=>p.distanceTo(m.prev[i])/(m.stepSeconds??dt)));
   return {name:sample.name,axis:axis?'weft':'warp',n,hz,passes,overhangMm:1000*overhang,
     angleDeg,targetDeg:41.5,maxSpeedMPerS,maxClampErrorM:Math.max(...grips.map(g=>g.slipM)),
     impliedFastLengthMm:1000*Math.cbrt(B[axis]*1e-6/(9.81*density)),targetLengthMm:C[axis]};

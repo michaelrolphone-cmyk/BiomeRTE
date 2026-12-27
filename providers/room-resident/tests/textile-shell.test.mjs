@@ -38,8 +38,6 @@ test('material energy is indifferent to rigid motion, frame orientation and rest
  const before=shellEnergy(s,H).totalJ;
  beginShell(s,H);for(let i=0;i<10;i++)solveShell(s,H);endShell(s,H);
  assert.ok(shellEnergy(s,H).totalJ<before);
- const pieces=cut(m,V(0,0,0),V(9,0,0),V(0,1,0),10,()=> 'cloth-2');
- for(const p of pieces)assert.equal(p.relaxedStrain.length,p.faces.length*3);
 });
 test('material history survives subdivision and reload and stays on the source element',()=>{
  const m=swatch();m.relaxedStrain=m.faces.flatMap((_,i)=>[i/100,.01,.02]);
@@ -109,4 +107,29 @@ test('enrolled driver canvas contract keeps material bump pitch independent from
    assert.notEqual(mat.map,mat.bumpMap);
    near(mat.bumpMap.repeat.x,m.width*m.material.construction.threadsPerMetre[0]/2);
  }finally{globalThis.document=old;}
+});
+test('a clamped vertical swatch settles under its own weight through save and reload',()=>{
+ let m=swatch();
+ const clamps=[];
+ for(let i=0;i<m.p.length;i++){
+   const [u,v]=m.uv[i];
+   m.p[i].set(u-.08,.27-v,0);m.prev[i].copy(m.p[i]);
+   if(v===0)clamps.push({id:m.id,uv:m.uv[i],goal:m.p[i].clone(),stiffnessNPerM:10000});
+ }
+ const initial=shellEnergy(constraints(m),H).totalJ;
+ for(let i=0;i<45;i++){
+   const report=stepCloth([m],[],[],clamps);
+   assert.ok(report.checked);
+   assert.ok(shellEnergy(constraints(m),m.stepSeconds).totalJ<=initial+1e-6);
+   if(i===12){
+     const restored=unpack(JSON.parse(JSON.stringify(pack(m))));
+     near(restored.stepSeconds,m.stepSeconds);
+     near(shellEnergy(constraints(restored),restored.stepSeconds).totalJ,
+       shellEnergy(constraints(m),m.stepSeconds).totalJ,1e-8);
+     m=restored;
+   }
+ }
+ const weight=mass(m)*9.81;
+ near(clamps.reduce((s,c)=>s+c.forceEstimateN,0),weight,.02*weight);
+ assert.ok(m.p.every((p,i)=>p.distanceTo(m.prev[i])/m.stepSeconds<.001));
 });

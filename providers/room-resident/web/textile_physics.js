@@ -17,12 +17,21 @@ function displace({m,f,w},delta,k){
 }
 // Tension-only link. Reset multipliers once per physical step. A hand's
 // maximum traction limits transmitted load and allows slip.
+const stiffness=(h,b)=>h.stiffnessNPerM??(b?850:3000);
+function elasticWork(link){
+ const {a,b,h}=link;
+ const dist=blend(a.m,a.f,a.w).distanceTo(b?blend(b.m,b.f,b.w):h.goal);
+ const x=Math.max(0,dist-(h.slack??0)),k=stiffness(h,b);
+ const elastic=Math.min(x,(h.capacityN??Infinity)/k);
+ // Integral of the tensile force, including the constant slip limit.
+ return k*elastic*(x-.5*elastic);
+}
 function connect(link,dt){
  const {a,b,h}=link;
  const d=(b?blend(b.m,b.f,b.w):h.goal.clone()).sub(blend(a.m,a.f,a.w));
  const len=d.length(),gap=len-(h.slack??0);
  if(len<1e-12)return;
- const alpha=1/(dt*dt*(h.stiffnessNPerM??(b?850:3000)));
+ const alpha=1/(dt*dt*stiffness(h,b));
  const dl=(gap-alpha*link.lambda)/(compliance(a)+(b?compliance(b):0)+alpha);
  const next=Math.min((h.capacityN??Infinity)*dt*dt,Math.max(0,link.lambda+dl));
  const scale=(next-link.lambda)/len;
@@ -137,13 +146,27 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
    swept.expandByScalar(Math.abs(gravity)*dt*dt+m.material.thickness);
    return moving.some(o=>!o.bounds||o.bounds.intersectsBox(swept));
  });
- const passive=adaptive&&!handles.length&&!seams.length&&!driven;
+ // At a fixed target include the complete spring potential, so a changed
+ // goal supplies work once at the beginning of the interval. A swept
+ // collider can do additional work and is outside this passive test.
+ // A grasp can begin with existing pad overlap, a nonzero external
+ // impulse whose magnitude cannot be recovered from a static spring.
+ const passive=adaptive&&!driven&&!handles.some(h=>h.side);
+ const elastic=[];
+ if(passive){
+   for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h});}
+   for(const h of seams){
+     const a=binding(meshes,h.a),b=binding(meshes,h.b);
+     if(a&&b)elastic.push({a,b,h});
+   }
+ }
  function total(){
    let sum=0;
    for(const s of shells){
      const e=shellEnergy(s,s.m.stepSeconds??dt);
      sum+=e.membraneJ+e.bendingJ+e.kineticJ+e.gravityJ*gravity/9.81;
    }
+   for(const link of elastic)sum+=elasticWork(link);
    return sum;
  }
  const report={substeps:0,retries:0,unresolvedJ:0,checked:!!passive};
@@ -157,7 +180,7 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
    const start=passive?total():0;
    advance(meshes,interpolateCapsules(shapes,from,to),seams,handles,{dt:h,passes,gravity});
    const gain=passive?total()-start:0;
-   if(gain>1e-8*(to-from)&&level<7){
+   if((!Number.isFinite(gain)||gain>1e-8*(to-from))&&level<7){
      for(const shell of shells)restore(shell,level);
      report.retries++;
      const middle=(from+to)/2;
