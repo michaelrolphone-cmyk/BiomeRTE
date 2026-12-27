@@ -86,6 +86,45 @@ function intersect(p,f,start,axis,normal,up,length,depth){
  if(segment.every(Boolean))return segment;
 }
 
+// Improve conditioning on the *same source triangle* only. A new
+// endpoint near a previous crack tip can lie almost on the first
+// diagonal chosen by incremental subdivision. Flip an unconstrained
+// diagonal only if both new faces keep their winding and the worst
+// longest-edge / altitude ratio strictly decreases. No movement,
+// simplification or transfer across a history or velocity boundary.
+function condition(m,faces,breaks){
+ if(faces.length<2)return;
+ const longestSquared=f=>{
+   let longest=0;
+   for(let j=0;j<3;j++){
+     const a=m.uv[f[j]],b=m.uv[f[(j+1)%3]];
+     longest=Math.max(longest,(a[0]-b[0])**2+(a[1]-b[1])**2);
+   }
+   return longest;
+ };
+ // Revisit diagonals only when the split actually left a triangle
+ // narrower than the material resolution of the blade. Preserve normal
+ // tessellation and all pre-existing edges.
+ if(!faces.some(f=>2*area(m,f)<m.material.thickness*Math.sqrt(longestSquared(f))))return;
+ const quality=f=>longestSquared(f)/(2*area(m,f));
+ for(;;){
+   let changed=false;
+   for(const [key,e] of edgesOf(faces)){
+     if(e.faces.length!==2||breaks.has(key))continue;
+     const {a,b,opposite:[c,d],faces:[f,g]}=e;
+     const u=[c,d,b],v=[d,c,a];
+     const winding=t=>cross(...t.map(i=>m.uv[i]));
+     const sign=Math.sign(winding(f));
+     if(winding(u)*sign<=2e-14||winding(v)*sign<=2e-14)continue;
+     if(Math.max(quality(u),quality(v))>=Math.max(quality(f),quality(g)))continue;
+     faces[faces.indexOf(f)]=u;
+     faces[faces.indexOf(g)]=v;
+     changed=true;break;
+   }
+   if(!changed)return;
+ }
+}
+
 // Split only edges and faces pierced by the stroke. Interior endpoints form
 // crack tips. An extra midpoint opens even a slit wholly inside one face.
 export function cut(mesh,start,end,up,depth,newId){
@@ -166,6 +205,7 @@ export function cut(mesh,start,end,up,depth,newId){
      }
      sub=next;
    }
+   condition(m,sub,breaks);
    faces.push(...sub);
    for(const t of sub)origins.push(source);
  }

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {H,capsule} from '../web/room_fabric.js';
-import {V,panel,pack,unpack,mass} from '../web/textile_mesh.js';
+import {V,panel,pack,unpack,mass,area} from '../web/textile_mesh.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {stepCloth,constraints} from '../web/textile_physics.js';
 import {Workshop} from '../web/textile_shop.js';
@@ -107,4 +107,33 @@ test('the blade severs only intersected threads, then the cut panels can be rest
  assert.equal(saved.seams.length,2);
  for(const s of saved.seams)assert.ok(saved.point(s.a)&&saved.point(s.b));
  near(saved.meshes.reduce((n,m)=>n+mass(m),0),initial);
+});
+test('nearly collinear cuts keep both slit tips and remove a sub-thickness diagonal sliver',()=>{
+ const m=patch('a',0),initial=mass(m);
+ for(const v of m.prev)v.x-=.0002;
+ m.relaxedStrain=m.faces.flatMap(()=>[.01,.02,.03]);
+ const shop=new Workshop(state([m]));
+ assert.ok(shop.slice(V(-.05,.2,-.009),V(-.01,.2,-.009),.007));
+ assert.ok(shop.slice(V(-.008,.2,-.00899),V(.025,.2,-.009),.007));
+ const [result]=shop.meshes;
+ assert.equal(shop.meshes.length,1);
+ assert.equal(result.faces.length,25);
+ near(mass(result),initial);
+ assert.deepEqual(result.relaxedStrain,result.faces.flatMap(()=>[.01,.02,.03]));
+ for(const [i,v] of result.prev.entries())near(result.p[i].x-v.x,.0002);
+ for(const x of [-.01,-.008,.025])assert.ok(result.p.some(p=>Math.abs(p.x-x)<1e-9));
+ for(const f of result.faces)for(let i=0;i<3;i++){
+   const a=result.uv[f[i]],b=result.uv[f[(i+1)%3]];
+   const altitude=2*area(result,f)/Math.hypot(a[0]-b[0],a[1]-b[1]);
+   assert.ok(altitude>=m.material.thickness,altitude);
+ }
+});
+test('a finite projection larger than the energy budget cannot poison the next frame',()=>{
+ const m=patch('a',0);constraints(m);
+ const snapshot=structuredClone(pack(m));
+ const bad={id:'bad',project(p){p.y=1;return true;}};
+ assert.throws(()=>stepCloth([m],[bad],[],[]),/Unresolved cloth energy/);
+ assert.deepEqual(pack(m).p,snapshot.p);
+ assert.deepEqual(pack(m).prev,snapshot.prev);
+ assert.ok(stepCloth([m],[],[],[]).checked);
 });

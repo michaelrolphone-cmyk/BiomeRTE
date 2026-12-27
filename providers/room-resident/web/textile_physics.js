@@ -223,6 +223,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  // material bindings are fixed over the outer interval, even for grips.
  // Grip capture / target changes between steps remain external work.
  let energy=checkWork?total():0;
+ const initialEnergy=energy;
  function interval(from,to,level){
    const h=(to-from)*dt,tolerance=1e-8*(to-from);
    const start=energy;
@@ -243,13 +244,14 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    }
    let best=trial(passes);
    const {substeps,workBoundJ,unresolvedJ}=report;
-   if(best.gain>tolerance&&level<7){
-     rewind();report.retries++;
+   if(best.gain>tolerance&&(level<7||best.gain>Math.abs(start)+best.work)){
+     rewind();
      const middle=(from+to)/2;
      // The selection criterion sums only positive residuals. Once the
      // first child alone exceeds the parent, the other child cannot
      // win. Never propagate that losing (possibly unstable) geometry.
-     if(interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
+     if(level<7)report.retries++;
+     if(level<7&&interval(from,middle,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain&&
         interval(middle,to,level+1)&&report.unresolvedJ-unresolvedJ<=best.gain)return true;
      // Resolve an existing overlap by converging at the coarser step.
      // A smaller h can amplify the kinetic error of a projection by 1/h².
@@ -275,6 +277,31 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    const error=new RangeError('Nonfinite cloth state');
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;
+ }
+ // Catastrophic finite gain can precede a NaN by dozens of steps.
+ // Reject a trial whose unexplained increase alone exceeds the entire
+ // starting energy above the floor plus the bound for external work.
+ // This is a failure detector, never a rescaling of positions or speed.
+ const gain=energy-initialEnergy-report.workBoundJ;
+ if(checkWork&&gain>1e-8&&gain>Math.abs(initialEnergy)+report.workBoundJ){
+   // A newly introduced rigid solid may already cover material (e.g.
+   // lowering a machine onto the table). Reconstruct its displacement
+   // directly from the saved geometry. Keep this diagnostic separate
+   // from verified work and leave the full residual visible.
+   for(const s of shells){checkpoint(s,'candidate');restore(s,'outer');}
+   let projected=false;
+   for(const m of meshes)for(const o of shapes){
+     if(o.segment||!o.distance)continue;
+     for(const p of m.p)if(o.distance(p)<0&&o.project(p,p))projected=true;
+   }
+   const imposed=projected?Math.max(0,total()-initialEnergy):0;
+   for(const s of shells)restore(s,'candidate');
+   if(!Number.isFinite(imposed)||gain>Math.abs(initialEnergy)+report.workBoundJ+imposed){
+     const error=new RangeError('Unresolved cloth energy');
+     error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,retries:report.retries};
+     throw error;
+   }
+   report.initialOverlapEstimateJ=imposed;
  }
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
