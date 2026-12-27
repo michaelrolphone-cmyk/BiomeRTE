@@ -196,32 +196,6 @@ def _matches(a,b):
     return set(a)==set(b) and all(len(a[k])==len(b[k]) and
        all(abs(x-y)<1e-5 for x,y in zip(a[k],b[k])) for k in a)
 
-def _pad_feedback(value,stock,operation,prior):
-    # Only the renderer reports this same-solve channel. The action, solver
-    # epoch and monotone sequence must agree. Never back-fill missing slip.
-    if not isinstance(value,dict) or not stock or value.get('epoch')!=stock.get('epoch'):
-        return None
-    seq=value.get('sequence')
-    if (value.get('op')!=operation or type(seq)!=int or seq<stock.get('seq',0)
-            or not isinstance(value.get('readings'),dict)):
-        return None
-    before=(prior or {}).get('padFeedbackCursor') or (prior or {}).get('padFeedback') or {}
-    if before.get('epoch')==value['epoch'] and seq<=before.get('sequence',-1):return None
-    rows={}
-    for side,touch in value['readings'].items():
-        if (side not in ('left','right') or not isinstance(touch,dict)
-                or not isinstance(touch.get('id'),str)
-                or any(type(touch.get(k))!=bool for k in ('held','lost'))
-                or touch['held'] and touch['lost']):return None
-        reading={k:touch[k] for k in ('id','held','lost')}
-        for k in ('gap','slipM'):
-            if k in touch:
-                if not _finite(touch[k]) or touch[k]<0:return None
-                reading[k]=touch[k]
-        rows[side]=reading
-    return dict(sequence=seq,epoch=value['epoch'],readings=rows)
-
-
 def receive(world,data,now,clock):
     # The shared appearance entrypoint has already verified renderer identity,
     # current room revision/action, wardrobe, fit identity and simulation clock.
@@ -293,17 +267,6 @@ def receive(world,data,now,clock):
         if stock and a.get('id') and stock.get('observation',{}).get('op')==a['id']:
             import textiles
             record['textileContact']=textiles.feedback(stock)
-        cursor=(prior or {}).get('padFeedbackCursor')
-        if cursor and stock and cursor['epoch']==stock.get('epoch'):
-            record['padFeedbackCursor']=cursor
-        if 'padFeedback' in data or 'padFeedbackCursor' in record:
-            feedback=_pad_feedback(data.get('padFeedback'),stock,a.get('id',''),prior)
-            if feedback:
-                record['padFeedback']=feedback
-                record['padFeedbackCursor']={k:feedback[k] for k in ('epoch','sequence')}
-            # A missing, stale, lost or rejected grip cannot silently reuse a
-            # positive grip from the last durable (lower frequency) packet.
-            if 'textileContact' in record:record['textileContact'].pop('touches',None)
         surfaces=_textile_surfaces(data.get('textileSurfaces'))
         if surfaces:record.setdefault('textileContact',{})['surfaces']=surfaces
         import physical_state
@@ -419,7 +382,6 @@ def model_view(read):
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
       constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),
       tissue=read.get('tissue'),nativeContact=read.get('nativeContact'),
-      textileSurfaces=read.get('textileContact',{}).get('surfaces',{}),
       support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))
@@ -428,7 +390,7 @@ def measurement_effect(read):
     if not isinstance(read,dict) or not read:return dict(status='unavailable')
     if read.get('status')=='last measured operation':read=(read.get('receipt') or {}).get('measurement') or {}
     return {k:deepcopy(read[k]) for k in ('status','revision','actionId','observedAt','progress','posture','requested','applied',
-      'constraints','nativeFlex','bodyPoseError','bodyPoseConstraints','requestedFace','padFeedback') if k in read}
+      'constraints','nativeFlex','bodyPoseError','bodyPoseConstraints','requestedFace') if k in read}
 
 def model_delta(before,after):
     def unwrap(r):
@@ -450,191 +412,46 @@ def transport_outcome(outcome):
     if face and 'faceLandmarks' in face:face['measuredFacialLandmarks']=len(face.pop('faceLandmarks'))
     return result
 
-def learned_catalog(s,query='',*,limit=12,after=None):
-    import motor_catalog
-    rows=motor_catalog.recall(s.get('motorSkills',{}),query,family='native',limit=limit,after=after)
-    return {row['skill'][len('articulation '):]:{k:row[k] for k in
-            ('skill','version','revision','durationSeconds','trainedDirectControls','trainedSkeleton',
-             'validation','bodyValidation','effectEvidence','practice','aliases') if k in row} for row in rows}
+def learned_names(s):
+    return [key[len('articulation '):] for key,skill in s.get('motorSkills',{}).items()
+            if key.startswith('articulation ') and skill.get('nativeMotion') and any((skill.get('nets') or {}).get(k) for k in ('direct','bodyPose'))]
 
-
-def learned_names(s,query='',*,limit=12,after=None):
-    return list(learned_catalog(s,query,limit=limit,after=after))
-
-
-def policy_plan(s,label,*,visual=False):
-    """Pin the selected identity independently of its position in a recall page."""
-    book=s.get('motorSkills',{})
-    name=('dance ' if visual else 'articulation ')+label
-    skill=book.get(name) or {}
-    if skill.get('motionRig') and skill['motionRig']!=s.get('motionRig'):
-        raise ValueError('Motion requires the enrolled rig it was trained on')
-    nets=skill.get('nets') or {}
-    if visual:
-        meta=skill.get('observed') or {}
-        if not meta or not nets.get('body') or meta.get('kind')=='fragment':
-            raise ValueError('No fitted visual prior for this label')
-        # Legacy close-up models have a compatibility-only neutral body.
-        # Missing rotations must stay in the resident's own posture.
-        default=[k for k in BODY_BONES if k not in ('Spine','Head','HandL','FootL','HandR','FootR')]
-        body=[k for k in meta.get('bodyChannels',[] if meta['kind'] in ('gesture','expression') else default)
-              if k in BODY_BONES]
-        keys=(skill.get('detail') or {}).get('keys',[])
-        joints=list(dict.fromkeys(k.split('.')[0] for k in keys if '.' in k and k.split('.')[0] in performance.AXES))
-        if any(k.startswith('head_') for k in keys):
-            if body and 'Head' not in body:body.append('Head')
-            elif not body:joints.append('Head')
-        face=[k for k in keys if k in room_style.CHANNELS or (s.get('lipRig') and k in room_style.LIP_FIELDS)]
-        if not (body or face or joints):raise ValueError('No supported measured channels in this fragment')
-        duration=meta.get('seconds')
-    else:
-        meta=skill.get('nativeMotion') or {}
-        if not meta or not (nets.get('direct') or nets.get('bodyPose')):
-            raise ValueError('No learned native motion model for that label')
-        duration=skill.get('durationSeconds')
-        joints=[x['name'] for x in meta['channels'] if x['kind']=='joint']
-        face=[x['name'] for x in meta['channels'] if x['kind']=='face']
-        body=list(BODY_BONES) if nets.get('bodyPose') else []
+def policy_plan(s,label):
+    skill=s.get('motorSkills',{}).get('articulation '+label)
+    if not skill or label not in learned_names(s):raise ValueError('No learned native motion model for that label')
+    duration=skill.get('durationSeconds')
     if not _finite(duration) or duration<=0:raise ValueError('Learned motion has no measured duration')
-    revision=book.catalog.head(name) if hasattr(book,'catalog') else None
-    return dict(label=label,skill=name,visual=visual,revision=revision,version=skill['version'],duration=duration,
-                origin=offsets(s.get('jointOffsets')),faceOrigin=deepcopy(s.get('faceChannels',{})),
-                joints=joints,face=face,body=bool(body),bodyChannels=body,
+    channels=skill['nativeMotion']['channels']
+    return dict(label=label,version=skill['version'],duration=duration,origin=offsets(s.get('jointOffsets')),
+                faceOrigin=deepcopy(s.get('faceChannels',{})),
+                joints=[x['name'] for x in channels if x['kind']=='joint'],
+                face=[x['name'] for x in channels if x['kind']=='face'],body=bool((skill.get('nets') or {}).get('bodyPose')),
                 bodyOrigin=deepcopy(s.get('nativeBodyPose')),bodyPosture=s.get('nativeBodyPosture'))
 
-
-def start_policy(a,reading):
-    plan=a['learnedMotion']
-    if plan['body']:
-        origin=_body_pose(reading.get('bodyPoseActual'))
-        if not origin:raise ValueError('Current measured skeleton required for this motion')
-        plan['bodyOrigin']=origin
-    available=reading.get('face') or {}
-    plan['unmeasuredFace']=[k for k in plan['face'] if k not in available]
-    plan['face']=[k for k in plan['face'] if k in available]
-    if not plan['body'] and not plan['joints'] and not plan['face']:
-        raise ValueError('None of the selected controls have current native measurements')
-    a.update(policyObservation=reading,policyGeneration=0)
-
-
-def policy_phase(a,progress,clock):
-    # A dropped stream must not fast-forward directly to the final posture.
-    # At most one eighth of a trajectory per acknowledged measurement.
-    prior=a.get('policyObservation') or {}
-    same=prior.get('actionId')==a.get('id')
-    last=prior.get('progress',0.) if same else 0.
-    cap=min(last+.125,1.)
-    if same:
-        # Do not burn accumulated wall time at the refresh rate after a stall.
-        elapsed=max(0.,clock-prior['clock'])/a['learnedMotion']['duration']
-        if progress-last>elapsed+1e-9:cap=min(cap,last+elapsed)
-    return min(max(last,progress),cap)
-
-
-def _visual(skill,plan,p):
-    import imitation,motor_net as nn,motion_practice as practice
-    values=imitation.infer(skill,p,imitation.ZERO)
-    joints={k:list(plan['origin'].get(k,[0.]*len(performance.AXES[k]))) for k in plan['joints']}
-    face={k:values[k] for k in plan['face'] if k in values}
-    for key,v in values.items():
-        name,_,axis=key.partition('.')
-        if name in joints and axis.isdigit() and key in imitation.LIMITS:
-            joints[name][int(axis)]=v*imitation.LIMITS[key]
-    head=[values.get('head_'+k) for k in ('pitch','yaw','roll')]
-    if 'Head' in joints:
-        for i,v in enumerate(head):
-            if v is not None:joints['Head'][i]=math.degrees(v)
-    pose=None
-    if plan['body']:
-        raw=nn.predict(skill['nets']['body'],p,imitation.ZERO)
-        pose=list(plan['bodyOrigin'])
-        for j,key in enumerate(BODY_BONES):
-            if key not in plan['bodyChannels']:continue
-            i=j*4
-            if key=='Head' and any(v is not None for v in head):
-                for axis in (1,0,2):
-                    if head[axis] is None:continue
-                    _,lo,hi=performance.AXES[key][axis]
-                    angle=max(math.radians(lo),min(math.radians(hi),head[axis]))
-                    pose[i:i+4]=practice.rotate(pose[i:i+4],[angle if k==axis else 0. for k in range(3)])
-            else:
-                q=raw[i:i+4];norm=math.hypot(*q)
-                if len(q)!=4 or not .58<=norm<=1.45:raise ValueError('Invalid visual rotation')
-                pose[i:i+4]=[x/norm for x in q]
-        if 'Pelvis' in plan['bodyChannels']:pose[-2]=raw[-2]
-    return dict(status='visual prior',jointOffsets=joints,faceChannels=face,bodyPose=pose,
-                domain=dict(supported=False,scope='Visual estimate. Contact and task effect are unknown.',
-                            bodyChannels=plan['bodyChannels'],sources=len(skill['observed'].get('sources',[]))))
-
-
-def _continuous(plan,observation,targets,face,body,elapsed,limited):
-    """Slew from measured local coordinates. No catch-up jump on missing reports."""
-    import motion_practice as practice
-    step=120.*elapsed  # Same peak angular speed as native direct control.
-    def approach(key,x,v,delta):
-        out=max(x-delta,min(x+delta,v))
-        if abs(out-v)>1e-7:limited.setdefault(key,'measured rate limit')
-        return out
-    old=observation.get('applied',{})
-    for key,row in targets.items():
-        prior=old.get(key,plan['origin'].get(key,[0.]*len(row)))
-        for i,v in enumerate(row):row[i]=approach(key,prior[i],v,step)
-    for k,v in face.items():
-        prior=observation.get('face',{}).get(k,plan['faceOrigin'].get(k))
-        if prior is None:raise ValueError('Measured face channel unavailable')
-        face[k]=approach(k,prior,v,3.*elapsed)
-    if body:
-        previous=_body_pose(observation.get('bodyPoseActual'))
-        if not previous:raise ValueError('Measured skeletal state absent')
-        for j,k in enumerate(BODY_BONES):
-            i=j*4
-            q=previous[i:i+4]
-            delta=practice.difference(q,body[i:i+4])
-            distance=math.hypot(*delta)
-            if distance>math.radians(step)+1e-8:
-                limited.setdefault(k,'measured angular rate limit')
-                body[i:i+4]=practice.rotate(q,[v*math.radians(step)/distance for v in delta])
-        # The body policy proposes a local pelvis offset, never world locomotion.
-        root=math.dist(previous[-3:],body[-3:])
-        if root>.45*elapsed+1e-8:
-            limited.setdefault('Pelvis','measured translation rate limit')
-            body[-3:]=[x+(v-x)*.45*elapsed/root for x,v in zip(previous[-3:],body[-3:])]
-
-
 def policy_proposal(s,a,phase):
-    """Evaluate a fitted policy, then use the direct physical admission path."""
+    """Continuous fitted-policy evaluation; never fetch a recorded pose."""
     import native_motion_learning
-    import motion_practice
-    plan=a['learnedMotion']
-    book=s.get('motorSkills',{})
-    name=plan.get('skill','articulation '+plan['label'])
-    skill=book.get(name)
-    if plan.get('revision') and hasattr(book,'catalog') and book.catalog.head(name)!=plan['revision']:
-        skill=book.catalog.read(name,revision=plan['revision'])
-    elif skill and skill.get('version')!=plan['version']:
+    plan=a['learnedMotion'];skill=s.get('motorSkills',{}).get('articulation '+plan['label'])
+    # A concurrently refined label cannot silently replace an active policy.
+    if skill and skill.get('version')!=plan['version']:
         skill=next((v for v in skill.get('previousVersions',[]) if v.get('version')==plan['version']),None)
     observation=a.get('policyObservation') or {}
+    out=native_motion_learning.infer(skill or {},phase,observation)
     measured=observation.get('applied') or plan['origin']
-    safe=dict(valid=False,status='Invalid or unavailable fitted policy',jointOffsets=deepcopy(measured),faceChannels={},domain={})
-    if not skill or (skill.get('motionRig') and skill['motionRig']!=s.get('motionRig')):return safe
+    safe=dict(valid=False,status=out.get('status','invalid policy prediction'),jointOffsets=deepcopy(measured),
+              faceChannels={},domain=deepcopy(out.get('domain',{})))
+    if 'jointOffsets' not in out or 'faceChannels' not in out:return safe
     try:
-        out=_visual(skill,plan,phase) if plan.get('visual') else native_motion_learning.infer(skill,phase,observation)
-        if 'jointOffsets' not in out or 'faceChannels' not in out:return safe
         body=_body_pose(out.get('bodyPose'))
-        if plan['body'] and not body:return safe
-        out['faceChannels']={k:v for k,v in out['faceChannels'].items() if k in plan['face']}
-        if plan.get('unmeasuredFace'):
-            out['domain'].update(unmeasuredFace=plan['unmeasuredFace'],supported=False)
-        predicted=motion_practice.adjust(skill,observation,phase,out['jointOffsets'],out['faceChannels'],body,BODY_BONES)
-        targets={k:deepcopy(v) for k,v in plan['origin'].items() if body is None or k not in BODY_BONES}
-        limited={}
+        targets={k:deepcopy(v) for k,v in plan['origin'].items() if body is None or k not in BODY_BONES};limited={}
         for key,row in out['jointOffsets'].items():
-            if body is not None and key in BODY_BONES:continue
+            if body is not None and key in BODY_BONES:continue # already represented by fitted local skeleton
             axes=performance.AXES.get(key)
             if not axes or not isinstance(row,list) or len(row)!=len(axes) or not all(_finite(v) for v in row):return safe
             value=[max(lo,min(hi,v)) for v,(_,lo,hi) in zip(row,axes)]
             if value!=row:limited[key]=dict(predicted=row,admitted=value)
             targets[key]=value
+        offsets(targets)
         channels={}
         allowed=room_style.appearance_schema(s.get('lipRig'))['faceChannels']['properties']
         for key,value in out['faceChannels'].items():
@@ -642,36 +459,20 @@ def policy_proposal(s,a,phase):
             bounds=allowed[key];admitted=max(bounds['minimum'],min(bounds['maximum'],value))
             if admitted!=value:limited[key]=dict(predicted=value,admitted=admitted)
             channels[key]=admitted
-        last=observation.get('progress',0.) if observation.get('actionId')==a.get('id') else 0.
-        dt=max(0.,(phase-last)*plan['duration'])
-        _continuous(plan,observation,targets,channels,body,dt,limited)
-        offsets(targets)
         return dict(valid=True,status=out['status'],jointOffsets=targets,faceChannels=channels,
-                    domain=out['domain'],limited=limited,bodyPose=body,bodyDomain=deepcopy(out.get('bodyDomain')),
-                    practicePrediction=predicted)
-    except (KeyError,TypeError,IndexError,ValueError,ArithmeticError):return safe
+                    domain=out['domain'],limited=limited,bodyPose=body,bodyDomain=deepcopy(out.get('bodyDomain')) )
+    except (KeyError,TypeError,ValueError):return safe
 
 def observe_policy(s,a,data,record,now):
-    import motion_practice
-    if (not a.get('learnedMotion') or a.get('articulationReceipt') or type(data.get('policyGeneration'))!=int
-            or data['policyGeneration']!=a.get('policyGeneration')):return False
-    p=record['progress']
-    before=a.get('policyObservation') or {}
-    if (record['clock']<before.get('clock',0) or policy_phase(a,p,record['clock'])!=p
-            or (before.get('actionId')==a['id'] and record['clock']==before.get('clock'))):return False
-    proposal=policy_proposal(s,a,p)
+    if not a.get('learnedMotion') or data.get('policyGeneration')!=a.get('policyGeneration'):return
+    p=record['progress'];proposal=policy_proposal(s,a,p)
     if not proposal['valid']:
-        a['policyFailure']=proposal['status'];return False
-    if proposal['faceChannels']!=record['requestedFace']:return False
-    if not _matches(proposal['jointOffsets'],record['requested']):return False
+        a['policyFailure']=proposal['status'];return
+    if not _matches(proposal['jointOffsets'],record['requested']):return
     target=proposal.get('bodyPose');echo=record.get('bodyPoseRequested')
     if target is not None:
         identity=_body_error(target,echo)
-        if identity is None or identity['maxJointErrorDegrees']>.001 or identity['pelvisErrorM']>.00001:return False
-        if not record.get('bodyPoseActual'):return False
-    plan=a['learnedMotion']
-    if plan.get('skill') and _finite(before.get('clock')):
-        record['practiceTransition']=motion_practice.transition(plan,before,record,BODY_BONES)
+        if identity is None or identity['maxJointErrorDegrees']>.001 or identity['pelvisErrorM']>.00001:return
     if p==1 and now>=a['start']+a['duration']:
         desired,actual=record['requested'],record['applied']
         keys=[k for k in a['learnedMotion']['joints'] if k in desired]
@@ -681,17 +482,15 @@ def observe_policy(s,a,data,record,now):
         # A continuous fitted skeletal target is measured, not accepted or
         # rejected at an invented angular/position success threshold. Native
         # physical corrections remain visible as exact residuals.
-        reached=reached and not proposal.get('limited') and not plan.get('unmeasuredFace')
+        reached=reached and not proposal.get('limited')
         a['articulationReceipt']=dict(verification='renderer-measured fitted controls',requestedControlsReached=reached,
              measurement=deepcopy(record),modelVersion=a['learnedMotion']['version'],modelLabel=a['learnedMotion']['label'],
              policyDomain=proposal['domain'],bodyDomain=proposal.get('bodyDomain'),bodyPoseError=pose_error,
-             modelSkill=plan.get('skill'),modelRevision=plan.get('revision'),practicePrediction=proposal.get('practicePrediction'),
              fittedBodyStatus='measured' if target is not None else 'not requested',nativeLimits=proposal['limited'],
              meaning='Measured execution of learned controls; intended task/contact success requires its own observed result. Skeletal residuals are continuous measured feedback, not a binary success threshold.')
     else:
         a['policyObservation']=deepcopy(record)
         a['policyGeneration']+=1
-    return True
 
 def finish_policy(s,a,record=None):
     plan=a['learnedMotion'];receipt=a.get('articulationReceipt')
@@ -707,4 +506,19 @@ def finish_policy(s,a,record=None):
             s['faceChannels']={**plan['faceOrigin'],**{k:record['face'][k] for k in plan['face'] if k in record['face']}}
     if receipt:
         s['lastArticulation']=deepcopy(receipt)
+        skill=s.get('motorSkills',{}).get('articulation '+plan['label'])
+        if skill and skill['version']==plan['version']:
+            skill['trials']=skill.get('trials',0)+1
+            if receipt['requestedControlsReached'] and not record.get('bodyPoseConstraints'):skill['runs']=skill.get('runs',0)+1
     return receipt
+
+def learned_catalog(s):
+    result={}
+    for label in learned_names(s):
+        skill=s['motorSkills']['articulation '+label];meta=skill['nativeMotion']
+        result[label]=dict(version=skill['version'],durationSeconds=skill['durationSeconds'],
+          trainedDirectControls=bool((skill.get('nets') or {}).get('direct')),
+          trainedSkeleton=bool((skill.get('nets') or {}).get('bodyPose')),
+          validation=meta.get('validation'),bodyValidation=(meta.get('body') or {}).get('validation'),
+          effectEvidence=meta.get('effectEvidence'))
+    return result

@@ -3,11 +3,6 @@ import gzip,hashlib,json
 from copy import deepcopy
 
 TABLE='resident_experience_events'
-# Passive observations carrying only an activeOperation are contemporaneous.
-# Keep their association in the review without upgrading them to receipts.
-EPISODE_SQL = ("coalesce('operation:'||nullif(json_extract(body,'$.operation'),''),"
-               "'operation:'||nullif(json_extract(body,'$.activeOperation'),''),"
-               "'thought:'||nullif(json_extract(body,'$.thoughtId'),''),'event:'||seq)")
 def encode(value):
     return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
 
@@ -19,9 +14,6 @@ def put(db,event):
 def initialize(db,state,path=None):
     existed=db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(TABLE,)).fetchone()
     db.execute("CREATE TABLE IF NOT EXISTS "+TABLE+"(seq INTEGER PRIMARY KEY AUTOINCREMENT,identity TEXT UNIQUE NOT NULL,body TEXT NOT NULL)")
-    # A deep page previously rescanned and decoded the entire journal once
-    # per selected operation while holding the world lock.
-    db.execute(f'CREATE INDEX IF NOT EXISTS resident_review_episode ON {TABLE}({EPISODE_SQL},seq)')
     db.execute('CREATE TABLE IF NOT EXISTS resident_experience_skill_links(note_id INTEGER,event_id INTEGER,PRIMARY KEY(note_id,event_id))')
     db.execute('CREATE INDEX IF NOT EXISTS resident_skill_by_event ON resident_experience_skill_links(event_id,note_id)')
     if existed:return
@@ -218,12 +210,9 @@ def source_summaries(db, ids):
     sources = []
     for seq, text in rows:
         event = json.loads(text)
-        item = {k: event[k] for k in ('kind', 'at', 'action', 'target', 'confidence', 'status', 'goalOutcome')
+        item = {k: event[k] for k in ('kind', 'at', 'action', 'target', 'confidence')
                 if isinstance(event.get(k), (str, int, float))}
         item['id'] = seq
-        effect = physical_effect(event)
-        if effect:
-            item['endpoint'] = effect['status']
         fields = observed_fields(event)
         if fields:
             item['measured'] = fields
@@ -275,7 +264,7 @@ def paired_review(db,cursor,byte_budget):
     latest=db.execute("SELECT coalesce(max(seq),0) FROM "+TABLE).fetchone()[0]
     original=cursor
     if cursor>=latest:cursor=0
-    key_sql=EPISODE_SQL
+    key_sql="coalesce('operation:'||json_extract(body,'$.operation'),'operation:'||json_extract(body,'$.activeOperation'),'thought:'||json_extract(body,'$.thoughtId'),'event:'||seq)"
     groups=[];selected=set();used=0;through=cursor
     for seq,key in db.execute("SELECT seq,"+key_sql+" FROM "+TABLE+" WHERE seq>? ORDER BY seq",(cursor,)):
         if key not in selected:
@@ -284,9 +273,8 @@ def paired_review(db,cursor,byte_budget):
                 obj=json.loads(body);row=_continuity_row(ident,obj)
                 # Keep actual screen control additions/removals and receipt facts.
                 if obj.get('screenChanges'):row['screenChanges']=obj['screenChanges']
-                for name in ('receiptAt','observedAt','inputStarted','error','ok'):
+                for name in ('receiptAt','observedAt','status','inputStarted','error','ok','feedback'):
                     if name in obj:row[name]=obj[name]
-                row.update(_feedback(obj))
                 records.append(row)
             group=dict(id=seq,reference=key,eventRefs=[r['id'] for r in records],records=records,pageThrough=seq)
             size=len(encode(group).encode())
@@ -311,8 +299,7 @@ def recent_for_assessment(db,byte_budget):
     rows=[];used=0
     for seq,body in db.execute("SELECT seq,body FROM "+TABLE+" ORDER BY seq DESC"):
         obj=json.loads(body)
-        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','confidence','observation','parameters','before','after','fabricContact','physical','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
-        row.update(_feedback(obj))
+        row={k:obj[k] for k in ('kind','source','operation','thoughtId','intentionId','at','action','target','intent','expectedEffect','outcome','feedback','confidence','observation','parameters','before','after','fabricContact','physical','goalId','goalRevision','status','executed','goalOutcome') if obj.get(k) is not None}
         row['id']=seq
         if obj.get('android'):
             d=obj['android'];row['android']={k:d[k] for k in ('package','targetControls','visibleControls') if k in d}
@@ -353,29 +340,16 @@ def foreground_transition(previous,current,activity,now):
     return result
 
 
-def _feedback(obj):
-    """Keep the lookup receipt without replaying an earlier document revision."""
-    data = obj.get('feedback')
-    if isinstance(data, str) and data:
-        return {'feedback': data}
-    if isinstance(data, dict):
-        if obj.get('action')=='context_lookup':
-            return {'contextReceipt': {'reference':data['reference']}} if data.get('reference') else {}
-        return {'feedback':data}
-    return {}
-
-
 def _continuity_row(seq,obj):
     # Only causal facts, avoiding full screenshots, body state, duplicated
     # editor text, or treating old intentions as present assignments.
     row={'id':seq}
-    for k in ('goalId','goalRevision','attentionEventId','through','placementFeedback','physicalGoalUpdate',
-              'status','executed','goalOutcome'):
+    for k in ('goalId','goalRevision','attentionEventId','through','placementFeedback','physicalGoalUpdate'):
         if obj.get(k) is not None:row[k]=obj[k]
     for k in ('kind','at','operation','thoughtId','intentionId','action','target','intent','expectedEffect','outcome','confidence','observation','activeAction','activeOperation'):
         if obj.get(k) is not None:row[k]=obj[k]
-    if isinstance(obj.get('feedback'),str) or obj.get('action')=='context_lookup':
-        row.update(_feedback(obj))
+    feedback=obj.get('feedback')
+    if isinstance(feedback,str) and feedback:row['feedback']=feedback
     for receipt in ('mediaReceipt','conversationReceipt','fabricContact','physical'):
         if obj.get(receipt):row[receipt]=obj[receipt]
     # The immediate lookup result already arrives in actionFeedback. Historical

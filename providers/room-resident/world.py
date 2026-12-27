@@ -22,8 +22,6 @@ import room_fabric
 import textiles
 import repertoire
 import motor
-import motor_catalog
-import procedural_memory
 import imitation
 import effects
 import room_paths
@@ -133,8 +131,7 @@ def _physical(s,online=True,render=True):
     a.update(textiles.choices(s))
     if s.get('silk'):
         a['pose']=['custom']
-        labels=[procedural_memory.target(row) for family in ('native','observed')
-                for row in procedural_memory.recall(s,family=family)]
+        labels=articulation.learned_names(s)
         if labels:a['learned_motion']=labels
     if s['posture']=='lying':
         if s['phoneHeld']:
@@ -332,18 +329,11 @@ def motion(s,decision,now,online=True,render=True,ui=None,*,_direct=False,_at=No
     if k in roll.CAPTURES and arg=='': arg='front' if k=='video' else 'rear'
     style = plan_style(s, decision) if k == 'style_room' else {}
     if style: arg = style['target']
-    if legal[k] and not procedural_memory.offered(s,legal,dict(action=k,target=arg)): raise ValueError('choose a listed target')
+    if legal[k] and arg not in legal[k]: raise ValueError('choose a listed target')
     routine = k in ('change','hair','pose','dance','sit') or (s.get('silk') and k in ('adjust','ring_light',*PRACTICE,*HANDS))
     cloth_carry=k=='move_object' and arg=='quilt' and bool(s.get('silk'))
-    # Legacy dance keys remain usable. Enrolled observed movements share the
-    # measured native path, even when selected through the wardrobe UI.
-    if k=='dance' and s.get('motionRig') and arg not in performance.DANCES:
-        k,arg='learned_motion','dance '+arg
     if k=='learned_motion':
-        if arg.startswith('dance '):
-            plan=articulation.policy_plan(s,arg[6:],visual=True)
-        else:
-            plan=articulation.policy_plan(s,arg.removeprefix('articulation '))
+        plan=articulation.policy_plan(s,arg)
         return dict(id=uuid.uuid4().hex,action=k,target=arg,text='',attach=False,start=now,
                     duration=plan['duration'],poses=[],issued=False,through=0,learnedMotion=plan)
     direct_pose=k=='pose' and s.get('silk') and (arg=='custom' or 'joints' in decision)
@@ -521,7 +511,7 @@ def _sample(s,now):
         result=sample(visible,now)
         result.update(actionId=a['id'],sequence=(a['action']+' '+a['target']).strip())
         return result
-    result={k:v for k,v in s.items() if k not in ('motionRig','activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
+    result={k:v for k,v in s.items() if k not in ('activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
     result.pop('lastArticulation',None)
     if 'lastOutcome' in result:result['lastOutcome']=articulation.transport_outcome(result['lastOutcome'])
     result['roomInventoryVersion']='college-v1'
@@ -559,7 +549,6 @@ def _sample(s,now):
     if a.get('articulationPlan'):
         result.update(jointOffsets=articulation.sample(a['articulationPlan'],result['progress']),directArticulation=True)
     if a.get('learnedMotion'):
-        result['progress']=articulation.policy_phase(a,result['progress'],result['clock'])
         prediction=articulation.policy_proposal(s,a,result['progress'])
         result.update(jointOffsets=prediction['jointOffsets'],directArticulation=True,
                       policyGeneration=a.get('policyGeneration'),policyStatus=prediction['status'])
@@ -723,7 +712,6 @@ class World:
         self.s['portrait']=portrait
         self.s['silk']=silk
         if motion_rig:self.s['motionRig']=motion_rig
-        motor_catalog.attach(self.db,self.s)
         # Always derive the capability from the enrolled package, including rollback.
         self.s['lipRig']=bool(silk and lip_rig)
         if silk:
@@ -842,7 +830,7 @@ class World:
     def persist(self):
         import resident_experience
         resident_experience.flush(self.db,self.s)
-        self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(motor_catalog.state_for_storage(self.db,self.s),allow_nan=False),))
+        self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(self.s,allow_nan=False),))
 
     def app_online(self,now):
         return self.phone_seen is not None and 0 <= now-self.phone_seen < 12
@@ -1172,7 +1160,6 @@ class World:
             if kind=='message' and ident.isdecimal():
                 row=self.db.execute("SELECT id,sender,body,stamp,photo FROM messages WHERE id=?",(int(ident),)).fetchone()
                 if row:record=dict(id=row[0],**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]),**resident_room_receipts.message_metadata(self.db,row[0]))
-            elif kind=='motion':record=procedural_memory.lookup(self.s,ident,page_budget or 4096)
             elif kind=='catalog':
                 namespace,_,cursor=ident.partition(':')
                 if cursor.isdecimal() and namespace in ('message','memory'):
@@ -1201,7 +1188,7 @@ class World:
                     record=dict(vault.model_note(note),time=row[1],archived=bool(row[2]),
                                 links=note['links'],backlinks=note['backlinks'],sources=note['sources'],
                                 relatedEventIds=note['experienceRefs'],unresolvedRefs=note['unresolvedRefs'],
-                                meaning='Sources describe past measurements. Related IDs include previous revisions. For an original event append its numeric ID to the prefix "experience:".')
+                                meaning='Sources describe past measurements. Related IDs include previous revisions. Check experience:<id> for the original.')
                     if page_budget is not None or separator:
                         import resident_prompt
                         return resident_prompt.memory_page(record,selection,page_budget if page_budget is not None else 32768//12)
@@ -1270,7 +1257,7 @@ class World:
             if a.get('learnedMotion'):
                 reading=articulation.observed(self,now)
                 if reading.get('status')!='measured':raise ValueError('Current measured native body is not available for the learned model')
-                articulation.start_policy(a,reading)
+                a.update(policyObservation=reading,policyGeneration=0)
                 proposal=articulation.policy_proposal(s,a,0.)
                 if not proposal['valid']:raise ValueError(proposal['status'])
             if pending_phone:
@@ -2398,8 +2385,8 @@ class World:
         with self.lock:
             p=self.snapshot(now)
             if p['silk']:
-                p['learnedActions']={v['skill']:dict(version=v['version'],runs=v['runs'])
-                                     for v in procedural_memory.recall(self.s) if v.get('hasNets')}
+                p['learnedActions']={name:dict(version=v['version'],runs=v['runs'])
+                                     for name,v in self.s.get('motorSkills',{}).items() if v.get('nets')}
                 p['nativeMotionModels']=articulation.learned_catalog(self.s)
                 p['graspSkills']=deepcopy(self.s['graspSkills'])
                 p['ringLightGuide']=ring_light.GUIDE

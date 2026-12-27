@@ -11,7 +11,6 @@ import uuid
 
 import resident_experience as history
 import resident_sleep
-import resident_progress
 
 # Reporting cadence only. Neither value limits work or requires a response.
 REVIEW_EVERY = 4
@@ -21,17 +20,14 @@ REVIEW_SECONDS = 60
 def schema():
     return {
         "type": "object", "additionalProperties": False,
-        "description": ("Optional change to independent work. Omit while it proceeds. "
-                        "Only goal and guidance are shared as instructions with the remote worker."),
+        "description": ("Delegate an outcome, including unmet prerequisites, to SenseNova. It chooses "
+                        "movements and held-phone inputs from live views. Avoid assuming a control or "
+                        "prior effect exists. Share only a remote-safe goal. Omit to leave work alone "
+                        "or revise, pause, resume or end it while doing other things."),
         "properties": {
-            "goal": {"type": "string", "description": "Desired whole outcome including prerequisites. Leave methods to the worker."},
-            "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
-            "change": {"type": "string", "enum": ["revise", "replace"],
-                       "description": "Revise the same undertaking or switch to a distinct one."},
-            "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
+            "goal": {"type": "string"},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
-            "state": {"type": "string", "enum": ["active", "paused", "ended"],
-                      "description": "Change only. Active starts or resumes physical work and may cause another attempt. Omit to leave work alone."},
+            "state": {"type": "string", "enum": ["active", "paused", "ended"]},
             "reviewEvery": {"type": "integer", "minimum": 1, "description": "Report after this many outcomes."},
             "reviewSeconds": {"type": "integer", "minimum": 1, "description": "Also report outstanding results at this interval."},
         }
@@ -52,15 +48,15 @@ def _results(mind, device=None):
     if current.get("operation"):
         receipts[current["operation"]] = current
     for row in rows:
-        resident_progress.join(row, receipts.get(row.get("operation")))
+        receipt = receipts.get(row.get("operation"))
+        if not receipt or row.get("action") != "phone":
+            continue
+        row["deviceEvidence"] = {k: receipt[k] for k in
+                ("receiptAt", "observedAt", "at", "before", "after", "changed", "status", "observation")
+                if k in receipt}
+        if receipt.get("status") == "post-input change observed" or receipt.get("confidence") == "observed change":
+            row["effect"] = "post-input change observed"
     return rows
-
-
-def _uncertain(row):
-    # A matching observation can itself say the result is unknown. Its
-    # presence alone never upgrades evidence of execution or delivery.
-    return bool(row and (row.get("status") == "outcome-unknown" or
-                         ("executed" in row and row["executed"] is None)))
 
 
 def view(mind, now, availability=None, device=None):
@@ -73,21 +69,13 @@ def view(mind, now, availability=None, device=None):
         return result
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
               "updated", "intentionId", "inFlight", "pendingOperation", "attentionEventId", "mapStatus",
-              "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts",
-              "guidance", "reason", "editVersion", "evidenceVersion"):
+              "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts"):
         if k in g:
             result[k] = deepcopy(g[k])
     pending = g["outcomes"] - g["reportedThrough"]
     due = pending and (pending >= g["reviewEvery"] or now-g["lastReportAt"] >= g["reviewSeconds"]
                        or g["state"] != "active")
     rows = _results(mind, device)
-    evidence = resident_progress.view(mind, device)
-    if evidence:
-        result["method"] = evidence["method"]
-        if not any(r.get("operation") for r in rows):
-            result["lastOperation"] = evidence["last"]
-    if mind.get("priorMotorPending"):
-        result["earlierOperationInFlight"] = deepcopy(mind["priorMotorPending"])
     if rows:
         result["latest"] = rows[-1]
         # An advisory yield must never erase the preceding actual operation.
@@ -95,20 +83,6 @@ def view(mind, now, availability=None, device=None):
             previous = next((r for r in reversed(rows) if r.get("operation")), None)
             if previous:
                 result["lastOperation"] = previous
-    # Summarize the evidential limit even when the full row moves to
-    # a review or a later model assertion is the most recent event.
-    last = next((r for r in reversed(rows) if r.get("operation") or r.get("action")), None)
-    if last:
-        if last.get("operation"):
-            result["operationLookup"] = "operation:" + str(last["operation"])
-        if last.get("executed") is False:
-            result["lastAttempt"] = "Did not execute. Consider what the obstacle changes about possible methods."
-        elif _uncertain(last):
-            result["lastAttempt"] = ("Attempted. Execution and delivery are unknown. The effect may already have occurred. "
-                                     "State the uncertainty when asked. Resuming the original goal risks a duplicate. "
-                                     "To investigate, specify an observation without repeating the attempted action.")
-        elif last.get("confidence") == "input accepted":
-            result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
     if due:
         batch = [r for r in rows if r["ordinal"] > g["reportedThrough"]]
         if any(r is result.get("lastOperation") for r in batch):
@@ -141,22 +115,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     if not isinstance(goal, str) or not goal.strip():
         return "No physical goal supplied. Existing state unchanged."
     goal = goal.strip()
-    # Preserve explicit identity without guessing from similar words.
-    changed = goal != g.get("goal")
-    continuing = (update.get("change") == "revise" or
-                  (intention and intention == g.get("intentionId") and update.get("change") != "replace"))
-    replacing = not g or (changed and not continuing)
-    if g and update.get("state") not in ("paused", "ended"):
-        if observed.get("editVersion", 0) != g.get("editVersion", 0):
-            return "Newer guidance is in effect. This proposal was superseded."
-        # A slow lane reasoning from an obsolete outcome cannot silently
-        # redirect work. Explicit switches of undertaking remain possible.
-        if (changed or "guidance" in update or update.get("state") == "active") and (
-                observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
-                or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
-                ) and update.get("change") != "replace":
-            return "Physical progress changed since observation. Reconsider with current evidence."
-
+    replacing = goal != g.get("goal")
     state = update.get("state", "active" if replacing else g["state"])
     if state not in ("active", "paused", "ended", "yielded"):
         return "Invalid goal state"
@@ -165,8 +124,6 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     new = dict(g) if not replacing else dict(id=uuid.uuid4().hex, outcomes=0, recent=[],
             reportedThrough=0, lastReportAt=now, reviewEvery=REVIEW_EVERY, reviewSeconds=REVIEW_SECONDS)
     new.update(goal=goal, state=state)
-    if changed and g and not replacing:
-        new["priorWork"] = {k:g[k] for k in ("id", "revision", "goal", "state")}
     if replacing:
         mind = world.s.get("residentMind", {})
         linked = mind.get("workingMemory", {}).get("intentions", {}).get(intention) or {}
@@ -182,23 +139,12 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
         else:
             new.update(originalIntent=goal, intentSource="initial delegation")
         if g:
-            if g.get("pendingOperation"):
-                mind["priorMotorPending"] = dict(g["pendingOperation"], goalId=g["id"])
             previous = _results(mind, observation.get("androidOperation"))
             prior = dict(id=g["id"], goal=g["goal"], state=g["state"])
             if previous:
                 prior["latest"] = {k:previous[-1][k] for k in
                         ("operation", "action", "target", "at", "status", "effect", "observation") if k in previous[-1]}
             new["priorWork"] = prior
-    if changed:
-        new.pop("guidance", None)
-        new.pop("expectedEffect", None)
-    if isinstance(update.get("guidance"), str):
-        advice = update["guidance"].strip()
-        if advice:
-            new["guidance"] = advice
-        else:
-            new.pop("guidance", None)
     if isinstance(update.get("expectedEffect"), str):
         new["expectedEffect"] = update["expectedEffect"]
     for key in ("reviewEvery", "reviewSeconds"):
@@ -206,25 +152,12 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new[key] = update[key]
     if new == g:
         return "Physical goal unchanged"
-    if isinstance(update.get("reason"), str) and update["reason"].strip():
-        new["reason"] = update["reason"].strip()
-    else:
-        new.pop("reason", None)
-    # Advice affects the next perception, without invalidating a selection.
-    redirects = changed or state != g.get("state")
-    new.update(revision=g.get("revision", 0)+int(redirects),
-               editVersion=g.get("editVersion", 0)+1, thoughtId=ticket, updated=now)
-    if not redirects:
-        # A selection outside the world lock still references this dict.
-        g.clear()
-        g.update(new)
-        new = g
+    new.update(revision=g.get("revision", 0)+1, thoughtId=ticket, updated=now)
     world.s.setdefault("residentMind", {})["novaGoal"] = new
     history.put(world.db, dict(kind="resident physical goal", thoughtId=ticket, at=now, goalId=new["id"],
                 goalRevision=new["revision"], intent=goal, originalIntent=new.get("originalIntent"),
                 intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"),
-                previousGoalId=g.get("id"), outcome=state, guidance=new.get("guidance"),
-                reason=new.get("reason"), editVersion=new["editVersion"], redirect=redirects))
+                previousGoalId=g.get("id"), outcome=state))
     return "Physical goal " + state
 
 
@@ -302,7 +235,7 @@ def completed(world, activity, event):
     if activity.get("interactionValidation") or activity.get("nativeInteractionValidation"):
         event["interactionValidation"]={"dispatch":activity.get("interactionValidation"),"native":activity.get("nativeInteractionValidation")}
     g = _goal(world)
-    if not g:
+    if not g or g["id"] != origin["goalId"]:
         return
     if g.get("inFlight") == activity["id"]:
         g.pop("inFlight")
@@ -314,22 +247,7 @@ def completed(world, activity, event):
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if "energy" in effect:
         row["energy"] = effect["energy"]
-    if origin.get("visualMapping"):
-        row["localization"] = origin["visualMapping"]["source"]
-    mind = world.s["residentMind"]
-    pending = mind.get("priorMotorPending") or {}
-    if pending.get("operation") == activity["id"]:
-        mind.pop("priorMotorPending", None)
-    compact = dict(row)
-    if compact.get("interactionValidation"):
-        from android.interaction_proof import summary
-        compact["interactionValidation"] = summary(compact["interactionValidation"])
-    resident_progress.record(mind, compact)
-    if g["id"] == origin["goalId"]:
-        _record(g, row)
-    elif (g.get("priorWork") or {}).get("id") == origin["goalId"]:
-        g["priorWork"]["latest"] = {k:compact[k] for k in
-                ("operation", "action", "target", "at", "status", "effect") if k in compact}
+    _record(g, row)
 
 
 def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started"):
@@ -394,27 +312,13 @@ class _ObservedProvider:
     """Discard a stale proposal even between the action and target questions."""
     def __init__(self, service, stamp, provider):
         self.service, self.stamp, self.provider = service, stamp, provider
-        self.receipts = []
         self.supports_attention_atlas = getattr(provider, "supports_attention_atlas", True)
 
     def predict(self, payload):
         with self.service.world.lock:
             if not _current(self.service, self.stamp):
                 raise Superseded()
-        # Applied to resident choices in every domain, never manual commands.
-        for name, question in payload.get("questions", {}).items():
-            if question.get("type") == "choice" and not name.startswith("focus_"):
-                question["instructions"] += (
-                    " Choose your own method toward the whole outcome. Guidance is context. "
-                    "Compare earlier effects with the current scene. If the same approach has not advanced "
-                    "the outcome, consider a different approach or yield when uncertain. "
-                    "A successful input or incidental change alone cannot show completion.")
-        response = self.provider.predict(payload)
-        transport = response.get("transportMetrics") or {}
-        if transport.get("requestId"):
-            self.receipts.append({k:transport[k] for k in ("requestId", "decisionTraceId", "wallSeconds")
-                                  if k in transport and isinstance(transport[k], (int, float, str))})
-        return response
+        return self.provider.predict(payload)
 
 
 def _feedback(rows):
@@ -423,7 +327,7 @@ def _feedback(rows):
     steps = []
     for r in rows:
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
-                                 "confidence", "changes", "placementFeedback", "localization") if k in r}
+                                 "confidence", "changes", "placementFeedback") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
         device = r.get("deviceEvidence") or {}
         if device:
@@ -463,40 +367,20 @@ def step(service, provider=None):
         if not snap and not mixed.get("ui"):
             return "awaiting matching eye or Android view"
         goal = g["goal"]
-        motor.recall(w,snap,goal)
         mind = w.s["residentMind"]
-        device = w.device.action_evidence.context(w.s.get("activity"))
-        results = _results(mind, device)
-        steps = _feedback(results)
-        evidence = resident_progress.view(mind, device)
-        last_dispatch = next((r for r in reversed(results) if r.get("operation")), evidence.get("last"))
-        uncertain = _uncertain(last_dispatch)
-        episode = mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
+        steps = _feedback(_results(mind, w.device.action_evidence.context(w.s.get("activity"))))
+        mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
                 priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
                 goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
-        if uncertain:
-            # Propagate evidence across a yield/resume even when the most
-            # recent selection has no operation. Never disclose private text.
-            episode["summary"]["lastDispatch"] = (
-                "Unconfirmed. The previous action may have taken effect. Look for evidence without duplicating it. "
-                "Resuming work is not evidence of failure.")
-        if g.get("guidance"):
-            episode["guidance"] = g["guidance"]
-        if evidence:
-            episode["method"] = evidence["method"]
-            if not any(row.get("operation") for row in g["recent"]):
-                episode["previousOperation"] = _feedback([evidence["last"]])[0]
         chart = {}
         if snap:
             snap["residentGoal"] = True
             snap["telemetry"]["previousPhysicalEffects"] = steps
-            snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal")}
             chart = resident_spatial.view(w.db, mind, goal)
             evidence = resident_atlas.focused_evidence(chart)
             if evidence:
                 snap["telemetry"]["recalledPhysicalEvidence"] = evidence
-        origin = dict(goalId=g["id"], goalRevision=g["revision"], thoughtId=g["thoughtId"],
-                      editVersion=g.get("editVersion", 0))
+        origin = dict(goalId=g["id"], goalRevision=g["revision"], thoughtId=g["thoughtId"])
         if g.get("intentionId"):
             origin["intentionId"] = g["intentionId"]
     def refresh_android():
@@ -504,15 +388,10 @@ def step(service, provider=None):
             if not _current(service,stamp):raise Superseded()
             hybrid.refresh_android(service,mixed,time.time())
     mixed["_refreshAndroid"]=refresh_android
-    observed_provider = _ObservedProvider(service, stamp, provider)
-    advisor = resident_atlas.wrap(observed_provider, chart, goal=goal)
+    advisor = resident_atlas.wrap(_ObservedProvider(service, stamp, provider), chart, goal=goal)
     service.brain["physicalWorker"] = "considering the scene"
     try:
         selected, _ = hybrid.select(advisor,mixed,goal)
-        if observed_provider.receipts:
-            origin["modelReceipts"] = observed_provider.receipts
-        if selected.get("visualMapping"):
-            origin["visualMapping"] = selected["visualMapping"]
         operation=selected.get("operation") if selected.get("domain")=="room" else (
             None if selected.get("target") in ("none","done","unavailable") else dict(action="phone",target=selected["target"],input=selected["input"],view=selected.get("view")))
     except Superseded:
@@ -554,7 +433,8 @@ def step(service, provider=None):
             return "yielded"
         android_action=operation.get("action")=="phone"
         available=w.choices(now,room_only=not android_action)
-        if not motor.procedural_memory.offered(w.s,available,operation):
+        if (operation["action"] not in available or
+                (available[operation["action"]] and operation.get("target") not in available[operation["action"]])):
             _notice(w, g, origin, "Action no longer available before execution.", now, operation,
                     outcome="action-unavailable")
             return "scene changed"
