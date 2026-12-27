@@ -191,13 +191,14 @@ const holding='Holding fabric. Release to let it settle.';
 const checking='Checking for fabric…';
 export function mountFit(api,getState,getLens){
   const plane=$('#fabric-plane'),pin=$('#fabric-pin'),button=$('#fabric-toggle');
-  const hint=$('#fabric-status'),dermisButton=$('#dermis-toggle'),contrastButton=$('#dermis-contrast'),strengthInput=$('#dermis-strength');
+  const hint=$('#fabric-status'),dermisButton=$('#dermis-toggle'),contrastButton=$('#dermis-contrast'),strengthInput=$('#dermis-strength'),modeInput=$('#dermis-mode');
+  modeInput.onchange=()=>finish('Mode '+modeInput.value+'; choose skin to apply.');
   let strength=1;
   strengthInput.onchange=()=>{const value=Number(strengthInput.value);if(!Number.isFinite(value)||value<=0){strengthInput.value=String(strength);return;}finish('Grip strength '+value+'×; choose skin to apply.');strength=value;};
   let tool='fabric',contrast=false,contrastObserver=null,contrastTouched=false;
-  const instruction=()=>tool==='dermis'?'Hold exposed skin; drag up to pull, down to press. Release to settle.':promptText;
+  const instruction=()=>tool==='dermis'?'Hold exposed skin and drag in any direction. '+modeInput.value+' mode; release to settle.':promptText;
   const waitingText=()=>tool==='dermis'?'Checking the actual tissue surface…':checking;
-  const gripText=()=>tool==='dermis'?'Holding dermis. Drag up to pull, down to press.':holding;
+  const gripText=()=>tool==='dermis'?'Holding dermis. Drag in any direction; '+modeInput.value+' mode.':holding;
   function syncContrast(){
     if(!observer||!movable())return;
     if(contrastObserver===observer)return;
@@ -229,7 +230,7 @@ export function mountFit(api,getState,getLens){
   function dispatch(phase){
     const {id,x,y}=active;
     if(gapTimer&&phase==='move')return;
-    const kind=active.tool==='dermis'?{tool:'dermis',...(phase==='start'?{strength:active.strength}:{})}:{};
+    const kind=active.tool==='dermis'?{tool:'dermis',...(phase==='start'?{strength:active.strength,mode:active.mode}:{})}:{};
     if(active.observer)send({id,x,y,phase,observer:active.observer,...kind,
       ...(phase==='start'&&active.pose?{pose:active.pose}:{})});
     else return local?.({id,x,y,phase,...kind,pointerType:active.pointerType});
@@ -272,7 +273,7 @@ export function mountFit(api,getState,getLens){
     if(!gapTimer){
       const displacement=evidence?.normalMm;
       hint.textContent=tool==='dermis'&&Number.isFinite(displacement)?
-        'Tissue response '+(displacement>=0?'+':'')+displacement.toFixed(1)+' mm · '+evidence.sites+' sites · release to settle.':gripText();
+        'Tissue response '+(displacement>=0?'+':'')+displacement.toFixed(1)+' mm · '+evidence.sites+' sites'+(Number.isFinite(evidence.dragXmm)&&Number.isFinite(evidence.dragYmm)?' · drag X '+evidence.dragXmm.toFixed(1)+' / Y '+evidence.dragYmm.toFixed(1)+' mm':'')+' · release to settle.':gripText();
     }
   }
   plane.onpointerdown=e=>{
@@ -283,7 +284,7 @@ export function mountFit(api,getState,getLens){
     if(!point){hint.textContent=tool==='dermis'?'Choose a visible skin surface.':missed;return}
     plane.setPointerCapture(e.pointerId);
     active={...point,observer,pose,id:gestureId(),pointer:e.pointerId,pointerType:e.pointerType,
-      outfit:renderedOutfit(getState()),tool,strength};
+      outfit:renderedOutfit(getState()),tool,strength,mode:modeInput.value};
     pin.classList.remove('held');pin.hidden=false;
     hint.textContent=waitingText();
     const hit=dispatch('start');

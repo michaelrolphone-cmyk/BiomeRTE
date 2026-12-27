@@ -46,17 +46,37 @@ async function run(){
  const scale=face.getWorldScale(new T.Vector3()).x*1000;
  const delta=(a,b)=>Math.hypot(...[0,1,2].map(d=>(b[3*vertex+d]-a[3*vertex+d])*scale));
  function maxDelta(a,b){let max=0;for(let i=0;i<a.length;i+=3)max=Math.max(max,Math.hypot((a[i]-b[i])*scale,(a[i+1]-b[i+1])*scale,(a[i+2]-b[i+2])*scale));return max;}
- body.dermis({...pick,phase:'move',y:pick.y+.42},camera,scene);
- await step(16);
- const pull=body.dermisEvidence(),pulled=arr.slice();
- expect(pull?.dermis.normalMm>.25,'Native head tissue not pulled: '+JSON.stringify(pull));
- expect(delta(initial,pulled)>.15,'Visible face did not move');
- body.dermis({...pick,phase:'move',y:pick.y-.42},camera,scene);
- await step(16);
- const push=body.dermisEvidence(),pressed=arr.slice();
- expect(push?.dermis.normalMm<-.25,'Native head tissue not pressed: '+JSON.stringify(push));
- expect(delta(pulled,pressed)>.35,'Refined skin did not respond to opposite load');
+
  body.dermis({...pick,phase:'end'},camera,scene);
+ const strong={...pick,id:'pull-vector',phase:'start',strength:4,mode:'pull'};
+ expect(body.dermis(strong,camera,scene),'Could not start directional pull');
+ const cameraRight=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,0).normalize(),cameraUp=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,1).normalize();
+ const actual=()=>face.localToWorld(face.getVertexPosition(vertex,new T.Vector3()));
+ const atStart=actual();
+ body.dermis({...strong,phase:'move',x:pick.x+0.24},camera,scene);
+ await step(12);
+ const horizontal=body.dermisEvidence(),rightMotion=actual().sub(atStart).dot(cameraRight)*1000;
+ expect(horizontal?.dermis.dragXmm>.05,'Native rightward shear did not follow pointer: '+JSON.stringify(horizontal));
+ expect(rightMotion>.05,'Visible picked skin did not follow rightward drag: '+rightMotion);
+ body.dermis({...strong,phase:'move',y:pick.y+0.24},camera,scene);
+ await step(12);
+ const pull=body.dermisEvidence(),upMotion=actual().sub(atStart).dot(cameraUp)*1000,pulled=arr.slice();
+ expect(pull?.dermis.dragYmm>.05,'Native upward shear did not follow pointer: '+JSON.stringify(pull));
+ expect(upMotion>.05,'Visible picked skin did not follow upward drag: '+upMotion);
+ expect(pull?.dermis.normalMm>.25,'Native pull did not create outward traction');
+ body.dermis({...strong,phase:'end'},camera,scene);
+ await step(65);
+ const press={...pick,id:'push-vector',phase:'start',strength:4,mode:'push'};
+ expect(body.dermis(press,camera,scene),'Could not start directional push');
+ const pressStart=actual();
+ body.dermis({...press,phase:'move',x:pick.x-0.24},camera,scene);
+ await step(16);
+ const push=body.dermisEvidence(),leftMotion=actual().sub(pressStart).dot(cameraRight)*1000,pressed=arr.slice();
+ expect(push?.dermis.normalMm<-.25&&push.dermis.dragXmm<-.05,'Native push failed pressure+leftward drag: '+JSON.stringify(push));
+ expect(leftMotion<-.05,'Visible picked skin did not follow leftward push: '+leftMotion);
+ body.dermis({...press,phase:'end'},camera,scene);
+ expect(delta(initial,pulled)>.15&&delta(pulled,pressed)>.35,'Refined skin did not deform');
+
  await step(100);
  const recovered=arr.slice(),dist=delta(initial,recovered);
  expect(dist<.25,'Elastic recovery failed: '+dist);
@@ -75,7 +95,7 @@ async function run(){
 
  const gains=[];
  for(const strength of [1,4]){
-   const command={...pick,id:'gain-'+strength,phase:'start',strength};
+   const command={...pick,id:'gain-'+strength,phase:'start',strength,mode:'pull'};
    expect(body.dermis(command,camera,scene),'Could not pick tissue for multiplier test');
    body.dermis({...command,phase:'move',y:pick.y+0.012},camera,scene);
    await step(20);
@@ -106,6 +126,6 @@ async function run(){
   if(a[i]!==c[i]||a[i+1]!==c[i+1]||a[i+2]!==c[i+2])restored++;
  }
  expect(changed===0&&restored===0,'Face shading changed under body-only contrast: '+changed+'/'+restored);
- report({ok:true,gains,pull:pull.dermis,push:push.dermis,visiblePull:delta(initial,pulled),visiblePush:delta(pulled,pressed),recovery:dist,restDrift:maxDelta(initial,neutral),expression:maxDelta(recovered,smile),jointChange,changed,restored});
+ report({ok:true,gains,rightMotion,upMotion,leftMotion,pull:pull.dermis,push:push.dermis,visiblePull:delta(initial,pulled),visiblePush:delta(pulled,pressed),recovery:dist,restDrift:maxDelta(initial,neutral),expression:maxDelta(recovered,smile),jointChange,changed,restored});
 }
 run().catch(e=>report({ok:false,error:String(e.stack||e)}));

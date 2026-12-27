@@ -47,17 +47,39 @@ async function run(){
  expect(pick,'Actual arm surface cannot be picked');
  const arr=arm.geometry.attributes.position.array,initial=arr.slice(),joints=body.posePoints(false);
  function displacements(before,after){let max=0;for(let k=0;k<before.length;k+=3)max=Math.max(max,Math.hypot(after[k]-before[k],after[k+1]-before[k+1],after[k+2]-before[k+2]));return max*1000;}
- body.dermis({...pick,phase:'move',y:pick.y+.18},camera,scene);
- await step(12);
- const pull=body.dermisEvidence(),pulled=arr.slice(),pullMesh=displacements(initial,pulled);
- expect(pull?.dermis.normalMm>.25,'Native pull did not move outer tissue: '+JSON.stringify(pull));
- body.dermis({...pick,phase:'move',y:pick.y-.18},camera,scene);
- await step(12);
- const push=body.dermisEvidence(),pressed=arr.slice(),pushMesh=displacements(pulled,pressed);
- expect(push?.dermis.normalMm<-.25,'Native push did not move outer tissue: '+JSON.stringify(push));
- expect(pullMesh>.1&&pushMesh>.1,'Actual visible mesh did not deform');
+
  body.dermis({...pick,phase:'end'},camera,scene);
- await step(30);
+ const strong={...pick,id:'pull-vector',phase:'start',strength:4,mode:'pull'};
+ expect(body.dermis(strong,camera,scene),'Could not start directional pull');
+ const cameraRight=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,0).normalize(),cameraUp=new T.Vector3().setFromMatrixColumn(camera.matrixWorld,1).normalize();
+ const actual=()=>arm.localToWorld(arm.getVertexPosition(vertex,new T.Vector3()));
+ const atStart=actual();
+ body.dermis({...strong,phase:'move',x:pick.x+0.12},camera,scene);
+ await step(12);
+ const horizontal=body.dermisEvidence(),rightMotion=actual().sub(atStart).dot(cameraRight)*1000;
+ expect(horizontal?.dermis.dragXmm>.05,'Native rightward shear did not follow pointer: '+JSON.stringify(horizontal));
+ expect(rightMotion>.05,'Visible picked skin did not follow rightward drag: '+rightMotion);
+ body.dermis({...strong,phase:'move',y:pick.y+0.12},camera,scene);
+ await step(12);
+ const pull=body.dermisEvidence(),upMotion=actual().sub(atStart).dot(cameraUp)*1000,pulled=arr.slice();
+ expect(pull?.dermis.dragYmm>.05,'Native upward shear did not follow pointer: '+JSON.stringify(pull));
+ expect(upMotion>.05,'Visible picked skin did not follow upward drag: '+upMotion);
+ expect(pull?.dermis.normalMm>.25,'Native pull did not create outward traction');
+ body.dermis({...strong,phase:'end'},camera,scene);
+ await step(65);
+ const press={...pick,id:'push-vector',phase:'start',strength:4,mode:'push'};
+ expect(body.dermis(press,camera,scene),'Could not start directional push');
+ const pressStart=actual();
+ body.dermis({...press,phase:'move',x:pick.x-0.12},camera,scene);
+ await step(16);
+ const push=body.dermisEvidence(),leftMotion=actual().sub(pressStart).dot(cameraRight)*1000,pressed=arr.slice();
+ expect(push?.dermis.normalMm<-.25&&push.dermis.dragXmm<-.05,'Native push failed pressure+leftward drag: '+JSON.stringify(push));
+ expect(leftMotion<-.05,'Visible picked skin did not follow leftward push: '+leftMotion);
+ body.dermis({...press,phase:'end'},camera,scene);
+ const pullMesh=displacements(initial,pulled),pushMesh=displacements(pulled,pressed);
+ expect(pullMesh>.1&&pushMesh>.1,'Actual visible mesh did not deform');
+
+ await step(65);
  const recovered=arr.slice(),recovery=displacements(initial,recovered);
  expect(recovery<Math.max(pullMesh,pushMesh)*.85,'Tissue did not recover: '+recovery);
  expect(!body.dermisEvidence(),'Owner grip persisted after release');
@@ -68,7 +90,7 @@ async function run(){
 
  const gains=[];
  for(const strength of [1,4]){
-   const command={...pick,id:'gain-'+strength,phase:'start',strength};
+   const command={...pick,id:'gain-'+strength,phase:'start',strength,mode:'pull'};
    expect(body.dermis(command,camera,scene),'Could not pick tissue for multiplier test');
    body.dermis({...command,phase:'move',y:pick.y+0.003},camera,scene);
    await step(20);
@@ -99,6 +121,6 @@ async function run(){
  }
  expect(changed>500,'Skin contrast did not change live lit geometry: '+changed);
  expect(restored===0,'Normal inspection-off frame changed: '+restored);
- report({ok:true,gains,pull:pull.dermis,push:push.dermis,pullMesh,pushMesh,recovery,jointChange,changed,restored});
+ report({ok:true,gains,rightMotion,upMotion,leftMotion,pull:pull.dermis,push:push.dermis,pullMesh,pushMesh,recovery,jointChange,changed,restored});
 }
 run().catch(e=>report({ok:false,error:String(e.stack||e)}));

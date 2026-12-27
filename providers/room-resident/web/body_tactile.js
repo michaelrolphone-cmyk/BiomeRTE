@@ -428,6 +428,23 @@ export function ownerDermisGrip(sim,refinedFace){
     faceRest=0;
   }
 
+  function binding(id,weight=1){
+    const k=id*3,j=id*21,S=sim.sites;
+    const normal=v().fromArray(S,j+3).normalize();
+    // Native displacement vectors live in the bind frame. Use the same
+    // weighted bone transform that the native surface uses, then the
+    // actual actor transform, to convert camera-plane drag into that
+    // material frame without changing any joint or pose.
+    const blended=new T.Matrix3();blended.elements.fill(0);
+    for(let l=0;l<4;l++){
+      const w=S[j+17+l];if(!w)continue;
+      const m=new T.Matrix3().setFromMatrix4(new T.Matrix4().fromArray(sim.skel.boneMatrices,S[j+13+l]*16));
+      for(let z=0;z<9;z++)blended.elements[z]+=m.elements[z]*w;
+    }
+    const toWorld=new T.Matrix3().setFromMatrix4(sim.root.matrixWorld).multiply(blended);
+    return {id,index:k+2,weight,baseline:sim.u[k+2],shear:v().fromArray(sim.shear,k),normal,toWorld,
+      toBind:toWorld.clone().invert(),target:v(),normalTarget:0};
+  }
   function patch(seeds,radius){
     // Material adjacency, including real authored seams, gives a local
     // pressure footprint without coupling close but unrelated surfaces.
@@ -450,7 +467,7 @@ export function ownerDermisGrip(sim,refinedFace){
     }
     return [...done].map(id=>{
       const q=dist.get(id)/radius,falloff=(1-q*q)**2;
-      return {id,index:id*3+2,weight:falloff,baseline:sim.u[id*3+2]};
+      return binding(id,falloff);
     });
   }
   const nativeStep=sim.step.bind(sim);
@@ -471,9 +488,17 @@ export function ownerDermisGrip(sim,refinedFace){
         // units of 2.4 mm and naturally limits its valid constitutive range.
         // A compliant contact spring adds velocity, never writes position
         // or changes the native rest state or tissue material properties.
-        const target=tissueClamp(a.baseline+held.normal*a.weight,-2.64,2.64);
+        const target=tissueClamp(a.baseline+a.normalTarget*a.weight,-2.64,2.64);
         const velocity=sim.v[a.index];
         sim.v[a.index]+=h*(12*(target-sim.u[a.index])-2.6*velocity)*a.weight;
+        // Tangential drag drives the actual native shear oscillator, not
+        // an additional rendered translation. Native constitutive limits
+        // and damping remain in Mechanics.step.
+        for(let d=0;d<3;d++){
+          const k=a.id*3+d;
+          const target=tissueClamp(a.shear.getComponent(d)+a.target.getComponent(d),-1.27,1.27);
+          sim.svel[k]+=h*(18*(target-sim.shear[k])-3.2*sim.svel[k])*a.weight;
+        }
       }
     }
     return nativeStep(h);
@@ -489,14 +514,39 @@ export function ownerDermisGrip(sim,refinedFace){
     }
     if(command.phase==='move'){
       if(held?.id!==command.id)return false;
-      // Up is traction along the picked outward normal, down is pressure
-      // into it. Scale CSS-screen distance at the *same* surface depth.
-      held.normal=((command.y-held.y)*held.unitsPerNDC)*held.strength;
+      // Same perspective-correct, fixed-depth drag plane as an ordinary
+      // fabric grasp. Both axes follow the pointer; selected mode controls
+      // outward traction versus inward pressure, independent of direction.
+      const ray=new T.Raycaster();
+      ray.setFromCamera({x:command.x,y:command.y},camera);
+      const aim=ray.ray.intersectPlane(held.plane,v());if(!aim)return false;
+      const shift=aim.sub(held.point);
+      const length=shift.length();
+      const sign=held.mode==='push'?-1:1,screenDir=length>0?shift.clone().divideScalar(length):v();
+      for(const a of held.patch){
+        const d=shift.clone().applyMatrix3(a.toBind).divideScalar(UNIT);
+        d.addScaledVector(a.normal,-d.dot(a.normal));
+        const wn=a.normal.clone().applyMatrix3(a.toWorld).normalize();
+        const tangent=d.clone().applyMatrix3(a.toWorld).normalize();
+        // When outward/inward load projects opposite the owner's drag
+        // direction, preserve the requested screen direction by reserving
+        // the native available shear for that motion. Normal pressure is
+        // still present; a front-on drag can use its full native range.
+        const opposed=Math.max(0,-sign*wn.dot(screenDir));
+        const follow=Math.max(0,tangent.dot(screenDir));
+        const shearCapacity=.83*1.27*follow;
+        const allowable=opposed>1e-8?Math.min(2.64,.33*shearCapacity/opposed):2.64;
+        a.normalTarget=sign*Math.min(allowable,length/(held.scale*UNIT)*.5*held.strength);
+        for(let k=0;k<3;k++){
+          const t=d.getComponent(k)*a.weight/.83;
+          a.target.setComponent(k,t===0?0:tissueClamp(t*held.strength,-2.54,2.54));
+        }
+      }
       return true;
     }
     if(command.phase!=='start')return false;
-    const strength=command.strength??1;
-    if(!Number.isFinite(strength)||strength<=0)return false;
+    const strength=command.strength??1,mode=command.mode??'pull';
+    if(!Number.isFinite(strength)||strength<=0||!['pull','push'].includes(mode))return false;
     drop();
     const meshes=[];
     scene.traverseVisible(o=>{
@@ -530,14 +580,14 @@ export function ownerDermisGrip(sim,refinedFace){
     const seeds=[...weights].filter(([,w])=>w>=maximum*.25).map(([id])=>id);
     const scale=sim.root.getWorldScale(v()).length()/Math.sqrt(3);
     if(!Number.isFinite(scale)||scale<=0)return false;
-    const depth=hit.point.clone().applyMatrix4(camera.matrixWorldInverse).z;
-    const viewHalf=-depth*Math.tan(camera.fov*Math.PI/360)/camera.zoom;
-    if(!(viewHalf>0))return false;
+    const plane=new T.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(v()),hit.point);
+    const right=v().setFromMatrixColumn(camera.matrixWorld,0).normalize();
+    const up=v().setFromMatrixColumn(camera.matrixWorld,1).normalize();
     const footprint=patch(seeds,.018/(UNIT*scale));
     if(!footprint.length)return false;
     if(item.face)startShadow();
-    const picked=[...weights].map(([id,weight])=>({index:id*3+2,weight,baseline:sim.u[id*3+2]}));
-    held={id:command.id,seq:command.seq,y:command.y,normal:0,unitsPerNDC:viewHalf/(scale*UNIT),
+    const picked=[...weights].map(([id,weight])=>binding(id,weight));
+    held={id:command.id,seq:command.seq,normal:0,plane,point:hit.point.clone(),right,up,mode,
       scale,patch:footprint,picked,face:!!item.face,strength};
     settling=null;restFrames=0;
     return true;
@@ -547,7 +597,7 @@ export function ownerDermisGrip(sim,refinedFace){
     if(held||!settling)return;
     // Continue normal physical integration after release until the loaded
     // sites' velocities have settled; do not reset their current shape.
-    const speed=Math.max(...settling.map(a=>Math.abs(sim.v[a.index])));
+    const speed=Math.max(...settling.map(a=>Math.max(Math.abs(sim.v[a.index]),v().fromArray(sim.svel,a.id*3).length())));
     if(speed<.025)restFrames++;else restFrames=0;
     if(restFrames>12)settling=null;
   }
@@ -561,6 +611,7 @@ export function ownerDermisGrip(sim,refinedFace){
         const k=id*3+2;
         d=Math.max(d,Math.abs(sim.u[k]-shadow.u[k]));
         speed=Math.max(speed,Math.abs(sim.v[k]-shadow.v[k]));
+        for(let j=0;j<3;j++){const r=id*3+j;d=Math.max(d,Math.abs(sim.shear[r]-shadow.shear[r]));speed=Math.max(speed,Math.abs(sim.svel[r]-shadow.svel[r]));}
       }
       if(d<.012&&speed<.018)faceRest++;else faceRest=0;
       if(faceRest>8)shadow=null;
@@ -572,11 +623,16 @@ export function ownerDermisGrip(sim,refinedFace){
     const {picked,scale,id,seq}=held;
     const weight=picked.reduce((sum,a)=>sum+a.weight,0);
     const mm=picked.reduce((sum,a)=>sum+a.weight*(sim.u[a.index]-a.baseline),0)/weight*UNIT*scale*1000;
-    return {id,seq,hit:true,dermis:{normalMm:mm,sites:held.patch.length}};
+    const movement=v();
+    for(const a of picked){
+      const d=v().fromArray(sim.shear,a.id*3).sub(a.shear).multiplyScalar(.83*UNIT*a.weight/weight);
+      movement.add(d.applyMatrix3(a.toWorld));
+    }
+    return {id,seq,hit:true,dermis:{normalMm:mm,dragXmm:1000*movement.dot(held.right),dragYmm:1000*movement.dot(held.up),sites:held.patch.length}};
   }
   return {input,awake,frameTime,evidence,
     beforeFace(){face?.restore();},
-    afterFace(){if(shadow)face?.apply(shadow.u);},
+    afterFace(){if(shadow)face?.apply(shadow);},
     get held(){return !!held}};
 }
 
@@ -614,8 +670,8 @@ function bindRefinedFace(mesh,original,sim){
       let x=0,y=0,z=0;
       for(let j=0;j<4;j++){
         const k=4*i+j,id=Math.floor(ix[k]/3),q=id*21;
-        const d=(sim.u[id*3+2]-unloaded[id*3+2])*m*w[k];
-        x+=S[q+3]*d;y+=S[q+4]*d;z+=S[q+5]*d;
+        const d=(sim.u[id*3+2]-unloaded.u[id*3+2])*m*w[k],a=id*3,h=.83*m*w[k];
+        x+=S[q+3]*d+h*(sim.shear[a]-unloaded.shear[a]);y+=S[q+4]*d+h*(sim.shear[a+1]-unloaded.shear[a+1]);z+=S[q+5]*d+h*(sim.shear[a+2]-unloaded.shear[a+2]);
       }
       a[3*i]+=x;a[3*i+1]+=y;a[3*i+2]+=z;
     }

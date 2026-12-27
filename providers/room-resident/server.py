@@ -583,7 +583,7 @@ class Resident(LiveView):
             fields={'seq','hit','id'}
             if 'dermis' in cmd:
                 detail=cmd['dermis']
-                if (not start or start.get('tool')!='dermis' or not isinstance(detail,dict) or detail.keys()!={'normalMm','sites'} or type(detail['normalMm']) not in (float,int) or not math.isfinite(detail['normalMm']) or type(detail['sites']) is not int or detail['sites']<=0):
+                if (not start or start.get('tool')!='dermis' or not isinstance(detail,dict) or detail.keys() not in ({'normalMm','sites'},{'normalMm','sites','dragXmm','dragYmm'}) or any(type(detail[k]) not in (float,int) or not math.isfinite(detail[k]) for k in ('dragXmm','dragYmm') if k in detail) or type(detail['normalMm']) not in (float,int) or not math.isfinite(detail['normalMm']) or type(detail['sites']) is not int or detail['sites']<=0):
                     raise ValueError('Invalid tissue response')
                 fields.add('dermis')
             if (cmd.keys()!=fields or type(cmd['hit'])!=bool
@@ -600,6 +600,9 @@ class Resident(LiveView):
                 if type(cmd['strength']) not in (int,float) or not math.isfinite(cmd['strength']) or cmd['strength']<=0:
                     raise ValueError('Invalid dermis load multiplier')
                 fields.add('strength')
+            if cmd.get('tool')=='dermis' and 'mode' in cmd:
+                if cmd['mode'] not in ('pull','push'):raise ValueError('Invalid dermis drag mode')
+                fields.add('mode')
         if (cmd.keys()!=fields
                 or cmd['phase'] not in ('start','move','end')
                 or current['id']!=cmd['observer']

@@ -27,8 +27,9 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m8 3-6 3-1 5 5 1v9h12v-9l5-1-1-5-6-3a4 4 0 0 1-8 0Z"/><path d="M6 17q3-1.5 6 0t6 0"/></svg>
       Fabric
     </button>
-    <button id="dermis-toggle" type="button" aria-pressed="false" aria-controls="fabric-plane" title="Hold exposed skin; drag up to pull or down to press">Dermis</button>
+    <button id="dermis-toggle" type="button" aria-pressed="false" aria-controls="fabric-plane" title="Hold exposed skin and drag in any direction using selected Pull or Push mode">Dermis</button>
     <button id="dermis-contrast" type="button" aria-pressed="false" title="Exaggerate body skin live-view shading, leaving the face unchanged">Skin detail</button>
+    <label id="dermis-direction"><span>Mode</span><select id="dermis-mode" aria-label="Dermis drag mode"><option value="pull">Pull</option><option value="push">Push</option></select></label>
     <label id="dermis-load" title="Multiplier on actual native dermis load"><span>Grip ×</span><input id="dermis-strength" type="number" inputmode="decimal" min="0" step="any" value="1" aria-label="Dermis grab strength multiplier"></label>
     <button id="style-toggle" aria-expanded="false" aria-controls="style-panel">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h9m6 0h3"/><circle cx="10" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>

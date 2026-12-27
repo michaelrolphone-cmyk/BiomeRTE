@@ -167,7 +167,7 @@ class MobileStream(unittest.TestCase):
   let running=true;
   const pump=(async()=>{let n=0;while(running){ctx.fillStyle=n++%2?'#002000':'#001000';ctx.fillRect(0,0,36,60);await test('fresh',await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg')));await new Promise(resolve=>setTimeout(resolve,80));}})();
   for(const pointerType of ['touch','mouse']){
-    if(pointerType==='mouse'){const input=document.querySelector('#dermis-strength');input.value='4';input.dispatchEvent(new Event('change',{bubbles:true}));}
+    if(pointerType==='mouse'){const input=document.querySelector('#dermis-strength');input.value='4';input.dispatchEvent(new Event('change',{bubbles:true}));const mode=document.querySelector('#dermis-mode');mode.value='push';mode.dispatchEvent(new Event('change',{bubbles:true}));}
     skin.click();
     await until(()=>!plane.hidden && plane.getAttribute('aria-busy')==='false','Dermis tool not ready: '+plane.hidden+' '+plane.getAttribute('aria-busy')+' '+document.querySelector('#fabric-status').textContent);
     const rect=plane.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
@@ -265,13 +265,13 @@ class MobileStream(unittest.TestCase):
                                 commands=resident.fabric
                                 start=commands[0] if commands else {}
                                 end=commands[-1] if commands else {}
-                                ok=start.get('tool')=='dermis' and (op=='dermis-start' and end.get('phase')!='end' and not resident.fabric_hit and start.get('strength')==int(body) or
+                                ok=start.get('tool')=='dermis' and (op=='dermis-start' and end.get('phase')!='end' and not resident.fabric_hit and start.get('strength')==int(body) and start.get('mode')==('push' if int(body)==4 else 'pull') or
                                     op=='dermis-pull' and end.get('phase')=='move' and end['y']>start['y'] or
                                     op=='dermis-push' and end.get('phase')=='move' and end['y']<start['y'] or
                                     op=='dermis-end' and end.get('phase')=='end')
                                 if ok and op in ('dermis-start','dermis-pull','dermis-push'):
                                     normal={'dermis-start':0,'dermis-pull':2.4,'dermis-push':-2.4}[op]
-                                    resident.handle_fabric(dict(id=start['id'],seq=start['seq'],hit=True,dermis={'normalMm':normal,'sites':12}),True)
+                                    resident.handle_fabric(dict(id=start['id'],seq=start['seq'],hit=True,dermis={'normalMm':normal,'dragXmm':1.2,'dragYmm':0.3,'sites':12}),True)
                             if ok:break
                         time.sleep(.025)
                     else:return self.send_error(409)
