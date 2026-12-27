@@ -46,10 +46,10 @@ def predict(net,p,sensors):
     return forward(decode(net['weights'],net['size']),features(p,sensors,net['width']))
 
 
-def train(rows, previous=None):
+def train(rows, previous=None, *, width=None):
     """Solve positive definite normal equations by Cholesky, all outputs together."""
     size = len(rows[0][2])
-    width = previous['width'] if previous else max(12,min(48,round(len(rows)*.78)))
+    width = previous['width'] if previous else width or max(12,min(48,round(len(rows)*.78)))
     n = width+SENSORS
     prior = decode(previous['weights'],size) if previous else None
     a = [[0.]*n for _ in range(n)]

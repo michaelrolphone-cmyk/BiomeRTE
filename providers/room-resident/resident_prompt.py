@@ -11,7 +11,7 @@ import thought_budget
 MESSAGES = ('incomingMessages','conversation','roomTurnMessages','inputEvents','ownerInputHistory')
 # Only model-facing projections, never paths into raw state or server config.
 DETAIL = ('mediaCatalog','capabilityEffects','actionFeedback','bodySense','makeupLayers',
-          'faceChannels','jointOffsets','nativeMotionModels','nativeBodyPosture',
+          'faceChannels','jointOffsets','nativeMotionModels','proceduralMemory','nativeBodyPosture',
           'objects','placement','hairFit','clothingFit','room','available','android',
           'activityContinuity','criticalEvidence','learnedSkills','nativeMotionEvidence',
           'spatialAttention','workingMemory','continuity','ownerRequests','roomTurns',
@@ -293,7 +293,7 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
         # Avoid a steep cut to all sources when one section dominates.
         # This fallback applies only after a measured overrun.
         light = ('activityContinuity','mediaCatalog','nativeMotionEvidence',
-                 'nativeMotionModels','criticalEvidence','objects','placement')
+                 'nativeMotionModels','proceduralMemory','criticalEvidence','objects','placement')
         large = [(size(context[k]),k) for k in light if k in context]
         if large and max(large)[0] > max(1,hard // 5):
             _, key = max(large)

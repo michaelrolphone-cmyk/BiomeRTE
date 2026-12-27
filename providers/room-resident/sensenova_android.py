@@ -481,7 +481,7 @@ def admit_room(service,key,operation,snapshot,stages,now):
     if motor.geometry(motor.facts(world,now))!=motor.geometry(room["facts"]):
         raise ValueError("Physical scene changed during the selected operation")
     available=world.choices(now,room_only=True)
-    if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
+    if not motor.procedural_memory.offered(world.s,available,operation):
         raise ValueError("Selected native physical action is no longer available")
     import resident_interface
     motor.write(world,dict(id=key,sessionId=row["sessionId"],command=row["command"],status="dispatching",

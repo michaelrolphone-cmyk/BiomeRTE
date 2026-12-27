@@ -189,6 +189,9 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
                   residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
                   priorReview=deepcopy(saved), wakingThoughts={k:mind[k] for k in
                       ('focus', 'attentions', 'goals', 'reflection') if k in mind})
+    import procedural_memory
+    movements=procedural_memory.context(world.s,query,capacity//16)
+    if movements:result['proceduralMemory']=movements
     if earlier:
         result['earlierInOperation'] = earlier
     delegated = nova_context(world, nova_status, nova_compute, since=night['previousEnd'])
@@ -253,7 +256,7 @@ def trim(context):
         del rows[len(rows)//2:]
         history['more'] = True
         return True
-    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents'):
+    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents', 'proceduralMemory'):
         if context.get(key):
             if isinstance(context[key], list):
                 del context[key][len(context[key])//2:]

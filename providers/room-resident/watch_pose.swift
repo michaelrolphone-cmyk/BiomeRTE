@@ -7,6 +7,7 @@ import ImageIO
 @available(macOS 14.0, *)
 func observe(_ image: Data, readLabels: Bool) throws -> [String:Any] {
     let body = VNDetectHumanBodyPose3DRequest()
+    let visible = VNDetectHumanBodyPoseRequest()
     let handler = VNImageRequestHandler(data: image, options: [:])
     let faces = VNDetectFaceLandmarksRequest()
     let hands = VNDetectHumanHandPoseRequest()
@@ -28,18 +29,28 @@ func observe(_ image: Data, readLabels: Bool) throws -> [String:Any] {
         }
         result["face"]=regions
         result["box"]=[box.minX,box.minY,box.width,box.height]
-        result["angles"]=[face.pitch?.doubleValue ?? 0,face.yaw?.doubleValue ?? 0,face.roll?.doubleValue ?? 0]
+        result["faceConfidence"]=face.confidence
+        result["angles"]=[face.pitch,face.yaw,face.roll].map { angle -> Any in
+            if let value=angle { return value.doubleValue }
+            return NSNull()
+        }
     }
     var digits:[String:[String:[Float]]]=[:]
+    var confidence:[String:[String:Float]]=[:]
     for hand in hands.results ?? [] {
         guard hand.chirality != .unknown, let points=try? hand.recognizedPoints(.all) else {continue}
         var landmarks:[String:[Float]]=[:]
+        var scores:[String:Float]=[:]
         for (joint,pt) in points where pt.confidence>0.38 {
             landmarks[joint.rawValue.rawValue]=[Float(pt.x),Float(pt.y)]
+            scores[joint.rawValue.rawValue]=pt.confidence
         }
-        digits[hand.chirality == .left ? "L":"R"]=landmarks
+        let side=hand.chirality == .left ? "L":"R"
+        digits[side]=landmarks
+        confidence[side]=scores
     }
     result["hands"]=digits
+    result["handConfidence"]=confidence
     if let src=CGImageSourceCreateWithData(image as CFData,nil),
        let props=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],
        let h=props[kCGImagePropertyPixelHeight] as? Int, let w=props[kCGImagePropertyPixelWidth] as? Int {
@@ -64,7 +75,8 @@ func observe(_ image: Data, readLabels: Bool) throws -> [String:Any] {
                 let request=VNClassifyImageRequest()
                 request.regionOfInterest=roi
                 if (try? handler.perform([request])) != nil, let guess=request.results?.first,guess.confidence>0.28 {
-                    objects.append(["tag":guess.identifier,"x":roi.midX,"y":roi.midY])
+                    objects.append(["tag":guess.identifier,"x":roi.midX,"y":roi.midY,
+                                    "width":roi.width,"height":roi.height,"confidence":guess.confidence])
                 }
             }
             result["objects"]=objects
@@ -73,17 +85,30 @@ func observe(_ image: Data, readLabels: Bool) throws -> [String:Any] {
             }
         }
     }
-    if (try? handler.perform([body])) != nil, let pose=body.results?.first {
-    let keys: [VNHumanBodyPose3DObservation.JointName] = [
-        .leftHip,.rightHip,.leftShoulder,.rightShoulder,.leftElbow,.rightElbow,
-        .leftWrist,.rightWrist,.leftKnee,.rightKnee,.leftAnkle,.rightAnkle,.centerHead
-    ]
-    let joints = try keys.map { key -> [Float] in
-        let v = try pose.recognizedPoint(key).position.columns.3
-        return [v.x,v.y,v.z]
+    // A 3D request estimates the entire skeleton, including hidden joints.
+    // Keep independent 2D detections as corroboration, never as depth.
+    let tracked=(try? handler.perform([visible])) != nil
+    let people=visible.results ?? []
+    let candidates=(faces.results ?? []).filter { $0.confidence>0.55 && $0.boundingBox.width>0.07 }
+    result["ambiguousSubject"]=people.count>1 || candidates.count>1
+    if tracked, people.count==1, let person=people.first {
+        let names:[VNHumanBodyPoseObservation.JointName] = [
+            .leftHip,.rightHip,.leftShoulder,.rightShoulder,.leftElbow,.rightElbow,
+            .leftWrist,.rightWrist,.leftKnee,.rightKnee,.leftAnkle,.rightAnkle,.nose
+        ]
+        result["jointConfidence"]=names.map { (try? person.recognizedPoint($0))?.confidence ?? 0 }
     }
-    result["xyz"]=joints
-    result["confidence"]=pose.confidence
+    if (try? handler.perform([body])) != nil, let pose=body.results?.first {
+        let keys: [VNHumanBodyPose3DObservation.JointName] = [
+            .leftHip,.rightHip,.leftShoulder,.rightShoulder,.leftElbow,.rightElbow,
+            .leftWrist,.rightWrist,.leftKnee,.rightKnee,.leftAnkle,.rightAnkle,.centerHead
+        ]
+        result["xyz"]=keys.map { key -> Any in
+            guard let joint=try? pose.recognizedPoint(key) else {return NSNull()}
+            let v=joint.position.columns.3
+            return [v.x,v.y,v.z]
+        }
+        result["confidence"]=pose.confidence
     }
 
     if readLabels {

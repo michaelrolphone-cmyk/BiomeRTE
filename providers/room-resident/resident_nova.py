@@ -455,6 +455,7 @@ def step(service, provider=None):
         if not snap and not mixed.get("ui"):
             return "awaiting matching eye or Android view"
         goal = g["goal"]
+        motor.recall(w,snap,goal)
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("activity"))
         results = _results(mind, device)
@@ -545,8 +546,7 @@ def step(service, provider=None):
             return "yielded"
         android_action=operation.get("action")=="phone"
         available=w.choices(now,room_only=not android_action)
-        if (operation["action"] not in available or
-                (available[operation["action"]] and operation.get("target") not in available[operation["action"]])):
+        if not motor.procedural_memory.offered(w.s,available,operation):
             _notice(w, g, origin, "Action no longer available before execution.", now, operation,
                     outcome="action-unavailable")
             return "scene changed"

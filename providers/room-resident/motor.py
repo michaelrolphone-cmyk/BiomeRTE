@@ -5,17 +5,16 @@ import json
 import motor_net as nn
 import imitation
 import performance
+import procedural_memory
 
 STEPS = 32
 BINS = 24
 
 
 def observed(s):
-    return {name[6:]:{k:meta[k] for k in ('kind','seconds','views','labels')} | {'sources':len(meta['sources'])}
-            | {k:meta[k] for k in ('popularity','context') if k in meta}
-            | {'controls':len(skill.get('detail',{}).get('keys',[]))}
-            for name,skill in sorted(s.get('motorSkills',{}).items(),key=lambda pair:imitation.priority(pair[1]),reverse=True)
-            if name.startswith('dance ') and (meta:=skill.get('observed')) and skill.get('nets')}
+    return {row['skill'][6:]:{k:row[k] for k in ('kind','seconds','views','labels','sources',
+                'controls','popularity','context','aliases','confidence') if k in row}
+            for row in procedural_memory.recall(s,family='observed')}
 
 
 def plan(s, action):

@@ -438,7 +438,7 @@ class Resident(LiveView):
         marker=model.with_name('lips.sha256')
         lip_rig=bool(self.silk and marker.is_file() and
                      hmac.compare_digest(self.portrait,marker.read_text().strip()))
-        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig)
+        self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig,motion_rig=self.portrait)
         with self.world.lock,self.world.db:view_capture.init(self.world.db)
         roll.cleanup_cancelled(self.world,data)
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
@@ -520,6 +520,7 @@ class Resident(LiveView):
         with w.db:
             save_portrait_choice(models,digest)
             self.portrait_folder=folder;self.portrait=digest
+            w.s['motionRig']=digest
             self.epoch+=1;self.frame=self.eye=None;self.eye_at=0;self.eye_revision=None
             self.rig='Loading selected model'
             w.s['roomRevision']=uuid.uuid4().hex

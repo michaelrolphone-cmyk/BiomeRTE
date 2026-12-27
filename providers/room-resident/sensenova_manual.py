@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib,json,math,threading,time,uuid
 import resident_interface as interface
+import procedural_memory
 import resident_sleep
 import sensenova_provider as sp
 import remote_sensenova as remote
@@ -85,7 +86,15 @@ def capture(service,now=None):
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available),"nativeMotionModels":articulation.learned_catalog(world.s)}
         return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
                 "nativeObservation":{k:observed[k] for k in ("lipRig","toolContactSurfaces") if k in observed},
-                "geometryState":deepcopy(world.s)}
+                "geometryState":deepcopy({k:v for k,v in world.s.items() if k not in ("motorSkills","motionRig")})}
+
+def recall(world,snapshot,goal):
+    if not snapshot or 'learned_motion' not in snapshot.get('available',{}):
+        return
+    with world.lock:
+        procedural_memory.include_matches(world.s,snapshot['available'],goal)
+        snapshot['telemetry']['proceduralMemory']=procedural_memory.context(world.s,goal,2304)
+
 
 def _option(value,description):
     key="a_"+hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:24]
@@ -310,6 +319,7 @@ def run(service,key,provider):
     try:
         provider=resident_sleep.ManualProvider(service,provider)
         row=status(world,key);snapshot=capture(service)
+        recall(world,snapshot,row['command'])
         if row.get("continueFrom"):
             prior=status(world,row["continueFrom"])
             snapshot["telemetry"]["previousManualEffect"]={k:deepcopy(prior.get(k)) for k in ("selected","actualResult","changes","outcome","meaning","placementFeedback")}
@@ -334,7 +344,7 @@ def run(service,key,provider):
             if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
             available=world.choices(time.time(),room_only=True)
-            if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
+            if not procedural_memory.offered(world.s,available,operation):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Native action no longer available.")
             update(world,key,status="dispatching",selected=operation,decisions=stages,executed=False)
             action=world.begin(interface.decode({"operation":operation}),time.time(),manual_room_command=key)
