@@ -2062,7 +2062,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting'))
+    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','sensorimotorRouting'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2114,12 +2114,6 @@ def resident_learning_context(world,context,topic,depth):
         fresh=cue.get('query','') if isinstance(cue,dict) else cue
         query=' '.join(str(v) for v in (fresh,topic,(context.get('lastOutcome') or {}).get('action'),
             (context.get('android') or {}).get('package'),(mind.get('spatialAttention') or {}).get('topic')) if v).strip()
-        import procedural_memory
-        motions=procedural_memory.context(world.s,query,max(512,capacity//14))
-        if motions:
-            context['proceduralMemory']=motions
-            if context.get('available'):
-                procedural_memory.include_matches(world.s,context['available'],query)
         learned=world.vault.learning_skills(query)
         if learned:
             context['learnedSkills']=[resident_experience.skill_sources(world.db,s) for s in learned]
@@ -3214,20 +3208,6 @@ def loop(service):
                 elif review_only:
                     thought.update(result={'review_progress':'progress assessed','review_experience':'experience reviewed','think':'thought only'}[decision['action']],feedback='No physical action or message issued by this operation.')
                     proposal=decision.get('learnMotion') if decision.get('action')=='review_experience' else None
-                    combination=decision.get('combineMotion') if decision.get('action')=='review_experience' else None
-                    if combination:
-                        import procedural_memory
-                        receipt=procedural_memory.combine(world,combination,ticket,now)
-                        thought['motionCombination']=receipt
-                        purpose.resident_event(world.s,dict(kind='motion combination',thoughtId=ticket,at=now,
-                            observation=receipt['meaning'],motionCombination=receipt))
-                    naming=decision.get('nameMotion') if decision.get('action')=='review_experience' else None
-                    if naming:
-                        import procedural_memory
-                        receipt=procedural_memory.name(world,naming,ticket,now)
-                        thought['motionName']=receipt
-                        purpose.resident_event(world.s,dict(kind='motion name',thoughtId=ticket,at=now,
-                            observation=receipt['meaning'],motionName=receipt))
                     if proposal:
                         import native_motion_learning
                         model=native_motion_learning.train(world,proposal['label'],proposal['operationIds'])
