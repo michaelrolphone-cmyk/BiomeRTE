@@ -120,3 +120,22 @@ print(json.dumps(out))
     }
   }
 });
+
+test('a supported pinch keeps its calibrated pad midpoint and opening while the wrist clears the table',()=>{
+ const table={kind:'table',p:[1.47,.762,1.48],size:[1.22,.044,.7],yaw:0};
+ for(const side of [-1,1])for(const gap of [.02,.024,.034,.048]){
+  const center=[1.51,.773,1.51],half=side*gap/2;
+  const hand={center,weight:1,side,axis:[side,0,0],thumb:[center[0]+half,center[1],center[2]],
+    fingers:[0,1,2,3].map(i=>[center[0]-half,center[1],center[2]+.016*i])};
+  const state={grip:{id:'textiles',hands:[hand]},textiles:{tools:[]}};
+  const [free]=fit(state);
+  state.textiles.tools=[table];
+  const [supported]=fit(state);
+  assert.ok(supported.wrist.y>=table.p[1]+.044+.009);
+  assert.deepEqual(supported.angles,free.angles);
+  const localMid=v(...center).sub(free.wrist).applyQuaternion(free.rotation.clone().invert());
+  assert.ok(localMid.applyQuaternion(supported.rotation).add(supported.wrist).distanceTo(v(...center))<1e-10);
+  state.textiles.tools=[{...table,p:[.1,.762,.1]}];
+  assert.deepEqual(fit(state)[0],free);
+ }
+});

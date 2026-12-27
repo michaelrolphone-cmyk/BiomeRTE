@@ -216,14 +216,31 @@ function align(y,z=fwd) {
   return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(x,y,V().crossVectors(x,y)));
 }
 // Two-link IK. Clamp unreachable targets rather than dislocating the wrist.
-function chain(a,target,hint,l1,l2,upper,lower) {
+function chain(a,target,hint,l1,l2,upper,lower,jointFloor) {
   const axis=target.clone().sub(a), dist=axis.length();
   if(dist<1e-6)axis.copy(up);else axis.divideScalar(dist);
   const d=T.MathUtils.clamp(dist,Math.abs(l1-l2)+.0001,l1+l2-.0001);
   const along=(d*d+l1*l1-l2*l2)/(2*d);
   const pole=hint.clone().addScaledVector(axis,-hint.dot(axis));
   if(pole.lengthSq()<1e-9)pole.crossVectors(axis,V(.37,.41,.23));
-  const b=a.clone().addScaledVector(axis,along).addScaledVector(pole.normalize(),sqrt(max(0,l1*l1-along*along)));
+  const height=sqrt(max(0,l1*l1-along*along));
+  const b=a.clone().addScaledVector(axis,along);
+  pole.normalize();
+  if(jointFloor!=null&&height&&b.y+height*pole.y<jointFloor){
+    // The elbow lies on a circle normal to the shoulder–wrist chord.
+    // Pick the closest feasible pole on that circle, retaining both
+    // segment lengths and the solved hand endpoint.
+    const lift=V(0,1,0).addScaledVector(axis,-axis.y);
+    const rise=lift.length();
+    if(rise>1e-9){
+      lift.normalize();
+      const tangent=V().crossVectors(axis,lift).normalize();
+      const y=T.MathUtils.clamp((jointFloor-b.y)/(height*rise),-1,1);
+      const t=(tangent.dot(pole)<0?-1:1)*sqrt(max(0,1-y*y));
+      pole.copy(lift).multiplyScalar(y).addScaledVector(tangent,t);
+    }
+  }
+  b.addScaledVector(pole,height);
   const end=a.clone().addScaledVector(axis,d);
   upper.position.copy(a); upper.quaternion.copy(align(b.clone().sub(a).normalize()));
   lower.position.copy(b); lower.quaternion.copy(align(end.clone().sub(b).normalize()));
@@ -585,7 +602,7 @@ export function buildBody(scene,{preview=false}={}) {
         wrist.addScaledVector(V(s*.112,0,.136).applyQuaternion(trunk),4*w*(1-w));
         elbowHint.lerp(V(s,-.18,.58).applyQuaternion(trunk),w);
       }
-      const handAt=chain(shoulder,wrist,elbowHint,dims?.upper??.293,dims?.lower??.264,upper,lower);
+      const handAt=chain(shoulder,wrist,elbowHint,dims?.upper??.293,dims?.lower??.264,upper,lower,contact?.elbowFloor);
       if(fingers.lengthSq()<1e-6)fingers.set(0,-1,0);
       const handQ=align(fingers.normalize(),palm);
       setPose(hand,handAt,handQ); setPose(index,handAt,handQ);

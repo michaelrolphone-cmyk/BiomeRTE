@@ -7,6 +7,23 @@ import {edgesOf,mass,pack} from './textile_mesh.js';
 import {makeShell,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
+const FOREARM_RADIUS=.044,UPPER_ARM_RADIUS=.056;
+// The same swept capsule and box clearances used by the articulated
+// reach and the physical barrier, in room metres.
+export function supportAtHand(state,hand){
+ if(state.grip?.id!=='textiles'||!hand.center)return;
+ const [x,y,z]=hand.center;
+ let support;
+ for(const t of state.textiles?.tools||[]){
+   if(t.kind!=='table'||!t.size)continue;
+   const dx=x-t.p[0],dz=z-t.p[2],cs=C(t.yaw||0),sn=S(t.yaw||0);
+   if(Math.abs(dx*cs-dz*sn)>t.size[0]/2||Math.abs(dx*sn+dz*cs)>t.size[2]/2)continue;
+   if(y<t.p[1]-t.size[1])continue;
+   if(!support||support.top<t.p[1])support={top:t.p[1],
+     wrist:t.p[1]+SKIN+FOREARM_RADIUS+SKIN,elbow:t.p[1]+SKIN+UPPER_ARM_RADIUS+SKIN};
+ }
+ return support;
+}
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 // Rest is evaluated per physics step. These numerical tolerances are tied
 // to the millimetre replay quantization, not to the display frame rate.
@@ -319,7 +336,7 @@ export function collisionShapes(catalog,poses,joints={},items=null,previousJoint
  }
  for(const [a,b,r] of [['Pelvis','Spine',.155],['Spine','Neck',.14],['Pelvis','Neck',.14],['Neck','Head',.102],
                       ['UpperArmL','UpperArmR',.10],['ThighL','ThighR',.13],
-                      ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],['UpperArm'+s,'Forearm'+s,.056],['Forearm'+s,'Hand'+s,.044]])]){
+                      ...['L','R'].flatMap(s=>[['Thigh'+s,'Shin'+s,.084],['Shin'+s,'Foot'+s,.056],['UpperArm'+s,'Forearm'+s,UPPER_ARM_RADIUS],['Forearm'+s,'Hand'+s,FOREARM_RADIUS]])]){
    if(joints[a]&&joints[b])list.push(capsule('resident',V(...joints[a]),V(...joints[b]),r,prior(a),prior(b)));
  }
  if(joints.Head)list.push(capsule('resident',V(...joints.Head),V(...(joints.Nose||joints.Head)),.11,prior('Head'),prior(joints.Nose?'Nose':'Head')));

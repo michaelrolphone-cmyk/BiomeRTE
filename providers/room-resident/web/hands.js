@@ -3,6 +3,7 @@
 // position. A slip must leave a gap, even when viewed by a second camera.
 import {Vector3,Quaternion,Matrix4,MathUtils} from 'three';
 import {sectionOf} from './portrait_hair.js';
+import {supportAtHand} from './room_fabric.js';
 
 const v=(...p)=>new Vector3(...p), q=()=>new Quaternion();
 const {clamp,lerp}=MathUtils;
@@ -80,7 +81,28 @@ export function fitHands(state,local,inverse){
         angles[name]=angles[name].map((v,j)=>lerp(v,support[i][j],roll));
       });
     }
-    result.push({side:s,weight,wrist,rotation,angles});
+    // Roll around the calibrated pad midpoint. The old horizontal pinch
+    // could put the wrist below a supporting surface during closure.
+    // Keep aperture and pad centre, solving only for the missing roll.
+    const support=supportAtHand(state,hand);
+    if(support){
+      const limit=local(hand.center[0],support.wrist,hand.center[2]).y;
+      if(wrist.y<limit){
+        const mid=target.clone().lerp(index,.5),offset=wrist.clone().sub(mid);
+        const vertical=v(0,1,0),turn=axis.clone().cross(vertical).normalize();
+        const along=offset.dot(axis),length=Math.hypot(along,offset.y);
+        if(length&&turn.lengthSq()){
+          if(along<0)turn.negate();
+          const phi=Math.asin(clamp((limit-mid.y)/length,-1,1))-Math.atan2(offset.y,Math.abs(along));
+          const roll=q().setFromAxisAngle(turn,phi);
+          rotation.premultiply(roll);
+          wrist.copy(mid).add(offset.applyQuaternion(roll));
+        }
+      }
+    }
+    const fitted={side:s,weight,wrist,rotation,angles};
+    if(support)fitted.elbowFloor=local(hand.center[0],support.elbow,hand.center[2]).y;
+    result.push(fitted);
   }
   return result;
 }
