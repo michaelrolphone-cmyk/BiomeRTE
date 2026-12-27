@@ -257,3 +257,15 @@ Beginning an unconditional continuous sweep from the unaccepted initial
 native dressing geometry was also a failed candidate. Neither prototype
 is selected in the adapter. A persistent feasible-contact solve and actual
 performance validation remain necessary before operational activation.
+
+The exact posed body surface now retains its actual topology identity and
+refits both swept endpoints; it never substitutes a shape or reduces the
+triangle count. The independent moving-body fixture verifies reused-vs-fresh
+CCD depth, time of impact and normal, and original prior-coordinate map
+immutability; a changed source index creates a new topology. On the actual
+enrolled 189,988-triangle body this avoids the repeated 3.5s hierarchy
+build. Candidate fit update 2.44s, subsequent diagnostic native updates
+1.10–1.55s, actual warm witness queries 30–147ms. Raw dense and physical
+crossing counts remained zero on the edit and two following updates.
+The measured high tighter-fit membrane energy and acceptance coupling
+remain unqualified; no operational adapter selection is changed here.

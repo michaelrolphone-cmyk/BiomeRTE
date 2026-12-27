@@ -458,7 +458,7 @@ export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
  if(!body.faces.length||!meshes.length)return report;
  const inv=body.p.map(()=>0),b=topology(body,inv);
- if(!body.fixedSweptGeometry||!b.prepared){refitSurface(b,true);b.prepared=!!body.fixedSweptGeometry;}
+ if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
  for(const m of meshes){
    const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
    b.mu=a.mu; // identical calibrated cloth/body Coulomb convention as existing rigid contact

@@ -34,3 +34,18 @@ test('dense witness response moves physical shell degrees of freedom only',()=>{
  assert.ok(r.corrected>0);assert.ok(Math.abs(m.p[0].y+m.p[1].y-before[0].y-before[1].y-.002)<1e-9);
  assert.deepEqual(m.p[2],before[2]);
 });
+test('actual posed body topology reuse refits every changed sweep endpoint and preserves CCD witnesses',async()=>{
+ const {posedBodySurface}=await import('../web/textile_kinematic_surface.js');
+ const B=new Float64Array(36),xyz=[[-.4,0,-.4],[.4,0,-.4],[0,0,.8]];
+ for(let i=0;i<3;i++)xyz[i].map(v=>v/.0024).forEach((v,j)=>B[i*12+j]=v);
+ const it={id:'skin',o:{visible:true,geometry:{index:{array:new Uint16Array([0,1,2])}}}},sim={fabric:{B,base:new Map([[it,3]])}};
+ const body=posedBodySurface(sim,[],PRESETS.cotton),prior=body.source;
+ const cloth={id:'cloth',p:[V(0,.08,0)],prev:[V(0,.1,0)],faces:[],material:PRESETS.cotton};
+ const inv=()=>({inv:[1]}),none=kinematicSurfaceContacts([cloth],inv,body,1/45,{collectOnly:true});assert.equal(none.witnesses.length,0);
+ for(let i=0;i<3;i++)B[i*12+1]=.2/.0024;
+ const reused=posedBodySurface(sim,[],PRESETS.cotton,prior,body),fresh=posedBodySurface(sim,[],PRESETS.cotton,prior);
+ assert.equal(reused,body);assert.deepEqual(reused.p,fresh.p);assert.deepEqual(reused.prev,fresh.prev);
+ const a=kinematicSurfaceContacts([cloth],inv,reused,1/45,{collectOnly:true}).witnesses,b=kinematicSurfaceContacts([cloth],inv,fresh,1/45,{collectOnly:true}).witnesses;
+ assert.equal(a.length,1);assert.equal(b.length,1);assert.equal(a[0].depth,b[0].depth);assert.equal(a[0].toi,b[0].toi);assert.deepEqual(a[0].normal,b[0].normal);
+ it.o.geometry.index.array=new Uint16Array([0,2,1]);assert.notEqual(posedBodySurface(sim,[],PRESETS.cotton,reused.source,reused),reused);
+});
