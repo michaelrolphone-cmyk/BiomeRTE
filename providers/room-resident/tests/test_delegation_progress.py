@@ -33,9 +33,14 @@ class MotorContinuity(unittest.TestCase):
         self.assertEqual(view["operationLookup"], "operation:op-1")
         self.assertIn("delivery are unknown", view["lastAttempt"])
         self.assertIn("review", view)
+        goal["recent"][0]["deviceEvidence"] = {"status":"input outcome unknown"}
+        self.assertIn("risks a duplicate", self.fixture.view()["lastAttempt"])
         self.fixture.edit(self.fixture.view(), state="active", guidance="Consider a different route")
         self.assertIn("delivery are unknown", self.fixture.view()["lastAttempt"])
         self.assertEqual(self.fixture.view()["id"], view["id"])
+        self.assertEqual(self.fixture.step(), "started")
+        summary = self.fixture.provider.calls[-1]["state"]["delegation"]["summary"]
+        self.assertIn("without duplicating", summary["lastDispatch"])
 
     def test_lookup_contract_preserves_pages_and_excludes_copied_placeholders(self):
         schema = resident_interface.schema({"context_lookup":[]}, {})

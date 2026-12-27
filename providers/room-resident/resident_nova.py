@@ -30,7 +30,8 @@ def schema():
                        "description": "Revise the same undertaking or switch to a distinct one."},
             "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
             "expectedEffect": {"type": "string", "description": "Your prediction for comparison locally."},
-            "state": {"type": "string", "enum": ["active", "paused", "ended"]},
+            "state": {"type": "string", "enum": ["active", "paused", "ended"],
+                      "description": "Change only. Active starts or resumes physical work and may cause another attempt. Omit to leave work alone."},
             "reviewEvery": {"type": "integer", "minimum": 1, "description": "Report after this many outcomes."},
             "reviewSeconds": {"type": "integer", "minimum": 1, "description": "Also report outstanding results at this interval."},
         }
@@ -53,6 +54,13 @@ def _results(mind, device=None):
     for row in rows:
         resident_progress.join(row, receipts.get(row.get("operation")))
     return rows
+
+
+def _uncertain(row):
+    # A matching observation can itself say the result is unknown. Its
+    # presence alone never upgrades evidence of execution or delivery.
+    return bool(row and (row.get("status") == "outcome-unknown" or
+                         ("executed" in row and row["executed"] is None)))
 
 
 def view(mind, now, availability=None, device=None):
@@ -95,10 +103,10 @@ def view(mind, now, availability=None, device=None):
             result["operationLookup"] = "operation:" + str(last["operation"])
         if last.get("executed") is False:
             result["lastAttempt"] = "Did not execute. Consider what the obstacle changes about possible methods."
-        elif (last.get("status") == "outcome-unknown" or
-              ("executed" in last and last["executed"] is None)) and not last.get("deviceEvidence"):
-            result["lastAttempt"] = ("Attempted. Execution and delivery are unknown. Report only the attempt "
-                                     "and uncertainty. Missing confirmation is no reason to repeat it.")
+        elif _uncertain(last):
+            result["lastAttempt"] = ("Attempted. Execution and delivery are unknown. The effect may already have occurred. "
+                                     "State the uncertainty when asked. Resuming the original goal risks a duplicate. "
+                                     "To investigate, specify an observation without repeating the attempted action.")
         elif last.get("confidence") == "input accepted":
             result["lastAttempt"] = "Input accepted. Assess observed effects separately from the desired result."
     if due:
@@ -449,11 +457,20 @@ def step(service, provider=None):
         goal = g["goal"]
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("activity"))
-        steps = _feedback(_results(mind, device))
+        results = _results(mind, device)
+        steps = _feedback(results)
         evidence = resident_progress.view(mind, device)
+        last_dispatch = next((r for r in reversed(results) if r.get("operation")), evidence.get("last"))
+        uncertain = _uncertain(last_dispatch)
         episode = mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
                 priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
                 goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
+        if uncertain:
+            # Propagate evidence across a yield/resume even when the most
+            # recent selection has no operation. Never disclose private text.
+            episode["summary"]["lastDispatch"] = (
+                "Unconfirmed. The previous action may have taken effect. Look for evidence without duplicating it. "
+                "Resuming work is not evidence of failure.")
         if g.get("guidance"):
             episode["guidance"] = g["guidance"]
         if evidence:

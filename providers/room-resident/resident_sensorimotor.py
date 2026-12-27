@@ -44,9 +44,10 @@ def guidance(routing):
                 "unmet prerequisites. No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
                 "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
                 "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "
-                "to preserve its history or replace to switch activities. You can pause, resume (active) or end work. "
-                "Yielded means stopped choosing. Compare the measured effect to your aim. To continue after a setback, "
-                "you can set novaGoal.state to active with guidance about the obstacle or alternative, keeping the goal. "
+                "to preserve its history or replace to switch activities. You can pause, resume or end work. "
+                "Yielded means stopped choosing. Resuming authorizes further physical action. A request for information "
+                "can be answered with room_message without resuming anything. Omit unchanged fields and review settings. "
+                "Distinguish a known obstacle from an action that may already have succeeded. "
                 "Pending work may still finish. A repeated method without useful change invites a different hypothesis, "
                 "new information or a change of focus. Never resend solely because evidence is missing. "
                 "Use the available direct reasoning, correspondence, knowledge and media operations normally.")
