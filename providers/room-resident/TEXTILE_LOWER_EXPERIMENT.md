@@ -389,3 +389,37 @@ neutral regression proves a swept-accepted but endpoint-invalid
 candidate is not admitted, and previous physical positions are preserved.
 The exact mixed live-compatible native repeated-frame qualification is
 running; do not treat this source milestone as production activation.
+
+## Exact mixed runtime: consecutive complete intervals verified
+
+The corrected actual production solver (no diagnostic time override)
+was executed on the enrolled neutral Short using the independently
+accepted prior material placement as its starting fixture. Exact
+deployed-compatible candidate 09ba3d693ba7cc390fb506b5eb82a6e89519dbc6
+contains current converged thin-cloth/contact, native hand pinch,
+adaptive scene suspension and remote transport. Its shared
+placementSeams contract was completed with actual links, stiffness and
+intrinsic material adjacency, not garment-specific exclusions.
+
+Both requested 1/30-second intervals were accepted in a single substep,
+zero temporal/iteration retries, unresolved work zero and external work
+zero. Actual energy gains -7.066996634465411 J and -2.936921891825378 J.
+Fresh static endpoint residual zero over seven and six witnesses
+respectively; swept residuals 9.91571727732097e-9 and 7.403820034487807e-9 m,
+within existing physical query accuracy. The second interval's actual
+independently queried start had the exact same seven witnesses at zero
+residual as the first endpoint. All 258 genuine welded boundaries had
+zero gap. No body/inside/raw physical shell or dense proper intersections.
+All 22,249 actual source triangles retained in both raw and visible
+geometry, all four ray/design corner counts identical. Native physical
+and visible ownership 27,132 coordinates, native/shared accepted steps
+2/2. Total fixture 764.7 s including reconstruction, repair and both
+intervals. Actual terminal exit 0 and trace SHA256
+c72516c9eb7b963afde38cdb3c79bcd359180475cc8877dd8173406d415370d4.
+
+Neutral grouped material/actual route tests passed; all 27 required static
+module routes in each LAN/away handler, private sparse endpoint absent
+from external relays, actual private renderer and Studio auth tests 4/4.
+Current actual mixed no-checkpoint fresh production Short and separate
+paired denim entry qualification are underway. These do not use the
+prior fixture checkpoint and must not be called passed before evidence.
