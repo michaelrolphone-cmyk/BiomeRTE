@@ -280,3 +280,37 @@ identity and did not qualify thickness or demonstrate a speedup.
 Source milestone 2286cd40 is reachable from existing gold 3ac442ff by an
 identical-tree attestation. Subsequent source and fresh exact physical tests
 remain isolated. No live wardrobe, user fit, photo, brain or Android state changed.
+
+## Fresh endpoint and first actual (sub-frame) dynamic interval
+
+The prior swept residual was not sufficient for the current endpoint. Source
+561879c5 independently queries that actual endpoint and only carries fresh
+rows into subsequent material optimization. Actual Short neutral endpoint:
+5 active rows, maximum residual 1.0779887164120636e-9 m, squared residual
+1.1620596727117283e-18 m²; no body intersection, inside, material proper
+self-intersection or swept crossing. Joined seam count 258, gap zero.
+
+A test-only probe on that accepted geometry advanced native coupled dynamics
+by 2.4960126447425083e-7 s, not the requested 1/30 s. Its initial interval
+was based on measured free acceleration and actual material thickness; this
+is a diagnostic, NOT a substitute for the requested physical time or a
+production time gate. Final native body/inside/material/dense crossings
+zero, welded joins preserved, no unresolved rows, material energy change
+-0.592702125 J, external work zero. The complete local neutral trace SHA256
+bfdd2475d67cc772f0565cfa1913e843221b53ddfbc8adaa706bc77e29a9a38f.
+The interval probe source was reconstructed from the preserved base and
+exact diagnostic operation (not claimed to be the original unsaved file),
+SHA256 79038d318e674ddfbbcd231b47c225b4c86a2c108c022a7dbad48ececde873e3.
+No private geometry or raw capture is published. The full requested
+physical interval remains unqualified.
+
+Constitutive attribution identified the real reason: the dominant welded
+node has 2.792497 mg authentic shell mass and 13,801.17 N gradient force,
+yielding 4.9422336463e9 m/s². A refined seam child has true reference edges
+0.3780/18.5361/18.1687 mm, area 8.17303e-7 m², aspect 210.2, and posed
+edges 0.8258/20.7435/20.4332 mm; weft strain 7.462 and shear 15.7754.
+Its native constitutive membrane contributes 12,241.7 N, not a mass
+calculation or inertia bug. Several additional nearly collinear transition
+triangles share the same issue. The correct path is actual conforming
+common seam and adjacent panel geometry, not a force or strain clamp,
+permanent anchoring, inflated mass, hidden triangles, or skipped time.
