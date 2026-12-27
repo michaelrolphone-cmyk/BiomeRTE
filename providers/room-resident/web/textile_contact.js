@@ -57,8 +57,13 @@ function refitEdges(o){
 const now=[V(),V(),V(),V()],travel=[V(),V(),V(),V()],p=[],old=[],inv=[],w=[];
 const tri=new Triangle(now[1],now[2],now[3]),bary=V(),q=V(),n=V(),u=V(),v=V(),d=V();
 function closestEdge(p0,p1,p2,p3){
- u.subVectors(p1,p0);v.subVectors(p3,p2);d.subVectors(p0,p2);
- const a=u.lengthSq(),b=u.dot(v),c=v.lengthSq(),du=u.dot(d),dv=v.dot(d),det=a*c-b*b;
+ // Keep the frame in scalars. Only a coincident pair needs the two
+ // edge vectors again to construct a fallback normal.
+ const ux=p1.x-p0.x,uy=p1.y-p0.y,uz=p1.z-p0.z;
+ const vx=p3.x-p2.x,vy=p3.y-p2.y,vz=p3.z-p2.z;
+ const dx=p0.x-p2.x,dy=p0.y-p2.y,dz=p0.z-p2.z;
+ const a=ux*ux+uy*uy+uz*uz,b=ux*vx+uy*vy+uz*vz,c=vx*vx+vy*vy+vz*vz;
+ const du=ux*dx+uy*dy+uz*dz,dv=vx*dx+vy*dy+vz*dz,det=a*c-b*b;
  let s=0,t=0;
  if(c<1e-24)s=a>1e-24?clamp(-du/a):0;
  else {
@@ -68,7 +73,7 @@ function closestEdge(p0,p1,p2,p3){
    else if(t>1){t=1;s=a>1e-24?clamp((b-du)/a):0;}
  }
  w[0]=1-s;w[1]=s;w[2]=t-1;w[3]=-t;
- n.copy(d).addScaledVector(u,s).addScaledVector(v,-t);
+ n.set(dx+ux*s+vx*(-t),dy+uy*s+vy*(-t),dz+uz*s+vz*(-t));
 }
 function closestFace(){
  const point=now[0];
@@ -125,8 +130,8 @@ function sweep(A,B,trial,witness){
    const gap=n.length();
    if(gap>skin+tol){
      n.multiplyScalar(1/gap);
-     const x=n.dot(u.subVectors(a.p[i],pa)),y=n.dot(u.subVectors(a.p[j],pb));
-     const z=n.dot(u.subVectors(b.p[k],pc)),h=n.dot(u.subVectors(b.p[l],pd));
+     const x=projected(a,i,n),y=projected(a,j,n);
+     const z=projected(b,k,n),h=projected(b,l,n);
      if(Number.isFinite(x+y+z+h)){
        const rate=Math.max(z,h)-Math.min(x,y);
        if(rate<=0||gap-skin>rate)return;
@@ -170,7 +175,7 @@ function sweep(A,B,trial,witness){
      // A new slit has two coincident lips and no established side yet.
      // Never tear them apart with an arbitrary normal on the first step.
      if((aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
-     if(split===1)tri.getNormal(n);else n.crossVectors(u,v).normalize();
+     if(split===1)tri.getNormal(n);else n.crossVectors(u.subVectors(now[1],now[0]),v.subVectors(now[3],now[2])).normalize();
      const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
      if(body?.m.exteriorContactNormal){
        const outward=body.m.exteriorContactNormal(body===aa?A.ids:B.ids,t,n);
@@ -571,6 +576,25 @@ function collect(a,b,edges,list,report){
  }
  return true;
 }
+// A retained slot contains the initial plane, never an endpoint verdict.
+// Evaluate the very same four displacement dots as closingRate directly
+// against the live coordinates. Most planes remain separating. Those
+// queries need no staging of point, inverse mass or velocity scratch.
+// A potentially closing gap still enters full CCD in Gauss-Seidel order.
+function projected(m,i,n){
+ const p=m.p[i],q=m.prev[i];
+ return n.x*(p.x-q.x)+n.y*(p.y-q.y)+n.z*(p.z-q.z);
+}
+function staysApart(slot,skin){
+ const {a,b,n,gap}=slot;
+ if(slot.skip)return true;
+ if(!(gap>skin+tol))return false;
+ const x=a.owner.m,y=b.owner.m,f=a.ids,g=b.ids;
+ const rate=f.length===1?
+   Math.max(projected(y,g[0],n),projected(y,g[1],n),projected(y,g[2],n))-projected(x,f[0],n):
+   Math.max(projected(y,g[0],n),projected(y,g[1],n))-Math.min(projected(x,f[0],n),projected(x,f[1],n));
+ return rate<=0||gap-skin>rate;
+}
 function pairs(a,b,edges,report){
  let list=a.lists?.get(b);
  if(!list){
@@ -587,10 +611,12 @@ function pairs(a,b,edges,report){
    updateStreaming(b,edges);
    return collect(a,b,edges,null,report);
  }
- const data=list.pairs;
+ const data=list.pairs,trial=report.trial,skin=a.r+b.r;
  for(let i=0;i<list.count;i++){
    const slot=data[i];
-   if(overlaps(slot.a,slot.b))contact(slot.a,slot.b,report,undefined,report.trial?slot:null);
+   if(!overlaps(slot.a,slot.b))continue;
+   if(trial&&slot.trial===trial&&staysApart(slot,skin))continue;
+   contact(slot.a,slot.b,report,undefined,trial?slot:null);
  }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false,collectActive=false){

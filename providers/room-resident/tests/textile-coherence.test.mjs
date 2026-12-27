@@ -110,3 +110,31 @@ test('streamed dense traversal rechecks trial motion and can return to sparse co
  q.prev[0].y=q.p[0].y=.001;
  assert.equal(solve([q,face],{}).vertexFace,1);
 });
+
+test('retained edge planes recheck both live endpoints before rejecting a closing sweep',()=>{
+ // Non-parallel edges overlap in the three slabs but miss by > thickness.
+ // Subsequent movement is below the cover pad, so the slot stays valid.
+ function pair(){
+   const a=body('a',[V(-.01,.0005,0),V(.01,.0045,0)]);
+   const b=body('b',[V(0,0,-.01),V(0,0,.01)]);
+   a.edges=b.edges=[{a:0,b:1}];
+   return [a,b];
+ }
+ for(let side=0;side<2;side++)for(let vertex=0;vertex<2;vertex++){
+   const meshes=pair(),trial={},fresh=pair();
+   const query=(ms,t)=>softContacts(ms,m=>m,H,undefined,t,undefined,true,true);
+   assert.equal(query(meshes,trial).witnesses.length,0);
+   for(const step of [.0001,.0016]){
+     for(const ms of [meshes,fresh]){
+       const m=ms[side];
+       m.p[vertex].y=m.prev[vertex].y+(side?step:-step);
+     }
+     const observed=query(meshes,trial),expected=query(fresh,{});
+     assert.deepEqual(observed.witnesses,expected.witnesses);
+     assert.equal(observed.witnesses.length,step<.001?0:1);
+   }
+   const w=query(meshes,trial).witnesses[0];
+   assert.ok(w.toi>0&&w.toi<1);
+   assert.deepEqual(w.aIds,[0,1]);assert.deepEqual(w.bIds,[0,1]);
+ }
+});
