@@ -233,12 +233,14 @@ function membrane(s,t,dt){
  // trial restores its exact material coordinates and multiplier. This
  // is numerical descent, not a maximum deformation or garment-size cap.
  const before=localImplicitObjective(s,t,face,dt);
+ if(s.profile)s.profile.membraneLocalSolves=(s.profile.membraneLocalSolves??0)+1;
  for(let i=0;i<3;i++)s.lineStart[i].copy(p[face[i]]);
  let accepted=false;
  while(fraction>Number.EPSILON){
    s.beginTrial?.();
    for(let i=0;i<3;i++){p[face[i]].copy(s.lineStart[i]).addScaledVector(grad[i][0],fraction);s.projectTrial?.(p[face[i]],s.lineStart[i],face[i]);}
    const after=localImplicitObjective(s,t,face,dt);
+   if(s.profile)s.profile.membraneLineEvaluations=(s.profile.membraneLineEvaluations??0)+1;
    if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
    fraction*=.5;
  }
@@ -295,11 +297,13 @@ function bend(s,h,dt){
    s.lineDelta[i].copy([ga,gb,na,nb][i]).multiplyScalar(dl*inv[nodes[i]]);
  }
  const before=localImplicitObjective(s,h,nodes,dt);
+ if(s.profile)s.profile.bendingLocalSolves=(s.profile.bendingLocalSolves??0)+1;
  let fraction=1,accepted=false;
  while(fraction>Number.EPSILON){
    s.beginTrial?.();
    for(let i=0;i<4;i++){p[nodes[i]].copy(s.lineStart[i]).addScaledVector(s.lineDelta[i],fraction);s.projectTrial?.(p[nodes[i]],s.lineStart[i],nodes[i]);}
    const after=localImplicitObjective(s,h,nodes,dt);
+   if(s.profile)s.profile.bendingLineEvaluations=(s.profile.bendingLineEvaluations??0)+1;
    if(Number.isFinite(after)&&after<=before+32*Number.EPSILON*Math.max(Math.abs(before),Math.abs(after))){accepted=true;break;}
    fraction*=.5;
  }
@@ -398,6 +402,7 @@ export function beginShell(s,dt){
  for(const h of s.bends){h.lambda=0;h.start=angle(s,h,s.m.prev,false)??0;}
 }
 export function solveShell(s,dt,profile){
+ s.profile=profile;
  const start=profile&&performance.now();
  const reverse=s.pass++%2;
  for(let i=0,n=s.tris.length;i<n;i++)membrane(s,s.tris[reverse?n-i-1:i],dt);
@@ -407,6 +412,7 @@ export function solveShell(s,dt,profile){
    profile.membraneMs+=middle-start;
    profile.bendingMs+=performance.now()-middle;
  }
+ s.profile=null;
 }
 export function endShell(s,dt){
  const {m,r}=s;

@@ -52,7 +52,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  function reference(){for(let i=0;i<lookup.length;i++)lookup[i].m.referenceP[lookup[i].i].clone().divideScalar(unit).toArray(ref,3*i);}
  reference();
  const skin=skinObstacle(barrier),trialSkin={...skin,project:()=>false};
- let active=false,initialized=false,previous=null,lastBody=null,bodySurface=null,report=null;
+ let active=false,initialized=false,previous=null,lastBody=null,bodySurface=null,report=null,acceptedSweeps=null;
  const originalLabels=new Map(items.map(it=>[it,it.labels]));
  const publish=()=>{for(let i=0;i<lookup.length;i++)lookup[i].m.p[lookup[i].i].clone().divideScalar(unit).toArray(p,3*i);sim.contact15.live.set(id,{p,seen:sim.contact15.clock});};
  function output(){
@@ -81,9 +81,9 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      const changed=!same(metric.fit,fit);
      if(changed){metric.set(fit);reference();}
 
-     const actualTrial=initialized?{id:"resident-material",project:()=>false,projectTrial:(p,old,m,i)=>result.projectDenseNode(m,i,p,old,skin)}:trialSkin;
+     const coupledContact=initialized||anchored;
+     const actualTrial=coupledContact?{id:"resident-material",project:()=>false,projectTrial:(p,old,m,i)=>result.projectDenseNode(m,i,p,old,skin)}:trialSkin;
      const shapes=[actualTrial],handles=[];handContact(sim.contact15,[group],shapes,handles);
-     if(anchored)for(const a of result.remaining)if(a.ring)comparisonHandles(a,sim.joints,handles);
      bodySurface=posedBodySurface(sim,[],material,lastBody,bodySurface);
      const profile={},clearance=material.thickness*.5,orient=(p,n)=>{const c=p[0].clone().add(p[1]).add(p[2]).multiplyScalar(1/3),plus=c.clone().addScaledVector(n,clearance),minus=c.clone().addScaledVector(n,-clearance),a=plus.clone(),b=minus.clone();skin.project(a,a);skin.project(b,b);if(a.clone().sub(plus).dot(n)<-b.clone().sub(minus).dot(n))n.negate();return n;};
      if(!initialized){
@@ -96,13 +96,32 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          const c=staticMaterialContactRows(coarseMaterialSurfaces(meshes),bodySurface,clearance,orient);
          passes.push(c.intersections);if(!c.rows.length)break;solveMaterialContactRows(meshes,c.rows,6,dt);
        }
+       // This is the first construction, not a previously accepted
+       // dynamic state: make the full authored material (including hems
+       // and bindings) feasible before assigning zero initial velocity.
+       // Otherwise its first collision correction is falsely treated as
+       // dynamical energy injected from a nonpenetrating prior state.
+       const densePasses=[];
+       const initialDenseEnergy=meshes.map(m=>shellEnergy(constraints(m),dt));
+       let contact=staticMaterialContactRows(result.contactSurfaces(result.denseOutput()),bodySurface,clearance,orient);
+       for(let k=0;k<24&&contact.intersections;k++){
+         densePasses.push(contact.intersections);
+         solveMaterialContactRows(meshes,contact.rows,6,dt);
+         contact=staticMaterialContactRows(result.contactSurfaces(result.denseOutput()),bodySurface,clearance,orient);
+       }
+       densePasses.push(contact.intersections);
+       if(contact.intersections)throw new FitGeometryError('Unresolved initial fitted material placement',{intersections:contact.intersections});
        for(const m of meshes)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
-       profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes};
+       profile.initialPlacement={before,after:meshes.map(m=>shellEnergy(constraints(m),dt)),passes,densePasses,initialDenseEnergy};
      }
+     // A voluntary body anchor references the actual supported material, not
+     // the invalid intersecting authored initialization before contact.
+     if(anchored)for(const a of result.remaining)if(a.ring)comparisonHandles(a,sim.joints,handles);
      sim.pairedFittedObserver?.({phase:'initialPlacement',...profile});
      const physicalContact=(members,h,from,to,stage)=>{
        if(members.length!==meshes.length)throw new FitGeometryError('Disconnected fitted material section');
        const start=performance.now(),passes=[],surface=bodySurface,activeRows=[];
+       const energyTrace=sim.pairedFittedObserver?meshes.map(m=>shellEnergy(constraints(m),h).membraneJ):null;
        const before=previous?(from===0?previous:result.denseOutput(new Map(meshes.map(m=>[m,m.prev])))):null;
        const dynamicStart=meshes.map(m=>m.prev.map(p=>p.clone()));
        if(before&&from===0)for(const q of saved)for(let i=0;i<q.p.length;i++)q.m.prev[i].copy(q.p[i]);
@@ -121,18 +140,23 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          const check=!previous||stage.final?staticMaterialContactRows(result.contactSurfaces(result.denseOutput()),surface,clearance,orient):null;
          (profile.physicalContact??=[]).push({from,to,pass:stage.pass,final:stage.final,passes,remainingM:remaining,intersections:check?.intersections,elapsedMs:performance.now()-start});
          result.activateContactRows(activeRows);
+         if(energyTrace)sim.pairedFittedObserver({phase:"contact",from,to,stage,before:energyTrace,after:meshes.map(m=>shellEnergy(constraints(m),h).membraneJ),intersections:check?.intersections,rows:activeRows.length});
          return work;
        }finally{
          for(const [j,m] of meshes.entries())for(let i=0;i<m.p.length;i++)m.prev[i].copy(dynamicStart[j][i]);
          if(startBody){for(let i=0;i<surface.p.length;i++){surface.prev[i].copy(startBody[i]);surface.p[i].copy(endBody[i]);}surface.sweepRevision={};}
        }
      };
-     report=stepCloth(meshes,shapes,seams,handles,{dt,preferIterations:true,profile,physicalContact,physicalContactEachSweep:initialized,trace:sim.pairedFittedObserver?(t=>sim.pairedFittedObserver({phase:"trial",...t})):undefined});report.profile=profile;
+     report=stepCloth(meshes,shapes,seams,handles,{dt,passes:!changed&&acceptedSweeps?acceptedSweeps:6,preferIterations:true,profile,physicalContact,physicalContactEachSweep:coupledContact,trace:sim.pairedFittedObserver?(t=>sim.pairedFittedObserver({phase:"trial",...t})):undefined});report.profile=profile;
      report.actualEnergy=meshes.map(m=>shellEnergy(constraints(m),m.stepSeconds??dt));
      const final=staticMaterialContactRows(result.contactSurfaces(result.denseOutput()),bodySurface,clearance,orient);
      report.rawBodyIntersections=final.intersections;
      if(final.intersections)throw new FitGeometryError('Unresolved fitted material contact',{intersections:final.intersections});
      lastBody=bodySurface.source;initialized=true;output();
+     // Reuse measured converged sweep count only for this unchanged metric.
+     // A genuine fit edit restarts from the ordinary baseline. The same
+     // work/contact acceptance and temporal refinement still govern every step.
+     acceptedSweeps=report.unresolvedJ<=1e-8?report.maxAcceptedSweeps:null;
      const c=sim.contact15;for(const m of meshes)for(const side of ['L','R']){const n=m.contactNodes?.['hand'+side]?.size||0;if(n){c.hitCount+=n;c.reports[group.id]=(c.reports[group.id]??0)+n;}}c.total+=lookup.length;
      return true;
    }catch(error){

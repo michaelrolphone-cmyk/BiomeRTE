@@ -328,7 +328,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    for(const link of elastic)sum+=elasticWork(link);
    return sum;
  }
- const report={substeps:0,iterationRetries:0,retries:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
+ const report={substeps:0,iterationRetries:0,retries:0,maxAcceptedSweeps:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
@@ -374,7 +374,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      extra=trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
-   const {substeps,workBoundJ,unresolvedJ}=report;
+   const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps}=report;
    if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
      const middle=(from+to)/2;
@@ -402,6 +402,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    if(!Number.isFinite(best.gain)){rewind();return false;}
    report.workBoundJ=workBoundJ+best.work;
    report.unresolvedJ=unresolvedJ+Math.max(0,best.gain);report.substeps=substeps+1;
+   report.maxAcceptedSweeps=Math.max(maxAcceptedSweeps,best.n);
    // Keep all transient touch evidence over this frame. The checkpoint
    // is immutable, so a rollback cannot leak contacts from a losing trial.
    if(from>0)for(const s of shells){
@@ -564,11 +565,11 @@ export function stepCloth(meshes,shapes,seams,handles,options={}){
    let merges=0;
    for(;;){
      const groups=partition.groups();
-     const report={checked:true,substeps:0,retries:0,iterationRetries:0,workBoundJ:0,unresolvedJ:0,merges,components:[]};
+     const report={checked:true,substeps:0,retries:0,iterationRetries:0,maxAcceptedSweeps:0,workBoundJ:0,unresolvedJ:0,merges,components:[]};
      for(const {pieces,joins,grips} of groups){
        const r=integrate(pieces,shapes,joins,grips,options,groups.length>1?partition.bounds:null);
        report.components.push({ids:pieces.map(m=>m.id),...r});
-       report.checked&&=r.checked;
+       report.checked&&=r.checked;report.maxAcceptedSweeps=Math.max(report.maxAcceptedSweeps,r.maxAcceptedSweeps);
        for(const key of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])report[key]+=r[key];
      }
      // A tool, collision or stored strain can push cloth outside its
