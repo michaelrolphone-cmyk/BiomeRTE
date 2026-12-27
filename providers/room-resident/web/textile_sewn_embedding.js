@@ -189,6 +189,26 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    return points.length>2?hull(points):f.polys[side];
  }
 
+ // Follow the actual branch columns in the measured limb-centered frame.
+ // A star-shaped sewn ring supplies its own angular correspondence; otherwise
+ // retain the monotonic arclength seed and expose the failed star-shape proof.
+ const angleEvidence=[];
+ for(let side=0;side<2;side++){
+   const ch=charts[side],ring=row(ch,output[side],split),center=frames.at(-1).centers[side],
+    a=ring.map(q=>Math.atan2(q.z-center.z,q.x-center.x)),sign=Math.sign(angles[side][1]-angles[side][0]),
+    differences=a.map((v,i)=>Math.atan2(Math.sin(a[(i+1)%a.length]-v),Math.cos(a[(i+1)%a.length]-v))*sign);
+   const monotonic=differences.every(d=>d>0),total=differences.reduce((x,y)=>x+y,0);
+   const valid=monotonic&&Math.abs(total-2*Math.PI)<1e-8;
+   angleEvidence.push({side,valid,reversed:differences.filter(d=>d<=0).length,min:Math.min(...differences),max:Math.max(...differences),total});
+   if(valid)angles[side]=a;
+ }
+ const branchRadial=charts.map((ch,side)=>{
+   const c=frames.at(-1).centers[side],refCenter=centres[side][split];
+   return row(ch,output[side],split).map((p,i)=>{
+     const q=p.clone().sub(c),r=dense[side][split*ch.stride+i].clone().sub(refCenter);
+     return Math.hypot(q.x,q.z)-Math.hypot(r.x,r.z);
+   });
+ });
  const radialAddress=[new Map(),new Map()];
  for(let r=0;r<split;r++){
    const {y,centers:c,separator}=frames[r],supports=[slabHull(r,0),slabHull(r,1)];
@@ -198,7 +218,8 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
      for(let i=0;i<source.length;i++){
        const angle=angles[side][i],d=V(Math.cos(angle),0,Math.sin(angle)),delta=source[i].clone().sub(center);delta.y=0;
        const prev=angles[side][(i+source.length-1)%source.length],next=angles[side][(i+1)%source.length],gap=clearance+layerDepth(side,y,r);
-       const needed=Math.max(radius(supports[side],c[side],d)+gap,circumscribedRadius(supports[side],c[side],d,V(Math.cos(prev),0,Math.sin(prev)),gap),circumscribedRadius(supports[side],c[side],d,V(Math.cos(next),0,Math.sin(next)),gap)),desired=Math.max(needed,delta.length());let length=desired,limit=Infinity;
+       const needed=Math.max(radius(supports[side],c[side],d)+gap,circumscribedRadius(supports[side],c[side],d,V(Math.cos(prev),0,Math.sin(prev)),gap),circumscribedRadius(supports[side],c[side],d,V(Math.cos(next),0,Math.sin(next)),gap)),fraction=(centres[side][r].y-centres[side][0].y)/(centres[side][split].y-centres[side][0].y),
+         desired=Math.max(needed,delta.length()+branchRadial[side][i]*fraction);let length=desired,limit=Infinity;
        if(d.dot(toward)>0){
          limit=((side?-1:1)*(separator-c[side].dot(axis))-clearance-layerOuter(side,y,r))/d.dot(toward);
          if(limit<needed)conflicts++;
@@ -253,5 +274,5 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    const stat=a=>{a.sort((x,y)=>x-y);return {median:a[Math.floor(a.length/2)],max:a.at(-1)};};
    return {side,vertical:stat(rows.map(q=>q.posedVerticalM)),horizontal:stat(rows.map(q=>q.posedHorizontalM)),azimuth:stat(rows.map(q=>q.azimuthMismatchRad)),seamBelowReferenceBranchMeanM:centres[side][split].y-seamMin,top:rows.slice(0,12)};
  });
- return {positions:output,conflicts,branchRows,gapAudit,refined,seamAudit,transitionMetrics,materialFrame:{axis,split,separatorAt:y=>frameAt(y).separator}};
+ return {positions:output,conflicts,branchRows,gapAudit,refined,seamAudit,transitionMetrics,angleEvidence,materialFrame:{axis,split,separatorAt:y=>frameAt(y).separator}};
 }

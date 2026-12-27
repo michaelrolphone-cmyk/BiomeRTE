@@ -152,6 +152,20 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          const seamGaps=result.seams.filter(s=>s.boundaryJoin).map(s=>materialAttachmentPoint(s.a.binding,meshes.find(m=>m.id===s.a.id).p).distanceTo(materialAttachmentPoint(s.b.binding,meshes.find(m=>m.id===s.b.id).p)));
          sim.pairedFittedObserver({phase:"supportGeometryAudit",support:profile.initialSupport,seamMaxM:Math.max(...seamGaps),seamMeanM:seamGaps.reduce((a,b)=>a+b,0)/seamGaps.length,body:{intersections:body.intersections,inside:body.inside,maxInsideM:body.maxInsideM,bySurface},shell,dense});
        }
+     if(sim.pairedFittedObserver){
+       const evidence=meshes.map(m=>{
+         const side=result.pair.pieces.findIndex(p=>p.m===m);
+         if(side<0)return intrinsicMetricAudit(constraints(m));
+         const ch=result.pair.charts[side],old=ch.it.o.geometry.userData.garmentPattern??ch.it.o.geometry.index.array;
+         let at=0,first=0,native=new Set();
+         const address=i=>i%ch.stride===ch.columns?i-ch.columns:i,faceKey=f=>f.map(address).sort((a,b)=>a-b).join(',');
+         for(const [,count,n] of ch.it.labels){if(first===ch.first){for(let j=at;j<at+3*count;j+=3)native.add(faceKey(Array.from(old.slice(j,j+3),k=>k-first)));break;}at+=3*count;first+=n;}
+         return intrinsicMetricAudit(constraints(m),(i,f)=>{
+           const refined=ch.refinement,source=refined?.sourceFaces?.[refined.parents[i]]??f.map(k=>result.pair.coarse[side].sites[k]);
+           return native.has(faceKey(source))?'authored':'retessellated';
+         });
+       });sim.pairedFittedObserver({phase:"supportMetricAudit",split:result.pair.sewn.split,evidence});
+     }
        const before=meshes.map(m=>shellEnergy(constraints(m),dt)),passes=[];
        // The old raster nearest exit can send adjacent medial nodes to
        // opposite sides. Resolve actual intersecting physical triangles

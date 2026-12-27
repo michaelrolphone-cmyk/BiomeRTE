@@ -62,13 +62,15 @@ export function qualifyTransitionEmbedding(panels,body,clearance,flagged=[],fram
    if(!p.equals(q))sharedMoves.push({t,moveM:p.distanceTo(q),outside:outside(q)});
    for(const row of rows)row.copy(q);
  }
- for(let side=0;side<out.length;side++){
-   const panel=out[side],{affected,sewnSites}=panel,next=panel;
+ const known=new Set();
+ function addTasks(side,affected){
+   const panel=out[side],{sewnSites}=panel,next=panel;
    const adjacent=next.positions.map(()=>new Set());for(const f of next.faces)for(const i of f)for(const j of f)if(i!==j)adjacent[i].add(j);
    // Candidate set comes from actual local body and sewn chart geometry.
    // The same measured separator applies to original and new sites.
    for(const i of affected){
-     if(sewnSites.has(i))continue;
+     if(sewnSites.has(i)||known.has(side+":"+i))continue;
+     known.add(side+":"+i);
      const p=next.positions[i],near=signedContactPoint(body,p,identity,clearance,1,query,extent),normal=V();
      if(!near.axis||!Number.isFinite(near.distanceM))continue;
      for(const f of next.faces)if(f.includes(i)){const [a,b,c]=f.map(j=>next.positions[j]);normal.add(b.clone().sub(a).cross(c.clone().sub(a)));}
@@ -86,6 +88,7 @@ export function qualifyTransitionEmbedding(panels,body,clearance,flagged=[],fram
      tasks.push({side,i,options,old:p.clone(),neighbors:adjacent[i]});
    }
  }
+ for(let side=0;side<out.length;side++)addTasks(side,out[side].affected);
  // Score only actual incident faces against the complete scene's
  // material: no collision pair is omitted, and each trial modifies
  // only its own material address. Monotone lexicographic descent in
@@ -113,6 +116,16 @@ export function qualifyTransitionEmbedding(panels,body,clearance,flagged=[],fram
      const baseline=score(t,current);let winner=current,best=baseline;
      for(const candidate of t.options){const value=score(t,candidate);if(compare(value,best)<0){winner=candidate;best=value;}}
      score(t,winner);if(compare(best,baseline)<0){accepted++;improved=true;}
+   }
+   // Refinement itself may expose a fold through another incident
+   // triangle. Expand only to the actually intersecting material sites.
+   // Their original metric and sewn boundary identity remain unchanged.
+   if(!improved){
+     const proof=staticSelfIntersections(out.map(p=>surface(p.id,p.material,p.positions,p.faces)));
+     const prior=tasks.length,affected=out.map(()=>new Set());
+     for(const {a,b,f,g} of proof.properPairs){for(const [id,face] of [[a,f],[b,g]]){const side=out.findIndex(p=>p.id===id);if(side>=0)for(const i of face)affected[side].add(i);}}
+     for(let side=0;side<out.length;side++)addTasks(side,affected[side]);
+     improved=tasks.length>prior;
    }
  }
  for(let side=0;side<out.length;side++){
