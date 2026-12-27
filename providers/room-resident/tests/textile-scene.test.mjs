@@ -111,3 +111,21 @@ test('a rejected rig step cannot give the other clock an unbalanced impulse or r
  assert.equal(solve([a],[],[],[],{gravity:0}).rigContact.accepted,false);
  assert.ok(a.p.every((p,i)=>p.distanceTo(at[i])<1e-10));
 });
+test('an adaptive grip traverses the measured pad path once, including its work and slip limit',()=>{
+ const a=make('a',.16),b=make('b',.16),start=a.p[4].clone(),end=start.clone().add(V(.004,.006,0));
+ const handle={id:a.id,binding:{f:[4],w:[1]},origin:start,goal:end,capacityN:.8};
+ a.refinement=2;a.refinementPhase=1;
+ const first=stepCloth([a],[],[],[handle],{gravity:0});
+ let total=0,steps=0;
+ for(let i=0;i<4;i++){
+   const h={...handle,id:b.id,origin:start.clone().lerp(end,i/4),goal:start.clone().lerp(end,(i+1)/4)};
+   b.refinement=0;
+   const r=stepCloth([b],[],[],[h],{dt:H/4,gravity:0});
+   total+=r.workBoundJ;steps+=r.substeps;
+ }
+ assert.ok(total>0&&Math.abs(first.workBoundJ-total)<1e-13);
+ assert.equal(first.substeps,steps);
+ for(let i=0;i<a.p.length;i++)assert.ok(a.p[i].distanceTo(b.p[i])<1e-12);
+ assert.ok(handle.forceEstimateN<=handle.capacityN+1e-12);
+ assert.ok(Math.abs(handle.slipM-end.distanceTo(a.p[4]))<1e-12);
+});

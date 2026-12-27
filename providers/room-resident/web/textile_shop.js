@@ -261,6 +261,7 @@ export class Workshop{
        continue;
      }
      const goal=pads.at.clone().add(V(...r.offset));
+     const origin=!tool&&r.at?V(...r.at).add(V(...r.offset)):undefined;
      r.at=pads.at.toArray();held.add(r.id);touches[side]={id:r.id,at:r.at,gap:pads.gap,uv:r.uv};
      if(tool){
        tool.p=goal.toArray();tool.vy=0;
@@ -287,7 +288,7 @@ export class Workshop{
        // traction even if the action planner still wants to hold.
        const shell=constraints(this.piece(r.id)),indent=Math.max(0,.04+shell.mat.thickness-pads.gap);
        const capacityN=2*shell.r.staticFriction*180*indent;
-       handles.push({...r,goal,side,capacityN});
+       handles.push({...r,origin,goal,side,capacityN});
      }
    }
    if(this.viewer){
@@ -345,14 +346,18 @@ export class Workshop{
        }
      }
    }
+   const anchorGoals=new Map();
    for(const m of this.meshes){
      const a=m.anchor,xyz=pose.joints?.[a?.joint];
      if(a&&xyz&&m.fit?.anchoring!==false){
        const offset=V(...a.offset);offset.z*=m.fit?.depth??1;
-       handles.push({id:m.id,uv:a.uv,goal:offset.applyAxisAngle(up,pose.yaw).add(V(...xyz))});
+       const goal=offset.applyAxisAngle(up,pose.yaw).add(V(...xyz));
+       handles.push({id:m.id,uv:a.uv,goal,origin:this.anchorGoals?.get(a)});
+       anchorGoals.set(a,goal);
      }
    }
    const integration=solve(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace});
+   this.anchorGoals=anchorGoals;
    this.seams=this.seams.filter(s=>{
      if(!(s.forceEstimateN>s.strengthN))return true;
      this.record('join failed',{id:s.id,forceEstimateN:s.forceEstimateN,strengthN:s.strengthN});

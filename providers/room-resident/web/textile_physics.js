@@ -218,8 +218,18 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  const checkWork=adaptive;
  // Bind once per outer step. A retry cannot change material ownership
  // by choosing the other lip of a slit halfway through the interval.
- const elastic=[];
- for(const h of handles){const a=binding(meshes,h);if(a)elastic.push({a,h,lambda:0});}
+ const elastic=[],driven=[];
+ for(const h of handles){
+   const a=binding(meshes,h);
+   if(!a)continue;
+   const link={a,h,lambda:0};
+   if(h.origin&&!h.origin.equals(h.goal)){
+     link.source=h;
+     link.h={...h,goal:h.origin.clone()};
+     driven.push(link);
+   }
+   elastic.push(link);
+ }
  for(const h of seams){
    const a=binding(meshes,h.a),b=binding(meshes,h.b);
    if(a&&b)elastic.push({a,b,h,lambda:0});
@@ -239,9 +249,9 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
  const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
- // Reuse each accepted endpoint as the next start. The target and
- // material bindings are fixed over the outer interval, even for grips.
- // Grip capture / target changes between steps remain external work.
+ // A measured actuator travels with the swept hand. At fixed material
+ // positions its work is the change in elastic potential, including slip.
+ // Each trial reconstructs both endpoints so abandoned retries add no work.
  let energy=checkWork?total():0;
  const initialEnergy=energy;
  function interval(from,to,level){
@@ -250,7 +260,15 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    for(const shell of shells)checkpoint(shell,level);
    const trialShapes=interpolateCapsules(shapes,from,to);
    function trial(n){
-     const work=run(trialShapes,h,n);
+     let input=0;
+     for(const link of driven){
+       const {origin,goal}=link.source,target=link.h.goal;
+       target.lerpVectors(origin,goal,from);
+       const before=elasticWork(link);
+       target.lerpVectors(origin,goal,to);
+       input+=Math.max(0,elasticWork(link)-before);
+     }
+     const work=run(trialShapes,h,n)+input;
      const end=checkWork?total():0;
      const finite=Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
@@ -336,6 +354,7 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      if(o.segment||!o.distance)continue;
      for(const p of m.p)if(o.distance(p)<0&&o.project(p,p))projected=true;
    }
+   for(const link of driven)link.h.goal.copy(link.source.origin);
    const imposed=projected?Math.max(0,total()-initialEnergy):0;
    for(const s of shells)restore(s,'candidate');
    if(!Number.isFinite(imposed)||gain>Math.abs(initialEnergy)+report.workBoundJ+imposed){
@@ -344,6 +363,9 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      throw error;
    }
    report.initialOverlapEstimateJ=imposed;
+ }
+ for(const {source,h} of driven){
+   source.forceEstimateN=h.forceEstimateN;source.slipM=h.slipM;
  }
  for(const s of shells){
    s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
