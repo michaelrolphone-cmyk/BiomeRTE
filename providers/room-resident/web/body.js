@@ -696,7 +696,7 @@ export function buildBody(scene,{preview=false}={}) {
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
     toolSense(state){return rig?.toolSense?.(state)??null},
-    articulationSense(state,shapes,external){return rig?.articulationSense?.(state,shapes,external)??null},
+    articulationSense(state,shapes,external,profile){return rig?.articulationSense?.(state,shapes,external,profile)??null},
     fabric(command,camera,occluders=[]){
       return rig?.fabric?.input(command,camera,[phone,...occluders])??false;
     }};
@@ -1335,7 +1335,7 @@ async function bindPortrait(gltf,physics,kit){
   }
   return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
-     articulationSense:(state,shapes,external)=>{
+     articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
        const {measuredSupport,look,...reading}=articulationReading,geometry=direct.geometry(joints,skin.poseJoints);
        const support=measuredSupport||direct.supportGeometry(joints,new T.Matrix4(),state);
@@ -1349,9 +1349,14 @@ async function bindPortrait(gltf,physics,kit){
          const toHead=joints.Head.matrixWorld.clone().invert();
          for(let i=0;i<468;i++)landmarks[i]=surface.getVertexPosition(i,V()).applyMatrix4(surface.matrixWorld).applyMatrix4(toHead).toArray();
        }
-       return {...reading,...geometry,...direct.mechanicsReading(sim),face:kit.sampleRoomFace?.(look)?.values||{},localPelvis:joints.Pelvis.position.toArray(),
+       // Keep profiling local to the caller, outside sensory evidence.
+       const readingWithGeometry={...reading,...geometry,...direct.mechanicsReading(sim),face:kit.sampleRoomFace?.(look)?.values||{},localPelvis:joints.Pelvis.position.toArray(),
          faceLandmarks:landmarks,objectPoses:state.objects||{},support:direct.supportReceipt(support),
-         environment:shapes?direct.environmentReading(geometry.positions,shapes):null,tactile:measureTactile(sim,joints,model.parent,external)};
+         environment:shapes?direct.environmentReading(geometry.positions,shapes):null};
+       const start=profile&&performance.now();
+       readingWithGeometry.tactile=measureTactile(sim,joints,model.parent,external);
+       if(profile)profile.tactileMs=performance.now()-start;
+       return readingWithGeometry;
      }};
 
 

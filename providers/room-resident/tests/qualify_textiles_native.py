@@ -18,7 +18,7 @@ def qualify(fabricate=False,learn=False):
             textiles.supply(s,dict(kind='panel',width=.075,length=.145,center=[1.64,.855,1.54],quantity=2))
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-        now=100.;costs=[];profiles=[];observed=set();references=[]
+        now=100.;costs=[];profiles=[];timings=[];observed=set();references=[]
         def step(interval=.072):
             nonlocal now
             now+=interval
@@ -33,6 +33,7 @@ def qualify(fabricate=False,learn=False):
             if row['tx']:
                 assert textiles.receive(w,row['tx'])
             if sense:
+                timings.append(row['timing'])
                 import articulation
                 assert articulation.receive(w,row['motion'],now,state['clock'])
                 measured=w.articulation_observation
@@ -80,6 +81,9 @@ def qualify(fabricate=False,learn=False):
                 assert stock['seams'] and any(e['kind']=='cut' for e in stock['events'])
                 if learn:
                     import native_motion_learning as learning, native_motion_evidence as evidence
+                    for key in ('tactileMs','articulationMs'):
+                        samples=sorted(t[key] for t in timings)
+                        print(key,len(samples),'median/p95',round(statistics.median(samples),3),round(samples[int(.95*len(samples))],3),flush=True)
                     print('Measured tool and cloth probes',sorted(observed),flush=True)
                     rows=evidence.examples(w,references)[0]
                     print('Measured samples',len(rows['samples']),rows['outcome']['status'],flush=True)

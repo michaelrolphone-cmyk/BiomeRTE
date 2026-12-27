@@ -13,6 +13,8 @@ for await(const line of createInterface({input:process.stdin})){
  room.update(state,{wall},body.fabricBody,true);
  const {hands,pads,joints}=body.fabricBody();
  const tx=state.textiles?{revision:state.roomRevision,state:room.textiles.shop.snapshot()}:null;
- const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textiles.layer):undefined;
- console.log(JSON.stringify({tx,motion,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
+ const timing=sense?{}:undefined,start=sense&&performance.now();
+ const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textiles.layer,timing):undefined;
+ if(sense)timing.articulationMs=performance.now()-start;
+ console.log(JSON.stringify({tx,motion,timing,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
 }
