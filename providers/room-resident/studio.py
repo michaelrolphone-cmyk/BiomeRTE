@@ -75,7 +75,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/optics.js','/bedroom.js','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/tool_contact.js','/college_inventory.js','/body.js','/articulation.js','/body_tactile.js','/compute_contact.js','/motion.js','/hands.js','/objects.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/view_capture.js'):
+            if p in ('/film.js','/native_contact_client.js','/optics.js','/bedroom.js','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/tool_contact.js','/college_inventory.js','/body.js','/articulation.js','/body_tactile.js','/compute_contact.js','/motion.js','/hands.js','/objects.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/view_capture.js'):
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])
@@ -88,6 +88,14 @@ class FrameFeed(BaseHTTPRequestHandler):
                 return self.reply(200,(s.models/'portrait.gz').read_bytes())
             if p.startswith('/model/') and p[7:] in [x+'.glb' for x in s.plan['models']]:
                 return self.reply(200,(s.models/p[7:]).read_bytes())
+        elif p=='/native-contact':
+            from native_contact_sparse import SparseUnavailable,read_packet
+            try:
+                packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
+                result,_=s.native_contact.solve(packet)
+            except ValueError:return self.reply(409)
+            except SparseUnavailable:return self.reply(503)
+            return self.reply(200,result)
         elif p=='/failed':s.failed.set();return self.reply(204)
         elif p=='/frame/'+str(s.index) and s.index<s.plan['frames']:
             size=int(self.headers.get('Content-Length',-1))
@@ -118,9 +126,13 @@ def feed(folder,plan,models,handler=FrameFeed):
         server.ready=threading.Event()
         server.lock=threading.Lock()
         server.folder,server.plan,server.models=folder,plan,models
+        from native_contact_sparse import NativeSparse
+        server.native_contact=NativeSparse(Path(models).resolve().parent/'native-contact-cache')
         threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
         try:yield server
-        finally:server.shutdown()
+        finally:
+            server.shutdown()
+            server.native_contact.close()
 
 
 class Interrupted(Exception):pass

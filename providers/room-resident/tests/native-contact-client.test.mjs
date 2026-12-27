@@ -1,0 +1,15 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {contactPacket,contactReceipt,nativeContactSolver} from '../web/native_contact_client.js';
+test('native contact packet is exact canonical lower-triangle and numeric receipt is validated',async()=>{
+ const A=[new Map([[1,-1],[0,2]]),new Map([[1,2],[0,-1]])],rhs=[1,0],packet=new DataView(contactPacket(A,rhs));
+ assert.equal(packet.getUint32(0,true),2);assert.equal(packet.getUint32(4,true),3);
+ assert.deepEqual([packet.getInt32(8,true),packet.getInt32(12,true),packet.getFloat64(16,true)],[0,0,2]);
+ assert.deepEqual([packet.getInt32(24,true),packet.getInt32(28,true),packet.getFloat64(32,true)],[1,0,-1]);
+ const response=new ArrayBuffer(64),data=new DataView(response);data.setUint32(0,2,true);data.setFloat64(48,2/3,true);data.setFloat64(56,1/3,true);
+ assert.deepEqual([...contactReceipt(response,2).solution],[2/3,1/3]);
+ const solver=nativeContactSolver(async()=>new Response(response));assert.deepEqual([...(await solver(A,rhs)).solution],[2/3,1/3]);
+ assert.equal(await nativeContactSolver(async()=>new Response('',{status:503}))(A,rhs),null);
+ const failed=new ArrayBuffer(48),bad=new DataView(failed);bad.setUint32(0,2,true);bad.setInt32(4,-1,true);
+ await assert.rejects(nativeContactSolver(async()=>new Response(failed))(A,rhs),/factorization failed/);
+});
