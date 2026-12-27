@@ -90,7 +90,7 @@ function closestFace(){
  }
 }
 function materialSeparationSquared(a,b){
- if(!a.owner.m.uv||!b.owner.m.uv)return Infinity;
+ if(!a.owner.m.uv||!b.owner.m.uv||a.owner.m.materialChart!==b.owner.m.materialChart)return Infinity;
  let x=0,y=0;
  for(let i=0;i<4;i++){
    const f=i<a.ids.length?a:b,k=i<a.ids.length?i:i-a.ids.length;

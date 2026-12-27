@@ -297,3 +297,35 @@ zero final visible intersections, but actual walk still took ~22.8 s,
 work0.00617 J. Interactive motion remains unqualified; source is not
 selected in the deployed path. This is not a claim of complete lower
 garment or motion qualification.
+
+### Complete fitted source section construction (unselected)
+
+The enrolled native assembler creates synthetic all-pairs cross-sheet
+springs in a fixed native vertical range and proximity window. These
+are not an authored stitched boundary and must not be copied wholesale as
+physical seams. An actual two-leg source constructor now distinguishes
+the real indexed branch, separately authored folded trim, real closed
+ring section, and independent unresolved multi-panel material sections.
+For standard closed waist rings, a real adjacent reference boundary is
+associated with the nearest authored leg surface, retains measured
+reference gap and physical barycentric addresses, and transfers the
+contact model through the actual material seam (not a body target).
+Only related source sections are associated. Connected garment panels
+share their authored reference clearance, but distinct material charts
+cannot accidentally use each other's UV as a common coordinate system.
+
+Actual enrolled Citrus/Lime: native two legs plus ring, 144 boundary
+attachments, mean reference gap3.20mm, total268 seams instead of650
+duplicated native proximity springs. Actual Short: two folded hems,
+33 source sites each, true retained boundary proxy faces; 126 ring
+attachments, mean9.01mm, total277 instead of1263. Sport and Studio include
+multi-panel upper sections (legacy sparse energy728/6033J) and are
+explicitly unresolved rather than classified as separate lower items.
+The reference boundary unit fixture and 63 total tests pass.
+
+Complete fitted dynamics remain unqualified. Exact stage audit on
+Citrus showed full coupled membrane/seams reduce the leg energies to
+4.36/6.80J, but the ring's 13.59J after material/seam solve increased to
+31.59J after layered cloth contact and118.86J after raster body projection.
+An adjacent-basis-only fast shell candidate diverged and was excluded.
+Neither construction nor new shell is selected in the live adapter.
