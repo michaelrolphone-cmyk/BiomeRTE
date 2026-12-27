@@ -138,6 +138,14 @@ def plan(s,d):
 def apply_sample(p,a=None):
     q=p.get('textiles');cmd=(a or {}).get('textileOperation')
     if not q:return
+    if cmd and cmd['action']=='take_textile' and 'uv' in cmd:
+        # A material point can slide during the approach. Refresh the
+        # motor target from the latest accepted surface, leaving both the
+        # command and the cloth unchanged. Contact still comes from IK.
+        m=lookup(q['pieces'],cmd['id'])
+        hold=q['holds'].get(cmd['hand'])
+        target=hold.get('intent') if hold else point(m,cmd['uv']) if m else None
+        if target is not None:cmd=dict(cmd,goal=target)
     if cmd:p['textileOperation']=cmd
     hands=[]
     for side in ('left','right'):

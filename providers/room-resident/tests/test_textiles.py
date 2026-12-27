@@ -75,6 +75,22 @@ console.log(JSON.stringify(w.snapshot()));
         self.assertFalse(a['fabricReceipt']['ok'])
         self.w.tick(final+.1)
         self.assertFalse(self.s['lastOutcome']['ok'])
+    def test_reach_tracks_the_same_sliding_uv_without_moving_the_cloth(self):
+        q=self.s['textiles'];m=q['pieces'][0];uv=[.06,.04]
+        _,cmd=textiles.plan(self.s,dict(action='take_textile',hand='right',target=m['id'],point=uv))
+        initial=cmd['goal'][:]
+        for pos in m['p']:pos[0]+=.019
+        before=deepcopy(q)
+        sample=dict(textiles=q,progress=1,yaw=0)
+        textiles.apply_sample(sample,dict(textileOperation=cmd))
+        target=textiles.point(m,uv)
+        self.assertAlmostEqual(target[0]-initial[0],.019)
+        self.assertEqual(sample['grip']['hands'][0]['center'],target)
+        self.assertEqual(sample['textileOperation']['goal'],target)
+        self.assertEqual(cmd['goal'],initial)
+        self.assertEqual(q,before)
+        self.assertFalse(q['holds'])
+
     def test_custom_material_and_per_axis_fit(self):
         textile=self.s['textiles']['pieces'][0]
         textiles.supply(self.s,dict(kind='fit',id=textile['id'],width=1.12,length=.96,depth=1.2,anchoring=False))
