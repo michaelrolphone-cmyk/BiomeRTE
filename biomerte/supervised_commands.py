@@ -6,7 +6,7 @@ from . import command_runner as runner
 from .store import Fault, digest, encode
 from .command_watch import OutputLiveness, command_stop_requested
 
-CONTRACTS = ('host.terminal.run:1', 'docker.cli:1')
+CONTRACTS = ('host.terminal.run:1', 'docker.cli:1', 'host.rental.cpu.run:1')
 
 
 def initialize(worker):
@@ -153,6 +153,8 @@ def finish(worker, action, adapter, schema, signature, *, verify_delivery=False)
             raise Fault('Restored controller operation differs from runner identity', 409)
     if state == 'uncertain':
         observation = runner.ensure(root, action['id'], signature, adapter['argv'], request, worker.timeout)
+        if action['contract']=='host.rental.cpu.run:1' and observation.get('state') in ('interrupted','uncertain'):
+            observation=runner.rearm_pure_cpu(root,action['id'],signature,adapter['argv'],request,worker.timeout)
         next_report = 0
         liveness = OutputLiveness()
         interval = min(10.0, adapter.get('configuration', {}).get('heartbeat_interval_seconds', 60) / 2.0)
@@ -208,6 +210,7 @@ def finish(worker, action, adapter, schema, signature, *, verify_delivery=False)
                 from .api import validate
                 validate(schema, out)
                 state = 'failed' if (out.get('evidence', {}).get('reason') == 'stop_requested' or
+                                     (action['contract'] == 'host.rental.cpu.run:1' and out.get('outcome') == 'failed') or
                                      (action['contract'] == 'docker.cli:1' and
                                       os.path.exists(request['progress_path'] + '.stop'))) else 'succeeded'
             except (OSError, ValueError, Fault) as error:

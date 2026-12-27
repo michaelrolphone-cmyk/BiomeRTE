@@ -119,6 +119,46 @@ def ensure(root, operation, signature, argv, request, timeout=None):
     return inspect(directory)
 
 
+def rearm_pure_cpu(root, operation, signature, argv, request, timeout=None):
+    """Rearm only an interrupted pure CPU runner after local custody is absent.
+
+    The adapter's separate durable attempt receipt reconciles the exact remote
+    cgroup before another placement. Native terminal/Docker effects never use
+    this exception. Retain every interrupted launch marker for audit.
+    """
+    directory = location(root, operation)
+    observation = inspect(directory)
+    if observation.get('state') not in ('interrupted', 'uncertain'):
+        return observation
+    with open(os.path.join(directory, 'prepare.lock'), 'a') as preparation:
+        fcntl.flock(preparation, fcntl.LOCK_EX)
+        custody = locked(os.path.join(directory, 'custody.lock'))
+        adapter = locked(os.path.join(directory, 'rental-cpu-custody.lock'))
+        if custody is None or adapter is None:
+            if custody: custody.close()
+            if adapter: adapter.close()
+            return observation
+        with custody, adapter:
+            spec = read(os.path.join(directory, 'request.json'))
+            if any(spec[k] != v for k,v in (('operation',operation),('signature',signature),('argv',argv),('request',request))):
+                raise ValueError('Pure CPU runner identity conflict')
+            marker=os.path.join(directory,'state.json')
+            completion=os.path.join(directory,'completion.json')
+            state=read(marker) if os.path.exists(marker) else {}
+            result=read(completion) if os.path.exists(completion) else {}
+            if result.get('state') in ('finished','not_started'):return result
+            for pid in (state.get('adapter_pid'),result.get('adapter_pid')):
+                if pid:
+                    try:os.kill(int(pid),0)
+                    except ProcessLookupError:pass
+                    except PermissionError:return observation
+                    else:return observation
+            suffix=str(time.time_ns())
+            for path in (marker,completion):
+                if os.path.exists(path):os.replace(path,path+'.interrupted-'+suffix)
+    return ensure(root,operation,signature,argv,request,timeout)
+
+
 def run(directory, custody_fd=None):
     handle = (locked(os.path.join(directory, 'custody.lock')) if custody_fd is None
               else os.fdopen(custody_fd, 'a'))

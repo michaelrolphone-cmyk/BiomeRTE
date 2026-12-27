@@ -4,7 +4,7 @@ from .api import op
 from .store import Fault, digest
 from . import lifecycle
 
-SUPPORTED = ('host.terminal.run:1', 'docker.cli:1')
+SUPPORTED = ('host.terminal.run:1', 'docker.cli:1', 'host.rental.cpu.run:1')
 
 
 def protected(tx, lease):

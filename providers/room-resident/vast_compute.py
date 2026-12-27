@@ -23,8 +23,19 @@ class RentalBusy(CloudUnavailable):pass
 
 def lease_paths(data):
     data=Path(data)
+    seen=set()
     for root in (data/"mflux-jobs"/"jobs",data/"Gallery"/".mflux-transforms"/"jobs",data/"mflux-training"/"rented-caption-runs",data/"sensenova-decision"/"runs",data/"quinn-rented"/"runs"):
-        yield from root.glob("*/vast-lease.json")
+        for receipt in root.glob("*/vast-lease.json"):
+            seen.add(receipt.resolve());yield receipt
+    # Every new Lease writes an index entry regardless of purpose or caller.
+    # Historical discovery remains compatible and entries cannot escape data.
+    for entry in (data/"vast-compute"/"lease-index").glob("*.json"):
+        try:
+            receipt=(data/json.loads(entry.read_text())["receipt"]).resolve()
+            receipt.relative_to(data.resolve())
+            if receipt.name=="vast-lease.json" and receipt.is_file() and receipt not in seen:
+                seen.add(receipt);yield receipt
+        except (OSError,ValueError,KeyError,TypeError):continue
 
 
 def video_lease(receipt,row):
@@ -363,7 +374,29 @@ class Lease:
         self.receipt=self.path/"vast-lease.json";self.stop=threading.Event();self.guardian=None;self.marker=self.path/"vast-budget-stop.json"
     def read(self):
         return json.loads(self.receipt.read_text()) if self.receipt.exists() else None
-    def write(self,row):atomic_json(self.receipt,row)
+    def register_receipt(self):
+        try:relative=self.receipt.resolve().relative_to(self.settings.data.resolve())
+        except ValueError:raise CloudUnavailable("Rental receipt must remain inside owner data")
+        index=self.settings.root/"lease-index";index.mkdir(mode=0o700,exist_ok=True)
+        entry=index/(hashlib.sha256(str(relative).encode()).hexdigest()+".json")
+        if not entry.exists():atomic_json(entry,{"receipt":str(relative)})
+    def write(self,row):
+        atomic_json(self.receipt,row)
+        # Existing legacy receipts remain discoverable even if index storage
+        # is temporarily unavailable. New admission registers before spending.
+        try:self.register_receipt()
+        except (OSError,CloudUnavailable):pass
+    def preempt_auxiliary(self,instance,*,resume=False,reserve_bytes=None):
+        """Shared primary-priority control, independent of rental purpose."""
+        from rental_cpu import Host,primary_preempt
+        row=self.read()
+        if not row or row.get("state")!="active" or str(row.get("id"))!=str(instance.get("id")) or row.get("label")!=instance.get("label"):
+            raise CloudUnavailable("Auxiliary control requires exact active lease identity")
+        if reserve_bytes is not None:
+            if type(reserve_bytes) is not int or reserve_bytes<0:raise ValueError("Nonnegative primary memory reserve required")
+            row["auxPrimaryMemoryReserveBytes"]=reserve_bytes;self.write(row)
+        return primary_preempt(self.settings,Host(self.receipt,row,instance),resume=resume)
+
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
     def create(self,job,profile=None):
         # Independent workloads share one serialized financial admission. Only
@@ -371,6 +404,7 @@ class Lease:
         try:
             with (self.settings.root/"rental-admission.lock").open("a+") as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX)
+                self.register_receipt()
                 return self._create(job,profile)
         except CloudUnavailable:
             fact=shared_stop_fact(self.settings)
