@@ -213,7 +213,7 @@ function restore(s,level){
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,profile,trace},track){
+function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace},track){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Bind once per outer step. A retry cannot change material ownership
@@ -263,6 +263,15 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      energy=start;
    }
    let best=trial(passes);
+   // A contact already inside the support can be iteration-limited.
+   // Try additional spatial sweeps first on those workloads. Accept only
+   // under the same work test, and retain time subdivision as fallback.
+   let extra;
+   if(preferIterations&&best.gain>tolerance&&level<7){
+     rewind();report.iterationRetries++;
+     extra=trial(2*passes);
+     if(extra.gain<=tolerance)best=extra;
+   }
    const {substeps,workBoundJ,unresolvedJ}=report;
    if(best.gain>tolerance&&(level<7||best.gain>Math.abs(start)+best.work)){
      rewind();
@@ -276,7 +285,8 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
      // Resolve an existing overlap by converging at the coarser step.
      // A smaller h can amplify the kinetic error of a projection by 1/h².
      const original=best;
-     for(const n of [2*passes,4*passes]){
+     if(extra&&extra.gain<best.gain)best=extra;
+     for(const n of extra?[4*passes]:[2*passes,4*passes]){
        rewind();report.iterationRetries++;
        const candidate=trial(n);
        if(candidate.gain<best.gain)best=candidate;
@@ -290,6 +300,18 @@ function integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adapt
    if(!Number.isFinite(best.gain)){rewind();return false;}
    report.workBoundJ=workBoundJ+best.work;
    report.unresolvedJ=unresolvedJ+Math.max(0,best.gain);report.substeps=substeps+1;
+   // Keep all transient touch evidence over this frame. The checkpoint
+   // is immutable, so a rollback cannot leak contacts from a losing trial.
+   if(from>0)for(const s of shells){
+     const {m}=s,prior=s.checkpoints[level];
+     Object.assign(m.contacts,prior.contacts);
+     if(prior.nodes)for(const id of Object.keys(prior.nodes)){
+       const nodes=m.contactNodes[id]??=new Set();
+       for(const i of prior.nodes[id])nodes.add(i);
+     }
+     if(prior.estimate)m.contactEstimate.forceN=(prior.estimate.forceN*from+
+       m.contactEstimate.forceN*(to-from))/to;
+   }
    energy=best.end;return true;
  }
  const count=2**depth;

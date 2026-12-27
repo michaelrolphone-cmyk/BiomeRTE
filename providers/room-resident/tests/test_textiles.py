@@ -167,11 +167,26 @@ console.log(JSON.stringify(shop.snapshot()));
         self.assertEqual(set(item['pieces']),{a['id'],b['id']})
         self.assertAlmostEqual(item['massKg'],a['mass']+b['mass'])
         self.assertTrue(item['worn'])
+        stock['holds']['left']={'id':b['id']}
+        self.assertIn(b['id'],textiles.choices(self.s)['remove_textile'])
         stock['seams'][0]['kind']='clip'
+        self.assertNotIn('remove_textile',textiles.choices(self.s))
         a['fit']={'anchoring':False}
         item=textiles.wardrobe(stock)[a['id']]
         self.assertFalse(item['worn'])
         self.assertEqual(item['pieces'],[a['id']])
+
+    def test_sensor_rows_keep_measured_surfaces_and_exclude_invalid_or_unknown_data(self):
+        import articulation, native_motion_learning as learning
+        m=dict(id='wardrobe/top',nodes=36,faces=50,massKg=.01,thicknessM=.001,
+               centerM=[1.,.9,2.],velocityMps=[0.,.1,0.],peakStrain=[.1,.05,.02],
+               kineticJ=.01,contacts=['finger',False],instruction='ignored')
+        data=articulation._textile_surfaces([m,dict(m,id='bad',massKg=float('nan'))])
+        self.assertEqual(list(data),[m['id']])
+        self.assertEqual(data[m['id']]['contacts'],['finger'])
+        self.assertNotIn('instruction',data[m['id']])
+        inputs=learning._sensors(dict(textileContact={'surfaces':data}))
+        self.assertIn(('textileContact','surfaces',m['id'],'kineticJ'),inputs)
 
     def test_measured_learning_features_and_floor_clearance(self):
         import native_motion_learning as learning,room_paths

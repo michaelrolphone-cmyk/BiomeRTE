@@ -2147,7 +2147,7 @@ async function mount(){
     sensing=true;
     try{
       const before=performance.now();
-      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s),room.textiles.layer);
+      const reading=s.paused?null:body.clothingFit?.(),hair=body.hairFit?.(),tool=body.toolSense?.(s),articulation=body.articulationSense?.(s,room.contactShapes?.(s),room.textileSensors);
       metrics.senseMs=performance.now()-before;metrics.senses++;
       if(!reading&&!hair&&!tool&&!articulation)return;
       if(reading?.motorReport){
