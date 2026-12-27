@@ -1076,7 +1076,7 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
  }
  return {initialJ:initial,relaxedJ:before,passes};
 }
-function handContact(contact,groups,shapes,handles){
+export function handContact(contact,groups,shapes,handles){
  function pull(hit,goal,hand){
    const group=groups.find(g=>g.id===hit.id);
    if(!group||!goal)return;
@@ -1112,7 +1112,7 @@ function handContact(contact,groups,shapes,handles){
 // Existing owner comparison is an explicit, unilateral support envelope.
 // Bind its opening samples once in joint space. No inverse mass is zeroed.
 // A disabled comparison, or an article being removed, has no such handles.
-function comparisonHandles(piece,joints,handles){
+export function comparisonHandles(piece,joints,handles){
  const {m,slot,center,base}=piece;
  const joint=joints[slot==='top'?'Chest':'Pelvis'];
  if(!joint)return;

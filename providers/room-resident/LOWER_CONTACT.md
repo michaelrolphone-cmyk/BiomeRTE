@@ -163,3 +163,42 @@ intersections, all designed reconstructed leg/trim faces retained,
 garment omissions. Dense leg max edge48.2 mm, p95 strain1.153x. The
 native physical material step remains accepted (one substep, no retries
 or unresolved work). No production adapter selection or live changes yet.
+
+### Native structured lower ownership adapter (not selected live)
+
+`native_paired_wardrobe.js` owns the actual shared lower branch after a
+successful physical handoff, not an independent renderer approximation.
+The existing native mechanism lays out the genuine selected garment on
+the body. A compatible sewn branch then transfers the actual physical
+node positions, retained material and signed trim recipe to the shared
+shell. Native duplicate trouser integration is skipped only while that
+article has accepted ownership. Actual native contact picking uses the
+compact physical mesh, visible triangle bindings map to those nodes,
+and shared hand/owner constraints act on them. Actual dressing transfer
+restores the original native topology and transfers physical source
+coordinates back; all other wardrobe pathways remain untouched.
+
+Isolated actual mixed-live owner-body entry:
+- Anchoring OFF: initial standing, continued standing and walking all
+  accepted one physical interval without retries/unresolved work,
+  independent visible oracle zero intersections on each; physical
+  1,549-node/4,647-coordinate buffer was the actual native contact owner.
+- Default anchoring ON: raw full structured lower geometry zero
+  intersections and 13,889/13,889 actual faces; the owner viewport
+  camera ray selected the physical pants, and the actual pointer pull
+  displaced material 33.3 mm, raw zero intersections. Ray packet uses
+  exactly 41,667 designed corners. The still-running independent legacy
+  final oracle conservatively omitted six faces even with zero raw
+  intersections; do not count that as a physical improvement.
+- Owner width .8 / length 1.1 actually changed the article metric and
+  accepted the step, but raw 443 intersections remained after the
+  adjustment; final visibility correction hid them. This fit case is
+  unqualified. Do not activate this adapter until its actual physical
+  fit contact and normal interactive performance are addressed.
+- Actual profile: active steady-state membrane 3.0–3.6 s, bending
+  7.9–8.8 s, collision about .11 s; total active update 11–13 s.
+  First placement approximately 66–86 s. This is a coherent native
+  path, not yet a usable operational viewport release.
+
+All test work used a disposable exact mixed source on the enrolled Mac
+and normal native owner entry; no production state or code changed.
