@@ -1,6 +1,6 @@
 # Textile material data and calibration
 
-The two wool-blend coupons have published low-load measurements. Their loading fits reproduce the table inputs, but they fail the unloading check. The original seven workshop presets, the wardrobe reference and the quilt reference remain provisional. They retain the previous areal masses and thicknesses where available. The construction name never selects a constitutive equation.
+[Wang et al.](https://jamesobrien.com/papers/Wang-DDE-2011-08/index.html) motivate measuring anisotropic stretch and bending at several amplitudes. The published endpoints available for this fit constrain a much smaller response model. The two wool-blend coupons have published low-load measurements. Their loading fits reproduce the table inputs, but they fail the unloading check. The original seven workshop presets, the wardrobe reference and the quilt reference remain provisional. They retain the previous areal masses and thicknesses where available. The construction name never selects a constitutive equation.
 
 ## Material interface
 
@@ -65,7 +65,12 @@ Run the following commands from the Room provider directory.
 python3 textile_materials.py
 PYTHONPATH=.:tests python3 -m unittest test_textile_materials test_textiles
 node benchmarks/textile_calibration.mjs
-node benchmarks/textile_cantilever.mjs
+node benchmarks/textile_cantilever.mjs KES
+node benchmarks/textile_cantilever.mjs KES ramp
+node benchmarks/textile_cantilever.mjs FAST ramp
+node benchmarks/textile_cantilever.mjs reference
+node benchmarks/textile_cantilever.mjs KES ramp jaw
+node benchmarks/textile_cantilever.mjs FAST ramp jaw
 ```
 
 The first command regenerates the browser module. Tests detect drift between Python and JavaScript. The calibration check exercises the real runtime law, integrates loading and unloading in 400 increments each and imposes deformation on 100 mm square triangular meshes.
@@ -81,16 +86,33 @@ The largest loading work discrepancy was 0.10%. LT, EM and WT are related, so th
 
 ### Independent cantilever challenge
 
-[Miguel et al., 2020, Tables 1–2](https://doi.org/10.18502/keg.v5i6.7060) provide paired KES bending rigidities and FAST bending lengths on different single and double fabrics. The [FAST geometry](https://eprints.whiterose.ac.uk/id/eprint/93388/7/CassidyFabric%252520Objective%252520Measurement%252520and%252520Drape.pdf#page=14) tests whether the leading edge reaches 41.5° at twice the measured bending length. We impose that overhang, a 25 mm width and two rows of laboratory clamps, and call the Room step for 0.1 s from horizontal. Mass and KES axial bending are from Table 2. The thickness under light load is from Table 1. Unmeasured rate and coupling terms use the provisional cotton reference. These are diagnostic fixtures only.
+[Miguel et al., 2020, Tables 1–2](https://doi.org/10.18502/keg.v5i6.7060) provide paired KES bending rigidities and FAST bending lengths on different single and double fabrics. The [FAST geometry](https://eprints.whiterose.ac.uk/id/eprint/93388/7/CassidyFabric%252520Objective%252520Measurement%252520and%252520Drape.pdf#page=14) tests whether the leading edge reaches 41.5° at twice the measured bending length. The fixture uses that overhang, 25 mm width and two clamped rows. For each specimen we use the reported areal mass, thickness under light load and directional bending rigidity. The two instruments give very different rigidities for the same specimens. Unmeasured in-plane and rate terms use provisional cotton values. Bending coupling is zero and the twist coefficient is a quarter of the geometric mean. The control using FAST rigidity reuses a quantity derived from bending length. It is not an independent validation.
 
-| Sample | Measured FAST length, mm | KES-implied length, mm | Simulated tip angle at 1440 Hz and 64 passes, 4 / 5 intervals |
-| --- | --- | --- | --- |
-| Single warp | 4.4 | 16.87 | 2.06° / 2.77° |
-| Single weft | 4.8 | 16.14 | 2.98° / 4.12° |
-| Double warp | 5.7 | 22.17 | 1.94° / 2.46° |
-| Double weft | 4.8 | 19.08 | 2.18° / 3.54° |
+The slow trial increases gravity smoothly from zero to 9.81 m/s² over 0.5 s and holds for another 0.5 s. The table gives the mean free-edge angle from horizontal at 360 Hz with 16 passes and four or five intervals along the unsupported length. The maximum residual speed was 2.06 mm/s. The command without `ramp` drops the sample immediately into full gravity, recording angle, clamp error and speed after only 0.1 s at several rates.
 
-**This comparison fails.** The printed KES rigidities give much larger bending lengths via `(B / (ρ g))^(1/3)` than the measured FAST values. The cause may involve measurement method or reporting units and remains unresolved. The simulation also has substantial timestep and mesh sensitivity for these millimetre elements. Single warp at four intervals and 16 passes gave 42.78° at 180 Hz and 16.08° at 360 Hz with residual peak speeds of 141 and 23.6 mm/s respectively. The near-match at 180 Hz is transient. The fixture records speed and clamp error for every case. The high-rate settings probe convergence and are unsuitable as a room-scale performance estimate.
+| Sample | Reported FAST length, mm | KES-implied length, mm | KES input, 4 / 5 intervals | FAST input, 4 / 5 intervals |
+| --- | ---: | ---: | ---: | ---: |
+| Single warp | 4.4 | 16.87 | 4.55° / 4.37° | 53.89° / 51.60° |
+| Single weft | 4.8 | 16.14 | 6.57° / 6.51° | 53.44° / 51.30° |
+| Double warp | 5.7 | 22.17 | 3.82° / 3.67° | 56.64° / 54.34° |
+| Double weft | 4.8 | 19.08 | 5.95° / 5.96° | 53.19° / 51.04° |
+
+**Both comparisons fail.** KES rigidity gives much larger lengths via `(B / (ρ g))^(1/3)` than the reported FAST lengths. Method, reported units, and the difference between a laboratory overhang and the simulated clamp all need investigation. The simulated angles also depend on timestep, sampling time and resolution. Single warp with KES input and four intervals after 0.1 s reached 3.26° at 180 Hz, 4.63° at 360 Hz (both 16 passes), and 2.04° at 1440 Hz (64 passes). At the highest rate, the FAST control reached 53.47° but was still moving at 317 mm/s. A transient near the target could not establish an equilibrium fit.
+
+### Separating clamp error from material error
+
+A static control treats a strip as planar and inextensible under gravity. Set the nondimensional load to `A = ρ g L³ / B`, where L is the overhang. Integrate the tangent angle from tip to clamp using normalized distance t and `φ″(t) = −A t cos φ(t)`, with `φ′(0) = 0` and `φ(1) = 0`. Integrating the tangent gives the angle from the clamp to the tip. Using the bending length to infer B sets A to 8 and predicts 41.487°. A separate SciPy boundary-value calculation agreed with the midpoint shooting calculation to 0.00002° on these inputs. Agreement checks the numerical calculation only.
+
+The default two-row fixture uses a full pitch between segment centres at the support. A rigid clamp prescribes the tangent at its edge. The first free segment's centre is half a pitch from that edge. The optional `jaw` fixture halves the hinge integration width there, doubling only the boundary rotational stiffness. Both fixtures use identical B and unchanged contact, mass and gravity. The jaw changes only the test fixture.
+
+| Sample | Static strip KES / FAST | Rigid jaw KES, 4 / 5 intervals | Rigid jaw FAST, 4 / 5 intervals |
+| --- | ---: | ---: | ---: |
+| Single warp | 1.02° / 40.17° | 4.24° / 4.13° | 43.53° / 42.76° |
+| Single weft | 1.51° / 39.53° | 6.12° / 3.53° | 43.08° / 42.21° |
+| Double warp | 0.97° / 42.19° | 3.52° / 3.43° | 46.22° / 45.55° |
+| Double weft | 0.91° / 39.53° | 2.99° / 3.09° | 42.95° / 42.11° |
+
+The FAST control range shifted from 51.04–56.64° to 42.11–46.22°. The remaining difference from the static strip and the sensitivity of KES single weft to grid size preclude convergence claims. Even the independent planar calculation predicts only 0.91–1.51° using the reported KES values. Do not tune fabric stiffness to compensate for clamp geometry or an unresolved cross-instrument discrepancy.
 
 ## Fitting new material data
 
