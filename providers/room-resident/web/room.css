@@ -500,3 +500,6 @@ body:has(#note-dialog[open],#personality-dialog[open],#reset-dialog[open],#app-i
 #workshop input, #workshop select { min-width:0; width:55%; min-height:2.6rem; }
 #workshop input[type=checkbox] { width:1.35rem; }
 #workshop output { display:block; margin:.8rem 0; white-space:pre-line; overflow-wrap:anywhere; line-height:1.55; font-size:.94rem; }
+
+/* The additional skin inspection controls stay in the persistent toolbar. */
+@media(max-width:620px){header:has(#dermis-toggle){flex-wrap:wrap}#silk-tools{max-width:100%;flex-wrap:wrap}#dermis-toggle,#dermis-contrast{flex:0 0 auto}}

@@ -191,7 +191,18 @@ const holding='Holding fabric. Release to let it settle.';
 const checking='Checking for fabric…';
 export function mountFit(api,getState,getLens){
   const plane=$('#fabric-plane'),pin=$('#fabric-pin'),button=$('#fabric-toggle');
-  const hint=$('#fabric-status');
+  const hint=$('#fabric-status'),dermisButton=$('#dermis-toggle'),contrastButton=$('#dermis-contrast');
+  let tool='fabric',contrast=false,contrastObserver=null,contrastTouched=false;
+  const instruction=()=>tool==='dermis'?'Hold exposed skin; drag up to pull, down to press. Release to settle.':promptText;
+  const waitingText=()=>tool==='dermis'?'Checking the actual tissue surface…':checking;
+  const gripText=()=>tool==='dermis'?'Holding dermis. Drag up to pull, down to press.':holding;
+  function syncContrast(){
+    if(!observer||!movable())return;
+    if(contrastObserver===observer)return;
+    const id=observer;contrastObserver=id;
+    api('/api/fabric',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({phase:'contrast',observer:id,enabled:contrast})}).catch(()=>{if(contrastObserver===id)contrastObserver=null;});
+  }
+  contrastButton.onclick=()=>{contrast=!contrast;contrastTouched=true;contrastButton.setAttribute('aria-pressed',String(contrast));contrastObserver=null;if(!movable())$('[data-view="follow"]').click();else syncContrast();};
   const style=stylePanel(api,getState);
   const movable=()=>['room','follow'].includes(getLens());
   let active,local,observer,pose,aspect,requestedPose,heartbeat,raf,gapTimer;
@@ -201,7 +212,7 @@ export function mountFit(api,getState,getLens){
       finish(framing);
       hint.textContent=framing;
     }else if(hint.textContent===framing){
-      hint.textContent=!active?promptText:pin.classList.contains('held')?holding:checking;
+      hint.textContent=!active?instruction():pin.classList.contains('held')?gripText():waitingText();
     }
     plane.setAttribute('aria-busy',String(!available));
     return available;
@@ -210,17 +221,18 @@ export function mountFit(api,getState,getLens){
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(cmd),
     signal:AbortSignal.timeout?.(1700),keepalive:cmd.phase==='end'
   }),cmd=>{
-    if(cmd.id===active?.id)finish('View changed. Hold the fabric again.');
+    if(cmd.id===active?.id)finish('View changed. Choose the surface again.');
   });
 
   function dispatch(phase){
     const {id,x,y}=active;
     if(gapTimer&&phase==='move')return;
-    if(active.observer)send({id,x,y,phase,observer:active.observer,
+    const kind=active.tool==='dermis'?{tool:'dermis'}:{};
+    if(active.observer)send({id,x,y,phase,observer:active.observer,...kind,
       ...(phase==='start'&&active.pose?{pose:active.pose}:{})});
-    else return local?.({id,x,y,phase,pointerType:active.pointerType});
+    else return local?.({id,x,y,phase,...kind,pointerType:active.pointerType});
   }
-  function finish(message=promptText){
+  function finish(message=instruction()){
     if(!active)return;
     clearTimeout(gapTimer);gapTimer=null;
     clearInterval(heartbeat);
@@ -232,14 +244,15 @@ export function mountFit(api,getState,getLens){
     pin.hidden=true;
     hint.textContent=message;
   }
-  function toggle(on){
-    finish();
+  function toggle(on,kind=tool){
+    finish();tool=kind;
     if(on)style.close();
     if(on&&!movable())$('[data-view="follow"]').click();
     if(on&&$('#world').clientHeight===0)$('[data-tab="thread"]').click();
-    button.setAttribute('aria-pressed',String(on));
+    button.setAttribute('aria-pressed',String(on&&tool==='fabric'));
+    dermisButton.setAttribute('aria-pressed',String(on&&tool==='dermis'));
     plane.hidden=$('#fabric-hint').hidden=!on;
-    hint.textContent=promptText;
+    hint.textContent=instruction();
     if(on)ready();
   }
   function touch(e,dragging){
@@ -251,29 +264,33 @@ export function mountFit(api,getState,getLens){
     }
     return point;
   }
-  function result(hit){
-    if(!hit)return finish(missed);
+  function result(hit,evidence){
+    if(!hit)return finish(tool==='dermis'?'No exposed, solver-mapped skin here.':missed);
     pin.classList.add('held');
-    if(!gapTimer)hint.textContent=holding;
+    if(!gapTimer){
+      const displacement=evidence?.normalMm;
+      hint.textContent=tool==='dermis'&&Number.isFinite(displacement)?
+        'Tissue response '+(displacement>=0?'+':'')+displacement.toFixed(1)+' mm · '+evidence.sites+' sites · release to settle.':gripText();
+    }
   }
   plane.onpointerdown=e=>{
     if(active||!e.isPrimary||e.button!==0||!movable())return;
     e.preventDefault();
     if(!ready())return;
     const point=touch(e,false);
-    if(!point){hint.textContent=missed;return}
+    if(!point){hint.textContent=tool==='dermis'?'Choose a visible skin surface.':missed;return}
     plane.setPointerCapture(e.pointerId);
     active={...point,observer,pose,id:gestureId(),pointer:e.pointerId,pointerType:e.pointerType,
-      outfit:renderedOutfit(getState())};
+      outfit:renderedOutfit(getState()),tool};
     pin.classList.remove('held');pin.hidden=false;
-    hint.textContent=checking;
+    hint.textContent=waitingText();
     const hit=dispatch('start');
     if(!observer)result(hit);
     else{
       const deadline=performance.now()+4000;
       heartbeat=setInterval(()=>{
         if(performance.now()>deadline&&!pin.classList.contains('held')){
-          finish('No response. Try the fabric again.');return;
+          finish('No response. Try the surface again.');return;
         }
         dispatch('move');
       },750);
@@ -293,10 +310,11 @@ export function mountFit(api,getState,getLens){
   };
   plane.onpointercancel=plane.onlostpointercapture=e=>{if(e.pointerId===active?.pointer)finish()};
   plane.oncontextmenu=e=>e.preventDefault();
-  button.onclick=()=>toggle(plane.hidden);
+  button.onclick=()=>toggle(plane.hidden||tool!=='fabric','fabric');
+  dermisButton.onclick=()=>toggle(plane.hidden||tool!=='dermis','dermis');
   $('#style-toggle').addEventListener('click',()=>toggle(false));
   $('#fabric-done').onclick=()=>toggle(false);
-  $('#fit-now').onclick=()=>toggle(true);
+  $('#fit-now').onclick=()=>toggle(true,'fabric');
   for(const b of document.querySelectorAll('[data-view]')){
     b.addEventListener('click',()=>{
       finish();
@@ -313,6 +331,8 @@ export function mountFit(api,getState,getLens){
   });
   return {
     local(fn){finish();observer=null;local=fn;if(!plane.hidden)ready()},
+    contrast:()=>contrast,
+    localDermis(evidence){if(active?.tool==='dermis'&&evidence?.id===active.id&&!active.observer)result(true,evidence.dermis);},
     // A missing JPEG isn't a new camera. Hide stale pixels immediately,
     // suspend moves and heartbeats, and allow no new pick while blank.
     // End before the server's three-second lease if the view stays absent.
@@ -325,6 +345,7 @@ export function mountFit(api,getState,getLens){
     stream(id,camera,ratio,requested){
       if(id!==observer||local||(active&&!matchesPose(active.pose,requested?.())))finish();
       observer=id;pose=camera;aspect=ratio;requestedPose=requested;local=null;
+      if(contrastTouched&&contrastObserver!==id)syncContrast();
       if(!plane.hidden&&ready()&&gapTimer){
         clearTimeout(gapTimer);gapTimer=null;
         dispatch('move');
@@ -338,7 +359,7 @@ export function mountFit(api,getState,getLens){
         style.close();return;
       }
       if(active&&active.outfit!==renderedOutfit(state))finish('Outfit changed. Choose a new spot.');
-      if(active?.observer&&state.fabricHit?.id===active.id)result(state.fabricHit.hit);
+      if(active?.observer&&state.fabricHit?.id===active.id)result(state.fabricHit.hit,state.fabricHit.dermis);
       style.refresh();
     },
     finish

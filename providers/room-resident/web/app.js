@@ -2094,7 +2094,8 @@ async function mount(){
     camera.updateWorldMatrix(true,false);
     scene.updateMatrixWorld();
     const [width,height]=source&&s.observer?observerDimensions(s.observer.aspect):[canvas.width,canvas.height];
-    const hit=observerCutaway(room.root,body,camera,()=>room.textiles.input(command,camera,scene)||ownerFabricInput(body,room.quiltPhysics,
+    const hit=observerCutaway(room.root,body,camera,()=>command.tool==='dermis'?body.dermis({...command,width,height},camera,scene):
+      room.textiles.input(command,camera,scene)||ownerFabricInput(body,room.quiltPhysics,
       {...command,width,height},camera,scene));
     if(hit||command.phase==='end')clothUntil=performance.now()+2200;
     return hit;
@@ -2140,7 +2141,14 @@ async function mount(){
     try{await api('/api/room-fabric',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});room.quiltPhysics.acknowledge(data.seq);}
     catch(e){console.warn(e);}finally{sendingQuilt=false;}
   }
-  let sensing=false,lastSense=-Infinity;
+  let sensing=false,lastSense=-Infinity,lastDermisReport=-Infinity;
+  function reportDermis(now){
+    const evidence=body.dermisEvidence();if(!evidence)return;
+    if(!source){fit.localDermis(evidence);return;}
+    if(!Number.isSafeInteger(evidence.seq)||now-lastDermisReport<250)return;
+    lastDermisReport=now;
+    void api('/api/fabric',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(evidence)}).catch(()=>{});
+  }
   async function sense(start){
     if(!source||!s.silk||sensing||drawn!==s)return;
     if(!s.fitMotion&&start-lastSense<180)return;
@@ -2177,7 +2185,7 @@ async function mount(){
     const h=which==='phone'?Math.min(canvas.height,canvas.width*16/9):canvas.height;
     if(c===eye){c.aspect=aspect;c.updateProjectionMatrix()}
     orbit.update();
-    if(drawn!==s||(!source&&(body.fabricHeld||room.quiltPhysics.viewerActive()||performance.now()<clothUntil))){
+    if(drawn!==s||(!source&&(body.fabricHeld||body.dermisAwake||room.quiltPhysics.viewerActive()||performance.now()<clothUntil))){
       advance();
     }
     if(demand)observerPose(demand,aspect);else if(c===close)track();
@@ -2205,9 +2213,10 @@ async function mount(){
           body.screen.material===glass?'':screenView]),metrics.draws);
         return paint();
       });
-      return ['room','follow'].includes(which)?room.withObserverShadows(()=>observerCutaway(room.root,body,c,shot)):shot();
+      return ['room','follow'].includes(which)?room.withObserverShadows(()=>body.inspectDermis(!!demand.dermisContrast,()=>observerCutaway(room.root,body,c,shot))):shot();
     }
-    if(!source&&['room','follow'].includes(which))room.withObserverShadows(()=>observerCutaway(room.root,body,c,paint));else paint();
+    if(!source&&['room','follow'].includes(which))room.withObserverShadows(()=>body.inspectDermis(fit.contrast(),()=>observerCutaway(room.root,body,c,paint)));else paint();
+    if(!source)reportDermis(performance.now());
   }
   async function captureOwnerView(request){
     const {id,lens:which,width,height,view}=request;
@@ -2382,7 +2391,7 @@ async function mount(){
     fit.local(fabric);
     // A desktop preview has its own cloth. For hands-on fitting use the
     // resident's solver so she can feel a drag after the tab closes.
-    for(const id of ['#fabric-toggle','#fit-now']){
+    for(const id of ['#fabric-toggle','#dermis-toggle','#fit-now']){
       $(id).addEventListener('click',()=>{
         if(s.silk&&s.rendering&&!observing)void observeRoom();
       },{capture:true});
@@ -2414,7 +2423,7 @@ async function mount(){
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
-         s.toolContact||s.fabricOperation||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
+         s.toolContact||s.fabricOperation||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
          s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850)await solve();
       else drawn=s;
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
@@ -2424,6 +2433,7 @@ async function mount(){
         observerPose(d,d.aspect);
         replay.read(s.fabric,d.id,performance.now());
       }
+      reportDermis(start);
       let independent=false;
       if(s.portraitDigest)try{
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop);
@@ -2444,7 +2454,7 @@ async function mount(){
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
     const contact=s.fitMotion||s.fitDelta||s.action==='adjust'||s.fabric||s.fabricOperation||
-      s.toolContact||s.directArticulation||s.directExpression||room.quiltPhysics.awake()||room.textiles.awake();
+      s.toolContact||s.directArticulation||s.directExpression||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake();
     const cadence=contact?50:(active||s.observer)?85:180;
     await wait(Math.max(1,start+cadence-performance.now()));
   }
@@ -2557,7 +2567,7 @@ function layoutControls(){
   for(const b of buttons)b.onclick=()=>select(b.dataset.layout);
   // Reveal any pane needed by a tool launched from the persistent header.
   $('#style-toggle').addEventListener('click',()=>{if(tools.hidden)select('split')},true);
-  for(const id of ['#fabric-toggle','#fit-now']){
+  for(const id of ['#fabric-toggle','#dermis-toggle','#dermis-contrast','#fit-now']){
     $(id).addEventListener('click',()=>{if(world.hidden)select('split')},true);
   }
   let saved;

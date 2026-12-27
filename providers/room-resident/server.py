@@ -6,6 +6,7 @@ import hashlib
 import json
 import mimetypes
 import re
+import math
 import os
 import secrets
 import shutil
@@ -139,6 +140,7 @@ class LiveView:
         self.observer_ready=threading.Event()
         self.observer_pose=None
         self.observer_outfit=None
+        self.dermis_contrast=False
         self.rtc=None
 
     def owns_grip(self):
@@ -193,6 +195,7 @@ class LiveView:
         else:
             generation=current['id']
         self.observer=dict(controls,id=generation)
+        if self.dermis_contrast:self.observer['dermisContrast']=True
         self.grip_generation=generation
         # Allow a full remote round trip plus a brief scheduler stall.
         # The JPEG and interaction timeouts stay independent and short.
@@ -553,10 +556,11 @@ class Resident(LiveView):
         return state['outfit']
 
     def drop_fabric(self):
+        dermis=bool(self.fabric and self.fabric[0].get('tool')=='dermis')
         self.fabric=[]
         self.fabric_hit=None
         self.fabric_until=0
-        if self.world.fit.held:
+        if not dermis and self.world.fit.held:
             self.world.fit.held=False
             self.world.fit.release(time.time())
 
@@ -568,14 +572,28 @@ class Resident(LiveView):
         if not self.silk or not current or current['lens'] not in ('room','follow'):
             raise ValueError('No active fabric view')
         start=self.fabric[0] if self.fabric else None
+        if not report and cmd.get('phase')=='contrast':
+            if cmd.keys()!={'phase','observer','enabled'} or type(cmd.get('enabled')) is not bool or cmd['observer']!=current['id']:
+                raise ValueError('Invalid skin inspection view')
+            camera.dermis_contrast=cmd['enabled']
+            if cmd['enabled']:current['dermisContrast']=True
+            else:current.pop('dermisContrast',None)
+            return
         if report:
-            if (cmd.keys()!={'seq','hit','id'} or type(cmd['hit'])!=bool
+            fields={'seq','hit','id'}
+            if 'dermis' in cmd:
+                detail=cmd['dermis']
+                if (not start or start.get('tool')!='dermis' or not isinstance(detail,dict) or detail.keys()!={'normalMm','sites'} or type(detail['normalMm']) not in (float,int) or not math.isfinite(detail['normalMm']) or type(detail['sites']) is not int or detail['sites']<=0):
+                    raise ValueError('Invalid tissue response')
+                fields.add('dermis')
+            if (cmd.keys()!=fields or type(cmd['hit'])!=bool
                 or type(cmd['seq'])!=int or not start or cmd['seq']!=start['seq']
                 or cmd['id']!=start['id']):
                 raise ValueError('Unknown grip')
             self.fabric_hit=dict(cmd)
             return
         fields={'phase','x','y','id','observer'}
+        if cmd.get('tool')=='dermis':fields.add('tool')
         if cmd.get('phase')=='start': fields.add('pose')
         if (cmd.keys()!=fields
                 or cmd['phase'] not in ('start','move','end')
@@ -596,16 +614,17 @@ class Resident(LiveView):
                 raise ValueError('Expired clothing pick')
             self.drop_fabric()
             self.fabric_look=self.look()
-            self.world.fit.cancel(time.time())
-            a=self.world.s['activity']
-            if a and 'fitDelta' in a:
-                with self.world.db: self.world.finish(time.time(),'Viewer took the fabric')
-        elif not start or cmd['id']!=start['id'] or self.fabric[-1]['phase']=='end':
+            if cmd.get('tool')!='dermis':
+                self.world.fit.cancel(time.time())
+                a=self.world.s['activity']
+                if a and 'fitDelta' in a:
+                    with self.world.db: self.world.finish(time.time(),'Viewer took the fabric')
+        elif not start or cmd['id']!=start['id'] or cmd.get('tool')!=start.get('tool') or self.fabric[-1]['phase']=='end':
             raise ValueError('Expired clothing grip')
         elif cmd['phase']=='move':
             del self.fabric[1:]
         self.fabric_seq+=1
-        self.world.fit.release(time.time())
+        if cmd.get('tool')!='dermis':self.world.fit.release(time.time())
         self.fabric.append(dict(cmd,seq=self.fabric_seq))
         self.fabric_until=time.monotonic()+3
 
