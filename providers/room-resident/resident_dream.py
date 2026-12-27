@@ -141,8 +141,13 @@ def nova_context(world, worker=None, compute=None, *, since=None):
                'updated','inFlight','outcomes','measurements','sourceMessageIds') if k in g}
     import resident_progress
     progress = resident_progress.view(world.s.get('residentMind') or {})
-    if progress:
+    if 'method' in progress:
         summary['method'] = progress['method']
+    if 'selectionMethod' in progress:
+        summary['selectionMethod'] = progress['selectionMethod']
+        summary['lastRejectedChoice'] = {k:deepcopy(progress['lastRejectedChoice'][k]) for k in
+            ('action','target','status','executed','observation','observationSource','at','placementFeedback','physical')
+            if k in progress['lastRejectedChoice']}
     if g.get('originalIntent') and g['originalIntent']!=g['goal']:
         summary.update(originalIntent=g['originalIntent'],intentSource=g.get('intentSource'))
     summary.update(instruction=g['goal'], worker=worker or 'No current worker status observed',
@@ -189,9 +194,6 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
                   residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
                   priorReview=deepcopy(saved), wakingThoughts={k:mind[k] for k in
                       ('focus', 'attentions', 'goals', 'reflection') if k in mind})
-    import procedural_memory
-    movements=procedural_memory.context(world.s,query,capacity//16)
-    if movements:result['proceduralMemory']=movements
     if earlier:
         result['earlierInOperation'] = earlier
     delegated = nova_context(world, nova_status, nova_compute, since=night['previousEnd'])
@@ -256,7 +258,7 @@ def trim(context):
         del rows[len(rows)//2:]
         history['more'] = True
         return True
-    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents', 'proceduralMemory'):
+    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents'):
         if context.get(key):
             if isinstance(context[key], list):
                 del context[key][len(context[key])//2:]

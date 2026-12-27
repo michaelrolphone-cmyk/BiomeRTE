@@ -68,14 +68,69 @@ def _accumulate(run, row):
         run[field] = run.get(field, 0) + 1
 
 
+def _selection_run(previous, run, row):
+    # A rejected choice is evidence about an attempted method, not evidence
+    # that a motor command ran. Generic yields are tracked separately and do
+    # not erase the preceding rejected method or manufacture an action.
+    if row.get("executed") is not False or not isinstance(row.get("action"), str):
+        return previous, run
+    same = run and previous and all(run.get(k) == row.get(k) for k in ("action", "target"))
+    if not same:
+        run = dict(action=row["action"], target=row.get("target"), attempts=0,
+                   statuses={}, firstGoal=row.get("goalId"), firstAt=row.get("at"), spansGoals=False)
+    run["attempts"] += 1
+    status = row.get("status", "unspecified")
+    run["statuses"][status] = run["statuses"].get(status, 0) + 1
+    if run.get("firstGoal") and row.get("goalId") and row["goalId"] != run["firstGoal"]:
+        run["spansGoals"] = True
+    run["lastAt"] = row.get("at")
+    return deepcopy(row), run
+
+
+def _selection_history(mind):
+    previous = deepcopy(mind.get("lastRejectedMotorChoice"))
+    run = deepcopy(mind.get("motorSelectionRun"))
+    if not previous and not run:
+        # Existing deployments may have only a rolling recent goal excerpt.
+        # Recover exactly that surviving evidence without implying that it
+        # represents the entire historic undertaking.
+        goal = mind.get("novaGoal") or {}
+        for original in goal.get("recent", ()):
+            if original.get("operation"):
+                continue
+            row = dict(original, goalId=original.get("goalId") or goal.get("id"))
+            previous, run = _selection_run(previous, run, row)
+        if run:
+            run["priorCoverage"] = "Surviving recent goal excerpt; earlier full receipts remain in the experience journal."
+    return previous, run
+
+
+def record_selection(mind, row):
+    if row.get("executed") is not False or not isinstance(row.get("action"), str):
+        return
+    previous, run = _selection_history(mind)
+    previous, run = _selection_run(previous, run, row)
+    mind["lastRejectedMotorChoice"], mind["motorSelectionRun"] = previous, run
+
+
 def view(mind, device=None):
+    result = {}
     last = deepcopy(mind.get("lastMotorResult"))
-    if not last or not mind.get("motorRun"):
-        return {}
-    join(last, (device or {}).get("lastReceipt"))
-    run = deepcopy(mind["motorRun"])
-    _accumulate(run, last)
-    run["spansGoals"] = run.pop("firstGoal") != (mind.get("novaGoal") or {}).get("id")
-    run["meaning"] = ("Consecutive delegated operations using this action and target, possibly with different inputs. "
-                      "Changes may be incidental. Compare with the desired outcome and current scene.")
-    return dict(method=run, last=last)
+    if last and mind.get("motorRun"):
+        join(last, (device or {}).get("lastReceipt"))
+        run = deepcopy(mind["motorRun"])
+        _accumulate(run, last)
+        run["spansGoals"] = run.pop("firstGoal") != (mind.get("novaGoal") or {}).get("id")
+        run["meaning"] = ("Consecutive delegated operations using this action and target, possibly with different inputs. "
+                          "Changes may be incidental. Compare with the desired outcome and current scene.")
+        result.update(method=run, last=last)
+    rejected, selection = _selection_history(mind)
+    if rejected and selection:
+        selection.pop("firstGoal", None)
+        selection["meaning"] = ("Rejected choices of this action and target across revisions. "
+                                "These are not dispatched operations, movement, contact or achievement. "
+                                "The most recent reason belongs to its recorded source (native constraint or selection report), not proof of contact. Reassess current conditions.")
+        if last:
+            selection["lastDispatchedOperationAt"] = last.get("at")
+        result.update(selectionMethod=selection, lastRejectedChoice=rejected)
+    return result
