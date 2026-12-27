@@ -512,55 +512,97 @@ function hull2(points){
 // spans its convex outer support rather than threading between two limbs.
 // The only correction is unilateral contact for the ring; the hem is open
 // and has no prescribed radius, world-space anchor, or fixed dress pose.
-function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap){
+// Contact support uses the posed physical body and the underlying solver's
+// accepted material envelope, not the postprocessed visibility mesh. The
+// chart is a closed ring; when penetrating, its connected material chooses
+// a consistent exterior sector instead of independently taking opposite
+// nearest exits. Exterior material remains free.
+export function supportOpenRows(sim,p,v,rest,at,rows,width,pelvisY,gap,whole=false){
   const center=(a,r)=>{const q=[0,0,0];for(let c=0;c<width;c++)for(let j=0;j<3;j++)q[j]+=a[at(r,c)+j]/width;return q};
   const centers=Array.from({length:rows},(_,r)=>center(p,r));
   const B=sim.fabric.B,panels=sim.fabric.base,bands=Array.from({length:rows},()=>[]),sides=new Uint8Array(rows);
-  const activeRows=centers.map((c,r)=>c[1]<pelvisY?r:-1).filter(r=>r>=0);
+  const activeRows=centers.map((c,r)=>(whole||c[1]<pelvisY)?r:-1).filter(r=>r>=0);
   if(!activeRows.length)return;
-  const intervals=centers.map((center,r)=>{const above=centers[Math.min(rows-1,r+1)][1],below=centers[Math.max(0,r-1)][1];return [center[1]-Math.max(2,Math.abs(center[1]-below)*.5),center[1]+Math.max(2,Math.abs(above-center[1])*.5)]});
+  const intervals=centers.map((center,r)=>{
+    let lo=Infinity,hi=-Infinity;for(let c=0;c<width;c++){const y=p[at(r,c)+1];lo=Math.min(lo,y);hi=Math.max(hi,y)}
+    const before=centers[Math.max(0,r-1)][1],after=centers[Math.min(rows-1,r+1)][1];
+    return [Math.min(lo,center[1]-Math.abs(center[1]-before)*.5),Math.max(hi,center[1]+Math.abs(after-center[1])*.5)];
+  });
   let offset=0;
-  // Actual posed skin cross section (native units); no invented body radius.
   for(const [it,n] of panels){
     let first=0;
     for(const [label,,count] of it.labels??[]){
       const match=/^(?:Skin|Covered|Pelvic foundation)\.([LR])(?: upper)?$/.exec(label);
       const side=match?.[1]==='L'?1:match?.[1]==='R'?2:0;
-      if(side)for(let i=first;i<first+count;i++){const q=12*(offset+i),y=B[q+1];if(y>pelvisY+4)continue;
-        for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1]){bands[r].push([B[q],B[q+2]]);sides[r]|=side;}
+      const torso=whole&&/^(?:Midriff|Torso foundation)$/.test(label);
+      if(side||torso)for(let i=first;i<first+count;i++){
+        const q=12*(offset+i),y=B[q+1];if(!whole&&y>pelvisY+4)continue;
+        for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1]){
+          bands[r].push([B[q],B[q+2]]);sides[r]|=torso?3:side;
+        }
       }
       first+=count;
     }
     offset+=n;
   }
-  // Preserve clothing layers: lower garments provide a real outer support.
-  for(const it of sim.list)if(it.cloth&&it.o.visible&&!upperPanel(it)&&it.freeWorld){
-    const xyz=it.freeWorld;
-    for(let i=0;i<xyz.length;i+=3){const y=xyz[i+1];if(y>pelvisY+4)continue;
+  // Native particle-driven material, before the exterior render oracle.
+  // Its real outer contour remains a valid layered support.
+  for(const it of sim.list)if(it.cloth&&it.o.visible&&!upperPanel(it)&&it.garmentSupport){
+    const xyz=it.garmentSupport;
+    for(let i=0;i<xyz.length;i+=3){const y=xyz[i+1];if(!whole&&y>pelvisY+4)continue;
       for(const r of activeRows)if(y>=intervals[r][0]&&y<=intervals[r][1])bands[r].push([xyz[i],xyz[i+2]]);
     }
   }
-  for(let r=0;r<rows;r++){
-    if(centers[r][1]>=pelvisY||sides[r]!==3)continue;
+  for(const r of activeRows){
+    if(sides[r]!==3)continue;
     const hull=hull2(bands[r]);if(hull.length<3)continue;
     const x=hull.reduce((a,b)=>a+b[0],0)/hull.length,z=hull.reduce((a,b)=>a+b[1],0)/hull.length;
     const restCenter=center(rest,r);
-    for(let c=0;c<width;c++){
-      const i=at(r,c);let dx=p[i]-x,dz=p[i+2]-z;const old=Math.hypot(dx,dz);let direction=old;
-      if(direction<1e-5){dx=rest[i]-restCenter[0];dz=rest[i+2]-restCenter[2];direction=Math.hypot(dx,dz)}
-      if(!direction)continue;dx/=direction;dz/=direction;
-      let outer=0;
+    const outer=(dx,dz)=>{
+      let d=0;
       for(let j=0;j<hull.length;j++){
         const a=hull[j],b=hull[(j+1)%hull.length],ex=b[0]-a[0],ez=b[1]-a[1],ax=a[0]-x,az=a[1]-z,det=dx*ez-dz*ex;
         if(Math.abs(det)<1e-9)continue;
         const t=(ax*ez-az*ex)/det,u=(ax*dz-az*dx)/det;
-        if(t>=0&&u>=0&&u<=1)outer=Math.max(outer,t);
+        if(t>=0&&u>=0&&u<=1)d=Math.max(d,t);
       }
-      if(old<outer+gap){const d=outer+gap-old;p[i]+=dx*d;p[i+2]+=dz*d;
-        const normal=v[i]*dx+v[i+2]*dz;if(normal<0){v[i]-=normal*dx;v[i+2]-=normal*dz}}
+      return d+gap;
+    };
+    const angles=[],distances=[],inside=[];let sin=0,cos=0;
+    for(let c=0;c<width;c++){
+      const i=at(r,c),dx=p[i]-x,dz=p[i+2]-z,old=Math.hypot(dx,dz);
+      const restAngle=Math.atan2(rest[i+2]-restCenter[2],rest[i]-restCenter[0]);
+      const angle=old?Math.atan2(dz,dx):restAngle;angles.push(restAngle);distances.push(old);
+      inside.push(old<outer(Math.cos(angle),Math.sin(angle)));
+      if(!inside[c]){sin+=Math.sin(angle-restAngle);cos+=Math.cos(angle-restAngle)}
+    }
+    const rotation=Math.atan2(sin,cos);
+    // A segment with clear endpoints may still enter the occupied convex
+    // section. Treat its connected boundary as one contact, not two
+    // unrelated one-sided vertex corrections.
+    for(let c=0;c<width;c++){
+      const next=(c+1)%width,a=at(r,c),b=at(r,next);
+      let intersects=false;
+      // Clip the material edge against the supporting polygon.
+      let lo=0,hi=1;
+      for(let j=0;j<hull.length;j++){
+        const u=hull[j],w=hull[(j+1)%hull.length],ex=w[0]-u[0],ez=w[1]-u[1];
+        const f0=ex*(p[a+2]-u[1])-ez*(p[a]-u[0]),f1=ex*(p[b+2]-u[1])-ez*(p[b]-u[0]);
+        if(f0<0&&f1<0){lo=2;break}
+        if(f0<0)lo=Math.max(lo,f0/(f0-f1));else if(f1<0)hi=Math.min(hi,f0/(f0-f1));
+      }
+      if(lo<hi)intersects=true;
+      if(intersects){inside[c]=inside[next]=true}
+    }
+    for(let c=0;c<width;c++)if(inside[c]){
+      const i=at(r,c),angle=angles[c]+rotation,dx=Math.cos(angle),dz=Math.sin(angle),d=outer(dx,dz);
+      // Do not constrain the cloth to a body point: project material
+      // along the selected nonpenetrating side only while contact occurs.
+      const px=x+dx*Math.max(d,distances[c]),pz=z+dz*Math.max(d,distances[c]);
+      p[i]=px;p[i+2]=pz;
+      const normal=v[i]*dx+v[i+2]*dz;if(normal<0){v[i]-=normal*dx;v[i+2]-=normal*dz}
     }
   }
-
 }
 
 // Implicit spring integration: correction is proportional to displacement
@@ -1160,8 +1202,22 @@ export function garmentBarrier(sim){
     work.frame=frame;
     const prior=work.prior??=new Float32Array(ar.length);
     before.set(ar);
+    if(item.source&&item.freeWorld){
+      if(!item.garmentSupport||item.garmentSupport.length!==ar.length)item.garmentSupport=new Float32Array(ar.length);
+      for(let i=0;i<ar.length;i++)item.garmentSupport[i]=ar[i]/unit;
+    }
     moved.fill(0);
     const seam=item.map?.seams;
+    // Periodic render charts duplicate one physical material vertex.
+    // Apply contact to the coincident pair throughout the solve, rather
+    // than welding two independently projected exits after validation.
+    const partner=item.contactPartners;
+    function weld(i){
+      const other=partner?.[i/3];
+      if(other==null||other<0)return;
+      const j=other*3;ar[j]=ar[i];ar[j+1]=ar[i+1];ar[j+2]=ar[i+2];
+      moved[other]=Math.max(moved[other],moved[i/3]);
+    }
     let touched=false;
     function gap(i){
       return sample(ar[i]*scale+ox,ar[i+1]*scale+oy,ar[i+2]*scale+oz);
@@ -1169,15 +1225,15 @@ export function garmentBarrier(sim){
     function lift(i,h=.92){
       const x=ar[i]*scale+ox,y=ar[i+1]*scale+oy,z=ar[i+2]*scale+oz;
       const d=sample(x,y,z);
-      if(d<=.20)return false;
+      if(d<=.20){weld(i);return false;}
       h=d>1?Math.min(d,3):h;
       const u=sample(x-h,y,z)-sample(x+h,y,z);
       const v=sample(x,y-h,z)-sample(x,y+h,z);
       const w=sample(x,y,z-h)-sample(x,y,z+h);
       const l=Math.sqrt(u*u+v*v+w*w);
-      if(l<1e-4)return false;
+      if(l<1e-4){weld(i);return false;}
       const step=Math.min(2,(d-.12)*1.05)/(scale*l);
-      ar[i]+=u*step;ar[i+1]+=v*step;ar[i+2]+=w*step;
+      ar[i]+=u*step;ar[i+1]+=v*step;ar[i+2]+=w*step;weld(i);
       return true;
     }
     // Some authored garment tubes contain return geometry near opposite
@@ -1196,7 +1252,7 @@ export function garmentBarrier(sim){
         const x=prior[i]+ar[i]-rawPrior[i],y=prior[i+1]+ar[i+1]-rawPrior[i+1],z=prior[i+2]+ar[i+2]-rawPrior[i+2];
         const cachedDepth=sample(x*scale+ox,y*scale+oy,z*scale+oz);
         if((cachedDepth<2.5||cachedDepth<buried*scale*.65)&&Math.hypot(x-ar[i],y-ar[i+1],z-ar[i+2])>.008){
-          ar[i]=x;ar[i+1]=y;ar[i+2]=z;touched=true;moved[k]=1;
+          ar[i]=x;ar[i+1]=y;ar[i+2]=z;touched=true;moved[k]=1;weld(i);
         }
       }
     }
@@ -1233,7 +1289,7 @@ export function garmentBarrier(sim){
       if(atStart>.32){
         if(relative&&atStart<1.5){
           start.toArray(ar,i);
-          touched=true;moved[i/3]=1;
+          touched=true;moved[i/3]=1;weld(i);
         }
         continue;
       }
@@ -1243,7 +1299,7 @@ export function garmentBarrier(sim){
         const t=(j-1)/steps;
         ar[i]=start.x+t*u;ar[i+1]=start.y+t*v;ar[i+2]=start.z+t*w;
         touched=true;
-        moved[i/3]=1;
+        moved[i/3]=1;weld(i);
         break;
       }
     }
@@ -1264,7 +1320,7 @@ export function garmentBarrier(sim){
         for(let h=0;h<3;h++){
           const u=ix[j+h],v=ix[j+(h+1)%3],i=3*u,k=3*v;
           const x=(ar[k]-before[k])-(ar[i]-before[i]),y=(ar[k+1]-before[k+1])-(ar[i+1]-before[i+1]),z=(ar[k+2]-before[k+2])-(ar[i+2]-before[i+2]);
-          if(x*x+y*y+z*z>.0016)continue;
+          // The largest correction jump is not a reason to disconnect a material edge.
           offset[i]+=x;offset[i+1]+=y;offset[i+2]+=z;depth[u]++;
           offset[k]-=x;offset[k+1]-=y;offset[k+2]-=z;depth[v]++;
         }
@@ -1352,6 +1408,7 @@ export function garmentBarrier(sim){
         for(let h=0;h<3;h++){
           const v=ix[j+h],i=3*v;
           changed[v]=edit;
+          if(partner?.[v]>=0)changed[partner[v]]=edit;
           moved[v]=pass+2;
           ar[i]+=probe.x;ar[i+1]+=probe.y;ar[i+2]+=probe.z;
           lift(i);
