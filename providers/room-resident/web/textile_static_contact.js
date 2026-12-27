@@ -100,3 +100,51 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
  }
  return {rows,inside,checked,maxInsideM,uncertain};
 }
+
+// Independent actual geometric triangle crossing audit. A positive
+// thickness proximity is not by itself evidence that material crosses
+// its own centre surface. Distinct sewn layers are tested as geometry;
+// only actual shared endpoints are not counted as a crossing.
+export function staticSelfIntersections(surfaces){
+ const queries=surfaces.map(s=>kinematicTriangleQuery(s)),indices=surfaces.map(s=>new Map(s.faces.map((f,i)=>[f,i])));
+ const groups={},result={proper:0,boundary:0,coplanar:0,pairs:0,groups};
+ const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+ function coplanarOverlap(a,b){
+   const n=edge(a[1],a[0]).cross(edge(a[2],a[0])),length=n.length();if(!length)return false;n.divideScalar(length);
+   const span=Math.max(...a.flatMap(p=>b.map(q=>p.distanceTo(q))));
+   if(b.some(q=>Math.abs(edge(q,a[0]).dot(n))>64*Number.EPSILON*span))return false;
+   const axis=[Math.abs(n.x),Math.abs(n.y),Math.abs(n.z)].indexOf(Math.max(Math.abs(n.x),Math.abs(n.y),Math.abs(n.z)));
+   const project=p=>[p.getComponent((axis+1)%3),p.getComponent((axis+2)%3)];
+   let poly=a.map(project),clip=b.map(project),orientation=Math.sign(cross2(...clip));if(!orientation)return false;
+   for(let i=0;i<3&&poly.length;i++){
+     const x=clip[i],y=clip[(i+1)%3],next=[];
+     for(let j=0;j<poly.length;j++){
+       const p=poly[j],q=poly[(j+1)%poly.length],u=cross2(x,y,p)*orientation,v=cross2(x,y,q)*orientation;
+       if(u>=0)next.push(p);
+       if((u>=0)!==(v>=0)){const t=u/(u-v);next.push([p[0]+t*(q[0]-p[0]),p[1]+t*(q[1]-p[1])]);}
+     }
+     poly=next;
+   }
+   let area=0;for(let i=0;i<poly.length;i++)area+=cross2(poly[0],poly[i],poly[(i+1)%poly.length]);
+   return Math.abs(area)>64*Number.EPSILON*span*span;
+ }
+ for(let i=0;i<surfaces.length;i++)for(let j=i;j<surfaces.length;j++){
+   const a=surfaces[i],b=surfaces[j],query=queries[j],key=a.id+"/"+b.id,group={proper:0,boundary:0,coplanar:0,pairs:0};
+   for(const [k,f] of a.faces.entries()){
+     const p=f.map(v=>a.p[v]),range=box(p);
+     query(range,g=>{
+       if(i===j&&indices[j].get(g)<=k)return;
+       const q=g.map(v=>b.p[v]);if(!range.intersectsBox(box(q)))return;
+       let proper=false,boundary=false;
+       for(const [x,y] of [[p,q],[q,p]])for(let t=0;t<3;t++){
+         const hit=segmentTriangle(x[t],x[(t+1)%3],y);if(!hit)continue;
+         if(hit.bary.every(v=>v>1e-8))proper=true;else boundary=true;
+       }
+       const overlap=!proper&&coplanarOverlap(p,q);
+       if(proper||boundary||overlap){group.pairs++;if(proper)group.proper++;else if(overlap)group.coplanar++;else group.boundary++;}
+     });
+   }
+   if(group.pairs){groups[key]=group;for(const k of ["proper","boundary","coplanar","pairs"])result[k]+=group[k];}
+ }
+ return result;
+}
