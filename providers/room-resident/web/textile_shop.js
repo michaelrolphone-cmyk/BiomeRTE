@@ -1,8 +1,9 @@
 import {immediate,resultOf} from './textile_async.js';
 import * as T from 'three';
 import {V,panel,cut,locate,blend,mass,pack,unpack,area} from './textile_mesh.js';
-import {constraints,binding,stepCloth} from './textile_physics.js';
-import {box,capsule,fingerCapsules,armBarrier,padReading,pinchDepth,fastenerContact,H} from './room_fabric.js';
+import {binding,stepCloth} from './textile_physics.js';
+import {resolveMaterial} from './textile_presets.js';
+import {box,capsule,fingerCapsules,armBarrier,padReading,pinchDepth,openedPinch,fastenerContact,H} from './room_fabric.js';
 
 const up=V(0,1,0);
 export const local=(t,x,y,z)=>V(x,y,z).applyAxisAngle(up,t.yaw).add(V(...t.p));
@@ -236,7 +237,11 @@ export class Workshop{
  *stepSteps(pose,environment,command,progress,op,solve=stepCloth){
    // The solver journals numeric buffers. Keep the corresponding tool
    // and ownership changes atomic, including a cut earlier in this tick.
-   const saved={...this,tools:this.tools.map(t=>({...t})),events:this.events.slice(),
+   // The first failed solve can introduce operation fields that were
+   // absent on entry. Explicitly restore their initial undefined values.
+   const saved={...this,op:this.op,changed:this.changed,done:this.done,lastReading:this.lastReading,
+     peak:this.peak,initialYaw:this.initialYaw,padAngle:this.padAngle,source:this.source,
+     tools:this.tools.map(t=>({...t})),events:this.events.slice(),
      seams:this.seams.map(s=>({...s,a:{...s.a},b:{...s.b}})),
      holds:Object.fromEntries(Object.entries(this.holds).map(([k,h])=>[k,{...h}])),
      viewer:this.viewer&&{...this.viewer}};
@@ -249,12 +254,17 @@ export class Workshop{
        pieces:this.meshes.map(m=>({id:m.id,faces:m.faces.length,tension:m.tension,contacts:m.contacts}))});
      return true;
    }catch(error){
-     if(!(error instanceof RangeError&&error.detail))throw error;
      Object.assign(this,saved);
-     for(const [m,anchor,article] of fit){m.anchor=anchor;m.article=article;}
+     // The next pose is not contiguous with the last accepted interval.
+     this.lastPads=this.anchorGoals=null;
+     for(const [m,anchor,article] of fit){
+       if(anchor===undefined)delete m.anchor;else m.anchor=anchor;
+       if(article===undefined)delete m.article;else m.article=article;
+     }
+     if(!(error instanceof RangeError&&error.detail))throw error;
      this.seq++;
      this.record('integration rejected',error.detail);
-     this.observation={op,touches:{},effect:false,complete:!!command,failed:true,
+     this.observation={op,touches:{},effect:false,complete:!!command&&progress>=.997,failed:true,
        integration:{accepted:false,reason:error.message,...error.detail}};
      this.trace?.({kind:'rejected',seq:this.seq,...error.detail});
      return false;
@@ -290,9 +300,9 @@ export class Workshop{
      // progress gate would misclassify the opening as accidental slip.
      const release=cmd?.action==='release_textile'&&cmd.id===r.id&&cmd.hand===side&&!this.done;
      const last=this.point(r),radius=this.gripRadius(r.id);
-     const prior=acquired?pads:read(this.lastPads?.[side])??pads;
-     const depth=pinchDepth(prior,last,radius);
-     const opened=release&&pads&&last&&pads.at.distanceTo(last)<pads.radius+radius&&pads.gap>r.gap+.002;
+     const prior=acquired?pads:read(this.lastPads?.[side]);
+     const depth=pinchDepth(prior??pads,last,radius);
+     const opened=release&&openedPinch(prior,pads,last,radius,r.gap,r.at);
      let lost=!depth||!pads||pads.gap>=2*(pads.radius+radius)||
        // A rigid tool should still be inside the closing hand. A stale
        // offset cannot drag a detached tool back to a measured palm.
@@ -350,8 +360,8 @@ export class Workshop{
      }else{
        // Assumed pad stiffness (N/m). Losing opposed contact removes
        // traction even if the action planner still wants to hold.
-       const shell=constraints(this.piece(r.id)),indent=Math.min(2*depth,2*(pads.radius+radius)-pads.gap);
-       const capacityN=2*shell.r.staticFriction*180*indent;
+       const {response}=resolveMaterial(this.piece(r.id).material),indent=Math.min(2*depth,2*(pads.radius+radius)-pads.gap);
+       const capacityN=2*response.staticFriction*180*indent;
        handles.push({...r,origin,goal,side,capacityN});
      }
    }
@@ -374,7 +384,12 @@ export class Workshop{
      }
      if(t.kind==='machine'&&t.feedLeft>0){
        const advance=Math.min(t.feedLeft,t.pitch*.35),dir=V(0,0,-advance).applyAxisAngle(up,t.yaw);
-       for(const a of nearLayers(this.meshes,local(t,0,.01,0),.016))handles.push({...a,goal:V(...a.near).add(dir)});
+       for(const a of nearLayers(this.meshes,local(t,0,.01,0),.016)){
+         // The feed dogs drive the actual starting witness. A goal alone
+         // would count the initial extension as stored elastic energy.
+         const origin=V(...a.near);
+         handles.push({...a,origin,goal:origin.clone().add(dir)});
+       }
        t.feedLeft-=advance;
      }
      shapes.push(...toolShapes(t,previous.get(t)));
@@ -423,6 +438,8 @@ export class Workshop{
      }
    }
    const integration=yield* resultOf(solve(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace}));
+   if(integration?.accepted===false)
+     throw Object.assign(new RangeError(integration.reason??'Rejected cloth step'),{detail:integration});
    this.anchorGoals=anchorGoals;
    this.seams=this.seams.filter(s=>{
      if(!(s.forceEstimateN>s.strengthN))return true;

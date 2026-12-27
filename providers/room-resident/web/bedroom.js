@@ -1293,6 +1293,11 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       bedding.traverseVisible(visit);
       textiles.layer.traverseVisible(visit);
     },
+    padFeedback(state){
+      // A yielded transaction can already have speculative holds and a
+      // new sequence, while observation still refers to the old solve.
+      if(!writing)return measuredPadFeedback(textiles.shop,state);
+    },
     readings(){
       if(writing)return [];
       const sheet=quiltPhysics.sheet,shop=textiles.shop;
@@ -1496,4 +1501,23 @@ function buildRing(parent,{part,cylinder,box,brass,pack}){
     diffuser.emissive.copy(beam.color);
     diffuser.emissiveIntensity=2.8*power;
   };
+}
+
+// Read the same accepted solve as the body report. The durable workshop
+// packet is throttled and can otherwise lag the hand by several frames.
+export function measuredPadFeedback(shop,state) {
+  const obs=shop?.observation;
+  if(!obs||obs.failed||obs.integration?.accepted===false||
+     shop.epoch!==state.textiles?.epoch||obs.op!==(state.actionId||''))return;
+  const readings={};
+  for(const side of ['left','right']){
+    const touch=obs.touches?.[side],hold=shop.holds?.[side];
+    const event=shop.events?.find(e=>e.seq===shop.seq&&e.hand===side&&
+      (e.kind==='lost contact'||e.kind==='released'));
+    if(!touch&&!event)continue;
+    const id=touch?.id??event.id;
+    readings[side]={id,held:hold?.id===id,lost:touch?.lost===true||event?.kind==='lost contact',
+      gap:touch?.gap??event?.gapM,slipM:touch?.slipM};
+  }
+  return {op:obs.op,epoch:shop.epoch,sequence:shop.seq,readings};
 }

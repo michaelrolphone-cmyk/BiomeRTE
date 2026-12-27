@@ -13,7 +13,16 @@ const digits=['Index','Middle','Ring','Little'];
 // two columns are measured centres of index and opposing thumb in the left
 // wrist frame, mm. The renderer interpolates between calibration samples.
 // Aperture is the projected opening perpendicular to the finger row.
+// Extra measurements from the enrolled digit editor (tests/pad-profile.mjs).
+// The full 3-D gap at the narrowest aperture is 14.200 mm before hand
+// and body scaling. Both probes can then compress against one thin layer.
+// Keep the original lower bound for rigid tools and non-textile gestures.
+const thinAperture=13.670;
 const calibration=[
+  [thinAperture,[20,61,31,40,36],[-41.110,-71.716,24.894],[-27.569,-73.593,28.734]],
+  [14.485,[22,60,31,38,32],[-41.589,-70.822,24.845],[-27.342,-73.439,29.931]],
+  [16.207,[25,57,29,36,28],[-43.112,-70.745,24.841],[-27.116,-73.349,31.141]],
+  [17.530,[27,55,27,34,24],[-44.244,-70.841,24.846],[-26.890,-73.322,32.360]],
   [20,[31,53,24,32,17],[-46,-70,25],[-27,-73,34]],
   [24,[20,40,15,27,15],[-45,-89,26],[-26,-74,36]],
   [31,[15,30,13,20,10],[-41,-100,26],[-25,-74,38]],
@@ -21,8 +30,8 @@ const calibration=[
   [49,[0,0,0,0,0],[-12,-123,28],[-23,-75,43]],
   [53,[-4,-8,-4,-15,-5],[-2,-124,28],[-21,-76,46]]
 ];
-function profile(gap,s,handScale=1){
-  const width=clamp(1000*gap/handScale,20,53);
+function profile(gap,s,handScale=1,cloth=false){
+  const width=clamp(1000*gap/handScale,cloth?thinAperture:20,53);
   const i=Math.max(1,calibration.findIndex(p=>p[0]>=width));
   const a=calibration[i-1],b=calibration[i],f=(width-a[0])/(b[0]-a[0]);
   const mix=j=>a[j].map((x,n)=>lerp(x,b[j][n],f));
@@ -50,7 +59,16 @@ export function fitHands(state,local,inverse,handScale=1){
     const target=local(...hand.thumb), index=local(...hand.fingers[0]);
     const row=index.clone().sub(local(...hand.fingers[3])).normalize();
     const phone=state.grip.id==='phone';
-    const pose=profile(phone ? .053*handScale : Math.abs(target.clone().sub(index).dot(axis)),s,handScale);
+    const cloth=hand.materialThicknessM>0;
+    let gap=Math.abs(target.clone().sub(index).dot(axis));
+    if(cloth){
+      // Only adjust the commanded jaw aperture. Keep global object size
+      // independent of the resident's hand scale. A hold still requires
+      // both actual, solved surfaces against the current material point.
+      const thickness=local(hand.materialThicknessM,0,0).distanceTo(local(0,0,0));
+      gap=lerp(gap,Math.min(gap,thinAperture*.001*handScale+thickness),hand.close);
+    }
+    const pose=profile(phone ? .053*handScale : gap,s,handScale,cloth);
     // Use the measured support-hand reference once the case starts to roll.
     // Orient the hand from the line of opposition and the ordered finger row.
     const localRow=v(.004*s,-.014,.055);
@@ -63,7 +81,11 @@ export function fitHands(state,local,inverse,handScale=1){
     const opposing=pose.thumb.clone().sub(pose.index);
     if(!phone){opposing.z=0;localRow.set(0,0,1)}
     const rotation=basis(axis,row).multiply(basis(opposing,localRow).invert());
-    const pads=pose.thumb.clone().lerp(pose.index,.5).applyQuaternion(rotation);
+    // The contact centre lies halfway between the opposing surfaces,
+    // displaced toward the smaller index probe. Radii are in the same
+    // unscaled wrist frame as the calibration samples.
+    const bias=cloth?(8.632-6.989)*.001*handScale/(2*pose.thumb.distanceTo(pose.index)):0;
+    const pads=pose.thumb.clone().lerp(pose.index,.5+bias).applyQuaternion(rotation);
     const wrist=target.clone().lerp(index,.5).sub(pads);
     const [a,b,c,d,e]=pose.angles;
     const angles={Thumb:[d,e]};

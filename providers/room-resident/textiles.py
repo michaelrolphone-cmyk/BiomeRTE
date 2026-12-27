@@ -223,6 +223,9 @@ def apply_sample(p,a=None):
                 change=row['center'][i]+d*half-row['thumb'][i]
                 row['thumb'][i]+=change
                 for finger in row['fingers']:finger[i]-=change
+        else:
+            panel=lookup(q['pieces'],target)
+            if panel:row['materialThicknessM']=panel['material']['thickness']
         hands.append(row)
     if hands:
         grip=p.setdefault('grip',dict(id='textiles',held=1,pitch=0,hands=[]))
@@ -254,9 +257,16 @@ def wardrobe(stock):
 
 SEAM_FIELDS = ('stiffnessNPerM','strengthN','forceEstimateN','spacingM','threadSlackM')
 
+def rejected(obs):
+    return obs.get('failed') is True or obs.get('integration',{}).get('accepted') is False
+
 def feedback(q):
     """Latest confirmed solver sample. Never substitute the intended grip or destination."""
     obs=q['observation']
+    if rejected(obs):
+        # The restored positions are still authoritative. Their previous
+        # reactions and tactile events are not measurements of this step.
+        return dict(sequence=q['seq'],accepted=False,touches={},reading=None,panels={},seamMechanics={},joins={})
     return dict(sequence=q['seq'],touches=obs.get('touches',{}),reading=obs.get('reading'),
                 panels={m['id']:dict(tension=m.get('tension'),contacts=m.get('contacts',{}),
                     contactEstimate=m.get('contactEstimate')) for m in q['pieces']},
@@ -445,6 +455,8 @@ def receive(world,packet):
         import physical_state
         if not physical_state.capture(s,a,packet):return False
         cmd=a.get('textileOperation')
+        if rejected(obs):
+            obs=q['observation']=dict(obs,effect=False,reading=None,touches={})
         if cmd and obs.get('complete') is True and not a.get('fabricReceipt'):
             hand=cmd['hand'];key=cmd['id'];grip=q['holds'].get(hand);op=cmd['action']
             held=grip and grip['id']==key
@@ -464,7 +476,8 @@ def receive(world,packet):
                     ok=ok and held and not anchor and not any(
                         item['worn'] and key in item['pieces'] for item in wardrobe(q).values())
             else:ok=ok and held and bool(obs['reading']['opposed'])
-            a['fabricReceipt']=dict(ok=bool(ok),outcome=(events[-1]['kind'] if events else op) if ok else 'no measured effect',
+            a['fabricReceipt']=dict(ok=bool(ok),outcome=(events[-1]['kind'] if events else op) if ok else
+                                      ('integration-rejected' if rejected(obs) else 'no measured effect'),
                                       contactDiagnostic=dict(reading=obs.get('reading'),events=events))
         s['textiles']={k:q[k] for k in ('epoch','serial','seq','pieces','seams','events','observation','holds','tools')}
         return True

@@ -65,7 +65,11 @@ export function padReading(pair,native=false){
  const thumbRadius=pair.thumbRadiusM??fallback,indexRadius=pair.indexRadiusM??fallback;
  if(![thumbRadius,indexRadius].every(v=>Number.isFinite(v)&&v>0))return;
  const radius=(thumbRadius+indexRadius)/2;
- return {a,b,gap,radius,thumbRadius,indexRadius,at:a.clone().lerp(b,.5)};
+ // Midpoint of the opposing *surfaces*, in the same frame used for
+ // garment contact. With unequal tips the centre midpoint can be beyond
+ // the smaller pad's reach even when the cloth is held between the two.
+ const at=a.clone().lerp(b,gap?clamp(.5+(thumbRadius-indexRadius)/(2*gap)):.5);
+ return {a,b,gap,radius,thumbRadius,indexRadius,at};
 }
 export function pinchDepth(pads,point,halfThickness){
  if(!pads||!point||!(pads.gap>0))return 0;
@@ -74,6 +78,24 @@ export function pinchDepth(pads,point,halfThickness){
  if(!(along>0&&along<gap*gap))return 0;
  return Math.max(0,Math.min(thumbRadius+halfThickness-a.distanceTo(point),
                             indexRadius+halfThickness-b.distanceTo(point)));
+}
+// An intentional opening can unload a thin sheet in less than 2 mm.
+// Require a supported prior sample and actual opening at the material
+// point. Lateral slip without opening is still contact loss.
+export function openedPinch(prior,pads,point,halfThickness,heldGap,savedAt){
+ if(!pads||!point)return false;
+ const reach=pads.radius+halfThickness;
+ if(!(pads.at.distanceTo(point)<reach&&pads.gap>(prior?.gap??heldGap)))return false;
+ if(prior){
+   if(!pinchDepth(prior,point,halfThickness))return false;
+ }else{
+   // Restored workshop holds have a measured centre and closed gap, but
+   // no previous probe pair. Only compare gaps at the same material point.
+   // Never reconstruct fingers or feed this comparison into a sweep.
+   if(!(heldGap>0&&heldGap<2*reach&&savedAt&&point.distanceTo(V(...savedAt))<reach))return false;
+   if(pads.gap<2*reach&&!pinchDepth(pads,point,halfThickness))return false;
+ }
+ return pads.gap>heldGap+.002||pads.gap>=2*reach;
 }
 export function interpolatePose(previous,next,t){
  if(!previous||!next||t>=1)return next;
@@ -248,7 +270,7 @@ export class Sheet {
    // moves an off-grid grip when loading a folded save.
    const bind=(grip,goal,capacityN)=>{
      const {w}=grip;
-     handles.push({id:this.id,owner:grip,origin:grip.lastGoal,
+     handles.push({id:this.id,owner:grip,origin:grip.lastGoal??blend(this.p,w),
        binding:{f:w.map(a=>a[0]),w:w.map(a=>a[1])},goal,capacityN});
    };
    if(this.grip&&hand)bind(this.grip,hand.clone().add(this.grip.offset),this.grip.capacityN);
@@ -916,7 +938,8 @@ export function quiltController(pivot,catalog,items){
      ...(cloth.grip&&{gripOffset:cloth.grip.offset.toArray(),
        support:{...pads?.[gripHand],point:cloth.at(cloth.grip.uv).toArray()}}),
      contacts:Object.fromEntries(Object.entries(cloth.contacts).map(([k,ns])=>[k,ns.size])),
-     operationId:id||'',revision,seq:++seq,outcome,hand:hand?.toArray()||null,
+     operationId:id||'',revision,seq:++seq,hand:hand?.toArray()||null,
+     outcome:cloth.integration?.accepted===false&&(cloth.grip||current.state.fabricOperation)?'integration-rejected':outcome,
      physicalEpoch:current.state.physicalEpoch,physicalFrame,
      viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=REST_STEPS,
      ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
@@ -1076,12 +1099,13 @@ export function quiltController(pivot,catalog,items){
      // pull an entire render frame on the first fixed substep.
      const final=step+1===count;
      const before=cloth.grip&&{...cloth.grip},beforeSide=gripHand;
+     const priorAttempt=attempt,priorOutcome=outcome;
      const pads=final?fingers:read(interpolatePose(previousPads?.[side],pose.pads?.[side],(step+1)/count));
      if(cloth.grip){
        const at=cloth.at(cloth.grip.uv);
        const depth=pinchDepth(prior,at,half);
        const opening=action==='release_fabric'||action==='carry_fabric'&&suppliedT>=.85;
-       if(depth&&opening&&pads&&pads.gap>cloth.grip.gap+.002&&pads.at.distanceTo(at)<pads.radius+half){
+       if(opening&&openedPinch(prior,pads,at,half,cloth.grip.gap)){
          cloth.grip=null;gripHand=null;attempt=true;
          outcome=action==='release_fabric'?'released':reached?'carried':'out-of-reach';
        }else if(!depth||!pads||pads.gap>=2*(pads.radius+half)||armBarrier(pose.joints,side,pads.at,shapes))lose();
@@ -1105,7 +1129,9 @@ export function quiltController(pivot,catalog,items){
        // This substep did not establish, release or slip any grip. Restore
        // the last accepted constraint, then remeasure before the next solve.
        cloth.grip=before;gripHand=beforeSide;
-       if(cloth.grip||cmd){outcome='integration-rejected';attempt=true;}
+       // Publish this failure without consuming a future grasp attempt.
+       // A later accepted interval must establish its own contact.
+       attempt=priorAttempt;outcome=priorOutcome;
        resting=0;break;
      }
      materialClock.acceptedSteps++;

@@ -70,7 +70,15 @@ def sample(p,cmd,progress):
 def apply_sample(p,a=None):
     cmd=(a or {}).get('fabricOperation');hold=p.get('fabricHold')
     if cmd:
-        p['fabricOperation']=cmd;sample(p,cmd,p['progress'])
+        p['fabricOperation']=cmd
+        # Keep the planned point in the operation for diagnostics. While
+        # reaching, aim the existing IK at the latest material measurement.
+        # Once held, following the material would conceal a slipping grip.
+        q=p.get('quiltSurface')
+        if (cmd['action']=='grasp_fabric' and not hold and q
+                and q.get('mechanics',{}).get('accepted') is True):
+            cmd=dict(cmd,goal=surface_point(p,cmd['uv']))
+        sample(p,cmd,p['progress'])
     elif hold and not p.get('grip'):
         at=hold['handPosition'];sample(p,dict(action='held',hand=hold['hand'],start=at,goal=at),1)
 def valid_material_clock(clock):
