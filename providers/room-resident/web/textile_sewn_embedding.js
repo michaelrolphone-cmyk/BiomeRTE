@@ -209,6 +209,23 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
      return Math.hypot(q.x,q.z)-Math.hypot(r.x,r.z);
    });
  });
+ // Each physical ring carries its own intrinsic circumferential edge
+ // lengths. Transport the branch angle increments using these actual
+ // material ratios so a locally narrow authored span is not stretched
+ // to the width of a different row. Positive intervals retain winding.
+ const rowAngles=charts.map((ch,side)=>{
+   const a=angles[side],ref=row(ch,ch.p,split),sign=Math.sign(Math.atan2(Math.sin(a[1]-a[0]),Math.cos(a[1]-a[0]))),
+      deltas=a.map((v,i)=>sign*Math.atan2(Math.sin(a[(i+1)%a.length]-v),Math.cos(a[(i+1)%a.length]-v)));
+   if(deltas.some(d=>!(d>0)))return Array.from({length:split},()=>a);
+   const edges=ref.map((v,i)=>v.distanceTo(ref[(i+1)%ref.length]));
+   return Array.from({length:split},(_,r)=>{
+     const points=row(ch,ch.p,r),lengths=points.map((v,i)=>v.distanceTo(points[(i+1)%points.length])),
+       weights=deltas.map((d,i)=>edges[i]>0?d*lengths[i]/edges[i]:d),
+       total=weights.reduce((x,y)=>x+y,0);
+     if(!(total>0)||weights.some(w=>!(w>0)))return a;
+     let t=a[0];return weights.map(w=>{const v=t;t+=sign*w*2*Math.PI/total;return v;});
+   });
+ });
  const radialAddress=[new Map(),new Map()];
  for(let r=0;r<split;r++){
    const {y,centers:c,separator}=frames[r],supports=[slabHull(r,0),slabHull(r,1)];
@@ -216,8 +233,8 @@ export function embedPairedSewnCharts(pair,dense,support,wholeBody,body,clearanc
    for(let side=0;side<2;side++){
      const ch=charts[side],source=row(ch,dense[side],r),center=centres[side][r],toward=axis.clone().multiplyScalar(side?-1:1);
      for(let i=0;i<source.length;i++){
-       const angle=angles[side][i],d=V(Math.cos(angle),0,Math.sin(angle)),delta=source[i].clone().sub(center);delta.y=0;
-       const prev=angles[side][(i+source.length-1)%source.length],next=angles[side][(i+1)%source.length],gap=clearance+layerDepth(side,y,r);
+       const angle=rowAngles[side][r][i],d=V(Math.cos(angle),0,Math.sin(angle)),delta=source[i].clone().sub(center);delta.y=0;
+       const prev=rowAngles[side][r][(i+source.length-1)%source.length],next=rowAngles[side][r][(i+1)%source.length],gap=clearance+layerDepth(side,y,r);
        const needed=Math.max(radius(supports[side],c[side],d)+gap,circumscribedRadius(supports[side],c[side],d,V(Math.cos(prev),0,Math.sin(prev)),gap),circumscribedRadius(supports[side],c[side],d,V(Math.cos(next),0,Math.sin(next)),gap)),fraction=(centres[side][r].y-centres[side][0].y)/(centres[side][split].y-centres[side][0].y),
          desired=Math.max(needed,delta.length()+branchRadial[side][i]*fraction);let length=desired,limit=Infinity;
        if(d.dot(toward)>0){
