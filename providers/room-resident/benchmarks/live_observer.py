@@ -133,10 +133,14 @@ def main():
     options = argparse.ArgumentParser()
     options.add_argument('--lens', choices=['room','follow'], default='room')
     options.add_argument('--seconds', type=int, default=16)
+    options.add_argument('--warmup-seconds', type=int, default=72,
+                         help='Allow extra time for first wear and receiver startup without altering the measured interval')
     options.add_argument('--baseline', action='store_true')
     options.add_argument('--jpeg', action='store_true')
     options.add_argument('--snapshot',type=Path,help='Reuse a private, sanitized fixture or create it on first read')
     args = options.parse_args()
+    if args.warmup_seconds <= 0 or args.seconds <= 0:
+        options.error('Both intervals must be positive')
     data = Path.home()/'.local/share/biome-room/data'
     token = (data/'owner.token').read_text().strip()
 
@@ -282,7 +286,8 @@ def main():
         resident.world.s['roomRevision']=state['roomRevision']
         view=resident.viewer('e'*32)
         view.observe(camera,wait=True)
-        view.observer_until=time.monotonic()+120+args.seconds
+        # Retain the original 48-second margin on this disposable viewer.
+        view.observer_until=time.monotonic()+args.warmup_seconds+48+args.seconds
         camera=view.observer
         threading.Thread(target=server.serve_forever,daemon=True).start()
         exe=os.environ.get('CHROME') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -295,12 +300,14 @@ def main():
               f'http://127.0.0.1:{server.server_port}/'+path],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         process=launch('simulation',nonce+'#render=replay')
         viewer=None
+        launch_s=None
         try:
-            until=start+72
+            until=start+args.warmup_seconds
             since=None
             while time.monotonic()<until and process.poll() is None:
                 time.sleep(.25)
                 if not jpeg_only and not viewer and any(x.get('draws',0)>=5 for _,x in reports['observer']):
+                    launch_s=time.monotonic()-start
                     viewer=launch('viewer','watch/'+nonce)
                 if args.baseline:
                     ready=len(packets['/api/observer'])>=5
@@ -324,6 +331,9 @@ def main():
             server.shutdown()
             resident.world.db.close()
     print('reference',args.baseline,'lens',args.lens,'action',state.get('action'),'host',os.getloadavg())
+    print('warmup',json.dumps(dict(limitS=args.warmup_seconds,
+        viewerLaunchS=launch_s,readyS=since-start if since is not None else None,
+        receiverSamples=len(reports['receiver']),observerSamples=len(reports['observer']))))
     print('video uploads',len(packets['avc'])+len(packets['native']))
     print('errors',errors,'dimensions',dimensions,'sensing',probes,'signals',signals)
     for role,samples in reports.items():
