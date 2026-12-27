@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
+import {observerOrbitDrag} from '../web/observer_scene.js';
 import {observerCutaway} from '../web/room_fabric.js';
 
 // Run the viewer loop itself with deterministic HTTP, timer and decode events.
@@ -11,10 +12,12 @@ const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
 const loop=src.slice(src.indexOf('function sceneStatus('),src.indexOf('function clearScreen()'));
 function player(){
   const img={removeAttribute(){this.src=null}}, status={}, view={},capture={},camera={dataset:{view:'follow'},classList:{toggle(){}}};
-  const world=Object.assign(new EventTarget(),{clientWidth:400,clientHeight:680,hidden:false});
+  const world=Object.assign(new EventTarget(),{clientWidth:400,clientHeight:680,hidden:false,
+    setPointerCapture(id){this.captured=id;},
+    getBoundingClientRect(){return {width:this.clientWidth,height:this.clientHeight};}});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
-  const ctx={crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+  const ctx={observerOrbitDrag,crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
     $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world,'#view-capture':capture})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
@@ -30,7 +33,7 @@ function player(){
     else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true,...extra})});
     await new Promise(resolve=>setImmediate(resolve));
   }
-  return {img,ctx,status,feed,camera,revoked,gaps,controls:()=>request.controls,expire:()=>timer(),
+  return {img,world,ctx,status,feed,camera,revoked,gaps,controls:()=>request.controls,expire:()=>timer(),
     hide:()=>{ctx.document.hidden=true;listener()}};
 }
 test('normal wait and brief connection gaps keep an authorized image until replacement',async()=>{
@@ -189,22 +192,30 @@ test('only repeated valid same-camera reads can authorize a labelled still acros
 });
 
 test('two fingers translate the view while pinching; a right drag pans without orbiting',async()=>{
-  const p=player();p.img.clientWidth=400;p.img.clientHeight=680;p.img.setPointerCapture=()=>{};
-  const event=(id,x,y,button=0)=>({pointerId:id,clientX:x,clientY:y,button,currentTarget:p.img,preventDefault(){}});
+  const p=player();
+  const move=e=>p.world.dispatchEvent(Object.assign(new Event('pointermove'),e));
+  const up=e=>p.world.dispatchEvent(Object.assign(new Event('pointerup'),e));
+  const event=(id,x,y,button=0)=>({pointerId:id,clientX:x,clientY:y,button,preventDefault(){}});
   p.img.onpointerdown(event(1,100,200));p.img.onpointerdown(event(2,200,200));
-  p.img.onpointermove(event(1,140,240));p.img.onpointermove(event(2,240,240));
+  assert.equal(p.world.captured,2);
+  move(event(1,140,240));move(event(2,240,240));
   await p.feed('wait');
   assert.ok(Math.abs(p.controls().panX+.1)<1e-9);
   assert.ok(Math.abs(p.controls().panY-40/680)<1e-9);
   assert.ok(Math.abs(p.controls().zoom-1)<1e-9);
-  p.img.onpointerup(event(1,140,240));p.img.onpointerup(event(2,240,240));
-  p.img.onpointerdown(event(3,100,200,2));p.img.onpointermove(event(3,140,200,2));
+  up(event(1,140,240));up(event(2,240,240));
+  p.img.onpointerdown(event(3,100,200,2));move(event(3,140,200,2));
   await p.feed('wait');
   assert.ok(Math.abs(p.controls().panX+.2)<1e-9);
   assert.equal(p.controls().yaw,0);
-  p.img.onpointerup(event(3,140,200,2));
-  p.img.onpointerdown(event(4,150,100));p.img.onpointermove(event(4,150,670));
-  await p.feed('wait');assert.ok(p.controls().pitch>1.5,'can tilt upwards beyond old cap');
+  up(event(3,140,200,2));
+  p.img.onpointerdown(event(4,150,100));move(event(4,150,670));
+  await p.feed('wait');
+  const maxElevation=Math.atan2(Math.hypot(.67,7.12*680/400),1.8)-.012;
+  assert.ok(Math.abs(p.controls().pitch-maxElevation)<1e-9,'stops at the geometric pole');
+  move(event(4,150,669));
+  await p.feed('wait');
+  assert.ok(Math.abs(p.controls().pitch-(maxElevation-Math.PI/680))<1e-9,'reverses on the first pixel');
 });
 
 test('observer camera pan translates camera and target together',()=>{

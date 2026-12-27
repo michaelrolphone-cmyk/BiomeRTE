@@ -1,9 +1,36 @@
 # Authored article qualification
 
-The quilt and wardrobe keep their deployed owners. The detached quilt can now
-enter the existing Workshop representation for controlled tests. The catalogue
-still uses native wardrobe fitting. Enrolled testing and a reversible transfer
-of render ownership remain open.
+## Live quilt migration
+
+The current source renderer advances the quilt with the same triangular shell and integration transaction as loose panels. Its four-node material grip, signed rest curvature and trim bindings remain intact. The original catalogue lists 1.83 kg for rigid handling. The shell integrates the assumed 0.55 kg/m² over the actual reference surface, giving 2.131654 kg. Neither value is a measurement. See [Room fabric](ROOM_FABRIC.md) for restart and support assumptions.
+
+The comparison uses a cold authored grid, the catalogue supports and 45 intervals of 1/45 s on Linux with Node 24.24. The pull raises a four-node grip by 12 mm per interval for 15 intervals and releases it for the remaining 30. This is a prescribed material handle with no traction cap. It does not measure the articulated hand. Times are single runs under variable concurrent load. Each solver uses its own environment. Both use the candidate collision bounds for vertex overlap and the common shell for energy. The former grid has no branch memory, so its strain energy is evaluated with zero history. The overlap check misses face interiors, self-contact and the visible trim.
+
+| One second | Gold 9853180 drape | Shared drape | Gold 9853180 pull | Shared pull |
+| --- | ---: | ---: | ---: | ---: |
+| Peak support overlap, mm | 25 | <0.001 | 25 | <0.001 |
+| Peak axial extension | 174.76% | 17.05% | 175.18% | 32.62% |
+| Peak bending energy, mJ | 6.725 | 2.340 | 7.396 | 4.015 |
+| Final membrane energy, J | 562.221 | 0.0484 | 579.221 | 0.1362 |
+| Maximum grip error, mm | — | — | 2.00 | 6.67 |
+| Median interval, ms | 20.3 | 685.8 | 29.5 | 458.1 |
+| p95 interval, ms | 48.1 | 2419.1 | 64.5 | 7859.2 |
+
+The initial support correction moved a vertex at most 19.869 mm and added 0.029344 J before the first dynamic step. The subsequent drape had zero summed positive work residual. The pull reached 175.52 mm versus 178.10 mm previously and left 0.026605 J of unresolved work. Its 541 substeps and 609 bisection retries make interactive throughput a significant open issue. Neither run met the twelve-step sleep criterion by one second. Extending the shared drape to 120 intervals (2.667 s) left 9.06 μJ kinetic energy and still missed that criterion. These results do not qualify physical equilibrium or material fidelity.
+
+Run the comparison from the candidate provider directory. Set `GOLD` to the provider directory in a separate checkout of 9853180 with its dependencies installed.
+
+```sh
+node benchmarks/unified_quilt.mjs 45 "$GOLD"
+node benchmarks/unified_quilt.mjs 45
+node benchmarks/unified_quilt.mjs 45 "$GOLD" pull
+node benchmarks/unified_quilt.mjs 45 . pull
+node benchmarks/unified_quilt.mjs 120
+```
+
+## Historical detached experiments before the live migration
+
+The following results describe the earlier compatibility solver and support geometry. Direct cutting of the live authored trim still requires a topology-aware rendering handoff.
 
 ## Quilt
 
