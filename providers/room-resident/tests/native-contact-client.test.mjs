@@ -8,7 +8,8 @@ test('native contact packet is exact canonical lower-triangle and numeric receip
  assert.deepEqual([packet.getInt32(24,true),packet.getInt32(28,true),packet.getFloat64(32,true)],[1,0,-1]);
  const response=new ArrayBuffer(64),data=new DataView(response);data.setUint32(0,2,true);data.setFloat64(48,2/3,true);data.setFloat64(56,1/3,true);
  assert.deepEqual([...contactReceipt(response,2).solution],[2/3,1/3]);
- const solver=nativeContactSolver(async()=>new Response(response));assert.deepEqual([...(await solver(A,rhs)).solution],[2/3,1/3]);
+ const evidence=[];const solver=nativeContactSolver(async()=>new Response(response),e=>evidence.push(e));assert.deepEqual([...(await solver(A,rhs)).solution],[2/3,1/3]);
+ assert.equal(evidence[0].bytes,72);assert.ok(evidence[0].totalMs>=evidence[0].packingMs);
  assert.equal(await nativeContactSolver(async()=>new Response('',{status:503}))(A,rhs),null);
  const failed=new ArrayBuffer(48),bad=new DataView(failed);bad.setUint32(0,2,true);bad.setInt32(4,-1,true);
  await assert.rejects(nativeContactSolver(async()=>new Response(failed))(A,rhs),/factorization failed/);

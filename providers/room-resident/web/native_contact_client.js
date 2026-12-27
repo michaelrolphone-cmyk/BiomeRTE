@@ -26,13 +26,15 @@ export function contactReceipt(buffer,n){
  for(let i=0;i<n;i++){solution[i]=data.getFloat64(48+8*i,true);if(!Number.isFinite(solution[i]))throw Error('Nonfinite native sparse contact solution');}
  return {solution,receipt};
 }
-export function nativeContactSolver(request){
+export function nativeContactSolver(request,observe){
  return async (matrix,rhs)=>{
-   const packet=contactPacket(matrix,rhs);let response;
+   const start=performance.now(),packet=contactPacket(matrix,rhs),packed=performance.now();let response;
    try{response=await request(packet);}
    catch(e){return null;} // transport absence: the same portable solve remains available
    if(response.status===503||response.status===404)return null;
    if(!response.ok)throw Error('Native sparse contact request failed: '+response.status);
-   return contactReceipt(await response.arrayBuffer(),matrix.length);
+   const buffer=await response.arrayBuffer(),received=performance.now(),result=contactReceipt(buffer,matrix.length);
+   observe?.({...result.receipt,bytes:packet.byteLength,packingMs:packed-start,roundtripMs:received-packed,unpackingMs:performance.now()-received,totalMs:performance.now()-start});
+   return result;
  };
 }

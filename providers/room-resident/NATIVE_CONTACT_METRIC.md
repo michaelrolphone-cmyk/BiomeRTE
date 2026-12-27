@@ -28,3 +28,19 @@ contact is qualified. The separate actual full fitted garment
 experiment still leaves unresolved physical contact and strain; no
 production paired garment solver selection is authorized or implied
 by this transport.
+
+Actual isolated Chromium, same enrolled matrix, measured full caller:
+1,058,672-byte packet, warm packing 5.5–9.2 ms, HTTP 16.6–20.3 ms,
+unpacking 0–0.1 ms, total 22.1–27.0 ms; cold 1.212 s. These are
+stationary refactors, not live viewport benchmarks.
+
+Actual neutral owner pointer picked Short material after an accepted
+zero-triangle-crossing initial state. A separate deliberately bounded
+measurement of the subsequent **attempted**, not accepted, movement
+sampled sixty native requests: twenty-six same-pattern refactors
+(43.3%), 1,054,208–1,076,816 bytes each, max relative residual 9.99e-15.
+Mean full JS caller time 84.49 ms including 2.559 s cold startup;
+remaining fifty-nine averaged 42.56 ms. Mean packing 18.43 ms, HTTP
+66.03 ms including cold startup. The attempted physical movement was
+rolled back, not published. Actual motion sparsity changes preclude a
+stationary-only index reuse throughput claim.
