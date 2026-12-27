@@ -20,3 +20,11 @@ test('continuous exact body path proves unchanged exterior membership but blocks
  assert.equal(materialPathClearance(body,V(-.1,.1,.1),V(-.01,.1,.1),0).clear,true);
  assert.equal(materialPathClearance(body,V(-.1,.1,.1),V(.1,.1,.1),0).clear,false);
 });
+import {materialExteriorPath} from '../web/textile_static_contact.js';
+test('actual connected material edge cannot prove an interior point exterior through a closed body',()=>{
+ const p=[V(0,0,0),V(1,0,0),V(0,1,0),V(0,0,1)],faces=[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],body={id:"tetra",p,prev:p,faces,material};
+ const inside={p:[V(.1,.1,.1),V(-.1,.1,.1),V(-.1,.2,.1)],faces:[[0,1,2]]};
+ assert.equal(materialExteriorPath(body,inside,0,.01,(_,n)=>n),false);
+ const outside={p:[V(-.01,.1,.1),V(-.1,.1,.1),V(-.1,.2,.1)],faces:[[0,1,2]]};
+ assert.equal(materialExteriorPath(body,outside,0,.01,(_,n)=>n),true);
+});

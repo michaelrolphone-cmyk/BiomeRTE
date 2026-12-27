@@ -141,7 +141,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
      });
      const materialFeasibility=(previousDense=null,previousExterior=false)=>{
        const dense=result.contactSurfaces(previousDense??result.denseOutput()),a=staticMaterialContactRows(dense,bodySurface,clearance,orient),b=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true,previousExterior});
-       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,exteriorVerified:b.exteriorVerified,continuityVerified:b.continuityVerified,rows:a.rows.concat(b.rows)};
+       return {intersections:a.intersections,inside:b.inside,maxInsideM:b.maxInsideM,uncertain:b.uncertain,exteriorVerified:b.exteriorVerified,continuityVerified:b.continuityVerified,materialPathVerified:b.materialPathVerified,disputed:b.disputed,rows:a.rows.concat(b.rows)};
      };
      if(!initialized){
        profile.initialSupport=supportFittedConstruction(result,sim,supportRing,dt,bodySurface);
@@ -222,7 +222,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
            }
          }
          const selfPositive=selfRows.filter(r=>r.depth>1e-8).length;
-         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,continuityVerified:c.continuityVerified,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
+         sim.pairedFittedObserver?.({phase:"jointPlacement",intersections:c.intersections,inside:c.inside,continuityVerified:c.continuityVerified,materialPathVerified:c.materialPathVerified,disputed:c.disputed,ccd:ccd.length,self:selfPositive,activeSelf:selfRows.length,selfProper,selfAmbiguous,swept,selfDepthM:selfRows.reduce((a,r)=>Math.max(a,r.depth),0)});
          return {...c,ccd:ccd.length,self:selfPositive,selfProper,selfAmbiguous,swept,priority:c.intersections+c.inside,feasible:!c.intersections&&!c.inside&&!ccd.length&&!selfPositive&&!selfProper&&!swept,rows:c.rows.concat(active,selfRows)};
        };
        let contact=initialFeasibility();

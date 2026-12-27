@@ -67,6 +67,34 @@ export function exteriorPathWitness(body,p,clearance,axis=null,query=kinematicTr
  for(const d of directions){const end=p.clone().addScaledVector(d,span);if(exteriorCorridor(body,p,end,clearance,query).clear)return true;}
  return false;
 }
+// A cloth point may have no straight exterior ray in a concavity.
+// Follow actual connected material edges, verifying every centerline
+// segment against the complete fixed skin surface, until an independent
+// exterior route is found. This is proof of exterior connectivity, not
+// a garment-identity or occupancy approximation.
+export function materialExteriorPath(body,surface,index,clearance,orient,query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p)){
+ if(!surface.faces?.length)return false;
+ let adjacent=surface.exteriorAdjacency;
+ if(!adjacent||adjacent.faces!==surface.faces){
+   const rows=surface.p.map(()=>new Set());for(const f of surface.faces)for(let k=0;k<3;k++){rows[f[k]].add(f[(k+1)%3]);rows[f[(k+1)%3]].add(f[k]);}
+   adjacent=surface.exteriorAdjacency={faces:surface.faces,rows};
+ }
+ const pending=[[index,0]],seen=new Map([[index,0]]);
+ while(pending.length){
+   pending.sort((a,b)=>b[1]-a[1]);const [i,d]=pending.pop();if(d!==seen.get(i))continue;
+   const p=surface.p[i];
+   if(i!==index){
+     const nearest=signedContactPoint(body,p,orient,clearance,1,query,bounds);
+     if(exteriorPathWitness(body,p,0,nearest.axis,query,bounds))return true;
+   }
+   for(const j of adjacent.rows[i]){
+     const q=surface.p[j],length=p.distanceTo(q),next=d+length;
+     if(next>=(seen.get(j)??Infinity)||!materialPathClearance(body,p,q,0,query).clear)continue;
+     seen.set(j,next);pending.push([j,next]);
+   }
+ }
+ return false;
+}
 function box(p){return new Box3().setFromPoints(p);}
 export function staticMaterialContactRows(surfaces,body,clearance,orient,{collectFaces=false}={}){
  const query=kinematicTriangleQuery(body),rows=[],crossingFaces=[];let intersections=0;
@@ -139,7 +167,7 @@ export function signedContactPoint(body,q,orient,r,t=1,query=kinematicTriangleQu
 }
 export function signedMaterialContactRows(surfaces,body,clearance,orient,occupancy,{verifyExterior=false,previousExterior=false}={}){
  const query=kinematicTriangleQuery(body),bounds=new Box3().setFromPoints(body.p),rows=[];
- let checked=0,inside=0,maxInsideM=0,uncertain=0,exteriorVerified=0,exteriorClearance=0,continuityVerified=0;
+ let checked=0,inside=0,maxInsideM=0,uncertain=0,exteriorVerified=0,exteriorClearance=0,continuityVerified=0,materialPathVerified=0;const disputed=[];
  for(const surface of surfaces)for(let i=0;i<surface.p.length;i++){
    const q=surface.p[i],candidate=occupancy(q);if(!(candidate>0))continue;checked++;
    const {signed,axis,closest,distanceM}=signedContactPoint(body,q,orient,Math.max(clearance,candidate*2),1,query,bounds);
@@ -159,7 +187,10 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
      continuousOutside=exteriorPathWitness(body,prior,0,old.axis,query,bounds)&&materialPathClearance(body,prior,q,0,query).clear;
      if(continuousOutside)continuityVerified++;
    }
-   if(verifyExterior&&closest&&(continuousOutside||exteriorPathWitness(body,q,0,axis,query,bounds))){
+   const directOutside=verifyExterior&&closest&&exteriorPathWitness(body,q,0,axis,query,bounds);
+   let connectedOutside=false;
+   if(verifyExterior&&closest&&!continuousOutside&&!directOutside&&materialExteriorPath(body,surface,i,clearance,orient,query,bounds)){connectedOutside=true;materialPathVerified++;}
+   if(verifyExterior&&closest&&(continuousOutside||directOutside||connectedOutside)){
      exteriorVerified++;
      if(distanceM<clearance){
        const outward=q.clone().sub(closest).normalize();if(!outward.lengthSq()){uncertain++;continue;}
@@ -168,11 +199,11 @@ export function signedMaterialContactRows(surfaces,body,clearance,orient,occupan
      }
      continue;
    }
-   inside++;maxInsideM=Math.max(maxInsideM,-signed);
+   inside++;maxInsideM=Math.max(maxInsideM,-signed);if(verifyExterior)disputed.push({surface:surface.id,i:surface.used[i],signedM:signed,nearestM:distanceM,priorMotionM:surface.prev?.[i]?.distanceTo(q)??null});
    const gradient=surface.gradient(surface.used[i],axis);
    if(gradient.size)rows.push({gradient,depth:clearance-signed,bodyNormalTravel:0,key:"inside:"+surface.id+":"+surface.used[i],sources:surface.it?[{it:surface.it,i:surface.used[i]}]:[]});
  }
- return {rows,inside,checked,maxInsideM,uncertain,exteriorVerified,exteriorClearance,continuityVerified};
+ return {rows,inside,checked,maxInsideM,uncertain,exteriorVerified,exteriorClearance,continuityVerified,materialPathVerified,disputed};
 }
 
 // Independent actual geometric triangle crossing audit. A positive
