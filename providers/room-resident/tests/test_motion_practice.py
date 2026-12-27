@@ -155,6 +155,35 @@ class Practice(unittest.TestCase):
             self.assertEqual(previous,w.s['motorSkills'][key])
             self.assertIsNone(w.s['activity'])
 
+    def test_new_posture_after_review_and_unknown_posture_abstention(self):
+        def trial(key,posture,shift,height):
+            episode=measured_episode(key,shift=shift)
+            for sample in episode['samples']:
+                sample.update(posture=posture,localPelvis=[0.,height,0.])
+            return episode
+        episodes=[trial('first','standing',.2,.86),trial('second','standing',-.55,.81)]
+        seated=trial('seated-review','sitting',.8,.47)
+        first=learn.fit('neutral',episodes)['model']
+        trained=learn.fit('neutral',episodes+[seated],first)['model']
+        metric=trained['nativeMotion']['validation']
+        self.assertEqual(metric['trainingPostures'],['standing'])
+        self.assertEqual(metric['heldOutPostures'],['sitting'])
+        unseen=trial('new','sitting',1.55,.43)['samples']
+        def track(skill):
+            errors=[]
+            for prior,actual in zip(unseen,unseen[1:]):
+                prediction=learn.infer(skill,actual['progress'],prior)
+                errors.append(prediction['jointOffsets']['Head'][2]-actual['nativeControls']['Head'][2])
+            return math.sqrt(sum(e*e for e in errors)/len(errors))
+        prior,after=track(first),track(trained)
+        self.assertLess(after,prior)
+        self.assertFalse(learn.infer(first,.5,unseen[2])['domain']['postureObserved'])
+        self.assertTrue(learn.infer(trained,.5,unseen[2])['domain']['postureObserved'])
+        unknown=learn.infer(trained,.5,dict(unseen[2],posture='lying'))['domain']
+        self.assertFalse(unknown['supported'])
+        self.assertTrue(unknown['phaseOnly'])
+        print('synthetic seated head control RMSE degrees before / after posture review',prior,after)
+
     def test_native_training_on_different_positions_uses_past_touch_not_command(self):
         def grasp(op,origin,change,status='verified'):
             e=measured_episode(op,status=status)

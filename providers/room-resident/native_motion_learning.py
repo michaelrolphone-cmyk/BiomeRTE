@@ -417,7 +417,12 @@ def _fit_track(label,examples,previous=None,body=False):
         metric.update(meanWorstJointRadians=sum(angles)/len(angles),maxWorstJointRadians=max(angles),
                       meanPelvisError=sum(roots)/len(roots),maxPelvisError=max(roots),
                       bones=list(MOTOR_BONES),poseSize=nn.POSE)
-    postures=sorted({r['posture'] for r in train_rows if isinstance(r['posture'],str)})
+    # The outer test describes generalization of the pre-refit model.
+    # The installed domain must also include the subsequently reviewed rows.
+    def poses(rows):
+        return sorted({r['posture'] for r in rows if isinstance(r['posture'],str)})
+    metric.update(trainingPostures=poses(train_rows),heldOutPostures=poses(test_rows))
+    postures=poses(train_rows+test_rows)
     meta=dict(label=label,channels=channels,features=features,validation=metric,
               postures=postures,trainingOperations=len(groups),sampleCount=len(all_rows),
               effectEvidence='verified only for referenced verified receipts; measured trajectories are not contact proof',

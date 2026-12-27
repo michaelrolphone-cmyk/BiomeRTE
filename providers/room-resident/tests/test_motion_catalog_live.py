@@ -237,3 +237,29 @@ class MotionCatalogLive(unittest.TestCase):
         item=book.recall(family="fragment")[0]
         self.assertEqual(item["status"],"partial native evidence")
         self.assertEqual(item["operationCount"],1)
+
+
+class SnapshotAudit(unittest.TestCase):
+    def test_private_rehearsal_uses_memory_and_leaves_input_unchanged(self):
+        import bench_motion_legacy
+        import motor_net as net
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'room #1.db'
+            example=fixture(1)
+            example.pop('detail')
+            body=[0.,0.,0.,1.]*net.BONES+[0.,0.,0.]
+            example['nets']['body']=dict(size=len(body),width=12,
+                weights=net.encode([body]*12+[[0.]*len(body)]*net.SENSORS))
+            state=dict(silk=True,motorSkills={'dance private_label':example})
+            db=sqlite3.connect(path)
+            with db:
+                db.execute('CREATE TABLE state(id INTEGER PRIMARY KEY, data TEXT)')
+                db.execute('INSERT INTO state VALUES(1,?)',(json.dumps(state),))
+            db.close()
+            before=path.read_bytes()
+            result=bench_motion_legacy.audit(path)
+            self.assertEqual(result['retained'],1)
+            self.assertEqual(result['availablePlans'],{'body':1})
+            self.assertLess(result['neutralNormDeviationMax'],1e-7)
+            self.assertNotIn('private_label',json.dumps(result))
+            self.assertEqual(path.read_bytes(),before)
