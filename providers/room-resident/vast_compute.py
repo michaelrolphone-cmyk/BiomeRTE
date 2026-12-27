@@ -392,10 +392,9 @@ class Lease:
         row=self.read()
         if not row or row.get("state")!="active" or str(row.get("id"))!=str(instance.get("id")) or row.get("label")!=instance.get("label"):
             raise CloudUnavailable("Auxiliary control requires exact active lease identity")
-        if reserve_bytes is not None:
-            if type(reserve_bytes) is not int or reserve_bytes<0:raise ValueError("Nonnegative primary memory reserve required")
-            row["auxPrimaryMemoryReserveBytes"]=reserve_bytes;self.write(row)
-        return primary_preempt(self.settings,Host(self.receipt,row,instance),resume=resume)
+        if reserve_bytes is not None and (type(reserve_bytes) is not int or reserve_bytes<0):
+            raise ValueError("Nonnegative primary memory reserve required")
+        return primary_preempt(self.settings,Host(self.receipt,row,instance),resume=resume,reserve_bytes=reserve_bytes)
 
     def match(self,row,*,fresh=True):return [i for i in self.client.instances(fresh=fresh) if i.get("label")==row["label"]]
     def create(self,job,profile=None):

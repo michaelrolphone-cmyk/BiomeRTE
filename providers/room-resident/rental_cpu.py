@@ -42,7 +42,7 @@ def current(settings,host):
     try:
         row=json.loads(host.receipt.read_text())
         if (row.get("state")!="active" or row.get("id")!=host.row["id"] or row.get("label")!=host.row["label"]
-                or row.get("computeState") in ("stopped","sleeping","exited") or float(row["deadline"])<=time.time()
+                or row.get("computeState") in ("starting","stopped","sleeping","exited") or float(row["deadline"])<=time.time()
                 or (host.receipt.parent/"vast-budget-stop.json").exists()):return False
         os.kill(int(row["controllerPid"]),0)
         return float(settings.read().get("credit") or vast.FLOOR)>vast.FLOOR
@@ -128,10 +128,18 @@ def remote_command(settings,host,request,timeout=20):
     payload=dict(request,lease=host.key)
     return json.loads(vast.run_ssh(vast.ssh_args(host.instance,settings),command,data=canonical(payload).encode(),timeout=timeout))
 
+def primary_reserve(host):
+    try:
+        value=json.loads((host.receipt.parent/"vast-aux-primary.json").read_text())
+        if str(value["id"])==str(host.row["id"]) and value["label"]==host.row["label"]:
+            return max(0,int(value["memory_bytes"]))
+    except (OSError,ValueError,KeyError,TypeError):pass
+    return 0
+
 def probe(settings,host):
     try:
         if not current(settings,host):return None
-        result=remote_command(settings,host,{"mode":"probe","primary_reserve_bytes":int(host.row.get("auxPrimaryMemoryReserveBytes",0))})
+        result=remote_command(settings,host,{"mode":"probe","primary_reserve_bytes":primary_reserve(host)})
         if result.get("outcome")=="ready":return result
     except (OSError,ValueError,subprocess.SubprocessError):pass
     return None
@@ -140,28 +148,36 @@ def measure(settings,host,runtimes):
     try:
         if not current(settings,host):return None
         result=remote_command(settings,host,{"mode":"measure","runtimes":runtimes,
-            "primary_reserve_bytes":int(host.row.get("auxPrimaryMemoryReserveBytes",0))},timeout=8)
+            "primary_reserve_bytes":primary_reserve(host)},timeout=8)
         if result.get("outcome")=="ready":return result
     except (OSError,ValueError,subprocess.SubprocessError):pass
     return None
 
 def primary_preempt(settings,host,*,resume=False,reserve_bytes=None):
     """Called by the owner primary workload before an immediate demand."""
+    def record():
+        if reserve_bytes is not None:
+            if type(reserve_bytes) is not int or reserve_bytes<0:raise ValueError("Nonnegative primary reserve required")
+            vast.atomic_json(host.receipt.parent/"vast-aux-primary.json",{"id":host.row["id"],"label":host.row["label"],"memory_bytes":reserve_bytes})
+    if resume:record()
     result=remote_command(settings,host,{"mode":"resume" if resume else "preempt"})
-    if not resume and result.get("quiescent") is not True:raise RuntimeError("Auxiliary custody unresolved")
+    if not resume:
+        if result.get("quiescent") is not True:raise RuntimeError("Auxiliary custody unresolved")
+        record()
     return result
 
 def lease_gone(host):
     try:
         row=json.loads(host.receipt.read_text())
-        return row.get("state")=="released" or row.get("id")!=host.row["id"] or row.get("label")!=host.row["label"]
+        return (row.get("state")=="released" or row.get("id")!=host.row["id"] or row.get("label")!=host.row["label"]
+                or row.get("retainDisk") is True and row.get("computeState")=="stopped" and float(row.get("computeVerifiedAt",0))>0)
     except (OSError,ValueError):return False
 
 def stop_requested(progress):return progress and pathlib.Path(str(progress)+".stop").exists()
 
 def run_attempt(settings,host,operation,inputs,progress):
     payload=dict(inputs,mode="run",operation=operation,lease=host.key,deadline=host.row["deadline"],
-                 primary_reserve_bytes=int(host.row.get("auxPrimaryMemoryReserveBytes",0)))
+                 primary_reserve_bytes=primary_reserve(host))
     command=remote_python()+shlex.quote(SOURCE.read_text())
     proc=subprocess.Popen(vast.ssh_args(host.instance,settings)+[command],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     first=True

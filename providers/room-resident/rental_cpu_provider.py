@@ -11,7 +11,7 @@ class Remote:
     def refresh(self):
         try:
             hosts=cpu.inventory(self.settings)
-            keys={h.key for h in hosts};self.qualified={k:v for k,v in self.qualified.items() if k in keys}
+            keys={h.key for h in hosts};self.qualified={k:v for k,v in self.qualified.items() if k in keys};self.setup_attempted.intersection_update(keys)
             limits={}
             for h in hosts:
                 prior=self.qualified.get(h.key)
