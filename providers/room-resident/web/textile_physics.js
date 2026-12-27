@@ -82,6 +82,38 @@ export function binding(meshes,point){
  return m&&locate(m,point.uv,point.near&&V(...point.near));
 }
 
+// Only actual boundary-to-boundary joins specify sewn topology.
+// Interior stitch stacks, handles and slack ties remain separate contact
+// surfaces. Require all nonzero binding nodes to belong to the true
+// boundary, not an inferred garment identity.
+export function boundarySeamAdjacency(links){
+ const map=new WeakMap(),boundaries=new WeakMap();
+ const boundary=point=>{
+   if(!boundaries.has(point.m)){
+     const e=constraints(point.m).edges,vertices=new Set(),edges=new Set();
+     for(const {a,b,faces} of e.values())if(faces.length===1){
+       vertices.add(a);vertices.add(b);edges.add(Math.min(a,b)+':'+Math.max(a,b));
+     }
+     boundaries.set(point.m,{vertices,edges});
+   }
+   const {vertices,edges}=boundaries.get(point.m);
+   const f=point.f.filter((_,i)=>point.w[i]>0);
+   if(f.length===1&&vertices.has(f[0]))return f;
+   if(f.length===2&&edges.has(Math.min(...f)+':'+Math.max(...f)))return f;
+   return null;
+ };
+ const add=(a,b,x,y)=>{
+   let other=map.get(a);if(!other){other=new WeakMap();map.set(a,other);}
+   let rows=other.get(b);if(!rows){rows=[];other.set(b,rows);}rows.push([x,y]);
+ };
+ for(const {a,b,h} of links){
+   if(!b||a.m===b.m||h.boundaryJoin!==true)continue;
+   const x=boundary(a),y=boundary(b);
+   if(x&&y){add(a.m,b.m,x,y);add(b.m,a.m,y,x);}
+ }
+ return map;
+}
+
 function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
  let workBoundJ=0;
@@ -124,7 +156,7 @@ function advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,l
  // Refit on every sweep for stacks, slits and seams. Leaving that
  // overlap until the final projection can create very high strain.
 
- const trial=layered?{}:undefined;
+ const trial=layered?{seamAdjacency:boundarySeamAdjacency(links)}:undefined;
  for(let pass=0;pass<passes;pass++){
    for(const m of meshes)solveShell(constraints(m),dt,profile);
    const beforeLinks=profile&&performance.now();

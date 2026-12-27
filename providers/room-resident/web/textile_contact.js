@@ -213,7 +213,16 @@ function referenceClearance(A,B){
  for(let i=0;i<4;i++)w[i]=savedWeights[i];
  return distance;
 }
+// A sewn *boundary* makes two material surfaces topological neighbors,
+// like triangles sharing a physical vertex. A needle joining interior
+// layers is not such a boundary; those layers still collide normally.
+function sewnNeighbor(A,B,trial){
+ const byOther=trial?.seamAdjacency?.get(A.owner.m),rows=byOther?.get(B.owner.m);
+ if(!rows)return false;
+ return rows.some(([a,b])=>a.every(i=>A.ids.includes(i))&&b.every(i=>B.ids.includes(i)));
+}
 function contact(A,B,report,touch,witness){
+ if(sewnNeighbor(A,B,report.trial))return;
  const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
  if(a===b&&samePatch(A,B)){

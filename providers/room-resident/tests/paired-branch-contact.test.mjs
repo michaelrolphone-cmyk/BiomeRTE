@@ -1,0 +1,67 @@
+import {Vector3} from 'three';import {PRESETS} from '../web/textile_presets.js';import {constraints,boundarySeamAdjacency} from '../web/textile_physics.js';import {softContacts} from '../web/textile_contact.js';import {authoredPiece,sewnPanelPatterns,coarsenSewnChart,bindSewnChart} from '../web/wardrobe_textiles.js';
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {sewnBranchPattern} from '../web/wardrobe_textiles.js';
+function topology(chart){
+ const adj=Array.from({length:chart.classes.length},()=>new Set()),edges=new Map();
+ for(const f of chart.faces)for(let j=0;j<3;j++){
+   const a=f[j],b=f[(j+1)%3],k=a<b?a+':'+b:b+':'+a;
+   const row=edges.get(k)??[];row.push([a,b]);edges.set(k,row);adj[a].add(b);adj[b].add(a);
+ }
+ const visited=new Set(),stack=[0];while(stack.length){const a=stack.pop();if(visited.has(a))continue;visited.add(a);stack.push(...adj[a]);}
+ assert.equal(visited.size,chart.classes.length);
+ const boundaries=new Map();
+ for(const row of edges.values()){
+   assert.ok(row.length===1||row.length===2,'nonmanifold welded edge');
+   if(row.length===2){assert.deepEqual(row[0],row[1].slice().reverse(),'seam winding');continue;}
+   const [a,b]=row[0];boundaries.set(a,[...(boundaries.get(a)??[]),b]);boundaries.set(b,[...(boundaries.get(b)??[]),a]);
+ }
+ for(const row of boundaries.values())assert.equal(row.length,2);
+ const seen=new Set();let loops=0;for(const a of boundaries.keys())if(!seen.has(a)){loops++;const q=[a];while(q.length){const x=q.pop();if(seen.has(x))continue;seen.add(x);q.push(...boundaries.get(x));}}
+ return {loops,chi:chart.classes.length-edges.size+chart.faces.length};
+}
+test('actual cross-leg sewn region creates a connected manifold with two leg openings and one waist',()=>{
+ const cols=20,rows=41,one=cols*rows,seams=[];
+ for(let r=28;r<rows;r++)for(const c of r<33?[7,13]:[7,8,9,10,11,12,13])seams.push([r*cols+c,one+r*cols+c]);
+ const chart=sewnBranchPattern(cols,rows,seams);
+ assert.deepEqual(chart.branch,{r:33,lo:7,hi:13});
+ assert.deepEqual(topology(chart),{loops:3,chi:-1});
+ assert.equal(chart.removed.length,70);
+ assert.equal(chart.map[33*20+10],chart.map[one+33*20+10]);
+ assert.equal(chart.map[35*20+10],null);
+ assert.notEqual(chart.map[20*28+7],chart.map[one+20*28+7]);
+});
+test('independent tubes and incomplete seam observations do not become a fabricated branch',()=>{
+ assert.equal(sewnBranchPattern(8,4,[]),null);
+ assert.equal(sewnBranchPattern(8,4,[[9,41],[10,42],[11,43]]),null);
+});
+
+const V=(...x)=>new Vector3(...x);
+test('a sewn boundary is local contact adjacency; an interior stitch stack is not',()=>{
+ const panel=(id,x)=>authoredPiece(id,PRESETS.cotton,[V(x,1,0),V(x+.1,1,0),V(x+.1,1,.1),V(x,1,.1)],{uv:[[0,0],[1,0],[1,1],[0,1]],faces:[[0,1,2],[0,2,3]]}).m;
+ const a=panel('a',0),b=panel('b',.1),point=(m,f,w)=>({m,f,w});
+ const links=[{a:point(a,[1],[1]),b:point(b,[0],[1]),h:{boundaryJoin:true}},{a:point(a,[2],[1]),b:point(b,[3],[1]),h:{boundaryJoin:true}}];
+ const adjacency=boundarySeamAdjacency(links);
+ assert.deepEqual(adjacency.get(a).get(b),[[[1],[0]],[[2],[3]]]);
+ assert.equal(boundarySeamAdjacency([{...links[0],h:{}}]).get(a),undefined);
+ // An interior diagonal is not a true material boundary, even if an
+ // erroneous caller labels it as one.
+ assert.equal(boundarySeamAdjacency([{a:point(a,[0,2],[.5,.5]),b:point(b,[0],[1]),h:{boundaryJoin:true}}]).get(a),undefined);
+ const before=a.p.map(p=>p.clone()).concat(b.p.map(p=>p.clone()));
+ const report=softContacts([a,b],constraints,1/45,undefined,{seamAdjacency:adjacency});
+ assert.ok(Number.isFinite(report.normalImpulseNs));
+ for(const [i,p] of a.p.concat(b.p).entries())assert.ok(p.distanceTo(before[i])<1e-9);
+});
+test('variable paired seam reconstructs a manifold and keeps all dense source addresses',()=>{
+ const columns=16,rows=10,stride=columns,charts=[0,1].map(side=>({columns,rows,stride,p:Array.from({length:columns*rows},(_,i)=>{
+   const c=i%columns,r=Math.floor(i/columns),a=c*2*Math.PI/columns;
+   return V((side?-.75:.75)+.75*Math.cos(a),.02*r,.75*Math.sin(a));
+ })}));
+ const joins=[];for(let r=4;r<rows;r++){joins.push([r*columns+5,r*columns+3],[r*columns+11,r*columns+13]);}
+ const sewn=sewnPanelPatterns(charts,joins);assert.equal(sewn.split,4);assert.ok(sewn.seam.length>0);
+ for(let side=0;side<2;side++){
+   const panel=sewn.panels[side],c=coarsenSewnChart(panel,charts[side].p,70,PRESETS.cotton.thickness);
+   const binding=bindSewnChart(panel,charts[side].p,c);let count=0;
+   binding.draw(binding.base,(i,p)=>{assert.ok(p.distanceTo(charts[side].p[i])<1e-9);count++;});
+   assert.equal(count,panel.used.size);
+ }
+});

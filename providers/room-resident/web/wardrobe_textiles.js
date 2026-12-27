@@ -26,6 +26,299 @@ export function ringPattern(columns,rows){
  return {uv,faces,periodU:columns};
 }
 
+// Build the physical pair-of-pants chart from the rig's actual sewing
+// relation, not two complete overlapping cylinders. The first continuous
+// sewn medial arc is the branching row. Beneath it each leg is a closed
+// ring; above it only the exterior arcs remain and meet at the sewn front
+// and back boundaries. Each removed site belongs exclusively to the
+// redundant internal chart. The source correspondence is explicit.
+export function sewnBranchPattern(columns,rows,seams){
+ const one=columns*rows,total=2*one,pairs=new Map();
+ for(const [a,b] of seams){
+   const i=Math.min(a,b),j=Math.max(a,b);
+   if(!Number.isInteger(i)||!Number.isInteger(j)||i<0||i>=one||j!==i+one)continue;
+   const r=Math.floor(i/columns),c=i%columns;
+   if(!pairs.has(r))pairs.set(r,new Set());
+   pairs.get(r).add(c);
+ }
+ // Locate the single continuous medial arc that is sewn on every
+ // subsequent row to the waistband. No anatomical coordinate threshold
+ // or preset identity chooses where a true branch exists.
+ let branch=null;
+ for(let r=0;r<rows;r++){
+   const row=[...(pairs.get(r)??[])].sort((a,b)=>a-b);
+   if(row.length<3||row.at(-1)-row[0]+1!==row.length)continue;
+   const lo=row[0],hi=row.at(-1);
+   if(hi-lo>=columns-1)continue;
+   if(Array.from({length:rows-r},(_,i)=>pairs.get(r+i)).every(p=>p&&row.every(c=>p.has(c)))){
+     branch={r,lo,hi};break;
+   }
+ }
+ if(!branch)return null;
+ const {r:split,lo,hi}=branch,removed=new Set(),representative=new Int32Array(total);
+ for(let i=0;i<total;i++)representative[i]=i;
+ // Both copies of a sewn boundary are one physical point. At the crotch
+ // the complete medial arcs are stitched; above it only their endpoints
+ // survive as the common waist seam. Preserve both leg holes.
+ for(let r=split;r<rows;r++)for(let c=lo;c<=hi;c++){
+   const i=r*columns+c,j=i+one;
+   if(r===split||c===lo||c===hi)representative[j]=i;
+   else{removed.add(i);removed.add(j);}
+ }
+ const sourceFaces=[],faces=[];
+ for(let side=0;side<2;side++)for(let r=1;r<rows;r++)for(let c=0;c<columns;c++){
+   if(r>split&&c>=lo&&c<hi)continue;
+   const i=side*one+r*columns+c,next=side*one+r*columns+(c+1)%columns;
+   for(let f of [[i-columns,next-columns,i],[i,next-columns,next]]){
+     // Right tube's mirrored physical surface needs opposing winding so
+     // the two sewn edges are oriented in opposite directions.
+     if(side)f=f.slice().reverse();
+     if(f.some(v=>removed.has(v)))throw RangeError('Invalid sewn branch face');
+     sourceFaces.push(f);faces.push(f.map(v=>representative[v]));
+   }
+ }
+ const used=[...new Set(faces.flat())].sort((a,b)=>a-b),compact=new Map(used.map((v,i)=>[v,i]));
+ const map=Array.from(representative,(v,i)=>removed.has(i)?null:compact.get(v));
+ if(map.some((x,i)=>x===undefined&&!removed.has(i)))throw RangeError('Unbound sewn site');
+ const uv=used.map(i=>[i%columns,Math.floor((i%one)/columns)]);
+ const classes=used.map(()=>[]);
+ map.forEach((i,k)=>{if(i!=null)classes[i].push(k);});
+ return {faces:faces.map(f=>f.map(v=>compact.get(v))),uv,periodU:columns,
+   map,classes,sourceFaces,removed:[...removed],branch,sourceCount:total};
+}
+
+// Dense paired chart with a varying sewn front/back boundary per row.
+// Keep the original chart UVs and actual source vertices. A nonmatching
+// number of edge samples is sewn by material arclength, not rescaled
+// against a fixed anatomical position.
+export function sewnPanelPatterns(charts,joins){
+ if(charts.length!==2||charts[0].rows!==charts[1].rows)return null;
+ const rows=charts[0].rows,rowPairs=Array.from({length:rows},()=>[]);
+ for(const [i,j] of joins){
+   const a=charts[0],b=charts[1],r=Math.floor(i/a.stride),s=Math.floor(j/b.stride);
+   if(r!==s||r<0||r>=rows)continue;
+   const u=i%a.stride,v=j%b.stride;
+   if(u>=a.columns||v>=b.columns)continue;
+   rowPairs[r].push([u,v]);
+ }
+ // Both real seam curves must be present continuously up to the opening.
+ // Duplicate neighboring stitch samples use the pair closest in reference
+ // position; no unstated chart length or garment label is needed.
+ const curves=rowPairs.map((pairs,r)=>{
+   if(pairs.length<2)return null;
+   let best;
+   for(let j=0;j<pairs.length;j++)for(let k=j+1;k<pairs.length;k++){
+     const a=pairs[j],b=pairs[k];if(a[0]===b[0]||a[1]===b[1])continue;
+     const u=charts[0].p[r*charts[0].stride+a[0]],v=charts[0].p[r*charts[0].stride+b[0]];
+     const distance=u.distanceToSquared(v);
+     if(!best||distance>best.distance)best={distance,pairs:[a,b]};
+   }
+   return best?.pairs??null;
+ });
+ let split=rows-1;
+ while(split>=0&&curves[split])split--;
+ split++;
+ if(split>=rows-1)return null;
+ const ordered=(a,b,n)=>{
+   const result=[a];for(let c=a;c!==b;){c=(c+1)%n;result.push(c);}
+   return result;
+ };
+ const center=chart=>chart.p.reduce((q,v)=>q.add(v),V()).divideScalar(chart.p.length);
+ const centers=charts.map(center),panels=[];
+ for(let side=0;side<2;side++){
+   const chart=charts[side],{stride,columns}=chart,other=centers[1-side].clone().sub(centers[side]).normalize();
+   const exterior=[],medial=[];
+   for(let r=split;r<rows;r++){
+     const [a,b]=curves[r].map(pair=>pair[side]);
+     const forward=ordered(a,b,columns),back=ordered(b,a,columns);
+     const near=seq=>seq.slice(1,-1).reduce((sum,c)=>sum+chart.p[r*stride+c].dot(other),0)/Math.max(1,seq.length-2);
+     if(near(forward)>near(back)){medial[r]=forward;exterior[r]=back;}
+     else {medial[r]=back;exterior[r]=forward;}
+   }
+   const pattern={faces:[],uv:chart.p.map((_,i)=>[i%stride,Math.floor(i/stride)]),periodU:columns};
+   const id=(r,c)=>r*stride+c;
+   // Preserve the authored periodic chart below and including the
+   // branching row; the newly sewn crotch is its upper medial boundary.
+   for(let r=1;r<=split;r++)for(let c=0;c<columns;c++){
+     const n=(c+1)%columns;pattern.faces.push([id(r-1,c),id(r-1,n),id(r,c)],[id(r,c),id(r-1,n),id(r,n)]);
+   }
+   // Join the actual varying exterior boundary rows. Advance whichever
+   // normalized arclength comes next, preserving both endpoints and all
+   // original exterior samples. The source metric uses their actual 3D
+   // reference points.
+   const arc=(r,seq)=>{
+     const ids=seq.map(c=>id(r,c)),s=[0];
+     for(let i=1;i<ids.length;i++)s.push(s.at(-1)+chart.p[ids[i]].distanceTo(chart.p[ids[i-1]]));
+     const n=s.at(-1);if(!(n>0))throw RangeError('Collapsed sewn chart arc');
+     return{ids,t:s.map(x=>x/n)};
+   };
+   for(let r=split+1;r<rows;r++){
+     const a=arc(r-1,exterior[r-1]),b=arc(r,exterior[r]);
+     let i=0,j=0;
+     while(i<a.ids.length-1||j<b.ids.length-1){
+       const u=a.t[i+1]??Infinity,v=b.t[j+1]??Infinity;
+       if(u<=v){pattern.faces.push([a.ids[i],a.ids[i+1],b.ids[j]]);i++;}
+       else {pattern.faces.push([a.ids[i],b.ids[j+1],b.ids[j]]);j++;}
+     }
+   }
+   const crotch=arc(split,medial[split]);
+   const used=new Set(pattern.faces.flat());
+   panels.push({pattern,used,crotch,exterior,medial});
+ }
+ // Correspond the two actual medial branch edges by matching their
+ // front/back sewn endpoint identities, then their reference arclength.
+ const a=panels[0].crotch,b=panels[1].crotch;
+ if(!curves[split].some(([i,j])=>a.ids[0]%charts[0].stride===i&&b.ids[0]%charts[1].stride===j)){
+   b.ids.reverse();b.t=b.t.map(x=>1-x).reverse();
+ }
+ const seam=[];
+ const bindArc=(u,t)=>{
+   const i=u.t.findIndex(x=>x>=t);
+   if(i<=0)return {f:[u.ids[0]],w:[1]};
+   const h=(t-u.t[i-1])/(u.t[i]-u.t[i-1]||1);
+   return {f:[u.ids[i-1],u.ids[i]],w:[1-h,h]};
+ };
+ for(const t of [...new Set([...a.t,...b.t])].sort((x,y)=>x-y))seam.push([bindArc(a,t),bindArc(b,t)]);
+ for(let r=split+1;r<rows;r++)for(const [u,v] of curves[r]){
+   seam.push([{f:[r*charts[0].stride+u],w:[1]},{f:[r*charts[1].stride+v],w:[1]}]);
+ }
+ return {split,panels,seam};
+}
+
+// Topology-preserving material coarsening. The target comes from the
+// existing enrolled solver's site count; all actual sewn/open boundaries
+// remain explicit. Edge contraction requires the manifold link condition
+// and preserves reference face orientation. The source map is only
+// provenance: dense display must use the original chart's barycentric
+// interpolation, not nearest-site collapse.
+function chartDelta(x,origin,period){
+ let d=x-origin;if(period)d-=period*Math.round(d/period);return d;
+}
+function chartTriangle(uv,face,period){
+ const a=uv[face[0]],b=uv[face[1]],c=uv[face[2]];
+ const x=chartDelta(b[0],a[0],period),y=b[1]-a[1],u=chartDelta(c[0],a[0],period),v=c[1]-a[1];
+ return {a,x,y,u,v,det:x*v-y*u};
+}
+export function coarsenSewnChart(panel,reference,target,thickness=0){
+ const source=panel.pattern.faces,faces=source.map(f=>f.slice()),n=reference.length;
+ const incident=Array.from({length:n},()=>new Set()),used=new Set(),parent=Int32Array.from({length:n},(_,i)=>i),version=new Uint32Array(n);
+ for(let i=0;i<faces.length;i++)for(const v of faces[i]){incident[v].add(i);used.add(v);}
+ const edgeFaces=(a,b)=>[...incident[a]].filter(i=>faces[i]?.includes(b));
+ const neighbors=a=>{const out=new Set();for(const i of incident[a])for(const b of faces[i]??[])if(b!==a)out.add(b);return out;};
+ const protectedSites=new Set();
+ for(const a of used)for(const b of neighbors(a))if(edgeFaces(a,b).length===1){protectedSites.add(a);protectedSites.add(b);}
+ // A boundary edge shorter than the physical thickness can be
+ // condensed only when the authored material boundary is unchanged
+ // in its own chart. Preserve the dense point as an interpolated
+ // address; no visible material or distinct corner is discarded.
+ function redundantBoundary(a,b){
+   if(!(thickness>0)||!protectedSites.has(a)||!protectedSites.has(b)||reference[a].distanceTo(reference[b])>=thickness||edgeFaces(a,b).length!==1)return false;
+   const other=[...neighbors(b)].find(v=>v!==a&&edgeFaces(b,v).length===1);
+   if(other==null)return false;
+   const uv=panel.pattern.uv,period=panel.pattern.periodU,u=uv[a],v=uv[b],w=uv[other];
+   const x=chartDelta(w[0],u[0],period),y=w[1]-u[1],p=chartDelta(v[0],u[0],period),q=v[1]-u[1];
+   const d=x*x+y*y,t=p*x+q*y;
+   return d>0&&t>=0&&t<=d&&Math.abs(x*q-y*p)<=32*Number.EPSILON*Math.max(1,d);
+ }
+ const heap=[];
+ const push=(a,b)=>{
+   if(a===b||!used.has(a)||!used.has(b))return;
+   if(protectedSites.has(a)&&protectedSites.has(b)){if(!redundantBoundary(a,b)){if(!redundantBoundary(b,a))return;[a,b]=[b,a];}}
+   if(!(protectedSites.has(a)&&protectedSites.has(b))&&(protectedSites.has(b)||!protectedSites.has(a)&&a>b))[a,b]=[b,a];
+   const row=[reference[a].distanceToSquared(reference[b]),a,b,version[a],version[b]];
+   let i=heap.length;heap.push(row);
+   while(i){const p=(i-1)>>1;if(heap[p][0]<=row[0])break;heap[i]=heap[p];i=p;}heap[i]=row;
+ };
+ const pop=()=>{
+   const first=heap[0],last=heap.pop();if(!heap.length)return first;let i=0;
+   for(;;){let a=i*2+1;if(a>=heap.length)break;if(a+1<heap.length&&heap[a+1][0]<heap[a][0])a++;if(last[0]<=heap[a][0])break;heap[i]=heap[a];i=a;}
+   heap[i]=last;return first;
+ };
+ for(const a of used)for(const b of neighbors(a))if(a<b)push(a,b);
+ const r=V(),normal=(face,out)=>out.subVectors(reference[face[1]],reference[face[0]]).cross(r.subVectors(reference[face[2]],reference[face[0]]));
+ const oldNormal=V(),nextNormal=V();
+ const longest=face=>Math.max(reference[face[0]].distanceTo(reference[face[1]]),reference[face[1]].distanceTo(reference[face[2]]),reference[face[2]].distanceTo(reference[face[0]]));
+ const height=(face,normal)=>normal.length()/longest(face);
+ while(heap.length){
+   const [,a,b,av,bv]=pop();if(!used.has(a)||!used.has(b)||version[a]!==av||version[b]!==bv)continue;
+   const boundary=redundantBoundary(a,b);
+   if(used.size<=target&&!boundary)continue;
+   if(protectedSites.has(b)&&!boundary)continue;
+   const shared=edgeFaces(a,b);if(shared.length!==(boundary?1:2))continue;
+   const na=neighbors(a),nb=neighbors(b),common=[...na].filter(v=>v!==a&&v!==b&&nb.has(v));
+   const opposite=new Set(shared.flatMap(i=>faces[i].filter(v=>v!==a&&v!==b)));
+   if(common.length!==opposite.size||common.some(v=>!opposite.has(v)))continue;
+   const replace=[];
+   let valid=true;for(const i of incident[b]){
+     const f=faces[i];if(f.includes(a))continue;
+     const g=f.map(v=>v===b?a:v);
+     normal(f,oldNormal);normal(g,nextNormal);
+     if(!(oldNormal.dot(nextNormal)>0)||!(chartTriangle(panel.pattern.uv,f,panel.pattern.periodU).det*chartTriangle(panel.pattern.uv,g,panel.pattern.periodU).det>0)||height(g,nextNormal)<Math.min(thickness,height(f,oldNormal))){valid=false;break;}
+     replace.push([i,g]);
+   }
+   if(!valid)continue;
+   const affected=new Set([...na,...nb,a,b]);
+   for(const i of [...incident[b]]){
+     const f=faces[i];for(const v of f)incident[v].delete(i);faces[i]=null;
+   }
+   for(const [i,f] of replace){faces[i]=f;for(const v of f)incident[v].add(i);}
+   used.delete(b);if(boundary)protectedSites.delete(b);parent[b]=a;
+   for(const v of affected)version[v]++;
+   for(const v of affected)if(used.has(v))for(const w of neighbors(v))push(v,w);
+ }
+ const sites=[...used].sort((a,b)=>a-b),map=new Map(sites.map((v,i)=>[v,i]));
+ const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+ const compactFaces=faces.filter(Boolean).map(f=>f.map(v=>map.get(v)));
+ if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU);
+ return {faces:compactFaces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,
+   sites,sourceMap:Array.from({length:n},(_,i)=>map.get(root(i))??null),
+   protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
+}
+
+// Every original retained dense vertex is bound to a real coarse
+// material triangle in the same periodic chart. This is not the collapse
+// representative map: that would snap fine material to coarse points.
+// Residual detail follows the triangle's tangent and normal frame.
+export function bindSewnChart(panel,reference,coarse){
+ const {uv,periodU}=coarse,triangles=coarse.faces.map((f,index)=>({f,index,...chartTriangle(uv,f,periodU)}));
+ const bindings=new Map(),base=coarse.sites.map(i=>reference[i]);
+ const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
+ for(const i of panel.used){
+   const coord=panel.pattern.uv[i];
+   let hit=null,weights;
+   for(const t of triangles){
+     if(!t.det)continue;
+     const x=chartDelta(coord[0],t.a[0],periodU),y=coord[1]-t.a[1];
+     const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
+     const eps=32*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b),Math.abs(c));
+     if(a<-eps||b<-eps||c<-eps)continue;
+     hit=t;weights=[Math.max(0,a),Math.max(0,b),Math.max(0,c)];break;
+   }
+   if(!hit)throw RangeError('Dense source lies outside reconstructed material chart at '+i);
+   const sum=weights.reduce((a,b)=>a+b,0);weights=weights.map(w=>w/sum);
+   const {f}=hit,[a,b,c]=f.map(k=>base[k]);
+   tangent.subVectors(b,a);bitangent.subVectors(c,a);normal.crossVectors(tangent,bitangent);
+   const length=normal.length();
+   if(!(length>0))throw RangeError('Degenerate dense binding');
+   normal.divideScalar(length);
+   point.copy(a).multiplyScalar(weights[0]).addScaledVector(b,weights[1]).addScaledVector(c,weights[2]);
+   offset.subVectors(reference[i],point);
+   const aa=tangent.lengthSq(),bb=bitangent.lengthSq(),ab=tangent.dot(bitangent),d=aa*bb-ab*ab;
+   if(!(d>0))throw RangeError('Unrepresentable dense binding');
+   const at=offset.dot(tangent),bt=offset.dot(bitangent);
+   bindings.set(i,{f,weights,detail:[(at*bb-bt*ab)/d,(bt*aa-at*ab)/d,offset.dot(normal)]});
+ }
+ return {bindings,base,draw(positions,write){
+   for(const [i,{f,weights,detail}] of bindings){
+     const [a,b,c]=f.map(k=>positions[k]);
+     tangent.subVectors(b,a);bitangent.subVectors(c,a);normal.crossVectors(tangent,bitangent).normalize();
+     point.copy(a).multiplyScalar(weights[0]).addScaledVector(b,weights[1]).addScaledVector(c,weights[2])
+       .addScaledVector(tangent,detail[0]).addScaledVector(bitangent,detail[1]).addScaledVector(normal,detail[2]);
+     write(i,point);
+   }
+ }};
+}
+
 export function authoredPiece(id,material,base,pattern,positions=base){
  const p=positions.map(v=>v.clone()),prev=p.map(v=>v.clone());
  const m={id,root:id,form:'garment',parent:null,revision:0,material,...pattern,
@@ -182,7 +475,7 @@ function topPattern(g,base,placed,shape){
 // diagonals where the shared tangent projection keeps both orientations
 // and strictly improves the worst aspect ratio. Vertex IDs, boundary
 // edges and seam bindings are immutable.
-function conditionSites(faces,base,thickness){
+function conditionSites(faces,base,thickness,uv=null,period=0){
  const normal=([a,b,c])=>V().subVectors(base[b],base[a]).cross(V().subVectors(base[c],base[a]));
  const longest=([a,b,c])=>Math.max(base[a].distanceToSquared(base[b]),base[a].distanceToSquared(base[c]),base[b].distanceToSquared(base[c]));
  const quality=f=>normal(f).length()/longest(f);
@@ -195,6 +488,7 @@ function conditionSites(faces,base,thickness){
      const [f,g]=pair,u=[c,d,b],v=[d,c,a];
      const n=normal(f).normalize(),p=normal(g).normalize();
      if(n.dot(p)<=0||normal(u).dot(n)<=0||normal(v).dot(p)<=0)continue;
+     if(uv&&(!(chartTriangle(uv,f,period).det*chartTriangle(uv,u,period).det>0)||!(chartTriangle(uv,g,period).det*chartTriangle(uv,v,period).det>0)))continue;
      if(!(Math.min(quality(u),quality(v))>Math.min(quality(f),quality(g))))continue;
      faces[faces.indexOf(f)]=u;faces[faces.indexOf(g)]=v;
      changed=true;break;
