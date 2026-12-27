@@ -75,3 +75,25 @@ test('a moving kinematic support supplies measured positive impulse work, a stat
  };
  assert.equal(run(0).workBoundJ,0);assert.ok(run(.05).workBoundJ>0);
 });
+test('a multi-panel dense witness resolves against actual mass and incident faces of each panel',async()=>{
+ const {solveMaterialContactRows}=await import('../web/textile_bound_contact.js');
+ const panel=(id,y)=>authoredPiece(id,PRESETS.cotton,[V(0,y,0),V(.02,y,0),V(0,y,.02)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ const a=panel('a',1),b=panel('b',1.1),g=new Map([[0,V(0,-1,0)],[3,V(0,1,0)]]);
+ const result=solveMaterialContactRows([a,b],[{gradient:g,depth:.002}]);
+ assert.ok(result.corrected>0);assert.ok(Math.abs(a.p[0].y-.999)<1e-10);assert.ok(Math.abs(b.p[0].y-1.101)<1e-10);
+ assert.equal(a.p[1].y,1);assert.equal(b.p[1].y,1.1);
+});
+test('a static initial triangle crossing produces actual outward physical witnesses, not a fabricated sweep',async()=>{
+ const {staticMaterialContactRows}=await import('../web/textile_static_contact.js');
+ const body={p:[V(-.2,0,-.2),V(0,0,.2),V(.2,0,-.2)],faces:[[0,1,2]],sweepRevision:{},material:PRESETS.cotton,kinematicSurface:true};
+ const m=authoredPiece('cloth',PRESETS.cotton,[V(-.04,-.01,0),V(.04,.01,0),V(0,.02,.04)],{faces:[[0,1,2]],uv:[[0,0],[1,0],[0,1]]}).m;
+ // A planar single triangle has zero bounding volume; include a separate
+ // actual nonintersecting triangle to define a genuine body surface box.
+ body.p.push(V(.3,.3,.3),V(.4,.3,.3),V(.3,.3,.4));body.faces.push([3,4,5]);
+ const surface={p:m.p,faces:m.faces,used:[0,1,2],gradient:(i,n)=>new Map([[i,n.clone()]])};
+ const a=staticMaterialContactRows([surface],body,.0005);
+ assert.equal(a.intersections,1);assert.ok(a.rows.length>0);
+ for(const row of a.rows)assert.ok([...row.gradient.values()].every(v=>v.y>=0));
+ const before=m.p.map(p=>p.clone());solveBoundContactRows(m,a.rows);
+ assert.ok(m.p.some((p,i)=>p.y>before[i].y));assert.deepEqual(body.p[0],V(-.2,0,-.2));
+});

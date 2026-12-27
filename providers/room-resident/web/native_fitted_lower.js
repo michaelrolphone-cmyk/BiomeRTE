@@ -2,10 +2,11 @@
 // preserve the independent authored waist and its explicit material ties.
 // No garment name, fixed leg chart pitch, or inferred anatomical seam.
 import {Triangle,Vector3} from 'three';
-import {buildGroup,reconstructPairedFitted,authoredPiece,coarsenSewnChart,bindSewnChart} from './wardrobe_textiles.js';
+import {materialPointGradient} from './textile_bound_contact.js';
+import {buildGroup,reconstructPairedFitted,authoredPiece,bindSewnChart} from './wardrobe_textiles.js';
 const unit=.0024,V=(...a)=>new Vector3(...a);
 const point=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}});
-function ringSection(g,a,material,identity){
+function ringSection(g,a,material,identity,position){
  const parts=g.parts.filter(p=>p.start===a.first);
  if(parts.length!==1||parts[0].i!==0)return null;
  const part=parts[0],it=part.mesh.it,geo=it.o.geometry,index=geo.userData.garmentPattern??geo.index.array,source=it.fitOriginalSource??it.source;
@@ -19,11 +20,30 @@ function ringSection(g,a,material,identity){
    const k=(c+1)%columns,x=(r-1)*stride+c,y=(r-1)*stride+k,z=r*stride+c,w=r*stride+k;
    pattern.faces.push([x,y,z],[z,y,w]);
  }
- const panel={pattern,used:new Set(pattern.faces.flat())},coarse=coarsenSewnChart(panel,p,part.s.sites.length,material.thickness);
+ const panel={pattern,used:new Set(pattern.faces.flat())};
+ // A narrow closed band cannot keep every dense boundary as a physical
+ // node while eliminating almost all interior rows: that creates long
+ // thin membrane triangles. Use the native physical sample *area pitch*
+ // and the actual source dimensions to build a regular ring metric. The
+ // dense original boundary remains an exact interpolated material address.
+ const area=pattern.faces.reduce((sum,[a,b,c])=>sum+V().subVectors(p[b],p[a]).cross(V().subVectors(p[c],p[a])).length()*.5,0);
+ let circumference=0,height=0;
+ for(let r=0;r<rows;r++)for(let c=0;c<columns;c++)circumference+=p[r*stride+c].distanceTo(p[r*stride+(c+1)%columns])/rows;
+ for(let c=0;c<columns;c++)for(let r=1;r<rows;r++)height+=p[r*stride+c].distanceTo(p[(r-1)*stride+c])/columns;
+ const pitch=Math.sqrt(area/part.s.sites.length);
+ if(!(pitch>0&&circumference>0&&height>0))throw RangeError('Degenerate authored ring metric');
+ const physicalColumns=Math.min(columns,Math.max(3,Math.ceil(circumference/pitch))),physicalRows=Math.min(rows,Math.max(2,Math.ceil(height/pitch)+1));
+ const cols=Array.from({length:physicalColumns},(_,i)=>Math.floor(i*columns/physicalColumns)),rr=Array.from({length:physicalRows},(_,i)=>Math.round(i*(rows-1)/(physicalRows-1)));
+ const sites=rr.flatMap(r=>cols.map(c=>r*stride+c)),faces=[];
+ for(let r=1;r<physicalRows;r++)for(let c=0;c<physicalColumns;c++){
+   const n=(c+1)%physicalColumns,a=(r-1)*physicalColumns+c,b=(r-1)*physicalColumns+n,z=r*physicalColumns+c,w=r*physicalColumns+n;
+   faces.push([a,b,z],[z,b,w]);
+ }
+ const coarse={sites,faces,uv:sites.map(i=>pattern.uv[i]),periodU:columns,pitch,physicalColumns,physicalRows};
  // Preserve the actual closed circumference even when the native render
  // duplicates a UV edge vertex. Both authored addresses bind to it.
  for(let i=0;i<p.length;i++)panel.used.add(i);
- const dense=bindSewnChart(panel,p,coarse),piece=authoredPiece(identity+'/section/'+a.first,material,coarse.sites.map(i=>p[i]),coarse,coarse.sites.map(i=>V().fromArray(geo.attributes.position.array,3*(first+i))));
+ const dense=bindSewnChart(panel,p,coarse),piece=authoredPiece(identity+'/section/'+a.first,material,coarse.sites.map(i=>p[i]),coarse,coarse.sites.map(i=>position(it,first+i)));
  Object.assign(piece,{first:a.first,n:a.n,slot:a.slot,ring:{part,p,pattern,coarse,dense,rows,stride,columns}});
  return piece;
 }
@@ -45,15 +65,15 @@ export function referenceBoundaryAttachment(section,targets){
  const mean=rows=>rows.reduce((sum,r)=>sum+r.slack,0)/rows.length;
  if(options.some(rows=>!rows.length))throw RangeError('Missing ring boundary');
  const edge=mean(options[0])<=mean(options[1])?0:1,links=options[edge];
- return {links,evidence:{first:section.first,boundary:edge,count:links.length,meanM:mean(links),maxM:Math.max(...links.map(l=>l.slack)),otherMeanM:mean(options[1-edge])}};
+ return {links,evidence:{first:section.first,boundary:edge,count:links.length,meanM:mean(links),maxM:Math.max(...links.map(l=>l.slack)),otherMeanM:mean(options[1-edge]),physicalRows:coarse.physicalRows,physicalColumns:coarse.physicalColumns,pitchM:coarse.pitch}};
 }
-export function fittedLowerConstruction(id,g,weave,material,identity){
- const pairs=reconstructPairedFitted(g,material,{identity});
+export function fittedLowerConstruction(id,g,weave,material,identity,{position=(it,i)=>V().fromArray(it.o.geometry.attributes.position.array,3*i)}={}){
+ const pairs=reconstructPairedFitted(g,material,{identity,position});
  if(pairs.length!==1)return null;
  const pair=pairs[0],sectionStarts=new Set(pair.charts.map(c=>c.part.start));
  const original=buildGroup(id,g.p,weave,{upper:()=>false,identity:{bottom:identity,top:identity},material:{bottom:material,top:material}});
  if(!original)return null;
- const remaining=original.articles.filter(a=>!sectionStarts.has(a.first)).map(a=>ringSection(g,a,material,identity)??a);
+ const remaining=original.articles.filter(a=>!sectionStarts.has(a.first)).map(a=>ringSection(g,a,material,identity,position)??a);
  const pieces=[...pair.pieces,...remaining],bindings=new Map(),removed=new Set(),trimSeams=[],trimEvidence=[];
  for(const [side,ch] of pair.charts.entries()){
    const part=ch.part,m=pair.pieces[side].m,trimSites=new Set();
@@ -152,17 +172,95 @@ export function fittedLowerConstruction(id,g,weave,material,identity){
  for(const m of meshes){m.root=identity+'/'+root(m.id);m.materialChart=m.id;}
  evidence.nativeJoins=nativeJoins;
  evidence.unresolvedSections=remaining.filter(a=>!a.ring).map(a=>a.first);
- const nativePosition=i=>{
-   const b=bindings.get(i);if(!b)return null;
+ const nativePosition=(i,positions=null)=>{
+   const b=bindings.get(i);if(!b)return null;const p=positions?.get(b.mesh)??b.mesh.p;
    if(b.side!=null){
-     const row=pair.dense[b.side].bindings.get(b.vertex),[a,c,d]=row.f.map(k=>b.mesh.p[k]),e=V().subVectors(c,a),q=V().subVectors(d,a);
+     const row=pair.dense[b.side].bindings.get(b.vertex),[a,c,d]=row.f.map(k=>p[k]),e=V().subVectors(c,a),q=V().subVectors(d,a);
      return a.clone().multiplyScalar(row.weights[0]).addScaledVector(c,row.weights[1]).addScaledVector(d,row.weights[2]).addScaledVector(e,row.detail[0]).addScaledVector(q,row.detail[1]).addScaledVector(e.clone().cross(q).normalize(),row.detail[2]);
    }
    if(b.section?.ring){
-     const row=b.section.ring.dense.bindings.get(b.vertex),[a,c,d]=row.f.map(k=>b.mesh.p[k]),e=V().subVectors(c,a),q=V().subVectors(d,a);
+     const row=b.section.ring.dense.bindings.get(b.vertex),[a,c,d]=row.f.map(k=>p[k]),e=V().subVectors(c,a),q=V().subVectors(d,a);
      return a.clone().multiplyScalar(row.weights[0]).addScaledVector(c,row.weights[1]).addScaledVector(d,row.weights[2]).addScaledVector(e,row.detail[0]).addScaledVector(q,row.detail[1]).addScaledVector(e.clone().cross(q).normalize(),row.detail[2]);
    }
-   return b.mesh.p[b.vertex].clone();
+   return p[b.vertex].clone();
  };
- return {id,g,pair,pieces,meshes,seams,bindings,removed,remaining,evidence,nativePosition,original};
+ // Reconstruct the exact visible dense topology and its physical
+ // displacement. Original trim stencils use their native actual site
+ // addresses. Missing nonzero source weights are reported, never hidden.
+ const recipes=new Map();
+ for(const part of g.parts){
+   const it=part.mesh.it;if(recipes.has(it))continue;
+   const geo=it.o.geometry,original=Array.from(geo.userData.garmentPattern??geo.index.array),vertices=geo.attributes.position.count;
+   const q={it,original,faces:[],labels:[],reference:Array.from({length:vertices},(_,i)=>position(it,i)),parts:g.parts.filter(p=>p.mesh.it===it)};
+   let first=0,at=0;
+   for(const [label,count,n] of it.labels){
+     const side=pair.charts.findIndex(c=>c.it===it&&c.first===first&&c.p.length===n);
+     const section=remaining.find(a=>a.ring?.part.mesh.it===it&&a.ring.part.begin===first&&a.ring.part.count===n);
+     const faces=side>=0?pair.sewn.panels[side].pattern.faces:section?section.ring.pattern.faces:null;
+     if(faces){for(const f of faces)q.faces.push(...f.map(i=>i+first));q.labels.push([label,faces.length,n]);}
+     else {q.faces.push(...original.slice(at,at+3*count));q.labels.push([label,count,n]);}
+     first+=n;at+=3*count;
+   }
+   recipes.set(it,q);
+ }
+ const nativeInitial=new Map([...bindings.keys()].map(i=>[i,nativePosition(i)]));
+ const denseOutput=(positions=null)=>{
+   const current=new Map([...bindings.keys()].map(i=>[i,nativePosition(i,positions)])),surfaces=[];
+   for(const r of recipes.values()){
+     const p=r.reference.map(v=>v.clone()),written=new Set(),missing=[];
+     for(const [side,ch] of pair.charts.entries())if(ch.it===r.it)pair.dense[side].draw(positions?.get(pair.pieces[side].m)??pair.pieces[side].m.p,(i,q)=>{p[ch.first+i].copy(q);written.add(ch.first+i);});
+     for(const a of remaining)if(a.ring?.part.mesh.it===r.it)a.ring.dense.draw(positions?.get(a.m)??a.m.p,(i,q)=>{const k=a.ring.part.begin+i;p[k].copy(q);written.add(k);});
+     for(const part of r.parts)for(let i=0;i<part.count;i++){
+       const k=part.begin+i;if(written.has(k))continue;
+       if(pair.charts.some(ch=>ch.part===part))continue; // removed inner panel faces are no longer physical
+       for(let j=4*(part.i+i);j<4*(part.i+i+1);j++){
+         const w=part.s.weights[j];if(!w)continue;
+         const native=part.start+part.s.ix[j],q=current.get(native),old=nativeInitial.get(native);
+         if(!q||!old){missing.push({vertex:k,native,weight:w});continue;}
+         p[k].addScaledVector(V().subVectors(q,old),w);
+       }
+       written.add(k);
+     }
+     surfaces.push({it:r.it,p,faces:r.faces,labels:r.labels,missing,original:r.original});
+   }
+   return surfaces;
+ };
+ const offsets=new Map();let start=0;
+ for(const m of meshes){offsets.set(m,start);start+=m.p.length;}
+ const accumulate=(dst,src,w=1)=>{for(const [i,v] of src){if(!dst.has(i))dst.set(i,V());dst.get(i).addScaledVector(v,w);}return dst;};
+ const virtual=(m,row,direction)=>new Map([...materialPointGradient(row,m.p,direction)].map(([i,v])=>[offsets.get(m)+i,v]));
+ const nativeGradient=(i,direction)=>{
+   const b=bindings.get(i);if(!b)throw RangeError('Unbound authored fitted trim address');
+   if(b.side!=null)return virtual(b.mesh,pair.dense[b.side].bindings.get(b.vertex),direction);
+   if(b.section?.ring)return virtual(b.mesh,b.section.ring.dense.bindings.get(b.vertex),direction);
+   return new Map([[offsets.get(b.mesh)+b.vertex,direction.clone()]]);
+ };
+ function gradient(it,i,direction){
+   for(const [side,ch] of pair.charts.entries())if(ch.it===it&&i>=ch.first&&i<ch.first+ch.p.length){
+     const row=pair.dense[side].bindings.get(i-ch.first);
+     if(!row)throw RangeError('Removed inner material has no contact address');
+     return virtual(pair.pieces[side].m,row,direction);
+   }
+   for(const a of remaining)if(a.ring?.part.mesh.it===it&&i>=a.ring.part.begin&&i<a.ring.part.begin+a.ring.part.count)return virtual(a.m,a.ring.dense.bindings.get(i-a.ring.part.begin),direction);
+   const part=recipes.get(it).parts.find(p=>i>=p.begin&&i<p.begin+p.count);
+   if(!part)throw RangeError('Missing fitted material section');
+   const row=new Map();
+   for(let j=4*(part.i+i-part.begin);j<4*(part.i+i-part.begin+1);j++)if(part.s.weights[j])accumulate(row,nativeGradient(part.start+part.s.ix[j],direction),part.s.weights[j]);
+   return row;
+ }
+ function contactSurfaces(previous){
+   return denseOutput().map(q=>{
+     const r=recipes.get(q.it),old=previous.find(p=>p.it===q.it);
+     if(q.missing.length||!old)throw RangeError('Incomplete fitted dense material contact address');
+     let surface=r.contact;
+     if(!surface){
+       const used=[...new Set(q.faces)].sort((a,b)=>a-b),map=new Map(used.map((i,k)=>[i,k])),faces=[];
+       for(let i=0;i<q.faces.length;i+=3)faces.push(q.faces.slice(i,i+3).map(k=>map.get(k)));
+       surface=r.contact={id:id+'/dense/'+q.it.id,material,p:used.map(()=>V()),prev:used.map(()=>V()),faces,used,gradient:(i,n)=>gradient(q.it,i,n)};
+     }
+     for(const [k,i] of surface.used.entries()){surface.p[k].copy(q.p[i]);surface.prev[k].copy(old.p[i]);}
+     return surface;
+   });
+ }
+ return {id,g,pair,pieces,meshes,seams,bindings,removed,remaining,evidence,nativePosition,original,recipes,denseOutput,contactSurfaces,gradient};
 }

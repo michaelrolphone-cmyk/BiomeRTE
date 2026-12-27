@@ -464,7 +464,7 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition){
 export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false}={}){
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
  if(!body.faces.length||!meshes.length)return report;
- const inv=body.p.map(()=>0),b=topology(body,inv);
+ const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
  if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
  for(const m of meshes){
    const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
@@ -474,6 +474,23 @@ export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly
    collect(b,a,false,null,report);
  }
  return report;
+}
+
+// Exact same swept body hierarchy serves the initial static face
+// feasibility query. Current triangle intersection tests reject every
+// broad-phase false positive; a pose change refits the actual endpoints.
+export function kinematicTriangleQuery(body){
+ body.prev??=body.p;
+ const inv=body.zeroInv??=body.p.map(()=>0),b=topology(body,inv);
+ if(!body.fixedSweptGeometry||!b.triTree||b.prepared!==body.sweepRevision){refitSurface(b,true);b.prepared=body.sweepRevision;}
+ return (bounds,visit)=>{
+   const q={x0:bounds.min.x,x1:bounds.max.x,y0:bounds.min.y,y1:bounds.max.y,z0:bounds.min.z,z1:bounds.max.z};
+   for(let node=b.triTree;node;){
+     if(!overlaps(node,q)){node=node.next;continue;}
+     if(node.left){node=node.left;continue;}
+     visit(node.ids);node=node.next;
+   }
+ };
 }
 
 function againstCapsule(item,bounds){

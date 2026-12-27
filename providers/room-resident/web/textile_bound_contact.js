@@ -13,6 +13,9 @@ export function boundContactGradient(recipe,chart,vertex,positions,direction){
  if(side<0)return new Map([...structuredTrimBinding(recipe.nativePart,chart,vertex)].map(([i,w])=>[i,direction.clone().multiplyScalar(w)]));
  const ch=recipe.dense.leg[side],row=recipe.dense.bound[side].bindings.get(vertex-ch.first);
  if(!row)return new Map();
+ return materialPointGradient(row,positions,direction);
+}
+export function materialPointGradient(row,positions,direction){
  const {f,weights,detail}=row,[a,b,c]=f.map(i=>positions[i]);
  const e=V().subVectors(b,a),q=V().subVectors(c,a),cross=V().crossVectors(e,q),length=cross.length();
  const g=[weights[0]-detail[0]-detail[1],weights[1]+detail[0],weights[2]+detail[1]].map(w=>direction.clone().multiplyScalar(w));
@@ -43,10 +46,11 @@ export function denseContactRows(meshes,body,chart,m,dt){
  for(const hit of report.witnesses){
    const gradient=new Map();
    const add=(surface,ids,offset)=>{
-     if(!surface.recipe)return;
+     if(!surface.recipe&&!surface.gradient)return;
      for(let j=0;j<ids.length;j++){
        const w=hit.weights[offset+j];if(!w)continue;
-       for(const [i,v] of boundContactGradient(surface.recipe,chart,surface.used[ids[j]],m.p,hit.normal)){
+       const jac=surface.gradient?surface.gradient(surface.used[ids[j]],hit.normal):boundContactGradient(surface.recipe,chart,surface.used[ids[j]],m.p,hit.normal);
+       for(const [i,v] of jac){
          if(!gradient.has(i))gradient.set(i,V());gradient.get(i).addScaledVector(v,w);
        }
      }
@@ -60,23 +64,39 @@ export function denseContactRows(meshes,body,chart,m,dt){
 // The material-basis trust region is the same nonlinear globalization as
 // the shell itself; it limits an increment, not physical garment size.
 export function solveBoundContactRows(m,rows,sweeps=6,dt=m.stepSeconds??1/45){
- const s=constraints(m),before=m.p.map(p=>p.clone()),incident=m.p.map(()=>[]);
- for(const t of s.tris)for(const i of t.face)incident[i].push(t);
+ return solveMaterialContactRows([m],rows,sweeps,dt);
+}
+// All connected physical panels keep their own metric/constitutive data.
+// Contact Jacobian addresses refer to their deterministic concatenation,
+// not to a display mesh, and actual inverse masses remain per panel.
+export function solveMaterialContactRows(meshes,rows,sweeps=6,dt=meshes[0]?.stepSeconds??1/45){
+ const nodes=[],incident=[];
+ let offset=0;
+ for(const m of meshes){
+   const s=constraints(m);
+   for(let i=0;i<m.p.length;i++){nodes.push({m,i,p:m.p[i],inv:s.inv[i]});incident.push([]);}
+   for(const t of s.tris){
+     const row={...t,face:t.face.map(i=>offset+i)};
+     for(const i of row.face)incident[i].push(row);
+   }
+   offset+=m.p.length;
+ }
+ const before=nodes.map(n=>n.p.clone());
  let corrected=0,maximum=0,workBoundJ=0,normalImpulseNs=0;
  for(let pass=0;pass<sweeps;pass++){
    let residualMax=0;
    for(const row of rows){
      let residual=row.depth,mass=0;
-     for(const [i,v] of row.gradient){residual-=v.dot(V().subVectors(m.p[i],before[i]));mass+=s.inv[i]*v.lengthSq();}
+     for(const [i,v] of row.gradient){residual-=v.dot(V().subVectors(nodes[i].p,before[i]));mass+=nodes[i].inv*v.lengthSq();}
      if(!(residual>1e-12&&mass>0))continue;
      residualMax=Math.max(residualMax,residual);
-     const move=new Map([...row.gradient].map(([i,v])=>[i,v.clone().multiplyScalar(s.inv[i]*residual/mass)]));
+     const move=new Map([...row.gradient].map(([i,v])=>[i,v.clone().multiplyScalar(nodes[i].inv*residual/mass)]));
      const touched=new Set([...row.gradient.keys()].flatMap(i=>incident[i]));
      let step=1;
      for(const t of touched){
        const U=V(),W=V(),du=V(),dv=V();
        for(let i=0;i<3;i++){
-         const k=t.face[i];U.addScaledVector(m.p[k],t.u[i]);W.addScaledVector(m.p[k],t.v[i]);
+         const k=t.face[i];U.addScaledVector(nodes[k].p,t.u[i]);W.addScaledVector(nodes[k].p,t.v[i]);
          if(move.has(k)){du.addScaledVector(move.get(k),t.u[i]);dv.addScaledVector(move.get(k),t.v[i]);}
        }
        const radius=.5*Math.max(1,U.length(),W.length()),size=Math.max(du.lengthSq(),dv.lengthSq());
@@ -84,7 +104,7 @@ export function solveBoundContactRows(m,rows,sweeps=6,dt=m.stepSeconds??1/45){
      }
      const impulse=step*residual/(mass*dt);
      normalImpulseNs+=impulse;workBoundJ+=Math.max(0,-(row.bodyNormalTravel??0)*impulse/dt);
-     for(const [i,v] of move){m.p[i].addScaledVector(v,step);if(m.contactNodes)(m.contactNodes['resident-surface']??=new Set()).add(i);}
+     for(const [i,v] of move){const n=nodes[i];n.p.addScaledVector(v,step);if(n.m.contactNodes)(n.m.contactNodes['resident-surface']??=new Set()).add(n.i);}
      corrected++;
    }
    maximum=residualMax;

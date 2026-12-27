@@ -329,3 +329,39 @@ Citrus showed full coupled membrane/seams reduce the leg energies to
 31.59J after layered cloth contact and118.86J after raster body projection.
 An adjacent-basis-only fast shell candidate diverged and was excluded.
 Neither construction nor new shell is selected in the live adapter.
+
+### Regular waist metric and dense physical feasibility
+
+A narrow waist ring with every dense boundary sample protected but only
+9 interior sites creates an ill-conditioned membrane metric. The ring
+now derives regular physical sample pitch from actual authored material
+area and native physical sample count, dimensions from actual source
+circumference and axial length, and binds every original dense address
+to that real metric. The Citrus band uses 4x42 physical nodes at 19.31mm
+pitch, initial membrane7.81→0.746J; Short band 5x57 at14.79mm,
+12.60→0.998J. No display sample is removed by this discretization.
+
+The actual complete Citrus physical interval with all real panels
+coupled, pre-oracle enrolled source, and true body triangle contact
+instead of the conflicting final raster projection accepted with zero
+unresolved work. Its dense physical output retained 25,844 triangles,
+77,532 ray corners and no missing trim weights, but had20 raw body
+crossings. Static feasibility from actual intersecting body/dense
+triangles and exact physical multi-panel Jacobians corrected20→18→12→8→0
+without hiding triangles and with leg membrane change2.898→2.901J.
+The first interval with this static initialization inside the adaptive
+energy acceptance also passed one substep/one iteration retry, unresolved
+zero, all25,844 raw triangles clear, membrane3.108/2.880/0.018J.
+A newly constructed dense source may have2141 crossings before its first
+physical interval, so continuous collision from that invalid source
+cannot stand in for initial static feasibility.
+
+A subsequent actual fitted continuous interval still requires excessive
+adaptive energy retries. Redundant independent collision of the coarse
+control mesh and its real dense material surface was removed from the
+ongoing candidate, resolving a repeated0.48mm dual-constraint conflict;
+remaining coupled work residual is not yet qualified. New native
+ownership and common garment-local fit/axis/seam scaling are source
+only, not selected for operational release. Native static contact now
+reuses the same actual posed-body BVH with an independent exact
+triangle intersection test. 66 unit/regression tests pass.
