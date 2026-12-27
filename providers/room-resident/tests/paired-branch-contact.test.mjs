@@ -169,3 +169,43 @@ test('only actual sewn waist exterior rings participate in shared upper support'
  assert.equal(m.prev[rings[0][0]].x,p[rings[0][0]].x);
  assert.ok(p[chart.map[32*20+10]].equals(base[chart.map[32*20+10]]));
 });
+
+test('structured dense source uses actual signed native material addresses and true sewing topology',async()=>{
+ const {structuredDenseCharts,ringPattern}=await import('../web/wardrobe_textiles.js');
+ const {BufferGeometry,Float32BufferAttribute,Mesh}=await import('three');
+ const cols=16,rows=10,one=cols*rows,joins=[];
+ for(let r=4;r<rows;r++)for(let c=5;c<=10;c++)joins.push([r*cols+c,one+r*cols+c]);
+ const chart=sewnBranchPattern(cols,rows,joins);
+ const source=Array.from({length:2*one},(_,i)=>{
+   const side=i>=one?1:-1,k=i%one,r=Math.floor(k/cols),c=k%cols,a=c*2*Math.PI/cols;
+   return V(side*(.075+.075*Math.cos(a)),r*.02,.075*Math.sin(a));
+ });
+ const base=chart.classes.map(ids=>ids.reduce((q,i)=>q.add(source[i]),V()).divideScalar(ids.length));
+ const geo=new BufferGeometry();geo.setAttribute('position',new Float32BufferAttribute(source.flatMap(p=>p.toArray()),3));
+ const faces=ringPattern(cols,rows).faces;geo.setIndex(faces.concat(faces.map(f=>f.map(i=>i+one))).flat());
+ const it={o:new Mesh(geo),labels:[['arbitrary first',faces.length,one],['arbitrary second',faces.length,one]],source:geo.attributes.position.array.slice()};
+ const id=new Uint32Array(source.length*16),w=new Float64Array(id.length);
+ for(let i=0;i<source.length;i++){id[16*i]=3*i;w[16*i]=1;}
+ const result=structuredDenseCharts({},{it,id,w},chart,base);
+ assert.ok(result);assert.equal(result.leg.length,2);assert.equal(result.sewn.split,4);
+ for(let side=0;side<2;side++){
+   let n=0;result.bound[side].draw(base,(i,p)=>{assert.ok(p.toArray().every(Number.isFinite));n++;});
+   assert.equal(n,result.sewn.panels[side].used.size);
+ }
+});
+
+test('native signed trim stencil preserves translation even when its support crosses a redundant inner chart',async()=>{
+ const {transferStructuredTrim}=await import('../web/wardrobe_textiles.js');
+ const cols=16,rows=10,one=cols*rows,joins=[];
+ for(let r=4;r<rows;r++)for(let c=5;c<=10;c++)joins.push([r*cols+c,one+r*cols+c]);
+ const chart=sewnBranchPattern(cols,rows,joins),source=Array.from({length:2*one},(_,i)=>V(i%cols*.01,Math.floor(i%one/cols)*.02,i>=one?.1:0));
+ const translation=V(.01,.02,-.015),base=chart.classes.map(ids=>source[ids[0]].clone().add(translation));
+ const id=new Uint32Array(16),w=new Float64Array(16);
+ id[0]=3*(7*cols+5);w[0]=1.05;
+ id[1]=3*(7*cols+6);w[1]=-.05; // legitimate native signed stencil beyond an outer seam.
+ const original=V(.04,.14,.002),result=[];
+ const count=transferStructuredTrim({leg:[]},{id,w},chart,base,source,original.toArray(),(i,p)=>result.push(p.clone()));
+ // Welded boundary source addresses have true shared position; choose
+ // the left source side so this example is exact under translation.
+ assert.equal(count,1);assert.ok(result[0].distanceTo(original.clone().add(translation))<1e-12);
+});

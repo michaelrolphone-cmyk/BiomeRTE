@@ -311,9 +311,9 @@ export function coarsenSewnChart(panel,reference,target,thickness=0){
 // material triangle in the same periodic chart. This is not the collapse
 // representative map: that would snap fine material to coarse points.
 // Residual detail follows the triangle's tangent and normal frame.
-export function bindSewnChart(panel,reference,coarse){
+export function bindSewnChart(panel,reference,coarse,{baseOverride,sewnBoundary,nearestMaterial=false}={}){
  const {uv,periodU}=coarse,triangles=coarse.faces.map((f,index)=>({f,index,...chartTriangle(uv,f,periodU)}));
- const bindings=new Map(),base=coarse.sites.map(i=>reference[i]);
+ const bindings=new Map(),base=baseOverride??coarse.sites.map(i=>reference[i]);
  const tangent=V(),bitangent=V(),normal=V(),offset=V(),point=V();
  for(const i of panel.used){
    const coord=panel.pattern.uv[i];
@@ -326,6 +326,20 @@ export function bindSewnChart(panel,reference,coarse){
      if(a<-eps||b<-eps||c<-eps)continue;
      hit=t;weights=[Math.max(0,a),Math.max(0,b),Math.max(0,c)];break;
    }
+   if(!hit&&nearestMaterial){
+     // Native interpolation may put a decoration just beyond the
+     // discretized sewn boundary. Its address remains in the original
+     // material chart, not a nearest point on the posed body.
+     let best=Infinity;
+     for(const t of triangles){
+       const x=chartDelta(coord[0],t.a[0],periodU),y=coord[1]-t.a[1];
+       const tri=new Triangle(V(),V(t.x,t.y,0),V(t.u,t.v,0));
+       const q=tri.closestPointToPoint(V(x,y,0),V()),distance=q.distanceToSquared(V(x,y,0));
+       if(distance>=best)continue;
+       const w=tri.getBarycoord(q,V());if(!w)continue;
+       best=distance;hit=t;weights=w.toArray().map(v=>Math.max(0,v));
+     }
+   }
    if(!hit)throw RangeError('Dense source lies outside reconstructed material chart at '+i);
    const sum=weights.reduce((a,b)=>a+b,0);weights=weights.map(w=>w/sum);
    const {f}=hit,[a,b,c]=f.map(k=>base[k]);
@@ -334,7 +348,7 @@ export function bindSewnChart(panel,reference,coarse){
    if(!(length>0))throw RangeError('Degenerate dense binding');
    normal.divideScalar(length);
    point.copy(a).multiplyScalar(weights[0]).addScaledVector(b,weights[1]).addScaledVector(c,weights[2]);
-   offset.subVectors(reference[i],point);
+   if(sewnBoundary?.has(i))offset.set(0,0,0);else offset.subVectors(reference[i],point);
    const aa=tangent.lengthSq(),bb=bitangent.lengthSq(),ab=tangent.dot(bitangent),d=aa*bb-ab*ab;
    if(!(d>0))throw RangeError('Unrepresentable dense binding');
    const at=offset.dot(tangent),bt=offset.dot(bitangent);
@@ -349,6 +363,102 @@ export function bindSewnChart(panel,reference,coarse){
      write(i,point);
    }
  }};
+}
+
+// The structured trousers' dense mesh uses sixteen signed native material
+// interpolation weights per vertex. Recover its original sparse material
+// coordinate and side, then locate the true sewn boundary in that chart.
+// No garment label or fixed dense row chooses the cut or seam.
+export function structuredDenseCharts(g,part,chart,base){
+ const it=part.it,geo=it.o.geometry,reference=it.fitOriginalSource??it.source,ix=geo.userData.garmentPattern??geo.index.array;
+ const columns=chart.periodU,one=chart.sourceCount/2,{r:split,lo,hi}=chart.branch;
+ const coords=[];
+ for(let i=0;i<reference.length/3;i++){
+   const entries=[];let sideWeight=[0,0],peak=null;
+   for(let j=16*i;j<16*(i+1);j++){
+     const weight=part.w[j],native=part.id[j]/3;
+     if(!weight||native<0||native>=chart.sourceCount)continue;
+     const side=native>=one?1:0,k=native%one,r=Math.floor(k/columns),c=k%columns;
+     entries.push({weight,side,r,c});sideWeight[side]+=Math.abs(weight);
+     if(!peak||Math.abs(weight)>Math.abs(peak.weight))peak=entries.at(-1);
+   }
+   if(!peak){coords.push(null);continue;}
+   const side=sideWeight[1]>sideWeight[0]?1:0,relevant=entries.filter(e=>e.side===side);
+   const total=relevant.reduce((sum,e)=>sum+e.weight,0);
+   if(!total){coords.push(null);continue;}
+   const origin=relevant.reduce((best,e)=>Math.abs(e.weight)>Math.abs(best.weight)?e:best,relevant[0]).c;
+   const r=relevant.reduce((sum,e)=>sum+e.weight*e.r,0)/total;
+   const c=origin+relevant.reduce((sum,e)=>sum+e.weight*chartDelta(e.c,origin,columns),0)/total;
+   coords.push({side,r,c:c-columns*Math.floor(c/columns)});
+ }
+ const leg=[];
+ let first=0,at=0;
+ for(const [,faces,count] of it.labels){
+   const stride=ix[at+2]-first,rows=count/stride,cols=faces===2*(rows-1)*stride?stride:stride-1;
+   const range=coords.slice(first,first+count);
+   if(Number.isInteger(rows)&&rows>1&&cols>=3&&faces===2*(rows-1)*cols&&range.every(Boolean)&&range.every(c=>c.side===range[0].side)&&Math.min(...range.map(c=>c.r))<split&&Math.max(...range.map(c=>c.r))>split){
+     leg.push({it,first,count,stride,rows,columns:cols,side:range[0].side,p:Array.from({length:count},(_,i)=>V().fromArray(reference,3*(first+i))),coords:range});
+   }
+   first+=count;at+=3*faces;
+ }
+ if(leg.length!==2||leg[0].side===leg[1].side||leg[0].rows!==leg[1].rows)return null;
+ leg.sort((a,b)=>a.side-b.side);
+ const nearest=(ch,r,c)=>{
+   let best=Infinity,hit=0;
+   for(let j=0;j<ch.stride;j++){const q=ch.coords[r*ch.stride+j],distance=Math.abs(chartDelta(q.c,c,columns));if(distance<best){best=distance;hit=r*ch.stride+j;}}
+   return {i:hit,coordinate:ch.coords[hit],distance:best};
+ };
+ const rowAt=r=>leg.flatMap(ch=>[nearest(ch,r,lo),nearest(ch,r,hi)]).reduce((sum,q)=>sum+q.coordinate.r,0)/4;
+ let start=0;
+ for(let r=1;r<leg[0].rows;r++)if(Math.abs(rowAt(r)-split)<Math.abs(rowAt(start)-split))start=r;
+ const joins=[],boundary=[new Map(),new Map()];
+ for(let r=start;r<leg[0].rows;r++)for(const c of [lo,hi]){
+   const p=leg.map(ch=>nearest(ch,r,c));joins.push(p.map(q=>q.i));
+   const rr=r===start?split:Math.min(one/columns-1,Math.max(split,(p[0].coordinate.r+p[1].coordinate.r)*.5));
+   for(let side=0;side<2;side++)boundary[side].set(p[side].i,[c,rr]);
+ }
+ const sewn=sewnPanelPatterns(leg,joins);if(!sewn)return null;
+ const bound=leg.map((ch,side)=>{
+   const panel=sewn.panels[side];
+   panel.pattern.uv=ch.coords.map((q,i)=>boundary[side].get(i)??[q.c,q.r]);
+   // Every actual sewn boundary sample shares the physical material
+   // address, while the exterior surface retains the authored relief.
+   const coarse={uv:chart.uv,periodU:columns,faces:chart.faces.filter((_,i)=>(chart.sourceFaces[i][0]>=one?1:0)===side),sites:chart.classes.map((_,i)=>i)};
+   return bindSewnChart(panel,ch.p,coarse,{baseOverride:base,sewnBoundary:new Set(boundary[side].keys()),nearestMaterial:true});
+ });
+ return {leg,sewn,bound,coords,joins};
+}
+
+// Details outside the reconstructed leg charts (authored cuffs/waist
+// trim) retain their signed native interpolation stencil. The stencil can
+// just overlap an omitted interior chart cell at a sewn boundary. Extend
+// the *exterior material displacement field* along its actual material
+// coordinates there; do not re-create the removed interior membrane.
+export function transferStructuredTrim(dense,part,chart,positions,sourcePose,sourceDense,write){
+ const width=chart.periodU,one=chart.sourceCount/2,{lo,hi}=chart.branch;
+ const displacement=sourcePose.map((p,i)=>{
+   const k=chart.map[i];return k==null?null:positions[k].clone().sub(p);
+ });
+ const extension=i=>{
+   if(displacement[i])return displacement[i];
+   const side=i>=one?one:0,k=i%one,r=Math.floor(k/width),c=k%width;
+   const edge=c-lo<=hi-c?lo:hi,outer=(edge===lo?lo+width-1:hi+1)%width;
+   const a=displacement[side+r*width+edge],b=displacement[side+r*width+outer];
+   if(!a||!b)throw RangeError('Unbound exterior trim stencil');
+   return a.clone().addScaledVector(a.clone().sub(b),Math.abs(c-edge));
+ };
+ let count=0;
+ for(let i=0;i<sourceDense.length/3;i++){
+   if(dense.leg.some(ch=>i>=ch.first&&i<ch.first+ch.count)||part.data?.[8*i+7]===2)continue;
+   const q=V().fromArray(sourceDense,3*i);
+   for(let j=16*i;j<16*(i+1);j++)if(part.w[j]){
+     const k=part.id[j]/3;
+     if(!Number.isInteger(k)||!sourcePose[k])throw RangeError('Invalid native trim interpolation address');
+     q.addScaledVector(extension(k),part.w[j]);
+   }
+   write(i,q);count++;
+ }
+ return count;
 }
 
 // Derive actual two-panel branch construction from indexed native chart

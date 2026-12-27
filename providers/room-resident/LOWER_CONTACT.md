@@ -135,3 +135,31 @@ material stiffness contact solve were both disqualified: respectively
 rejected initial descent and huge nonlinear shell energy on full trial
 moves despite a convergent linear solve. No such unqualified code was
 added to production or selected as a numerical default.
+
+### Structured dense exterior and attached trim
+
+The native dense structured trouser interpolator has sixteen signed
+material weights per vertex. Both actual circular leg chart source
+addresses can be recovered from them, the actual sparse sewing relation
+locates their dense material seam, and the corresponding exterior faces
+are reconstructed before rendering. Material binding uses the known side
+of the physical branch, with nearest *material chart* coordinates only
+for decoration beyond the discretized boundary. Shared sewn edge
+positions agree with the physical seam; retained interior relief stays in
+the original local tangent/normal material frame. No garment name chooses
+legs or the seam.
+
+Actual full-resolution jeans trial: the two reconstructed leg panels
+(5,745 + 5,766 true exterior faces) already had zero posed-skin
+intersections; the remaining 379 exact intersections were all in the
+unchanged waistband. `transferStructuredTrim` carries existing signed
+native interpolation for the actual 1,398 cuff/waist trim vertices from
+the same physical shell. Where a stencil overlaps a discarded interior
+cell, extend the adjacent exterior displacement field in material
+coordinates (not a new inner membrane), preserving all stencil weights
+and authored offsets. Actual final full garment oracle reports zero
+intersections, all designed reconstructed leg/trim faces retained,
+20,125/20,129 overall visible faces with four existing unrelated upper
+garment omissions. Dense leg max edge48.2 mm, p95 strain1.153x. The
+native physical material step remains accepted (one substep, no retries
+or unresolved work). No production adapter selection or live changes yet.
