@@ -113,7 +113,8 @@ export class AdaptiveTextilePlacement {
   this.ready=!!r.ready;if(Number.isFinite(r.warmMs))this.warmMs=r.warmMs;
   if(Number.isFinite(r.ownerLoad))this.load=Math.max(0,r.ownerLoad);
  }
- get cost(){return (this.handoffMs??this.warmMs??this.budget);}
+ get cost(){return this.handoffMs??this.budget;}
+ get prepareCost(){return this.ready?this.cost:Math.max(this.cost,this.warmMs??0);}
  get expensive(){return !!this.local&&this.local.cpuMs>this.budget;}
  get benefit(){
   if(!this.local||!this.remote)return 0;
@@ -121,7 +122,7 @@ export class AdaptiveTextilePlacement {
   const predicted=r.wallMs-r.computeMs+l.cpuMs/Math.max(r.ratio,Number.EPSILON);
   return l.cpuMs-r.cpuMs-Math.max(0,predicted-l.wallMs)/(1+this.load);
  }
- get prepare(){return this.expensive&&this.credit>=this.cost&&(!this.remote||this.benefit>0);}
+ get prepare(){return this.expensive&&this.credit>=this.prepareCost&&(!this.remote||this.benefit>0);}
  get useRemote(){return this.mode==='remote'||(this.ready&&this.prepare);}
  remoteSample(metrics,ownerMs,wallMs){
   if(!metrics||!Number.isFinite(metrics.computeMs)||!Number.isFinite(metrics.wallMs))return;

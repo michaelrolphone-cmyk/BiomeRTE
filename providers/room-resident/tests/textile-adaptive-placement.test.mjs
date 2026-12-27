@@ -7,7 +7,7 @@ test('cost-amortized idle-heavy-idle chooses local, warm and remote, then local'
  p.warmed({ready:false,warmMs:400,ownerLoad:.8});
  p.localSample(200,230);assert.equal(p.prepare,false);
  p.localSample(250,280);assert.equal(p.prepare,true);assert.equal(p.useRemote,false);
- p.warmed({ready:true,warmMs:400,ownerLoad:.8});assert.equal(p.useRemote,true);
+ p.warmed({ready:true,warmMs:18000,ownerLoad:.8});assert.equal(p.useRemote,true);
  p.remoteSample({computeMs:120,wallMs:240,ownerCpuMs:8,handoffMs:85,bytesIn:2000,bytesOut:80},5,325);
  assert.equal(p.useRemote,true);assert.ok(p.benefit>0);
  p.remoteSample({computeMs:2,wallMs:120,ownerCpuMs:8},5,120);

@@ -89,7 +89,7 @@ class Placement:
         start=time.perf_counter();channel=None;report={}
         try:
             channel=self.remote(uuid.uuid4().hex)
-            nonce=uuid.uuid4().hex
+            selected=time.perf_counter();nonce=uuid.uuid4().hex
             with self.lock:prime=getattr(self,"warm_asset",None)
             packet=dict(kind="warm",nonce=nonce,kernel=self.kernel)
             expected={"kind":"warm","protocol":"textile-session/2","nonce":nonce}
@@ -99,7 +99,7 @@ class Placement:
             if reply!=expected:
                 raise SessionUnavailable("Warm worker identity differs")
             channel.primed_asset=prime
-            report=dict(warmMs=(time.perf_counter()-start)*1000,bytesOut=channel.sent,bytesIn=channel.received,spare=getattr(channel,"placement_limits",{}))
+            report=dict(warmMs=(time.perf_counter()-start)*1000,selectionMs=(selected-start)*1000,primeMs=(time.perf_counter()-selected)*1000,bytesOut=channel.sent,bytesIn=channel.received,spare=getattr(channel,"placement_limits",{}))
             with self.lock:
                 if generation==self.generation and cpu.current(self.settings,channel.host):
                     self.warm=channel;channel=None;self.warm_report=report

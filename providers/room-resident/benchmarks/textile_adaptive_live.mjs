@@ -35,10 +35,11 @@ async function frame(m,ref,phase,i,held){
 try{
  for(let i=0;i<3;i++)await frame(a,b,'idle-before',i,false);
  let remote=0;
- for(let i=0;i<14;i++){
+ const heavyStart=performance.now();
+ for(let i=0;performance.now()-heavyStart<90000;i++){
    await frame(c,d,'heavy',i,true);
    if(results.at(-1).receipt?.mode==='remote')remote++;
-   if(remote>=2)break;
+   if(remote>=2||remote&&driver.policy.mode!=='remote')break;
  }
  if(!remote)throw Error('No actual adaptive remote acceptance; '+JSON.stringify({prep,results}));
  await request({kind:'bench-drop'});
