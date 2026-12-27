@@ -1,0 +1,186 @@
+"""Owner-side persistent textile placement; the controller is not used per frame.
+
+Every session uses an existing exact rental lease and the shared auxiliary
+process/epoch controls. The fixed trusted textile worker accepts data only.
+"""
+from __future__ import annotations
+import hashlib,json,os,pathlib,select,shlex,subprocess,threading,time,uuid
+import rental_cpu as cpu
+import vast_compute as vast
+
+def wire(x):return json.dumps(x,separators=(",",":"),allow_nan=False).encode()
+def digest(x):return hashlib.sha256(x).hexdigest()
+class SessionUnavailable(RuntimeError):pass
+
+class Channel:
+    def __init__(self,argv,*,memory_bytes,timeout):
+        self.proc=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+        os.set_blocking(self.proc.stdin.fileno(),False);os.set_blocking(self.proc.stdout.fileno(),False)
+        self.limit=memory_bytes//4;self.timeout=timeout;self.buf=bytearray();self.sent=0;self.received=0
+    def call(self,q):
+        b=wire(q)+b"\n"
+        if len(b)>self.limit:raise SessionUnavailable("Session message exceeds declared allocation")
+        if self.proc.poll() is not None:raise SessionUnavailable("Session process ended")
+        end=time.monotonic()+self.timeout
+        try:
+            view=memoryview(b)
+            while view:
+                if not select.select([], [self.proc.stdin], [], max(0,end-time.monotonic()))[1]:raise SessionUnavailable("Session input deadline")
+                try:n=os.write(self.proc.stdin.fileno(),view[:65536])
+                except BlockingIOError:continue
+                view=view[n:];self.sent+=n
+            while b"\n" not in self.buf:
+                if not select.select([self.proc.stdout], [], [], max(0,end-time.monotonic()))[0]:raise SessionUnavailable("Session response deadline")
+                try:chunk=os.read(self.proc.stdout.fileno(),65536)
+                except BlockingIOError:continue
+                if not chunk:raise SessionUnavailable("Session disconnected")
+                self.buf.extend(chunk);self.received+=len(chunk)
+                if len(self.buf)>self.limit:raise SessionUnavailable("Session response allocation exceeded")
+            line,_,rest=self.buf.partition(b"\n");self.buf=bytearray(rest)
+            r=json.loads(line)
+            if r.get("kind")=="error":raise SessionUnavailable(r.get("reason","Physical worker rejected frame"))
+            return r
+        except (OSError,ValueError,subprocess.SubprocessError) as exc:raise SessionUnavailable(type(exc).__name__) from exc
+    def close(self):
+        for s in (self.proc.stdin,self.proc.stdout):
+            if s:
+                try:s.close()
+                except OSError:pass
+        try:self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+            try:self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
+
+class RemoteChannel(Channel):
+    def __init__(self,settings,host,*,bundle,kernel,memory_bytes,pids,timeout,session):
+        if not cpu.current(settings,host):raise SessionUnavailable("Exact existing rental unavailable")
+        if not bundle or any(c not in '0123456789abcdef' for c in bundle) or len(bundle)!=64:raise ValueError("Exact verified bundle digest required")
+        self.settings=settings;self.host=host
+        root="/workspace/biome-rental-cpu-runtime/textile/"+bundle
+        config=dict(lease=host.key,operation=cpu.identity(["textile-session",session,host.key]),deadline=host.row["deadline"],
+                    memory_bytes=memory_bytes,pids=pids,primary_reserve_bytes=cpu.primary_reserve(host),bundle=bundle,kernel=kernel)
+        argv=vast.ssh_args(host.instance,settings)+["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
+        super().__init__(argv,memory_bytes=memory_bytes,timeout=timeout)
+    def call(self,q):
+        if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental or balance fence changed")
+        r=super().call(q)
+        if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental ended before acceptance")
+        return r
+
+def placement(settings,*,bundle,kernel,memory_bytes,pids,timeout,session,client=None):
+    """No rental, no provider mutation: select a currently measured ready host."""
+    for host in cpu.inventory(settings,client):
+        limits=cpu.measure(settings,host,["wasm"])
+        if limits and not limits["pressure"] and limits["cpu"]>0 and limits["memory"]>=memory_bytes:
+            return RemoteChannel(settings,host,bundle=bundle,kernel=kernel,memory_bytes=memory_bytes,pids=pids,timeout=timeout,session=session)
+    raise SessionUnavailable("No measured eligible existing rental")
+
+class Coordinator:
+    """One contact set, one accepted state, one in-flight physical frame.
+
+    A remote candidate is never a sensory/visual publication. Commit is a
+    single frame-level socket acknowledgement (not per solver iteration).
+    Lost acknowledgement is safe: the unaccepted candidate has no effects.
+    Checkpoints plus accepted input journal reconstruct the exact local state.
+    """
+    def __init__(self,asset,kernel,local,remote=None,*,body_frame,checkpoint_frames,state_path=None):
+        if type(checkpoint_frames) is not int or checkpoint_frames<=0:raise ValueError("Positive recovery journal interval required")
+        self.asset=wire(asset).decode();self.asset_hash=digest(self.asset.encode());self.kernel=kernel
+        self.local=local;self.remote=remote;self.interval=checkpoint_frames;self.path=pathlib.Path(state_path) if state_path else None
+        self.lock=threading.RLock();self.channel=None;self.mode="local";self.epoch=None;self.seq=0;self.body_frame=body_frame
+        self.checkpoint=None;self.journal=[];self.state_hash=None;self.stats=[];self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
+        if self.path and self.path.exists():
+            saved=json.loads(self.path.read_text())
+            if saved["kernel"]!=kernel or saved["assetHash"]!=self.asset_hash:raise SessionUnavailable("Saved session topology differs")
+            self.checkpoint=saved["checkpoint"];self.journal=saved["journal"];self.seq=saved["seq"];self.body_frame=saved["bodyFrame"];self.state_hash=saved["stateHash"]
+        self._start(self.local,"local")
+        if self.remote:
+            try:self._start(self.remote,"remote")
+            except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):self._start(self.local,"local")
+    def _id(self):return dict(epoch=self.epoch,kernel=self.kernel,assetHash=self.asset_hash)
+    def _check(self,r,kind,**fields):
+        wanted=dict(kind=kind,**self._id(),**fields)
+        if any(r.get(k)!=v for k,v in wanted.items()):raise SessionUnavailable("Stale/mismatched textile receipt")
+    def _persist(self):
+        if self.path:vast.atomic_json(self.path,dict(kernel=self.kernel,assetHash=self.asset_hash,checkpoint=self.checkpoint,
+            journal=self.journal,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame))
+    def _start(self,factory,mode):
+        if self.channel:self.channel.close();self.channel=None
+        self.epoch=uuid.uuid4().hex;self.mode=mode
+        self.channel=factory(self.epoch)
+        start=time.perf_counter()
+        try:
+            q=dict(kind="init",**self._id(),asset=self.asset,bodyFrame=self.body_frame,checkpoint=self.checkpoint)
+            r=self.channel.call(q)
+            self._check(r,"ready")
+            if not self.checkpoint:
+                self.checkpoint=r["checkpoint"];self.state_hash=r["stateHash"]
+                self._persist()
+            else:
+                self._check(r,"ready",seq=self.checkpoint["seq"],stateHash=self.checkpoint["stateHash"],bodyFrame=self.checkpoint["bodyFrame"])
+                for row in self.journal:
+                    replay=self._candidate(row["input"],row["seq"],row["previousHash"])
+                    self._check(replay,"candidate",stateHash=row["stateHash"])
+                    self._commit(replay)
+            self.stats.append(dict(kind="initialization",mode=mode,bytesOut=self.channel.sent,bytesIn=self.channel.received,wallMs=(time.perf_counter()-start)*1000))
+        except BaseException:
+            self.channel.close();self.channel=None;raise
+    def _candidate(self,input_string,seq,prev):
+        r=self.channel.call(dict(kind="propose",**self._id(),seq=seq,previousHash=prev,input=input_string,inputHash=digest(input_string.encode())))
+        info=json.loads(input_string)
+        self._check(r,"candidate",seq=seq,previousHash=prev,inputHash=digest(input_string.encode()),bodyFrame=info["bodyFrame"])
+        return r
+    def _commit(self,r):
+        a=self.channel.call(dict(kind="commit",**self._id(),seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"]))
+        self._check(a,"committed",seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"])
+    def advance(self,delta,*,geometry=False,before_accept=None):
+        with self.lock:
+            if self.mode=="local" and self.remote and time.monotonic()>=self.next_placement:
+                self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL;self.try_remote()
+            delta=dict(delta,previousBodyFrame=self.body_frame,geometry=geometry,checkpoint=len(self.journal)+1>=self.interval)
+            if not isinstance(delta.get("bodyFrame"),str):raise ValueError("Exact body-frame identity required")
+            text=wire(delta).decode()
+            while True:
+                started=time.perf_counter();out,inc=self.channel.sent,self.channel.received;mode=self.mode
+                try:
+                    r=self._candidate(text,self.seq+1,self.state_hash)
+                    if before_accept:before_accept(r,mode)
+                    self._commit(r)
+                    old=self.state_hash
+                    checkpoint=self.checkpoint;journal=list(self.journal)
+                    if delta["checkpoint"]:
+                        c=r.get("checkpoint")
+                        if not c or c["stateHash"]!=r["stateHash"] or c["seq"]!=r["seq"]:raise SessionUnavailable("Unverified checkpoint")
+                        checkpoint=c;journal=[]
+                    else:journal.append(dict(input=text,seq=r["seq"],previousHash=old,stateHash=r["stateHash"]))
+                    # Store accepted state before it can be seen by a consumer.
+                    # If local disk custody fails, no candidate is published.
+                    if self.path:vast.atomic_json(self.path,dict(kernel=self.kernel,assetHash=self.asset_hash,checkpoint=checkpoint,
+                        journal=journal,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"]))
+                    self.checkpoint=checkpoint;self.journal=journal;self.seq=r["seq"];self.state_hash=r["stateHash"];self.body_frame=r["bodyFrame"]
+                    self.stats.append(dict(kind="frame",mode=mode,seq=self.seq,bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,
+                      computeMs=r["computeMs"],wallMs=(time.perf_counter()-started)*1000,geometry=geometry,checkpoint=delta["checkpoint"]))
+                    return r
+                except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):
+                    if mode!="remote":raise
+                    self.stats.append(dict(kind="fallback",seq=self.seq,wallMs=(time.perf_counter()-started)*1000))
+                    self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
+                    self._start(self.local,"local")
+    def view(self):
+        with self.lock:
+            try:
+                r=self.channel.call(dict(kind="view",**self._id(),seq=self.seq,stateHash=self.state_hash))
+                self._check(r,"geometry",seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame);return r
+            except SessionUnavailable:
+                if self.mode!="remote":raise
+                self._start(self.local,"local");return self.view()
+    def try_remote(self):
+        """At an accepted boundary, placement may recover without a new rental."""
+        with self.lock:
+            if not self.remote or self.mode=="remote":return False
+            try:self._start(self.remote,"remote");return True
+            except (SessionUnavailable,OSError,ValueError,subprocess.SubprocessError):self._start(self.local,"local");return False
+    def close(self):
+        with self.lock:
+            if self.channel:self.channel.close();self.channel=None
