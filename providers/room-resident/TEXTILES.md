@@ -168,6 +168,29 @@ The matched observer test read the Room once, removed private fields and reused 
 
 More frames arrived but fewer were presented. This was a real observer measurement. It does not qualify the final revision or demonstrate 30 FPS. The later observer harness reports per-sample timings where available. Browser submission time does not measure completion on the GPU. Upload round-trip time includes local request handling. WebCodecs frame-to-output latency applies only when that path is active.
 
+### Repeated 720 × 1280 observer comparison
+
+A separate four-run M2 test reused a single private snapshot in candidate, control, control, candidate order. Each measurement window requested nine seconds following warmup. Ordered results show the load change that a pooled rate would hide. Each run reported two hands, 40 sensed surfaces and no browser errors. The per-second counts use each participant's actual retained interval. Stage times are p50 / p95 / p99 / max in ms.
+
+| Measurement | 95b8a2b first | Installed first | Installed second | 95b8a2b second |
+| --- | --- | --- | --- | --- |
+| One-minute load | 9.76 | 16.68 | 18.99 | 18.15 |
+| Draws/s | 18.31 | 9.37 | 12.56 | 13.58 |
+| Encoded/s | 17.05 | 8.03 | 8.62 | 8.46 |
+| Received/s | 18.51 | 7.58 | 8.92 | 8.42 |
+| Presented callbacks/s | 10.85 | 6.46 | 7.91 | 7.41 |
+| Dropped/s | 7.66 | 1.12 | 1.0 | 1.01 |
+| Simulation updates/s | 1.39 | 0.76 | 0.97 | 1.1 |
+| Sensing updates/s | 1.39 | 0.63 | 0.85 | 0.98 |
+| Draw and submit | 15 / 67.5 / 121.5 / 251.4 | 27 / 182.4 / 401.7 / 401.7 | 20 / 125.5 / 179.2 / 353.5 | 16.3 / 117 / 301.3 / 420.6 |
+| Frame to AVC output | 86.6 / 346.6 / 676.4 / 711.3 | 131.4 / 539.6 / 673.2 / 673.2 | 194.6 / 524.4 / 864.6 / 864.6 | 201.0 / 473.8 / 850.3 / 850.3 |
+| AVC upload round trip | 13 / 56.4 / 110.8 / 224 | 23.9 / 126.1 / 435.6 / 435.6 | 19.8 / 147.3 / 391.6 / 391.6 | 16.5 / 119.9 / 357.4 / 357.4 |
+| Presentation gap | 67.2 / 252.4 / 428.1 / 428.1 | 99.2 / 539.1 / 873.3 / 873.3 | 112.2 / 281.5 / 757.1 / 757.1 | 99.6 / 566.6 / 806.5 / 806.5 |
+| Simulation update | 503.2 / 894.1 / 894.1 / 894.1 | 817.8 / 1119.1 / 1119.1 / 1119.1 | 561.4 / 1420.5 / 1420.5 / 1420.5 | 501.9 / 1049.6 / 1049.6 / 1049.6 |
+| Sense | 96.3 / 358.7 / 358.7 / 358.7 | 194.6 / 524.7 / 524.7 / 524.7 | 158.6 / 211.4 / 211.4 / 211.4 | 144.9 / 320.7 / 320.7 / 320.7 |
+
+The frame submission sample times the observer call after blending. GPU completion is asynchronous. Upload timings include a local HTTP exchange, not a user's internet path. Later windows overlapped other isolated qualification work on the shared host. At the closest load averages, presentation fell from 7.91/s to 7.41/s and p95 gap grew from 281.5 to 566.6 ms. The other candidate run had higher arrival and drop rates at much lower host load. These short windows do not show a reliable improvement in presentation or isolate any single cause. Sensor ranks are based on as few as five observations per window.
+
 ### Native cutting failure and saved controls
 
 The installed M2 run verified the stitch at seq 193, release at 235, scissor grip and both moves. The right pad gap at acquisition was 36.124 mm with a 0.633 mm target error. This is the scissors grip in this run, a different measurement from the earlier panel targeting comparison. The first two cuts at seq 517 and 520 affected both panels. At 522 the computed join reaction reached 20.568 N against an assumed 12 N strength. The seam broke, the third stroke at 523 failed to cut, and the tool was released at 562. At 616 the update still returned finite numbers, with 90 accepted substeps, 50 bisections, 37 iteration retries and **6.084 × 10¹⁴² J** of unexplained positive residual. This is numerical divergence. The earlier nonfinite exception was not required to reproduce failure. On 55a24f7 the combined fixture also lost its seam and failed its assertion. The 191 updates took 545.18 wall seconds for 13.69 simulated seconds. Textile update time was 8.15 / 16,900.22 / 24,852.48 / 29,002.07 ms. A confirmed blade stroke alone is inadequate evidence of a successful article.
@@ -220,6 +243,14 @@ The 205-update trial recorded 1.767 mm target error, 21.210 mm pad spacing, succ
 
 In the two-layer case, join-6 formed at seq 193. The scissor grip had 0.630 mm error. Both moves succeeded. Three cuts at 513, 517 and 520 took the panels from 12 triangles each through 17 and 23, then four pieces of 12 triangles each. At 559 the handles were released with 39.930 mm pad spacing versus 36.125 mm when gripped. During withdrawal the step at 586 was rejected with 469.06 J excess against 0.09692 J initial energy and a 2.278 J work estimate. The completed release assertion failed. The table reports the original instrumented run including all attempted steps, 607 checked steps or 13.489 s after excluding the rejection. The residual on accepted steps still requires investigation.
 
+### Withdrawal and cut-to-wear check
+
+The instrumented repeat at 95b8a2b showed the wrist moving from 824.0 mm at seq 580 to 801.2 mm at 586. Its 44 mm forearm radius intersected the 771 mm barrier by 13.8 mm. At 585 all four pieces reported both resident and table contact. The full-weight pinch cleared the surface, but blending directly back to the resting wrist drove it through the stack. The revised reach raises the intermediate wrist on a parabolic arc using the longer calibrated wrist-to-pad radius. The added displacement is zero at both endpoints. It changes no solver margin, forces, cut count or contact filters. This is a reach heuristic and does not guarantee clearance for arbitrary bodies, obstacles or table edges.
+
+The isolated enrolled test of that change used the same two 75 × 145 mm cotton panels. The needle stitched at seq 193 and released at 235. The scissors grip measured 0.634 mm error and 36.112 mm spacing. Both moves passed. With 7 mm blade depth, the three stroke endpoints were (1640.79, 773.14, 1534.64), (1673.41, 773.20, 1535.99) and (1694.11, 773.08, 1536.76) in mm at 517, 520 and 523. Two 19-face panels became two 23-face panels and then four 12-face pieces. The scissor release at 562 measured 39.930 mm and the hand withdrew. The cut checkpoint survived SQLite equality verification with one join and 3.48 g total mass. Each renderer packet passed reference area and per-parent mass validation. Separate mesh tests cover material coordinates and interpolated velocity.
+
+The extended fixture selected the upper layer at the stitch, enabled fitting, took cloth-5 with 0.638 mm error and moved it toward the torso. The first attempt to wear it returned no effect. That run through the failed wear attempt took 97.99 s for 20.11 simulated s, with 905 checks, 22,620 substeps, 6,398 bisections, 887 sweep retries and 1.025 J summed positive residual. Per-update cost was 8.14 / 769.38 / 2,034.99 / 5,919.20 ms. The fitting is the existing optional attachment of a small two-layer tag. No garment recipe or practice command was added to the resident.
+
 ### Reproduction
 
 Use the Room provider directory in each checkout. For a control that predates a harness, copy just that benchmark and its fixture. Generate the synthetic component fixture once and use the same file for both checkouts. Inputs from an enrolled rig and observer snapshots belong in private temporary storage. Keep the same `PORTRAIT_PACK` and initial private state across comparisons.
@@ -249,13 +280,14 @@ export PYTHONPATH=.:tests TEXTILE_TIMING=1
 python3 tests/qualify_textiles_native.py
 python3 tests/qualify_textiles_native.py --needle-only
 python3 tests/qualify_textiles_native.py --single
+python3 tests/qualify_textiles_native.py --wear
 mkdir "$scratch/trace" "$scratch/replay"
 TEXTILE_TRACE="$scratch/trace" python3 tests/qualify_textiles_native.py --fabricate
 TEXTILE_TRACE="$scratch/replay" node tests/room-fabric-driver.mjs < "$scratch/trace/input.ndjson" > "$scratch/replay/results.ndjson"
 python3 benchmarks/live_observer.py --snapshot "$scratch/private.json" --seconds 10
 ```
 
-The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. The extended Linux suites with the saved forearm regression passed 118 JavaScript and 100 Python tests, including the 390 px owner browser test, with 24 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.
+The optional trace saves each input before updating. `events.ndjson` records retry intervals, gains, blade geometry, face counts, minimum chart altitudes, masses, seam bindings, grips and accepted or rejected steps. It deliberately adds I/O overhead. Never include a private trace in a public benchmark. The extended Linux suites with the saved forearm and withdrawal regressions passed 119 JavaScript and 100 Python tests, including the 390 px owner browser test, with 24 and eight skips respectively. WebGL 2 rendered 12,997 triangles and changed 6,123 pixels. CPU Cycles produced distinct 320 × 240 frames. Neither render test measures viewport rate.
 
 ## Earlier mechanical checks on December 26, 2026
 

@@ -3,7 +3,10 @@ import time, json, math, os, statistics, subprocess, sys, tempfile, uuid
 from pathlib import Path
 import world, textiles, resident_interface, sensenova_manual
 
-def qualify(fabricate=False,learn=False,needle_only=False,single=False):
+def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=False):
+    if wear:
+        if single or learn or needle_only:raise ValueError('Run the cut-to-wear fixture separately')
+        fabricate=True
     if single:
         if learn or needle_only:raise ValueError("A single layer cannot qualify a stitch")
         fabricate=True
@@ -23,6 +26,7 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False):
         else:textiles.supply(s,dict(kind='kit'))
         driver=subprocess.Popen(['node','tests/room-fabric-driver.mjs'],cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         started=time.monotonic();now=100.;costs=[];profiles=[];timings=[];observed=set();references=[]
+        joints={}
         def step(interval=.072):
             nonlocal now
             now+=interval
@@ -31,6 +35,7 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False):
             sense=learn and state['actionId'] and state.get('target')=='needle-3'
             driver.stdin.write(json.dumps(dict(wall=now,state=state,sense=bool(sense)))+'\n');driver.stdin.flush()
             row=json.loads(driver.stdout.readline())
+            joints.update(row['joints'])
             costs.append(row['textileMs'])
             if row['profile']:profiles.append(row['profile'])
             if row['q']:import room_fabric;room_fabric.receive(w,row['q'])
@@ -87,6 +92,31 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False):
                 assert bool(stock['seams']) == (not single)
                 cut=any(e['kind']=='cut' for e in stock['events'])
                 assert cut == (not needle_only), 'Unexpected cutting outcome'
+                if wear:
+                    # A test of a two-layer clothing tag. Pick the actual top
+                    # layer at the stitch and target the observed torso.
+                    assert len(stock['pieces'])==4 and len(stock['seams'])==1
+                    assert not any(e['kind']=='integration rejected' for e in stock['events'])
+                    print('Cut inventory',len(stock['pieces']),len(stock['seams']),sum(m['mass'] for m in stock['pieces']),flush=True)
+                    with w.db:w.persist()
+                    restored=world.World(str(Path(tmp)/'room.db'),now=now+1,silk=True)
+                    try:assert restored.s['textiles']==stock
+                    finally:restored.db.close()
+                    print('Cut reload verified',flush=True)
+                    seam=stock['seams'][0]
+                    ref=max((seam['a'],seam['b']),key=lambda b:textiles.point(textiles.lookup(stock['pieces'],b['id']),b['uv'])[1])
+                    key=ref['id']
+                    x,y,z=joints['Spine']
+                    textiles.supply(s,dict(kind='fit',id=key,anchoring=True))
+                    assert issue('take_textile',key,point=ref['uv'],hand='right')
+                    assert issue('move_textile',key,destination=[x+.04,y+.04,z-.14])
+                    assert issue('wear_textile',key,joint='Spine')
+                    assert issue('release_textile',key)
+                    for _ in range(10):step()
+                    stock=s['textiles']
+                    article=textiles.wardrobe(stock)[key]
+                    print('Worn tag',key,article['worn'],article['pieces'],flush=True)
+                    assert article['worn'] and len(article['pieces'])==2 and not stock['holds']
                 if learn:
                     import native_motion_learning as learning, native_motion_evidence as evidence
                     for key in ('tactileMs','articulationMs'):
@@ -146,4 +176,4 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False):
             print('TEXTILE_RESULT',json.dumps(info),flush=True)
 if __name__=='__main__':
     qualify('--fabricate' in sys.argv or '--learn' in sys.argv,
-            '--learn' in sys.argv,'--needle-only' in sys.argv,'--single' in sys.argv)
+            '--learn' in sys.argv,'--needle-only' in sys.argv,'--single' in sys.argv,'--wear' in sys.argv)

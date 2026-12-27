@@ -594,6 +594,10 @@ export function buildBody(scene,{preview=false}={}) {
       limb.contact=contact;
       if(contact){
         intent(contact.wrist,V(0,-1,0).applyQuaternion(contact.rotation),contact.weight);
+        if(contact.sweepRadius){
+          const w=contact.weight;
+          wrist.y+=4*w*(1-w)*contact.sweepRadius;
+        }
       }
       const elbowHint=V(s*.55,-.91,-.64).applyQuaternion(trunk);
       if(groom)elbowHint.lerp(V(s,.06,.83).applyQuaternion(trunk),groom);

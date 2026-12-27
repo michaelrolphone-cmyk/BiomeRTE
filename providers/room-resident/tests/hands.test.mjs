@@ -139,3 +139,18 @@ test('a supported pinch keeps its calibrated pad midpoint and opening while the 
   assert.deepEqual(fit(state)[0],free);
  }
 });
+
+test('a partly released supported grip clears the wrist barrier over the work surface',()=>{
+  const body=buildBody(new Scene(),{preview:true});
+  const table={kind:'table',p:[0,.762,.48],size:[1.22,.044,.7],yaw:0};
+  const hand={center:[-.12,.773,.4],side:-1,axis:[-1,0,0],thumb:[-.144,.773,.4],
+    fingers:[0,1,2,3].map(i=>[-.096,.773,.4+.016*i]),close:0};
+  for(const weight of [1,.9,.8,.7,.6,.5]){
+    const state={grip:{id:'textiles',held:1,hands:[{...hand,weight}]},action:'release_textile',
+      progress:1-weight/2,textiles:{tools:[table]}};
+    body.update(state,0);
+    const {HandR:wrist,ForearmR:elbow}=body.fabricBody().joints;
+    assert.ok(wrist[1]-.044>=table.p[1]+.009);
+    assert.ok(elbow[1]-.056>=table.p[1]+.009);
+  }
+});

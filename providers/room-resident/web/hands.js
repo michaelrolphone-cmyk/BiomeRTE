@@ -101,7 +101,12 @@ export function fitHands(state,local,inverse){
       }
     }
     const fitted={side:s,weight,wrist,rotation,angles};
-    if(support)fitted.elbowFloor=local(hand.center[0],support.elbow,hand.center[2]).y;
+    if(support){
+      fitted.elbowFloor=local(hand.center[0],support.elbow,hand.center[2]).y;
+      // The wrist interpolates back to its free pose while the fingers
+      // unroll. Allow room for the open hand on the approach and exit.
+      fitted.sweepRadius=Math.max(pose.thumb.length(),pose.index.length());
+    }
     result.push(fitted);
   }
   return result;

@@ -32,5 +32,5 @@ for await(const line of createInterface({input:process.stdin})){
  const timing=sense?{}:undefined,start=sense&&performance.now();
  const motion=sense?body.articulationSense(state,room.contactShapes(state),room.textiles.layer,timing):undefined;
  if(sense)timing.articulationMs=performance.now()-start;
- console.log(JSON.stringify({tx,motion,timing,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
+ console.log(JSON.stringify({tx,motion,timing,profile:room.textiles.profile,textileMs:room.textiles.elapsedMs,q:room.quiltPhysics.read(),hands,pads,joints:Object.fromEntries(['Pelvis','Spine','HandL','HandR','FootL'].map(k=>[k,joints[k]]))}));
 }
