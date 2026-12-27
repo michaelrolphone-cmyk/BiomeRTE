@@ -1293,7 +1293,11 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       bedding.traverseVisible(visit);
       textiles.layer.traverseVisible(visit);
     },
-    padFeedback(state){ return measuredPadFeedback(textiles.shop,state); },
+    padFeedback(state){
+      // A yielded transaction can already have speculative holds and a
+      // new sequence, while observation still refers to the old solve.
+      if(!writing)return measuredPadFeedback(textiles.shop,state);
+    },
     readings(){
       if(writing)return [];
       const sheet=quiltPhysics.sheet,shop=textiles.shop;

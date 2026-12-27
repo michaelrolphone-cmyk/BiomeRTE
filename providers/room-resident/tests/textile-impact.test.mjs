@@ -55,3 +55,26 @@ test('a cut fragment can resolve the recorded narrow-face impact with or without
    assert.ok(!m.contacts.support);
  }
 });
+
+test('a saved fragment stays passive beyond the first recovered impact',()=>{
+ const state=JSON.parse(readFileSync(new URL('./fixtures/cut-impact.json',import.meta.url)));
+ const plane=box('plane',[.21,.009,.68],[3.68,6.38378239159465e-16,2.85]);
+ for(const support of [disk().shape,plane]){
+   const m=unpack(structuredClone(state)),s=constraints(m);
+   let previous=shellEnergy(s,m.stepSeconds).totalJ,refined=0;
+   for(let i=0;i<5;i++){
+     const report=stepCloth([m],[support],[],[]);
+     const energy=shellEnergy(s,m.stepSeconds).totalJ;
+     assert.ok(energy<=previous+1e-8, support.id+' gained energy at '+i);
+     assert.equal(report.workBoundJ,0);
+     if(report.driftRetry){
+       assert.ok(report.unresolvedJ<=1e-8);
+       assert.ok(report.driftRetry.revised<=1e-8);
+       refined++;
+     }
+     assert.ok(m.p.every(p=>support.distance(p)>=-1e-8));
+     previous=energy;
+   }
+   assert.ok(refined>0);
+ }
+});

@@ -326,7 +326,8 @@ function contact(A,B,report,touch,witness){
  d.copy(n).multiplyScalar(depth).addScaledVector(q,slide<=ms*depth?-1:-mk*depth/slide);
  let kinematicWork=0;
  for(let i=0;i<4;i++)if((i<A.ids.length?a:b).m.kinematicSurface)kinematicWork-=w[i]*d.dot(travel[i])/(effective*report.dt*report.dt);
- report.workBoundJ+=Math.max(0,kinematicWork);
+ if(kinematicWork)report.signedWorkJ=(report.signedWorkJ??0)+kinematicWork;
+ if(!a.m.capsuleAxis&&!b.m.capsuleAxis)report.workBoundJ+=Math.max(0,kinematicWork);
  for(let i=0;i<4;i++){
    if(!inv[i]||!w[i])continue;
    p[i].addScaledVector(d,inv[i]*w[i]/effective);
@@ -592,8 +593,8 @@ function pairs(a,b,edges,report){
    if(overlaps(slot.a,slot.b))contact(slot.a,slot.b,report,undefined,report.trial?slot:null);
  }
 }
-export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false){
- const owners=[],report=diagnostics(dt);report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
+export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false,collectActive=false){
+ const owners=[],report=diagnostics(dt);if(collectActive)report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.
@@ -743,8 +744,8 @@ function capsuleLists(o,index,bounds){
  }
  return list;
 }
-export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
- const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
+export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false,collectActive=false){
+ const report=diagnostics(dt);if(collectActive)report.collectActive=true;report.collectOnly=collectOnly;report.witnesses=[];
  report.workBoundJ=0;
  // With a single segment, refitting every internal node costs at
  // least one full tree walk before the first query. Test the same
@@ -770,7 +771,7 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const {body,point,end,edge}=capsulePrimitives(shape);
    body.m.p[0]=a;body.m.p[1]=b;body.m.prev[0]=oldA;body.m.prev[1]=oldB;
-   body.m.id=shape.id;body.m.kinematicSurface=collectOnly;body.r=r;body.mu=o.mu;
+   body.m.id=shape.id;body.m.capsuleAxis=body.m.kinematicSurface=true;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
    const lists=masked?capsuleLists(o,index++,shape.bounds):null;
    for(const tri of lists?.tris??candidates(o,'tris',shape.bounds,dense)){

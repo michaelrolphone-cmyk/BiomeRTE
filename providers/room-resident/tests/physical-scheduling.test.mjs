@@ -61,11 +61,16 @@ test('a suspended joined scene never re-enters the writer or exposes speculative
  const s={quiltSurface:{seq:22,positions:xyz,previous:xyz,dynamics:saveDynamics(q.mesh)},
     textiles:{epoch:1,seq:2,serial:1,tools:[],pieces:[],holds:{},seams:[],events:[]},
     silk:true,roomRevision:10,objects:{},outfit:'Pink',clock:40};
+ // An earlier observation can match the current operation even while
+ // the next numerical trial has changed holds and incremented seq.
+ room.textiles.update(s,()=>({}),true,-1/45);
+ assert.ok(room.textileSensors.padFeedback(s));
  let calls=0;
  await assert.rejects(room.updateAsync(s,{wall:0},()=>({}),true,()=>{
    calls++;
    assert.throws(()=>room.update(s,0),/in progress/);
    assert.deepEqual(room.textileSensors.readings(),[]);
+   assert.equal(room.textileSensors.padFeedback(s),undefined);
    assert.equal(room.quiltPhysics.pending(),null);
    throw Error('newer world');
  }),/newer world/);

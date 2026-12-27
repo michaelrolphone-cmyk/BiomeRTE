@@ -2,8 +2,8 @@ import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
 import {H,interpolateCapsules} from './room_fabric.js';
-import {makeShell,predictBending,beginShell,solveShell,endShell,shellEnergy} from './textile_shell.js';
-import {softContacts,projectCapsules} from './textile_contact.js';
+import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
+import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 const cache=new WeakMap();
 export function constraints(m){
@@ -150,7 +150,7 @@ export function boundarySeamAdjacency(links){
 
 function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,layered,shouldYield,physicalContact,physicalContactEachSweep=false}={}){
  if(!(dt>0&&Number.isFinite(dt)&&Number.isInteger(passes)&&passes>0))throw RangeError('Invalid cloth step');
- let workBoundJ=0,contactFeasible=true;
+ let workBoundJ=0,capsuleWorkJ=0,contactFeasible=true;
  const delta=V(),before=V(),normal=V(),nearby=new Map();
  for(const m of meshes){
    const shell=constraints(m),drag=Math.exp(-shell.r.drag*dt);
@@ -235,6 +235,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
      if(profile)profile.capsuleMs+=beforeProjection-beforeSweep;
      m.contactEstimate.forceN+=projection.normalImpulseNs/dt;
      workBoundJ+=projection.workBoundJ;
+     capsuleWorkJ+=projection.signedWorkJ??0;
      for(let i=0;i<m.p.length;i++){
        const p=m.p[i],old=m.prev[i];
        for(const o of local){
@@ -294,7 +295,7 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    if(b)h.strain=Math.max(0,length-h.slack);
    else h.slipM=length;
  }
- return {workBoundJ,contactFeasible};
+ return {workBoundJ,capsuleWorkJ,contactFeasible};
 }
 
 // A last contact projection can store more strain energy than impact can
@@ -310,6 +311,7 @@ function checkpoint(s,level){
  if(m.relaxedStrain)saved.set(m.relaxedStrain,at);
  saved.step=m.stepSeconds;
  saved.nodes=m.contactNodes;saved.contacts=m.contacts;saved.estimate=m.contactEstimate;saved.tension=m.tension;
+ saved.clearance=m.requireClearance;
  saved.refinement=m.refinement;saved.phase=m.refinementPhase;
 }
 function restore(s,level){
@@ -325,16 +327,396 @@ function restore(s,level){
  m.stepSeconds=saved.step;
  if(saved.nodes)m.contactNodes=saved.nodes;
  m.contacts=saved.contacts;m.contactEstimate=saved.estimate;m.tension=saved.tension;
+ if(saved.clearance)m.requireClearance=true;else delete m.requireClearance;
  m.refinement=saved.refinement;m.refinementPhase=saved.phase;
 }
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false},track,restart=false){
+// Untangling is an inverse problem when there is no longer a valid t=0
+// separating plane. Query actual edge/triangle crossings in addition to
+// the usual distance witnesses. A private query owner avoids aliasing a
+// dynamic body's inverse masses with the static query's zero masses.
+function crossings(owner,edges){
+ const query=kinematicTriangleQuery(owner),hits=[],box=new T.Box3();
+ const u=V(),v=V(),d=V(),h=V(),q=V(),r=V(),p=owner.p;
+ for(const {a,b} of edges.values()){
+   const x=p[a],y=p[b];d.subVectors(y,x);
+   query(box.setFromPoints([x,y]),face=>{
+     if(face.includes(a)||face.includes(b))return;
+     const t=p[face[0]];
+     u.subVectors(p[face[1]],t);v.subVectors(p[face[2]],t);
+     h.crossVectors(d,v);const det=u.dot(h);
+     if(Math.abs(det)<=Number.EPSILON*Math.sqrt(u.lengthSq()*h.lengthSq()))return;
+     q.subVectors(x,t);const i=q.dot(h)/det;
+     if(i < -1e-10||i>1+1e-10)return;
+     r.crossVectors(q,u);const j=d.dot(r)/det;
+     if(j < -1e-10||i+j>1+1e-10)return;
+     const f=v.dot(r)/det;
+     if(f>1e-8&&f<1-1e-8)hits.push([a,b,face,f,[1-i-j,i,j]]);
+   });
+ }
+ return hits;
+}
+
+// Least-squares predictor for an infeasible contact set. The linearized
+// system is M + h²K + Jᵀ W J. W is scaled by each constraint's effective
+// mass. The Krylov limit is only a search budget. The resulting direction
+// never certifies contact or produces a physical force or work allowance.
+function restorationDirection({mass,gradient,diag,terms},rows,k=1){
+ const n=mass.length, x=new Float64Array(n),rhs=gradient?gradient.map(v=>-v):new Float64Array(n)
+ const A=Array.from({length:n},(_,i)=>new Map([[i,mass[i]]]))
+ const add=(i,j,v)=>A[i].set(j,(A[i].get(j)||0)+v)
+ const tmp=[0,0,0]
+ for(const {idx,G,tangent:T} of terms){
+  for(let i=0;i<idx.length;i++){
+   for(let u=0;u<T.length;u++){let s=0;for(let t=0;t<T.length;t++)s+=G[i][t]*T[t][u];tmp[u]=s}
+   for(let j=0;j<idx.length;j++){
+    let v=0;for(let t=0;t<T.length;t++)v+=tmp[t]*G[j][t]
+    add(idx[i],idx[j],v)
+   }
+  }
+ }
+ for(const {gradient:g,depth} of rows){
+  let c=0
+  for(const [i,v] of g)c+=v.lengthSq()/mass[3*i]
+  const rho=k/c
+  for(const [i,v] of g)for(let a=0;a<3;a++){
+   const t=v.getComponent(a)*rho
+   rhs[3*i+a]+=t*depth
+   for(const [j,w] of g)for(let b=0;b<3;b++)add(i*3+a,j*3+b,t*w.getComponent(b))
+  }
+ }
+ const starts=new Int32Array(n+1);for(let i=0;i<n;i++)starts[i+1]=starts[i]+A[i].size
+ const cols=new Int32Array(starts[n]),values=new Float64Array(cols.length)
+ let j=0
+ for(let i=0;i<n;i++){diag[i]=A[i].get(i);for(const [k,v] of A[i]){cols[j]=k;values[j++]=v}}
+ let d=rhs.map((v,i)=>v/diag[i]),z=0,y=new Float64Array(n)
+ for(let i=0;i<n;i++)z+=d[i]*rhs[i]
+ for(let it=0;it<80&&z>1e-19;it++){
+   let dot=0
+   for(let i=0;i<n;i++){
+    let s=0;for(let l=starts[i];l<starts[i+1];l++)s+=d[cols[l]]*values[l];y[i]=s;dot+=s*d[i]
+   }
+   if(!(dot>0))break;const a=z/dot;let next=0
+   for(let i=0;i<n;i++){x[i]+=d[i]*a;rhs[i]-=y[i]*a;next+=rhs[i]**2/diag[i]}
+   for(let i=0;i<n;i++)d[i]=rhs[i]/diag[i]+d[i]*next/z
+   z=next
+ }
+ return x
+}
+
+// Local and coarse estimates of the side of an existing crossing. Diffuse
+// a copy of the incident one-ring field only. These points are neither
+// material targets nor possible output positions. The final certificate
+// uses unsmoothed nonlinear distances, independent of the guide.
+function separatingField(s){
+ let guide=s.m.p.map(v=>v.clone());
+ for(let j=0;j<60;j++)guide=guide.map((v,i)=>{
+   const sum=V(),adj=s.neighbors[i];
+   for(const k of adj)sum.add(guide[k]);
+   return adj.size?sum.multiplyScalar(.5/adj.size).addScaledVector(v,.5):v;
+ });
+ return guide;
+}
+const gapTolerance=1e-8;
+function staticContacts(m,s,shapes,dt,active=false){
+ const self=softContacts([m],()=>s,dt,undefined,undefined,undefined,true,active);
+ const rigid=projectCapsules(m,shapes,s.inv,dt,undefined,true,active);
+ const maximum=r=>r.witnesses.reduce((d,w)=>Math.max(d,w.depth),0);
+ return {self,rigid,selfM:maximum(self),rigidM:maximum(rigid),uncertain:self.uncertain+rigid.uncertain};
+}
+function recoveryRows(s,guide,axis,hits,contact,polish,orient){
+ const p=s.m.p,h=s.mat.thickness,rows=[];
+ function add(ids,w,n,depth){
+   if(depth>gapTolerance&&n.lengthSq()>0)rows.push({gradient:new Map(ids.map((i,j)=>[i,n.clone().multiplyScalar(w[j])])),depth});
+ }
+ for(const [a,b,f,t,bary] of hits){
+   const n=guide[a].clone().lerp(guide[b],t);
+   f.forEach((i,j)=>n.addScaledVector(guide[i],-bary[j]));
+   add([a,b,...f],[1-t,t,...bary.map(x=>-x)],n.normalize(),h);
+ }
+ function place({aIds,bIds,weights,normal,target,a},cap){
+   const ids=cap?bIds:[...aIds,...bIds],w=cap?weights.slice(aIds.length):weights;
+   const pos=V(),dir=V();
+   ids.forEach((i,j)=>{pos.addScaledVector(p[i],w[j]);dir.addScaledVector(guide[i],w[j]);});
+   if(cap){
+     aIds.forEach((i,j)=>{pos.addScaledVector(a.p[i],weights[j]);dir.addScaledVector(a.p[i],weights[j]);});
+     if(orient)dir.normalize().lerp(axis,.4);
+   }
+   const threshold=cap?(polish?.1:.6):(polish?.9:.1);
+   const n=orient&&dir.lengthSq()>1e-10&&normal.dot(dir.normalize())<threshold?dir:normal;
+   const radius=h*(cap?(polish?.75:3):(polish?.5:1));
+   const deficit=target-pos.dot(n);
+   // A small interior step avoids dithering between boundary constraints.
+   const interior=polish&&!orient&&deficit>gapTolerance?100*gapTolerance:0;
+   add(ids,w,n,Math.min(deficit+interior,radius));
+ }
+ for(const w of contact.self.witnesses)place(w,false);
+ for(const w of contact.rigid.witnesses)place(w,true);
+ p.forEach((v,i)=>{if(v.y<h/2)add([i],[1],V(0,1,0),h/2-v.y);});
+ return rows;
+}
+
+// The unobserved history of an already crossed surface cannot be replayed
+// as a normal CCD step. Keep the input immutable until we find a feasible,
+// passive endpoint. No inferred motion of the body is credited as work.
+function* recoverCrossings(shell,shapes,dt,gravity,initialEnergy,shouldYield,trace){
+ const source=shell.m,prior=source.stepSeconds??dt,p=source.p.map(v=>v.clone());
+ const m={...source,relaxedStrain:source.relaxedStrain?.slice(),p,prev:p,contacts:{},contactNodes:{},stepSeconds:dt};
+ const s=makeShell(m),h=m.material.thickness;
+ if(s.inv.some((v,i)=>!(v>0)||v!==shell.inv[i]))return null;
+ const first=crossings(m,s.edges);
+ if(!first.length)return null;
+ const initial=staticContacts(m,s,shapes,dt);
+ const guide=separatingField(s),axis=V();
+ for(const w of initial.rigid.witnesses)axis.addScaledVector(w.normal,w.depth);
+ axis.normalize();
+ const predicted=p.map((v,i)=>v.clone().addScaledVector(v.clone().sub(source.prev[i]),dt/prior)
+   .setY(v.y+(v.y-source.prev[i].y)*dt/prior-gravity*dt**2));
+ beginShell(s,dt);s.predicted=predicted;
+ const solid=shapes.filter(o=>!o.segment),trial=V();
+ const supports=[],box=new T.Box3(),old=V(),hit=V();
+ const obstacles=solid;
+
+ let iterations=0,peak=0;
+ // First recover side order. A feasibility-only solve may leave very
+ // high membrane energy. Relax against the actual material gradient,
+ // then certify all exact distances again before any writeback.
+ for(const stage of ['orient','separate','relax','certify']){
+   const polish=stage!=='orient',relax=stage==='relax';
+   for(let j=0;j<=(relax?79:polish?195:250);j++){
+     if(shouldYield?.())yield;
+     const hits=crossings(m,s.edges);
+     const contact=staticContacts(m,s,shapes,dt);
+     // Switch from the forced material predictor to minimum-norm
+     // feasibility restoration when the crossing set has become sparse.
+     if(!polish&&(hits.length<=Math.floor(first.length*.02)||j===250))break;
+     const rows=recoveryRows(s,guide,axis,hits,contact,polish,!polish||stage==='separate'&&j<120);
+     if(trace&&j%10===0)trace({decision:'restoration',polish,j,crossings:hits.length,
+        selfM:contact.selfM,rigidM:contact.rigidM,rows:rows.length});
+     if(!hits.length&&!rows.length&&!contact.uncertain&&contact.selfM<=gapTolerance&&contact.rigidM<=gapTolerance){
+       // Check every solid against the endpoint, including ones outside
+       // the original broad phase. A moving obstacle needs ordinary CCD.
+       for(const v of p)for(const o of solid){
+         if(o.bounds&&!o.bounds.containsPoint(v))continue;
+         if(o.project(trial.copy(v),v)&&trial.distanceTo(v)>gapTolerance)return;
+       }
+       if(stage==='separate')break;
+       if(!relax)return finishRecovery(shell,s,shapes,dt,gravity,initialEnergy,{iterations,peak,
+         startCrossings:first.length,endCrossings:hits.length,startSelfM:initial.selfM,startRigidM:initial.rigidM,
+         endSelfM:contact.selfM,endRigidM:contact.rigidM});
+     }
+     // A shorter metric horizon changes the preconditioner only. Time,
+     // constitutive memory and strength are unchanged in every trial.
+     rows.push(...supports);supports.length=0;
+     const metric=implicitContactMetric(s,!relax&&polish?dt*(j>=120?.005:.1):dt,{gradient:!polish||relax});
+     const x=restorationDirection(metric,rows,(relax?800:polish?(j>=120?4000:150):1800)*Math.min(20,Math.max(1,j/50)));
+     const max=p.reduce((d,v,i)=>Math.max(d,trial.fromArray(x,3*i).length()),0);
+     if(!(max>0&&Number.isFinite(max)))return;
+     const radius=relax?.045*h:polish?.3*h:Math.max(.05*h,1.5*h*Math.exp(-j/100));
+     const step=Math.min(relax?.18:polish?(j>=120?.95:.6):.45,radius/max);
+     for(let i=0;i<p.length;i++){
+       const v=p[i];old.copy(v);v.addScaledVector(trial.fromArray(x,3*i),step);
+       for(const o of obstacles){
+         if(o.bounds&&!o.bounds.intersectsBox(box.setFromPoints([v,old])))continue;
+         hit.copy(v);
+         if(o.project(v,old)){
+           const dir=v.clone().sub(hit);
+           if(dir.lengthSq()>1e-20)supports.push({gradient:new Map([[i,dir.normalize()]]),depth:0});
+         }
+       }
+       if(v.y<h/2)supports.push({gradient:new Map([[i,V(0,1,0)]]),depth:0});
+       v.y=Math.max(h/2,v.y);peak=Math.max(peak,v.distanceTo(source.p[i]));
+     }
+     iterations++;
+   }
+ }
+}
+
+// Velocity impulses at the reconstructed endpoint. Use the actual
+// displacement for velocity, including the overlap displacement. Opposed
+// weights preserve momentum at internal contacts. Only closing velocities
+// can produce load and Coulomb friction, never the iteration multipliers.
+function finishRecovery(shell,s,shapes,dt,gravity,initialEnergy,info){
+ const {m,r,inv}=s,source=shell.m,contacts=staticContacts(m,s,shapes,dt,true);
+ const delta=m.p.map((v,i)=>v.clone().sub(source.p[i]));
+ const incoming=V(),outgoing=V();
+ let mass=0,impulse=0,normalLoss=0,frictionLoss=0;
+ for(let i=0;i<delta.length;i++){
+   incoming.addScaledVector(V().subVectors(source.p[i],source.prev[i]),1/(inv[i]*(source.stepSeconds??dt)));
+   mass+=1/inv[i];
+ }
+ // Split the incompatible rigid translation from the relative motion
+ // of the reconstruction. The mass-orthogonal projection leaves every
+ // internal relative velocity intact. Only actual body and support
+ // impulses may change the momentum of the free component.
+ const reconstructed=V(),external=V(),drag=Math.exp(-r.drag*dt);
+ const target=incoming.clone().multiplyScalar(drag);
+ target.y-=gravity*mass*dt;
+ let rawKineticJ=0,projectedKineticJ=0,inertialDefectJ=0;
+ const prior=source.stepSeconds??dt;
+ const initial=shellEnergy(shell,prior);
+ for(let i=0;i<delta.length;i++){
+   reconstructed.addScaledVector(delta[i],1/(inv[i]*dt));
+   rawKineticJ+=delta[i].lengthSq()/(2*inv[i]*dt*dt);
+   const incomingStep=source.p[i].clone().sub(source.prev[i]).multiplyScalar(dt/prior);
+   inertialDefectJ+=delta[i].distanceToSquared(incomingStep)/(2*inv[i]*dt*dt);
+ }
+ const common=target.clone().sub(reconstructed).multiplyScalar(dt/mass);
+ for(let i=0;i<delta.length;i++){
+   delta[i].add(common);
+   projectedKineticJ+=delta[i].lengthSq()/(2*inv[i]*dt*dt);
+ }
+ function impact(ids,w,n,id){
+   const travel=V();let den=0;
+   for(let j=0;j<ids.length;j++){travel.addScaledVector(delta[ids[j]],w[j]);den+=inv[ids[j]]*w[j]**2;}
+   const closing=-travel.dot(n);
+   if(!(closing>0&&den>0))return;
+   const slide=travel.addScaledVector(n,closing),length=slide.length();
+   const stop=length<=r.staticFriction*closing?length:closing*r.kineticFriction;
+   const correction=n.clone().multiplyScalar(closing);
+   if(length)correction.addScaledVector(slide,-stop/length);
+   for(let j=0;j<ids.length;j++)if(w[j]){
+     const i=ids[j];delta[i].addScaledVector(correction,w[j]*inv[i]/den);
+     if(id){
+       (m.contactNodes[id]??=new Set()).add(i);
+       external.addScaledVector(correction,w[j]/(den*dt));
+     }
+   }
+   normalLoss+=.5*closing**2/(den*dt*dt);
+   frictionLoss+=stop*(length-.5*stop)/(den*dt*dt);
+   if(id){m.contacts[id]=true;impulse+=closing/(den*dt);}
+ }
+ for(const w of contacts.self.witnesses)impact([...w.aIds,...w.bIds],w.weights,w.normal);
+ for(const w of contacts.rigid.witnesses)impact(w.bIds,w.weights.slice(w.aIds.length),w.normal,w.a.id);
+ for(let i=0;i<delta.length;i++){
+   const p=m.p[i];
+   if(p.y<=m.material.thickness*.5+gapTolerance)impact([i],[1],V(0,1,0),'floor');
+   for(const o of shapes)if(!o.segment&&o.distance&&o.distance(p)<=gapTolerance){
+     // Recover an actual incoming face normal from the signed distance.
+     const n=V();
+     for(let j=0;j<3;j++){
+       const a=V().setComponent(j,gapTolerance);
+       n.setComponent(j,o.distance(p.clone().add(a))-o.distance(p.clone().sub(a)));
+     }
+     if(n.lengthSq())impact([i],[1],n.normalize(),o.id);
+   }
+   outgoing.addScaledVector(delta[i],1/(dt*inv[i]));
+ }
+ m.prev=m.p.map((v,i)=>v.clone().sub(delta[i]));
+ const before=shellEnergy(s,dt);
+ let viscosityJ=0,endpointStressWorkJ=0;
+ // Separate the numerical work of using endpoint stresses from
+ // Kelvin-Voigt dissipation. This is a diagnostic, never work credit.
+ for(const t of s.tris){
+   const {stress}=responseAt(r,t.e,t.q);
+   for(let i=0;i<3;i++)endpointStressWorkJ+=t.A*stress[i]*(t.e[i]-t.start[i]);
+ }
+ // Reuse beginShell's signed dihedral calculation on the endpoint
+ // without altering the initial strain or relaxation history.
+ const endGeometry=makeShell({...m,prev:m.p});
+ beginShell(endGeometry,dt);
+ for(let i=0;i<s.bends.length;i++){
+   const b=s.bends[i],turn=endGeometry.bends[i].start-b.start;
+   const change=Math.atan2(Math.sin(turn),Math.cos(turn)),e=endGeometry.bends[i].start-b.rest;
+   endpointStressWorkJ+=b.k*Math.atan2(Math.sin(e),Math.cos(e))*change;
+   viscosityJ+=b.k*r.viscosity/dt*change**2;
+ }
+ for(const t of s.tris)for(let i=0;i<3;i++)for(let j=0;j<3;j++)
+   viscosityJ+=t.A*r.viscosity/dt*(t.e[i]-t.start[i])*r.membrane[i][j]*(t.e[j]-t.start[j]);
+ endShell(s,dt);
+ const after=shellEnergy(s,dt),end=after.totalJ+after.gravityJ*(gravity/9.81-1);
+ const relaxationJ=before.membraneJ-after.membraneJ;
+ const net=end-initialEnergy,loss=viscosityJ+relaxationJ+normalLoss+frictionLoss;
+ const residual=outgoing.clone().sub(target).sub(external).length();
+ if(!Number.isFinite(net+loss+impulse+residual)||net+loss>1e-8||residual>1e-9)return;
+ const stressDefectJ=endpointStressWorkJ-(before.membraneJ+before.bendingJ-initial.membraneJ-initial.bendingJ);
+ const translationDefectJ=rawKineticJ-projectedKineticJ;
+ const workResidualJ=net+loss+stressDefectJ+translationDefectJ+inertialDefectJ;
+ if(!Number.isFinite(workResidualJ))return;
+ Object.assign(info,{inertialDefectJ,stressDefectJ,translationDefectJ,workResidualJ,
+   rawKineticJ,projectedKineticJ,reconstructedMomentum:reconstructed.toArray(),
+   dragImpulseNs:incoming.clone().multiplyScalar(drag-1).toArray(),externalImpulseNs:external.toArray(),
+   momentumResidualNs:residual,peakDisplacementM:Math.max(...m.p.map((v,i)=>v.distanceTo(source.p[i])))});
+ Object.assign(info,{initialEnergy,end,viscosityJ,relaxationJ,normalLoss,frictionLoss,
+   remainingBalanceJ:net+loss,normalImpulseNs:impulse,initialMomentum:incoming.toArray(),
+   finalMomentum:outgoing.toArray(),gravityImpulseNs:-gravity*mass*dt});
+ for(let i=0;i<m.p.length;i++){
+   source.p[i].copy(m.p[i]);source.prev[i].copy(m.prev[i]);
+ }
+ if(m.relaxedStrain)for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++)
+   shell.tris[i].q[j]=source.relaxedStrain[i*3+j]=m.relaxedStrain[i*3+j];
+ source.contacts=m.contacts;if(source.contactNodes)source.contactNodes=m.contactNodes;
+ source.tension=m.tension;source.requireClearance=true;source.stepSeconds=dt;source.refinement=source.refinementPhase=0;
+ source.contactEstimate={forceN:impulse/dt,model:'endpoint normal impulse / dt',uncertainty:'reconstructed contact'};
+ return {reconstructed:true,substeps:0,retries:0,iterationRetries:0,maxAcceptedSweeps:info.iterations,
+   unresolvedJ:0,checked:true,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0,recovery:info};
+}
+
+// The last projection against one surface can violate another. Solve
+// the endpoint constraints together before publishing a recovered fold.
+// Use a separate frozen owner so no stale t=0 feature or impulse is reused.
+function* closeEndpoint(shell,shapes,dt,shouldYield){
+ const source=shell.m, p=source.p.map(v=>v.clone());
+ const m={...source,p,prev:p,contacts:{},contactNodes:{}},trial=V(),old=V();
+ const solid=shapes.filter(o=>!o.segment),box=new T.Box3();
+ const supports=[];
+ const s=makeShell(m);
+ for(let j=0;j<=96;j++){
+   if(shouldYield?.())yield;
+   const contact=staticContacts(m,s,shapes,dt);
+   if(!contact.uncertain&&Math.max(contact.rigidM,contact.selfM)<=gapTolerance){
+     if(crossings(m,s.edges).length)return;
+     let maximum=0;
+     for(let i=0;i<p.length;i++){
+       const v=p[i];
+       if(v.y<m.material.thickness*.5-gapTolerance)return;
+       for(const o of solid)if(!o.bounds||o.bounds.containsPoint(v)){
+         if(o.project(trial.copy(v),v)&&trial.distanceTo(v)>gapTolerance)return;
+       }
+       maximum=Math.max(maximum,v.distanceTo(source.p[i]));
+     }
+     for(let i=0;i<p.length;i++){
+       // A correction acts across the outer interval. Retain the exact
+       // velocity representation of the final (possibly short) substep.
+       trial.subVectors(p[i],source.p[i]);
+       source.prev[i].addScaledVector(trial,1-source.stepSeconds/dt);
+       source.p[i].copy(p[i]);
+     }
+     return {iterations:j,maximumM:maximum,selfM:contact.selfM,rigidM:contact.rigidM};
+   }
+   const rows=recoveryRows(s,p,null,[],contact,true,false);
+   if(!rows.length)return;
+   rows.push(...supports);supports.length=0;
+   // First use material compliance, then a local mass metric at
+   // the last few nanometres of clearance.
+   const horizon=dt*Math.max(.005,.25*Math.exp(-j/12));
+   const x=restorationDirection(implicitContactMetric(s,horizon),rows,4000);
+   for(let i=0;i<p.length;i++){
+     const v=p[i];old.copy(v);
+     v.addScaledVector(trial.fromArray(x,3*i),.95);
+     for(const o of solid){
+       if(o.bounds&&!o.bounds.intersectsBox(box.setFromPoints([v,old])))continue;
+       trial.copy(v);
+       if(o.project(v,old)){
+         const dir=v.clone().sub(trial);
+         if(dir.lengthSq()>1e-20)supports.push({gradient:new Map([[i,dir.normalize()]]),depth:0});
+       }
+     }
+     if(v.y<m.material.thickness*.5){
+       v.y=m.material.thickness*.5;
+       supports.push({gradient:new Map([[i,V(0,1,0)]]),depth:0});
+     }
+   }
+ }
+}
+
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
  // extra halvings on a rejected step. Narrow cut faces can require a
  // much shorter interval during impact than adjacent broad faces.
  // Retain the same work test, collision checks and outer rollback.
- const initialDepthLimit=7,maxDepth=initialDepthLimit+(restart?4:0);
+ const initialDepthLimit=7,maxDepth=initialDepthLimit+(restart&&!restart.rebalance?4:0);
  // Bind once per outer step. A retry cannot change material ownership
  // by choosing the other lip of a slit halfway through the interval.
  const elastic=[],driven=[];
@@ -365,16 +747,36 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    if(profile)profile.energyMs+=performance.now()-at;
    return sum;
  }
- const report={substeps:0,iterationRetries:0,retries:0,maxAcceptedSweeps:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0};
+ const report={substeps:0,iterationRetries:0,retries:0,maxAcceptedSweeps:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
- const depth=Math.min(maxDepth,initial&&!shells[0].m.refinementPhase?initial-1:initial);
+ const depth=restart?.depth??Math.min(maxDepth,initial&&!shells[0].m.refinementPhase?initial-1:initial);
  // A measured actuator travels with the swept hand. At fixed material
  // positions its work is the change in elastic potential, including slip.
  // Each trial reconstructs both endpoints so abandoned retries add no work.
  let energy=checkWork?total():0;
  const initialEnergy=energy;
+ // A free connected component with demonstrably invalid initial topology
+ // needs an inverse solve before sweep normals are meaningful. External
+ // constraints, moving contacts and active seam assemblies stay coupled
+ // to their original solver and rollback boundary.
+ // An inverse solution is a candidate initial condition, never proof
+ // of the unobserved sweep. Only isolated replay requests reconstruction.
+ if(reconstruct&&checkWork&&!restart&&shells.length===1&&!elastic.length&&!physicalContact&&
+    !shapes.some(o=>o.segment&&(!o.segment.a.equals(o.segment.oldA)||!o.segment.b.equals(o.segment.oldB)))&&
+    shells[0].tris.some(t=>Math.max(...t.e)>1)){
+   const restored=yield* recoverCrossings(shells[0],shapes,dt,gravity,initialEnergy,shouldYield,trace);
+   if(restored===undefined){
+     const e=new RangeError('No passive clearance solution for intersecting material');
+     e.detail={ids:meshes.map(m=>m.id),initialEnergy,reason:e.message};
+     throw e;
+   }
+   if(restored){
+     if(track)observe(track.get(meshes[0]),meshes[0]);
+     return restored;
+   }
+ }
  function* interval(from,to,level){
    const h=(to-from)*dt,tolerance=1e-8*(to-from);
    const start=energy;
@@ -382,13 +784,14 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    const trialShapes=interpolateCapsules(shapes,from,to);
    function* trial(n){
      if(profile){profile.trials++;profile.sweeps+=n;}
-     let input=0;
+     let input=0,handleWorkJ=0;
      for(const link of driven){
        const {origin,goal}=link.source,target=link.h.goal;
        target.lerpVectors(origin,goal,from);
        const before=elasticWork(link);
        target.lerpVectors(origin,goal,to);
-       input+=Math.max(0,elasticWork(link)-before);
+       const work=elasticWork(link)-before;
+       handleWorkJ+=work;input+=Math.max(0,work);
      }
      const result=yield* run(trialShapes,h,n,from,to),work=result.workBoundJ+input;
      const end=checkWork?total():0;
@@ -396,7 +799,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
      const gain=finite?end-start-work:Infinity;
      if(trace)trace({ids:meshes.map(m=>m.id),from,to,level,passes:n,gain,work});
-     return {gain,end,work,n};
+     return {gain,end,work,n,handleWorkJ,capsuleWorkJ:result.capsuleWorkJ};
    }
    function rewind(){
      if(profile)profile.rewinds++;
@@ -413,7 +816,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      extra=yield* trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
-   const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps}=report;
+   const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps,handleWorkJ,capsuleWorkJ}=report;
    if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
      const middle=(from+to)/2;
@@ -439,6 +842,10 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      if(trace)trace({from,to,level,decision:'coarser',passes:best.n,gain:best.gain,initialGain:original.gain});
    }
    if(!Number.isFinite(best.gain)){rewind();return false;}
+   // Replacing a refined branch must also discard every losing child's
+   // measured work. The one-sided safety bound remains independent.
+   report.handleWorkJ=handleWorkJ+best.handleWorkJ;
+   report.capsuleWorkJ=capsuleWorkJ+best.capsuleWorkJ;
    report.workBoundJ=workBoundJ+best.work;
    report.unresolvedJ=unresolvedJ+Math.max(0,best.gain);report.substeps=substeps+1;
    report.maxAcceptedSweeps=Math.max(maxAcceptedSweeps,best.n);
@@ -462,11 +869,73 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;
  }
+ if(checkWork&&shells.length===1&&meshes[0].requireClearance&&!elastic.length&&!physicalContact&&
+    !shapes.some(o=>o.segment&&(!o.segment.a.equals(o.segment.oldA)||!o.segment.b.equals(o.segment.oldB)))){
+   const closure=yield* closeEndpoint(shells[0],shapes,dt,shouldYield);
+   const end=total();
+   if(!closure||!Number.isFinite(end)||end>initialEnergy+1e-8){
+     // Fixed penetration corrections are disproportionately costly at
+     // very short h. Rebalance spatial and temporal resolution from
+     // the original material state, never from the failed correction.
+     if(!restart){
+       for(const factor of [2,4]){
+         restore(shells[0],'outer');
+         try{
+           const next=yield* integrate(meshes,shapes,seams,handles,
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield},
+             track,{depth:0,rebalance:true});
+           next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
+           next.retries+=report.retries+1;
+           return next;
+         }catch(retry){
+           if(!(retry instanceof RangeError&&retry.detail))throw retry;
+         }
+       }
+     }
+     const error=new RangeError('Unresolved endpoint contact or work');
+     error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain:end-initialEnergy,reason:error.message,closure};
+     throw error;
+   }
+   report.clearance={...closure,changeJ:end-energy};
+   const shell=shells[0];
+   shell.m.tension=shell.tris.reduce((v,t)=>Math.max(v,t.e[0],t.e[1]),0);
+   energy=end;
+   if(track)observe(track.get(meshes[0]),meshes[0]);
+ }
  // Catastrophic finite gain can precede a NaN by dozens of steps.
  // Reject a trial whose unexplained increase alone exceeds the entire
  // starting energy above the floor plus the bound for external work.
  // This is a failure detector, never a rescaling of positions or speed.
  const gain=energy-initialEnergy-report.workBoundJ;
+ // If a free stationary-support problem exhausts the saved temporal
+ // range, clamping the next trial back to that range can reintroduce
+ // energy drift. Retry both temporal and spatial resolution together.
+ // Every comparison starts with the same mesh and material history.
+ const exhausted=initial===initialDepthLimit&&shells.length===1&&
+   shells[0].checkpoints.outer.step<dt/(2**initialDepthLimit);
+ if(exhausted&&!elastic.length&&!physicalContact&&report.workBoundJ===0&&
+    !meshes[0].requireClearance&&report.unresolvedJ>1e-8&&
+    !shapes.some(o=>o.segment&&(!o.segment.a.equals(o.segment.oldA)||!o.segment.b.equals(o.segment.oldB)))){
+   const old=report.substeps;
+   for(const scale of [4,8,16]){
+     for(const s of shells)restore(s,'outer');
+     try{
+       const next=yield* integrate(meshes,shapes,seams,handles,
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield},track,{depth:initialDepthLimit+2});
+       const revised=total()-initialEnergy-next.workBoundJ;
+       if(revised<=1e-8&&next.unresolvedJ<=1e-8){
+         next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
+         next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
+         return next;
+       }
+     }catch(e){
+       if(!(e instanceof RangeError&&e.detail))throw e;
+     }
+   }
+   const error=new RangeError('Passive refinement failed work test');
+   error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:0,retries:report.retries};
+   throw error;
+ }
  if(checkWork&&gain>1e-8&&gain>Math.abs(initialEnergy)+report.workBoundJ){
    // A newly introduced rigid solid may already cover material (e.g.
    // lowering a machine onto the table). Reconstruct its displacement
@@ -605,12 +1074,12 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
    let merges=0;
    for(;;){
      const groups=partition.groups();
-     const report={checked:true,substeps:0,retries:0,iterationRetries:0,maxAcceptedSweeps:0,workBoundJ:0,unresolvedJ:0,merges,components:[]};
+     const report={checked:true,substeps:0,retries:0,iterationRetries:0,maxAcceptedSweeps:0,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0,unresolvedJ:0,merges,components:[]};
      for(const {pieces,joins,grips} of groups){
        const r=yield* integrate(pieces,shapes,joins,grips,options,groups.length>1?partition.bounds:null);
        report.components.push({ids:pieces.map(m=>m.id),...r});
        report.checked&&=r.checked;report.maxAcceptedSweeps=Math.max(report.maxAcceptedSweeps,r.maxAcceptedSweeps);
-       for(const key of ['substeps','retries','iterationRetries','workBoundJ','unresolvedJ'])report[key]+=r[key];
+       for(const key of ['substeps','retries','iterationRetries','workBoundJ','handleWorkJ','capsuleWorkJ','unresolvedJ'])report[key]+=r[key];
      }
      // A tool, collision or stored strain can push cloth outside its
      // predicted sweep. Rewind before accepting any cross-contact.
