@@ -108,7 +108,10 @@ class MobileStream(unittest.TestCase):
     def test_android_pixels_and_private_clear(self):
         self.exercise(False,android=True)
 
-    def exercise(self, switch, android=False):
+    def test_dermis_owner_touch_and_mouse(self):
+        self.exercise(False,dermis=True)
+
+    def exercise(self, switch, android=False,dermis=False):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         if not Path(chrome).is_file():
@@ -117,6 +120,7 @@ class MobileStream(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         resident = server.Resident(root/'data')
+        if dermis:resident.silk=True;resident.world.s['silk']=True
         self.addCleanup(resident.world.db.close)
         self.addCleanup(resident.stop.set)
         local = server.Server(resident, 0)
@@ -149,6 +153,41 @@ class MobileStream(unittest.TestCase):
   await test('resume','');
   await until(()=>owner.hidden&&!owner.hasAttribute('src'),'retained owner frame');
   Object.defineProperty(document,'hidden' ''')
+        if dermis:
+            anchor=b"  Object.defineProperty(document,'hidden'"
+            probe=probe.replace(anchor,b"""
+  const skin=document.querySelector('#dermis-toggle'),detail=document.querySelector('#dermis-contrast');
+  const plane=document.querySelector('#fabric-plane'),pin=document.querySelector('#fabric-pin');
+  check(!skin.parentElement.hidden,'Missing native dermis control');
+  const held=new Set();
+  plane.setPointerCapture=id=>held.add(id);
+  plane.hasPointerCapture=id=>held.has(id);
+  plane.releasePointerCapture=id=>held.delete(id);
+  for(const pointerType of ['touch','mouse']){
+    skin.click();
+    await until(()=>!plane.hidden && plane.getAttribute('aria-busy')==='false','Dermis tool not ready');
+    const rect=plane.getBoundingClientRect(),x=rect.left+rect.width/2,y=rect.top+rect.height/2;
+    const pointer=(type,py)=>plane.dispatchEvent(new PointerEvent(type,{
+      pointerId:31,pointerType,isPrimary:true,clientX:x,clientY:py,bubbles:true,cancelable:true,button:0}));
+    pointer('pointerdown',y);
+    await test('dermis-start','');
+    await until(()=>pin.classList.contains('held'),'Missing real grip acknowledgement');
+    pointer('pointermove',y-20);
+    await test('dermis-pull','');
+    await until(()=>document.querySelector('#fabric-status').textContent.includes('+2.4 mm'),'Missing pull measurement');
+    pointer('pointermove',y+20);
+    await test('dermis-push','');
+    await until(()=>document.querySelector('#fabric-status').textContent.includes('-2.4 mm'),'Missing push measurement');
+    pointer('pointerup',y+20);
+    await test('dermis-end','');
+    check(pin.hidden,'Released grip left a pin');
+    skin.click();
+    check(plane.hidden,'Dermis tool did not close');
+  }
+  detail.click();await test('contrast-on','');
+  check(detail.getAttribute('aria-pressed')==='true','Missing contrast control state');
+  detail.click();await test('contrast-off','');
+""" + anchor)
         if switch:
             anchor = b"  Object.defineProperty(document,'hidden'"
             probe = probe.replace(anchor, b"""
@@ -208,6 +247,28 @@ class MobileStream(unittest.TestCase):
                         resident.screen=body
                         resident.phone_ready.set()
                         resident.phone_ready=threading.Event()
+                elif op.startswith('dermis-') or op.startswith('contrast-'):
+                    deadline=time.monotonic()+4
+                    while time.monotonic()<deadline:
+                        with resident.world.lock:
+                            demand=resident.render_demand()
+                            if op.startswith('contrast-'):
+                                state=bool(demand and demand.get('dermisContrast'))
+                                ok=state==op.endswith('-on')
+                            else:
+                                commands=resident.fabric
+                                start=commands[0] if commands else {}
+                                end=commands[-1] if commands else {}
+                                ok=start.get('tool')=='dermis' and (op=='dermis-start' or
+                                    op=='dermis-pull' and end.get('phase')=='move' and end['y']>start['y'] or
+                                    op=='dermis-push' and end.get('phase')=='move' and end['y']<start['y'] or
+                                    op=='dermis-end' and end.get('phase')=='end')
+                                if ok and op in ('dermis-start','dermis-pull','dermis-push'):
+                                    normal={'dermis-start':0,'dermis-pull':2.4,'dermis-push':-2.4}[op]
+                                    resident.handle_fabric(dict(id=start['id'],seq=start['seq'],hit=True,dermis={'normalMm':normal,'sites':12}),True)
+                            if ok:break
+                        time.sleep(.025)
+                    else:return self.send_error(409)
                 elif op == 'revision':
                     with resident.world.lock:
                         resident.world.s['roomRevision'] = 'next'

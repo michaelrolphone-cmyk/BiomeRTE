@@ -13,7 +13,7 @@ import {selfieAim} from './optics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
 import * as direct from './articulation.js';
-import {measureTactile} from './body_tactile.js';
+import {measureTactile,ownerDermisGrip,dermisInspection} from './body_tactile.js';
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion();
 const {sin,cos,PI,sqrt,max,min}=Math, clamp=x=>max(0,min(1,x));
@@ -714,6 +714,10 @@ export function buildBody(scene,{preview=false}={}) {
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
+    get dermisAwake(){return !!rig?.dermis?.awake()},
+    dermis(command,camera,scene){return rig?.dermis?.input(command,camera,scene)??false;},
+    dermisEvidence(){return rig?.dermis?.evidence()??null;},
+    inspectDermis(enabled,paint){return rig?.inspectDermis?rig.inspectDermis(enabled,paint):paint();},
     clothingFit(){return rig?.fabric?.fit()??null},
     hairFit(){return rig?.hairFit?.()??null},
     toolSense(state){return rig?.toolSense?.(state)??null},
@@ -1082,6 +1086,7 @@ async function bindPortrait(gltf,physics,kit){
   }
   if(face.material.map)face.material.map.anisotropy=4;
   const facial=await kit.createRoomFace?.({model,sim,list});
+  const dermis=ownerDermisGrip(sim),inspectDermis=dermisInspection(model,list);
   const groomPoint=createGroomPoint(sim);
   const settleHair=bindLocks(sim,groomPoint);
   const refreshHair=preparePortraitHair(kit,model,list,facial);
@@ -1213,7 +1218,7 @@ async function bindPortrait(gltf,physics,kit){
     // if every frame takes longer than 1.5 seconds.
     const reset=(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    const dt=fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15));
+    const dt=dermis.frameTime(elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
@@ -1361,7 +1366,7 @@ async function bindPortrait(gltf,physics,kit){
     return {index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  return {...skin,wardrobe,apply,fabric,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+  return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;

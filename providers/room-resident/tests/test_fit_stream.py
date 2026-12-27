@@ -107,6 +107,33 @@ class WardrobeStream(unittest.TestCase):
         self.assertFalse(r.fabric)
         self.assertRaises(ValueError,r.handle_fabric,self.start)
 
+    def test_owner_dermis_and_view_only_contrast(self):
+        r=self.r
+        contrast=dict(phase='contrast',observer=r.observer['id'],enabled=True)
+        r.handle_fabric(contrast)
+        self.assertTrue(r.observer['dermisContrast'])
+        r.observe(self.controls)
+        self.assertTrue(r.observer['dermisContrast'])
+        self.assertNotIn('dermisContrast',r.world.s)
+        r.handle_fabric(dict(contrast,enabled=False))
+        self.assertNotIn('dermisContrast',r.observer)
+        with patch.object(r.world.fit,'cancel') as cancel, patch.object(r.world.fit,'release') as release:
+            r.handle_fabric(dict(self.start,tool='dermis'))
+            cancel.assert_not_called()
+            release.assert_not_called()
+            ack=dict(id=self.start['id'],seq=1,hit=True,dermis={'normalMm':2.4,'sites':16})
+            r.handle_fabric(ack,True)
+            self.assertEqual(r.fabric_hit,ack)
+            self.assertRaises(ValueError,r.handle_fabric,dict(ack,dermis={'normalMm':float('nan'),'sites':16}),True)
+            self.assertRaises(ValueError,r.handle_fabric,self.move)
+            r.handle_fabric(dict(self.move,tool='dermis'))
+            r.handle_fabric(dict(self.move,phase='end',tool='dermis'))
+            release.assert_not_called()
+            r.drop_fabric()
+            release.assert_not_called()
+        self.assertFalse(r.fabric)
+        self.assertNotIn('fabric',r.world.s)
+
     def test_fresh_observer_cannot_prolong_a_lost_grip(self):
         r=self.r
         r.handle_fabric(self.start)

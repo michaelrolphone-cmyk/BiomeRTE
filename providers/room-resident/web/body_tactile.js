@@ -398,3 +398,189 @@ export function measureTactile(sim,joints=sim?.joints,modelParent=sim?.root?.par
    limitations:['proxy geometry, not force or pressure','own continuous hand skin excluded','nearest visible mesh; covered-skin and connected-arm contacts may be ambiguous','triangle-normal sidedness is measured, not a closed-volume inside/outside test'],
    surfaces:surfaces.length,hands,contacts,force:null};
 }
+
+
+// Owner's examination is a transient external load on enrolled tissue sites,
+// not a vertex edit or a pose override. Native Mechanics.step still performs
+// muscle/fat/dermis coupling, limits, damping and the ordinary surface map.
+const tissueClamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+export function ownerDermisGrip(sim){
+  const enrolled=new Map(sim.list.filter(it=>it.dermal&&it.map?.ix&&it.map?.w).map(it=>[it.o,it]));
+  const join=new Map(),site=(i)=>v().fromArray(sim.sites,21*i);
+  for(let k=0;k<(sim.dermis?.join?.length||0);k+=2){
+    const a=sim.dermis.join[k],b=sim.dermis.join[k+1];
+    if(!join.has(a))join.set(a,[]);if(!join.has(b))join.set(b,[]);
+    join.get(a).push(b);join.get(b).push(a);
+  }
+  let held=null,settling=null,lastTime=performance.now(),restFrames=0;
+  function patch(seeds,radius){
+    // Material adjacency, including real authored seams, gives a local
+    // pressure footprint without coupling close but unrelated surfaces.
+    const dist=new Map(),queue=[],done=new Set();
+    for(const id of seeds){dist.set(id,0);queue.push([0,id]);}
+    while(queue.length){
+      queue.sort((a,b)=>b[0]-a[0]);
+      const [distance,id]=queue.pop();
+      if(done.has(id)||distance>=radius)continue;
+      done.add(id);
+      const p=site(id),neighbors=join.get(id)?.slice()||[];
+      for(let j=id*18;j<id*18+18;j+=3){
+        if(sim.links[j+2]>0)neighbors.push(sim.links[j]);
+      }
+      for(const n of neighbors){
+        if(!Number.isInteger(n)||n<0||n>=sim.n||done.has(n)||n===id)continue;
+        const dd=distance+p.distanceTo(site(n));
+        if(dd<radius&&dd<(dist.get(n)??Infinity)){dist.set(n,dd);queue.push([dd,n]);}
+      }
+    }
+    return [...done].map(id=>{
+      const q=dist.get(id)/radius,falloff=(1-q*q)**2;
+      return {id,index:id*3+2,weight:falloff,baseline:sim.u[id*3+2]};
+    });
+  }
+  const nativeStep=sim.step.bind(sim);
+  sim.step=function(h){
+    if(held){
+      for(const a of held.patch){
+        // The built-in integrator represents outer tissue displacement in
+        // units of 2.4 mm and naturally limits its valid constitutive range.
+        // A compliant contact spring adds velocity, never writes position
+        // or changes the native rest state or tissue material properties.
+        const target=tissueClamp(a.baseline+held.normal*a.weight,-2.64,2.64);
+        const velocity=sim.v[a.index];
+        sim.v[a.index]+=h*(12*(target-sim.u[a.index])-2.6*velocity)*a.weight;
+      }
+    }
+    return nativeStep(h);
+  };
+  function drop(){
+    if(held){settling=held.patch;restFrames=0;}
+    held=null;
+  }
+  function input(command,camera,scene){
+    if(command.phase==='end'){
+      if(held?.id!==command.id)return false;
+      drop();return true;
+    }
+    if(command.phase==='move'){
+      if(held?.id!==command.id)return false;
+      // Up is traction along the picked outward normal, down is pressure
+      // into it. Scale CSS-screen distance at the *same* surface depth.
+      held.normal=(command.y-held.y)*held.unitsPerNDC;
+      return true;
+    }
+    if(command.phase!=='start')return false;
+    drop();
+    const meshes=[];
+    scene.traverseVisible(o=>{
+      const materials=[].concat(o.material||[]);
+      if(!o.isMesh||!materials.some(m=>m.visible!==false&&(!m.transparent||m.opacity>.05)))return;
+      if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;}
+      meshes.push(o);
+    });
+    const ray=new T.Raycaster();
+    ray.near=camera.near;ray.far=camera.far;
+    ray.setFromCamera({x:command.x,y:command.y},camera);
+    const hit=ray.intersectObjects(meshes,false)[0],item=enrolled.get(hit?.object);
+    // A covered site and refined surfaces without an enrolled tissue map
+    // are never replaced by an inferred pick beneath the visible mesh.
+    if(!item||!hit.face)return false;
+    const o=item.o,ids=[hit.face.a,hit.face.b,hit.face.c];
+    const pts=ids.map(i=>o.localToWorld(o.getVertexPosition(i,v())));
+    const bary=new T.Triangle(...pts).getBarycoord(hit.point,v());
+    if(!bary)return false;
+    const weights=new Map();
+    ids.forEach((id,j)=>{
+      for(let k=0;k<4;k++){
+        const i=4*id+k,slot=item.map.ix[i],a=Math.floor(slot/3);
+        if(slot%3!==2||a>=sim.n)continue;
+        const w=bary.getComponent(j)*item.map.w[i]/255;
+        if(w>0)weights.set(a,(weights.get(a)||0)+w);
+      }
+    });
+    if(!weights.size)return false;
+    const maximum=Math.max(...weights.values());
+    const seeds=[...weights].filter(([,w])=>w>=maximum*.25).map(([id])=>id);
+    const scale=sim.root.getWorldScale(v()).length()/Math.sqrt(3);
+    if(!Number.isFinite(scale)||scale<=0)return false;
+    const depth=hit.point.clone().applyMatrix4(camera.matrixWorldInverse).z;
+    const viewHalf=-depth*Math.tan(camera.fov*Math.PI/360)/camera.zoom;
+    if(!(viewHalf>0))return false;
+    const footprint=patch(seeds,.018/(UNIT*scale));
+    if(!footprint.length)return false;
+    const picked=[...weights].map(([id,weight])=>({index:id*3+2,weight,baseline:sim.u[id*3+2]}));
+    held={id:command.id,seq:command.seq,y:command.y,normal:0,unitsPerNDC:viewHalf/(scale*UNIT),
+      scale,patch:footprint,picked};
+    settling=null;restFrames=0;
+    return true;
+  }
+  function awake(){return !!(held||settling);}
+  function checkSettling(){
+    if(held||!settling)return;
+    // Continue normal physical integration after release until the loaded
+    // sites' velocities have settled; do not reset their current shape.
+    const speed=Math.max(...settling.map(a=>Math.abs(sim.v[a.index])));
+    if(speed<.025)restFrames++;else restFrames=0;
+    if(restFrames>12)settling=null;
+  }
+  function frameTime(elapsed,dt,reset){
+    const now=performance.now(),wall=(now-lastTime)*.001;lastTime=now;
+    if(reset&&held)drop();
+    checkSettling();
+    return !elapsed&&awake()?Math.max(dt,tissueClamp(wall,1/240,1/30)):dt;
+  }
+  function evidence(){
+    if(!held)return null;
+    const {picked,scale,id,seq}=held;
+    const weight=picked.reduce((sum,a)=>sum+a.weight,0);
+    const mm=picked.reduce((sum,a)=>sum+a.weight*(sim.u[a.index]-a.baseline),0)/weight*UNIT*scale*1000;
+    return {id,seq,hit:true,dermis:{normalMm:mm,sites:held.patch.length}};
+  }
+  return {input,awake,frameTime,evidence,get held(){return !!held}};
+}
+
+// A view-only curve on real lit skin. This uniform is zero for every
+// normal/capture render; no geometry, texture, light or persistent material
+// parameter is modified and the original skin shader still supplies the
+// actual normal, cast shadows, material and illumination.
+export function dermisInspection(model,list){
+  const materials=new Set();
+  for(const item of list){
+    if(item.dermal&&item.map?.ix)for(const m of [].concat(item.o.material||[]))materials.add(m);
+  }
+  model.traverse(o=>{
+    if(o.isMesh&&o.material?.name==='Silk face.png')materials.add(o.material);
+  });
+  const slots=[];
+  for(const mat of materials){
+    if(!mat?.isMeshStandardMaterial&&!mat?.isMeshPhysicalMaterial&&!mat?.isMeshPhongMaterial)continue;
+    const slot={value:0},prior=mat.onBeforeCompile,key=mat.customProgramCacheKey?.();
+    mat.onBeforeCompile=function(shader,renderer){
+      prior?.call(this,shader,renderer);
+      // Three and existing native extensions expose outgoingLight prior to
+      // color management. Contrast follows actual lit geometry, also when
+      // shadows move. Avoid changing shared scene lights or other surfaces.
+      shader.uniforms.roomDermisContrast=slot;
+      shader.fragmentShader='uniform float roomDermisContrast;\n'+shader.fragmentShader;
+      if(shader.fragmentShader.includes('#include <opaque_fragment>')){
+        shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+          if(roomDermisContrast>0.5){
+            float skinL=max(0.001,dot(outgoingLight,vec3(.2126,.7152,.0722)));
+            float skinContrast=clamp(pow(skinL/.22,.85),.12,2.0);
+            outgoingLight*=skinContrast;
+          }
+          #include <opaque_fragment>
+        `);
+      }
+    };
+    // Use the prior key independently of this wrapper's source.
+    mat.customProgramCacheKey=()=>String(key??'')+'|room-dermis-inspection-v1';
+    mat.needsUpdate=true;slots.push(slot);
+  }
+  return (enabled,paint)=>{
+    if(!enabled)return paint();
+    const before=slots.map(s=>s.value);
+    try{for(const slot of slots)slot.value=1;return paint();}
+    finally{slots.forEach((slot,i)=>slot.value=before[i]);}
+  };
+}
