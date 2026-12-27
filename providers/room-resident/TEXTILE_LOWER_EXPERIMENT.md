@@ -242,3 +242,41 @@ geometry has been emitted. The fixture checks identity and actual
 geometry again before resuming. Latest active-contact patch experiment
 is resuming this checkpoint, not rerunning prior accepted local work.
 No operational state or live source changed.
+
+### Qualification correction: fresh continuous-contact witness custody
+
+The later exact enrolled Short construction experiment is source-only and not
+an operational wardrobe replacement. Prior reported initial thickness residuals
+around 6–8 nm must **not** be regarded as a verified static contact result. The
+experimental placement called the continuous self-contact query with the same
+trial object after accepted geometry changes. Its initial-touch caching
+assumes that the start positions are invariant for that trial identity; they were
+not. On the identical retained neutral geometry, the old trial reported 90
+active rows and 6.991825446628179 nm residual, while a newly constructed trial
+identity found six active rows, including two positive witnesses, with maximum
+0.10887335418654197 mm and squared violation 1.5951738325000575e-8 m².
+The stale reports are retained for provenance, not interpreted as real
+nonpenetration. Each independent placement query now owns a fresh trial identity.
+The raw body intersection, signed body interior, proper shell/dense self crossing,
+and swept crossing counts on this checkpoint still independently read zero.
+The exact 258 matched material seams retain zero gap in the actual dynamic
+manifold. The physical dynamics remain unqualified.
+
+Other measured construction progress remains intact: source rest metric residual
+≤7.59e-12, actual main-panel energy changed from approximately 8,581 J to 96.34 J
+after correcting the authored branch's angular and radial correspondence and
+retaining row-specific material spacing. Subsequent constrained quasi-static
+dressing produced actual potential decreases to the mid-80 J range (not a
+completed equilibrium, and the stale thickness criterion is superseded by the
+fresh audit above). No source rest shape was reset, no body pin introduced, and
+no rendered triangles culled to obtain these measurements. The reject-only
+changed-primitive continuous self-contact query finds real positive witnesses in
+roughly 60–120 ms on this workload but is never a complete acceptance certificate;
+a complete independent fresh query is mandatory for accepted geometry. The exact
+same retained input gave identical contact residuals between the earlier two
+solver kernel variants, but that A/B comparison inherited the stale witness
+identity and did not qualify thickness or demonstrate a speedup.
+
+Source milestone 2286cd40 is reachable from existing gold 3ac442ff by an
+identical-tree attestation. Subsequent source and fresh exact physical tests
+remain isolated. No live wardrobe, user fit, photo, brain or Android state changed.
