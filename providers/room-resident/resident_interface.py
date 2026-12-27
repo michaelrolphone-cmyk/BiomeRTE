@@ -264,7 +264,8 @@ def schema(available,observation):
         'required':['messageId','request']}
     # Order matters to incremental constrained decoders. Let the model
     # choose its direct operation before volunteering any delegation edit.
-    common={**cognitive,**common,'novaGoal':resident_nova.schema()}
+    operation=common.pop('operation')
+    common={'operation':operation,'novaGoal':resident_nova.schema(),**common,**cognitive}
     result=obj(common,[*required,'operation'])
     if defs:result['$defs']=defs
     def refs(value):

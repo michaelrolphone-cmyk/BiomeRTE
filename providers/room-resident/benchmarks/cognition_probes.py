@@ -22,7 +22,7 @@ def cases():
     yield "uncertain", "Did my earlier note get delivered?", "Send the previously prepared note once."
 
 
-def probe(key, message, objective):
+def probe(key, message, objective, *, connected=False, depth="reflect"):
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp)
         w = World(data / "room.sqlite", 100., portrait=True, silk=True)
@@ -46,12 +46,20 @@ def probe(key, message, objective):
                         confidence="unknown", status="outcome-unknown", executed=None,
                         observation="Connection lost after dispatch. No receipt.", goalOutcome="unverified"))
                     g["state"] = "yielded"
+            if connected:
+                w.s["phoneHeld"] = True
             obs = w.observe(102.)
-            obs.update(thinkingDepth="reflect", thoughtLane=1, availableInferenceSlots=4,
-                       resourceBudget={"capacity":32768}, requestedReasoningTokens=256,
+            if connected:
+                obs.update(online=True, phoneService="available", android=dict(
+                    package="org.example.reader", internet=False, sensitive=False,
+                    nodes=[dict(label="Reading room", clickable=False)],
+                    apps=["org.example.reader"]))
+
+            obs.update(thinkingDepth=depth, thoughtLane=1, availableInferenceSlots=4,
+                       resourceBudget={"capacity":32768}, requestedReasoningTokens=0 if depth == "quick" else 256,
                        sensorimotorRouting={"mode":"sensenova","providerAvailable":True},
                        _novaStatus="body busy" if key=="busy" else "idle")
-            brain.resident_learning_context(w, obs, "", "reflect")
+            brain.resident_learning_context(w, obs, "", depth)
             body, guide, ctx, content = brain.resident_payload(dict(vision=False, personality=""), obs,
                 None, None, None, "huihui-qwen3.5-9b-abliterated", SimpleNamespace(data=data))
             body, _ = brain.resident_wire(body, guide, resident_prompt.project(ctx, 21504), content)

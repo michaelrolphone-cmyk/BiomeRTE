@@ -236,7 +236,17 @@ def select(provider,snapshot,goal,arguments=None):
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
     options.append(_option({"action":None},"No applicable physical operation. Goal completion is not established."))
     options.append(_option({"action":None,"done":True},"The observed scene supports the entire requested outcome. No further action."))
-    operation=choose(provider,snapshot,first+goal+"; select the native physical action that advances it, including a needed prerequisite. Rely on the actual scene.",options,stages)
+    question=first+goal+"; select the native physical action that advances it, including a needed prerequisite. Rely on the actual scene."
+    if resident:
+        # The native action list depends on pose and position. The action
+        # chooser otherwise sees location names only after selecting travel.
+        destinations=available.get("walk")
+        if destinations:
+            question+=" Offered destinations for walk (subject to route validation): "+", ".join(map(str,destinations))+"."
+        question+=(" What is still missing from the outcome? Position, posture and occupied hands affect which "
+                   "interactions are offered. A failed contact can follow successful travel. Use the current "
+                   "state and previous effects to judge whether another method would help.")
+    operation=choose(provider,snapshot,question,options,stages)
     action=operation["action"]
     if operation.get("done"):stages[-1]["reportedComplete"]=True
     if action is None:return None,stages

@@ -37,10 +37,8 @@ def offered(available, routing):
 
 def guidance(routing):
     return _routing_guidance(routing) + (
-        " Placement support is a geometric classification. supportClassified=false or on=unresolved "
-        "means the support was not established, not that an object is hovering, detached or falling. "
-        "Original support is an authored reference, not current evidence. "
-        "Use measured geometry and contact receipts to establish actual physical effects.")
+        " Unresolved support means unknown geometry, not that an object is hovering. "
+        "Check contact receipts. Original support is historical.")
 
 
 def _routing_guidance(routing):
@@ -51,7 +49,10 @@ def _routing_guidance(routing):
                 "A question about an earlier event needs historical evidence. Looking now cannot recover a past result. "
                 "Only include novaGoal alongside operation when deliberately changing physical work. "
                 "To start work set novaGoal.goal to the remote-safe outcome for the whole activity including "
-                "unmet prerequisites. No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
+                "unmet prerequisites. SenseNova cannot read Room chat, your reply, or your private reasoning. "
+                "Describe the desired result in plain language, including any locations, order or limits that matter. "
+                "A label or a promise to the owner leaves the worker without those details. "
+                "No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
                 "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
                 "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "
                 "to preserve its history or replace to switch activities. You can pause, resume or end work. "
@@ -62,10 +63,8 @@ def _routing_guidance(routing):
                 "new information or a change of focus. Never resend solely because evidence is missing. "
                 "Use the available direct reasoning, correspondence, knowledge and media operations normally.")
     if mode=="direct":
-        return ("Current sensorimotor routing: no existing SenseNova provider is ready. "
-                "Use the actual offered direct body and Android operations if you choose; observe their present preconditions. "
-                "Do not assume that an existing SenseNova instruction has completed or is executing. "
-                "When the provider becomes ready, physical interaction routes through it again.")
+        return ("SenseNova unavailable. Direct actions depend on current conditions. "
+                "Earlier work may be unfinished.")
     return ""
 
 def validate(action, observed, current, *, appearance_changed=False):

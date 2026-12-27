@@ -46,7 +46,9 @@ def initialize(db,state,path=None):
                     return json.loads(v)
                 for ident,started,elapsed,error,req,rsp in db.execute("SELECT id,started,elapsed,error,request,response FROM model_calls WHERE started>=? AND elapsed IS NOT NULL ORDER BY id",(marker.stat().st_mtime,)):
                     try:
-                        user=decode(req)['messages'][-1]['content'];obs=decode(user if isinstance(user,str) else user[0]['text'])
+                        from resident_context_data import observation_content
+                        user=observation_content(decode(req)['messages'])
+                        obs=decode(user if isinstance(user,str) else user[0]['text'])
                         from resident_wire_compact import expand
                         obs=expand(obs)
                         raw=decode(rsp)['choices'][0]['message']['content'];answer=decode(raw)

@@ -266,8 +266,11 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
         hard = max(0,limit-answer-reserve)
         soft = max(0,min(limit,n//slots)-answer-reserve)
         return hard,soft
-    _,soft = limits(capacity)
-    allowance = soft * 3
+    hard,soft = limits(capacity)
+    # A lane whose reasoning and final answer already consume its fair
+    # share cannot run in that share even with an empty prompt. Budget
+    # retrieval against the individual window, then measure as usual.
+    allowance = (soft or hard) * 3
     context = source if night else project(source,allowance)
     while True:
         body,context = wire(body,guide,context,content)
@@ -280,10 +283,10 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
             if prompt > hard and resident_dream.trim(context):
                 continue
             break
-        if prompt <= soft:
+        if prompt <= (soft or hard):
             break
         if allowance:
-            smaller = project(source,soft,core=prompt > hard)
+            smaller = project(source,soft or hard,core=prompt > hard)
             allowance = 0
             if size(smaller) < size(context):
                 context = smaller

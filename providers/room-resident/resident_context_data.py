@@ -89,10 +89,17 @@ def wire_correspondence(context):
             if key in projection:
                 projection[key]=projection.pop(key)
         projection['observationSource']=(
-            'Room turns above are correspondence. This data mixes current observations with history. '
+            'Room turns are correspondence. This data mixes current observations with history. '
             'For past outcomes use the recorded result at the relevant event, including changes.after. '
             'A current view cannot establish what happened earlier. Say when the record is insufficient. '
             'Use room_message to answer a participant. Distinguish answering a question from starting or resuming work.')
+        attention = projection.get('spatialAttention') or {}
+        activity = projection.get('activityContinuity') or {}
+        if (attention.get('regions') == [] and activity.get('recent') == []
+                and not activity.get('relatedEarlier')):
+            projection['observationSource'] += (
+                ' No events are shown in spatial attention or recent activity. '
+                'A missing record leaves the past uncertain. Distinguish what you know from a guess.')
     return [history[i] for i in sorted(history)],projection
 
 
@@ -157,3 +164,26 @@ def android_editor(ui):
              for n in ui.get('nodes',[]) if n.get('editable')]
     return {'foregroundPackage':ui.get('package'),'focusedEditor':next((f for f in fields if f['focused']),None),
             'visibleEditors':fields,'meaning':'type and replace write only to the currently focused Android text editor. If focus is elsewhere, inspect visible controls or move focus. Text entry is not sending; observe the app result.'}
+
+
+def decision_turns(turns, projection, observation):
+    """Keep the newest incoming Room turn next to the decision.
+
+    Only reorder against a fresh incoming message, never old correspondence.
+    Keep images attached to the exact observation that supplied them.
+    """
+    if turns and turns[-1]['role'] == 'user':
+        incoming = projection.get('incomingMessages') or []
+        if any(isinstance(row, dict) and row.get('channel') == 'room' and type(row.get('id')) is int
+               and turns[-1]['content'].startswith(f"Room message #{row['id']} — ")
+               for row in incoming):
+            return [*turns[:-1], observation, turns[-1]]
+    return [*turns, observation]
+
+
+def observation_content(messages):
+    """Read the factual turn of current or legacy requests without parsing chat prose."""
+    last = messages[-1]['content']
+    if isinstance(last, str) and last.startswith('Room message #') and len(messages) >= 2:
+        return messages[-2]['content']
+    return last

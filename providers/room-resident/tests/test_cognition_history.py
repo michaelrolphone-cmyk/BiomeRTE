@@ -74,7 +74,8 @@ class HistoryAudit(unittest.TestCase):
 
     def test_observed_http_overlap_and_missing_token_counts(self):
         ctx = dict(novaGoal={'id':'private', 'goal':'private', 'inFlight':'private', 'latest':{'status':'private'}},
-                   learnedSkills=['private'], thoughtLaneId='private', thinkingDepth='deep')
+                   learnedSkills=['private'], spatialAttention={'regions':[{'private':True}]},
+                   availableInferenceSlots=4, thoughtLaneId='private', thinkingDepth='deep')
         req = dict(messages=[dict(content=[dict(type='text', text=json.dumps(ctx))])], thinking_budget_tokens=120)
         rsp = dict(choices=[dict(message=dict(content=json.dumps(dict(novaGoal={'goal':'private'}))))],
                    usage=dict(prompt_tokens=950, completion_tokens=80, completion_tokens_details=dict(reasoning_tokens=0)))

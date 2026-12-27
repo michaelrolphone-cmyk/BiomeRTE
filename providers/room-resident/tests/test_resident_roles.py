@@ -13,15 +13,17 @@ class NativeRoomRoles(unittest.TestCase):
         body,returned=brain.resident_wire({},'Owner-editable system prompt',context,[])
         self.assertEqual(context,original)
         self.assertEqual([m['role'] for m in body['messages']],['system','assistant','user','user','user'])
-        self.assertEqual([m['content'].split('\n',1)[1] for m in body['messages'][1:-1]],[one['text'],two['text'],three['text']])
-        observed=json.loads(body['messages'][-1]['content'])
+        self.assertEqual(body['messages'][-1]['content'].split('\n',1)[1],three['text'])
+        turns=body['messages'][1:-2]+body['messages'][-1:]
+        self.assertEqual([m['content'].split('\n',1)[1] for m in turns],[one['text'],two['text'],three['text']])
+        observed=json.loads(data.observation_content(body['messages']))
         self.assertEqual(observed['conversation'][0]['from'],'resident')
         self.assertNotIn('text',observed['conversation'][0])
         self.assertEqual(observed['conversation'][1]['text'],'Unattributed text.')
         self.assertEqual(observed['externalConversation'],context['externalConversation'])
         self.assertEqual(returned['conversation'],context['conversation'])
         for message in (one,two,three):
-            self.assertNotIn(message['text'],body['messages'][-1]['content'])
+            self.assertNotIn(message['text'],body['messages'][-2]['content'])
         self.assertEqual(body['messages'][0]['content'],'Owner-editable system prompt')
 
     def test_no_room_history_keeps_normal_payload(self):

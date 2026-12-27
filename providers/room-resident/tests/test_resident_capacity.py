@@ -69,7 +69,7 @@ class AdmissionReplay(unittest.TestCase):
         self.assertEqual(sent['recentDecisions']['consecutiveThinkOnlyInHistory'],9)
         self.assertEqual(obs['transportObservedMessageIds'],[42])
         self.assertIn('room_message',sent['available'])
-        self.assertIn('explore the atlas',final['messages'][1]['content'])
+        self.assertIn('explore the atlas',final['messages'][-1]['content'])
         self.assertEqual(sent['android']['apps'],['org.example.reader'])
         self.assertEqual(before['response_format'],final['response_format'])
 

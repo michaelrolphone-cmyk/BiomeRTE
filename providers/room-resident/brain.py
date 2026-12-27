@@ -2218,12 +2218,12 @@ def resident_wire(body,guide,context,content):
         context['outfitDescription']=performance.wardrobe_description(context['outfit'])
     context.setdefault('clothingFit',dict(status='unavailable'))
     context.setdefault('hairFit',dict(status='unavailable'))
-    from resident_context_data import wire_correspondence
+    from resident_context_data import wire_correspondence, decision_turns
     turns,projection=wire_correspondence(context)
     from resident_wire_compact import compact
     text=json.dumps(compact(projection),ensure_ascii=False,separators=(',',':'))
-    body['messages']=[dict(role='system',content=guide),*turns,
-                      dict(role='user',content=[dict(type='text',text=text),*content] if content else text)]
+    observation=dict(role='user',content=[dict(type='text',text=text),*content] if content else text)
+    body['messages']=[dict(role='system',content=guide),*decision_turns(turns,projection,observation)]
     return body,context
 
 

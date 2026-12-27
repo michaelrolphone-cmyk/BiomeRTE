@@ -136,6 +136,10 @@ def last_content(messages):
     if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
         return {}
     content = messages[-1].get('content')
+    # A fresh text-only turn may follow the serialized observation.
+    if (isinstance(content, str) and content.startswith('Room message #')
+            and len(messages) > 1 and isinstance(messages[-2], dict)):
+        content = messages[-2].get('content')
     if isinstance(content, list):
         content = next((v.get('text') for v in content if isinstance(v, dict) and v.get('type') == 'text'), None)
     return decode(content)
@@ -181,6 +185,8 @@ def quinn(db, tables, start, end):
                  decoded=bool(context), goalVisible=bool(delegated.get('id')),
                  goalFeedback=any(delegated.get(k) for k in ('latest', 'review', 'lastOperation')),
                  skillsVisible=bool(context.get('learnedSkills')), goalProposed=bool(proposed),
+                 slots=context.get('availableInferenceSlots'),
+                 spatialRegionsVisible=bool(decode(context.get('spatialAttention')).get('regions')),
                  proposedWhileBusy=bool(proposed and delegated.get('inFlight')),
                  sameGoalProposed=bool(proposed.get('goal') and proposed['goal'] == delegated.get('goal')),
                  replyDecoded=bool(reply), truncated=choice.get('finish_reason') == 'length')
@@ -199,10 +205,10 @@ def quinn(db, tables, start, end):
                     sections[key] += value
         summary.append(dict(lane=lanes.setdefault(lane, len(lanes)+1) if lane is not None else None, depth=depth,
                             calls=len(rows), **{key: sum(bool(r.get(key)) for r in rows) for key in
-                            ('decoded', 'replyDecoded', 'goalVisible', 'goalFeedback', 'skillsVisible', 'goalProposed',
+                            ('decoded', 'replyDecoded', 'goalVisible', 'goalFeedback', 'skillsVisible', 'spatialRegionsVisible', 'goalProposed',
                              'proposedWhileBusy', 'sameGoalProposed', 'truncated', 'error')},
                             projectedBytesTop=dict(sections.most_common(4)), metrics=stats(rows, (
-                                'ms', 'preparationAndWaitMs', 'window', 'promptReservation', 'inputTokens', 'requested',
+                                'ms', 'preparationAndWaitMs', 'window', 'slots', 'promptReservation', 'inputTokens', 'requested',
                                 'allocated', 'wireReasoning', 'reasoningTokens', 'answerReserve', 'outputLimit', 'completionTokens'))))
     return dict(retainedStarts=[first, last], peakKnownHttpOverlap=peak if edges else None, lanes=summary)
 

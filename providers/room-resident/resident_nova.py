@@ -10,6 +10,7 @@ import time
 import uuid
 
 import resident_experience as history
+import resident_motor_feedback
 import resident_sleep
 import resident_progress
 
@@ -24,7 +25,7 @@ def schema():
         "description": ("Optional change to independent work. Omit while it proceeds. "
                         "Only goal and guidance are shared as instructions with the remote worker."),
         "properties": {
-            "goal": {"type": "string", "description": "Desired whole outcome including prerequisites. Leave methods to the worker."},
+            "goal": {"type": "string", "description": "Self-contained physical or Android outcome in plain language. Preserve relevant constraints. The worker cannot see your reply. Leave methods to the worker."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
             "change": {"type": "string", "enum": ["revise", "replace"],
                        "description": "Revise the same undertaking or switch to a distinct one."},
@@ -433,6 +434,9 @@ def _feedback(rows):
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
                                  "confidence", "changes", "placementFeedback", "localization", "physical", "fabricContact") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
+        contact = resident_motor_feedback.prior_contact(r)
+        if contact:
+            item["finalContact"] = contact
         device = r.get("deviceEvidence") or {}
         if device:
             item["device"] = {k:device[k] for k in ("status", "changed", "before", "after") if k in device}
@@ -506,6 +510,7 @@ def step(service, provider=None):
         chart = {}
         if snap:
             snap["residentGoal"] = True
+            snap["telemetry"].setdefault("body", {})["currentHolds"] = resident_motor_feedback.current_holds(w.s)
             snap["telemetry"]["previousPhysicalEffects"] = steps
             snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal")}
             snap["telemetry"]["supportEvidenceMeaning"] = (

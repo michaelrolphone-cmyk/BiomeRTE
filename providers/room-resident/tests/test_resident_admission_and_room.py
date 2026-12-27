@@ -191,7 +191,8 @@ class Admission(unittest.TestCase):
         def refresh():
             refreshed.set();return copy.deepcopy(current)
         def measure(body):
-            payload=body["messages"][-1]["content"]
+            from resident_context_data import observation_content
+            payload=observation_content(body["messages"])
             ctx=json.loads(payload if isinstance(payload,str) else payload[0]["text"])
             return 16384,9000 if ctx["localTime"]=="fresh" else 7000
         def complete(body,headers,kind):
@@ -214,7 +215,7 @@ class Admission(unittest.TestCase):
                          "device":{"view":"new"},"eyes":None,"screen":new_frame}
             self.assertTrue(finished.wait(5));t.join(2)
         self.assertFalse(errors,errors);self.assertEqual(len(sent),1);self.assertEqual(len(dispatch),1)
-        parts=sent[0]["messages"][-1]["content"];ctx=json.loads(parts[0]["text"])
+        parts=sent[0]["messages"][-2]["content"];ctx=json.loads(parts[0]["text"])
         self.assertEqual(base64.b64decode(parts[-1]["image_url"]["url"].split(",",1)[1]),new_frame)
         self.assertEqual(ctx["android"]["package"],"org.example.new")
         self.assertEqual(ctx["android"]["nodes"][0]["label"],"new editor")
@@ -224,7 +225,7 @@ class Admission(unittest.TestCase):
         self.assertEqual(ctx["incomingMessages"][0]["id"],2)
         self.assertNotIn("text",ctx["incomingMessages"][0])
         self.assertEqual(sent[0]["messages"][1]["role"],"user")
-        self.assertEqual(sent[0]["messages"][1]["content"].split("\n",1)[1],"new turn")
+        self.assertEqual(sent[0]["messages"][-1]["content"].split("\n",1)[1],"new turn")
         self.assertEqual(dispatch[0]["device"]["view"],"new")
         self.assertEqual(dispatch[0]["observation"]["roomTurns"]["latestOwnerMessageId"],2)
         self.assertEqual(pool.snapshot()["reserved"],0)
