@@ -1,5 +1,6 @@
 import * as T from 'three';
 import {H,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
+import {stepCloth,sweptBounds,coupleSurfaces} from './textile_physics.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
 import {resolveMaterial} from './textile_presets.js';
@@ -96,6 +97,24 @@ function toolVisual(t){
 function release(o){
  o.removeFromParent();o.traverse(n=>{n.geometry?.dispose();n.material?.map?.dispose();n.material?.bumpMap?.dispose();n.material?.dispose();});
 }
+// The rig has its own clock. All room fabrics on the 45 Hz clock enter
+// one transaction with the same collision shapes, grips and thread links.
+// A sleeping or absent consumer never advances the other one twice.
+export function sceneSolver(pose){
+ return (meshes,shapes,seams,handles,options)=>{
+   const report=stepCloth(meshes,shapes,seams,handles,options);
+   const body=pose?.textileSurfaces?.();
+   if(body?.meshes.length){
+     const r=coupleSurfaces(meshes,body.meshes);
+     if(r){
+       report.rigContact=r;
+       if(r.maxCorrectionM>0)body.commit();
+     }
+   }
+   return report;
+ };
+}
+
 export function textileController(root,catalog,items){
  const layer=new T.Group();layer.name='Workroom';const views=new Map();
  let previousJoints,shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null;
@@ -161,7 +180,7 @@ export function textileController(root,catalog,items){
      }else return false;
      rest=0;return true;
    },
-   update(state,rig,authority,wall=performance.now()/1000){
+   update(state,rig,authority,wall=performance.now()/1000,withSheet){
      const begin=performance.now();
      this.elapsedMs=0;this.profile=null;
      const saved=state.textiles;
@@ -179,9 +198,9 @@ export function textileController(root,catalog,items){
      if(carry<H)return;
      const shapeStart=performance.now();
      const shapes=collisionShapes(catalog,state.objects||{},pose.joints,items,previousJoints);
-     if(pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
+     if(!pose.textileSurfaces&&pose.garmentSurface)shapes.push(garmentSurface(pose.garmentSurface));
      const quilt=state.quiltSurface?.positions;
-     if(quilt){
+     if(quilt&&!withSheet){
        const cover=garmentSurface(add=>{for(let i=0;i<quilt.length;i+=3)add(quilt[i]/1000,quilt[i+1]/1000,quilt[i+2]/1000);});
        cover.id='quilt';shapes.push(cover);
      }
@@ -189,9 +208,16 @@ export function textileController(root,catalog,items){
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
      if(this.trace)shop.trace=this.trace;
-     while(carry>=H){
+     const solve=sceneSolver(pose);
+     let failed=false;
+     function tick(sheet=[],extra=[]){
        steps++;
-       const ok=shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'');
+       let result;
+       const together=(panels,colliders,seams,handles,options)=>{
+         result=solve(panels.concat(sheet),colliders,seams,handles.concat(extra),options);
+         return result;
+       };
+       const ok=shop.step(pose,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
        carry-=H;
        if(stats){
          for(const [k,v] of Object.entries(shop.profile))stats[k]=(stats[k]||0)+v;
@@ -201,8 +227,21 @@ export function textileController(root,catalog,items){
          stats.rejected=(stats.rejected||0)+Number(!ok);
          stats.checked=(stats.checked||0)+Number(!!report.checked);
        }
-       if(!ok){carry=0;break;}
+       if(!ok){carry=0;failed=true;}
+       return result??shop.observation.integration;
      }
+     if(withSheet){
+       const combine=(meshes,colliders,seams,handles,options)=>{
+         if(steps<count&&!failed)return tick(meshes,handles);
+         return solve(meshes,colliders,seams,handles,options);
+       };
+       combine.wake=mesh=>{
+         const box=sweptBounds(mesh,H);
+         return shop.meshes.some(m=>box.intersectsBox(sweptBounds(m,H)));
+       };
+       withSheet(combine);
+     }
+     while(steps<count&&!failed)tick();
      shop.profile=undefined;
      previousJoints=pose.joints&&structuredClone(pose.joints);
      const syncStart=performance.now();

@@ -65,7 +65,7 @@ function opposed(reading,point,radius){
 export class Workshop{
  constructor(saved){
    this.epoch=saved.epoch;this.seq=saved.seq;this.serial=saved.serial;
-   this.meshes=saved.pieces.map(m=>m.faces?unpack(m):panel(m));
+   this.meshes=saved.pieces.map(m=>m.faces?unpack(m):{...structuredClone(m),...panel(m)});
    this.tools=structuredClone(saved.tools);this.seams=structuredClone(saved.seams);
    this.holds=structuredClone(saved.holds);this.events=structuredClone(saved.events);
    this.observation={};this.viewer=null;
@@ -191,7 +191,7 @@ export class Workshop{
    }
    return false;
  }
- step(pose,environment,command,progress,op){
+ step(pose,environment,command,progress,op,solve=stepCloth){
    // The solver journals numeric buffers. Keep the corresponding tool
    // and ownership changes atomic, including a cut earlier in this tick.
    const saved={...this,tools:this.tools.map(t=>({...t})),events:this.events.slice(),
@@ -201,7 +201,7 @@ export class Workshop{
    const fit=this.meshes.map(m=>[m,m.anchor,m.article]);
    if(this.profile)this.profile.topologyMs=0;
    try{
-     this.advance(pose,environment,command,progress,op);
+     this.advance(pose,environment,command,progress,op,solve);
      if(this.trace)this.trace({kind:'accepted',seq:this.seq,tools:this.tools,holds:this.holds,
        joins:this.seams,profile:this.profile,integration:this.observation.integration,
        pieces:this.meshes.map(m=>({id:m.id,faces:m.faces.length,tension:m.tension,contacts:m.contacts}))});
@@ -218,7 +218,7 @@ export class Workshop{
      return false;
    }
  }
- advance(pose,environment,command,progress,op){
+ advance(pose,environment,command,progress,op,solve=stepCloth){
    this.seq++;
    if(this.op!==op){this.op=op;this.initialYaw=null;this.changed=false;this.lastReading=null;this.peak=0;this.done=false;}
    const cmd=command,hand=cmd?.hand,active=cmd&&progress>=.35&&!this.done;
@@ -334,7 +334,7 @@ export class Workshop{
        handles.push({id:m.id,uv:a.uv,goal:offset.applyAxisAngle(up,pose.yaw).add(V(...xyz))});
      }
    }
-   const integration=stepCloth(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace});
+   const integration=solve(this.meshes,shapes,this.seams,handles,{profile:this.profile,trace:this.trace});
    this.seams=this.seams.filter(s=>{
      if(!(s.forceEstimateN>s.strengthN))return true;
      this.record('join failed',{id:s.id,forceEstimateN:s.forceEstimateN,strengthN:s.strengthN});
