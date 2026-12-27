@@ -79,6 +79,12 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     assert issue('take_textile','needle-3',hand='right')
                     assert issue('move_textile','needle-3',destination=[1.60,y+.013,1.568])
                     assert issue('operate_tool','needle-3',pressure=1.)
+                    if wear:
+                        # Clear the puncture before trying to lift a sewn
+                        # article. Leaving the shaft on the joined point
+                        # loads the specimen against a fixed tool collider.
+                        assert issue('move_textile','needle-3',destination=[1.60,y+.055,1.568])
+                        assert issue('move_textile','needle-3',destination=[1.71,y+.05,1.744])
                     assert issue('release_textile','needle-3')
                 if not needle_only:
                     assert issue('take_textile','scissors-2',hand='right')
@@ -87,6 +93,9 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     aim=[min(p[0] for p in pts)-.047,y+.011,sum(p[2] for p in pts)/len(pts)-.009]
                     assert issue('move_textile','scissors-2',destination=aim)
                     assert issue('operate_tool','scissors-2',pressure=1.)
+                    if wear:
+                        assert issue('move_textile','scissors-2',destination=[aim[0],y+.08,aim[2]])
+                        assert issue('move_textile','scissors-2',destination=[1.48,y+.06,1.72])
                     assert issue('release_textile','scissors-2')
                 stock=s['textiles']
                 assert bool(stock['seams']) == (not single)
@@ -109,7 +118,30 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     x,y,z=joints['Spine']
                     textiles.supply(s,dict(kind='fit',id=key,anchoring=True))
                     assert issue('take_textile',key,point=ref['uv'],hand='right')
+                    # Lift the seam clear of both fresh cut edges before
+                    # translating the two-layer assembly across the table.
+                    px,py,pz=s['textiles']['holds']['right']['at']
+                    assert issue('move_textile',key,destination=[px,py+.075,pz])
                     assert issue('move_textile',key,destination=[x+.04,y+.04,z-.14])
+                    # Only this test chooses a fitting goal. Body posture can
+                    # change during the move, so remeasure the *same* point
+                    # relative to the moving torso before trying to attach.
+                    def fit_error():
+                        stock=s['textiles']
+                        held=stock['holds']['right']
+                        assert held['id']==key
+                        at=textiles.point(textiles.lookup(stock['pieces'],key),held['uv'])
+                        vector=[b-a for a,b in zip(at,joints['Spine'])]
+                        print('Measured fit',math.hypot(*vector),'vector',vector,
+                              'pad error',math.dist(held['at'],at),flush=True)
+                        return at,vector
+                    for _ in range(3):
+                        at,delta=fit_error()
+                        r=math.hypot(*delta)
+                        if r<=.185:break
+                        # Aim just above the existing 155 mm skin capsule.
+                        goal=[a+d*(1-.18/r) for a,d in zip(at,delta)]
+                        assert issue('move_textile',key,destination=goal)
                     assert issue('wear_textile',key,joint='Spine')
                     assert issue('release_textile',key)
                     for _ in range(10):step()
@@ -117,6 +149,16 @@ def qualify(fabricate=False,learn=False,needle_only=False,single=False,wear=Fals
                     article=textiles.wardrobe(stock)[key]
                     print('Worn tag',key,article['worn'],article['pieces'],flush=True)
                     assert article['worn'] and len(article['pieces'])==2 and not stock['holds']
+                    piece=textiles.lookup(stock['pieces'],key)
+                    anchor=piece['anchor']
+                    assert anchor['joint']=='Spine'
+                    v=anchor['offset']
+                    c,t=math.cos(s['yaw']),math.sin(s['yaw'])
+                    goal=[a+b for a,b in zip(joints['Spine'],[v[0]*c+v[2]*t,v[1],v[2]*c-v[0]*t])]
+                    miss=math.dist(textiles.point(piece,anchor['uv']),goal)
+                    print('Post-release fastener displacement (mm)',1000*miss,flush=True)
+                    assert miss<.01 and not any(e['kind']=='integration rejected' for e in stock['events'])
+                    assert all(math.isfinite(x) for m in stock['pieces'] for p in m['p'] for x in p)
                 if learn:
                     import native_motion_learning as learning, native_motion_evidence as evidence
                     for key in ('tactileMs','articulationMs'):
