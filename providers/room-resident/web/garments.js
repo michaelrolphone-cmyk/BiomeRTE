@@ -971,8 +971,7 @@ export function garmentControls(kit,sim){
     prepare:o=>{structured?.prepare(o);fitted?.prepare(o);},
     step:dt=>{structured?.step(dt);fitted?.step(dt);},
     stepAsync:async dt=>{
-      const progress=sim.nativeContactSolver?.progress;
-      if(structured){await progress?.('Checking structured garment contact');structured.step(dt);}
+      if(structured){await structured.stepAsync(dt);}
       if(fitted){await fitted.stepAsync(dt);}
     },
     owns:it=>structured?.owns(it)||fitted?.owns(it),

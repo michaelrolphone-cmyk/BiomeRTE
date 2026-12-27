@@ -7,6 +7,7 @@ import {placementSeams,constraints,invalidate,stepCloth,sweepStart} from './text
 import {edgesOf,edge} from './textile_mesh.js';
 import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
+import {immediate} from './textile_async.js';
 import {capsule,poseStamp,sweepBreak,pinchDepth} from './room_fabric.js';
 
 export class FitGeometryError extends RangeError{constructor(message,detail){super(message);this.name='FitGeometryError';if(detail)this.detail=detail;}}
@@ -1172,7 +1173,7 @@ export function projectSkin(m,skin){
 // cell. Reduce the resulting prestress with the shared shell and contact
 // kernels before the first dynamic interval. Keep only descent steps.
 // Never reset a worn article, advance its history or constrain a joint.
-export function settlePlacement(meshes,skin,dt,seams=[]){
+export function* settlePlacementSteps(meshes,skin,dt,seams=[],shouldYield){
  const fresh=meshes.filter(m=>!m.stepSeconds);
  if(!fresh.length)return;
  const shells=fresh.map(constraints),joins=placementSeams(fresh,seams);
@@ -1205,9 +1206,13 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
    for(const m of fresh)for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
    const converged=before-after<=1e-8;
    before=after;
+   if(shouldYield?.())yield;
    if(converged)break;
  }
  return {initialJ:initial,relaxedJ:before,passes};
+}
+export function settlePlacement(meshes,skin,dt,seams=[]){
+ return immediate(settlePlacementSteps(meshes,skin,dt,seams));
 }
 // A native patch is a candidate material address. Test the triangles at
 // that address against both tip probes; a vertex-only test misses contact

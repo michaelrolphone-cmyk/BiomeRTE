@@ -3,8 +3,9 @@
 // original mechanism is used only for genuine garment transfer or for an
 // article whose source does not specify a paired sewn branch.
 import {Vector3} from 'three';
-import {authoredPiece,sewnBranchPattern,structuredDenseCharts,transferStructuredTrim,supportSewnWaist,supportSewnLegs,associateSewnLegs,skinObstacle,projectSkin,settlePlacement,fitPiece,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
-import {constraints,invalidate,stepCloth} from './textile_physics.js';
+import {authoredPiece,sewnBranchPattern,structuredDenseCharts,transferStructuredTrim,supportSewnWaist,supportSewnLegs,associateSewnLegs,skinObstacle,projectSkin,settlePlacementSteps,fitPiece,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
+import {constraints,invalidate,stepClothSteps} from './textile_physics.js';
+import {runPhysicalSync,runScene} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {kinematicSurfaceContacts} from './textile_contact.js';
 import {posedBodySurface} from './textile_kinematic_surface.js';
@@ -101,7 +102,7 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
    let k=null,best=0;for(const [i,w] of weights)if(w>best){k=i;best=w;}
    return k==null?null:{k:3*k,ref};
  }
- function step(dt,fit,anchored){
+ function* stepTrial(dt,fit,anchored,shouldYield){
    const saved={p:m.p.map(v=>v.clone()),prev:m.prev.map(v=>v.clone()),referenceP:m.referenceP,factors:piece.factors,fit:factors.slice(),support:piece.support,step:m.stepSeconds};
    const old=()=>{for(let i=0;i<m.p.length;i++){m.p[i].copy(saved.p[i]);m.prev[i].copy(saved.prev[i]);}if(m.referenceP!==saved.referenceP){m.referenceP=saved.referenceP;invalidate(m);constraints(m).inv=piece.inv.slice();}piece.factors=saved.factors;piece.support=saved.support;factors=saved.fit;m.stepSeconds=saved.step;};
    try{
@@ -114,6 +115,7 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
        supportSewnLegs(m,chart,sim,supportRing,{items,dt,association});
        supportSewnWaist(m,chart,sim,supportRing,{items,dt});
        m.skinCorrection=projectSkin(m,skin);
+       if(shouldYield?.())yield;
      }
      const profile={};
      bodySurface=posedBodySurface(sim,[],material,lastBody,bodySurface);
@@ -126,19 +128,20 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
        for(let i=0;i<m.p.length;i++)m.prev[i].copy(saved.p[i]);
        const surface=bodySurface;
        const reports=[];
-       for(let i=0;i<6;i++)reports.push(kinematicSurfaceContacts([m],constraints,surface,dt));
+       for(let i=0;i<6;i++){reports.push(kinematicSurfaceContacts([m],constraints,surface,dt));if(shouldYield?.())yield;}
        const denseReports=[];
        for(let i=0;i<4;i++){
          const dense=recipes.map(r=>structuredDenseSurface(r,chart,m,sourcePose,r.lastDense??r.originalDense));
          const rows=denseContactRows(dense,surface,chart,m,dt);
          if(!rows.length)break;
          denseReports.push(solveBoundContactRows(m,rows));
+         if(shouldYield?.())yield;
        }
        profile.denseContact=denseReports;
        for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]).sub(velocity[i]);
        profile.fitContact=reports.map(r=>({vertexFace:r.vertexFace,edgeEdge:r.edgeEdge,maxCorrectionM:r.maxCorrectionM}));
-     }if(!initialized){const at=performance.now();profile.placement=settlePlacement([m],skin,dt,seams);profile.placementMs=performance.now()-at;}
-     const physicalContact=initialized?(meshes,h,from,to)=>{
+     }if(!initialized){const at=performance.now();profile.placement=yield* settlePlacementSteps([m],skin,dt,seams,shouldYield);profile.placementMs=performance.now()-at;}
+     const physicalContact=initialized?function*(meshes,h,from,to){
        const after=performance.now(),passes=[],surface=bodySurface;let work=0;
        const beforeEnergy=shellEnergy(constraints(m),h);
        const dynamicStart=m.prev.map(p=>p.clone());
@@ -149,7 +152,7 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
          for(let i=0;i<surface.p.length;i++){surface.prev[i].lerpVectors(startBody[i],endBody[i],from);surface.p[i].lerpVectors(startBody[i],endBody[i],to);}
          surface.sweepRevision={};
        }
-       for(let i=0;i<10;i++){
+       try{for(let i=0;i<10;i++){
          const a=performance.now(),dense=recipes.map((r,k)=>structuredDenseSurface(r,chart,m,sourcePose,previous[k])),b=performance.now();
          const rows=denseContactRows(dense,surface,chart,m,h),e=performance.now();
          const physical=kinematicSurfaceContacts([m],constraints,surface,h),f=performance.now();
@@ -158,25 +161,30 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
          work+=physical.workBoundJ+denseResult.workBoundJ;
          m.contactEstimate.forceN+=(physical.normalImpulseNs+denseResult.normalImpulseNs)/h;
          passes.push({timing:{dense:b-a,witness:e-b,physical:f-e},dense:denseResult,coarse:{vertexFace:physical.vertexFace,edgeEdge:physical.edgeEdge,maxCorrectionM:physical.maxCorrectionM,workBoundJ:physical.workBoundJ}});
+         if(shouldYield?.())yield;
+       }}finally{
+         // Restore the material interval time origin and posed-body sweep
+         // on completion or cancellation of a cooperatively suspended trial.
+         for(let i=0;i<m.p.length;i++)m.prev[i].copy(dynamicStart[i]);
+         if(from!==0||to!==1){for(let i=0;i<surface.p.length;i++){surface.prev[i].copy(startBody[i]);surface.p[i].copy(endBody[i]);}surface.sweepRevision={};}
        }
-       // Contact changes the accepted physical endpoint, hence actual
-       // Verlet velocity. Restore only the dynamic interval's time origin.
-       for(let i=0;i<m.p.length;i++)m.prev[i].copy(dynamicStart[i]);
-       if(from!==0||to!==1){for(let i=0;i<surface.p.length;i++){surface.prev[i].copy(startBody[i]);surface.p[i].copy(endBody[i]);}surface.sweepRevision={};}
        (profile.finalDense??=[]).push({from,to,passes,elapsed:performance.now()-after,before:beforeEnergy,after:shellEnergy(constraints(m),h)});
        return work;
      }:undefined;
-     report=stepCloth([m],shapes,seams,handles,{dt,preferIterations:true,profile,physicalContact});report.profile=profile;
+     report=yield* stepClothSteps([m],shapes,seams,handles,{dt,preferIterations:true,profile,physicalContact,shouldYield});report.profile=profile;
      const dense=recipes.map(r=>{const surface=structuredDenseSurface(r,chart,m,sourcePose,r.lastDense??r.originalDense);surface.gradient=(i,n)=>boundContactGradient(r,chart,i,m.p,n);return surface;});
      const clearance=m.material.thickness*.5,orient=(p,n)=>{const c=p[0].clone().add(p[1]).add(p[2]).multiplyScalar(1/3),plus=c.clone().addScaledVector(n,clearance),minus=c.clone().addScaledVector(n,-clearance),a=plus.clone(),b=minus.clone();skin.project(a,a);skin.project(b,b);if(a.clone().sub(plus).dot(n)<-b.clone().sub(minus).dot(n))n.negate();return n;};
      report.rawBodyIntersections=staticMaterialContactRows(dense,bodySurface,clearance,orient).intersections;
+     if(shouldYield?.())yield;
      // Numerical step success alone cannot establish material custody.
      // The existing native garment stays authoritative whenever this
      // proposed shared article actually crosses the body or itself.
      if(report.rawBodyIntersections)throw new FitGeometryError('Unresolved structured material body contact',{rawBodyIntersections:report.rawBodyIntersections});
      const occupancy=q=>{const x=q.clone();return skin.project(x,q,false)?x.distanceTo(q):0;};
      report.signedBodyInside=signedMaterialContactRows(dense,bodySurface,clearance,orient,occupancy,{verifyExterior:true}).inside;
+     if(shouldYield?.())yield;
      report.rawShellSelf=staticSelfIntersections(coarseMaterialSurfaces([m])).proper;
+     if(shouldYield?.())yield;
      report.rawDenseSelf=staticSelfIntersections(dense).proper;
      if(report.signedBodyInside||report.rawShellSelf||report.rawDenseSelf)throw new FitGeometryError('Unresolved structured material geometry',{signedBodyInside:report.signedBodyInside,rawShellSelf:report.rawShellSelf,rawDenseSelf:report.rawDenseSelf});
      lastBody=bodySurface.source;
@@ -204,7 +212,9 @@ export function buildNativeStructuredGroup(g,sim,barrier,supportRing,material,id
    sim.contact15.live.set(group.id,{p:g.p,seen:sim.contact15.clock});
    active=false;
  }
- return {g,items,group,piece,chart,recipes,step,publish,binding,restore,get active(){return active},get report(){return report}};
+ const step=(dt,fit,anchored)=>runPhysicalSync(stepTrial(dt,fit,anchored));
+ const stepAsync=(dt,fit,anchored,present)=>runScene(check=>stepTrial(dt,fit,anchored,check),present);
+ return {g,items,group,piece,chart,recipes,step,stepAsync,publish,binding,restore,get active(){return active},get report(){return report}};
 }
 
 // This owned adapter leaves nonpaired patterns, and actual clothing transfer,
@@ -224,13 +234,7 @@ export function installNativePairedLower(sim,barrier,supportRing){
    if(article)release();
    telemetry.nativeSteps++;return native.call(this,body,w,dt,reset);
  };
- return {
-   prepare(options){const {changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial}=options;
-     if(changing||identity!==next){release();failedPreparation=null;}
-     if(!same(fit,nextFit)||anchored!==nextAnchor||material!==nextMaterial)failedPreparation=null;
-     eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;
-   },
-   step(dt){
+ function findArticle(){
      if(!eligible||!material)return;
      if(!article){
        const g=pants.current;
@@ -241,11 +245,25 @@ export function installNativePairedLower(sim,barrier,supportRing){
        if(failedPreparation?.g===g&&sameValues(failedPreparation.p,g.p)&&sameValues(failedPreparation.body,sim.fabric?.B))return;
        article=buildNativeStructuredGroup(g,sim,barrier,supportRing,material,identity,fit);
      }
-     if(article){
-       const accepted=article.step(dt,fit,anchored);if(accepted){telemetry.sharedSteps++;failedPreparation=null;}
+     return !!article;
+ }
+ function accept(accepted){
+       if(accepted){telemetry.sharedSteps++;failedPreparation=null;}
        lastReport=article.report;
        if(!accepted&&!article.active){failedPreparation={g:article.g,p:article.g.p.slice(),body:sim.fabric?.B?.slice()};article.restore();article=null;}
-     }
+ }
+ return {
+   prepare(options){const {changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial}=options;
+     if(changing||identity!==next){release();failedPreparation=null;}
+     if(!same(fit,nextFit)||anchored!==nextAnchor||material!==nextMaterial)failedPreparation=null;
+     eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;
+   },
+   step(dt){if(findArticle())accept(article.step(dt,fit,anchored));},
+   async stepAsync(dt){
+     const progress=sim.nativeContactSolver?.progress;
+     await progress?.('Checking structured garment material');
+     if(!findArticle())return;
+     accept(await article.stepAsync(dt,fit,anchored,()=>progress?.('Structured garment physical step in progress')));
    },
    owns:item=>article?.active&&article.items.includes(item),
    verified:item=>article?.active&&article.items.includes(item)&&article.report?.rawBodyIntersections===0&&article.report?.signedBodyInside===0&&article.report?.rawShellSelf===0&&article.report?.rawDenseSelf===0&&!article.report?.rejected,

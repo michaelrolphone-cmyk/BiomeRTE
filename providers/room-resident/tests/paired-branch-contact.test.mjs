@@ -241,3 +241,29 @@ test('paired leg support preserves separate material rings and actual assigned l
  assert.ok(Math.abs(p[rings[0][0][0]].x-base[rings[0][0][0]].x-.01)<1e-12);
  assert.ok(p[chart.map[4*cols+7]].equals(base[chart.map[4*cols+7]]));
 });
+
+test('cooperative worn placement and physical interval reproduce identical material positions, velocities and seam work',async()=>{
+ const {settlePlacement,settlePlacementSteps}=await import('../web/wardrobe_textiles.js');
+ const {stepCloth,stepClothSteps,placementSeams}=await import('../web/textile_physics.js');
+ const {runScene}=await import('../web/textile_async.js');
+ const make=()=>{
+   const panel=(id,x)=>authoredPiece(id,PRESETS.cotton,[V(x,1,0),V(x+.1,1,0),V(x+.1,1,.1),V(x,1,.1)],{uv:[[0,0],[1,0],[1,1],[0,1]],faces:[[0,1,2],[0,2,3]],integration:{shell:'coupled-implicit'}}).m;
+   const a=panel('a',0),b=panel('b',.105),p=(m,i)=>({id:m.id,binding:{f:[i],w:[1]}}),mesh=[a,b];
+   const seams=[{a:p(a,1),b:p(b,0),slack:0,boundaryJoin:true},{a:p(a,2),b:p(b,3),slack:0,boundaryJoin:true}];
+   return {mesh,seams};
+ };
+ const snapshot=({mesh})=>mesh.map(m=>({p:m.p.map(v=>v.toArray()),prev:m.prev.map(v=>v.toArray()),stepSeconds:m.stepSeconds}));
+ const direct=make(),cooperative=make(),dt=1/45,skin={project:()=>false};
+ let tick=0,yields=0;const now=()=>tick+=9,present=()=>{yields++;};
+ const a=settlePlacement(direct.mesh,skin,dt,direct.seams);
+ const b=await runScene(check=>settlePlacementSteps(cooperative.mesh,skin,dt,cooperative.seams,check),present,now,async()=>{});
+ assert.ok(yields>0,'actual placement yielded');
+ assert.deepEqual(b,a);assert.deepEqual(snapshot(cooperative),snapshot(direct));
+ assert.equal(placementSeams(cooperative.mesh,cooperative.seams).energy(),placementSeams(direct.mesh,direct.seams).energy());
+ const before=yields;
+ const ra=stepCloth(direct.mesh,[],direct.seams,[],{dt,preferIterations:true});
+ const rb=await runScene(check=>stepClothSteps(cooperative.mesh,[],cooperative.seams,[],{dt,preferIterations:true,shouldYield:check}),present,now,async()=>{});
+ assert.ok(yields>before,'actual physical sweeps yielded');
+ assert.deepEqual(snapshot(cooperative),snapshot(direct));
+ for(const field of ['checked','substeps','retries','iterationRetries','unresolvedJ','workBoundJ'])assert.equal(rb[field],ra[field],field);
+});
