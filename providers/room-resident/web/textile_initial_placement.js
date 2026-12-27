@@ -6,9 +6,10 @@
 // relaxation is implied by this initial placement.
 import {Vector3} from 'three';
 import {assemblyManifold} from './textile_assembly_manifold.js';
-import {contactPatchDirections} from './textile_contact_patch.js';
+import {contactPatchDirectionSteps} from './textile_contact_patch.js';
+import {runPhysicalSync} from './textile_async.js';
 const V=()=>new Vector3();
-export function contactAwareAssemblyProposal(shells,links,metricFor,query,{tolerance=1e-8,trace,checkpoint=null}={}){
+export function* contactAwareAssemblyProposalSteps(shells,links,metricFor,query,{tolerance=1e-8,trace,checkpoint=null,batch=false}={}){
  const nodes=shells.flatMap(s=>s.m.p),original=nodes.map(p=>p.clone()),n=3*nodes.length,zero=new Float64Array(n);
  const assess=c=>{const rows=c.rows??[],max=rows.reduce((s,r)=>Math.max(s,r.depth),0);return {rows,max,geometrySites:c.geometrySites,priority:c.priority??0,proper:c.selfProper??0,swept:c.swept??0,violation:rows.reduce((s,r)=>s+Math.max(0,r.depth)**2,0),feasible:c.feasible!==false&&max<=tolerance&&!(c.swept??0)};};
  let state=assess(query(nodes,zero)),accepted=0,trials=0,preferPatch=false;const safeTravel=new Map();
@@ -104,7 +105,7 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    // full actual nonlinear/swept acceptance below.
    const candidates=groups.map(group=>{const direction=groupDirection(group),depth=Math.max(...group.map(r=>r.row.depth));return {direction,depth,group,label:"independent-local",count:group.length,score:predicted(direction,depth)};});
    if(preferPatch){
-     const patches=contactPatchDirections(manifold.metric,manifold.rows,{tolerance});
+     const patches=yield* contactPatchDirectionSteps(manifold.metric,manifold.rows,{tolerance,batch});
      trace?.({phase:"localContactPatches",patches:patches.map(p=>({nodes:p.nodes,rows:p.rows,positive:p.positive,remaining:p.remaining}))});
      for(const patch of patches){const direction=manifold.expand(patch.direction),depth=patch.maxDepth;candidates.push({direction,depth,label:"coupled-patch",count:patch.rows,score:predicted(direction,depth)});}
    }
@@ -112,7 +113,7 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
    // candidates, but only actual nonlinear and swept evidence accepts.
    if(state.geometrySites?.size){
      const allowed=new Set([...state.geometrySites].map(i=>manifold.map?.[i]??i));
-     const patches=contactPatchDirections(manifold.metric,manifold.rows,{tolerance,allowed});
+     const patches=yield* contactPatchDirectionSteps(manifold.metric,manifold.rows,{tolerance,allowed,batch});
      trace?.({phase:"localSewnConstruction",nodes:allowed.size,patches:patches.map(p=>({nodes:p.nodes,rows:p.rows,positive:p.positive,remaining:p.remaining}))});
      for(const patch of patches){
        const direction=manifold.expand(patch.direction),depth=patch.maxDepth;
@@ -135,3 +136,5 @@ export function contactAwareAssemblyProposal(shells,links,metricFor,query,{toler
  if(!state.feasible)for(let i=0;i<nodes.length;i++)nodes[i].copy(original[i]);
  return {accepted:state.feasible,iterations:accepted,trials,remaining:state.max,rows:state.rows.length,initial,final:{max:state.max,violation:state.violation,priority:state.priority,proper:state.proper,swept:state.swept}};
 }
+
+export function contactAwareAssemblyProposal(shells,links,metricFor,query,options){return runPhysicalSync(contactAwareAssemblyProposalSteps(shells,links,metricFor,query,options));}

@@ -4,8 +4,9 @@
 // diagonals. Outside a patch the candidate displacement is zero only
 // for this construction iteration; there are no persistent anchors.
 import {Vector3} from 'three';
-import {solveImplicitContactMetric} from './textile_contact_metric.js';
-export function contactPatchDirections(metric,rows,{sweeps=24,tolerance=1e-8,allowed=null}={}){
+import {implicitContactMetricSteps} from './textile_contact_metric.js';
+import {runPhysicalSync} from './textile_async.js';
+export function* contactPatchDirectionSteps(metric,rows,{sweeps=24,tolerance=1e-8,allowed=null,batch=false}={}){
  if(allowed)rows=rows.map(r=>({...r,gradient:new Map([...r.gradient].filter(([i])=>allowed.has(i)))})).filter(r=>r.gradient.size);
  const active=rows.filter(r=>r.depth>tolerance&&r.gradient.size);
  const patches=active.map(row=>({rows:[row],support:new Set(row.gradient.keys())}));
@@ -26,9 +27,11 @@ export function contactPatchDirections(metric,rows,{sweeps=24,tolerance=1e-8,all
    for(const [j,i] of ids.entries())for(let a=0;a<3;a++){mass[3*j+a]=metric.mass[3*i+a];diag[3*j+a]=metric.diag[3*i+a];}
    for(const t of metric.terms){const idx=[],G=[];for(const [j,k] of t.idx.entries()){const i=index(k);if(i!=null){idx.push(i);G.push(t.G[j]);}}if(idx.length)terms.push({...t,idx,G});}
    const local=rows.filter(row=>[...row.gradient.keys()].some(k=>patch.support.has(k))).map(row=>{const g=new Map();for(const [i,v] of row.gradient){const j=map.get(i);if(j!=null)g.set(j,v.clone());}return {...row,gradient:g};});
-   const result=solveImplicitContactMetric([{mass,diag,gradient,terms}],local,sweeps,tolerance),direction=new Float64Array(metric.mass.length);
+   const result=yield* implicitContactMetricSteps([{mass,diag,gradient,terms}],local,sweeps,tolerance,undefined,{batch,stagnationCheck:true});const direction=new Float64Array(metric.mass.length);
    for(const [j,i] of ids.entries())for(let a=0;a<3;a++)direction[3*i+a]=result.displacement[3*j+a];
    directions.push({direction,rows:local.length,positive:patch.rows.length,maxDepth:patch.rows.reduce((m,r)=>Math.max(m,r.depth),0),nodes:ids.length,remaining:result.remaining});
  }
  return directions;
 }
+
+export function contactPatchDirections(metric,rows,options){return runPhysicalSync(contactPatchDirectionSteps(metric,rows,options));}

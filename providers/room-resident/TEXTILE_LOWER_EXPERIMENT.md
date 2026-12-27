@@ -409,3 +409,25 @@ nativeSteps2/sharedSteps0. Existing native fallback was preserved.
 The user's jeans clipping remains open; paired native Short's two
 consecutive physical frames remain independently verified. Fresh
 production initialization is still under qualification.
+
+### Fresh native assembly and ordinary physical update (2026-12-27)
+
+Exact installed-compatible candidate, neutral enrolled Short, default fit and authored setup.
+No placement checkpoint was read or restored. Initial 119 rows of contact residual,
+0.6490959079 mm maximum, reduced through 15 independently collision-checked
+material placement increments to 6.609570888 nm, 13 remaining witness rows,
+energy/geometry constraints retained. Actual quasi-static dressing proposal reduced
+114.5212600418 J to 101.9939175492 J with 258 exact welded seam joins.
+The ordinary 1/30-s shared physical interval accepted in one substep, no retry,
+no unresolved work/energy. Independent fresh endpoint had zero raw body intersections,
+signed inside, shell and dense self crossings; all 22,249 native visible/raw triangles
+retained and all four ray corner counts 16,632/4,032/23,049/23,034 matched design.
+486 actual Mac native solver responses. Startup plus one shared step 805.334 s;
+this is a functional, very slow solution, not a claim of interactive performance.
+No user garment or live state was changed by the fixture.
+Raw evidence SHA256 a1d9366ec5fc3be7f23d53cc028beae6feca87d1d4841ff1a7d499c66d1f78be.
+This complements the prior two consecutive full physical steps from accepted neutral
+placement. The independent full-jeans native proposal still reported 6,642 raw body
+intersections; it is rejected by the generalized geometry guard rather than adopted,
+preserving existing garment ownership and fallback. No claim of solved jeans.
+Focused mixed tests: 47 JavaScript, 4 Python; actual owner app ESM bundle succeeds.

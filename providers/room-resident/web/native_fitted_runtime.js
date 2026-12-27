@@ -1,7 +1,7 @@
 import {seamArcDressingCandidates,intrinsicTriangleCandidates} from './textile_dressing_seam.js';
 import {dressMaterialEquilibrium} from './textile_dressing_equilibrium.js';
 import {intrinsicMetricAudit} from './textile_metric_audit.js';
-import {contactAwareAssemblyProposal} from './textile_initial_placement.js';
+import {contactAwareAssemblyProposalSteps} from './textile_initial_placement.js';
 import {intrinsicContactAudit,intrinsicContactGraph} from './textile_intrinsic_contact.js';
 import {installRefinedRenderAttributes} from './textile_refined_render.js';
 import {qualifyTransitionEmbedding} from './textile_transition_embedding.js';
@@ -265,7 +265,7 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
          densePasses.push({intersections:contact.intersections,inside:contact.inside,ccd:contact.ccd,self:contact.self,maxInsideM:contact.maxInsideM});
          if(jointPlacement){
            const shells=meshes.map(constraints);for(const shell of shells)beginShell(shell,dt);
-           const trial=contactAwareAssemblyProposal(shells,placement.links,()=>connectedMaterialMetric(shells,placement.links,dt,placement.stiffness),initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null});
+           const trial=yield* contactAwareAssemblyProposalSteps(shells,placement.links,()=>connectedMaterialMetric(shells,placement.links,dt,placement.stiffness),initialFeasibility,{trace:x=>sim.pairedFittedObserver?.(x),checkpoint:sim.pairedFittedCheckpoint?x=>sim.pairedFittedCheckpoint({...x,body:bodySurface}):null,batch:!!sim.nativeContactSolver});
            sim.pairedFittedObserver?.({phase:"placementProposal",...trial,displacement:undefined,reactions:undefined});
            if(!trial.accepted)break;
          }else solveMaterialContactRows(meshes,contact.rows,6,dt);
