@@ -214,13 +214,13 @@ def run(request):
                     now=Sample(**{**now.__dict__,"pressure":pressure})
                     limits=budget(previous,now,cpus,reserve)
                     with lock(marker/"admission.lock"):
-                        if time.time()>=request["deadline"] or (marker/"preempt").exists() or limits["memory"]<int(read(pool/"memory.current")) or not apply_budget(pool,limits):
+                        if time.time()>=request["deadline"] or epoch(marker)!=generation or (marker/"preempt").exists() or limits["memory"]<int(read(pool/"memory.current")) or not apply_budget(pool,limits):
                             kill_group(group,proc)
                             return {"outcome":"preempted","reason":"primary_demand","quiescent":True}
                     previous,current=now,latest
             # Output is pure JSON; intermediate files have no durable effect.
             kill_group(group)
-            if (marker/"preempt").exists() or time.time()>=request["deadline"]:
+            if epoch(marker)!=generation or (marker/"preempt").exists() or time.time()>=request["deadline"]:
                 return {"outcome":"preempted","reason":"primary_demand","quiescent":True}
             if proc.returncode:return {"outcome":"failed","reason":"payload_exit","exit_code":proc.returncode,"quiescent":True}
             result=json.loads((work/"stdout").read_text())
@@ -380,7 +380,7 @@ def run_portable(request):
                     limits=budget(before,after,cpu_capacity(root),reserve)
                     commitments=sum(x[1]["memory"] for x in active)
                     threads=proc_state(proc.pid)
-                    if (marker/"preempt").exists() or time.time()>=request["deadline"] or pressure or limits["cpu"]<=0 or commitments>limits["memory"] or (threads and threads["threads"]>request["pids"]):
+                    if epoch(marker)!=generation or (marker/"preempt").exists() or time.time()>=request["deadline"] or pressure or limits["cpu"]<=0 or commitments>limits["memory"] or (threads and threads["threads"]>request["pids"]):
                         if not portable_kill(row):raise Unavailable("Portable process termination unconfirmed")
                         proc.wait(timeout=5)
                         return {"outcome":"preempted","reason":"primary_demand","quiescent":True}
@@ -389,7 +389,7 @@ def run_portable(request):
                     # gives the primary immediate scheduler precedence.
                     share=min(1.,limits["cpu"]/max(1,len(active)))
                     before,events=after,latest
-                if (marker/"preempt").exists() or time.time()>=request["deadline"]:
+                if epoch(marker)!=generation or (marker/"preempt").exists() or time.time()>=request["deadline"]:
                     return {"outcome":"preempted","reason":"primary_demand","quiescent":True}
                 if proc.returncode:return {"outcome":"failed","reason":"portable_runtime_exit","exit_code":proc.returncode,"quiescent":True}
                 return local_result(marker,operation,generation,json.loads((work/"stdout").read_text()))
