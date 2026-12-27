@@ -253,12 +253,59 @@ The extended fixture selected the upper layer at the stitch, enabled fitting, to
 
 The later fitting diagnostic reports the joint, whether anchoring is enabled, the existing 190 mm attachment range, the material-point distance at the attempt and the distance after the solve if the grip remains. It reports the actual anchor and grip states separately. The earlier miss predates those readings, so it cannot establish why the attachment failed. The regression in `tests/textiles.test.mjs` checks both a miss and a valid attachment on solved geometry, followed by recutting and removal.
 
+### Repeated Mac controls with the withdrawal correction
+
+The four independent M2 runs used the instrumented 6cf0768 checkout with the hand and body changes subsequently committed at 673b42a. The Mac's SHA-256 hashes for `web/hands.js` and `web/body.js` matched the committed files (`de5f49adf9353b67290d2f306230ecf023cb96efa558f00e8a2e734b06f80160` and `3334755bb7aed68cf3f3813b31e2f4fe7186eb775f0ebab921a2efe6455ca839`). The subsequent attachment diagnostic is outside these four paths. Load averages rose from 14.44 / 12.56 / 12.49 to 17.83 / 15.22 / 13.62. The columns are separate runs, in the same format as the earlier table. All four completed without any rejected step.
+
+| Measurement | Grip and miss | Needle | One-layer cut | Stitched cut |
+| --- | --- | --- | --- | --- |
+| Updates | 205 | 94 | 111 | 191 |
+| Simulated s | 14.689 | 6.422 | 7.933 | 13.689 |
+| Whole run wall s | 49.081 | 36.782 | 26.708 | 45.2 |
+| Checked steps / attempted | 661 / 661 | 289 / 289 | 357 / 357 | 616 / 616 |
+| Intervals / bisections / sweep retries | 4420 / 714 / 0 | 295 / 0 / 0 | 357 / 0 / 0 | 622 / 14 / 28 |
+| Summed positive residual J | 5.1994e-06 | 1.7817e-09 | 0 | 8.117e-08 |
+| Textile | 5.746 / 138.690 / 210.926 / 277.742 | 6.739 / 19.118 / 151.403 / 151.403 | 3.105 / 14.957 / 23.583 / 25.113 | 6.825 / 29.925 / 181.444 / 275.058 |
+| Solve | 4.899 / 138.068 / 210.393 / 276.882 | 5.885 / 17.117 / 150.820 / 150.820 | 2.226 / 9.108 / 21.924 / 24.277 | 6.189 / 27.465 / 180.221 / 265.938 |
+| Membrane | 0.723 / 30.162 / 48.146 / 59.045 | 0.313 / 1.461 / 3.415 / 3.415 | 0.147 / 0.758 / 1.346 / 2.258 | 0.235 / 0.901 / 8.277 / 9.606 |
+| Bending | 0.315 / 15.754 / 24.613 / 27.818 | 0.089 / 0.665 / 1.788 / 1.788 | 0.062 / 0.312 / 1.186 / 1.686 | 0.084 / 0.447 / 2.862 / 3.503 |
+| Grip and seam | 0.002 / 0.951 / 2.101 / 3.703 | 0.005 / 0.172 / 0.407 / 0.407 | 0.003 / 0.014 / 0.030 / 0.033 | 0.051 / 0.236 / 1.483 / 2.745 |
+| Contact | 1.222 / 71.435 / 122.663 / 179.660 | 3.249 / 11.603 / 68.364 / 68.364 | 0.547 / 4.432 / 9.766 / 11.065 | 3.648 / 20.465 / 161.664 / 256.511 |
+| Topology | 0.000 / 0.000 / 0.128 / 0.645 | 0.000 / 0.000 / 0.000 / 0.000 | 0.000 / 0.000 / 0.617 / 3.593 | 0.000 / 0.000 / 1.956 / 2.656 |
+| Sync | 0.158 / 0.527 / 1.140 / 2.333 | 0.200 / 0.866 / 1.918 / 1.918 | 0.141 / 0.606 / 1.176 / 1.238 | 0.181 / 0.649 / 1.256 / 8.311 |
+| Tactile | Unmeasured | 49.399 / 187.437 / 336.815 / 336.815 | Unmeasured | Unmeasured |
+
+The single layer reloaded two pieces, zero joins and 24 triangles. The stitched trial reproduced all three blade events and both releases. This time the fixture ended immediately after the cut and release cycle. SQLite recovered four pieces, one stitch and 48 triangles. For the same 616 steps the failing 55a24f7 run took 545.18 seconds and returned a divergent solution. With the corrected motion the fixture completed successfully in 45.20 seconds with 14 bisections, 28 sweep retries and 0.0812 µJ summed positive residual. This comparison includes a different physical trajectory and a corrected failure. It does not measure a 12-fold kernel speedup. The previous nonfinite exception did not recur.
+
+The needle reproduced 18 verified samples, 17 pairs, both trained model types and the restored two pieces, one stitch and 24 triangles. The independent cloth acquisition measured 0.579 mm target error at a 21.190 mm pad gap. The empty blade closure remained a miss. The matched 205-update grip sequence took 49.08 wall seconds versus 39.45 on the installed control. The p95 worsened from 26.64 to 138.69 ms. A general interactive performance gain remains unproven.
+
+The cut-to-wear test remains separate. Its failed attachment occurred **after** the successful cut checkpoint. The 1.025 J figure covers that entire extended run. Two subsequent diagnostic submissions did not yield confirmed execution through the Mac controller. No success, measured attachment distance or automatic retry is inferred. The new distance receipt has been verified in the isolated local geometry test. A complete enrolled fitted article and autonomous design remain unverified.
+
+### Follow-up commit ledger
+
+The following commits are on the same PR. All enrolled trials used temporary databases. Nothing here requests a deployment.
+
+| Commit | Change |
+| --- | --- |
+| [`55a24f73c8fd72f23afb241eb593294526a576f6`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/55a24f73c8fd72f23afb241eb593294526a576f6) | Components, rollback, sliding correction, material and article qualification, upstream archive checks |
+| [`680d692acfb65943957e8c8d231f9b3ef8154468`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/680d692acfb65943957e8c8d231f9b3ef8154468) | Trial-scoped contact cache, seam cuts, per-fragment material edits, observer and native tracing |
+| [`5653a05a505adb93f7c0c01d8eaf9dec28245981`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/5653a05a505adb93f7c0c01d8eaf9dec28245981) | Diagonal conditioning and extreme finite-energy rollback |
+| [`9176f6a7054a5f0efa228a8ab5edd2be5e37de02`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/9176f6a7054a5f0efa228a8ab5edd2be5e37de02) | Saved stroke controls, grip convergence and comparison report |
+| [`95b8a2bc9f43030d6ba9e35871aa260e2b383cb1`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/95b8a2bc9f43030d6ba9e35871aa260e2b383cb1) | Supported calibrated pinch and elbow clearance |
+| [`6cf0768ca0eb3877a1b1d92107d02af36ea8e688`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/6cf0768ca0eb3877a1b1d92107d02af36ea8e688) | Forearm regression, rejected-step accounting and measured transfer cost |
+| [`673b42a2b00dc358ebcc2023f6ae749e23f59c52`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/673b42a2b00dc358ebcc2023f6ae749e23f59c52) | Supported approach and withdrawal, native cut-to-wear fixture |
+| [`de7170112ac7a7920cd342a1432909d7d4474755`](https://github.com/michaelrolphone-cmyk/BiomeRTE/commit/de7170112ac7a7920cd342a1432909d7d4474755) | Fitting attempt and solved distance receipts |
+
 ### Reproduction
 
 Use the Room provider directory in each checkout. For a control that predates a harness, copy just that benchmark and its fixture. Generate the synthetic component fixture once and use the same file for both checkouts. Inputs from an enrolled rig and observer snapshots belong in private temporary storage. Keep the same `PORTRAIT_PACK` and initial private state across comparisons.
 
 ```sh
 scratch=$(mktemp -d)
+export PYTHONPATH=.:tests
+node --test --test-concurrency=2 tests/{closet*,garment*,clothing,room-fabric,textile*,authored-articles,hands,independent-wardrobe,wardrobe-fit-native,body-tactile*,observer*,owner-quilt}.test.mjs
+python3 -m unittest test_closet test_direct_articulation test_native_motion_learning test_room_fabric test_room_fabric_feedback test_owner_garment_return test_observer test_textiles test_textile_materials test_learned_textiles test_textile_history test_authored_articles test_textile_owner_browser test_independent_wardrobe test_wardrobe_fit
+python3 tests/qualify_textile_view.py
 PRINT_FIXTURE=1 node benchmarks/textile_components.mjs 1 > "$scratch/stitched.json"
 node benchmarks/textile_components.mjs 24 "$scratch/stitched.json"
 DETAIL=1 node benchmarks/textile_strokes.mjs --single
