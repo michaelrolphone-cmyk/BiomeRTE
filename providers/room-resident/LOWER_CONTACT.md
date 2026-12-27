@@ -235,3 +235,25 @@ qualify; none of those fit changes are selected here. This source adapter
 is not yet selected live. Deployment requires actual physical fit contact,
 not screen-space masking or a performance claim from the fast default
 case alone.
+
+### Dense contact witnesses (unselected integration)
+
+A fit adjustment previously shifted the velocity history with the garment,
+so a continuous sweep no longer began at the last accepted material
+position. A kinematic body contact adapter now supports the existing
+continuous face/edge kernel and its actual witness collection, without
+moving a body vertex. The dense point normal/tangent interpolation's exact
+Jacobian transfers witness corrections to the shared physical nodes, not
+independent visible vertices. Three new numerical tests establish finite
+difference parity of that Jacobian, immutable body/collection geometry,
+and actual physical node correction; 59 total regression tests pass.
+
+The disposable actual enrolled fit experiment, including prior owner drag
+and release, corrected all 3,032 coarse and 13,889 dense faces at the
+width .8/length 1.1 edit, retained all 41,667 ray corners, but required
+about 24 seconds. Two subsequent ordinary intervals without the same
+dense constraint reintroduced 357 then 974 raw render intersections.
+Beginning an unconditional continuous sweep from the unaccepted initial
+native dressing geometry was also a failed candidate. Neither prototype
+is selected in the adapter. A persistent feasible-contact solve and actual
+performance validation remain necessary before operational activation.

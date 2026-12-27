@@ -488,6 +488,19 @@ export function structuredDenseCharts(g,part,chart,base){
  return {leg,sewn,bound,coords,joins};
 }
 
+// Exact linear native trim displacement address, including the signed
+// interpolation stencil on an explicitly removed inner chart cell.
+export function structuredTrimBinding(part,chart,vertex){
+ const width=chart.periodU,one=chart.sourceCount/2,{lo,hi}=chart.branch,weights=new Map();
+ const add=(k,w)=>{if(k==null)throw RangeError('Unbound trim exterior');if(w)weights.set(k,(weights.get(k)??0)+w);};
+ for(let j=16*vertex;j<16*(vertex+1);j++)if(part.w[j]){
+   const native=part.id[j]/3,w=part.w[j],k=chart.map[native];
+   if(k!=null){add(k,w);continue;}
+   const side=native>=one?one:0,q=native%one,r=Math.floor(q/width),c=q%width,edge=c-lo<=hi-c?lo:hi,outer=(edge===lo?lo+width-1:hi+1)%width,d=Math.abs(c-edge);
+   add(chart.map[side+r*width+edge],w*(1+d));add(chart.map[side+r*width+outer],-w*d);
+ }
+ return weights;
+}
 // Details outside the reconstructed leg charts (authored cuffs/waist
 // trim) retain their signed native interpolation stencil. The stencil can
 // just overlap an omitted interior chart cell at a sewn boundary. Extend

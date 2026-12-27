@@ -13,7 +13,7 @@ function topology(m,inv,edges){
  let o=cache.get(m);
  if(!o||o.faces!==m.faces||o.material!==m.material){
    const material=resolveMaterial(m.material);
-   o={m,faces:m.faces,material:m.material,mu:material.response,r:material.thickness*.5};
+   o={m,faces:m.faces,material:m.material,mu:material.response,r:m.kinematicSurface?0:material.thickness*.5};
    o.tris=m.faces.map(f=>primitive(o,f));
    o.fullSurface=m.faces.length>0&&new Set(m.faces.flat()).size===m.p.length&&!m.edges;
    o.points=m.p.map((_,i)=>primitive(o,[i]));
@@ -254,7 +254,12 @@ function contact(A,B,report,touch,witness){
    target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
  }
  const depth=target-n.dot(d);
- if(depth<=0||!effective)return;
+ if(depth<=0)return;
+ if(report.collectOnly){
+   if(toi>=0)report.witnesses.push({a:a.m,b:b.m,aIds:A.ids.slice(),bIds:B.ids.slice(),weights:w.slice(),normal:n.clone(),depth,toi});
+   return;
+ }
+ if(!effective)return;
  // Coulomb cone on the *relative* step displacement, so a translating
  // support can carry fabric. Equal/opposite reactions conserve momentum.
  q.addScaledVector(n,-n.dot(q));
@@ -440,6 +445,26 @@ export function softContacts(meshes,constraints,dt,profile,trial,partition){
      if(stream)collect(a,b,i<=j,null,report);
      else pairs(a,b,i<=j,report);
    }
+ }
+ return report;
+}
+
+// The existing continuous vertex-face and edge-edge contact algorithm
+// also serves an actual kinematic body triangle surface. No body vertex
+// is moved by the cloth reaction, and no unrelated body self-pairs are
+// evaluated. Both directions of vertex-face contact are required to catch
+// a body edge or small feature entering an otherwise clear cloth face.
+export function kinematicSurfaceContacts(meshes,constraints,body,dt,{collectOnly=false}={}){
+ const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
+ if(!body.faces.length||!meshes.length)return report;
+ const inv=body.p.map(()=>0),b=topology(body,inv);
+ if(!body.fixedSweptGeometry||!b.prepared){refitSurface(b,true);b.prepared=!!body.fixedSweptGeometry;}
+ for(const m of meshes){
+   const s=constraints(m),a=topology(m,s.inv,s.edges);a.neighbors=s.neighbors;
+   b.mu=a.mu; // identical calibrated cloth/body Coulomb convention as existing rigid contact
+   refitSurface(a,true);
+   collect(a,b,true,null,report);
+   collect(b,a,false,null,report);
  }
  return report;
 }
