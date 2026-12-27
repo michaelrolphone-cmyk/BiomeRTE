@@ -268,8 +268,9 @@ def validate(old,q):
         if any(m[k]!=src[k] for k in ('material','width','length')):return False
         if m['id']!=m['root'] and (m['parent'] not in by_id or by_id[m['parent']]['root']!=m['root']):return False
         if not (n==len(m['prev'])==len(m['uv']) and m['faces']):return False
+        if any(type(m.get(k,0))!=int or not 0<=m.get(k,0)<=limit
+               for k,limit in (('refinement',7),('refinementPhase',3))):return False
         if 'stepSeconds' in m and (not number(m['stepSeconds']) or m['stepSeconds']<=0):return False
-        if 'stepSeconds' in m and not (number(m['stepSeconds']) and m['stepSeconds']>0):return False
         if 'relaxedStrain' in m and not vector(m['relaxedStrain'],3*len(m['faces'])):return False
         if 'contactEstimate' in m:
             estimate=m['contactEstimate']

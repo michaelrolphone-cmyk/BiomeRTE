@@ -25,7 +25,7 @@ function weave(material,width,length){
  const repeat=construction?.repeat,counts=construction?.threadsPerMetre;
  if(repeat?.length&&counts){
    const rows=repeat.length,cols=repeat[0].length;
-   const h=canvas.cloneNode();h.width=cols*16;h.height=rows*16;
+   const h=document.createElement('canvas');h.width=cols*16;h.height=rows*16;
    const ctx=h.getContext('2d');
    for(let j=0;j<rows;j++)for(let i=0;i<cols;i++)for(let k=0;k<16;k++){
      const z=Math.round(240*Math.sin(Math.PI*(k+.5)/16));

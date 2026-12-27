@@ -70,7 +70,7 @@ function advance(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81}={}){
    if(check)softContacts(meshes,constraints,dt);
    for(const m of meshes){
      const {r,inv}=constraints(m),local=nearby.get(m);
-     if(check)m.contactEstimate.forceN+=projectCapsules(m,local,inv,dt).normalImpulseNs/dt;
+     m.contactEstimate.forceN+=projectCapsules(m,local,inv,dt).normalImpulseNs/dt;
      for(let i=0;i<m.p.length;i++){
        const p=m.p[i],old=m.prev[i];
        for(const o of local){
@@ -149,8 +149,8 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
  const report={substeps:0,retries:0,unresolvedJ:0,checked:!!passive};
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
- const initial=passive?shells.reduce((level,s)=>Math.max(level,s.level||0),0):0;
- const depth=initial&&shells[0].probe%4===0?initial-1:initial;
+ const initial=passive?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
+ const depth=initial&&!shells[0].m.refinementPhase?initial-1:initial;
  function interval(from,to,level){
    const h=(to-from)*dt;
    if(passive)for(const shell of shells)checkpoint(shell,level);
@@ -170,8 +170,8 @@ export function stepCloth(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.8
  const count=2**depth;
  for(let i=0;i<count;i++)interval(i/count,(i+1)/count,depth);
  for(const s of shells){
-   s.probe=(s.probe||0)+1;
-   s.level=passive?Math.floor(Math.log2(report.substeps)):0;
+   s.m.refinementPhase=((s.m.refinementPhase??0)+1)%4;
+   s.m.refinement=passive?Math.floor(Math.log2(report.substeps)):0;
  }
  return report;
 }

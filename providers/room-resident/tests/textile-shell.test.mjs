@@ -1,0 +1,112 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as T from 'three';
+import {responseAt,makeShell,authoredTube,shellEnergy,beginShell,solveShell,endShell} from '../web/textile_shell.js';
+import {mass,panel,V,pack,unpack,cut} from '../web/textile_mesh.js';
+import {stepCloth,constraints} from '../web/textile_physics.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {textileController} from '../web/textile_view.js';
+import {wardrobeMaterial} from '../web/garments.js';
+import {Workshop} from '../web/textile_shop.js';
+import {H,capsule} from '../web/room_fabric.js';
+
+const near=(a,b,tol=1e-10)=>assert.ok(Math.abs(a-b)<tol, a+' expected '+b);
+const swatch=(material=PRESETS.jersey,y=.15)=>panel({id:'cloth-1',width:.16,length:.12,pitch:.04,center:[0,y,0],material});
+const stock=m=>({epoch:'e',seq:0,serial:1,pieces:[pack(m)],tools:[],holds:{},seams:[],events:[]});
+
+test('coupled stress and diagonal tangent are derivatives of the stored energy, including relaxation',()=>{
+ const h=1e-6;
+ for(const {response:r} of Object.values(PRESETS)){
+   const q=[.013,-.03,.007],x=[-.016,.042,.032];
+   const {stress,diagonal}=responseAt(r,x,q);
+   for(let j=0;j<3;j++){
+     const at=sign=>responseAt(r,x.map((e,i)=>e+(i===j?sign*h:0)),q);
+     const a=at(1),b=at(-1);
+     near((a.energy-b.energy)/(2*h),stress[j],1e-5);
+     near((a.stress[j]-b.stress[j])/(2*h),diagonal[j],2e-4);
+   }
+ }
+});
+test('material energy is indifferent to rigid motion, frame orientation and rest refinement',()=>{
+ const m=swatch(),s=makeShell(m);
+ for(const p of m.p)p.applyAxisAngle(V(.2,.7,-1).normalize(),.92).add(V(4,-3,2));
+ near(shellEnergy(s,H).membraneJ,0);
+ near(shellEnergy(s,H).bendingJ,0);
+ const total=s.inv.reduce((a,v)=>a+1/v,0);near(total,mass(m));
+ for(const p of m.p)p.x*=1.07;
+ for(const [i,p] of m.prev.entries())p.copy(m.p[i]);
+ const before=shellEnergy(s,H).totalJ;
+ beginShell(s,H);for(let i=0;i<10;i++)solveShell(s,H);endShell(s,H);
+ assert.ok(shellEnergy(s,H).totalJ<before);
+ const pieces=cut(m,V(0,0,0),V(9,0,0),V(0,1,0),10,()=> 'cloth-2');
+ for(const p of pieces)assert.equal(p.relaxedStrain.length,p.faces.length*3);
+});
+test('material history survives subdivision and reload and stays on the source element',()=>{
+ const m=swatch();m.relaxedStrain=m.faces.flatMap((_,i)=>[i/100,.01,.02]);
+ const parts=cut(m,V(-.2,.15,.011),V(.2,.15,.011),V(0,1,0),.01,()=> 'cloth-2');
+ assert.equal(parts.length,2);
+ const sum=parts.reduce((s,p)=>s+mass(p),0);near(sum,mass(m));
+ for(const part of parts){
+   const fresh=unpack(JSON.parse(JSON.stringify(pack(part))));
+   const shell=makeShell(fresh);
+   for(const t of shell.tris){
+     const f=m.faces[Math.round(t.q[0]*100)];
+     const source=new T.Triangle(...f.map(i=>V(...m.uv[i],0)));
+     for(const j of t.face){const p=V(...part.uv[j],0);near(source.closestPointToPoint(p,V()).distanceTo(p),0)};
+   }
+ }
+});
+test('closed skirt seam has the authored metric with zero initial energy and a sewn waist only',()=>{
+ const columns=12,rows=4,rest=[];
+ for(let r=0;r<=rows;r++)for(let c=0;c<columns;c++){
+   const a=c*2*Math.PI/columns,k=1+.1*r+.04*Math.sin(4*a);
+   rest.push(Math.cos(a)*k,-.35*r,Math.sin(a)*k);
+ }
+ const mat=wardrobeMaterial('Custom~OrchidCropJeans~CourtTennisSkirt','bottom');
+ assert.equal(mat.name,'elastane');
+ const s=authoredTube(rest,columns,rows,[.8,1.3,1],.18,mat);
+ s.m.referenceP.forEach((p,i)=>{s.m.p[i].copy(p);s.m.prev[i].copy(p);});
+ const E=shellEnergy(s,H);near(E.membraneJ+E.bendingJ,0);
+ assert.equal(s.inv.filter(x=>!x).length,columns);
+ for(let i=columns;i<s.m.p.length;i++)s.m.p[i].y-=.002;
+ beginShell(s,H);for(let i=0;i<6;i++)solveShell(s,H);
+ assert.ok(s.m.p[columns].y>s.m.prev[columns].y-.002);
+ near(s.m.p[0].distanceTo(s.m.prev[0]),0);
+});
+test('damped force-free translation converges exactly across timestep changes',()=>{
+ for(const schedule of [[H,H],[H/2,H/2,H],[H/3,H/3,H/3,H]]){
+   const m=swatch();
+   for(const old of m.prev)old.x-=schedule[0]*.3;
+   for(const dt of schedule)stepCloth([m],[],[],[],{dt,gravity:0});
+   near((m.p[0].x-m.prev[0].x)/m.stepSeconds,.3*Math.exp(-2*H*m.material.response.drag),1e-8);
+ }
+});
+test('a withdrawn pad and a broken stitch cannot report a successful hold',()=>{
+ const m=swatch(),s=stock(m);
+ const at=[0,.15,0],uv=[.08,.06];
+ s.holds.right={id:m.id,at,gap:.02,offset:[0,0,0],uv};
+ const shop=new Workshop(s);
+ const target=[.045,.15,0];
+ shop.step({pads:{right:{thumb:[.022,.15,0],index:[.068,.15,0]}}},[],{action:'move_textile',hand:'right',id:m.id,goal:target},1,'pull');
+ assert.equal(shop.holds.right,undefined);
+ assert.equal(shop.observation.effect,false);
+ assert.equal(shop.observation.touches.right.lost,true);
+ near(shop.observation.touches.right.forceEstimateN,0);
+ const extra=swatch(PRESETS.jersey,.17);extra.id='cloth-2';s.pieces.push(pack(extra));
+ s.holds={};s.seams.push({id:'join-3',kind:'stitch',a:{id:m.id,uv},b:{id:extra.id,uv},slack:.001,stiffnessNPerM:100,strengthN:.00001});
+ const joined=new Workshop(s);joined.step({},[],null,0,'');
+ assert.equal(joined.seams.length,0);
+ assert.equal(joined.events.at(-1).kind,'join failed');
+});
+test('enrolled driver canvas contract keeps material bump pitch independent from the print',()=>{
+ const old=globalThis.document;
+ try{
+   globalThis.document={createElement:()=>({getContext:()=>({fillRect(){}})})};
+   const m=swatch({...PRESETS.cotton,color:'#797979',pattern:'stripe'});
+   const v=textileController(new T.Group(),{},new Map());
+   v.update({textiles:stock(m)},null,false);
+   const mat=v.layer.getObjectByName(m.id).material;
+   assert.notEqual(mat.map,mat.bumpMap);
+   near(mat.bumpMap.repeat.x,m.width*m.material.construction.threadsPerMetre[0]/2);
+ }finally{globalThis.document=old;}
+});
