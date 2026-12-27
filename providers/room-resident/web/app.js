@@ -1,3 +1,4 @@
+import {RemoteTextileDriver} from './textile_remote_client.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag} from './observer_scene.js';
@@ -30,7 +31,7 @@ async function api(path,opts={}){
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
-const remoteTextiles=source&&!presentation?new (await import('./textile_remote_client.js')).RemoteTextileDriver(
+const remoteTextiles=source&&!presentation?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.textileTransport=receipt}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
