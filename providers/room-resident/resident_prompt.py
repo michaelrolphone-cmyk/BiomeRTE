@@ -11,11 +11,11 @@ import thought_budget
 MESSAGES = ('incomingMessages','conversation','roomTurnMessages','inputEvents','ownerInputHistory')
 # Only model-facing projections, never paths into raw state or server config.
 DETAIL = ('mediaCatalog','capabilityEffects','actionFeedback','bodySense','makeupLayers',
-          'faceChannels','jointOffsets','nativeMotionModels','nativeBodyPosture',
+          'faceChannels','jointOffsets','nativeMotionModels','proceduralMemory','nativeBodyPosture',
           'objects','placement','hairFit','clothingFit','room','available','android',
           'activityContinuity','criticalEvidence','learnedSkills','nativeMotionEvidence',
           'spatialAttention','workingMemory','continuity','ownerRequests','roomTurns',
-          'residentMind','experienceReview')
+          'residentMind','experienceReview','novaGoal')
 
 
 def detail(snapshot, reference, budget):
@@ -101,7 +101,7 @@ def correspondence(c, budget, cue):
         turns['unlinkedIncomingIds'] = [i for i in turns['unlinkedIncomingIds'] if i in visible]
     if 'replyReceipts' in turns:
         turns['replyReceipts'] = {k:v for k,v in turns['replyReceipts'].items() if int(k) in visible}
-    turns['earlierMessages'] = 'Partial conversation. context_lookup catalog:message:0 or message:<id>.'
+    turns['earlierMessages'] = 'Partial conversation. Use context_lookup catalog:message:0 for earlier message IDs.'
 
 
 def project(source, allowance, *, core=False):
@@ -118,6 +118,31 @@ def project(source, allowance, *, core=False):
         if key in c and value != c[key]:
             deferred[key] = 'detail:'+key+':0'
             c[key] = value
+    # Keep the latest operation and distinct evidence in the foreground.
+    # The original observation, all operations and review delivery cursor
+    # remain intact. Older lookalike reviews can be consulted by reference.
+    goal = c.get('novaGoal') or {}
+    review = goal.get('review') or {}
+    rows = review.get('results') or []
+    if rows and size(rows) > allowance // 9:
+        keep = {len(rows)-1}
+        real = next((j for j in reversed(range(len(rows))) if rows[j].get('operation')), None)
+        if real is not None:
+            keep.add(real)
+        left = allowance // 9 - sum(size(rows[j]) for j in keep)
+        def signature(row):
+            return tuple(row.get(k) for k in ('action','target','status','confidence','effect'))
+        seen = {signature(rows[j]) for j in keep}
+        for j in reversed(range(len(rows))):
+            key = signature(rows[j])
+            if key not in seen and size(rows[j]) <= left:
+                keep.add(j)
+                seen.add(key)
+                left -= size(rows[j])
+        if len(keep) < len(rows):
+            shown = [rows[j] for j in sorted(keep)]
+            replace('novaGoal', dict(goal, review=dict(review, results=shown,
+                omittedFromPrompt=len(rows)-len(shown))))
     # All actual choices, targets and schema remain callable.
     effects = c.get('capabilityEffects',{})
     focus = {'room_message','context_lookup','think','memory','review_progress','review_experience'} | cue
@@ -167,7 +192,7 @@ def project(source, allowance, *, core=False):
             chosen = select(rows,note_budget,cue)
             if key=='memories':
                 if len(chosen) != len(rows):
-                    c['memoryRecall'] = 'Partial matches. context_lookup catalog:memory:0, then memory:<id>.'
+                    c['memoryRecall'] = 'Partial matches. Use context_lookup catalog:memory:0 for real note IDs.'
                 c[key] = chosen
             else:
                 replace(key,chosen)
@@ -268,7 +293,7 @@ def prepare(bundle, body, guide, source, content, wire, capacity):
         # Avoid a steep cut to all sources when one section dominates.
         # This fallback applies only after a measured overrun.
         light = ('activityContinuity','mediaCatalog','nativeMotionEvidence',
-                 'nativeMotionModels','criticalEvidence','objects','placement')
+                 'nativeMotionModels','proceduralMemory','criticalEvidence','objects','placement')
         large = [(size(context[k]),k) for k in light if k in context]
         if large and max(large)[0] > max(1,hard // 5):
             _, key = max(large)

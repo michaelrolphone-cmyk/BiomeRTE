@@ -53,7 +53,9 @@ class Evidence:
         return dict(kind='device observation',operation=record['operation'],action='phone',target=record['target'],
                     observation=record['status']+'; '+record.get('observation',''),
                     confidence=confidence,at=now,before=record.get('before'),after=record.get('after'),
-                    screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'),interactionValidation=record.get('interactionValidation'))
+                    screenChanges=record.get('screenChanges',{}),receiptAt=record.get('receiptAt'),
+                    status=record.get('status'),observedAt=record.get('observedAt'),changed=record.get('changed',[]),
+                    interactionValidation=record.get('interactionValidation'))
 
     def observe(self,raw,ui,now):
         r=self.current

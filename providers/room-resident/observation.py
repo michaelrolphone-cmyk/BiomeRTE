@@ -14,12 +14,17 @@ import time
 import motor
 import imitation
 import motor_net as nn
+from articulation import BODY_BONES
+from phone_control import surface_structure
+import resident_phone
+import resident_sleep
 
 IDENTITY = [0.,0.,0.,1.]
 ZERO = [0.]*nn.SENSORS
 DOWN = (0.,-1.,0.)
 UP = (0.,1.,0.)
-JOINTS = (0,8,20,24,32,36,44,48,56,60)
+JOINTS = (0,8,12,20,24,32,36,44,48,56,60)
+BODY_CHANNELS = tuple(BODY_BONES[i//4] for i in JOINTS)
 TIKTOK = {'com.zhiliaoapp.musically','com.ss.android.ugc.trill'}
 
 
@@ -74,10 +79,12 @@ def frame(right_to_left,vertical):
     return mul(align(rotate(yaw,UP),y),yaw)
 
 
-def retarget(xyz,heading):
+def retarget(xyz,heading,*,sparse=False):
     """Apple root-relative points to the enrolled rig's local bone rotations."""
-    if len(xyz)!=13 or any(not motor.vector(v,3,4) for v in xyz):
+    if len(xyz)!=13 or any(not motor.vector(v,3,4) and not (sparse and v is None) for v in xyz):
         raise ValueError('invalid skeleton')
+    if any(v is None for v in xyz[:4]):
+        return None,heading,{}
     hip=sub(xyz[0],xyz[1])
     shoulder=sub(xyz[2],xyz[3])
     torso=sub(mix(xyz[2],xyz[3],.5),mix(xyz[0],xyz[1],.5))
@@ -90,25 +97,35 @@ def retarget(xyz,heading):
     view=[0,math.sin(heading/2),0,math.cos(heading/2)]
     pelvis=mul(view,frame(hip,torso))
     chest=mul(view,frame(shoulder,torso))
-    neck=rotate(inv(chest),rotate(view,sub(xyz[12],mix(xyz[2],xyz[3],.5))))
-    pose=pelvis+IDENTITY+mul(inv(pelvis),chest)+align(UP,neck)+IDENTITY
+    joints={'Pelvis':pelvis,'Chest':mul(inv(pelvis),chest)}
+    if xyz[12] is not None:
+        neck=rotate(inv(chest),rotate(view,sub(xyz[12],mix(xyz[2],xyz[3],.5))))
+        joints['Neck']=align(UP,neck)
     low=0.
     for side in (0,1):
         for start,bend,end,parent,a,b in ((2,4,6,chest,.2328,.2136),(0,8,10,pelvis,.4128,.3576)):
+            if xyz[bend+side] is None:continue
+            names=('UpperArm','Forearm','Hand') if start==2 else ('Thigh','Shin','Foot')
+            above,below,tip=(k+'LR'[side] for k in names)
             u=rotate(view,unit(sub(xyz[bend+side],xyz[start+side])))
-            v=rotate(view,unit(sub(xyz[end+side],xyz[bend+side])))
             upper=align(DOWN,rotate(inv(parent),u))
+            joints[above]=upper
+            if xyz[end+side] is None:continue
+            v=rotate(view,unit(sub(xyz[end+side],xyz[bend+side])))
             lower=align(DOWN,rotate(inv(mul(parent,upper)),v))
+            joints[below]=lower
             # Orient the foot along the initial floor plane in stance.
-            tip=IDENTITY
             base=.072*rotate(pelvis,(1 if side==0 else -1,0,0))[1] if start==0 else .45*rotate(chest,UP)[1]
             y=base+a*u[1]+b*v[1]
             if start==0:
-                tip=mul(inv(mul(mul(parent,upper),lower)),view_yaw(rotate(pelvis,(1,0,0))))
+                joints[tip]=mul(inv(mul(mul(parent,upper),lower)),view_yaw(rotate(pelvis,(1,0,0))))
             low=min(low,base+a*u[1]-.055,y-(.067 if start==0 else .084))
-            pose+=upper+lower+tip
+    if sparse and None in xyz:
+        return None,heading,{k:joints[k] for k in BODY_CHANNELS if k in joints}
     low=min(low,.56*rotate(chest,UP)[1]-.12)
-    return pose+[0.,max(.16,-low),0.],heading
+    pose=[x for k in BODY_BONES for x in joints.get(k,IDENTITY)]+[0.,max(.16,-low),0.]
+    if sparse:return pose,heading,{k:joints[k] for k in BODY_CHANNELS}
+    return pose,heading
 
 
 def view_yaw(x):
@@ -171,7 +188,7 @@ def segments(seq):
     poses=resample(seq,min(72,max(24,round(duration*6))))
     poses=[poses[0]]+[blend(y,blend(x,z,.5),.35) for x,y,z in zip(poses,poses[1:],poses[2:])]+[poses[-1]]
     motion=sum(distance(poses[0],p) for p in poses)/len(poses)
-    if motion<.009:
+    if motion<.0015:
         if distance(poses[0],IDENTITY*17+[0,.84,0])>.026:
             yield 'pose',poses,max(4.,duration)
         return
@@ -219,7 +236,7 @@ def label(lines):
     return ''
 
 
-def learn(book,seq,lines,source):
+def learn(book,seq,lines,source,confidence=1.):
     """Update a private copy of the model index. No raw video or captions saved."""
     name=label(lines)
     changes={}
@@ -227,13 +244,17 @@ def learn(book,seq,lines,source):
         closest=None
         for key,skill in book.items():
             meta=skill.get('observed')
-            if not meta or meta['kind']!=kind or not skill.get('nets'):
+            if not meta or meta['kind']!=kind or not skill.get('nets') or not skill.get('anchor',{}).get('body'):
                 continue
             if kind!='pose' and not .55<seconds/meta['seconds']<1.82:
                 continue
             anchor=skill['anchor']['body']
             ref=[nn.predict(anchor,i/(len(poses)-1),ZERO) for i in range(len(poses))]
             score,aligned=warp(ref,poses)
+            # A single disagreeing arm can disappear in a whole-body mean.
+            if any(sum(abs(dot(a[j:j+4],b[j:j+4]))<.93 for a,b in zip(ref,aligned))>.25*len(ref)
+                   for j in JOINTS):
+                continue
             same=name and name in meta['labels']
             if score<(.058 if same else .019) and (closest is None or score<closest[0]):
                 closest=score,key,ref,aligned
@@ -243,7 +264,7 @@ def learn(book,seq,lines,source):
             meta=original['observed']
             if key in changes:
                 continue
-            weight=1/min(8,meta['views']+1)
+            weight=confidence/(min(7,meta['views'])+confidence)
             poses=[blend(a,b,weight) for a,b in zip(ref,aligned)]
             seconds=meta['seconds']*(1-weight)+seconds*weight
             aliases=list(dict.fromkeys(meta['labels']+([name] if name else [])))
@@ -258,12 +279,19 @@ def learn(book,seq,lines,source):
                 key=base+'_'+str(j)
             original={}
             views,aliases,sources=1,([name] if name else []),[source]
-        rows=[[i/(len(poses)-1),ZERO,q,1.] for i,q in enumerate(poses)]
+        # Only compare like temporal supports. A segment cut from a longer
+        # observation is not necessarily the same phase as an entire clip.
+        fragment=None
+        if not original and abs(seconds-(seq[-1][0]-seq[0][0]))<.01:
+            fragment=_transfer(book,poses,seconds)
+        rows=[[i/(len(poses)-1),ZERO,q,confidence] for i,q in enumerate(poses)]
         net=nn.fit(rows,None,False)
         if not net or not all(motor.valid_pose(nn.predict(net,i/80,ZERO),.66,1.34) for i in range(81)):
             continue
         meta=dict(original.get('observed',{}),kind=kind,seconds=round(max(3.,min(24.,seconds)),2),views=views,labels=aliases,sources=sources)
-        skill=dict(original,observed=meta,anchor={'body':net})
+        meta['bodyChannels']=list(BODY_CHANNELS)
+        if fragment:meta['fragmentPrior']=dict(skill=fragment,version=book[fragment]['version'])
+        skill=dict(original,observed=meta,anchor={**original.get('anchor',{}),'body':net})
         if original.get('runs'):
             # Keep the resident's practice corrections. Only adapt them if
             # the new consensus is compatible with the practiced motion.
@@ -275,20 +303,23 @@ def learn(book,seq,lines,source):
             net=refined
         else:
             skill.update(runs=0,retries=0,cost=2.1)
-        skill.update(nets={'body':net},version=original.get('version',0)+1)
+        skill.update(nets={**original.get('nets',{}),'body':net},version=original.get('version',0)+1)
         changes[key]=book[key]=skill
     return changes
 
 
 def extract(ui):
-    if not ui or ui.get('sensitive') or ui.get('blocked') or ui.get('package') not in TIKTOK:
+    if not ui or ui.get('sensitive') or ui.get('blocked'):
         return None
     nodes=ui.get('nodes',[])
     if any(n.get('editable') and n.get('focused') for n in nodes):
         return None
     labels=[n['label'] for n in nodes if not n.get('editable')]
     controls=' '.join(labels).casefold()
-    if not re.search(r'\b(for you|following|share|like video|double.tap to like|original sound|repost|add to favorites)\b',controls):
+    if ui.get('package') not in TIKTOK:
+        # A play button alone does not establish voluntary media viewing.
+        if (surface_structure(ui) or {}).get('surface') not in ('feed','media'):return None
+    elif not re.search(r'\b(for you|following|share|like video|double.tap to like|original sound|repost|add to favorites)\b',controls):
         return None
     if re.search(r'\b(edit profile|send message|post now|edit video|add comment|direct messages)\b',controls):
         return None
@@ -297,6 +328,7 @@ def extract(ui):
     stable=' '.join(re.sub(r'\b[\d.,]+[km]?\b','',v.casefold()) for v in captions if len(v)>5)
     # Counts are preference evidence only. Exclude them from video identity.
     engagement=[n['label'] for n in nodes if n.get('x',0)>=820 and not n.get('editable')]
+    if ui.get('package') not in TIKTOK:stable=str(ui.get('package'))+' '+stable
     return hashlib.sha256(stable.encode()).hexdigest()[:16],captions+engagement
 
 
@@ -305,8 +337,14 @@ def offer(app,now):
     # frame, decode or run Vision on the display or agent threads.
     w=app.world
     ui=w.device.current(now)
-    if w.s['paused'] or w.device.manual or w.device.await_next or not w.s.get('phoneHeld') or not w.s.get('silk'):
+    if (w.s['paused'] or w.device.manual or w.device.await_next or resident_sleep.asleep(w,now)
+            or not resident_phone.held(w.s) or not w.s.get('silk')):
         return None
+    if not ui:return None
+    if w.device.session_managed and ui.get('device')=='play':
+        if (not w.device.live_observation() or app.screen_view!=ui.get('view')
+                or app.screen_at!=ui.get('observedAt')):
+            return None
     meta=extract(ui)
     if not meta or now-app.screen_at>.9:
         return None
@@ -330,6 +368,151 @@ def install_worker():
     return binary
 
 
+def _probability(value):
+    return float(value) if type(value) in (int,float) and 0<=value<=1 else 0.
+
+
+def _detail(obs):
+    """Face shape and finger angles are estimates from projected landmarks."""
+    values=imitation.controls(obs)
+    scores=obs.get('handConfidence',{})
+    confidence={side:min(map(_probability,points.values()),default=0.)
+                for side,points in scores.items()}
+    face=_probability(obs.get('faceConfidence',.5))
+    quality={k:confidence.get(k.split('.')[0][-1],.5) if '.' in k else face for k in values}
+    return {k:v for k,v in values.items() if quality[k]>=.35},quality
+
+
+def _projected_proximity(obs):
+    """A possible overlap has no depth, tactile, force or identity evidence."""
+    for box in obs.get('objects',[]):
+        if not all(type(box.get(k)) in (int,float) and 0<=box[k]<=1 for k in ('x','y','width','height')):
+            continue
+        for side,points in obs.get('hands',{}).items():
+            tips=[(imitation.hand_key(k),x,y) for k,(x,y) in points.items()
+                  if imitation.hand_key(k).endswith('tip')]
+            if not tips:continue
+            gap,tip=min((math.hypot(max(0,abs(x-box['x'])-box['width']/2),
+                                    max(0,abs(y-box['y'])-box['height']/2)),k) for k,x,y in tips)
+            yield dict(hand=side,tip=tip,imageGap=round(gap,5),
+                       possibleObject=re.sub('[^a-z_ ]','',box['tag'].lower())[:28],
+                       classifierConfidence=_probability(box.get('confidence')))
+
+
+def _body(obs,heading):
+    xyz=obs.get('xyz') or []
+    confidence=_probability(obs.get('confidence'))
+    if len(xyz)!=13 or confidence<.35:return None,heading,{},0.
+    scores=obs.get('jointConfidence')
+    if isinstance(scores,list) and len(scores)==13:
+        # Low 2D confidence must not validate a complete 3D hallucination.
+        xyz=[v if _probability(q)>=.35 else None for v,q in zip(xyz,scores)]
+        confidence=min(confidence,min((_probability(q) for q,v in zip(scores,xyz) if v),default=0.))
+    try:
+        pose,heading,parts=retarget(xyz,heading,sparse=True)
+    except (ValueError,TypeError):
+        return None,heading,{},0.
+    if not parts:
+        # A cropped torso cannot define local axes. Elbow/knee bend magnitude
+        # is still invariant to camera and scale, but not a signed command.
+        for side in (0,1):
+            for name,start,bend,end in (('elbow',2,4,6),('knee',0,8,10)):
+                a,b,c=[xyz[j+side] for j in (start,bend,end)]
+                if None in (a,b,c):continue
+                u,v=sub(b,a),sub(c,b)
+                if min(math.hypot(*u),math.hypot(*v))>.001:
+                    parts[name+'BendRad'+'LR'[side]]=[math.acos(imitation.clip(dot(unit(u),unit(v)),-1,1))]
+    return pose,heading,parts,confidence
+
+
+def _near(track,p):
+    return any(abs(p-q)<.08 for q in track['support'])
+
+
+def _match_fragment(book,samples,seconds):
+    candidates=[]
+    for key,record in book.items():
+        if not record.get('partialTracks'):continue
+        meta=record['observed']
+        if not .55<seconds/max(.001,meta['seconds'])<1.82:continue
+        errors=[]
+        dynamic=False
+        compatible=True
+        for k in samples.keys() & record['partialTracks'].keys():
+            track=record['partialTracks'][k]
+            shared=[(p,v) for p,_,v,_ in samples[k] if _near(track,p)]
+            if len(shared)<4:continue
+            residual=[]
+            for p,v in shared:
+                estimate=nn.predict(track['net'],p,ZERO)
+                if len(v)==4:
+                    if math.hypot(*estimate)<.5:continue
+                    estimate=unit(estimate)
+                    if dot(estimate,v)<0:estimate=[-x for x in estimate]
+                residual.append(math.dist(estimate,v))
+                dynamic|=min(math.dist(v,shared[0][1]),math.dist(v,[-x for x in shared[0][1]])
+                              if len(v)==4 else math.inf)>.15
+            # Allow isolated outliers but not a consistently different limb.
+            if residual and sum(e>.23 for e in residual)>.2*len(residual):
+                compatible=False
+                break
+            errors.extend(residual)
+        # Require a changing common feature. Shared rest channels or a label
+        # cannot distinguish unrelated variants that happen to start alike.
+        if compatible and dynamic and errors and sum(errors)/len(errors)<.10:
+            candidates.append((sum(errors)/len(errors),key))
+    return candidates[0][1] if len(candidates)==1 else None
+
+
+def _transfer(book,poses,seconds):
+    """A distinct corroborating view can use only supported fragment channels."""
+    samples={k:[(i/(len(poses)-1),ZERO,q[j:j+4],1.) for i,q in enumerate(poses)]
+             for j,k in zip(JOINTS,BODY_CHANNELS)}
+    key=_match_fragment(book,samples,seconds)
+    if key:
+        for j,k in zip(JOINTS,BODY_CHANNELS):
+            track=book[key]['partialTracks'].get(k)
+            if not track:continue
+            for pose,(p,_,q,_) in zip(poses,samples[k]):
+                if not _near(track,p):continue
+                v=nn.predict(track['net'],p,ZERO)
+                if math.hypot(*v)<.5:continue
+                v=unit(v)
+                if dot(v,q)<0:v=[-x for x in v]
+                if math.dist(q,v)<.23:pose[j:j+4]=unit(mix(q,v,.25))
+    return key
+
+
+def _fragment(book,rows,seconds,name,source):
+    """Fit only visible controls. Do not give an incomplete prior a decoder."""
+    samples={}
+    for p,values,quality in rows:
+        for k,v in values.items():
+            samples.setdefault(k,[]).append([p,ZERO,v,quality[k]])
+    if not samples:return {}
+    key=_match_fragment(book,samples,seconds)
+    record=book[key] if key else {}
+    tracks=dict(record.get('partialTracks',{}))
+    for k,observed in samples.items():
+        prior=tracks.get(k,{})
+        if len(observed[0][2])==4:
+            ref=(nn.predict(prior['net'],observed[0][0],ZERO) if prior else observed[0][2])
+            for row in observed:
+                if dot(ref,row[2])<0:row[2]=[-x for x in row[2]]
+                ref=row[2]
+        tracks[k]=dict(net=nn.train(observed,prior.get('net')),samples=prior.get('samples',0)+len(observed),
+                       support=sorted(set(prior.get('support',[]))|{round(row[0],3) for row in observed}))
+    meta=record.get('observed',{})
+    labels=list(dict.fromkeys(meta.get('labels',[])+([name] if name else [])))
+    sources=list(dict.fromkeys(meta.get('sources',[])+[source]))
+    if not key:
+        key='fragment '+hashlib.sha256(json.dumps([source,rows],sort_keys=True).encode()).hexdigest()[:24]
+        if key in book:return {}
+    return {key:dict(version=record.get('version',0)+1,runs=0,partialTracks=tracks,
+                     observed=dict(kind='fragment',seconds=seconds,views=meta.get('views',0)+1,
+                                   labels=labels,sources=sources,bodyChannels=[]))}
+
+
 class Collector:
     def __init__(self,world):
         self.world=world
@@ -338,36 +521,103 @@ class Collector:
     def clear(self):
         self.seq=[]
         self.details=[]
+        self.evidence=[]
         self.scenes=[]
         self.lines=[]
         self.source=self.heading=None
 
     def close(self):
         seq,lines,source=self.seq,self.lines,self.source
-        details,scenes=self.details,self.scenes
+        details,scenes,evidence=self.details,self.scenes,self.evidence
+        heading=self.heading
         self.clear()
-        if len(details)<7:
-            return
+        if not details:return
         w=self.world
+        first=details[0][0]
+        span=details[-1][0]-first
+        name=label(lines)
+        kinds={'fragment'}
+        if seq:kinds.update(('move','pose','routine'))
+        if any(f for t,f in details):kinds.update(('gesture','expression'))
+        if not scenes and not any(r['body'] for r in evidence) and len(kinds)==1:return
         with w.lock:
-            book=dict(w.s.get('motorSkills',{}))
-            versions={k:v.get('version') for k,v in book.items()}
             session=w.s
-        changes=learn(book,seq,lines,source)
-        imitation.decorate(book,changes,details,lines,source,label(lines),scenes)
-        if not changes and not scenes:
-            return
+            rig=session.get('motionRig')
+            catalog=session.get('motorSkills',{})
+            book=(catalog.observation_candidates(kinds,name,span)
+                  if hasattr(catalog,'observation_candidates') else dict(catalog))
+            book={k:v for k,v in book.items() if not (rig and v.get('motionRig') and v['motionRig']!=rig)}
+            versions={k:v.get('version') for k,v in book.items()}
+        # Reject dense alignment over a long occlusion or mismatched endpoints.
+        if seq and (seq[0][0]-first>span*.15 or details[-1][0]-seq[-1][0]>span*.15 or
+                    any(b[0]-a[0]>span*.28 for a,b in zip(seq,seq[1:]))):
+            seq=[]
+        body_scores=[r['bodyScore'] for r in evidence if r['full']]
+        changes=learn(book,seq,lines,source,sum(body_scores)/len(body_scores)) if seq else {}
+        if len(details)>=7:
+            imitation.decorate(book,changes,details,lines,source,name,scenes,[r['quality'] for r in evidence])
+        # Fragment weights are indexed separately and never authorize execution.
+        body_fit=any(s['observed']['bodyChannels'] for s in changes.values())
+        detail_fit=set().union(*(s['observed'].get('detailSupport',{}) for s in changes.values()))
+        rows=[]
+        for (t,controls),r in zip(details,evidence):
+            values={} if body_fit else dict(r['body'])
+            quality={k:r['bodyScore'] for k in values}
+            for k in controls.keys()-detail_fit:
+                values[k]=[controls[k]]
+                quality[k]=r['quality'][k]
+            if values:rows.append(((t-first)/max(.001,span),values,quality))
+        if rows:
+            changes.update(_fragment(book,rows,span,name,source))
+        if not changes and not scenes:return
+        # Each catalog revision retains its source-specific mask. Numeric
+        # signatures identify evidence, not unique people or camera angles.
+        channels=sorted({k for r in evidence for k in r['body']}|{k for t,f in details for k in f})
+        masks=[format(sum(1<<i for i,k in enumerate(channels) if k in r['body'] or k in f),'x')
+               for (t,f),r in zip(details,evidence)]
+        observed_times=[round(t-first,4) for t,f in details]
+        contacts=[dict(item,seconds=observed_times[i]) for i,r in enumerate(evidence) for item in r['objects']]
+        digest=hashlib.sha256(json.dumps([source,observed_times,evidence,[f for _,f in details]],
+                                          sort_keys=True,allow_nan=False).encode()).hexdigest()
+        provenance=dict(schema=1,sourceSignature=source,observationId=digest,capturedAt=first,
+                        coordinates='Vision motion estimates, initial yaw removed, local xyzw; head rad, normalized controls',
+                        cameraYawRad=heading,seconds=observed_times,channels=channels,visibilityHex=masks,
+                        bodyConfidence=[r['bodyScore'] if r['body'] else None for r in evidence],
+                        detailConfidence=[min((r['quality'][k] for k in f),default=None)
+                                          for (_,f),r in zip(details,evidence)],
+                        confidenceMeaning='Landmark estimates only. Missing legacy detail scores use weight 0.5.',
+                        corroborated2D=sum(r['corroborated'] for r in evidence),
+                        uncertainty=['depth and axial twist','world travel','floor and support','body proportions'],
+                        projectedProximity=contacts,physicalContact='unknown')
+        scores=body_scores+[r['quality'][k] for (t,f),r in zip(details,evidence) for k in f]
+        if not scores:scores=[r['bodyScore'] for r in evidence if r['body']]
+        for skill in changes.values():
+            if rig:skill['motionRig']=rig
+            skill['observed'].update(latestObservation=provenance,
+                                     confidence=round(sum(scores)/len(scores),4) if scores else None,
+                                     coverage=dict(frames=len(details),completeBody=len(body_scores),
+                                                   visibleChannels=len(channels),contact='unknown'))
         with w.lock,w.db:
-            if session is not w.s:
-                return
+            if session is not w.s or rig!=w.s.get('motionRig'):return
             if scenes:
-                imitation.remember(w.s,source,scenes,lines,label(lines))
+                imitation.remember(w.s,source,scenes,lines,name)
             current=w.s.setdefault('motorSkills',{})
-            active=((w.s.get('activity') or {}).get('motor') or {}).get('name')
+            activity=w.s.get('activity') or {}
+            active=(activity.get('motor') or {}).get('name')
+            selected=(activity.get('learnedMotion') or {}).get('label')
             for k,v in changes.items():
-                if k==active or current.get(k,{}).get('version')!=versions.get(k):
+                if k not in versions and k in current:
+                    # The shortlist is not the namespace. Never overwrite a
+                    # non-candidate with a coincidentally identical title.
+                    base=k+'_'+digest[:12]
+                    k=base
+                    suffix=1
+                    while k in current or k in changes:
+                        suffix+=1
+                        k=base+'_'+str(suffix)
+                elif k in versions and current.get(k,{}).get('version')!=versions[k]:
                     continue
-                # Ranking controls retrieval, never retention of a different skill.
+                if k==active or (selected and k=='dance '+selected):continue
                 current[k]=v
             w.persist()
 
@@ -376,22 +626,26 @@ class Collector:
         if self.details and (source!=self.source or stamp-self.details[-1][0]>1.45 or
                              stamp-self.details[0][0]>=18 or len(self.details)>=144):
             self.close()
+        if self.details and stamp<=self.details[-1][0]:return
+        if observation.get('ambiguousSubject'):
+            # No correspondence of largest face, hands and 3D subject.
+            self.close()
+            return
+        pose,heading,parts,score=_body(observation,self.heading)
+        if pose and self.seq and distance(self.seq[-1][1],pose)>.32:
+            self.close()
+            pose,heading,parts,score=_body(observation,None)
         self.source=source
-        self.details.append((stamp,imitation.controls(observation)))
+        self.heading=heading
+        controls,quality=_detail(observation)
+        self.details.append((stamp,controls))
+        self.evidence.append(dict(body=parts,bodyScore=score,full=bool(pose),quality=quality,
+                                  corroborated=bool(parts and observation.get('jointConfidence')),
+                                  objects=list(_projected_proximity(observation))))
         self.lines=list(dict.fromkeys(self.lines+lines+observation.get('lines',[])))[:48]
         if scene:=imitation.context(observation,lines):
             self.scenes.append(scene)
-        if not observation.get('xyz') or observation.get('confidence',0)<.35:
-            return
-        try:
-            pose,heading=retarget(observation['xyz'],self.heading)
-        except (ValueError,TypeError):
-            return
-        if self.seq and distance(self.seq[-1][1],pose)>.32:
-            self.close()
-            return
-        self.heading,self.source=heading,source
-        self.seq.append((stamp,pose))
+        if pose:self.seq.append((stamp,pose))
 
 
 def watch(app):

@@ -39,12 +39,18 @@ def guidance(routing):
     mode=(routing or {}).get("mode","direct")
     if mode=="sensenova":
         return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "
-                "Physical and Android observations remain evidence for your reasoning; they are not direct-control choices. "
-                "Use the optional novaGoal with a desired real outcome and relevant prerequisites when you choose to act physically or use Android. "
-                "The worker selects its own actions from current perceptions. Keep, revise, pause or end the last instruction as appropriate; "
-                "an action failure, busy worker, missing frame or yielded goal is not a provider outage. "
-                "Use the available direct reasoning, private Room correspondence, knowledge, preference, configuration and media operations normally. "
-                "This current routing and the offered operation schema supersede older descriptions of direct physical controls; no forced goal or retry.")
+                "The latest novaGoal is shared across thoughts. To start work, include novaGoal alongside operation "
+                "(which can be think). Set novaGoal.goal to the remote-safe outcome for the whole activity including "
+                "unmet prerequisites. No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
+                "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
+                "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "
+                "to preserve its history or replace to switch activities. You can pause, resume or end work. "
+                "Yielded means stopped choosing. Resuming authorizes further physical action. A request for information "
+                "can be answered with room_message without resuming anything. Omit unchanged fields and review settings. "
+                "Distinguish a known obstacle from an action that may already have succeeded. "
+                "Pending work may still finish. A repeated method without useful change invites a different hypothesis, "
+                "new information or a change of focus. Never resend solely because evidence is missing. "
+                "Use the available direct reasoning, correspondence, knowledge and media operations normally.")
     if mode=="direct":
         return ("Current sensorimotor routing: no existing SenseNova provider is ready. "
                 "Use the actual offered direct body and Android operations if you choose; observe their present preconditions. "

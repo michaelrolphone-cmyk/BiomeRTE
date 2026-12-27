@@ -13,7 +13,17 @@ const post=(method,args={})=>new Promise((resolve,reject)=>session.post(method,a
 if(heap)await post('HeapProfiler.startSampling',{samplingInterval:16384,includeObjectsCollectedByMajorGC:true,includeObjectsCollectedByMinorGC:true});
 const observe=new PerformanceObserver(list=>gc.push(...list.getEntries().map(e=>e.duration)));
 observe.observe({entryTypes:['gc']});
+// The synchronous harness drains the generator before returning. Time
+// the body, including yields, rather than creation of the iterator.
 function timed(key,fn){
+ if(fn.constructor.name==='GeneratorFunction')return function*(...args){
+   const t=performance.now();
+   try{return yield* fn(...args);}
+   finally{
+     stats[key]=(stats[key]||0)+performance.now()-t;
+     counts[key]=(counts[key]||0)+1;
+   }
+ };
  return function(...args){
    if(!active&&key!=='stepCloth')return fn(...args);
    if(key==='stepCloth')active=true;
@@ -31,21 +41,29 @@ function timed(key,fn){
 }
 let pair,active=false;
 function keyForPair(a,b){
- pair=a.owner===b.owner?'selfNarrow':a.owner.m.faces?'interlayerNarrow':'capsuleNarrow';
+ pair=a.owner===b.owner?'selfNarrow':!a.owner.m.faces?'capsuleNarrow':
+   a.owner.m.kinematicSurface||b.owner.m.kinematicSurface?'bodyNarrow':'interlayerNarrow';
 }
 const wrap={
- textile_contact:['softContacts','projectCapsules','contact','sweep','refitSurface'],
+ wardrobe_textiles:['project'],
+ textile_contact:['softContacts','projectCapsules','contact','sweep','refitSurface','kinematicSurfaceContacts'],
  textile_shell:['solveShell','shellEnergy','responseAt','beginShell','endShell','membrane','bend'],
  textile_physics:['stepCloth','advance','connect','checkpoint','restore']
 };
 const id=Symbol('cloth profile');
 globalThis[Symbol.for(id.description)]=timed;
 registerHooks({load(url,context,next){
- const names=wrap[url.match(/\/web\/(textile_\w+)\.js$/)?.[1]];
+ const names=wrap[url.match(/\/web\/(textile_\w+|wardrobe_textiles)\.js$/)?.[1]];
  if(!names)return next(url,context);
  let source=readFileSync(new URL(url),'utf8');
  for(const name of names){
-   if(!source.includes('function '+name+'('))throw Error('Missing profile target '+name);
+   if(name==='project'){
+     const marker='return {id:"resident",project,projectTrial';
+     if(!source.includes(marker))throw Error('Missing skin projector');
+     source=source.replace(marker,'project=globalThis[Symbol.for("cloth profile")]("skinProjection",project);'+marker);
+     continue;
+   }
+   if(!source.includes('function '+name+'(')&&!source.includes('function* '+name+'('))throw Error('Missing profile target '+name);
    source+='\n'+name+'=globalThis[Symbol.for("cloth profile")]("'+name+'",'+name+');';
  }
  return {format:'module',source,shortCircuit:true};
@@ -66,8 +84,9 @@ process.once('beforeExit',async()=>{
  if(heap)visit(profile.head);
  if(!counts.stepCloth)throw Error('No measured steps');
  const sum=(...keys)=>keys.reduce((s,k)=>s+(stats[k]||0),0);
- stats.broadAndDispatch=sum('softContacts','projectCapsules')-sum('contact');
+ stats.broadAndDispatch=sum('softContacts','projectCapsules','kinematicSurfaceContacts')-sum('contact');
  stats.responseAndProjection=sum('contact')-sum('sweep');
+ // Skin projection may nest in solveShell. Its clock is inclusive.
  stats.integrationAndSupport=sum('advance')-sum('solveShell','connect','softContacts','projectCapsules','beginShell','endShell');
  stats.adaptiveAndSetup=sum('stepCloth')-sum('advance','shellEnergy','checkpoint','restore');
  const summary={node:process.version,wallMs,cpuMs:(used.user+used.system)/1000,maxRSSKiB:process.resourceUsage().maxRSS,

@@ -1487,6 +1487,9 @@ def resident_event(s,event):
     elif event.get('operation') and any(e.get('operation')==event['operation'] and e.get('kind')==event.get('kind') for e in events):return
     import resident_working_memory
     resident_working_memory.record_outcome(mind,event)
+    if event.get("kind") == "device observation":
+        import resident_progress
+        resident_progress.observe_device(mind, event)
     events.append(deepcopy(event))
     mind.setdefault('experiencePending',[]).append(deepcopy(event))
     del events[:-24]

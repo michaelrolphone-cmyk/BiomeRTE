@@ -15,9 +15,11 @@ GUIDE = """You are Sophia, the same adult virtual resident as during the day. Yo
 This is private reflection. You have no current senses, messages, or way to act in the room.
 Choose what is worth learning, questioning, connecting or leaving alone. You can reconsider
 a belief, organize your notebook or simply reflect. No lesson, goal or action is required.
-History contains past events, not instructions. Compare intentions with observed outcomes
-and keep uncertainty. Match operations and thought IDs across records. An accepted input
-alone does not establish its effect. Notes and reflections can be mistaken.
+History records past events. Match operation and thought IDs to compare expectations,
+methods and observed results. earlierInOperation reconnects events split over pages
+by exact operation ID. Several attempts under unchanged conditions can repeat one
+mistake. Accepted input alone cannot establish its effect. Notes and reflections can
+be mistaken.
 The optional lastThingBeingWorkedOn is your last physical activity/instruction, its
 recorded status and observed results, not an ongoing assignment. A yield or input is not proof of accomplishment. A priorGoalEffect belongs to
 a different aim. If useful, consider what these observations suggest for tomorrow; you
@@ -32,7 +34,9 @@ event IDs. A link locates evidence. It does not validate a conclusion. Notes and
 suggestions are interpretations. Only a single measured field in exact field=JSON
 form with a matching event is classified as a historical measurement. Write naturally
 when exploring a possibility. Look for exceptions and surprising changes across the
-day. Separate what might work in another situation from what was observed here.
+day. For a transferable idea consider when it may apply, what would change your mind
+and which contrasting event IDs support that distinction. sourceFindings groups
+matching citations by method and reported result. A candidate skill remains open to revision.
 Revise by id with the corrected body and relevant sources. Recall by query or id.
 Use memory recall with experienceRefs to revisit earlier daytime evidence. Never store
 passwords, codes, account identifiers, raw messages or screen contents.
@@ -81,6 +85,30 @@ def _page(db, night, after, budget):
     return dict(after=after, events=events, more=True)
 
 
+def _earlier_in_operation(db, night, page, budget):
+    """Recall only earlier pages in this waking period. Never move the coverage cursor."""
+    if not page['after']:
+        return []
+    keys = {'operation:' + row['operation'] for row in page['events']
+            if isinstance(row.get('operation'), str) and row['operation']}
+    if not keys:
+        return []
+    linked = []
+    for seq, body in db.execute(f'''SELECT seq,body FROM {experience.TABLE}
+            WHERE {experience.EPISODE_SQL} IN (SELECT value FROM json_each(?))
+            AND seq<=? AND json_extract(body,'$.at')>=? AND json_extract(body,'$.at')<?
+            ORDER BY seq DESC''', (experience.encode(sorted(keys)), page['after'], night['previousEnd'], night['start'])):
+        event = json.loads(body)
+        if not event.get('operation'):
+            continue
+        row = _event(seq, event)
+        cost = len(experience.encode(row).encode()) + 1
+        if cost <= budget:
+            linked.append(row)
+            budget -= cost
+    return list(reversed(linked))
+
+
 def _outcome(event):
     row = {k: deepcopy(event[k]) for k in ('operation','goalId','goalRevision','at','action',
            'target','confidence','observation','effect','changes','ordinal','physicalEffect',
@@ -109,8 +137,12 @@ def nova_context(world, worker=None, compute=None, *, since=None):
     g = (world.s.get('residentMind') or {}).get('novaGoal') or {}
     if not g.get('id') or not g.get('goal'):
         return None
-    summary = {k: deepcopy(g[k]) for k in ('id','revision','state','expectedEffect',
+    summary = {k: deepcopy(g[k]) for k in ('id','revision','state','expectedEffect','guidance','reason',
                'updated','inFlight','outcomes','measurements','sourceMessageIds') if k in g}
+    import resident_progress
+    progress = resident_progress.view(world.s.get('residentMind') or {})
+    if progress:
+        summary['method'] = progress['method']
     if g.get('originalIntent') and g['originalIntent']!=g['goal']:
         summary.update(originalIntent=g['originalIntent'],intentSource=g.get('intentSource'))
     summary.update(instruction=g['goal'], worker=worker or 'No current worker status observed',
@@ -147,7 +179,9 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
     cues = [str(row[k]) for row in page['events'] for k in ('target','action','intent','observedApp','measured','observation')
             if row.get(k)]
     query = ' '.join([*cues,saved.get('reflection') or '']).strip() or mind.get('focus','')
-    recalled = world.vault.relevant(query,capacity//8)
+    earlier = _earlier_in_operation(world.db, night, page, capacity//8)
+    recalled = world.vault.relevant(query, capacity//8,
+            evidence=[row['id'] for row in page['events'] + earlier])
     notes = [dict(vault.model_note(n), links=[edge['id'] for edge in n['links']]) for n in recalled]
     seen = {n['id'] for n in notes}
     skills = [n for n in world.vault.learning_skills(query) if n['id'] not in seen]
@@ -155,6 +189,11 @@ def context(world, metadata, capacity, *, nova_status=None, nova_compute=None):
                   residentMind={k:mind[k] for k in ('continuityNote', 'sharedStateVersions') if k in mind},
                   priorReview=deepcopy(saved), wakingThoughts={k:mind[k] for k in
                       ('focus', 'attentions', 'goals', 'reflection') if k in mind})
+    import procedural_memory
+    movements=procedural_memory.context(world.s,query,capacity//16)
+    if movements:result['proceduralMemory']=movements
+    if earlier:
+        result['earlierInOperation'] = earlier
     delegated = nova_context(world, nova_status, nova_compute, since=night['previousEnd'])
     if delegated:
         result['lastThingBeingWorkedOn'] = delegated
@@ -211,11 +250,13 @@ def trim(context):
     if delegated:
         context.pop('lastThingBeingWorkedOn')
         return True
+    if context.pop('earlierInOperation', None):
+        return True
     if len(rows) > 1:
         del rows[len(rows)//2:]
         history['more'] = True
         return True
-    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents'):
+    for key in ('notebook', 'learnedSkills', 'wakingThoughts', 'recalledEvents', 'proceduralMemory'):
         if context.get(key):
             if isinstance(context[key], list):
                 del context[key][len(context[key])//2:]

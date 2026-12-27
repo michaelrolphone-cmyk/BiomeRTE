@@ -97,6 +97,22 @@ def model_note(note, observation=None):
     if fields:
         result['experienceRefs'] = [f['id'] for f in fields]
         result['citationTypes'] = sorted({str(f.get('confidence') or f.get('kind') or 'unknown') for f in fields})
+        # A skill may cite competing approaches. Keep each reported finding
+        # tied to its own method, including failures and uncertain delivery.
+        if note.get('kind') == 'skill':
+            findings = {}
+            for f in fields:
+                if 'action' not in f or not ('confidence' in f or 'status' in f):
+                    continue
+                key = tuple((k,f[k]) for k in ('action','target','confidence','status','endpoint','goalOutcome')
+                            if k in f)
+                if key in findings:
+                    prior = findings[key]
+                    prior['citations'] = prior.get('citations', 1) + 1
+                else:
+                    findings[key] = dict(key, id=f['id'])
+            if findings:
+                result['sourceFindings'] = list(findings.values())
     # Latest per field, by observation time rather than note creation or insertion.
     latest = {}
     for row in sorted(fields, key=lambda f: (f['at'] if isinstance(f.get('at'),(float,int)) else 0, f['id'])):
@@ -116,6 +132,20 @@ def model_note(note, observation=None):
         if now is not None and now != prior['value']:
             result.setdefault('differsNow', {})[name] = now
     return result
+
+
+def related_notes(db, event_ids):
+    """Return current citations before historical graph links, scoped to local notes."""
+    if not event_ids:
+        return
+    rows = db.execute('''SELECT n.id,n.title,n.kind,p.writer,
+            max(EXISTS (SELECT 1 FROM json_each(p.refs) WHERE value=l.event_id)) AS cited
+        FROM json_each(?) src JOIN resident_experience_skill_links l ON l.event_id=src.value
+        JOIN vault_notes n ON n.id=l.note_id LEFT JOIN vault_provenance p ON p.note_id=n.id
+        WHERE n.archived=0 AND NOT EXISTS (SELECT 1 FROM app_guides a WHERE a.note_id=n.id)
+        GROUP BY n.id ORDER BY cited DESC,n.stamp DESC,n.id DESC''', (json.dumps(event_ids),))
+    for ident,title,kind,source,cited in rows:
+        yield ident,title,kind,source,bool(cited)
 
 
 class Vault:
@@ -538,7 +568,7 @@ class Vault:
             self._set('focus',focus)
         return result
 
-    def relevant(self,query,byte_budget=4096,*,kind=None):
+    def relevant(self,query,byte_budget=4096,*,kind=None,evidence=()):
         """Rank by topic before recency. This is a candidate page for token packing."""
         words=_tokens(query)
         # Search within the right namespace before ranking. App-only guidance
@@ -564,6 +594,11 @@ class Vault:
             if not kind:
                 for ident in json.loads(self._meta('focus') or '[]'):
                     if not self.db.execute('SELECT 1 FROM app_guides WHERE note_id=?',(ident,)).fetchone():
+                        yield ident
+                # The current wording of a general lesson may share no
+                # vocabulary with its original example. Revisit it by ID.
+                for ident,_,_,_,cited in related_notes(self.db,evidence):
+                    if cited:
                         yield ident
             for (ident,) in self.db.execute(sql,params):
                 yield ident

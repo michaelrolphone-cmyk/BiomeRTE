@@ -390,13 +390,43 @@ function expand(items,margin){
    b.z0=a.z0-margin;b.z1=a.z1+margin;
  }
 }
+// Pack the threaded preorder once. A leaf skips exactly one record and
+// an internal node skips its entire subtree. Preserve the original leaf
+// objects so contacts still read live geometry and apply in traversal order.
+function packedTree(root,size){
+ const nodes=[],data=new Float64Array((2*size-1)*8);
+ function visit(node){
+   const i=nodes.length*8;
+   nodes.push(node);
+   if(node.left){visit(node.left);visit(node.right);}
+   data[i+6]=node.order;data[i+7]=nodes.length*8;
+ }
+ visit(root);
+ return {nodes,data};
+}
+function refreshPacked(tree){
+ const {nodes,data}=tree;
+ for(let i=0,j=0;i<nodes.length;i++,j+=8){
+   const n=nodes[i];
+   data[j]=n.x0;data[j+1]=n.x1;data[j+2]=n.y0;
+   data[j+3]=n.y1;data[j+4]=n.z0;data[j+5]=n.z1;
+ }
+}
+function updateStreaming(o,edges){
+ update(o.triTree);
+ if(edges)update(o.edgeTree);
+ // Avoid packing tiny panels. Fixed body geometry reaches this path only
+ // on a sweep revision, never once per application of the constraints.
+ if(o.tris.length>=128)refreshPacked(o.triPack??=packedTree(o.triTree,o.tris.length));
+ if(edges&&o.edges.length>=128)refreshPacked(o.edgePack??=packedTree(o.edgeTree,o.edges.length));
+}
 function refitSurface(o,stream){
  refitPoints(o);refitFaces(o);refitEdges(o);
  if(!stream&&o.generation&&o.points.every(p=>covers(p.cover,p)))return;
  // Sorted copies preserve the original order used by capsule contact.
  o.triTree??=threaded(build(o.tris.slice()));o.edgeTree??=threaded(build(o.edges.slice()));
  if(stream){
-   update(o.triTree);update(o.edgeTree);
+   updateStreaming(o,true);
    return;
  }
  // Padding affects only search reuse. Exact swept bounds decide admission.
@@ -434,9 +464,27 @@ function scan(a,b,minOrder,list,report){
  }
  return true;
 }
+function scanPacked(a,tree,minOrder,report){
+ const {nodes,data}=tree,{x0,x1,y0,y1,z0,z1}=a,i=a.ids[0],j=a.ids[1];
+ for(let p=0;p<data.length;){
+   const next=data[p+7];
+   if(data[p+6]>minOrder&&x0<=data[p+1]&&data[p]<=x1&&y0<=data[p+3]&&data[p+2]<=y1&&z0<=data[p+5]&&data[p+4]<=z1){
+     if(next!==p+8){p+=8;continue;}
+     const b=nodes[p/8],f=b.ids;
+     if(a.owner!==b.owner||i!==f[0]&&i!==f[1]&&i!==f[2]&&(j===undefined||j!==f[0]&&j!==f[1]))contact(a,b,report);
+   }
+   p=next;
+ }
+}
 function collect(a,b,edges,list,report){
- for(const p of a.points)if(!scan(p,b.triTree,-1,list,report))return false;
- if(edges)for(const e of a.edges)if(!scan(e,b.edgeTree,a===b?e.order:-1,list,report))return false;
+ if(!list&&b.triPack){
+   for(const p of a.points)scanPacked(p,b.triPack,-1,report);
+ }else for(const p of a.points)if(!scan(p,b.triTree,-1,list,report))return false;
+ if(edges){
+   if(!list&&b.edgePack){
+     for(const e of a.edges)scanPacked(e,b.edgePack,a===b?e.order:-1,report);
+   }else for(const e of a.edges)if(!scan(e,b.edgeTree,a===b?e.order:-1,list,report))return false;
+ }
  return true;
 }
 function pairs(a,b,edges,report){
@@ -452,7 +500,7 @@ function pairs(a,b,edges,report){
    list.stream=!collect(a,b,edges,list,report);
  }
  if(list.stream){
-   update(b.triTree);if(edges)update(b.edgeTree);
+   updateStreaming(b,edges);
    return collect(a,b,edges,null,report);
  }
  const data=list.pairs;
@@ -540,10 +588,10 @@ function againstCapsule(item,bounds){
 // native order preserves Gauss-Seidel updates (also for coincident edges).
 // Refit faces before the first capsule and edges after its face corrections,
 // exactly as for the dense traversal. No exact capsule bound survives a solver sweep.
-function candidates(o,kind,bounds){
+function candidates(o,kind,bounds,dense){
  const items=o[kind],list=o.candidates??=[];
  list.length=0;
- if(items.length<128){
+ if(dense||items.length<128){
    for(const item of items)if(againstCapsule(item,bounds))list.push(item);
  }else{
    let node=kind==='tris'?o.triTree:o.edgeTree;
@@ -587,27 +635,32 @@ function capsulePrimitives(shape){
 export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false){
  const report=diagnostics(dt);report.collectOnly=collectOnly;report.witnesses=[];
  report.workBoundJ=0;
+ // With a single segment, refitting every internal node costs at
+ // least one full tree walk before the first query. Test the same
+ // swept leaves once, already in projection order. Still build the
+ // tree on first use: that fixes subsequent self-contact ordering.
+ const dense=shapes.length===1;
  let o,edgesReady=false;
  for(const shape of shapes){
    if(!shape.segment)continue;
    if(!o){
      o=topology(m,inv);refitPoints(o);refitFaces(o);
-     if(o.tris.length>=128){o.triTree??=threaded(build(o.tris.slice()));update(o.triTree);}
+     if(o.tris.length>=128){o.triTree??=threaded(build(o.tris.slice()));if(!dense)update(o.triTree);}
    }
    const {a,b,oldA,oldB,r}=shape.segment,previous=report.normalImpulseNs;
    const {body,point,end,edge}=capsulePrimitives(shape);
    body.m.p[0]=a;body.m.p[1]=b;body.m.prev[0]=oldA;body.m.prev[1]=oldB;
    body.m.id=shape.id;body.m.kinematicSurface=collectOnly;body.r=r;body.mu=o.mu;
    const sphere=a.equals(b)&&oldA.equals(oldB);
-   for(const tri of candidates(o,'tris',shape.bounds)){
+   for(const tri of candidates(o,'tris',shape.bounds,dense)){
      if(sphere||touchesEndpoint(m,tri.ids,a,oldA,r+o.r+tol))contact(point,tri,report,touch);
      if(!sphere&&touchesEndpoint(m,tri.ids,b,oldB,r+o.r+tol))contact(end,tri,report,touch);
    }
    if(!sphere&&!edgesReady){
      refitEdges(o);edgesReady=true;
-     if(o.edges.length>=128){o.edgeTree??=threaded(build(o.edges.slice()));update(o.edgeTree);}
+     if(o.edges.length>=128){o.edgeTree??=threaded(build(o.edges.slice()));if(!dense)update(o.edgeTree);}
    }
-   if(!sphere)for(const e of candidates(o,'edges',shape.bounds))contact(edge,e,report,touch);
+   if(!sphere)for(const e of candidates(o,'edges',shape.bounds,dense))contact(edge,e,report,touch);
    // An axis point moves at most as fast as the faster endpoint.
    // Bound the magnitude of total impulse by the Coulomb cone.
    const speed=Math.max(a.distanceTo(oldA),b.distanceTo(oldB))/dt;

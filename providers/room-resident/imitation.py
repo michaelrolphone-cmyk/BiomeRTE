@@ -4,6 +4,7 @@ import math
 import re
 from collections import Counter
 import motor_net as nn
+from performance import AXES
 from room_style import CHANNELS, LIP_FIELDS, SIGNED
 
 ZERO=[0.]*nn.SENSORS
@@ -33,6 +34,10 @@ def hand_key(raw):
 
 def controls(obs):
     f=obs.get('face',{})
+    # Vision uses independent axes normalized to the enclosing image. The
+    # worker has already applied the face-box ratio, not the pixel aspect.
+    if obs.get('box') and obs.get('aspect'):
+        f={k:[[x,y*obs['aspect']] for x,y in region] for k,region in f.items()}
     out={}
     if f.get('outer') and f.get('inner'):
         x,y,w,h=bounds(f['outer'])
@@ -56,7 +61,8 @@ def controls(obs):
         out['blink'+s]=(.21-aperture)/.14
         out['wide'+s]=(aperture-.36)/.21
         out['squint'+s]=(.31-aperture)/.18
-        out['cheekRaise'+s]=max(0,out.get('smile'+s,0))*.55
+        if 'smile'+s in out:
+            out['cheekRaise'+s]=max(0,out['smile'+s])*.55
         if f.get('brow'+s):
             rise=(bounds(f['brow'+s])[1]-y)/w
             out['browUp'+s]=(rise-.55)/.32
@@ -67,8 +73,10 @@ def controls(obs):
             out['offset'+s+'Y']=(v-y-h*.5)/(.5*h)
     if obs.get('angles'):
         pitch,yaw,roll=obs['angles']
-        for name,v in zip(('pitch','yaw','roll'),(pitch,yaw,roll)):
-            out['head_'+name]=clip(v,-1,1)
+        for axis,(name,v) in enumerate(zip(('pitch','yaw','roll'),(pitch,yaw,roll))):
+            if type(v) in (float,int) and math.isfinite(v):
+                _,lo,hi=AXES['Head'][axis]
+                out['head_'+name]=clip(v,math.radians(lo),math.radians(hi))
     for s,raw in obs.get('hands',{}).items():
         pts={hand_key(k):(x,y*obs.get('aspect',1))
              for k,(x,y) in raw.items()}
@@ -81,12 +89,13 @@ def controls(obs):
                 if min(u,v)<.004:continue
                 bend=math.degrees(math.acos(clip((math.dist(a,c)**2-u*u-v*v)/(2*u*v),-1,1)))
                 key=f'{d}{s}.{i-int(d=="Thumb")}'
-                out[key]=bend/LIMITS[key]
+                out[key]=min(bend,AXES[d+s][i-int(d=='Thumb')][2])/LIMITS[key]
             wrist=pts.get('wrist')
             if d!='Thumb' and wrist and 'middlemcp' in pts and chain[1] in pts:
                 def direction(p):return math.atan2(p[1]-wrist[1],p[0]-wrist[0])
                 diff=direction(pts[chain[1]])-direction(pts['middlemcp'])
-                out[f'{d}{s}.3']=math.sin(diff)*2*(1 if s=='L' else -1)
+                _,lo,hi=AXES[d+s][3]
+                out[f'{d}{s}.3']=clip(math.sin(diff)*2*(1 if s=='L' else -1),lo/22,hi/22)
     return {k:round(clip(v,-1 if k in SIGNED or k.startswith('head_') or k.endswith('.3') else 0),4)
             for k,v in out.items() if k in LIMITS and math.isfinite(v)}
 
@@ -151,7 +160,58 @@ def infer(skill,p,sensors):
             for k,v in zip(model['keys'],nn.predict(model['net'],p,sensors))}
 
 
-def decorate(book,changes,frames,lines,source,name,scenes):
+def _fit_columns(frames,keys,qualities,oldkeys,previous,*,views=1,sensors=None):
+    """Fit output columns on their own visible rows with a common RBF basis.
+
+    A sparse landmark is not a measurement of zero. Existing unsupported
+    columns (including their sensor coefficients) survive a different view.
+    """
+    before=nn.decode(previous['weights'],len(oldkeys)) if previous else []
+    width=previous['width'] if previous else max(12,min(48,round(len(frames)*.78)))
+    channels=list(dict.fromkeys(oldkeys+keys))
+    weights=[list(row)+[0.]*(len(channels)-len(oldkeys)) for row in before] if previous else [
+        [0.]*len(channels) for _ in range(width+nn.SENSORS)]
+    groups={}
+    for k in keys:
+        mask=tuple((i,q.get(k,1.)) for i,((p,f),q) in enumerate(zip(frames,qualities)) if k in f)
+        groups.setdefault((k in oldkeys,mask),[]).append(k)
+    for (known,mask),names in groups.items():
+        idx=[channels.index(k) for k in names]
+        prior=None
+        if known:
+            prior=dict(width=width,size=len(idx),weights=nn.encode([[row[j] for j in idx] for row in before]))
+        rows=[]
+        for i,confidence in mask:
+            p,values=frames[i]
+            target=[values[k] for k in names]
+            if prior and views>1:
+                target=[a+(b-a)/min(8,views) for a,b in zip(nn.predict(prior,p,ZERO),target)]
+            rows.append([p,sensors[i] if sensors else ZERO,target,confidence])
+        fitted=nn.train(rows,prior,width=width)
+        for row,estimates in zip(weights,nn.decode(fitted['weights'],len(names))):
+            for j,v in zip(idx,estimates):
+                row[j]=v
+    return channels,dict(width=width,size=len(channels),weights=nn.encode(weights))
+
+
+def _masked_detail(frames,keys,qualities,old,views):
+    previous=(old or {}).get('anchor') or (old or {}).get('net')
+    oldkeys=(old or {}).get('keys',[])
+    channels,anchor=_fit_columns(frames,keys,qualities,oldkeys,previous,views=views)
+    net=anchor
+    if old and old.get('practices'):
+        # New vision changes the reference, not the already learned residual.
+        weights=[list(a) for a in nn.decode(anchor['weights'],len(channels))]
+        before=nn.decode(previous['weights'],len(oldkeys))
+        practiced=nn.decode(old['net']['weights'],len(oldkeys))
+        for row,a,b in zip(weights,practiced,before):
+            for j in range(len(oldkeys)):
+                row[j]+=a[j]-b[j]
+        net=dict(anchor,weights=nn.encode(weights))
+    return dict(old or {},keys=channels,anchor=anchor,net=net)
+
+
+def decorate(book,changes,frames,lines,source,name,scenes,qualities=None):
     """Train independent detail tracks, also synchronized with whole sequences."""
     if not frames:return
     span=frames[-1][0]-frames[0][0]
@@ -161,14 +221,16 @@ def decorate(book,changes,frames,lines,source,name,scenes):
     for field in {k for v in scenes for k in v}:
         values=[v[field] for v in scenes if field in v]
         scene[field]=max(values,key=values.count)
-    keys=sorted(k for k,n in Counter(k for t,f in frames for k in f).items() if n>=max(4,len(frames)*.55))
-    samples=[]
-    for t,f in frames:
-        if keys and sum(k in f for k in keys)>=.8*len(keys):
-            samples.append([(t-frames[0][0])/span,ZERO,[f.get(k,0) for k in keys],1.])
-    if len(samples)<6 or samples[0][0]>.2 or samples[-1][0]<.8:
-        samples=[]
-    if samples and any(max(abs(v) for v in row[2])>.18 for row in samples):
+    frames=[((t-frames[0][0])/span,f) for t,f in frames]
+    qualities=qualities or [{} for _ in frames]
+    support={}
+    for k in sorted({k for p,f in frames for k in f}):
+        phases=[p for p,f in frames if k in f]
+        if (len(phases)>=max(6,len(frames)*.45) and phases[0]<=.2 and phases[-1]>=.8
+                and max(b-a for a,b in zip(phases,phases[1:]))<=.3):
+            support[k]=len(phases)
+    keys=list(support)
+    if any(abs(f[k])>.18 for p,f in frames for k in keys if k in f):
         kind='expression' if any(k in FACE for k in keys) else 'gesture'
         candidates=[]
         for k,skill in book.items():
@@ -176,10 +238,12 @@ def decorate(book,changes,frames,lines,source,name,scenes):
             shared=set(keys)&set(skill['detail']['keys'])
             if len(shared)<len(keys)*.65:continue
             errors=[]
-            for p,_,target,_ in samples:
-                predicted=infer(skill,p,ZERO)
-                errors.append(max(abs(predicted[x]-v) for x,v in zip(keys,target) if x in shared))
-            if sum(errors)/len(errors)<.22:candidates.append((sum(errors),k))
+            for p,target in frames:
+                if shared.isdisjoint(target):continue
+                detail=skill['detail']
+                predicted=dict(zip(detail['keys'],nn.predict(detail.get('anchor') or detail['net'],p,ZERO)))
+                errors.append(max(abs(predicted[x]-target[x]) for x in shared.intersection(target)))
+            if sum(errors)/len(errors)<.22:candidates.append((sum(errors)/len(errors),k))
         key=min(candidates)[1] if candidates else None
         if key:
             skill=dict(book[key])
@@ -193,45 +257,35 @@ def decorate(book,changes,frames,lines,source,name,scenes):
             while key in book or key in changes:
                 j+=1
                 key=base+'_'+str(j)
-            # A close-up provides no torso evidence. Hold a neutral stance.
+            # Backward-compatible shape. Native playback ignores the dummy body.
             neutral=[0.,0.,0.,1.]*17+[0.,.837,0.]
             net=nn.train([[i/23,ZERO,neutral,1.] for i in range(24)])
             skill=dict(nets={'body':net},anchor={'body':net},runs=0,retries=0,cost=2.1)
             meta=dict(kind=kind,views=1,sources=[source],labels=[name] if name else [],seconds=round(max(3.,span),2))
+        meta.update(bodyChannels=[],bodyPrior='neutral compatibility placeholder')
         skill.update(observed=meta,version=skill.get('version',0)+1)
         changes[key]=skill
     for key,skill in changes.items():
         meta=skill['observed']
         if scene:meta['context']=scene
         if score is not None:meta['popularity']=max(score,meta.get('popularity',0))
-        if not samples or meta['kind'] in ('move','pose') and span>=4.5 and meta['seconds']<span*.9:continue
+        if not keys or meta['kind'] in ('move','pose') and span>=4.5 and meta['seconds']<span*.9:continue
         old=skill.get('detail')
-        if old and old['keys']!=keys and (skill.get('runs') or len(keys)<len(old['keys'])):continue
-        prev=old['net'] if old and old['keys']==keys else None
-        if prev:
-            for p,z,target,_ in samples:
-                previous=nn.predict(prev,p,z)
-                for j,v in enumerate(previous):
-                    target[j]=v+(target[j]-v)/min(8,meta['views'])
-        net=nn.train(samples,prev)
-        detail=dict(keys=keys,net=net,anchor=net)
-        if prev and old.get('practices'):
-            detail.update(practices=old['practices'],loss=old['loss'])
-        skill['detail']=detail
+        skill['detail']=_masked_detail(frames,keys,qualities,old,meta['views'])
+        meta['detailSupport']=support
 
 
 def feedback(m,skill,measured,phase,quality):
     if 'detail' not in skill or not isinstance(measured,dict):return
     predicted=infer(skill,phase,m['sensors'])
     anchor=nn.predict(skill['detail']['anchor'],phase,ZERO)
-    target=[]
+    target={}
     losses=[]
     for k,goal in zip(skill['detail']['keys'],anchor):
         v=measured.get(k)
         if type(v) in (float,int) and abs(v)<=1.01:
             losses.append((v-goal)**2)
-            target.append(predicted[k]+.4*clip(goal-v,-.25,.25))
-        else:target.append(predicted[k])
+            target[k]=predicted[k]+.4*clip(goal-v,-.25,.25)
     if losses:
         rows=m.setdefault('controlRows',{})
         rows[str(int(phase*64))]=[phase,m['sensors'],target,quality]
@@ -239,16 +293,24 @@ def feedback(m,skill,measured,phase,quality):
 
 
 def refine(m,skill):
-    rows=list(m.get('controlRows',{}).values())
+    # Pre-mask in-flight rows cannot distinguish measured and copied values.
+    rows=sorted((r for r in m.get('controlRows',{}).values() if isinstance(r[2],dict)),key=lambda r:r[0])
     if len(rows)<10 or rows[0][0]>.15 or rows[-1][0]<.85:return
     d=skill['detail']
     loss=sum(m['controlLoss'])/len(m['controlLoss'])
     if loss>d.get('loss',1)*1.2+.002:return
-    net=nn.train(rows,d['net'])
+    support={}
+    for k in d['keys']:
+        phases=[p for p,_,target,_ in rows if k in target]
+        if len(phases)>=10 and phases[0]<=.15 and phases[-1]>=.85:support[k]=len(phases)
+    if not support:return
+    _,net=_fit_columns([(p,target) for p,_,target,_ in rows],list(support),
+                       [dict.fromkeys(target,q) for _,_,target,q in rows],d['keys'],d['net'],
+                       sensors=[s for _,s,_,_ in rows])
     for i in range(30):
         a,b=[nn.predict(n,i/29,ZERO) for n in (net,d['anchor'])]
         if max(abs(x-y) for x,y in zip(a,b))>.26:return
-    skill['detail']=dict(d,net=net,loss=round(loss,6),practices=d.get('practices',0)+1)
+    skill['detail']=dict(d,net=net,loss=round(loss,6),practices=d.get('practices',0)+1,practiceSupport=support)
 
 
 def remember(s,source,scenes,lines,name):

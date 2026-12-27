@@ -26,7 +26,7 @@ ROOM_EFFECTS={
     'remove_textile':('Detach the fitting of a held article.','The physical piece and its seams remain intact.'),
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
     'think':('Consider or reflect without a physical operation.','No physical action or delivery claimed.'),
-    'context_lookup':('Read a detailLookup reference or next page, message:<id>, continuity:<id>, intention:<id>, request:<id>, memory:<id>, experience:<id>, operation:<id> or catalog:message:<afterId>/catalog:memory:<afterId> (start at 0, use nextAfter for more).','Returns the actual original local record; no external action.'),
+    'context_lookup':('Search movements with the prefix "motion:" followed by a description. For other local history, use an exact reference. Copy detailLookup or next. Start with catalog:message:0 or catalog:memory:0. For an existing ID, join its kind (message, memory, continuity, intention, request, experience or operation), a colon and the exact ID.','Returns the actual original local record; no external action.'),
     'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
     'review_progress':('Compare intended outcomes with actual effects and consider alternatives.','An advisory critical assessment is shared with other thoughts; no physical action or approval is needed.'),
     'sleep':('Rest while lying down.','Energy and clock change.'),
@@ -53,7 +53,7 @@ ROOM_EFFECTS={
     'express':('Change facial expression or specified face channels only.','Expression/face channels change; no other action occurs.'),
     'apply':('Apply the selected makeup or custom layer.','Makeup layer/appearance changes.'),
     'remove':('Remove makeup.','Makeup appearance changes.'),
-    'learned_motion':('Use an explicitly learned native fitted motion model in the present body pose. It evaluates its weights using actual measured sensory state, not a recorded movement script.','Measured applied controls, current sensory domain, physical constraints and resulting effect.'),
+    'learned_motion':('Try an observed or personally fitted movement in the present body pose. Its weights use measured sensory state. A visual estimate can be partial. Check actual effects.','Measured applied controls, current sensory domain, physical constraints and resulting effect.'),
     'pose':('Named performance or custom direct articulation of any native joint axis in the current posture. Custom preserves untouched axes and respects physical contact; no forced stand or phone release.','Measured actual body geometry, admitted joint controls and contact constraints.'),
     'dance':('Perform the selected learned or built-in dance.','Motion plays and completion is reported.'),
     'practice':('Perform and practice the selected pose.','Pose and practice result.'),
@@ -141,7 +141,11 @@ def schema(available,observation):
             phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed file in mediaCatalog.syncedFiles (table rows follow columns if compacted). Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
-        elif action in ('media_status','context_lookup'):
+        elif action=='context_lookup':
+            add(action, fields={'target':dict(type='string', pattern='^[a-z]+:[^<>]+$',
+                description='Exact local record reference or catalog:message:0 or catalog:memory:0. Use real IDs only.')},
+                required=['target'])
+        elif action=='media_status':
             add(action,(),dynamic_target=True)
         elif action=='room_message':
             fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
@@ -155,6 +159,9 @@ def schema(available,observation):
             add(action)
         elif action=='review_experience':
             add(action,(),{'reflection':{'type':'string','description':'Evidence-based conclusion, or why the current evidence does not support a reusable lesson yet.'},
+                           'combineMotion':obj({'label':STR,'bodySkill':STR,'detailSkill':STR},
+                                               ['label','bodySkill','detailSkill']),
+                           'nameMotion':obj({'skill':STR,'label':STR},['skill','label']),
                            'learnMotion':obj({'label':STR,'operationIds':{'type':'array','minItems':1,'items':STR}},['label','operationIds'])},['reflection'])
         elif action=='review_progress':
             add(action,(),{'reflection':{'type':'string','description':'Candid assessment of intended outcome versus observed effects, whether the approach is useful, and any alternative worth considering. It is advice, not an instruction.'}},['reflection'])

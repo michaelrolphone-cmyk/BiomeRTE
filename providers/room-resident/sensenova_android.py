@@ -218,14 +218,50 @@ def inventory(ui,goal):
                 meaning="Package words matching the goal. Installer entries are not installation evidence. A name miss is inconclusive.")
 
 
+def _grounding_history(episode_context):
+    """Retain previous effects without presenting old hit points as visible geometry."""
+    if not episode_context:
+        return None
+    history = {k:episode_context[k] for k in ("guidance",) if k in episode_context}
+    history["steps"] = []
+    for step in episode_context.get("steps", ()):
+        item = {k:step[k] for k in ("status","executed","effect","target") if k in step}
+        action = step.get("action")
+        if isinstance(action, str):
+            item["action"] = action
+        elif isinstance(action, dict):  # Manual episodes carry a nested operation.
+            item.update({k:action[k] for k in ("action","target") if k in action})
+        if "observedEffect" in step:
+            item["observedEffect"] = step["observedEffect"]
+        history["steps"].append(item)
+    return history
+
+
 def payload(snapshot,question,kind="bbox"):
     # Only the actual Android screen, current package, compact controls and
     # causal manual effect; never 3D Room, conversations, or resident memory.
     ui=snapshot["ui"];body,_=sp.build_request({"android":ui},question,"bbox" if kind=="bbox" else "verify",images={"android":snapshot["frame"]})
-    controls=[{k:n[k] for k in ("label","hint","bounds","x","y","clickable","editable","focused","selected","checked") if k in n} for n in ui.get("nodes",[])]
-    body["state"]={"observedViews":body["state"]["observedViews"],"android":{"package":ui.get("package"),"view":ui["view"],"controls":controls},
-                   "goalEpisode":snapshot.get("goalEpisode"),"phoneAccess":snapshot["meta"].get("phoneAccess")}
-    if snapshot.get("inventory"):body["state"]["android"]["inventory"]=snapshot["inventory"]
+    # The native box head predicts normalized fractions. Give it one frame,
+    # one unit system and no obsolete points to mistake for current targets.
+    # Action selection still sees the full episode, including earlier misses.
+    controls=body["state"]["android"]["controls"]
+    history=snapshot.get("goalEpisode")
+    for index,node in enumerate(controls):
+        node["index"]=index
+        if kind=="bbox":
+            for key in ("x","y"):
+                if key in node:node[key]=node[key]/1000
+            if "bounds" in node:node["bounds"]=[v/1000 for v in node["bounds"]]
+    units="0–1" if kind=="bbox" else "0–1000"
+    android=dict(package=ui.get("package"),view=ui["view"],controls=controls,
+                 screenSize=snapshot["meta"].get("screenSize"),
+                 coordinates=f"Full screenshot, {units} per axis from top left. x right, y down. Bounds are left, top, right, bottom.")
+    if kind=="bbox":
+        history=_grounding_history(history)
+    elif snapshot.get("inventory"):
+        android["inventory"]=snapshot["inventory"]
+    body["state"]={"observedViews":body["state"]["observedViews"],"android":android,
+                   "goalEpisode":history,"phoneAccess":snapshot["meta"].get("phoneAccess")}
     return body
 
 
@@ -243,6 +279,7 @@ def choose(provider,snapshot,question,values,stages):
 
 
 def ground(provider,snapshot,question,swipe,stages):
+    question+=" Locate the visible target region in this full image. The center of the normalized box determines the contact point."
     body=payload(snapshot,question)
     if swipe:
         body["questions"]={"start":{"type":"box","instructions":question+" Ground the exact START point of this swipe."},
@@ -256,6 +293,29 @@ def ground(provider,snapshot,question,swipe,stages):
         a=sp.interpret_response(result,"bbox",{});data=a["center1000"];boxes=[a]
     stages.append(dict(kind="bbox",boxes=boxes,providerMetrics=result.get("providerMetrics"),transportMetrics=result.get("transportMetrics")))
     return data
+
+
+def _visual_mapping(meta, data, stage):
+    """A projection for comparison with native evidence, never a hit receipt."""
+    size = meta.get("screenSize")
+    boxes = stage.get("boxes", ())
+    result = dict(source="model-box" if boxes else "measured-control", points=[],
+                  **{k:meta[k] for k in ("screenSize","screenSHA256","view","observedAt") if k in meta})
+    transport = stage.get("transportMetrics") or {}
+    for key in ("requestId","decisionTraceId"):
+        if isinstance(transport.get(key), str) and re.fullmatch("[a-f0-9]{32}", transport[key]):
+            result[key] = transport[key]
+    for i, suffix in enumerate(("", "2") if "x2" in data else ("",)):
+        xy = [data["x"+suffix], data["y"+suffix]]
+        point = dict(center1000=xy)
+        if size:
+            point["projectedPixel"] = list(interaction._pixels(xy, size))
+        if boxes:
+            point["box01"] = boxes[i]["box"]
+            if "confidence" in boxes[i]:
+                point["confidence"] = boxes[i]["confidence"]
+        result["points"].append(point)
+    return result
 
 
 def safe_operation(ui,target,data):
@@ -318,6 +378,7 @@ def select(provider,snapshot,goal):
            "This worker cannot purchase, log in, post or message. " if resident else
            "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
     question=(prefix+". Select the next genuinely available Android action from this actual screen. "+scope+
+              "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
               "Choose completion only when the visible effect supports the entire goal.")
     entry=choose(provider,snapshot,question,options(ui),stages);verb=entry["verb"]
     if verb in ("none","done"):return dict(target=verb),stages
@@ -345,6 +406,7 @@ def select(provider,snapshot,goal):
                     reason=str(exc)),stages
     selected=dict(target=verb,input=data,view=ui["view"],control=binding,visual=bool(verb in pc.TOUCH and index<0))
     if verb in pc.TOUCH:
+        selected["visualMapping"]=_visual_mapping(snapshot["meta"],data,stages[-1])
         boxes=[b["box"] for b in stages[-1].get("boxes",[])] if selected["visual"] else []
         proof=interaction.create(ui,snapshot["frame"],verb,data,boxes,binding)
         if proof:selected["interactionProof"]=proof
@@ -419,7 +481,7 @@ def admit_room(service,key,operation,snapshot,stages,now):
     if motor.geometry(motor.facts(world,now))!=motor.geometry(room["facts"]):
         raise ValueError("Physical scene changed during the selected operation")
     available=world.choices(now,room_only=True)
-    if operation["action"] not in available or (available[operation["action"]] and operation.get("target") not in available[operation["action"]]):
+    if not motor.procedural_memory.offered(world.s,available,operation):
         raise ValueError("Selected native physical action is no longer available")
     import resident_interface
     motor.write(world,dict(id=key,sessionId=row["sessionId"],command=row["command"],status="dispatching",

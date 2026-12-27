@@ -58,8 +58,9 @@ for(let i=0;i<frames;i++){
  quiet=sheet.quiet(origin)?quiet+1:0;
  if(quiet===12)settledAtS??=(i+1)*H;
 }
+const coldMs=times[0],warm=times.slice(1).sort((a,b)=>a-b);
 times.sort((a,b)=>a-b);
-console.log(JSON.stringify({model:sheet.mesh?'shared':'legacy',pull,frames,simulatedS:frames*H,
+console.log(JSON.stringify({coldMs,warmMs:[.5,.95,.99,1].map(q=>warm[Math.ceil(q*warm.length)-1]),p99Ms:times[Math.ceil(.99*frames)-1],model:sheet.mesh?'shared':'legacy',pull,frames,simulatedS:frames*H,
  vertices:m.p.length,triangles:m.faces.length,kg:mass(m),contacts:[...seen],
  placement:sheet.placement??null,initial,final:energy(),peakAxialExtension,peakBendingJ,
  peakVertexOverlapM,positiveJ,unresolvedJ:sheet.mesh?unresolvedJ:null,settledAtS,substeps,retries,

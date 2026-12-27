@@ -79,7 +79,7 @@ class RoomTransport(unittest.TestCase):
         self.assertEqual(cmd['target'],'compose')
         self.assertIsNone(w.handset(ui,self.now+3)['command'])
 
-    def test_resident_coordinate_tap_survives_changed_layout(self):
+    def test_resident_coordinate_tap_checks_layout_and_accepts_only_matching_controls(self):
         w=self.w
         before=dict(view='a'*64,device='play',apps=['org.example.reader'],package='org.example.reader',internet=True,
                     nodes=[dict(label='Open',clickable=True,x=300,y=500,bounds=[200,400,400,600])])
@@ -87,9 +87,19 @@ class RoomTransport(unittest.TestCase):
         decision=dict(action='phone',target='tap',input=dict(x=321,y=498),view=before['view'])
         after=dict(before,view='b'*64,nodes=[dict(label='Next',clickable=True,x=600,y=700,bounds=[500,600,700,800])])
         w.handset(after,self.now+.1)
-        self.assertEqual(android.decision_view(before,w.device.current(self.now+.1),decision,resident=True),after['view'])
-        uid=w.begin(decision,self.now+.1,resident=True)
-        newer=dict(after,view='c'*64,nodes=[])
+        # A changed target invalidates the old coordinates. Exercise the actual
+        # normalized device snapshots, including sensitivity and surface fields.
+        w.handset(before,self.now+.2)
+        original=w.device.current(self.now+.2)
+        w.handset(after,self.now+.3)
+        with self.assertRaises(ValueError):
+            android.decision_view(original,w.device.current(self.now+.3),decision,resident=True)
+        self.assertIsNone(w.s.get('activity'))
+        newer=dict(before,view='c'*64)
+        w.handset(newer,self.now+.4)
+        decision['view']=android.decision_view(original,w.device.current(self.now+.4),decision,resident=True)
+        self.assertEqual(decision['view'],newer['view'])
+        uid=w.begin(decision,self.now+.4,resident=True)
         cmd=w.handset(newer,self.now+1)['command']
         self.assertEqual(cmd['id'],uid)
         self.assertEqual(cmd['input'],decision['input'])
