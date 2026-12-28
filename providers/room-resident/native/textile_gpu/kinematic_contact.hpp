@@ -83,7 +83,9 @@ HD static void projectKinematicCapsules(CapsuleScene s){
      if(overlap(primitiveBounds(s,e,2),shape.bounds))capsulePair(s,shape,e,2,shape.a,shape.oldA,report);
    }
    double speed=maxd(sqrt((shape.a-shape.oldA).sq()),sqrt((shape.b-shape.oldB).sq()))/s.dt;
-   report.workBoundJ+=(report.normalImpulseNs-before)*hypot(1,s.muS)*speed;
+   // Use the binary64 device overload; an integer literal selects the
+   // host-only mixed-type std::hypot overload under nvcc.
+   report.workBoundJ+=(report.normalImpulseNs-before)*hypot(1.0,s.muS)*speed;
  }
  s.result->force+=report.normalImpulseNs/s.dt;
  s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
