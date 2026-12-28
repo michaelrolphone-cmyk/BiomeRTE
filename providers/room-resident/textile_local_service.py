@@ -31,7 +31,7 @@ class LocalPhysicalSessions:
         self.memory_bytes=memory_bytes
         self.enabled=enabled;self.devices=devices;self.latest=None
         self.lock=threading.RLock()
-        self.session=self.key=None
+        self.session=self.key=None;self.pending_timing=None
         self.closed=False
 
     def payload_limit(self):
@@ -40,12 +40,12 @@ class LocalPhysicalSessions:
         if type(memory) is not int or memory<=0:raise SessionUnavailable('Exact colocated memory reservation unavailable')
         return memory//4
 
-    def observed(self,mode,reason=None,numerical=None):
-        self.latest=dict(mode=mode,observedAt=time.time(),reason=reason,numerical=numerical)
+    def observed(self,mode,reason=None,numerical=None,**details):
+        self.latest=dict(mode=mode,observedAt=time.time(),reason=reason,numerical=numerical,**details)
 
     def _close(self):
         if self.session:self.session.close()
-        self.session=self.key=None
+        self.session=self.key=None;self.pending_timing=None
 
     def close(self):
         self.closed=True
@@ -65,17 +65,20 @@ class LocalPhysicalSessions:
                     return {"mode":"closed"}
                 if not valid(q):raise SessionUnavailable("Physical owner superseded")
                 if kind=="local-physical-propose":
+                    started=time.perf_counter();setup_ms=0;fresh="asset" in q
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
                             raise ValueError("Invalid colocated physical asset")
                         self._close()
                         self.session=self.opener(q["asset"],q["previousBodyFrame"])
-                        self.key=key
+                        self.key=key;setup_ms=(time.perf_counter()-started)*1000
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     if self.session.body_frame!=q.get("previousBodyFrame") or ("asset" not in q and self.session.state_hash!=q.get("previousHash")):
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
+                    proposal_started=time.perf_counter()
                     result=self.session.propose_local(q["input"])
+                    proposal_ms=(time.perf_counter()-proposal_started)*1000
                     r=result["receipt"];proof=r.get("localNumerical") or {}
                     cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
                     full=proof.get("nativeCrossClockCandidates")==1 if cross else proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("portableIntervals") if proof.get("device")=="portable" else proof.get("deviceIntervals")
@@ -87,7 +90,9 @@ class LocalPhysicalSessions:
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","portableIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
-                    self.observed("candidate",numerical=proof)
+                    self.pending_timing=dict(started=started,setupMs=setup_ms,proposalMs=proposal_ms,warm=not fresh,
+                                             acceptedSeconds=r.get("acceptedSeconds"),device=proof.get("device"))
+                    self.observed("candidate",numerical=proof,timing={k:v for k,v in self.pending_timing.items() if k!="started"})
                     # The coordinator verified the reconstructed checkpoint.
                     # The renderer needs the checked checkpoint only once.
                     proof_receipt={k:v for k,v in r.items() if k not in ("stateDelta","checkpoint")}
@@ -96,7 +101,12 @@ class LocalPhysicalSessions:
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
                     if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff")
-                    self.observed("device-accepted" if result["accepted"] else "candidate-rejected",numerical=result.get("numerical"))
+                    timing=self.pending_timing;self.pending_timing=None
+                    if timing:
+                        timing=dict(timing);timing["rendererEndpointAndCommitWallMs"]=(time.perf_counter()-timing.pop("started"))*1000
+                        # Rejected candidates advance no accepted time.
+                        if not result["accepted"]:timing["acceptedSeconds"]=0
+                    self.observed("device-accepted" if result["accepted"] else "candidate-rejected",numerical=result.get("numerical"),timing=timing)
                     return {"mode":"local-physical-finished","session":key,**result}
                 raise ValueError("Unknown colocated physical operation")
             except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
