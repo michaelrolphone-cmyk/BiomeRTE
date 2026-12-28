@@ -50,6 +50,70 @@ HD static void legacySweep(Scene s,Vec* faces,double* hinges,bool reverse){
  for(U i=0;i<s.f;i++)legacyMembrane(s,reverse?s.f-1-i:i,faces);
  for(U i=0;i<s.h;i++)legacyHinge(s,reverse?s.h-1-i:i,hinges);
 }
+struct LegacySchedule {const U* faceOrder;const U* faceOffsets;const U* hingeOrder;const U* hingeOffsets;U faceLevels,hingeLevels;};
 #ifdef __CUDACC__
+__global__ void kLegacyLayerSweep(Scene s,Vec* faces,double* hinges,LegacySchedule plan){
+ U lane=threadIdx.x;
+ for(U level=0;level<plan.faceLevels;level++){
+   for(U j=plan.faceOffsets[level]+lane;j<plan.faceOffsets[level+1];j+=blockDim.x)legacyMembrane(s,plan.faceOrder[j],faces);
+   __syncthreads();
+ }
+ for(U level=0;level<plan.hingeLevels;level++){
+   for(U j=plan.hingeOffsets[level]+lane;j<plan.hingeOffsets[level+1];j+=blockDim.x)legacyHinge(s,plan.hingeOrder[j],hinges);
+   __syncthreads();
+ }
+}
 __global__ void kLegacySweep(Scene s,Vec* faces,double* hinges,bool reverse){legacySweep(s,faces,hinges,reverse);}
 #endif
+
+// Conflict layers are a stable partial order of the ORIGINAL iteration:
+// every pair sharing a mutable node keeps the original forward/reverse
+// ordering. Only disjoint rows commute (each multiplier is row-private).
+struct LegacyPlan {
+ struct Direction {Buffer<U> faces,faceOffsets,hinges,hingeOffsets;U width=0;};
+ Direction directions[2];bool ready=false;
+ template<class Row> static void layer(const std::vector<Row>& rows,U n,U slots,bool reverse,std::vector<U>& order,std::vector<U>& offsets,U& width){
+   std::vector<U> last(n,0),levels(rows.size());U count=0;
+   for(U k=0;k<rows.size();k++){
+     U i=reverse?U(rows.size()-1-k):k,level=1;
+     for(U j=0;j<slots;j++)level=std::max(level,last[rows[i].idx[j]]+1);
+     for(U j=0;j<slots;j++)last[rows[i].idx[j]]=level;
+     levels[i]=level-1;count=std::max(count,level);
+   }
+   offsets.assign(size_t(count)+1,0);order.resize(rows.size());
+   for(U l:levels)offsets[l+1]++;
+   for(U i=0;i<count;i++){width=std::max(width,offsets[i+1]);offsets[i+1]+=offsets[i];}
+   auto cursor=offsets;
+   for(U k=0;k<rows.size();k++){U i=reverse?U(rows.size()-1-k):k;order[cursor[levels[i]]++]=i;}
+   std::fill(last.begin(),last.end(),0);
+   for(U k=0;k<rows.size();k++){
+     U i=reverse?U(rows.size()-1-k):k,l=levels[i]+1;
+     for(U j=0;j<slots;j++)require(last[rows[i].idx[j]]<l,"Legacy dependency order changed");
+     for(U j=0;j<slots;j++)last[rows[i].idx[j]]=l;
+   }
+   // Independently verify exactly the dependency condition of every row;
+   // no layer contains a shared mutable node.
+   std::fill(last.begin(),last.end(),0);
+   for(U l=0;l<count;l++)for(U k=offsets[l];k<offsets[l+1];k++){
+     U i=order[k];for(U j=0;j<slots;j++)require(last[rows[i].idx[j]]<l+1,"Legacy conflict layer overlap");
+     for(U j=0;j<slots;j++)last[rows[i].idx[j]]=l+1;
+   }
+ }
+ void clear(){for(auto& d:directions){d.faces.release();d.faceOffsets.release();d.hinges.release();d.hingeOffsets.release();d.width=0;}ready=false;}
+ void prepare(const std::vector<Face>& faces,const std::vector<Hinge>& hinges,U n){
+   clear();
+   try{
+     auto put=[](auto& b,const auto& v){b.allocate(v.size());b.upload(v.data());};
+     for(U r=0;r<2;r++){
+       std::vector<U> f,fo,h,ho;auto& d=directions[r];
+       layer(faces,n,3,bool(r),f,fo,d.width);layer(hinges,n,4,bool(r),h,ho,d.width);
+       size_t bytes=(f.size()+fo.size()+h.size()+ho.size())*sizeof(U);if(bytes>budget-usedBytes){clear();return;}
+       try{put(d.faces,f);put(d.faceOffsets,fo);put(d.hinges,h);put(d.hingeOffsets,ho);}catch(const std::exception&){clear();return;}
+     }
+     ready=true;
+   }catch(const std::bad_alloc&){clear();}catch(const std::exception&){clear();throw;}
+ }
+ LegacySchedule schedule(bool reverse)const{
+   const auto& d=directions[U(reverse)];return {d.faces.data,d.faceOffsets.data,d.hinges.data,d.hingeOffsets.data,U(d.faceOffsets.n-1),U(d.hingeOffsets.n-1)};
+ }
+};

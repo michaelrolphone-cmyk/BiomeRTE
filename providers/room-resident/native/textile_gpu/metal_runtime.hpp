@@ -22,6 +22,8 @@ struct MetalGateArgs {MetalGateState* state;};
 struct MetalGateCheck {MetalGateState* state;const Control* control;};
 struct MetalDrivenArguments {Attachment* links;const DrivenInput* rows;SampleTable samples;DrivenWork* result;U n;double from,to;};
 struct MetalPotentialArguments {const Attachment* links;SampleTable samples;double* result;U n;};
+struct MetalLegacySchedule {const U* faceOrder;const U* faceOffsets;const U* hingeOrder;const U* hingeOffsets;U faceLevels,hingeLevels;};
+struct MetalLegacyLayerArguments {Vec* faces;double* hinges;MetalLegacySchedule plan;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -41,13 +43,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:31*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:32*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<31;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<32;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
@@ -296,6 +298,15 @@ struct MetalRuntime {
  void potential(Scene s,const Attachment* links,U n,SampleTable t,double* result){
    command(s,[&](id<MTLComputeCommandEncoder> enc){
      MetalPotentialArguments a{links,t,result,n};translate(a.links,enc);translate(a.samples.rows,enc);translate(a.samples.nodes,enc);translate(a.samples.grad,enc);translate(a.result,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"linkPotentialKernel",1);
+   });
+ }
+ void legacyLayers(Scene s,Vec* faces,double* hinges,const U* fo,const U* fs,const U* ho,const U* hs,U faceLevels,U hingeLevels,U width){
+   command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalLegacyLayerArguments a{faces,hinges,{fo,fs,ho,hs,faceLevels,hingeLevels}};
+     translate(a.faces,enc);translate(a.hinges,enc);translate(a.plan.faceOrder,enc);translate(a.plan.faceOffsets,enc);translate(a.plan.hingeOrder,enc);translate(a.plan.hingeOffsets,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];
+     auto p=pipeline("legacyLayerKernel");[enc setComputePipelineState:p];bindGate(enc);
+     NSUInteger lanes=p.threadExecutionWidth,group=std::min(p.maxTotalThreadsPerThreadgroup,std::max(lanes,((NSUInteger(width)+lanes-1)/lanes)*lanes));
+     [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
    });
  }
  void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}

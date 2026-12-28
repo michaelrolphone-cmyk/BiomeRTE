@@ -128,7 +128,7 @@ def legacy_fine_source(shell):
     hinge=shell[shell.index('static bool hingeFrame('):shell.index('static void',shell.index('static bool hingeFrame('))]
     overloads=frame.replace('device FaceWork&','thread FaceWork&')+response.replace('device const Real* e','thread const Real* e')+hinge.replace('device HingeWork&','thread HingeWork&')
     legacy=scalar((probe.ROOT/'native/textile_gpu/legacy_shell.hpp').read_text().split('#ifdef __CUDACC__')[0])
-    legacy=re.sub(r'\b(const )?(Face|Material|Hinge|Vec|Real)\s*([*&])',r'device \1\2\3',legacy)
+    legacy=re.sub(r'\b(const )?(Face|Material|Hinge|Vec|Real|U)\s*([*&])',r'device \1\2\3',legacy)
     fine=scalar((probe.ROOT/'native/textile_gpu/fine_history.hpp').read_text().split('#ifdef __CUDACC__')[0])
     fine=re.sub(r'#ifdef __CUDA_ARCH__.*?#else\s*\*s.invalid=1;\s*#endif','atomic_store_explicit((device atomic_uint*)s.invalid,1u,memory_order_relaxed);',fine,flags=re.S)
     fine=re.sub(r'\b(const )?(Vec|U|Real|Face|FineBind|FineLaw)\s*([*&])',r'device \1\2\3',fine)
@@ -343,6 +343,18 @@ kernel void skinMergeKernel(constant SkinTreeArgs& a [[buffer(0)]],constant Skin
 kernel void skinProveKernel(constant SkinTreeArgs& a [[buffer(0)]],constant SkinLevel& l [[buffer(1)]],uint i [[thread_position_in_grid]]){skinProveOrder(a.groups+l.offset,l.count,a.bounds,a.order,a.n,i,a.fault);}
 kernel void skinLeafKernel(constant SkinTreeArgs& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.nodeCount)skinLeaf(a.nodes[i],a.order,a.faces,a.edges,bool(a.face));}
 struct LegacyArguments {device Vec* faces;device Real* hinges;U reverse;};
+struct LegacyLayerArguments {device Vec* faces;device Real* hinges;LegacySchedule plan;};
+kernel void legacyLayerKernel(constant Scene& s [[buffer(0)]],constant LegacyLayerArguments& a [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;
+ for(U level=0;level<a.plan.faceLevels;level++){
+   for(U j=a.plan.faceOffsets[level]+lane;j<a.plan.faceOffsets[level+1];j+=group.x)legacyMembrane(s,a.plan.faceOrder[j],a.faces);
+   threadgroup_barrier(mem_flags::mem_device);
+ }
+ for(U level=0;level<a.plan.hingeLevels;level++){
+   for(U j=a.plan.hingeOffsets[level]+lane;j<a.plan.hingeOffsets[level+1];j+=group.x)legacyHinge(s,a.plan.hingeOrder[j],a.hinges);
+   threadgroup_barrier(mem_flags::mem_device);
+ }
+}
 kernel void legacyShellKernel(constant Scene& s [[buffer(0)]],constant LegacyArguments& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;legacySweep(s,a.faces,a.hinges,bool(a.reverse));}
 kernel void fineInit(constant FineScene& s [[buffer(0)]]){*s.invalid=0;}
 kernel void fineDraw(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.bindingsN)drawFine(s,i);}
@@ -351,7 +363,7 @@ kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);}
 '''
 
 if __name__=='__main__':

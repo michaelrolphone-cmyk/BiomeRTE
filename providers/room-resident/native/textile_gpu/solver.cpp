@@ -761,7 +761,7 @@ struct Worker {
  Buffer<Vec> p,prev,acceptedP,acceptedPrev,predicted,old,direction;
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
  Header init{};bool ready=false,pending=false,legacy=false;double prior=0;U metalDescents=0;
- Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;
+ Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;LegacyPlan legacyPlan;
 #ifdef BIOME_METAL
  Buffer<MetalGateState> metalGate;
  bool canBatchInterval()const{return !rigidProtocol||metalRigidReady;}
@@ -1308,7 +1308,11 @@ Buffer<KinematicStats> skinStats;
    for(auto&r:ms){require(isFinite(r.relax)&&r.relax>=0&&r.relax<=1&&isFinite(r.relaxTime)&&r.relaxTime>0&&isFinite(r.viscosity)&&r.viscosity>=0,"Invalid material law");for(double v:r.C)require(isFinite(v),"Invalid stiffness");for(double v:r.hardening)require(isFinite(v),"Invalid hardening");for(double v:r.compression)require(isFinite(v),"Invalid compression");for(double v:r.loss)require(isFinite(v),"Invalid softening");}
    auto put=[](auto&b,const auto&v){b.allocate(v.size());b.upload(v.data());};
    put(faces,fs);put(hinges,hs);put(mat,ms);put(offsets,off);put(incident,adj);put(inv,mass);put(acceptedP,xs);put(acceptedPrev,vs);put(acceptedQ,history);
-   p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);if(legacy){legacyFaceLambda.allocate(h.f);legacyHingeLambda.allocate(h.h);}ready=true;
+   p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);if(legacy){legacyFaceLambda.allocate(h.f);legacyHingeLambda.allocate(h.h);
+#if defined(__CUDACC__) || defined(BIOME_METAL)
+   legacyPlan.prepare(fs,hs,h.n);
+#endif
+   }ready=true;
  }
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h){
@@ -1425,9 +1429,12 @@ Buffer<KinematicStats> skinStats;
    }
    if(legacy){
 #ifdef __CUDACC__
-     kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
+     if(legacyPlan.ready)kLegacyLayerSweep<<<1,128,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,legacyPlan.schedule(bool(pass&1)));
+     else kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
 #elif defined(BIOME_METAL)
-     metalRuntime().legacy(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));metalDescents++;
+     if(legacyPlan.ready){
+       auto plan=legacyPlan.schedule(bool(pass&1));metalRuntime().legacyLayers(s,legacyFaceLambda.data,legacyHingeLambda.data,plan.faceOrder,plan.faceOffsets,plan.hingeOrder,plan.hingeOffsets,plan.faceLevels,plan.hingeLevels,legacyPlan.directions[pass&1].width);
+     }else metalRuntime().legacy(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));metalDescents++;
 #else
      legacySweep(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
 #endif
