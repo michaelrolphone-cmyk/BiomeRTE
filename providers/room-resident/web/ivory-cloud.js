@@ -146,10 +146,15 @@ function display(article){
 function collisionStep(skin){
   let last,revision;
   const start=skin.prev,end=skin.p;
+  const stationary=start.every((p,i)=>p.equals(end[i]));
   return (meshes,dt,from,to)=>{
     if(!last||last.from!==from||last.to!==to){
       const interpolate=t=>t===0?start:t===1?end:end.map((q,i)=>new Vector3().lerpVectors(start[i],q,t));
-      revision={...skin,p:interpolate(to),prev:interpolate(from),sweepRevision:{}};
+      // The complete interval has precisely the posed surface's sweep.
+      // Reuse its prepared topology for both articles and for stationary
+      // retries. Moving subintervals still get independent endpoints.
+      revision=stationary||from===0&&to===1?skin:
+        {...skin,p:interpolate(to),prev:interpolate(from),sweepRevision:{}};
       last={from,to};
     }
     let workBoundJ=0;

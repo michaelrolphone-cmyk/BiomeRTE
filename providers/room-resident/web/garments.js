@@ -777,7 +777,10 @@ export function garmentControls(kit,sim){
         textiles.pattern?.restore();
         if(next!==textiles.pattern){
           if(textiles.pattern){textiles.pattern.release();textiles.resetInventory();}
-          if(next){textiles.resetInventory();barrier.restore();}
+          if(next){
+            release();textiles.resetInventory();barrier.restore();
+            textiles.leavePreviousLook?.();
+          }
           textiles.pattern=next;
           measured=regions=plan=null;
         }
@@ -869,7 +872,7 @@ export function garmentControls(kit,sim){
         // matching hand and garment hit so a slower sensor can see it after
         // release, even if the foreground has advanced to a new action.
         if(plan?.overlay&&plan.seam&&!plan.gripped&&!plan.cancelled){
-          const group=solverGroup(kit,plan.seam.it,0,outfit);
+          const group=plan.seam.it.sewn?.m.id??solverGroup(kit,plan.seam.it,0,outfit);
           plan.gripped=['L','R'].some(side=>c.intent[side]!=null&&c.holds?.[side]?.id===group);
         }
         if(!textiles?.pattern)barrier?.(null,true,0);
@@ -1916,7 +1919,16 @@ export function wardrobeFinish(model,list,joints,sim={}){
     }
     return extra;
   }
-  if(sim.wardrobeTextiles)sim.wardrobeTextiles.extensions=extensions;
+  if(sim.wardrobeTextiles){
+    sim.wardrobeTextiles.extensions=extensions;
+    sim.wardrobeTextiles.leavePreviousLook=()=>{
+      // At an opt-in change only, release extensions belonging to the
+      // outgoing look before the new material buffers take ownership.
+      restore();previous=undefined;
+      tube.mesh.visible=false;
+      for(const s of sleeves)s.tube.mesh.visible=false;
+    };
+  }
   function restore(){
     for(const [o,old] of styled){
       o.material=old.material;

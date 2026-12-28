@@ -129,3 +129,21 @@ test('a sewn patch only acquires native handles with two opposed touching finger
   assert.equal(engage(.012).length,0);
   assert.equal(engage(.0081,.13).length,0);
 });
+
+import {garmentControls} from '../web/garments.js';
+test('only the newly selected construction requests a short initialization interval',()=>{
+  const sim={weave:{step(){}},list:[],fabric:{base:[[{o:{geometry:{index:{array:[0,1,2]}}}},3]],B:new Float64Array(36)},
+    contact15:{drop(){},live:new Map()}};
+  const clock=garmentControls({dragPlane(){},wardrobe:{[outfitKey]:['Lime','Ivory']}},sim);
+  const s={outfit:outfitKey};
+  clock.layers(s,outfitKey);
+  assert.equal(clock.firstInterval,undefined);
+  assert.equal(clock.stepTime(NaN,true),1/30);
+  clock.layers(withOutfitPattern(s),outfitKey);
+  assert.equal(clock.firstInterval,1/240);
+  assert.equal(clock.stepTime(NaN,true),1/240);
+  assert.equal(clock.stepTime(1/30,false),1/30);
+  assert.equal(clock.stepTime(.1,true),1/30);
+  clock.layers(s,outfitKey);
+  assert.equal(clock.firstInterval,undefined);
+});
