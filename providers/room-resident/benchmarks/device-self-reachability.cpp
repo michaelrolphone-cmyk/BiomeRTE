@@ -24,8 +24,13 @@ int main(){
      for(U j=0;j<4;j++){bool duplicate;do{q.ids[j]=(i%3?group*12+rng()%12:rng()%n);duplicate=false;for(U k=0;k<j;k++)duplicate|=q.ids[k]==q.ids[j];}while(duplicate);}
      rows[i].edgeEdge=possibleImpact(c,q);hits+=rows[i].edgeEdge;
    }
-   selfReachability(w,count);
-   for(U i=0;i<count;i++)skipped+=!rows[i].workBoundJ;
+   ContactStats oracle[count];std::memcpy(oracle,rows,sizeof(rows));
+   w.rows=oracle;selfReachability(w,count);
+   w.rows=rows;std::fill(dirty,dirty+n,UINT32_MAX);
+   U order[count];for(U i=0;i<count;i++)order[i]=i;
+   bool changed;U waves=0;
+   do{changed=false;std::shuffle(order,order+count,rng);for(U i:order)changed=selfPropagate(w,i)||changed;waves++;assert(waves<=count+1);}while(changed);
+   for(U i=0;i<count;i++){selfClassify(w,i);assert(rows[i].workBoundJ==oracle[i].workBoundJ);skipped+=!rows[i].workBoundJ;}
    for(U i=0;i<count;i++)narrowContact(c,pairs[i].ids,pairs[i].split);
    w.a.p=y;std::fill(dirty,dirty+n,0);
    ContactStats filtered{};

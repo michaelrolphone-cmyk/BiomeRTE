@@ -8,7 +8,7 @@
 // Count complete windows and exact serial paths separately so a fallback
 // cannot be misread as a successful parallel workload.
 __device__ U measureOrdered=0;
-__device__ unsigned long long orderedCounters[23]{};
+__device__ unsigned long long orderedCounters[24]{};
 __device__ static void countSchedule(U family,U rows,U capacity,bool serial){
  if(!measureOrdered)return;
  auto p=orderedCounters+4*family;
@@ -171,6 +171,34 @@ HD static U selfReachability(OrderedBatch w,U count){
  }
  return active;
 }
+// Monotone earliest-mutation fixed point. A candidate is reachable iff
+// its frozen inputs can contact or an earlier reachable candidate can
+// write an incident vertex. Atomic minima are independent of GPU schedule;
+// indices only decrease, and a whole-grid no-change round proves closure.
+HD static U selfEarliest(U* key){
+#ifdef __CUDA_ARCH__
+ return atomicAdd(key,0u);
+#else
+ return *key;
+#endif
+}
+HD static bool selfNeeded(OrderedBatch w,U i,const U* ids,U n){
+ if(w.rows[i].edgeEdge)return true;
+ for(U j=0;j<n;j++)if(selfEarliest(w.last+ids[j])<i)return true;
+ return false;
+}
+HD static bool selfPropagate(OrderedBatch w,U i){
+ U ids[4],n=w.keys(i,ids);
+ if(!selfNeeded(w,i,ids,n))return false;
+ bool changed=false;
+ for(U j=0;j<n;j++)if(orderedMin(w.last+ids[j],i)>i)changed=true;
+ return changed;
+}
+HD static void selfClassify(OrderedBatch w,U i){
+ U ids[4],n=w.keys(i,ids);auto& r=w.rows[i];bool needed=selfNeeded(w,i,ids,n);
+ r.workBoundJ=needed?1:0;r.signedWorkJ=0;
+ if(!needed){r.vertexFace=0;r.edgeEdge=0;r.uncertain=0;r.normalImpulseNs=0;r.maxCorrectionM=0;}
+}
 HD static void orderedProject(OrderedBatch w,U i){
  auto q=w.pair(i);ContactStats r{};
  if(w.shared()){
@@ -253,12 +281,12 @@ __global__ void kOrderedEmit(OrderedBatch w){
 // in input order, independent of the order lanes finished projection.
 __device__ static void orderedReceipts(OrderedBatch w,U count){
  __shared__ double impulses[128],correction[128];
- __shared__ U sequence,live,faces[128],edges[128],uncertain[128],touched[128];
+ __shared__ U sequence,live,faces[128],edges[128],uncertain[128],touched[128],reachable[128];
  U lane=threadIdx.x;
  if(!lane)sequence=w.shared()?*w.cross.clock:0;
  bool measure=!w.shared()||w.cross.measure;
  double impulse=lane==0&&measure?w.a.report->normalImpulseNs:0,maxDepth=0;
- U vf=0,ee=0,unknown=0,any=0,actual=0;
+ U vf=0,ee=0,unknown=0,any=0,actual=0,reached=0;
  __syncthreads();
  for(U base=0;base<count;base+=128){
    U i=base+lane;
@@ -277,7 +305,7 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
    if(measure){
      double term=0;
      if(i<count){
-       auto& r=w.rows[i];if(!w.shared()&&measureOrdered)actual+=U(r.signedWorkJ);vf+=r.vertexFace;ee+=r.edgeEdge;unknown+=r.uncertain;
+       auto& r=w.rows[i];if(!w.shared()&&measureOrdered){actual+=U(r.signedWorkJ);reached+=U(r.workBoundJ);}vf+=r.vertexFace;ee+=r.edgeEdge;unknown+=r.uncertain;
        maxDepth=maxd(maxDepth,r.maxCorrectionM);term=r.normalImpulseNs;
      }
      U pos=U(orderedScan128(term!=0));
@@ -288,18 +316,18 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
      __syncthreads();
    }
  }
- correction[lane]=maxDepth;faces[lane]=vf;edges[lane]=ee;uncertain[lane]=unknown;touched[lane]=w.shared()?any:actual;
+ correction[lane]=maxDepth;faces[lane]=vf;edges[lane]=ee;uncertain[lane]=unknown;touched[lane]=w.shared()?any:actual;reachable[lane]=reached;
  __syncthreads();
  for(U d=64;d;d/=2){
    if(lane<d){
      correction[lane]=maxd(correction[lane],correction[lane+d]);
-     faces[lane]+=faces[lane+d];edges[lane]+=edges[lane+d];uncertain[lane]+=uncertain[lane+d];if(w.shared())touched[lane]|=touched[lane+d];else touched[lane]+=touched[lane+d];
+     faces[lane]+=faces[lane+d];edges[lane]+=edges[lane+d];uncertain[lane]+=uncertain[lane+d];if(w.shared())touched[lane]|=touched[lane+d];else {touched[lane]+=touched[lane+d];reachable[lane]+=reachable[lane+d];}
    }
    __syncthreads();
  }
  if(!lane){
    if(w.shared()){*w.cross.clock=sequence;if(touched[0])*w.cross.touched=1;}
-   else if(measureOrdered)orderedCounters[16]+=touched[0];
+   else if(measureOrdered){orderedCounters[14]+=reachable[0];orderedCounters[15]+=count-reachable[0];orderedCounters[16]+=touched[0];}
    if(measure){
      auto& r=*w.a.report;r.normalImpulseNs=impulse;r.maxCorrectionM=maxd(r.maxCorrectionM,correction[0]);
      r.vertexFace+=faces[0];r.edgeEdge+=edges[0];r.uncertain+=uncertain[0];
@@ -329,13 +357,23 @@ __device__ static void orderedApply(Group grid,OrderedBatch w,bool edges){
    unsigned long long stamp=0;
    if(!rank&&!w.shared()&&measureOrdered)stamp=clock64();
    if(!w.shared()){
-     for(U i=rank;i<w.vertices();i+=stride)w.last[i]=0;
+     for(U i=rank;i<w.vertices();i+=stride)w.last[i]=UINT32_MAX;
      grid.sync();
-     if(!rank){
-       U active=selfReachability(w,count);
-       if(measureOrdered){orderedCounters[14]+=active;orderedCounters[15]+=count-active;orderedCounters[19]+=clock64()-stamp;stamp=clock64();}
+     for(;;){
+       if(!rank)*w.active=0;
+       grid.sync();
+       bool changed=false;
+       for(U i=rank;i<count;i+=stride)changed=selfPropagate(w,i)||changed;
+       if(changed)atomicExch(w.active,1u);
+       grid.sync();
+       bool again=*w.active!=0;
+       grid.sync();
+       if(!rank&&measureOrdered)orderedCounters[23]++;
+       if(!again)break;
      }
+     for(U i=rank;i<count;i+=stride)selfClassify(w,i);
      grid.sync();
+     if(!rank&&measureOrdered){orderedCounters[19]+=clock64()-stamp;stamp=clock64();}
    }
    if(!rank)*w.tail=0;
    for(U i=rank;i<w.vertices();i+=stride)w.last[i]=UINT32_MAX;
