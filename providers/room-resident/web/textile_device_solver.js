@@ -82,14 +82,15 @@ function packedTrees(order){
 }
 
 function encodeRigidScene(shapes){
- const nodes=[],roots=[],planes=[],cells=[];
+ const nodes=[],roots=[],planes=[],cells=[],occupancies=[];
  function push(row){
    const i=nodes.length;nodes.push(null);
-   const type=row.type==='disk'?1:row.type==='surface'?2:row.type==='compound'?3:0;
+   const type=row.type==='disk'?1:row.type==='surface'?2:row.type==='compound'?3:row.type==='occupancy'?4:0;
    let start=0,count=0;
    if(type===1){start=planes.length;count=row.planes.length;planes.push(...row.planes);}
    else if(type===2){start=cells.length;count=row.cells.length;cells.push(...row.cells);}
    else if(type===3){start=i+1;count=row.components.length;for(const shape of row.components)push(shape);}
+   else if(type===4){start=occupancies.length;occupancies.push(row);}
    const b=row.bounds??row.row.slice(6,12),view=new DataView(new ArrayBuffer(432));
    [type,start,count,nodes.length].forEach((v,k)=>view.setUint32(k*4,v,true));
    b.forEach((v,k)=>view.setFloat64(16+k*8,v,true));
@@ -98,7 +99,14 @@ function encodeRigidScene(shapes){
    nodes[i]=new Uint8Array(view.buffer);return i;
  }
  for(const shape of shapes)roots.push(push(shape));
- return concat([words([nodes.length,roots.length,planes.length,cells.length]),words(roots),...nodes,doubles(planes.flat()),doubles(cells.flat())]);
+ const grids=[];
+ for(const {grid,geometryID,mode} of occupancies){
+   const {nx,ny,nz,unit,scale,ox,oy,oz,arms,field}=grid;
+   if(!geometryID||![0,1].includes(mode)||field.length!==nx*ny*nz)throw Error("Invalid posed occupancy descriptor");
+   grids.push(words([geometryID,mode,nx,ny,nz,arms.length]),doubles([unit,scale,ox,oy,oz]));
+   if(!mode)grids.push(field,doubles(arms.flat()));
+ }
+ return concat([words([nodes.length,roots.length,planes.length,cells.length,occupancies.length]),words(roots),...nodes,doubles(planes.flat()),doubles(cells.flat()),...grids]);
 }
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.

@@ -321,6 +321,23 @@ export async function variationalDevice(env=process.env){
      }
    return skin;
  }
+ const occupancyIDs=new WeakMap();let nextOccupancyID=1;
+ function occupancyIdentity(grid){
+   let id=occupancyIDs.get(grid.revision);
+   if(!id){if(nextOccupancyID>=0xffffffff)throw Error("Occupancy identity exhausted");id=nextOccupancyID++;occupancyIDs.set(grid.revision,id);}
+   return id;
+ }
+ function signatureBoxes(boxes){return boxes.map(b=>b.type==="occupancy"?{id:b.id,type:b.type,geometryID:occupancyIdentity(b.grid)}:b);}
+ function prepareOccupancies(boxes,piece){
+   const prior=piece.occupancies??[],ids=[];let index=0;
+   const rows=boxes.map(b=>{
+     if(b.type!=="occupancy")return b;
+     const geometryID=occupancyIdentity(b.grid),mode=+(prior[index++]===geometryID);ids.push(geometryID);
+     stats.occupancyUploads=(stats.occupancyUploads??0)+ +(mode===0);stats.occupancyReuses=(stats.occupancyReuses??0)+mode;
+     return {...b,geometryID,mode};
+   });
+   piece.occupancies=ids;return rows;
+ }
  function prepareFine(fine,piece,index){
    const prior=piece.fine;
    if(!fine||fine.base&&!prior){
@@ -369,8 +386,8 @@ export async function variationalDevice(env=process.env){
      const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
-     const groups=[...new Set(capsules.map(c=>c.id))];
-     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)+(track?6:0)+(fine?1:0)));
+     const groups=[...new Set(capsules.map(c=>c.id))],occupancies=boxes.filter(b=>b.type==="occupancy");
+     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*(boxes.length+occupancies.length)+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)+(track?6:0)+(fine?1:0)));
      const {result:r}=readDeviceReply(Buffer.concat([header,data]));
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
@@ -388,9 +405,15 @@ export async function variationalDevice(env=process.env){
        }
        return {id,force};
      });
+     let occupancyIndex=0;
+     for(const [j,b] of boxes.entries())if(b.type==="occupancy"){
+       const at=extra+8*(values.length+n*boxes.length+n*occupancyIndex++),ranks=[];
+       for(let i=0;i<n;i++){const rank=data.readDoubleLE(at+8*i);if(!Number.isSafeInteger(rank)||rank< -1||rank>=n*occupancies.length)throw Error("Invalid occupancy contact rank");if(rank>=0)ranks.push([i,rank]);}
+       ranks.sort((a,b)=>a[1]-b[1]);boxForces[j].order=ranks.map(x=>x[0]);
+     }
      let capsuleContact;
      if(capsules.length){
-       let at=extra+8*(values.length+n*boxes.length);
+       let at=extra+8*(values.length+n*(boxes.length+occupancies.length));
        const take=()=>{const v=data.readDoubleLE(at);at+=8;return v;};
        const force=take(),work=take(),signedWork=take();
        if(![force,work,signedWork].every(Number.isFinite)||force<0||work<0)throw Error('Invalid capsule work receipt');
@@ -407,7 +430,7 @@ export async function variationalDevice(env=process.env){
      }
      let skinContact;
      if(skin){
-       let at=extra+8*(values.length+n*boxes.length+3+n*groups.length);
+       let at=extra+8*(values.length+n*(boxes.length+occupancies.length)+3+n*groups.length);
        const take=()=>{const v=data.readDoubleLE(at);at+=8;return v;};
        const force=take(),work=take(),signedWork=take(),nodes=[];
        if(![force,work,signedWork].every(Number.isFinite)||force<0||work<0)throw Error('Invalid signed skin work receipt');
@@ -455,7 +478,7 @@ export async function variationalDevice(env=process.env){
      // accepted physical interval.
      if(!alignSingle(m,s,dt,start))return null;
      saveOuter(level);
-     skin=prepareSkin(skin,active);
+     skin=prepareSkin(skin,active);boxes=prepareOccupancies(boxes,active);
      const hasFine=prepareFine(fine,active,0);
      const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin,null,track);
      stats.attempts++;
@@ -470,12 +493,12 @@ export async function variationalDevice(env=process.env){
    const start=performance.now();
    try{
      if(!alignSingle(m,s,dt,start))return null;
-     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,track,boxes,capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
+     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,track,signatureBoxes(boxes),capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      if(!fine&&active.outerRejected?.signature===signature&&active.outerRejected.revision===skin?.revision&&matchesPending(active.outerRejected.state)){
        stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
      }
      const revision=skin?.revision;
-     skin=prepareSkin(skin,active);const hasFine=prepareFine(fine,active,0);if(fine&&!hasFine)return null;
+     skin=prepareSkin(skin,active);boxes=prepareOccupancies(boxes,active);const hasFine=prepareFine(fine,active,0);if(fine&&!hasFine)return null;
      send(command(286,{n:depth,f:maxDepth,h:+prefer,materials:+!!(skin&&skin.body.p.some((v,i)=>!v.equals(skin.body.prev[i]))),dt,previousDt:initialEnergy}));
      send(intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin,null,track));
      const driven=links.flatMap((link,i)=>link.source?[{i,source:link.source}]:[]);
@@ -512,7 +535,7 @@ export async function variationalDevice(env=process.env){
        const data=receive(count*16),nodes={},contacts={};
        for(let k=0;k<count;k++){
          const type=data.readUInt32LE(k*16),group=data.readUInt32LE(k*16+4),node=data.readUInt32LE(k*16+8);
-         const id=type===0?boxes[group]?.id:type===1?'floor':type===2?groups[group]:type===3?skin?.body.id:undefined;
+         const id=type===0||type===5?boxes[group]?.id:type===1?'floor':type===2?groups[group]:type===3?skin?.body.id:undefined;
          if(!id||node>=m.p.length)throw Error('Invalid native outer touch');
          contacts[id]=true;(nodes[id]??=new Set()).add(node);
        }
@@ -574,12 +597,12 @@ export async function variationalDevice(env=process.env){
    const start=performance.now(),count=meshes.length;
    try{
      if(!alignCoupled(meshes,shells,dt,start))return null;
-     const signature=JSON.stringify([dt,passes,gravity,depth,maxDepth,prefer,track,colliders,links.map(({a,b,h,source})=>[a.m.id,a.f,a.w,a.samples,b?.m?.id,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
+     const signature=JSON.stringify([dt,passes,gravity,depth,maxDepth,prefer,track,colliders.map(c=>({...c,boxes:signatureBoxes(c.boxes)})),links.map(({a,b,h,source})=>[a.m.id,a.f,a.w,a.samples,b?.m?.id,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      const revisions=skins.map(s=>s?.revision);
      if(!fines.some(Boolean)&&active.outerRejected?.signature===signature&&revisions.every((rev,i)=>rev===active.outerRejected.revisions?.[i])&&matchesPending(active.outerRejected.state)){
        stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
      }
-     skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));
+     skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));colliders=colliders.map((c,i)=>({...c,boxes:prepareOccupancies(c.boxes,active.pieces[i])}));
      const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));if(fines.some((f,i)=>f&&!hasFine[i]))return null;
      send(command(287,{n:depth,f:maxDepth,h:+prefer,dt,previousDt:initialEnergy}));
      send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track));
@@ -622,7 +645,7 @@ export async function variationalDevice(env=process.env){
        const data=receive(hits*16),nodes={},contacts={};
        for(let k=0;k<hits;k++){
          const type=data.readUInt32LE(k*16),group=data.readUInt32LE(k*16+4),node=data.readUInt32LE(k*16+8);
-         const id=type===0?boxes[group]?.id:type===1?'floor':type===2?groups[group]:type===3?skin?.body.id:type===4&&group!==i?meshes[group]?.id:undefined;
+         const id=type===0||type===5?boxes[group]?.id:type===1?'floor':type===2?groups[group]:type===3?skin?.body.id:type===4&&group!==i?meshes[group]?.id:undefined;
          if(!id||node>=m.p.length&&!(type===4&&node===0xffffffff))throw Error('Invalid coupled native touch');
          contacts[id]=true;if(node!==0xffffffff)(nodes[id]??=new Set()).add(node);
        }
@@ -645,7 +668,7 @@ export async function variationalDevice(env=process.env){
    try{
      if(!alignCoupled(meshes,shells,dt,start))return null;
      saveOuter(level);
-     skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));
+     skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));colliders=colliders.map((c,i)=>({...c,boxes:prepareOccupancies(c.boxes,active.pieces[i])}));
      const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));
      send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track));stats.attempts++;
      const candidate=readCoupled(meshes,links,dt,passes,colliders,skins,track,hasFine,true);

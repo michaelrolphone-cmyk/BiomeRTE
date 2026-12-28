@@ -59,11 +59,20 @@ struct NativeOuter {
    std::vector<double> rigid(w.reactions.n);w.reactions.download(rigid.data());
    std::vector<Support> support(n);w.support.download(support.data());
    U roots=n?U(rigid.size()/n):0;
+   std::vector<U> occupancyRoots(w.occupancyCount);if(w.occupancyCount)w.occupancyRoots.download(occupancyRoots.data());
    for(U i=0;i<n;i++){
      for(U j=0;j<roots;j++)if(rigid[size_t(j)*n+i]>=0){
-       double force=rigid[size_t(j)*n+i];require(isFinite(force),"Nonfinite outer rigid reaction");out.force+=force;out.hits.push_back({0,j,i,0});
+       double force=rigid[size_t(j)*n+i];require(isFinite(force),"Nonfinite outer rigid reaction");out.force+=force;if(std::find(occupancyRoots.begin(),occupancyRoots.end(),j)==occupancyRoots.end())out.hits.push_back({0,j,i,0});
      }
      if(support[i].force){require(isFinite(support[i].force)&&support[i].force>0,"Nonfinite outer floor reaction");out.force+=support[i].force;out.hits.push_back({1,0,i,0});}
+   }
+   if(w.occupancyCount){
+     std::vector<U> ranks(w.occupancyRanks.n);w.occupancyRanks.download(ranks.data());
+     for(U j=0;j<w.occupancyCount;j++){
+       std::vector<OuterHit> hits;
+       for(U i=0;i<n;i++)if(ranks[size_t(j)*n+i]!=UINT32_MAX)hits.push_back({5,occupancyRoots[j],i,ranks[size_t(j)*n+i]});
+       std::sort(hits.begin(),hits.end(),[](auto a,auto b){return a.rank<b.rank;});out.hits.insert(out.hits.end(),hits.begin(),hits.end());
+     }
    }
    if(w.capsuleProtocol){
      KinematicStats r{};w.capsuleStats.download(&r);require(isFinite(r.force)&&r.force>=0&&isFinite(r.work)&&r.work>=0&&isFinite(r.signedWork),"Invalid capsule work in outer interval");out.force+=r.force;

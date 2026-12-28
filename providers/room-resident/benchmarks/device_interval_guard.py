@@ -51,7 +51,7 @@ def enter(address, pids):
 def run(cfg):
     root = Path(__file__).resolve().parents[1]
     fixture = cfg.get("fixture", "interval")
-    need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin", "coupled", "fine", "quilt", "rigid", "outer"), "Unknown physical fixture")
+    need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin", "coupled", "fine", "quilt", "rigid", "outer", "occupancy"), "Unknown physical fixture")
     name = "benchmarks/device-" + fixture + ".mjs"
     entry = root / name
     size = cfg.get("grid", 12)
@@ -61,7 +61,7 @@ def run(cfg):
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
     need({name, "native/textile_gpu/solver.cpp",
-          "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/skin_interval.hpp", "web/textile_device_solver.js",
+          "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js", "web/textile_device_solver.js",
           "textile_gpu.mjs", "web/textile_physics.js", "web/textile_shell.js", "web/textile_kinematic_surface.js",
           "node_modules/three/build/three.module.js"} <= files.keys(), "Incomplete trial")
     for name, digest in files.items():

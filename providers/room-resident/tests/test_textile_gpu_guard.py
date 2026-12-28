@@ -37,7 +37,7 @@ def solver_release(binary="b"*64):
     files=m["files"]
     del files[guard.CUDA_SOURCE]
     for name in (guard.SOLVER_SOURCE,"web/textile_device_solver.js","web/textile_shell.js",
-                 "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/skin_interval.hpp","textile_session_worker.mjs","web/textile_physics.js",
+                 "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js","textile_session_worker.mjs","web/textile_physics.js",
                  "web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js","web/textile_kinematic_surface.js"):
         files[name]=hashlib.sha256(name.encode()).hexdigest()
     kernel=hashlib.sha256(json.dumps(files,sort_keys=True,separators=(",",":")).encode()).hexdigest()

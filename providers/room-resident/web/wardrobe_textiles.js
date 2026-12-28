@@ -1,3 +1,4 @@
+import {bindDeviceOccupancy} from "./textile_occupancy.js";
 import {materialSample} from './textile_attachment_geometry.js';
 // Material adapters for the enrolled garment patterns. Keep the exact
 // particle count, sewing indices and dense render bindings. Metres are
@@ -1058,7 +1059,8 @@ export function skinObstacle(barrier){
    q.addScaledVector(d,unit);
    return true;
  }
- return {id:"resident",project,projectTrial(q,old){return project(q,old,false);}};
+ const obstacle={id:"resident",project,projectTrial(q,old){return project(q,old,false);}};
+ return bindDeviceOccupancy(obstacle,barrier);
 }
 // A newly visible article, a change of pose or a resize can already
 // overlap the sampled support at the beginning of an interval. Advance the

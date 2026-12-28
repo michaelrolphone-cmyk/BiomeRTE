@@ -1,3 +1,4 @@
+import {deviceOccupancy} from "./textile_occupancy.js";
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
@@ -30,7 +31,7 @@ function intervalBoxes(m,shapes,links,dt,gravity,all=false){
  for(const o of shapes){
    if(!all&&o.bounds&&!o.bounds.intersectsBox(bounds))continue;
    if(o.segment){const c=deviceCapsule(o);if(!c)return {unsupported:(describeCollider(o)?.type??'modified-capsule')+':'+(o.id??'anonymous')};capsules.push(c);continue;}
-   const b=deviceBox(o)??deviceRigid(o);
+   const b=deviceBox(o)??deviceRigid(o)??deviceOccupancy(o);
    if(!b)return {unsupported:(describeCollider(o)?.type??'custom-projector')+':'+(o.id??'anonymous')};
    boxes.push(b);
  }
@@ -50,16 +51,17 @@ function applyDeviceInterval(m,links,dt,result){
  if(m.contactNodes)m.contactNodes=Object.create(null);
  for(let i=0;i<m.p.length;i++){
    m.p[i].fromArray(result.p,3*i);m.prev[i].fromArray(result.prev,3*i);
-   for(const {id,force} of result.boxes??[]){
+   for(const {id,force,order} of result.boxes??[]){
      if(force[i]<0)continue;
      m.contacts[id]=true;m.contactEstimate.forceN+=force[i];
-     if(m.contactNodes)(m.contactNodes[id]??=new Set()).add(i);
+     if(m.contactNodes&&!order)(m.contactNodes[id]??=new Set()).add(i);
    }
    if(result.floor[i]){
      m.contacts.floor=true;m.contactEstimate.forceN+=result.floor[i];
      if(m.contactNodes)(m.contactNodes.floor??=new Set()).add(i);
    }
  }
+ for(const {id,order} of result.boxes??[])if(order?.length&&m.contactNodes){const set=m.contactNodes[id]??=new Set();for(const i of order)set.add(i);}
  for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++){
    const k=3*i+j;s.tris[i].q[j]=result.history[k];
    if(m.relaxedStrain)m.relaxedStrain[k]=result.history[k];

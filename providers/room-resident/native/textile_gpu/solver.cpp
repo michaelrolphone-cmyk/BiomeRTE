@@ -52,6 +52,7 @@ struct Hinge { U idx[4]; double k,rest; };
 #include "kinematic_contact.hpp"
 #include "skin_contact.hpp"
 #include "coupled_contact.hpp"
+#include "occupancy_contact.hpp"
 struct Incident { U kind,index,slot,reserved; };
 struct Control { double oldEnergy,slope,step,newEnergy,tension; U failure,active,accepted,tries; };
 struct Header { U magic,op,n,f,h,materials,incidents,passes; double dt,previousDt,gravity,drag,hingeViscosity; };
@@ -68,6 +69,10 @@ struct Scene {
  Vec *p,*prev,*predicted,*old,*direction;
  double *q,*nodeDiag,*nodeEnergy;FaceWork* fw;HingeWork* hw;Control* control;
  double dt,gravity,drag,previousDt,hingeViscosity;
+ const OccupancyGrid* occupancy=nullptr;const U* occupancyRoots=nullptr;U occupancyCount=0;
+ OccupancyTrial* occupancyTrial=nullptr,*occupancyAccepted=nullptr;
+ double* occupancyReactions=nullptr;U* occupancyRanks=nullptr,*occupancySequence=nullptr,*occupancyTouched=nullptr;
+ bool occupancyProjected=false;
 };
 HD static bool frame(const Face& t,const Vec* p,FaceWork& r){
  const Vec A=p[t.idx[0]],B=p[t.idx[1]],D=p[t.idx[2]],d=D-A,b=B-A;
@@ -187,14 +192,55 @@ static void beginLine(Scene s){
  startSearch(c,energy,slope);
 }
 #endif
+HD static void occupancyTrialPoint(Scene s,U i){
+ if(!s.occupancyProjected)return;
+ Vec& p=s.p[i];for(U j=0;j<s.occupancyCount;j++){
+   auto& row=s.occupancyTrial[size_t(j)*s.n+i];row={};Vec before=p;
+   if(occupancyProject(s.occupancy[j],p,s.old[i],false,&s.control->failure)){
+     Vec normal=p-before;double depth=sqrt(normal.sq());if(depth>1e-12)row={normal,depth};
+   }
+ }
+}
+HD static void touchOccupancy(Scene s,U j,U i){
+ U& rank=s.occupancyRanks[size_t(j)*s.n+i];if(rank==UINT32_MAX)rank=(*s.occupancySequence)++;
+}
+HD static void acceptOccupancyTrials(Scene s){
+ if(!s.occupancyProjected)return;
+ for(U i=0;i<s.n;i++)for(U j=0;j<s.occupancyCount;j++){
+   auto at=size_t(j)*s.n+i;const auto& row=s.occupancyTrial[at];if(!row.depth)continue;
+   auto& accepted=s.occupancyAccepted[at];accepted.normal+=row.normal;accepted.depth+=row.depth;
+   double& force=s.occupancyReactions[size_t(s.occupancyRoots[j])*s.n+i];if(force<0)force=0;
+   force+=row.depth/(s.inv[i]*s.dt*s.dt);touchOccupancy(s,j,i);
+ }
+}
+HD static void occupancyInit(Scene s,U i){
+ if(i>=s.n)return;
+ for(U j=0;j<s.occupancyCount;j++){
+   size_t at=size_t(j)*s.n+i;s.occupancyRanks[at]=UINT32_MAX;s.occupancyReactions[size_t(s.occupancyRoots[j])*s.n+i]=-1;
+   s.occupancyAccepted[at]={};s.occupancyTrial[at]={};s.occupancyTouched[at]=0;
+ }
+ if(!i)*s.occupancySequence=0;
+}
+HD static void occupancySweep(Scene s,U i){
+ if(i>=s.n)return;for(U j=0;j<s.occupancyCount;j++){auto at=size_t(j)*s.n+i;s.occupancyAccepted[at]={};s.occupancyTouched[at]=0;}
+}
+HD static void occupancyFinishSweep(Scene s){
+ for(U i=0;i<s.n;i++)for(U j=0;j<s.occupancyCount;j++)if(s.occupancyTouched[size_t(j)*s.n+i])touchOccupancy(s,j,i);
+}
+#ifdef __CUDACC__
+__global__ void kOccupancyInit(Scene s){occupancyInit(s,blockIdx.x*blockDim.x+threadIdx.x);}
+__global__ void kOccupancySweep(Scene s){occupancySweep(s,blockIdx.x*blockDim.x+threadIdx.x);}
+__global__ void kOccupancyFinish(Scene s){occupancyFinishSweep(s);}
+#endif
 HD static void propose(Scene s,U i){
  if(!s.control->active)return;
- if(s.inv[i])s.p[i]=s.old[i]+s.direction[i]*s.control->step;
+ if(s.inv[i]){s.p[i]=s.old[i]+s.direction[i]*s.control->step;occupancyTrialPoint(s,i);}
 }
 HD static void decideSearch(Scene s,double cost){
  Control&c=*s.control;
+ if(c.failure){c.active=0;return;}
  c.tries++;c.newEnergy=cost;
- if(isFinite(cost)&&cost<=c.oldEnergy-c.step*c.slope*1e-4){c.active=0;c.accepted++;return;}
+ if(isFinite(cost)&&cost<=c.oldEnergy-c.step*c.slope*1e-4){c.active=0;c.accepted++;acceptOccupancyTrials(s);return;}
  c.step*=.5;
  if(c.step<=EPS){for(U i=0;i<s.n;i++)s.p[i]=s.old[i];c.active=0;}
 }
@@ -570,7 +616,7 @@ __global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n,const U
 __global__ void kOuterEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){accumulateOuterEnvelope(out,step,links,n,ids);}
 __global__ void kMaskBoxes(const RigidBox* boxes,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,{boxes[i].lo,boxes[i].hi});}
 __global__ void kMaskCapsules(const CapsuleInput* caps,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,caps[i].bounds);}
-__global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=overlap(*b,s.nodes[s.roots[i]].bounds);}
+__global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=s.nodes[s.roots[i]].type==4||overlap(*b,s.nodes[s.roots[i]].bounds);}
 __global__ void kContinuousFloor(const Vec* p,const Vec* prev,U n,double r,U* out){*out=continuousFloor(p,prev,n,r);}
 #endif
 struct Support {double force,offsetX,offsetZ;};
@@ -708,6 +754,11 @@ struct Worker {
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
+ Buffer<OccupancyGrid> occupancyGrids;Buffer<U> occupancyRoots,occupancyRanks,occupancyTouched,occupancySequence;
+ Buffer<OccupancyTrial> occupancyTrial,occupancyAccepted;
+ struct OccupancyStorage{U identity=0;Buffer<unsigned char> field;Buffer<OccupancyArm> arms;OccupancyGrid grid{};};
+ std::vector<std::unique_ptr<OccupancyStorage>> occupancyStorage;
+ U occupancyCount=0;
  Buffer<Bounds> sweptEnvelope,admissionEnvelope,outerEnvelope;bool trackEnvelope=false,outerAdmission=false;
  Buffer<U> admittedBoxes,admittedCapsules,admittedRigids,floorProof,outerAdmissionIndices;
  const Attachment* sharedAdmissionLinks=nullptr;
@@ -915,13 +966,13 @@ Buffer<KinematicStats> skinStats;
    if(initialLinks.n!=links.n)initialLinks.allocate(links.n);initialLinks.copy(links);
  }
  void prepareRigid(Header h){
-   auto z=readArray<U>(4);
+   auto z=readArray<U>(5);
    require(z[0]>=z[1]&&z[1]==h.materials&&size_t(z[0])<=budget/sizeof(RigidNode)&&
      size_t(z[2])<=budget/sizeof(RigidPlane)&&size_t(z[3])<=budget/sizeof(SurfaceCell),"Invalid rigid scene");
    auto roots=readArray<U>(z[1]);auto nodes=readArray<RigidNode>(z[0]);auto planes=readArray<RigidPlane>(z[2]);auto cells=readArray<SurfaceCell>(z[3]);
    auto finite=[](Vec p){return isFinite(p.x)&&isFinite(p.y)&&isFinite(p.z);};
    for(U i=0;i<z[0];i++){
-     const auto& r=nodes[i];require(r.type<=3&&r.next>i&&r.next<=z[0]&&finite(r.bounds.lo)&&finite(r.bounds.hi)&&
+     const auto& r=nodes[i];require(r.type<=4&&r.next>i&&r.next<=z[0]&&finite(r.bounds.lo)&&finite(r.bounds.hi)&&
        r.bounds.lo.x<=r.bounds.hi.x&&r.bounds.lo.y<=r.bounds.hi.y&&r.bounds.lo.z<=r.bounds.hi.z,"Invalid rigid node");
      if(r.type==0){
        const auto& b=r.box;require(r.next==i+1&&finite(b.center)&&finite(b.half)&&finite(b.lo)&&finite(b.hi)&&b.half.x>0&&b.half.y>0&&b.half.z>0&&
@@ -930,6 +981,7 @@ Buffer<KinematicStats> skinStats;
      else if(r.type==2){
        require(r.next==i+1&&r.start<=z[3]&&r.count<=z[3]-r.start,"Invalid surface cell span");
        for(U j=1;j<r.count;j++)require(cells[r.start+j-1].key<cells[r.start+j].key,"Unordered surface cells");
+     }else if(r.type==4){require(r.next==i+1&&r.start<z[4],"Invalid occupancy root");
      }else{
        require(r.count&&r.start==i+1,"Invalid compound child span");
        U end=r.start;for(U j=0;j<r.count;j++){require(end<r.next,"Truncated compound");end=nodes[end].next;}
@@ -942,6 +994,40 @@ Buffer<KinematicStats> skinStats;
    for(auto c:cells)require(isFinite(c.key)&&finite(c.p),"Nonfinite surface cell");
    auto put=[](auto& b,const auto& v){if(b.n!=v.size())b.allocate(v.size());b.upload(v.data());};
    put(rigidNodes,nodes);put(rigidRoots,roots);put(rigidPlanes,planes);put(rigidCells,cells);
+   occupancyCount=z[4];require(occupancyCount<=roots.size(),"Invalid occupancy count");
+   std::vector<U> gridRoots(occupancyCount,UINT32_MAX);
+   for(U j=0;j<roots.size();j++){const auto& r=nodes[roots[j]];if(r.type==4){require(gridRoots[r.start]==UINT32_MAX,"Duplicate occupancy root");gridRoots[r.start]=j;}}
+   for(U j:gridRoots)require(j!=UINT32_MAX,"Missing occupancy root");
+   // Type 4 must be a top-level sampled skin. An arbitrary compound
+   // cannot implicitly transform this rig-coordinate lattice.
+   for(U i=0;i<nodes.size();i++)if(nodes[i].type==4)require(roots[gridRoots[nodes[i].start]]==i,"Nested occupancy root");
+   occupancyStorage.resize(occupancyCount);std::vector<OccupancyGrid> grids;
+   for(U i=0;i<occupancyCount;i++){
+     auto a=readArray<U>(6);auto v=readArray<double>(5);
+     U identity=a[0],mode=a[1],nx=a[2],ny=a[3],nz=a[4],arms=a[5];
+     require(identity&&mode<=1&&nx>1&&ny>1&&nz>1&&size_t(nx)<=budget/ny/nz&&arms<=budget/sizeof(OccupancyArm),"Invalid occupancy dimensions");
+     for(double q:v)require(isFinite(q),"Nonfinite occupancy transform");
+     require(v[0]>0&&v[1]>0,"Invalid occupancy transform");
+     if(!mode){
+       auto row=std::make_unique<OccupancyStorage>();row->identity=identity;
+       auto field=readArray<unsigned char>(size_t(nx)*ny*nz);auto motion=readArray<OccupancyArm>(arms);
+       for(const auto& m:motion)require(finite(m.displacement)&&finite(m.centre)&&isFinite(m.r2)&&m.r2>=0&&finite(m.bounds.lo)&&finite(m.bounds.hi),"Invalid occupancy motion");
+       put(row->field,field);put(row->arms,motion);
+       row->grid={row->field.data,row->arms.data,nx,ny,nz,arms,v[0],v[1],v[2],v[3],v[4]};occupancyStorage[i]=std::move(row);
+     }else{
+       const auto& row=occupancyStorage[i];require(row&&row->identity==identity,"Unknown occupancy generation");
+       const auto& g=row->grid;require(g.nx==nx&&g.ny==ny&&g.nz==nz&&g.armCount==arms&&g.unit==v[0]&&g.scale==v[1]&&g.ox==v[2]&&g.oy==v[3]&&g.oz==v[4],"Changed immutable occupancy geometry");
+     }
+     grids.push_back(occupancyStorage[i]->grid);
+   }
+   put(occupancyGrids,grids);put(occupancyRoots,gridRoots);
+   if(occupancyCount){
+     require(size_t(occupancyCount)<=budget/sizeof(OccupancyTrial)/init.n&&size_t(occupancyCount)<=UINT32_MAX/init.n,"Occupancy contact admission exceeded");
+     size_t rows=size_t(occupancyCount)*init.n;
+     if(occupancyTrial.n!=rows){occupancyTrial.allocate(rows);occupancyAccepted.allocate(rows);occupancyRanks.allocate(rows);occupancyTouched.allocate(rows);}
+     if(!occupancySequence.n)occupancySequence.allocate(1);
+   }
+
    require(h.materials<=budget/sizeof(double)/init.n,"Rigid reaction admission exceeded");
    if(reactions.n!=size_t(h.materials)*init.n)reactions.allocate(size_t(h.materials)*init.n);
  }
@@ -949,7 +1035,7 @@ Buffer<KinematicStats> skinStats;
    require(contactReady&&ready&&!pending&&h.f<=3&&h.h<=1,"Invalid support protocol");
    prepareLinks(h);
    trackEnvelope=bool(h.f&2);if(trackEnvelope&&!sweptEnvelope.n)sweptEnvelope.allocate(1);
-   rigidProtocol=h.op==284;
+   rigidProtocol=h.op==284;occupancyCount=0;
    bool extraCapsules=false,extraSkin=false;
    if(rigidProtocol){auto flags=readArray<U>(2);require(flags[0]<=1&&flags[1]<=1,"Invalid rigid protocol flags");extraCapsules=flags[0];extraSkin=flags[1];prepareRigid(h);}
    else {
@@ -1028,6 +1114,9 @@ Buffer<KinematicStats> skinStats;
    for(auto& link:a)out.push_back(link.lambda);
    for(auto& node:b)out.push_back(node.force);
    auto k=out.size();out.resize(k+reactions.n);reactions.download(out.data()+k);
+   if(occupancyCount){
+     std::vector<U> ranks(occupancyRanks.n);occupancyRanks.download(ranks.data());for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
+   }
    if(capsuleProtocol){
      KinematicStats k{};capsuleStats.download(&k);out.push_back(k.force);out.push_back(k.work);out.push_back(k.signedWork);
      std::vector<U> ranks(capsuleRanks.n);capsuleRanks.download(ranks.data());
@@ -1169,6 +1258,17 @@ Buffer<KinematicStats> skinStats;
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
+   if(occupancyCount){
+     s.occupancy=occupancyGrids.data;s.occupancyRoots=occupancyRoots.data;s.occupancyCount=occupancyCount;
+     s.occupancyTrial=occupancyTrial.data;s.occupancyAccepted=occupancyAccepted.data;
+     s.occupancyReactions=reactions.data;s.occupancyRanks=occupancyRanks.data;s.occupancySequence=occupancySequence.data;s.occupancyTouched=occupancyTouched.data;s.occupancyProjected=!legacy;
+#ifdef __CUDACC__
+     kOccupancyInit<<<(s.n+127)/128,128,0,stream>>>(s);
+#else
+     for(U i=0;i<s.n;i++)occupancyInit(s,i);
+#endif
+   }
+
 #ifdef __CUDACC__
 #define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128,0,stream>>>(s)
    LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
@@ -1212,7 +1312,7 @@ Buffer<KinematicStats> skinStats;
    expandAdmission(&b,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);*admissionEnvelope.data=b;
    for(U i=0;i<boxes.n;i++)admittedBoxes.data[i]=overlap(b,{boxes.data[i].lo,boxes.data[i].hi});
    for(U i=0;i<capsules.n;i++)admittedCapsules.data[i]=overlap(b,capsules.data[i].bounds);
-   for(U i=0;i<rigid.count;i++)admittedRigids.data[i]=overlap(b,rigid.nodes[rigid.roots[i]].bounds);
+   for(U i=0;i<rigid.count;i++)admittedRigids.data[i]=rigid.nodes[rigid.roots[i]].type==4||overlap(b,rigid.nodes[rigid.roots[i]].bounds);
 #endif
  }
  void beginOuterEnvelope(){
@@ -1242,6 +1342,13 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  void descend(Scene s,U pass){
+   if(s.occupancyCount){
+#ifdef __CUDACC__
+     kOccupancySweep<<<(s.n+127)/128,128,0,stream>>>(s);
+#else
+     for(U i=0;i<s.n;i++)occupancySweep(s,i);
+#endif
+   }
    if(legacy){
 #ifdef __CUDACC__
      kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
@@ -1281,6 +1388,13 @@ Buffer<KinematicStats> skinStats;
    else if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #endif
+   if(s.occupancyCount){
+#ifdef __CUDACC__
+     kOccupancyFinish<<<1,1,0,stream>>>(s);
+#else
+     occupancyFinishSweep(s);
+#endif
+   }
    observeEnvelope(s);
    if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
  }

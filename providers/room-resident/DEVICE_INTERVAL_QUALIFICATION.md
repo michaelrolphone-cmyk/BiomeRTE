@@ -321,3 +321,44 @@ components each have one accepted substep, so outer proof metadata
 adds a small overhead; no speed claim. The multi-substep neutral tests
 show genuine compact fine custody, not an artificial skipped history.
 New CUDA bytes have not been executed on hardware.
+
+### Exact sampled occupancy skin, including nonlinear trial contact
+
+The original garmentBarrier now publishes the exact valid Uint8 posed
+lattice, scale/origin, active measured relative-arm sections and
+generation identity. Only the original bound skinObstacle (unchanged
+projection callbacks) is declarative. Native occupancy interpolation,
+relative approach, clipped continuous sampling, gradient projection and
+each accepted nonlinear Armijo candidate reproduce the original
+algorithm in Silk coordinates. The same accepted trial normals and
+normal forces are combined with exterior projection in the original
+once-per-sweep Coulomb rule. Rejected line candidates do not leak
+contact, force, or touch order. Ordinary rigid/capsule/triangle skin
+ordering remains unchanged. An identical occupancy generation reuses
+the actual resident immutable field; changed geometry or arm motion
+must upload exact new bytes.
+
+Portable neutral tests use actual garmentBarrier rasterization of a
+closed arm fixture and actual stepCloth, not a replacement callback.
+Six individually certified loaded scenarios include static/relative
+moving arm, rejected nonlinear line probes, exterior contact and two
+actual accepted nonlinear projections without external correction.
+Force 1.758–15.824 mN; coordinate/history error zero, measured force,
+work, contact order match CPU within the existing tolerance. Repeat
+fixture exercises exact field reuse. Existing actual garment/compute
+contact JS tests: 10 passed, 9 enrolled-only skipped. 19 adjacent native
+and guard tests: 8 passed, 11 Linux-only skipped; other native outer,
+coupled and fine fixtures also passed.
+
+Actual enrolled paired outfit (36,512 physical / 40,714 dense faces):
+eight full native outer proposals, 48 sweeps, zero fallback/fault,
+both standing frames accepted with zero raw body/self/interarticle
+intersections. Previously two custom resident occupancy preparation
+fallbacks are gone. All final positions, previous positions, coarse
+and dense constitutive histories hash-identical to the earlier actual
+CPU/portable mixed route. Warm 2.57s vs prior 3.36s, cold 27.22s vs
+32.33s in this run, not a controlled GPU speed claim. Actual input
+123.42MB includes two exact occupancy field uploads; immutable sharing
+is qualified separately. Native user-specific motion/difficult loaded
+dense outfit and actual CUDA hardware still require explicit
+qualification; no protected user state or rented process changed.

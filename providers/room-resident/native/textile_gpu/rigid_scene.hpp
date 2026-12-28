@@ -63,7 +63,22 @@ HD static bool projectRigid(RigidScene s,U index,Vec& p,Vec old){
 HD static void projectRigidNode(Scene s,U i,RigidScene shapes,double* reactions,double ms,double mk,bool first,const U* admitted=nullptr){
  Vec& p=s.p[i];const Vec old=s.prev[i];
  for(U j=0;j<shapes.count;j++){
-   double& force=reactions[size_t(j)*s.n+i];if(first)force=-1;if(admitted&&!admitted[j])continue;
+   double& force=reactions[size_t(j)*s.n+i];const auto& root=shapes.nodes[shapes.roots[j]];
+   if(root.type==4){
+     U g=root.start;size_t at=size_t(g)*s.n+i;Vec before=p;
+     bool projected=occupancyProject(s.occupancy[g],p,old,true,&s.control->failure);
+     const auto& trial=s.occupancyAccepted[at];if(!projected&&!trial.depth)continue;
+     s.occupancyTouched[at]=1;if(force<0)force=0;
+     Vec normal=p-before;double depth=sqrt(normal.sq());
+     if(depth>=1e-12)force+=depth/(s.inv[i]*s.dt*s.dt);
+     normal+=trial.normal;double total=depth+trial.depth;
+     if(total>=1e-12&&normal.sq()>1e-24){
+       normal=normal*(1/sqrt(normal.sq()));Vec slide=p-old;slide+=normal*(-slide.dot(normal));double length=sqrt(slide.sq());
+       if(length>0)p+=slide*(length<=ms*total?-1:-mk*total/length);
+     }
+     continue;
+   }
+   if(first)force=-1;if(admitted&&!admitted[j])continue;
    Vec before=p;if(!projectRigid(shapes,shapes.roots[j],p,old))continue;
    Vec n=p-before;double depth=sqrt(n.sq());if(force<0)force=0;
    if(depth>=1e-12){force+=depth/(s.inv[i]*s.dt*s.dt);if(n.sq()>1e-24){

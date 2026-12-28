@@ -1111,9 +1111,9 @@ export function garmentBarrier(sim){
     }
     if(fresh)valid=false;
   }
-  let field=new Uint8Array(),queue=new Int32Array(),nx,ny,nz,slab,ox,oy,oz,scale;
+  let field=new Uint8Array(),queue=new Int32Array(),nx,ny,nz,slab,ox,oy,oz,scale,occupancyRevision={};
   function build(compute=false){
-    topology();
+    const wasMoving=moving;topology();
     moving=false;
     let x=Infinity,y=Infinity,z=Infinity,X=-Infinity,Y=-Infinity,Z=-Infinity;
     for(const {it,n,packed,start} of pieces){
@@ -1138,10 +1138,10 @@ export function garmentBarrier(sim){
     if(valid){
       let i=0;
       while(i<xyz.length&&xyz[i]===previous[i])i++;
-      if(i===xyz.length){cachedContact();return}
+      if(i===xyz.length){if(wasMoving)occupancyRevision={};cachedContact();return}
     }
     if(valid)armMotion();
-    valid=false;
+    occupancyRevision={};valid=false;
     previous.set(xyz);
     scale=1/.006;
     do{
@@ -1561,6 +1561,15 @@ export function garmentBarrier(sim){
   // collision side; no position is attached to a body point.
   const candidate=vec(),from=vec(),normal=vec(),original=vec(),intended=vec();
   solve.movingArms=()=>moving;
+  // Actual immutable generation identity of the native sampled barrier.
+  // The field is copied by the numerical encoder; no posed samples or
+  // changed motion can reuse an earlier native generation.
+  solve.deviceOccupancy=()=>valid?{
+    revision:occupancyRevision,nx,ny,nz,unit,scale,ox,oy,oz,
+    field:field.subarray(0,slab*nz),
+    arms:moving?arms.filter(a=>a.active).map(a=>[a.dx,a.dy,a.dz,a.cx,a.cy,a.cz,a.r2,a.x,a.y,a.z,a.X,a.Y,a.Z]):[]
+  }:null;
+
   solve.projectParticle=(p,i,delta,prior,relative=false,armsOnly=false)=>{
     const s=scale*unit,depth=v=>sample(v.x*s+ox,v.y*s+oy,v.z*s+oz);
     original.fromArray(p,i);candidate.copy(original).add(delta);intended.copy(candidate);from.fromArray(prior,i);normal.set(0,0,0);
