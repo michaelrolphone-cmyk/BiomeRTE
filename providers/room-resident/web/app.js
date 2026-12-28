@@ -107,7 +107,10 @@ async function requestViewCapture(which,view){
     status.textContent='Requesting aligned view capture…';
     let receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,lens:which,width,height,view})})).json();
     while(receipt.status==='queued'){
-      status.textContent=s?.rendererWork?.working?'Waiting for accepted geometry · '+s.rendererWork.stage:'Capturing RGB, depth and pose on the Mac…';await wait(750);
+      const stage=s?.rendererWork?.working?s.rendererWork.stage:
+        s?.physicalWork?.pending?s.physicalWork.phase||'Physics in progress':null;
+      status.textContent=stage?'Waiting for accepted geometry · '+stage:'Capturing RGB, depth and pose on the Mac…';
+      await wait(750);
       try{receipt=await (await api('/api/view-capture/'+id,{cache:'no-store'})).json()}
       catch{status.textContent='Waiting for the Mac capture receipt…';await wait(1500)}
     }
@@ -1520,20 +1523,21 @@ async function observeRoom(){
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
-  const pendingPhysics=()=>s.rendererWork?.working===true;
-  function keepAccepted(){
-    if(!pendingPhysics()||!frame||!safe())return false;
-    hideMotion();fit.frameGap();clearTimeout(deadline);clearTimeout(staleTimer);
-    if(retainedPose)markRetained(retainedPose);else sceneStatus('Last accepted frame · Physics in progress');
-    return true;
-  }
+  const pendingPhysics=()=>s.physicalWork?.pending===true||s.rendererWork?.working===true;
   function waiting(){
-    if(keepAccepted())return;
     clearFrame();
     sceneStatus(pendingPhysics()?'Physics in progress · Waiting for the first accepted frame':'Connecting to the Mac’s live view…');
   }
   function expire(){
-    if(keepAccepted())return;
+    // Keep only a safe, screen-free room shot. Stop picking immediately.
+    // Recheck even when the renderer cannot deliver another JPEG.
+    if(frame&&!texture&&movable()&&pendingPhysics()&&safe()){
+      hideMotion();fit.frameGap();clearTimeout(staleTimer);
+      if(retainedPose)markRetained(retainedPose);
+      else sceneStatus('Last accepted frame · Physics in progress');
+      deadline=setTimeout(expire,1000);
+      return;
+    }
     // The display deadline belongs to the old pixels. A replacement
     // already in flight still belongs to this camera and must be checked.
     clearFrame(false);
@@ -1554,9 +1558,7 @@ async function observeRoom(){
     fit.frameGap();
     const age=performance.now()-shownAt;
     if(!retainedPose&&age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
-    // Only the server can extend a safe, screen-free shot. A network
-    // failure never extends the deadline and an old frame cannot be picked.
-    if(keepAccepted())return;
+    // A current still lease extends display only. An old frame cannot be picked.
     if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
       clearTimeout(deadline);
       const lease=Math.min(15000,ack.stillFor,90000-age);
