@@ -3,7 +3,7 @@
 import {V,pack} from './textile_mesh.js';
 import {constraints,sweptBounds} from './textile_physics.js';
 import {H,describeCollider} from './room_fabric.js';
-import {exportContactOrder,importContactOrder} from './textile_contact.js';
+import {exportContactOrder,importContactOrder,contactOrderIdentity,retainContactOrder} from './textile_contact.js';
 // The renderer and worker must agree on every moving collider, constraint
 // and solver option, even when the controls change during an observer yield.
 export function localTextileOptions(options){
@@ -117,7 +117,7 @@ function sameOrder(a,b){
 // Retain only decoded numerical arrays from an adopted receipt. Never
 // use pose identity or revision alone to infer that live state is equal.
 export function textileParent(candidate){
- return candidate.map(({row,p,prev,strain})=>({p,prev,strain,pKey:row.p,prevKey:row.prev,strainKey:row.strain}));
+ return candidate.map(({row,p,prev,strain,mesh,appliedOrderIdentity})=>({p,prev,strain,pKey:row.p,prevKey:row.prev,strainKey:row.strain,orderIdentity:appliedOrderIdentity&&contactOrderIdentity(mesh)===appliedOrderIdentity?appliedOrderIdentity:null}));
 }
 function matches(m,row,parent){
  if(m.id!==row.id||m.revision!==row.revision)return false;
@@ -133,9 +133,11 @@ function matches(m,row,parent){
  const q=row.strain===null?null:parent&&parent.strainKey===row.strain&&parent.strain?.length===count?parent.strain:f64(row.strain,count);
  if(!!m.relaxedStrain!==!!q||q&&m.relaxedStrain.length!==count)return false;
  if(q)for(let i=0;i<count;i++)if(!Object.is(q[i],m.relaxedStrain[i]))return false;
- const order=exportContactOrder(m);
- if(!!order!==!!row.contactOrder||order&&(!sameOrder(order.edges,row.contactOrder.edges)||
-    !sameOrder(order.triangles,row.contactOrder.triangles)))return false;
+ if(!(row.contactOrder&&parent?.orderIdentity&&parent.orderIdentity===contactOrderIdentity(m))){
+   const order=exportContactOrder(m);
+   if(!!order!==!!row.contactOrder||order&&(!sameOrder(order.edges,row.contactOrder.edges)||
+      !sameOrder(order.triangles,row.contactOrder.triangles)))return false;
+ }
  return (m.stepSeconds??null)===row.stepSeconds&&(m.refinement??null)===row.refinement&&(m.refinementPhase??null)===row.refinementPhase;
 }
 function decoded(meshes,rows){
@@ -162,12 +164,19 @@ function assignLinks(live,receipts){
   if(receipts[i][k]===undefined)delete live[i][k];else live[i][k]=receipts[i][k];
  }
 }
-function adopt(candidate,handles,seams,result,prior=candidate.map(d=>exportContactOrder(d.mesh))){
+function adopt(candidate,handles,seams,result,prior=candidate.map(d=>exportContactOrder(d.mesh)),retain=[],profile){
  if(handles.length!==result.handles.length||seams.length!==result.seams.length)throw Error('Constraint set changed');
  // The exact contact leaf-order import was qualified on the same topology.
  // Validate numerical arrays before any visible state mutation.
- try{for(const d of candidate)importContactOrder(d.mesh,constraints,d.row.contactOrder);}
+ let at=profile&&performance.now(),reused=0;
+ try{for(let i=0;i<candidate.length;i++){
+   const d=candidate[i];
+   if(retain[i]&&retainContactOrder(d.mesh,retain[i]))reused++;
+   else importContactOrder(d.mesh,constraints,d.row.contactOrder);
+   d.appliedOrderIdentity=contactOrderIdentity(d.mesh);
+ }}
  catch(e){for(let i=0;i<candidate.length;i++)importContactOrder(candidate[i].mesh,constraints,prior[i]);throw e;}
+ if(profile){profile.orderImportMs=performance.now()-at;profile.orderReuseCount=reused;at=performance.now();}
  for(const d of candidate){
   const {mesh:m,row:r,p,prev,start,strain}=d,sh=constraints(m);
   for(let i=0;i<m.p.length;i++){m.p[i].fromArray(p,3*i);m.prev[i].fromArray(prev,3*i);}
@@ -184,6 +193,7 @@ function adopt(candidate,handles,seams,result,prior=candidate.map(d=>exportConta
   }
  }
  assignLinks(handles,result.handles);assignLinks(seams,result.seams);
+ if(profile)profile.geometryAdoptMs=performance.now()-at;
 }
 // The physical frame budget is the solver's own dt, not a task name or
 // fixed timing threshold. Evidence is per actual topology/constraint set.

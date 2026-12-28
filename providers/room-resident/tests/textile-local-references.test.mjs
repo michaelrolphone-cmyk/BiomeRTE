@@ -123,3 +123,19 @@ test('staged body order is checked once and materialized exactly on CPU consumpt
  assert.equal(project([cloth],1/240,0,1),0);
  assert.deepEqual(exportContactOrder(body),order);
 });
+
+test('retaining checked identical contact order refreshes actual sweep candidates',async()=>{
+ const {softContacts,exportContactOrder,importContactOrder,contactOrderIdentity,retainContactOrder}=await import('../web/textile_contact.js');
+ const make=()=>[panel({id:'a',width:.06,length:.06,pitch:.015,material:PRESETS.cotton,center:[0,.5,0]}),panel({id:'b',width:.06,length:.06,pitch:.015,material:PRESETS.cotton,center:[0,.504,0]})];
+ const a=make(),b=make();
+ for(const pair of [a,b])softContacts(pair,constraints,1/240,null,{},null,true);
+ const ids=a.map(contactOrderIdentity);assert.ok(ids.every(Boolean));
+ const orders=a.map(exportContactOrder);assert.deepEqual(orders,b.map(exportContactOrder));
+ for(const [i,m] of a.entries())assert.ok(retainContactOrder(m,ids[i]));
+ for(const [i,m] of b.entries())importContactOrder(m,constraints,orders[i]);
+ for(const pair of [a,b])for(const v of pair[1].p)v.y-=.004;
+ const check=pair=>softContacts(pair,constraints,1/240,null,{},null,true).witnesses.map(w=>({a:w.a.id,b:w.b.id,depth:w.depth,ids:w.ids}));
+ assert.deepEqual(check(a),check(b));assert.ok(check(a).length>0);
+ assert.deepEqual(a.map(exportContactOrder),b.map(exportContactOrder));
+ assert.equal(retainContactOrder(a[0],Symbol()),false);
+});

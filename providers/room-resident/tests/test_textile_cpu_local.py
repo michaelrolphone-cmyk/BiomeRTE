@@ -69,6 +69,32 @@ class PortableCatalogTests(unittest.TestCase):
         x.current.return_value=False
         with patch('textile_cpu_local.available_memory',return_value=4<<30):c._admit()
         self.assertEqual(c.channels,[])
+    def test_checked_renderer_projection_only_reuses_accepted_order(self):
+        session=Mock();session.body_frame="b0";session.state_hash="h0"
+        def proposal(data,**kw):
+            i=data["i"];order={"version":1,"triangles":[0,1]}
+            return dict(receipt=dict(localNumerical=dict(scope="worker-provisional-candidate",device="portable",portableIntervals=1,fallbacks=0,faults=0),
+                previousHash=session.state_hash,stateHash=f"h{i}",acceptedSeconds=.01),
+                checkpoint=dict(stateBytes="internal-full-state",stateHash=f"h{i}"),
+                renderState=dict(meshes=[dict(id="article",contactOrder=order)],fine=[]))
+        session.propose_local.side_effect=proposal
+        def finish(**q):
+            if q["accept"]:session.state_hash=q["state_hash"];session.body_frame=f"b{q['seq']}"
+            return dict(accepted=q["accept"],numerical={})
+        session.finish_local.side_effect=finish
+        service=LocalPhysicalSessions(lambda a,f:session,memory_bytes=4<<30,devices=lambda:("portable",))
+        def propose(i,initial=False):
+            q=dict(kind="local-physical-propose",session="s",previousHash=None if initial else session.state_hash,previousBodyFrame=session.body_frame,
+                input=dict(i=i),rendererCodec="checked-render-state-v1")
+            if initial:q["asset"]={"localPhysical":True}
+            return service.call(q,lambda q:True)
+        def done(i,accept):
+            return service.call(dict(kind="local-physical-finish",session="s",seq=i,stateHash=f"h{i}",inputHash="i",accept=accept),lambda q:True)
+        a=propose(1,True);self.assertNotIn("stateBytes",a["checkpoint"]);self.assertIn("contactOrder",a["renderState"]["meshes"][0]);done(1,True)
+        b=propose(2);self.assertEqual(b["renderState"]["meshes"][0],{"id":"article","orderParent":True});done(2,False)
+        self.assertEqual(service.render_parent["hash"],"h1")
+        c=propose(3);self.assertEqual(c["renderState"]["meshes"][0],{"id":"article","orderParent":True});done(3,True)
+        self.assertEqual(service.render_parent["hash"],"h3");service.close()
     def test_probe_failure_is_fallback(self):
         with patch('textile_cpu_local.subprocess.check_output',side_effect=OSError('probe')):
             with self.assertRaises(SessionUnavailable):available_memory()

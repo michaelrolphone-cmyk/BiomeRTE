@@ -149,3 +149,26 @@ retain exact accepted device/browser state and avoid repeated full
 geometry decode/adopt/validation when the complete physical operation
 can safely remain colocated, without skipping necessary physical
 endpoint decisions.
+
+## Checked renderer state projection and accepted contact-order references
+Same matched enrolled 8×1/240 trajectory, identical physical parent,
+all eight accepted states, positions/history/force/raw/clearance and
+native attempts/sweeps bitwise equal. The authenticated full checkpoint
+remains coordinator/worker custody. Renderer receives only mesh/fine
+projection selected from the independently SHA-verified canonical bytes;
+exact unchanged order references come only from the previously accepted
+parent, never a candidate or rejected state. Older callers retain the
+full checkpoint protocol. No geometry, precision, force or endpoint
+validation reduced.
+
+Measured matched warm seven complete intervals average7.524→6.341s
+(−15.7%). Warm decode total12.811→.044s; adopt7.352→3.159s; proposal
+RTT21.042→26.806s (includes added server projection parse and actual
+system load), endpoint4.277→4.937s. Initial cold was slower18.651
+vs11.617s. Server reused two article order references on each warm
+frame; browser exact existing tree reuse count0 in this particular
+actual fixture, so no measured gain attributed to that branch.
+Actual browser tree retention requires matching installed order identity
+and clears every geometry-dependent candidate generation; separately
+qualified against rebuilt contact traversal. Final state hash unchanged
+29fd509de6757b095b3436ce618812b1745489be07a5c5777553a3a964de2af7.

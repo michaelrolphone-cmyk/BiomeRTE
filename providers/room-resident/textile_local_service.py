@@ -31,7 +31,7 @@ class LocalPhysicalSessions:
         self.memory_bytes=memory_bytes
         self.enabled=enabled;self.devices=devices;self.latest=None
         self.lock=threading.RLock()
-        self.session=self.key=None;self.pending_timing=None
+        self.session=self.key=None;self.pending_timing=None;self.render_parent=None;self.pending_render=None
         self.closed=False
 
     def payload_limit(self):
@@ -45,7 +45,7 @@ class LocalPhysicalSessions:
 
     def _close(self):
         if self.session:self.session.close()
-        self.session=self.key=None;self.pending_timing=None
+        self.session=self.key=None;self.pending_timing=None;self.render_parent=None;self.pending_render=None
 
     def close(self):
         self.closed=True
@@ -77,7 +77,8 @@ class LocalPhysicalSessions:
                     if self.session.body_frame!=q.get("previousBodyFrame") or ("asset" not in q and self.session.state_hash!=q.get("previousHash")):
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
                     proposal_started=time.perf_counter()
-                    result=self.session.propose_local(q["input"])
+                    project=q.get("rendererCodec")=="checked-render-state-v1"
+                    result=self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"])
                     proposal_ms=(time.perf_counter()-proposal_started)*1000
                     r=result["receipt"];proof=r.get("localNumerical") or {}
                     cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
@@ -99,12 +100,31 @@ class LocalPhysicalSessions:
                     # The coordinator verified the reconstructed checkpoint.
                     # The renderer needs the checked checkpoint only once.
                     proof_receipt={k:v for k,v in r.items() if k not in ("stateDelta","checkpoint")}
-                    return {"mode":"local-physical-candidate","session":key,"receipt":proof_receipt,"checkpoint":result["checkpoint"]}
+                    checkpoint=result["checkpoint"]
+                    reply={"mode":"local-physical-candidate","session":key,"receipt":proof_receipt,"checkpoint":checkpoint}
+                    if project and "renderState" in result:
+                        projected=result["renderState"];orders=[m["contactOrder"] for m in projected["meshes"]]
+                        parent=self.render_parent;reuse=0
+                        rows=[]
+                        for i,m in enumerate(projected["meshes"]):
+                            row=dict(m)
+                            if parent and parent["hash"]==r["previousHash"] and len(parent["orders"])==len(orders) and orders[i]==parent["orders"][i]:
+                                row.pop("contactOrder");row["orderParent"]=True;reuse+=1
+                            rows.append(row)
+                        reply["checkpoint"]={k:v for k,v in checkpoint.items() if k!="stateBytes"}
+                        reply["renderState"]={**projected,"meshes":rows}
+                        reply["rendererCodec"]="checked-render-state-v1"
+                        self.pending_render=dict(hash=r["stateHash"],orders=orders)
+                        if self.pending_timing:self.pending_timing["reusedOrderMeshes"]=reuse
+                    else:self.pending_render=None
+                    return reply
                 if kind=="local-physical-finish":
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
                     if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
                     timing=self.pending_timing;self.pending_timing=None
+                    if result["accepted"]:self.render_parent=self.pending_render
+                    self.pending_render=None
                     if timing:
                         timing=dict(timing);
                         channel=getattr(self.session,"channel",None);timing["nativePeakRssBytes"]=getattr(channel,"peak_rss",None) if type(getattr(channel,"peak_rss",None)) is int else None;timing["rendererEndpointAndCommitWallMs"]=(time.perf_counter()-timing.pop("started"))*1000

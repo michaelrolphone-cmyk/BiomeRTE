@@ -100,7 +100,7 @@ function physicalInput(shapes,handles,options,bodyFrame,surface,f,parent){
 // implementation of numerical checkpoint adoption.
 import {V} from './textile_mesh.js';
 import {constraints,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
-import {exportContactOrder,importContactOrder} from './textile_contact.js';
+import {exportContactOrder,importContactOrder,contactOrderIdentity,retainContactOrder} from './textile_contact.js';
 function localReport(receipt,meshes,checkpoint,fineParent){
  const r=receipt.report,parts=r.components??[r],rows=receipt.localMaterial;
  if(!Array.isArray(rows)||rows.length!==parts.length)throw Error('Physical material receipt differs');
@@ -133,14 +133,14 @@ function localReport(receipt,meshes,checkpoint,fineParent){
 // The wardrobe world adapter shares these dictionaries with its actual
 // native article. Contact-only adoption must not replace their objects
 // or touch accepted velocity, shell strain, force estimates or clock.
-function adoptCrossClock(decoded){
+function adoptCrossClock(decoded,retain=[]){
  for(const d of decoded){
    const {mesh:m,row:r,prev,strain}=d,sh=constraints(m);
    if(r.stepSeconds!==(m.stepSeconds??null)||prev.some((x,k)=>!Object.is(x,m.prev[Math.floor(k/3)].getComponent(k%3)))||
        strain&&strain.some((x,k)=>!Object.is(x,sh.tris[Math.floor(k/3)].q[k%3]))||
        !r.contacts||typeof r.contacts!=='object')throw Error('Contact-only candidate changed material memory or time');
  }
- for(const d of decoded)importContactOrder(d.mesh,constraints,d.row.contactOrder);
+ for(let i=0;i<decoded.length;i++){const d=decoded[i];if(!retain[i]||!retainContactOrder(d.mesh,retain[i]))importContactOrder(d.mesh,constraints,d.row.contactOrder);d.appliedOrderIdentity=contactOrderIdentity(d.mesh);}
  for(const {mesh:m,row:r,p} of decoded){
    for(let i=0;i<m.p.length;i++)m.p[i].fromArray(p,3*i);
    const contacts=m.contacts??={};
@@ -194,7 +194,7 @@ export class LocalPhysicalDriver {
      const input=physicalInput(shapes,handles,options,bodyFrame,surface.wire,f,parent?.fine);
      const initial=!this.session,key=this.session??crypto.randomUUID();
      packet={kind:'local-physical-propose',session:key,owner,previousBodyFrame:this.frame??JSON.stringify([owner,'origin']),previousHash:this.hash??null,
-       input,diagnostic:{initialReason:initial?(this.retiredReason??'first-contact-set'):null,physicalFaces:meshes.map(m=>m.faces.length),fineFaces:f.map(d=>d?.dense?.faces?.length??null)},...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
+       input,rendererCodec:'checked-render-state-v1',diagnostic:{initialReason:initial?(this.retiredReason??'first-contact-set'):null,physicalFaces:meshes.map(m=>m.faces.length),fineFaces:f.map(d=>d?.dense?.faces?.length??null)},...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
      this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=skinMaterial;this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
      end('encodeMs',tick);tick=start();
      let result;
@@ -206,8 +206,16 @@ export class LocalPhysicalDriver {
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
         r.acceptedSeconds!==(input.localPhysical.crossClock==null?input.dt:0)||r.report?.accepted===false||r.report?.rejected||!r.report?.checked)throw Error('Invalid colocated candidate');
-     const decoded=textileCheckpoint(c.stateBytes),d=decodeTextileSession(meshes,decoded.meshes);
-     const fineParent=[],report=localReport(r,meshes,decoded,fineParent);
+     const decoded=result.rendererCodec==='checked-render-state-v1'?result.renderState:textileCheckpoint(c.stateBytes);
+     if(!decoded||!Array.isArray(decoded.meshes)||decoded.meshes.length!==meshes.length)throw Error('Invalid checked renderer state');
+     if(result.rendererCodec==='checked-render-state-v1')decoded.meshes=decoded.meshes.map((row,i)=>{
+       if(!row.orderParent)return row;
+       if(!this.last||this.hash!==r.previousHash||!this.last[i]||Object.hasOwn(row,'contactOrder'))throw Error('Missing exact accepted order parent');
+       const {orderParent,...rest}=row;return {...rest,contactOrder:this.last[i].contactOrder};
+     });
+     end('checkpointParseMs',tick);let phase=start();
+     const d=decodeTextileSession(meshes,decoded.meshes);end('numericDecodeMs',phase);phase=start();
+     const fineParent=[],report=localReport(r,meshes,decoded,fineParent);end('materialDecodeMs',phase);
      end('decodeMs',tick);
      // Caller must run original validateEndpoint after provisional
      // numerical adoption and before requesting actual host acceptance.
@@ -216,9 +224,12 @@ export class LocalPhysicalDriver {
        adopt(){
          const t=start();
          try{
-           prior=meshes.map(exportContactOrder);adopted=true;
-           if(input.localPhysical.crossClock!=null)adoptCrossClock(d);
-           else adoptTextileSession(d,handles,seams,r,prior);
+           const tokens=meshes.map((m,i)=>parent?.meshes[i]?.orderIdentity===contactOrderIdentity(m)?parent?.meshes[i]?.orderIdentity:null);
+           prior=meshes.map((m,i)=>tokens[i]&&this.last?.[i]?this.last[i].contactOrder:exportContactOrder(m));adopted=true;
+           const retain=tokens.map((token,i)=>token&&d[i].row.contactOrder===prior[i]?token:null);
+           end('orderPrepareMs',t);
+           if(input.localPhysical.crossClock!=null)adoptCrossClock(d,retain);
+           else adoptTextileSession(d,handles,seams,r,prior,retain,profile);
            return report;
          }finally{end('adoptMs',t);}
        },

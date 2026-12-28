@@ -210,7 +210,7 @@ class Coordinator:
         current=getattr(self.channel,"current",None)
         if current and not current():raise SessionUnavailable("Colocated device reservation revoked")
 
-    def propose_local(self,delta):
+    def propose_local(self,delta,*,renderer_projection=False):
         """Stage a dependent interval locally; do not change accepted custody.
 
         The renderer's actual geometric/material endpoint callback must
@@ -262,6 +262,12 @@ class Coordinator:
                 bytesIn=self.channel.received-received,checkpointBytes=n,deltaCodec=d["codec"],
                 reusedCheckpointBytes=d["count"] if splice else 0)
             self.local_pending=dict(receipt=r,checkpoint=checkpoint)
+            if renderer_projection:
+                # Select the renderer-facing data only from the same
+                # independently digest-verified canonical bytes. Recovery
+                # and accepted checkpoint custody remain the full state.
+                parsed=json.loads(raw)
+                self.local_pending["renderState"]={k:parsed[k] for k in ("meshes","fine") if k in parsed}
             return self.local_pending
 
     def finish_local(self,*,seq,state_hash,input_hash,accept):

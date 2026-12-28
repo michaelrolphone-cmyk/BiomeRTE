@@ -409,6 +409,19 @@ export function contactOrderIdentity(mesh){
  if(o?.faces!==mesh.faces||o?.material!==mesh.material||!o?.triTree||!o.edgeTree)return null;
  return o.orderIdentity??=Symbol();
 }
+// A checked candidate has the very same immutable leaf permutation as
+// the currently installed accepted owner. Keep only its tree topology;
+// force the next physical query to regenerate every geometry-dependent
+// cover/candidate list and witness. No contact outcome is reused.
+export function retainContactOrder(mesh,identity){
+ const o=cache.get(mesh);
+ if(!identity||mesh.kinematicSurface||contactOrderIdentity(mesh)!==identity||!o)return false;
+ o.generation=null;o.lists=new WeakMap();
+ refitPoints(o);refitFaces(o);refitEdges(o);
+ update(o.triTree);update(o.edgeTree);
+ if(o.triPack)refreshPacked(o.triPack);if(o.edgePack)refreshPacked(o.edgePack);
+ return true;
+}
 export function exportContactOrder(mesh){
  const o=cache.get(mesh);
  if(!o||o.faces!==mesh.faces||o.material!==mesh.material)return null;
