@@ -1292,6 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role=='owner':
                     with w.lock:
                         state['sleep']=resident_sleep.status(service,now)
+                        state['cameraMaterialFreshness']={'lens':getattr(service,'frame_material',None),'eye':getattr(service,'eye_material',None)}
                         # A legacy renderer without an outfit identity cannot
                         # bind a video session. Leave it on the JPEG stream.
                         state['observerVideo']=any(bool(c.observer_outfit and c.observer)
@@ -1331,6 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
                     value=json.loads(self.headers.get('X-Material-Freshness','null'))
                     if isinstance(value,dict) and isinstance(value.get('pending'),bool):
                         material={k:value.get(k) for k in ('pending','quiltSequence','shopSequence','acceptedAt','bodyClock')}
+                        if value.get('source') in ('durable-room-checkpoint','accepted-material-interval','accepted-room-frame'):material['source']=value['source']
                 except (ValueError,TypeError):pass
                 if p=='/api/eye':
                     service.eye=b

@@ -2123,7 +2123,7 @@ async function mount(){
     room.update(s,s.clock,body.fabricBody,source&&s.silk);setLens(phone,body,s);drawn=s;
   }
   async function solve(){
-    const begin=performance.now();
+    const begin=performance.now(),coldRoom=!drawn;
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
@@ -2137,7 +2137,7 @@ async function mount(){
     const materialStart=performance.now();
     const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
-    let materialView=null;
+    let materialView=null,materialSource=null;
     const check=()=>{
       if(checking)return;
       lastCheck=performance.now();
@@ -2150,31 +2150,51 @@ async function mount(){
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    function present({remotePending=false,acceptedBoundary=false,quilt}={}){
+    function present({remotePending=false,acceptedBoundary=false,quilt,durableSnapshot=false}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
       if(acceptedBoundary){
         if(hosted){s.execution.materialClock=room.quiltPhysics.materialClock;s.execution.solvedAt=Date.now()/1000;}
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
+        materialSource='accepted-material-interval';
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
       }
       if(now-lastCheck>=350)check();
       if(now-lastView<1000/30)return;
       lastView=now;
-      if(view&&(!hosted||acceptedBoundary)){
+      const uploads=[];
+      if(view&&(!hosted||acceptedBoundary||durableSnapshot)){
         let independent=false;
         if(s.portraitDigest)try{
           independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true,undefined,materialView);
         }catch(e){output.stop();console.warn(e)}
-        if(!independent)observe(view);
+        if(!independent||durableSnapshot)uploads.push(observe(view));
       }
       if(!s.shutter&&!s.viewCapture){
-        if(now-lastPhone>=850)camera('phone',now,hosted||remotePending);
-        if(now-lastEye>=1800)camera('eyes',now,hosted||remotePending);
+        if(now-lastPhone>=850)uploads.push(camera('phone',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
+        if(now-lastEye>=1800)uploads.push(camera('eyes',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
       }
+      // Normal physics yields don't wait for slow image encoding. The cold
+      // publication caller alone waits for its first actual uploads.
+      if(durableSnapshot)return Promise.allSettled(uploads.filter(Boolean));
     }
     try{
+      if(coldRoom){
+        // No accepted local Room journal exists yet. Install the saved
+        // material checkpoint for presentation only, without advancing
+        // gravity, touching a grip, or claiming a new material interval.
+        room.update(s,s.clock,null,false);
+        materialView={quiltSurface:s.quiltSurface??null,textiles:s.textiles??null};
+        materialSource='durable-room-checkpoint';
+        check();if(checking)await checking;
+        if(changed||s!==owner){
+          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();return false;
+        }
+        // Snapshot and transmit before any synchronous first Room solve.
+        // Explicit pending material cannot confirm a shutter or tactile result.
+        await present({remotePending:true,durableSnapshot:true});
+      }
       await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
@@ -2343,7 +2363,7 @@ async function mount(){
       await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
-  async function capture(which,materialPending=false){
+  async function capture(which,materialPending=false,materialSnapshot=null){
     // Each toBlob snapshots at invocation, before the next camera paints.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
@@ -2351,8 +2371,12 @@ async function mount(){
     const revision=s.roomRevision,capturedFrame=s.execution?.frame,capturedAt=Date.now()/1000;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
-    const materialFreshness={pending:!!materialPending,quiltSequence:room.quiltPhysics.sequence,shopSequence:room.textiles.shop?.seq??null,
-      acceptedAt:room.quiltPhysics.materialClock?.acceptedAt??null,bodyClock:clock};
+    const materialFreshness={pending:!!materialPending,
+      source:materialSnapshot?'durable-room-checkpoint':materialPending?'accepted-material-interval':'accepted-room-frame',
+      quiltSequence:materialSnapshot?materialSnapshot.quiltSurface?.seq??null:room.quiltPhysics.sequence,
+      shopSequence:materialSnapshot?materialSnapshot.textiles?.seq??null:room.textiles.shop?.seq??null,
+      acceptedAt:materialSnapshot?materialSnapshot.quiltSurface?.materialClock?.acceptedAt??null:room.quiltPhysics.materialClock?.acceptedAt??null,
+      bodyClock:clock};
     const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-'),'X-Material-Freshness':JSON.stringify(materialFreshness)};
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
@@ -2406,8 +2430,8 @@ async function mount(){
     const pending={at:now,busy:true};snapshots.set(demand.id,pending);
     let encoded;
     const first=hostFrame&&!presentation&&!metrics.jpegs?new Promise(resolve=>{encoded=resolve}):null;
-    canvas.toBlob(async frame=>{
-      // Yield only for the initial local encode, never for a viewer reply.
+    const complete=new Promise(resolve=>canvas.toBlob(async frame=>{
+      // Hosted first-view startup yields only for local encode, never a viewer reply.
       encoded?.();
       try{
         if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
@@ -2421,9 +2445,9 @@ async function mount(){
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
-      finally{pending.busy=false}
-    },'image/jpeg',.90);
-    return first;
+      finally{pending.busy=false;resolve()}
+    },'image/jpeg',.90));
+    return first??complete;
   }
   function displaySolved(){
     metrics.ready=true;
@@ -2540,15 +2564,15 @@ async function mount(){
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
   const output=publisher({resident:!!hosted});
   const activeCameras=new Set();
-  function camera(name,now,materialPending=false){
+  function camera(name,now,materialPending=false,materialSnapshot=null){
     if(activeCameras.has(name))return;
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
     activeCameras.add(name);
-    capture(name,materialPending).then(()=>{
+    return capture(name,materialPending,materialSnapshot).then(()=>{
       if(name==='phone'){
         lastPhone=now;
         if(action)lastShutter=action;
-      }else {lastEye=now;lastRevision=revision}
+      }else {lastEye=now;if(!materialPending)lastRevision=revision}
     }).catch(console.warn).finally(()=>activeCameras.delete(name));
   }
   let saving=null;

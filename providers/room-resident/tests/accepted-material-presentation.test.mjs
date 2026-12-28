@@ -44,3 +44,21 @@ test('actual room accepts intermediate material presentation without changing fi
  assert.deepEqual(fa.positions,fb.positions);assert.deepEqual(fa.previous,fb.previous);
  assert.deepEqual(fa.dynamics,fb.dynamics);
 });
+
+test('durable non-authoritative first view does not consume or accrue room physical time',async t=>{
+ const context=new Proxy({},{get:()=>()=>({addColorStop(){}})});
+ const old=globalThis.document;globalThis.document={createElement:()=>({getContext:()=>context})};
+ t.after(()=>{globalThis.document=old});
+ const a=buildBedroom(new Scene(),{domElement:{dataset:{lite:'1'}},shadowMap:{}}),
+   b=buildBedroom(new Scene(),{domElement:{dataset:{lite:'1'}},shadowMap:{}});
+ t.after(()=>{a.dispose();b.dispose()});
+ const sheet=new Sheet(),xyz=quant(sheet.p);
+ const s={quiltSurface:{seq:22,positions:xyz,previous:xyz,dynamics:saveDynamics(sheet.mesh)},textiles:{epoch:1,seq:2,serial:1,tools:[],pieces:[],holds:{},seams:[],events:[]},silk:true,roomRevision:10,objects:{},outfit:'Pink',clock:40};
+ a.update(s,{wall:0},null,false);
+ assert.equal(a.quiltPhysics.pending(),null);
+ assert.deepEqual(a.textileSensors.readings(),[]);
+ assert.equal(a.textiles.shop.seq,2);
+ for(const room of [a,b])await room.updateAsync(s,{wall:10},()=>({}),true,()=>{});
+ assert.deepEqual(a.quiltPhysics.pending(),b.quiltPhysics.pending());
+ assert.deepEqual(a.textiles.shop.snapshot(),b.textiles.shop.snapshot());
+});
