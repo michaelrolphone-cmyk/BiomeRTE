@@ -70,6 +70,8 @@ class RemoteChannel(Channel):
         argv+=["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
         super().__init__(argv,memory_bytes=memory_bytes,timeout=min(timeout,max(0,host.row['deadline']-time.time())) if timeout is not None else max(0,host.row['deadline']-time.time()))
     def call(self,q):
+        if q.get("kind") in ("propose","commit"):
+            raise SessionUnavailable("Use a coherent remote batch or solve locally")
         if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental or balance fence changed")
         r=super().call(q)
         if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental ended before acceptance")
@@ -155,8 +157,11 @@ class Coordinator:
         self._check(a,"committed",seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"])
     def advance(self,delta,*,geometry=False,before_accept=None):
         with self.lock:
-            if self.mode=="local" and self.remote and time.monotonic()>=self.next_placement:
-                self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL;self.try_remote()
+            # Only local/test transports use the one-frame protocol. Existing
+            # RemoteChannel instances return custody at the accepted checkpoint.
+            if isinstance(self.channel,RemoteChannel):
+                if self.remote_only:raise SessionUnavailable("A single frame requires the local solver")
+                self._start(self.local,"local")
             delta=dict(delta,previousBodyFrame=self.body_frame,geometry=geometry,checkpoint=(self.seq+1)%self.interval==0)
             if not isinstance(delta.get("bodyFrame"),str):raise ValueError("Exact body-frame identity required")
             text=wire(delta).decode()
@@ -201,6 +206,9 @@ class Coordinator:
         """
         with self.lock:
             if not isinstance(inputs,list) or len(inputs)<2:raise ValueError("Coherent multi-interval plan required")
+            if self.mode=="local" and self.remote and time.monotonic()>=self.next_placement:
+                self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
+                self.try_remote()
             if not self.channel:raise SessionUnavailable("Session disconnected")
             from_seq=self.seq+1;old_hash=self.state_hash;body=self.body_frame;packed=[]
             for i,row in enumerate(inputs):
@@ -218,7 +226,8 @@ class Coordinator:
             for i,r in enumerate(rows):
                 delta=json.loads(packed[i]);seq=from_seq+i
                 self._check(r,"candidate",seq=seq,previousHash=prior,inputHash=digest(packed[i].encode()),bodyFrame=delta["bodyFrame"])
-                if r.get("acceptedSeconds")!=delta.get("dt",1/45) or r.get("report",{}).get("accepted") is False:raise SessionUnavailable("Unaccepted physical interval")
+                if (r.get("acceptedSeconds")!=delta.get("dt",1/45) or r.get("report",{}).get("accepted") is False
+                        or not r.get("report",{}).get("checked") or r["report"].get("rejected")):raise SessionUnavailable("Unaccepted physical interval")
                 d=r.get("stateDelta",{});base=base64.b64decode(checkpoint["stateBytes"],validate=True)
                 if d.get("baseHash")!=prior or digest(base)!=prior or d.get("codec")!="xor-deflate-v1":raise SessionUnavailable("Batch delta base identity differs")
                 n=d.get("length")

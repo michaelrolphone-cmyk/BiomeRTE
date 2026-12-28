@@ -4,7 +4,7 @@ The existing renderer grant, room revision and physical action identity are
 checked before and after a remote numerical frame. A returned frame is only
 a candidate for the renderer's ordinary local acceptance/writeback.
 """
-import json,os,pathlib,threading,time,uuid
+import json,os,pathlib,threading,time,zlib
 import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
@@ -64,7 +64,13 @@ class TextileSessions:
                 if q.get("kind")=="close":
                     if key==self.key:self._close()
                     return {"mode":"closed"}
-                if q.get("kind") not in ("step","batch") or not valid(q):return {"mode":"local","reason":"Superseded physical owner"}
+                # A stale renderer must not silently restore the WAN-per-tick path.
+                if q.get("kind")!="batch" or not isinstance(q.get("inputs"),list) or len(q["inputs"])<2:
+                    return {"mode":"local","reason":"Single or dependent physical step stays local"}
+                if not valid(q):return {"mode":"local","reason":"Superseded physical owner"}
+                initial="asset" in q
+                if initial and q.get("previousHash") is not None:
+                    return {"mode":"local","reason":"Initial plan cannot claim a previous checkpoint"}
                 if "asset" in q:
                     self._close()
                     p=self._placement()
@@ -76,29 +82,18 @@ class TextileSessions:
                         self._close()
                         return {"mode":"local","reason":"No eligible prepared rental CPU","retryAfter":vast.VAST_STATUS_INTERVAL}
                 if not self.session or self.key!=key:return {"mode":"local","reason":"Session not current"}
-                if q.get("previousHash") not in (None,self.session.state_hash):
+                if (not initial and q.get("previousHash")!=self.session.state_hash
+                        or q.get("previousBodyFrame")!=self.session.body_frame):
                     self._close();return {"mode":"local","reason":"Renderer checkpoint differs"}
-                if q["kind"]=="batch":
-                    b=self.session.advance_batch(q["inputs"],geometry=False)
-                    if not valid(q):self._close();return {"mode":"local","reason":"Physical owner superseded during remote batch"}
-                    metrics=b["metrics"]
-                    init=next((x for x in reversed(self.session.stats[:-1]) if x.get("kind")=="initialization"),None)
-                    if self.session.seq==len(b["frames"]) and init:metrics.update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])
-                    frames=[dict(checkpoint=x["checkpoint"],seq=x["receipt"]["seq"],stateHash=x["receipt"]["stateHash"],bodyFrame=x["receipt"]["bodyFrame"],
-                        report=x["receipt"]["report"],handles=x["receipt"]["handles"],seams=x["receipt"].get("seams",[]),acceptedSeconds=x["receipt"]["acceptedSeconds"],
-                        computeMs=x["receipt"]["computeMs"],sensory=x["receipt"]["sensory"]) for x in b["frames"]]
-                    return dict(mode=self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
-                        frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
-                r=self.session.advance(q["input"],geometry=False)
+                b=self.session.advance_batch(q["inputs"],geometry=False)
+                if not valid(q):self._close();return {"mode":"local","reason":"Physical owner superseded during remote batch"}
+                metrics=b["metrics"]
                 init=next((x for x in reversed(self.session.stats[:-1]) if x.get("kind")=="initialization"),None)
-                if self.session.seq==1 and init:self.session.stats[-1].update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])
-                if not valid(q):
-                    self._close();return {"mode":"local","reason":"Physical owner superseded during remote solve"}
-                # State bytes cross only Mac loopback here. On the WAN the
-                # fixed worker sent lossless delta, not full geometry.
-                return {"mode":self.session.mode,"session":key,"seq":self.session.seq,"stateHash":self.session.state_hash,
-                    "bodyFrame":self.session.body_frame,"checkpoint":self.session.checkpoint,
-                    "report":r["report"],"handles":r["handles"],"seams":r.get("seams",[]),
-                    "acceptedSeconds":r["acceptedSeconds"],"computeMs":r["computeMs"],"metrics":self.session.stats[-1]}
-            except (OSError,ValueError,SessionUnavailable,KeyError,TypeError) as exc:
+                if self.session.seq==len(b["frames"]) and init:metrics.update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])
+                frames=[dict(checkpoint=x["checkpoint"],seq=x["receipt"]["seq"],stateHash=x["receipt"]["stateHash"],bodyFrame=x["receipt"]["bodyFrame"],
+                    report=x["receipt"]["report"],handles=x["receipt"]["handles"],seams=x["receipt"].get("seams",[]),acceptedSeconds=x["receipt"]["acceptedSeconds"],
+                    computeMs=x["receipt"]["computeMs"],sensory=x["receipt"]["sensory"]) for x in b["frames"]]
+                return dict(mode=self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
+                    frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
+            except (OSError,ValueError,SessionUnavailable,KeyError,TypeError,zlib.error) as exc:
                 self._close();return {"mode":"local","category":getattr(exc,"category","transport"),"reason":str(exc)[:240],"retryAfter":vast.VAST_STATUS_INTERVAL}
