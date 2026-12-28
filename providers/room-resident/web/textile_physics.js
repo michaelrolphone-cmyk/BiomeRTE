@@ -6,6 +6,35 @@ import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shell
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 const cache=new WeakMap();
+let variationalDevice;
+export function setVariationalDevice(device){
+ variationalDevice?.settle(false);variationalDevice=device;
+}
+// The shared solver retains authority over elastic work, rollback, retry
+// depth, tactile readings and geometric validation for both backends.
+function applyDeviceInterval(m,links,dt,result){
+ const s=constraints(m);
+ m.contacts={};m.stepSeconds=dt;m.tension=result.tension;
+ m.contactEstimate={forceN:0,model:'summed support normal impulse / dt',uncertainty:'unmeasured, depends on step and convergence'};
+ if(m.contactNodes)m.contactNodes=Object.create(null);
+ for(let i=0;i<m.p.length;i++){
+   m.p[i].fromArray(result.p,3*i);m.prev[i].fromArray(result.prev,3*i);
+   if(result.floor[i]){
+     m.contacts.floor=true;m.contactEstimate.forceN+=result.floor[i];
+     if(m.contactNodes)(m.contactNodes.floor??=new Set()).add(i);
+   }
+ }
+ for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++){
+   const k=3*i+j;s.tris[i].q[j]=result.history[k];
+   if(m.relaxedStrain)m.relaxedStrain[k]=result.history[k];
+ }
+ for(const [i,link] of links.entries()){
+   const {a,b,h}=link;link.lambda=result.lambdas[i];h.forceEstimateN=link.lambda/(dt*dt);
+   const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
+   if(b)h.strain=Math.max(0,length-h.slack);else h.slipM=length;
+ }
+ return {workBoundJ:0,capsuleWorkJ:0,contactFeasible:true};
+}
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
  return cache.get(m);
@@ -846,7 +875,19 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        const work=elasticWork(link)-before;
        handleWorkJ+=work;input+=Math.max(0,work);
      }
-     const result=yield* run(trialShapes,h,n,from,to),work=result.workBoundJ+input;
+     let deviceResult;
+     if(variationalDevice){
+       // A retry starts from the shared checkpoint. Do not shuttle an
+       // adaptive subtree, callback, or coupled article through the pipe.
+       variationalDevice.settle(false);
+       if(!restart&&checkWork&&level===0&&from===0&&to===1&&meshes.length===1&&
+          !track&&!physicalContact&&!trialShapes.length&&!reconstruct){
+         deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered);
+       }else variationalDevice.stats.fallbacks++;
+     }
+     const result=deviceResult?applyDeviceInterval(meshes[0],elastic,h,deviceResult):
+       yield* run(trialShapes,h,n,from,to);
+     const work=result.workBoundJ+input;
      const end=checkWork?total():0;
      const finite=result.contactFeasible&&Number.isFinite(end+work)&&shells.every(s=>Number.isFinite(s.m.tension+s.m.contactEstimate.forceN))
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
@@ -1122,7 +1163,11 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
  try{
    // Run the assembly's geometric postcondition before discarding the
    // shared transaction. A failed endpoint restores history and contacts.
-   const validated=report=>{options.validateEndpoint?.(report);return report;};
+   const validated=report=>{
+     options.validateEndpoint?.(report);
+     variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false&&report.unresolvedJ===0);
+     return report;
+   };
    if(meshes.length<=1)return validated(yield* integrate(meshes,shapes,seams,handles,options));
    const partition=components(meshes,seams,handles,dt,gravity);
    let merges=0;
@@ -1142,7 +1187,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      merges++;rollback();
    }
  }catch(error){
-   rollback();throw error;
+   variationalDevice?.settle(false);rollback();throw error;
  }
 }
 

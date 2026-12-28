@@ -3,6 +3,8 @@
 // protocol is a numerical shell qualification adapter, not a replacement
 // for the complete contact/accepted-work solver until all families port.
 #include <algorithm>
+#include <memory>
+#include <cerrno>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -38,7 +40,7 @@ struct Vec {
 HD static double maxd(double a,double b){return a>b?a:b;}
 HD static double mind(double a,double b){return a<b?a:b;}
 HD static double wrap(double x){return x-2*PI*floor(x/(2*PI)+.5);}
-HD static bool isFinite(double x){return isfinite(x);}
+HD static bool isFinite(double x){return std::isfinite(x);}
 #include "ordered_contact.hpp"
 struct Material {
  double C[9],compression[3],hardening[3],loss[3],relax,relaxTime,viscosity;
@@ -220,6 +222,99 @@ __global__ void kApplyLayers(ContactScene c,ContactWorkspace w){
 }
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
 #endif
+
+// One worker per inherited pipe pair. Account for *all* live arrays,
+// including backups and contact scratch. Driver mappings are separate.
+static size_t usedBytes=0,budget=SIZE_MAX;
+#ifdef __CUDACC__
+static cudaStream_t stream;
+struct BackgroundStream {
+ BackgroundStream(){
+   int low,high;check(cudaDeviceGetStreamPriorityRange(&low,&high));
+   check(cudaStreamCreateWithPriority(&stream,cudaStreamNonBlocking,low));
+ }
+ ~BackgroundStream(){cudaStreamDestroy(stream);}
+};
+#endif
+struct Attachment {
+ U index[8],first,second; double weight[8]; Vec goal;
+ double stiffness,slack,capacity,lambda;
+};
+static_assert(sizeof(Attachment)==160);
+HD static void projectLinks(Scene s,Attachment* links,U count){
+ for(U l=0;l<count;l++){
+   auto& link=links[l];Vec a{},b{};
+   for(U j=0;j<link.first;j++)a+=s.p[link.index[j]]*link.weight[j];
+   if(link.second)for(U j=4;j<4+link.second;j++)b+=s.p[link.index[j]]*link.weight[j];
+   else b=link.goal;
+   Vec d=b-a;double len=sqrt(d.sq());
+   if(len<1e-12)continue;
+   d=d*(1/len);
+   double compliance[2]={};
+   for(U j=0;j<8;j++)if(link.weight[j])
+     compliance[j/4]+=(d*link.weight[j]).sq()*s.inv[link.index[j]];
+   double alpha=1/(s.dt*s.dt*link.stiffness);
+   double dl=(len-link.slack-alpha*link.lambda)/(compliance[0]+compliance[1]+alpha);
+   double next=mind(link.capacity*s.dt*s.dt,maxd(0,link.lambda+dl));
+   for(U j=0;j<8;j++)if(link.weight[j]){
+     U i=link.index[j];
+     s.p[i]+=(d*link.weight[j])*((j<4?1:-1)*(next-link.lambda)*s.inv[i]);
+   }
+   link.lambda=next;
+ }
+}
+struct Support {double force,offsetX,offsetZ;};
+HD static void floorContact(Scene s,U i,Support* out,double radius,double ms,double mk,bool continuous){
+ Vec& p=s.p[i];Vec old=s.prev[i];double depth=radius-p.y;
+ if(depth<=0)return;
+ p.y+=depth;out[i].force+=depth/(s.inv[i]*s.dt*s.dt);
+ Vec d=p-old;d.y=0;double distance=sqrt(d.sq());
+ if(!distance)return;
+ if(!continuous){p+=d*(distance<=ms*depth?-1:-mk*depth/distance);return;}
+ double dt=s.dt,b=s.drag,acceleration=mk*depth/(dt*dt),v=distance*exp(b*dt)/dt;
+ double stop=acceleration==0?INFINITY:b?log1p(v*b/acceleration)/b:v/acceleration;
+ double t=mind(stop,dt),k=b*t,decay=k?-expm1(-k)/k:1;
+ double integral=k<1e-4?.5-k/6+k*k/24:(1-decay)/k;
+ double travel=t*(v*decay-acceleration*t*integral),speed=t==stop?0:v*exp(-k)-acceleration*t*decay;
+ double offset=(travel-speed*dt)/distance;
+ out[i].offsetX=d.x*offset;out[i].offsetZ=d.z*offset;
+ p+=d*(travel/distance-1);
+}
+HD static void finishSupport(Scene s,U i,Support* out){
+ s.prev[i].x+=out[i].offsetX;s.prev[i].z+=out[i].offsetZ;
+}
+#ifdef __CUDACC__
+__global__ void kLinks(Scene s,Attachment* links,U count){projectLinks(s,links,count);}
+__global__ void kSupport(Scene s,Support* out,double r,double ms,double mk,bool slide){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)floorContact(s,i,out,r,ms,mk,slide);
+}
+__global__ void kVelocity(Scene s,Support* out){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)finishSupport(s,i,out);
+}
+// Avoid issuing the remaining 50 line trials once Armijo succeeds.
+// Every thread enters and leaves a grid barrier on the same decision.
+__global__ void kDescent(Scene s){
+ auto grid=cooperative_groups::this_grid();
+ U rank=grid.thread_rank(),stride=grid.size();
+ if(s.control->failure)return;
+ for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,true);
+ for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,true);
+ grid.sync();
+ for(U i=rank;i<s.n;i+=stride)gather(s,i);
+ grid.sync();
+ if(!rank)beginLine(s);
+ grid.sync();
+ while(s.control->active){
+   for(U i=rank;i<s.n;i+=stride)propose(s,i);
+   grid.sync();
+   for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,false);
+   for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,false);
+   grid.sync();
+   if(!rank)acceptLine(s);
+   grid.sync();
+ }
+}
+#endif
 template<class T> struct Buffer {
  T* data=nullptr;size_t n=0;
  ~Buffer(){release();}
@@ -229,9 +324,11 @@ template<class T> struct Buffer {
 #else
  delete[] data;
 #endif
- data=nullptr;n=0;
+ usedBytes-=n*sizeof(T);data=nullptr;n=0;
  }
- void allocate(size_t count){release();n=count;if(!count)return;
+ void allocate(size_t count){release();if(!count)return;
+ if(count>(budget-usedBytes)/sizeof(T))throw std::runtime_error("Device buffer admission exceeded");
+ n=count;usedBytes+=n*sizeof(T);
 #ifdef __CUDACC__
  check(cudaMalloc(reinterpret_cast<void**>(&data),n*sizeof(T)));
 #else
@@ -240,21 +337,21 @@ template<class T> struct Buffer {
  }
  void upload(const T* p){
 #ifdef __CUDACC__
- if(n)check(cudaMemcpy(data,p,n*sizeof(T),cudaMemcpyHostToDevice));
+ if(n){check(cudaMemcpyAsync(data,p,n*sizeof(T),cudaMemcpyHostToDevice,stream));check(cudaStreamSynchronize(stream));}
 #else
- if(n)std::copy(p,p+n,data);
+ if(n==1)*data=*p;else if(n)std::copy(p,p+n,data);
 #endif
  }
  void download(T* p)const{
 #ifdef __CUDACC__
- if(n)check(cudaMemcpy(p,data,n*sizeof(T),cudaMemcpyDeviceToHost));
+ if(n){check(cudaMemcpyAsync(p,data,n*sizeof(T),cudaMemcpyDeviceToHost,stream));check(cudaStreamSynchronize(stream));}
 #else
- if(n)std::copy(data,data+n,p);
+ if(n==1)*p=*data;else if(n)std::copy(data,data+n,p);
 #endif
  }
  void copy(const Buffer&src){if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
 #ifdef __CUDACC__
- if(n)check(cudaMemcpy(data,src.data,n*sizeof(T),cudaMemcpyDeviceToDevice));
+ if(n)check(cudaMemcpyAsync(data,src.data,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
 #else
  if(n)std::copy(src.data,src.data+n,data);
 #endif
@@ -276,9 +373,36 @@ struct Worker {
  U depth=0;double radius=0,muS=0,muK=0;bool contactReady=false,checkEvery=false;
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
+ Buffer<Attachment> links;Buffer<Support> support;
  U capacity=0;
+ void prepareConstraints(Header h){
+   require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
+   auto rows=readArray<Attachment>(h.n);
+   for(auto& a:rows){
+     require(a.first&&a.first<=4&&a.second<=4&&a.stiffness>0&&isFinite(a.stiffness)&&a.slack>=0&&isFinite(a.slack)&&a.capacity>=0&&a.lambda==0,"Invalid attachment");
+     require(isFinite(a.goal.x)&&isFinite(a.goal.y)&&isFinite(a.goal.z),"Invalid target");
+     for(U j=0;j<8;j++)require(a.index[j]<init.n&&isFinite(a.weight[j])&&a.weight[j]>=0&&(j%4<(j<4?a.first:a.second)||a.weight[j]==0),"Invalid attachment node");
+   }
+   if(links.n!=h.n)links.allocate(h.n);
+   links.upload(rows.data());
+   if(!support.n)support.allocate(init.n);
 #ifdef __CUDACC__
- int cooperativeBlocks=0;
+   check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
+#else
+   std::fill_n(support.data,init.n,Support{});
+#endif
+ }
+ void emitConstraints(){
+   std::vector<Attachment> a(links.n);links.download(a.data());
+   std::vector<Support> b(init.n);support.download(b.data());
+   std::vector<double> out;out.reserve(links.n+init.n+2);
+   out.push_back(double(usedBytes));
+   for(auto& link:a)out.push_back(link.lambda);
+   for(auto& node:b)out.push_back(node.force);
+   emit(out.data(),out.size());fflush(stdout);
+ }
+#ifdef __CUDACC__
+ int cooperativeBlocks=0,descentBlocks=0;
 #endif
  void setupContact(Header h){
    require(ready&&!pending&&!contactReady&&h.n&&h.f&&h.h&&h.dt>0&&isFinite(h.dt)&&h.gravity>=0&&h.drag>=0&&isFinite(h.gravity)&&isFinite(h.drag),"Invalid contact topology");
@@ -308,7 +432,7 @@ struct Worker {
      contactPairs.allocate(capacity);contactRows.allocate(capacity);contactPlan.allocate(1);
 #ifdef __CUDACC__
      int device=0,support=0,sm=0,blocks=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
-     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;}
+     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kDescent,128,0));descentBlocks=sm*blocks;}
 #endif
    }
  }
@@ -318,12 +442,12 @@ struct Worker {
    ContactScene c{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
    ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
 #ifdef __CUDACC__
-   kContactPoints<<<(c.n+127)/128,128>>>(c);
-   for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128>>>(c,U(d),true);}
+   kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
+   for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    if(capacity&&cooperativeBlocks>0){
-     kCountPairs<<<(w.queries+127)/128,128>>>(c,w);kPrefix<<<1,1>>>(w);kEmitPairs<<<(w.queries+127)/128,128>>>(c,w);kLayers<<<1,1>>>(c,w);
-     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,nullptr));
-   }else kOrderedSelf<<<1,1>>>(c);
+     kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kPrefix<<<1,1,0,stream>>>(w);kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kLayers<<<1,1,0,stream>>>(c,w);
+     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
+   }else kOrderedSelf<<<1,1,0,stream>>>(c);
 #else
    for(U i=0;i<c.n;i++)pointBounds(c,i);
    // Preorder children follow their parent: a reverse traversal refits
@@ -345,7 +469,7 @@ struct Worker {
    p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);resetContact();
    auto begin=std::chrono::steady_clock::now();solveContact(h.dt);
 #ifdef __CUDACC__
-   check(cudaGetLastError());check(cudaDeviceSynchronize());
+   check(cudaGetLastError());check(cudaStreamSynchronize(stream));
 #endif
    ContactStats row{};contactStats.download(&row);pending=true;priorCandidate=prior;
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
@@ -375,28 +499,40 @@ struct Worker {
    p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
  }
  Reply step(Header h){
+   const bool integrated=h.op==257;if(integrated)prepareConstraints(h);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
 #ifdef __CUDACC__
-   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin));
-#define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128>>>(s)
+   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
+#define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128,0,stream>>>(s)
    LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
    for(U pass=0;pass<h.passes;pass++){
-     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,1>>>(s);
+     if(descentBlocks){
+       void* args[]={&s};
+       check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
+     }else{
+     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,1,0,stream>>>(s);
      // Device owns the acceptance/line state; subsequent inactive launches
      // do nothing. The numeric termination is exactly the JS loop's EPS.
-     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,1>>>(s);}
-     if(contactReady&&(checkEvery||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,1,0,stream>>>(s);}
+     }
+     if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n));
+     if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
    }
-   LAUNCH(kHistory,s.f);kFinal<<<1,1>>>(s);check(cudaGetLastError());check(cudaEventRecord(end));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+   if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
+   LAUNCH(kHistory,s.f);kFinal<<<1,1,0,stream>>>(s);check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
    for(U pass=0;pass<h.passes&&!s.control->failure;pass++){
      for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
      while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
-     if(contactReady&&(checkEvery||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated)projectLinks(s,links.data,U(links.n));
+     if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated)for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
    }
+   if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
    if(!s.control->failure){for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);}
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
 #endif
@@ -416,10 +552,21 @@ struct Worker {
 };
 int main(){
  try{
-  Worker w;Header h{};
+  if(const char* val=std::getenv("TEXTILE_GPU_BUFFER_BYTES")){
+    char* end=nullptr;errno=0;auto value=strtoull(val,&end,10);
+    require(!errno&&val[0]>='0'&&val[0]<='9'&&end&&!*end&&value&&value<=SIZE_MAX,"Invalid buffer admission");
+    budget=size_t(value);
+  }
+#ifdef __CUDACC__
+  BackgroundStream background;
+#endif
+  auto owner=std::make_unique<Worker>();Header h{};
   while(fread(&h,sizeof(h),1,stdin)==1){
     require(h.magic==MAGIC,"Invalid protocol");
-    if(h.op==1){w.setup(h);Reply r{MAGIC,0,
+    if(h.op==258){owner.reset(new Worker());continue;}
+    Worker& w=*owner;
+    if(h.op==257){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
+    else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,
 #else

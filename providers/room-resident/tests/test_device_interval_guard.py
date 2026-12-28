@@ -1,0 +1,80 @@
+"""The supervisor and inherited descriptor trial run without a GPU."""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from benchmarks import device_interval_guard as trial
+
+
+@unittest.skipUnless(sys.platform=="linux" and shutil.which("node") and shutil.which("cat"),"Linux guard")
+class Trial(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        node=Path(shutil.which("node"))
+        binary=Path(shutil.which("cat")).read_bytes()
+        digest=hashlib.sha256(binary).hexdigest()
+        helper=self.root/"gpu"/digest
+        helper.parent.mkdir()
+        helper.write_bytes(binary)
+        helper.chmod(0o700)
+        self.marker=self.root/"marker"
+        self.marker.mkdir()
+        code="""
+import {readSync,writeSync} from "node:fs";
+const b=Buffer.alloc(3);
+writeSync(+process.env.TEXTILE_GPU_WRITE_FD,Buffer.from('xyz'));
+readSync(+process.env.TEXTILE_GPU_READ_FD,b,0,b.length);
+console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
+   protocol:process.env.TEXTILE_GPU_PROTOCOL,child:process.permission.has('child'),received:b.toString()}));
+"""
+        files={}
+        for name in ("benchmarks/device-interval.mjs","native/textile_gpu/solver.cpp",
+                     "native/textile_gpu/ordered_contact.hpp","web/textile_device_solver.js",
+                     "textile_gpu.mjs","web/textile_physics.js","web/textile_shell.js",
+                     "node_modules/three/build/three.module.js"):
+            path=self.root/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text(code if name.startswith("benchmarks/") else "")
+            files[name]=trial.sha(path)
+        self.cfg=dict(lease="trial",operation="example",deadline=time.time()+15,
+            uuid="test",driver="driver",primary={},sha256=digest,files=files,
+            host_bytes=256<<20,node_bytes=4<<30,vram_bytes=512<<20,
+            address_bytes=6<<30,buffer_bytes=64<<20,pids=32,
+            primary_gpu_reserve_bytes=512<<20,primary_reserve_bytes=0)
+        def sample(root,marker):
+            return trial.fence.Sample(0,0,time.monotonic(),0,0,8<<30), list(trial.fence.portable_receipts(marker)), {}
+        for op in (patch.object(trial,"NODE",node),patch.object(trial,"NODE_BINARY",trial.sha(node)),
+                   patch.object(trial,"__file__",str(self.root/"benchmarks/device_interval_guard.py")),
+                   patch.object(trial.fence,"write"),patch.object(trial.fence,"marker_path",return_value=self.marker),
+                   patch.object(trial.fence,"portable_sample",side_effect=sample),
+                   patch.object(trial.fence,"cpu_capacity",return_value=4),
+                   patch.object(trial.fence,"cgroup_root",return_value=self.root),
+                   patch.object(trial,"gpu",return_value=dict(driver="driver",apps={},free=2<<30,util=0))):
+            op.start()
+            self.addCleanup(op.stop)
+    def test_inherited_descriptors_and_teardown(self):
+        result=trial.run(self.cfg)
+        self.assertEqual(result["report"],dict(policy="benchmark",protocol="variational-v2",child=False,received="xyz"))
+        self.assertEqual(list(self.marker.glob("portable-*.json")),[])
+    def test_no_new_work_after_preemption_or_drift(self):
+        (self.marker/"preempt").touch()
+        with self.assertRaisesRegex(RuntimeError,"preempted"):
+            trial.run(self.cfg)
+        self.assertFalse(list(self.marker.glob("portable-*.json")))
+        (self.root/"web/textile_physics.js").write_text("changed")
+        with self.assertRaisesRegex(RuntimeError,"source changed"):
+            trial.run(self.cfg)
+    def test_busy_primary_or_device_growth(self):
+        for obs in [dict(apps={},util=10),dict(apps={51:128<<20},util=0)]:
+            with patch.object(trial,"gpu",return_value=dict(driver="driver",free=2<<30,**obs)):
+                with self.assertRaises(RuntimeError):
+                    trial.run(self.cfg)
+            self.assertFalse(list(self.marker.glob("portable-*.json")))

@@ -167,3 +167,89 @@ export function candidateDevice(env=process.env) {
   }
   return {scan,stats};
 }
+
+// Installed by the pinned numerical worker, never by remote input.
+export async function variationalDevice(env=process.env){
+ if(env.TEXTILE_GPU_PROTOCOL!=='variational-v2'||endianness()!=='LE')return null;
+ const reader=Number(env.TEXTILE_GPU_READ_FD),writer=Number(env.TEXTILE_GPU_WRITE_FD);
+ const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
+ if(![0,2].includes(device)||device===0&&env.TEXTILE_GPU_POLICY!=='benchmark'||
+   ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
+ const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply}=await import('./web/textile_device_solver.js');
+ const {exportContactOrder}=await import('./web/textile_contact.js');
+ const {constraints}=await import('./web/textile_physics.js');
+ const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
+   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,
+   faults:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
+ let active=null,pending=null,disabled=false;
+ function send(data){transfer(writer,data,true);stats.callBytes+=data.length;}
+ function receive(length){
+   const data=Buffer.allocUnsafe(length);transfer(reader,data,false);stats.replyBytes+=length;return data;
+ }
+ function disable(e){disabled=true;active=pending=null;stats.faults++;stats.lastError=e.message;}
+ function settle(commit){
+   if(!pending)return;
+   try{
+     send(command(commit?3:4));
+     if(commit){
+       active.last=pending;stats[device===2?'deviceIntervals':'portableIntervals']++;
+     }else stats.rollbacks++;
+   }catch(e){disable(e);}
+   pending=null;
+ }
+ function identical(s,last){
+   if(!last||s.m.stepSeconds!==last.dt)return false;
+   for(let i=0;i<s.m.p.length;i++)for(const [k,axis] of ['x','y','z'].entries()){
+     if(!Object.is(s.m.p[i][axis],last.p[3*i+k])||
+        !Object.is(s.m.prev[i][axis],last.prev[3*i+k]))return false;
+   }
+   for(let i=0;i<s.tris.length;i++)for(let j=0;j<3;j++)
+     if(!Object.is(s.tris[i].q[j],last.history[3*i+j]))return false;
+   return true;
+ }
+ function solve(m,links,dt,passes,gravity,layered){
+   settle(false);
+   const s=constraints(m);
+   if(disabled||!s.simultaneous||!m.faceCharts||m.referenceP||s.inv.some(x=>!x)||
+      links.some(({a,b,h})=>a.samples||b?.samples||a.f.length>4||b?.f.length>4||
+       !b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&s.bends.length&&
+       dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)){
+     stats.fallbacks++;return null;
+   }
+   const start=performance.now(),n=m.p.length,f=m.faces.length;
+   try{
+     const input=intervalCommand(m,links,dt,passes,gravity,layered);
+     if(active?.shell!==s||!identical(s,active.last)){
+       const order=exportContactOrder(m);
+       // Establish the traversal at its normal CPU point on a new chart.
+       // Pre-sorting at t=0 would change contact order after prediction.
+       if(!order?.triangles||!order.edges){stats.fallbacks++;return null;}
+       const topology=encodeVariationalShell(m,m.stepSeconds??dt);
+       const tree=encodeSewnContactTree(m,order,16*(n+order.edges.length));
+       if(active)send(command(258));
+       send(topology);
+       const hello=readDeviceReply(receive(64),0,{state:false}).result;
+       if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
+       send(tree);active={shell:s};stats.uploads++;stats.setupMs+=performance.now()-start;
+     }
+     stats.attempts++;
+     send(input);
+     const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
+     if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
+       throw Error('Invalid interval receipt');
+     const data=receive(24*(2*n+f)+8*(1+n+links.length));
+     const {result:r}=readDeviceReply(Buffer.concat([header,data]));
+     const extra=24*(2*n+f);
+     const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
+     if(!values.every(x=>x>=0&&Number.isFinite(x)))throw Error('Invalid contact receipt');
+     for(let i=0;i<links.length;i++)if(values[i+1]>(links[i].h.capacityN??Infinity)*dt*dt)
+       throw Error('Unphysical grip reaction');
+     stats.peakBufferBytes=Math.max(stats.peakBufferBytes,values[0]);
+     stats.linkCount+=links.length;stats.kernelMs+=r.deviceMs;
+     pending={...r,dt,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
+     return pending;
+   }catch(e){disable(e);stats.fallbacks++;return null;}
+   finally{stats.boundaryMs+=performance.now()-start;}
+ }
+ return {solve,settle,stats};
+}

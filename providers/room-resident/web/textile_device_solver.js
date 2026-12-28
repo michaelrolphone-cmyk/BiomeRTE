@@ -73,3 +73,30 @@ export function encodeSewnContactTree(m,order,workspacePairs=0){
  const tri=nodes(order.topology.faces,order.triangles),tree=nodes(edges,order.edges),s=constraints(m);
  return concat([command(6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())]);
 }
+
+// An interval has two independent decisions. Armijo selects each internal
+// descent step. Only the caller's work and endpoint transaction can adopt it.
+export function intervalCommand(m,links,dt,passes,gravity,layered){
+ const s=constraints(m);
+ const continuous=!layered&&!links.length&&m.p.every((p,i)=>
+   Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
+   Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
+ const rows=[command(257,{n:links.length,f:+continuous,h:+!!layered,passes,dt,
+   gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
+ for(const {a,b,h} of links){
+   const v=append(rows,new Uint8Array(160));
+   for(const [side,point] of [a,b].entries()){
+     if(!point)continue;
+     if(point.m!==m||point.samples||!point.f.length||point.f.length>4||
+        new Set(point.f).size!==point.f.length)throw Error('Requires detailed attachment');
+     v.setUint32(32+side*4,point.f.length,true);
+     point.f.forEach((id,j)=>{
+       const k=side*4+j;v.setUint32(4*k,id,true);v.setFloat64(40+8*k,point.w[j],true);
+     });
+   }
+   if(!b)h.goal.toArray().forEach((x,j)=>v.setFloat64(104+j*8,x,true));
+   v.setFloat64(128,h.stiffnessNPerM??(b?850:3000),true);
+   v.setFloat64(136,h.slack??0,true);v.setFloat64(144,h.capacityN??Infinity,true);
+ }
+ return concat(rows);
+}

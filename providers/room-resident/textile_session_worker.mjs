@@ -8,7 +8,12 @@ import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_phy
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
 import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
 let accelerator;
-if(process.env.TEXTILE_GPU_DEVICE){
+if(process.env.TEXTILE_GPU_PROTOCOL==='variational-v2'){
+ const {variationalDevice}=await import('./textile_gpu.mjs');
+ const {setVariationalDevice}=await import('./web/textile_physics.js');
+ accelerator=await variationalDevice();
+ if(accelerator)setVariationalDevice(accelerator);
+}else if(process.env.TEXTILE_GPU_DEVICE){
  const {candidateDevice}=await import('./textile_gpu.mjs');
  accelerator=candidateDevice();
  if(accelerator)setContactCandidates(accelerator);

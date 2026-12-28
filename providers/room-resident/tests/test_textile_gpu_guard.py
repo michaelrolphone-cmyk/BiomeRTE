@@ -32,8 +32,41 @@ def release(binary="b"*64):
                 vram_bytes=512*MIB, reserve_bytes=256*MIB, qualification=q)
     return dict(files=files, kernel=q["kernel"], cuda=spec)
 
+def solver_release(binary="b"*64):
+    m=release(binary)
+    files=m["files"]
+    del files[guard.CUDA_SOURCE]
+    for name in (guard.SOLVER_SOURCE,"web/textile_device_solver.js","web/textile_shell.js",
+                 "native/textile_gpu/ordered_contact.hpp","textile_session_worker.mjs","web/textile_physics.js"):
+        files[name]=hashlib.sha256(name.encode()).hexdigest()
+    kernel=hashlib.sha256(json.dumps(files,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    m["kernel"]=kernel
+    spec=m["cuda"]
+    spec.update(kernel=kernel,protocol=guard.SOLVER_PROTOCOL,source_sha256=files[guard.SOLVER_SOURCE],
+                address_limit_bytes=8*1024**3,host_reserve_bytes=256*MIB,buffer_bytes=128*MIB)
+    spec["qualification"].update(kernel=kernel,protocol=guard.SOLVER_PROTOCOL,device="cuda",
+        precision="binary64",workload="loaded",device_intervals=3,fallbacks=0,
+        virtual_bytes=6*1024**3,rss_bytes=175*MIB,vram_bytes=290*MIB,
+        gpu_uuid=UUID,driver_version="123.45")
+    return m
+
 
 class Eligibility(unittest.TestCase):
+    def test_solver_identity_cannot_reuse_candidates_or_cpu_measurements(self):
+        m=solver_release()
+        self.assertEqual(guard.cuda_release(m,MEM),m["cuda"])
+        for key,value in (("protocol","candidates-v1"),("device","portable"),
+                          ("precision","float32"),("workload",""),("fallbacks",1),
+                          ("device_intervals",0),("gpu_uuid","other"),("driver_version","other")):
+            bad=copy.deepcopy(m)
+            bad["cuda"]["qualification"][key]=value
+            with self.subTest(key=key):
+                self.assertIsNone(guard.cuda_release(bad,MEM))
+        for field in (guard.SOLVER_SOURCE,"web/textile_device_solver.js","textile_gpu.mjs"):
+            bad=copy.deepcopy(m)
+            bad["files"][field]="0"*64
+            self.assertIsNone(guard.cuda_release(bad,MEM))
+
     def test_exact_source_binary_and_measured_benefit(self):
         m = release()
         self.assertEqual(guard.cuda_release(m, MEM), m["cuda"])
@@ -140,6 +173,7 @@ for await (const line of createInterface({input:process.stdin})) {
         readSync(Number(process.env.TEXTILE_GPU_READ_FD), buf, 0, 3, null);
         r.echo=buf.toString();
         r.policy=process.env.TEXTILE_GPU_POLICY;
+        r.protocol=process.env.TEXTILE_GPU_PROTOCOL;
     }
     console.log(JSON.stringify(r));
 }
@@ -201,7 +235,10 @@ for await (const line of createInterface({input:process.stdin})) {
 
     def test_only_autoselected_fds_reach_permission_restricted_worker(self):
         self.assertEqual(self.run_guard(True),
-                         dict(child=False, gpu="cuda", policy="auto", echo="abc"))
+                         dict(child=False, gpu="cuda", policy="auto", echo="abc",protocol="candidates-v1"))
+        self.manifest=solver_release(self.manifest["cuda"]["sha256"])
+        self.assertEqual(self.run_guard(True),
+                         dict(child=False, gpu="cuda", policy="auto", echo="abc",protocol="variational-v2"))
 
     def test_unavailable_helper_does_not_change_cpu_execution(self):
         self.assertEqual(self.run_guard(False), dict(child=False))

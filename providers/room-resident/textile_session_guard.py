@@ -31,6 +31,8 @@ def bundle(cfg):
 # No helper, driver setting, executable path or resource limit is supplied
 # in renderer packets. A CPU-only catalog never opens a GPU or probes it.
 CUDA_SOURCE="native/textile_gpu/candidates.cpp"
+SOLVER_SOURCE="native/textile_gpu/solver.cpp"
+SOLVER_PROTOCOL="variational-v2"
 CUDA_FAILURES=(OSError,ValueError,RuntimeError,KeyError,TypeError,OverflowError,subprocess.SubprocessError)
 
 def cuda_release(manifest,mem):
@@ -38,12 +40,33 @@ def cuda_release(manifest,mem):
     if not isinstance(candidate,dict):return None
     try:
         q=candidate["qualification"]
+        protocol=candidate.get("protocol","candidates-v1")
+        check(protocol in ("candidates-v1",SOLVER_PROTOCOL) and
+              protocol==q.get("protocol","candidates-v1"),"Mismatched CUDA protocol")
+        variational=protocol==SOLVER_PROTOCOL
+        source=SOLVER_SOURCE if variational else CUDA_SOURCE
+        if variational:
+            # A BVH benchmark, portable replay or fallback cannot qualify the
+            # nonlinear worker. The owner signs measurements for this exact
+            # source closure, driver and physical workload.
+            check(all(name in manifest["files"] for name in (
+                "textile_session_worker.mjs","web/textile_device_solver.js",
+                "web/textile_shell.js","web/textile_physics.js",
+                "native/textile_gpu/ordered_contact.hpp")) and
+                q["gpu_uuid"]==candidate["gpu_uuid"] and
+                q["driver_version"]==candidate["driver_version"] and
+                q["device"]=="cuda" and q["precision"]=="binary64" and
+                isinstance(q["workload"],str) and q["workload"].strip() and
+                type(q["fallbacks"]) is int and q["fallbacks"]==0 and
+                type(q["device_intervals"]) is int and q["device_intervals"]>0 and
+                "address_limit_bytes" in candidate and "host_reserve_bytes" in candidate,
+                "Missing resident-solver qualification")
         for field in ("sha256","kernel","source_sha256"):
             check(re.fullmatch(r"[0-9a-f]{64}",candidate[field]),"Invalid CUDA digest")
         kernel=hashlib.sha256(json.dumps(manifest["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
         check(candidate["kernel"]==manifest["kernel"]==q["kernel"]==kernel and
               candidate["sha256"]==q["sha256"] and
-              candidate["source_sha256"]==manifest["files"][CUDA_SOURCE] and
+              candidate["source_sha256"]==manifest["files"][source] and
               "textile_gpu.mjs" in manifest["files"],"CUDA qualification identity differs")
         for field in ("accepted_seconds","cpu_wall_ms","cuda_wall_ms"):
             value=q[field]
@@ -69,7 +92,8 @@ def cuda_release(manifest,mem):
         check(re.fullmatch(r"GPU-[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",candidate["gpu_uuid"]) and
               re.fullmatch(r"[0-9]+(?:\.[0-9]+)+",candidate["driver_version"]),"Invalid CUDA device identity")
         check(all(type(candidate[f]) is int and candidate[f]>0 for f in ("vram_bytes","reserve_bytes","buffer_bytes"))
-              and candidate["buffer_bytes"]<=min(mem,candidate["vram_bytes"],64*1024**2),
+              and candidate["buffer_bytes"]<=min(mem,candidate["vram_bytes"])
+              and (variational or candidate["buffer_bytes"]<=64*1024**2),
               "Invalid CUDA budget")
         return candidate
     except CUDA_FAILURES:return None
@@ -108,12 +132,13 @@ class CudaChild:
         key=hashlib.sha256((operation+"/cuda").encode()).hexdigest()
         self.receipt=marker/("portable-"+key+".json")
 
-    def start(self,enter,root):
+    def start(self,enter,root,*,installation=None):
         # Resolve only beneath the separate trusted installation. Hash the
         # very descriptor passed to exec, preventing a path swap after check.
         spec=self.spec
         check(not self.receipt.exists(),"Prior accelerator is unreconciled")
-        directory=os.open(ROOT/"gpu",os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
+        directory=os.open((ROOT if installation is None else installation)/"gpu",
+                          os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
         try:fd=os.open(spec["sha256"],os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=directory)
         finally:os.close(directory)
         with os.fdopen(fd,"rb") as f:
@@ -135,6 +160,7 @@ class CudaChild:
         os.replace(tmp,self.receipt)
         read,write=self.proc.stdout.fileno(),self.proc.stdin.fileno()
         return {"TEXTILE_GPU_DEVICE":"cuda","TEXTILE_GPU_POLICY":"auto",
+                "TEXTILE_GPU_PROTOCOL":spec.get("protocol","candidates-v1"),
                 "TEXTILE_GPU_READ_FD":str(read),"TEXTILE_GPU_WRITE_FD":str(write)},(read,write)
 
     def detach(self):

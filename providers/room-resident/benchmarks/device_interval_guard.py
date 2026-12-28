@@ -1,0 +1,177 @@
+"""Owner-run neutral device-interval.mjs trial, never a release catalog.
+
+Run from an isolated copy of the provider using PYTHONPATH=. and -B.
+The owner supplies the source manifest, budget and current primary PID
+receipts via stdin. No resident data, executable paths, runtime switches,
+caller programs or renderer API are accepted by this diagnostic.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import subprocess
+import sys
+import tempfile
+import time
+
+import rental_cpu_sandbox as fence
+from native.textile_gpu.cuda_sanity_guard import gpu, measured, need
+from textile_session_guard import CudaChild, NODE, SOLVER_PROTOCOL, sha
+from textile_session_install import NODE_BINARY
+
+
+def observe(cfg, primary, pid=None):
+    sample = gpu(cfg["uuid"])
+    need(sample["driver"] == cfg["driver"], "Device driver changed")
+    apps = sample["apps"].copy()
+    own = apps.pop(pid, 0)
+    need(apps == {p: r["bytes"] for p, r in primary.items()}, "Primary allocation changed")
+    for p, row in primary.items():
+        state = fence.proc_state(p)
+        need(state and state["start"] == row["start"], "Primary identity changed")
+    need(pid is not None or sample["util"] == 0, "Primary GPU busy")
+    need(0 <= own <= cfg["vram_bytes"] and
+         sample["free"] >= cfg["primary_gpu_reserve_bytes"] + cfg["vram_bytes"] - own,
+         "GPU reserve exhausted")
+    return sample, own
+
+
+def enter(address, pids):
+    os.nice(19)
+    fence.write("/proc/self/oom_score_adj", 1000)
+    resource.setrlimit(resource.RLIMIT_AS, (address, address))
+    resource.setrlimit(resource.RLIMIT_NPROC, (pids, pids))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def run(cfg):
+    root = Path(__file__).resolve().parents[1]
+    entry = root / "benchmarks/device-interval.mjs"
+    need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
+    files = cfg["files"]
+    need({"benchmarks/device-interval.mjs", "native/textile_gpu/solver.cpp",
+          "native/textile_gpu/ordered_contact.hpp", "web/textile_device_solver.js",
+          "textile_gpu.mjs", "web/textile_physics.js", "web/textile_shell.js",
+          "node_modules/three/build/three.module.js"} <= files.keys(), "Incomplete trial")
+    for name, digest in files.items():
+        path = (root / name).resolve()
+        path.relative_to(root)
+        need(sha(path) == digest, "Trial source changed: " + name)
+    need(sha(NODE) == NODE_BINARY, "Unverified Node runtime")
+    for key in ("address_bytes", "host_bytes", "vram_bytes", "buffer_bytes",
+                "primary_gpu_reserve_bytes", "node_bytes", "pids"):
+        need(type(cfg[key]) is int and cfg[key] > 0, "Invalid " + key)
+    need(cfg["buffer_bytes"] <= min(cfg["host_bytes"], cfg["vram_bytes"]) and
+         cfg["host_bytes"] <= cfg["address_bytes"] <= 2**47, "Invalid memory budget")
+    primary = {int(k): v for k, v in cfg["primary"].items()}
+    marker = fence.marker_path(cfg["lease"])
+    cg = fence.cgroup_root(False)
+    generation = fence.epoch(marker)
+    start = time.monotonic()
+    baseline, _ = observe(cfg, primary)
+    key = hashlib.sha256(cfg["operation"].encode()).hexdigest()
+    receipt = marker / ("portable-" + key + ".json")
+    child = CudaChild(dict(gpu_uuid=cfg["uuid"], sha256=cfg["sha256"],
+                           host_reserve_bytes=cfg["host_bytes"], buffer_bytes=cfg["buffer_bytes"],
+                           protocol=SOLVER_PROTOCOL), marker, cfg["operation"])
+    proc = row = None
+    peak = dict(util=0, vram=0, node_rss=0, cuda_rss=0, cuda_vm=0, samples=0)
+    def live():
+        need(time.time() < cfg["deadline"] and fence.epoch(marker) == generation and
+             not (marker / "preempt").exists(), "Lease expired or preempted")
+    def budget(before, events, extra=0):
+        after, active, latest = fence.portable_sample(cg, marker)
+        limits = fence.budget(before, after, fence.cpu_capacity(cg), cfg["primary_reserve_bytes"])
+        need(not any(latest.get(k, 0) > events.get(k, 0) for k in ("high","max","oom","oom_kill"))
+             and not limits["pressure"] and limits["cpu"] > 0
+             and extra + sum(x[1]["memory"] for x in active) <= limits["memory"],
+             "Primary CPU or RAM pressure")
+        return after, active
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        try:
+            with fence.lock(marker / "admission.lock"):
+                live()
+                need(not receipt.exists(), "Unreconciled trial")
+                before, _, events = fence.portable_sample(cg, marker)
+                time.sleep(.25)
+                before, active = budget(before, events, cfg["host_bytes"] + cfg["node_bytes"])
+                need(not any(x[1].get("gpu") == cfg["uuid"] for x in active), "Other GPU reservation")
+                observe(cfg, primary)
+                live()
+                env, fds = child.start(lambda: enter(cfg["address_bytes"], cfg["pids"]),
+                                       root, installation=root)
+                env.update(TEXTILE_GPU_POLICY="benchmark", PATH="/usr/bin:/bin", UV_THREADPOOL_SIZE="1")
+                proc = subprocess.Popen([str(NODE), "--permission", "--allow-fs-read=" + str(root),
+                                         "--v8-pool-size=1", str(entry)], cwd=root, env=env,
+                                        preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),
+                                        pass_fds=fds, start_new_session=True, stdin=subprocess.DEVNULL,
+                                        stdout=output, stderr=errors)
+                child.detach()
+                state = fence.proc_state(proc.pid)
+                need(state, "Cannot identify Node")
+                row = dict(pid=proc.pid, start=state["start"], memory=cfg["node_bytes"])
+                temp = receipt.with_suffix(".tmp")
+                temp.write_text(json.dumps(row))
+                os.replace(temp, receipt)
+            launched = time.monotonic()
+            last_gpu = launched
+            while proc.poll() is None:
+                live()
+                before, _ = budget(before, events)
+                node, helper = fence.proc_state(proc.pid), fence.proc_state(child.proc.pid)
+                if not node and proc.poll() is not None:
+                    break
+                need(node and node["start"] == row["start"], "Lost Node identity")
+                need(node["rss"] <= row["memory"], "Node memory pressure")
+                peak["node_rss"] = max(peak["node_rss"], node["rss"])
+                if helper:
+                    need(helper["start"] == child.row["start"] and
+                         helper["threads"] + node["threads"] <= cfg["pids"], "Process fence changed")
+                    try:
+                        info = measured(child.proc.pid)
+                        peak["cuda_rss"] = max(peak["cuda_rss"], info.get("VmHWM", 0))
+                        peak["cuda_vm"] = max(peak["cuda_vm"], info.get("VmPeak", 0))
+                    except FileNotFoundError:
+                        if child.proc.poll() is None:
+                            raise
+                    need(peak["cuda_rss"] <= cfg["host_bytes"], "CUDA RSS exceeded")
+                if time.monotonic() - last_gpu >= .25:
+                    sample, vram = observe(cfg, primary, child.proc.pid)
+                    peak["vram"] = max(peak["vram"], vram)
+                    peak["util"] = max(peak["util"], sample["util"])
+                    peak["samples"] += 1
+                    last_gpu = time.monotonic()
+                time.sleep(.05)
+            if proc.returncode:
+                errors.seek(0)
+                raise RuntimeError(errors.read(1000).decode(errors="replace"))
+            live()
+            output.seek(0)
+            result = json.loads(output.read(cfg["node_bytes"] // 4))
+            elapsed = time.monotonic() - launched
+        finally:
+            try:
+                if proc is not None:
+                    if row is not None:
+                        need(fence.portable_kill(row), "Unreconciled Node trial")
+                    elif proc.poll() is None:
+                        proc.kill()
+                    proc.wait(timeout=5)
+                    if row is not None:
+                        receipt.unlink(missing_ok=True)
+            finally:
+                child.close()
+        with fence.lock(marker / "admission.lock"):
+            live()
+            sample, _ = observe(cfg, primary, -1)
+            live()
+            return dict(report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
+                        primary_vram_bytes=sum(x["bytes"] for x in primary.values()),
+                        node_wall_s=elapsed, trial_wall_s=time.monotonic()-start,
+                        binary=cfg["sha256"], driver=cfg["driver"])
+
+
+if __name__ == "__main__":
+    print(json.dumps(run(json.load(sys.stdin)), allow_nan=False))

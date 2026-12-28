@@ -12,6 +12,12 @@ from textile_session import Channel,RemoteChannel,Coordinator,SessionUnavailable
 from textile_session_install import NODE_ARCHIVE,NODE_BINARY
 
 def sha(b):return hashlib.sha256(b).hexdigest()
+
+def runtime_file(name):
+    return name.startswith(("web/","node_modules/","native/textile_gpu/")) or name in (
+        "package.json","textile_gpu.mjs","textile_session_worker.mjs",
+        "textile_session_guard.py","rental_cpu_sandbox.py")
+
 class Placement:
     def __init__(self,settings,source,catalog,*,memory_bytes,pids,timeout):
         self.gpu_idle=lambda:False
@@ -28,7 +34,7 @@ class Placement:
         # stale kernel bytes after a solver deployment.
         self.exact=self._matches()
     def _matches(self):
-        try:return all(sha((self.source/n).read_bytes())==h for n,h in self.manifest["files"].items() if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_gpu.mjs","native/textile_gpu/candidates.cpp","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py"))
+        try:return all(sha((self.source/n).read_bytes())==h for n,h in self.manifest["files"].items() if runtime_file(n))
         except OSError:return False
     def local(self,epoch):
         node=shutil.which("node") or ("/usr/local/bin/node" if pathlib.Path("/usr/local/bin/node").is_file() else None)
@@ -145,7 +151,7 @@ class Placement:
         # restore a previous remote checkpoint beneath changed solver bytes.
         kernel=self.kernel
         if not self._matches():
-            files={n:sha((self.source/n).read_bytes()) for n in self.manifest["files"] if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_gpu.mjs","native/textile_gpu/candidates.cpp","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py")}
+            files={n:sha((self.source/n).read_bytes()) for n in self.manifest["files"] if runtime_file(n)}
             kernel=sha(json.dumps(files,sort_keys=True,separators=(",",":")).encode())
         remote=(self.claim_warm if adaptive else self.remote) if kernel==self.kernel else None
         return Coordinator(asset,kernel,self.local,remote,
