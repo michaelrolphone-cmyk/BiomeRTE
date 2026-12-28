@@ -1,0 +1,13 @@
+# Mac portable moving skin BVH order optimization
+
+Live sampling on the actual enrolled active wardrobe native process found 1,439 of 1,531 samples inside `SkinTreeBuild::build` (94.0%) in one 10s fully active window. This is not a whole-frame fraction. Earlier short windows showed intermittent pipe waits and physical collision sweeps. The long native moving-body retry rebuilds triangle and edge BVHs from exact interpolated endpoints at each distinct subdivision. The previous CPU implementation computed GPU-style rank-based merge placement for every item at every merge width and tree level. The CPU path now sorts each branch stably with exactly the same centre comparator and tie order, axis policy, finite/order proof and leaf publication. CUDA and Metal algorithms are unchanged.
+
+Exact isolated enrolled replay on the Mac, same two initial actual action boundaries and same following full-resolution 42,096-face motion input, with independent native command timing scopes and counters:
+- Two initial accepted frames are bitwise equal before/after (dense p/prev, history, forces, contact-node identities, timestep); both pass zero raw crossings, unresolved energy zero. Second is a legitimate coarse rejection followed by exact full promotion. No physical model change.
+- Third full-resolution warm proposal: 287.825 -> 90.032s (3.20x), endpoint 291.473 -> 91.946s. Both independently rejected the same unqualified endpoint, accepted zero physical time; this is rejection cost, not a successful frame cadence.
+- First article: native wall 251.182 -> 69.586s, CPU 194.993 -> 53.790s, same 105 trials and 918 sweeps, identical skin/self candidate and CCD family counts. Prior trial-exclusive 234.903s wall/182.918s CPU, new explicit tree timer 54.525s wall/42.201s CPU, 112 tree builds over 26,671,120 primitive inputs. New remaining skin solve 9.451s wall, self 2.254s, descent 2.941s.
+- Second article: native wall 34.530 -> 18.796s, CPU 26.671 -> 14.922s, same 8 trials and 66 sweeps, identical contact-family counts. Explicit new tree timer 3.877s wall/2.989s CPU.
+- Old long Node coordinator V8 window 304.986s: synchronous pipe read 287.251s (94.2%, waiting for native). The short-pass dominant costs differ: initial coarse skin 516.3ms CPU, self 468.6ms; full retry self 861.5ms, skin 419.0ms.
+- Direct oracle test: 100 moving triangle/edge tree cases (odd and power-of-two sizes, changing axes, equal centre keys and repeated allocation) exactly match original merge ranks, depth, branch axes and every node/leaf ID and metadata.
+
+No private body/model material is included in this report. Benchmark qualification preserves real native outcome, not a claim of real-time or accepted speed on the rejected sample.
