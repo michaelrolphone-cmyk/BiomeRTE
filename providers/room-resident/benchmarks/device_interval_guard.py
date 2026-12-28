@@ -61,7 +61,7 @@ def fixture_args(cfg):
     # this exact selector. Never accept caller commands or program paths.
     case = cfg.get("case")
     if "case" in cfg:
-        need(type(case) is int and ((fixture in ("skin", "cut") and 0 <= case < 6) or (fixture=="colocated-native" and 0<=case<3) or (fixture=="enrolled-packet" and 0<=case<2)),
+        need(type(case) is int and ((fixture in ("skin", "cut") and 0 <= case < 6) or (fixture=="colocated-native" and 0<=case<3) or (fixture=="enrolled-packet" and 0<=case<5)),
              "Invalid exact physical fixture case")
         args += ["--case", str(case)]
     return fixture, size, case, args
