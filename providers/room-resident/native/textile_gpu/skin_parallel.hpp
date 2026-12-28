@@ -189,6 +189,7 @@ __device__ static void skinProjectGraph(Group grid,SkinContactScene s,SkinWorksp
  U rank=grid.thread_rank(),stride=grid.size(),total=w.plan->count,rounds=0;
  const bool warp=s.signedSurface&&s.faceCount>=32;
  U unit=warp?rank/32:rank,workers=warp?stride/32:stride;
+ if(!rank)countSchedule(2,total,w.capacity,!total&&w.plan->overflow);
  if(!total){if(w.plan->overflow&&!rank)orderedSkin(s);return;}
  double sum=0;
  for(U start=0;start<total;){

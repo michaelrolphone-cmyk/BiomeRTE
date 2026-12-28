@@ -429,11 +429,11 @@ __global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x
  if(edges){if(i<c.edgeNodes)treeBounds(c,c.edgeTree,c.edgeBounds,i,depth);}
  else if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
 }
-__global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
+__global__ void kOrderedSelf(ContactScene c){countSchedule(0,0,0,true);orderedSelf(c);}
 __global__ void kCapsulePoints(CapsuleScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)capsulePointBounds(s,i);}
 __global__ void kCapsules(CapsuleScene s){if(measureCapsuleSchedule)capsuleScheduleCounters[4]++;projectKinematicCapsules(s);}
-__global__ void kSkin(SkinContactScene s){orderedSkin(s);}
-__global__ void kCross(CrossContact c,bool edges){orderedCross(c,edges);}
+__global__ void kSkin(SkinContactScene s){countSchedule(2,0,0,true);orderedSkin(s);}
+__global__ void kCross(CrossContact c,bool edges){countSchedule(1,0,0,true);orderedCross(c,edges);}
 __global__ void kCrossClockAdvance(CrossContact c){crossClockAdvance(c);}
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
 #endif
@@ -2179,9 +2179,10 @@ static void emitPhaseProfile(){
  phaseSamples.clear();unsigned long long ticks[5]{};
  check(cudaMemcpyFromSymbol(ticks,descentCycles,sizeof(ticks)));
  unsigned long long capsuleRows[5]{};check(cudaMemcpyFromSymbol(capsuleRows,capsuleScheduleCounters,sizeof(capsuleRows)));
- U header[]{0x31505243u,count,U(phaseProfileFault),10};emit(header,4);
+ unsigned long long ordered[14]{};check(cudaMemcpyFromSymbol(ordered,orderedCounters,sizeof(ordered)));
+ U header[]{0x31505243u,count,U(phaseProfileFault),24};emit(header,4);
  for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
- emit(ticks,5);emit(capsuleRows,5);flushOutput();
+ emit(ticks,5);emit(capsuleRows,5);emit(ordered,14);flushOutput();
 }
 #endif
 static void emitHostProfile(){
@@ -2212,7 +2213,7 @@ int main(){
 #ifdef __CUDACC__
   BackgroundStream background;
   phaseProfile=std::getenv("TEXTILE_GPU_PROFILE")!=nullptr;
-  if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));check(cudaMemcpyToSymbol(measureCapsuleSchedule,&yes,sizeof(yes)));}
+  if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureOrdered,&yes,sizeof(yes)));check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));check(cudaMemcpyToSymbol(measureCapsuleSchedule,&yes,sizeof(yes)));}
 #endif
   std::unordered_map<U,std::unique_ptr<PhysicalContext>> contexts;U selected=0;contexts[0]=std::make_unique<PhysicalContext>();Header h{};
   startup.finish();

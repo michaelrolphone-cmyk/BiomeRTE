@@ -4,6 +4,18 @@
 // vertexFace holds the countdown until its sole producer writes the receipt.
 // Self and cross sweeps cannot overlap: cross borrows one owner's row buffer.
 #ifdef __CUDACC__
+// Profiling only. One writer per launch on the same ordered stream.
+// Count complete windows and exact serial paths separately so a fallback
+// cannot be misread as a successful parallel workload.
+__device__ U measureOrdered=0;
+__device__ unsigned long long orderedCounters[14]{};
+__device__ static void countSchedule(U family,U rows,U capacity,bool serial){
+ if(!measureOrdered)return;
+ auto p=orderedCounters+4*family;
+ if(serial){p[3]++;return;}
+ p[0]++;p[1]+=rows;
+ if(rows)p[2]+=1+(rows-1)/capacity;
+}
 // Inclusive, uniform 128-thread block scan. No dependence on lane progress
 // outside the warp. Carry query counts in 64 bits before admission.
 __device__ static uint64_t orderedScan128(U value){
@@ -274,6 +286,7 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
 template<class Group>
 __device__ static void orderedApply(Group grid,OrderedBatch w,bool edges){
  U rank=grid.thread_rank(),stride=grid.size();
+ if(!rank)countSchedule(w.shared()?1:0,*w.count,w.capacity,*w.overflow);
  if(*w.overflow){
    if(!rank){if(w.shared())orderedCross(w.cross,edges);else orderedSelf(w.a);}
    return;

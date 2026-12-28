@@ -92,6 +92,7 @@ __device__ static SearchRange beginParallel(Scene s){
  SearchRange prior{};
  if(!threadIdx.x)prior={encloseSum(v.a,double(s.n)+s.f+s.h),encloseSum(v.b,s.n),false};
  if(__syncthreads_or(!threadIdx.x&&!prior.certainStart())){
+   if(!threadIdx.x&&measureOrdered)orderedCounters[12]++;
    startBlock(s);
    if(!threadIdx.x){
      const auto& c=*s.control;
@@ -105,6 +106,7 @@ __device__ static void acceptParallel(Scene s,SearchRange& prior){
  Armijo decision=Armijo::Ordered;
  if(!threadIdx.x)decision=checkArmijo(prior,v,double(s.f)+s.h,s.n,s.dt*s.dt,c.step);
  if(__syncthreads_or(!threadIdx.x&&decision==Armijo::Ordered)){
+   if(!threadIdx.x&&measureOrdered)orderedCounters[13]++;
    // Trial evaluation has overwritten the energies. Its gradient-free
    // path leaves the original values saved in the dead diagonal slots.
    if(__syncthreads_or(!threadIdx.x&&!prior.ordered)){
