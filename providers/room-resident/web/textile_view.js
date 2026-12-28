@@ -324,15 +324,16 @@ export function textileController(root,catalog,items,sleepConfig={}){
      }
      const bounds=islandBounds(shop.meshes,shop.tools),observedShapes=shapes.concat(fingerCapsules(pose.pads,shop.lastPads));
      const worn=pose.textileSurfaces?.();
-     const cross=!!worn?.meshes?.length&&islandBounds(worn.meshes).intersectsBox(bounds);
+     const cross=!!worn?.meshes?.some(m=>sweptBounds(m).intersectsBox(bounds));
      const quiltMesh=withSheet?.mesh?.(),quiltAwake=withSheet?.awake?.();
-     const quiltNear=!!quiltMesh&&islandBounds([quiltMesh]).intersectsBox(bounds);
+     const horizon=Math.max(H,carry);
+     const quiltNear=!!quiltMesh&&sweptBounds(quiltMesh,quiltAwake?horizon:0).intersectsBox(bounds);
      // Coupled islands cannot sleep independently while the adjacent
      // material is being driven. Without a current quilt mesh, the existing
      // shared solve remains conservative until its first authoritative view.
      const active=!!(cmd||pointer||shop.viewer||Object.keys(shop.holds).length||
        shop.meshes.some(m=>m.anchor&&m.fit?.anchoring!==false)||shop.tools.some(t=>t.feedLeft>0)||
-       shop.seams.some(s=>s.kind==='clip')||cross||withSheet&&(!quiltMesh||quiltNear&&quiltAwake));
+       shop.seams.some(s=>s.kind==='clip')||cross||withSheet&&(!quiltMesh||state.fabricOperation||state.fabricHold||quiltNear&&quiltAwake));
      island.environment(bounds,observedShapes,describeCollider,[
        shop.meshes.map(m=>[m.id,m.revision??0,m.material?.name,m.faces.length]),
        shop.seams,shop.tools.map(t=>[t.id,t.kind,t.size,t.bottom]),quiltNear?state.quiltSurface?.seq:null]);
@@ -426,7 +427,7 @@ export function textileController(root,catalog,items,sleepConfig={}){
        };
        combine.wake=mesh=>{
          const box=sweptBounds(mesh,H);
-         return shop.meshes.some(m=>box.intersectsBox(sweptBounds(m,H)));
+         return shop.meshes.some(m=>box.intersectsBox(sweptBounds(m,horizon)))||shop.tools.some(t=>!t.p?.every(Number.isFinite)||!t.size?.every(Number.isFinite)||box.intersectsBox(islandBounds([], [t], horizon)));
        };
        // Consume results through the ordinary tick, so both owners retain
        // their own per-frame journals, rejection and publication boundaries.

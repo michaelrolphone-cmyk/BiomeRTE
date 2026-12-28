@@ -24,5 +24,12 @@ try{
    const before=JSON.stringify(saveDynamics(q.sheet.mesh)),clock=q.materialClock,t=performance.now();
    for(let i=frames+1;i<=frames+30;i++)room.update(s,{wall:i*H*1.00001},null,true);
    console.log(JSON.stringify({phase:'sleep',wallMs:performance.now()-t,clock:q.materialClock,unchanged:before===JSON.stringify(saveDynamics(q.sheet.mesh)),elapsedRequested:30*H,unchangedClock:JSON.stringify(clock)===JSON.stringify(q.materialClock)}));
+   if(process.env.SLEEP_FIXTURE_WAKE==='support'){
+     const o=s.objects.rug??[0,0,0,0];s.objects={...s.objects,rug:[o[0]+4,o[1],o[2],o[3]??0]};
+     const begin=performance.now();room.update(s,{wall:(frames+31.01)*H*1.00001},null,true);
+     const packet=q.read();
+     console.log(JSON.stringify({phase:'wake-support',wallMs:performance.now()-begin,awake:q.awake(),clock:q.materialClock,
+       changed:before!==JSON.stringify(saveDynamics(q.sheet.mesh)),mechanics:packet?.mechanics,contacts:packet?.contacts,sleep:q.sleepStatus()}));
+   }
  }
 }finally{room.dispose();}

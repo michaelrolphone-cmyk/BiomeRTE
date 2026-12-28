@@ -105,3 +105,10 @@ test('isolated airborne internal contact is not support; an actual stitched supp
  b.contacts={};a.contacts={floor:1};assert.equal(supportedIsland([a,b]),false);
  assert.equal(supportedIsland([a,b],[],[{kind:'stitch',a:{id:'a'},b:{id:'b'}}]),true);
 });
+
+test('moving rigid tools contribute their predicted physical sweep, not only display bounds',()=>{
+ const tool={id:'tool',p:[-1,.02,0],size:[.02,.02,.02],vx:2/H,vy:0,vz:0};
+ const target=new Box3(V(-.04,-.04,-.04),V(.04,.04,.04));
+ assert.equal(islandBounds([], [tool]).intersectsBox(target),false);
+ assert.equal(islandBounds([], [tool],H).intersectsBox(target),true);
+});

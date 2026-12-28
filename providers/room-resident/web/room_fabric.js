@@ -6,7 +6,7 @@ import * as T from 'three';
 import {PRESETS,resolveMaterial} from './textile_presets.js';
 import {projectCapsules,softContacts} from './textile_contact.js';
 import {mass,pack} from './textile_mesh.js';
-import {constraints,stepCloth} from './textile_physics.js';
+import {constraints,stepCloth,sweptBounds} from './textile_physics.js';
 import {makeShell,beginShell,solveShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
@@ -1176,7 +1176,7 @@ export function quiltController(pivot,catalog,items,sleepConfig={}){
    const shapes=collisionShapes(catalog,poses,{},items).concat(body);
    if(clothing?.samples)shapes.push(clothing);
    const worn=pose.textileSurfaces?.();
-   const coupling=!!worn?.meshes?.length&&islandBounds(worn.meshes).intersectsBox(bounds);
+   const coupling=!!worn?.meshes?.some(m=>sweptBounds(m).intersectsBox(bounds));
    island.environment(bounds,shapes,describeCollider,[cloth.mesh.revision,cloth.material.name]);
    const active=!!(cmd||held||cloth.grip||viewer||cloth.viewerGrip||
      nearby&&(state.fitMotion||state.fabric)||coupling||advance.wake?.(cloth.mesh));

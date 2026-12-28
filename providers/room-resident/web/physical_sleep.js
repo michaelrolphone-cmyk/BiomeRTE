@@ -14,7 +14,7 @@ export function sleepProfile(overrides={}){
     throw RangeError('Invalid physical equilibrium profile');
   return Object.freeze(p);
 }
-export function islandBounds(meshes,tools=[]){
+export function islandBounds(meshes,tools=[],horizon=0){
   const box=new Box3(),v=new Vector3();
   for(const m of meshes){
     const skin=m.material?.thickness/2||0;
@@ -25,7 +25,13 @@ export function islandBounds(meshes,tools=[]){
   for(const t of tools){
     if(!t.p?.every(Number.isFinite)||!t.size?.every(Number.isFinite))continue;
     const p=v.fromArray(t.p),radius=Math.hypot(...t.size)/2+(Math.abs(t.bottom)||0);
-    box.union(new Box3().setFromCenterAndSize(p,new Vector3(2*radius,2*radius,2*radius)));
+    const size=new Vector3(2*radius,2*radius,2*radius);
+    box.union(new Box3().setFromCenterAndSize(p,size));
+    if(horizon>0){
+      const predicted=p.clone().addScaledVector(new Vector3(t.vx??0,t.vy??0,t.vz??0),horizon);
+      box.union(new Box3().setFromCenterAndSize(predicted,size));
+      predicted.y-=9.81*horizon*horizon;box.union(new Box3().setFromCenterAndSize(predicted,size));
+    }
   }
   return box;
 }
@@ -34,7 +40,7 @@ export function islandBounds(meshes,tools=[]){
 export function supportedIsland(meshes,tools=[],seams=[],contacts=m=>Object.keys(m.contacts??{})){
  const ids=new Set(meshes.map(m=>m.id)),edges=new Map(meshes.map(m=>[m.id,new Set()])),supported=new Set();
  const toolIds=new Set(tools.map(t=>t.id));
- if(tools.some(t=>!Number.isFinite(t.vy??0)||Math.abs(t.vy??0)>=.001))return false;
+ if(tools.some(t=>!t.p?.every(Number.isFinite)||!t.size?.every(Number.isFinite)||!Number.isFinite(t.vy??0)||Math.abs(t.vy??0)>=.001))return false;
  for(const m of meshes){
    for(const c of contacts(m)){
      if(c===m.id||c==='self'||c==='selfContact')continue;
