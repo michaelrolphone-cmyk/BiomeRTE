@@ -1,7 +1,7 @@
 // Adaptive sewn material discretization. Original material charts and dense
 // presentation remain authoritative addresses; only physical DOFs change.
 import {Vector3} from 'three';
-import {coarsenSewnChart,bindSewnChart} from './wardrobe_textiles.js';
+import {coarsenSewnChart,bindSewnChart,worldSurfaces} from './wardrobe_textiles.js';
 import {PRESETS} from './textile_presets.js';
 import {assemblePattern} from './sewn-pattern.js';
 import {mass,area} from './textile_mesh.js';
@@ -259,10 +259,21 @@ export function protectContacts(a,witnesses){
  const rows=witnesses.map(w=>({...w,a:w.a===a.dense?a.binding.dense:w.a,b:w.b===a.dense?a.binding.dense:w.b}));
  return a.binding.protect(rows,a.extra);
 }
+// Rebuild the world-space cache against the new material support. Keep
+// the previous root transform for the next sweep even when a checkpoint
+// is taken before the room gets to observe the newly accepted interval.
+export function replaceChart(a,candidate){
+ const {world}=a,next={...candidate,inv:constraints(candidate.m).inv,world:null};
+ if(world?.lastMatrix){
+   worldSurfaces([next],world.lastMatrix,world.frame,()=>false,true);
+   next.world.rejected=world.rejected;
+ }
+ Object.assign(a,next);
+}
 export function useFull(a){
  if(!a.binding)return false;
  if(!a.lod)updateAcceptedDense(a);
- a.m=a.dense;a.binding=null;a.world=null;
+ replaceChart(a,{m:a.dense,binding:null});
  return true;
 }
 
@@ -474,7 +485,9 @@ export function localResolution(a,attention,policy,sites,report,force=false){
    if(covered&&(!release||prior.quiet<2)){
      a.lod={...prior,quiet:release?prior.quiet+1:0};return true;
    }
-   if(!a.binding&&prior.failed&&!release&&[...required].every(i=>prior.required.has(i)))return false;
+   if(!a.binding&&prior.failed&&!release&&prior.quiet<2&&[...required].every(i=>prior.required.has(i))){
+     a.lod={...prior,quiet:prior.quiet+1};return false;
+   }
  }
  const start=performance.now();
  let A=0;for(const f of dense.faces)A+=area(dense,f);
@@ -487,7 +500,7 @@ export function localResolution(a,attention,policy,sites,report,force=false){
      try{
        const candidate=transferRepresentation(a.draft,dense,target,protectedPanels(a,required),true);
        if(!candidate)return false;
-       Object.assign(a,candidate,{world:null,inv:constraints(candidate.m).inv});
+       replaceChart(a,candidate);
        Object.assign(info,{positionError:a.positionError,historyError:a.historyError,momentum:a.momentum});
        return true;
      }catch(error){
