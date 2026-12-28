@@ -234,7 +234,9 @@ function closingRate(split){
 // so a shared UV does not suppress contact across the two lips of a slit.
 function samePatch(a,b){
  const {m,r,neighbors}=a.owner;
- if(!m.uv||m.referenceP)return false;
+ // Different panels can use the same local UV range. Only actual
+ // shared vertices in a sewn chart are topological neighbours.
+ if(!m.uv||m.referenceP||m.faceCharts)return false;
  if(materialSeparationSquared(a,b)>4*r*r)return false;
  if(m.revision===0&&m.form)return true;
  if(neighbors)for(const i of a.ids)for(const j of b.ids)if(neighbors[i].has(j))return true;
@@ -820,3 +822,4 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false,collectA
  }
  return report;
 }
+

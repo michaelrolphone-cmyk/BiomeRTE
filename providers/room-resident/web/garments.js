@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {patternWear,selected} from './ivory-cloud.js';
 import {wardrobeSolver,authoredPiece,fitPiece,ringPattern,sewEdge,skinObstacle,projectSkin,FitGeometryError} from './wardrobe_textiles.js';
 import {PRESETS} from './textile_presets.js';
 import {stepCloth} from './textile_physics.js';
@@ -171,13 +172,13 @@ function pick(kit,sim,outfit,command,camera,occluders){
       }
       continue;
     }
-    const group=item.extension?item.id:solverGroup(kit,item,hit.faceIndex,outfit);
+    const group=item.sewn?.m.id??(item.extension?item.id:solverGroup(kit,item,hit.faceIndex,outfit));
     hit.point.applyMatrix4(inverse);
     // The newer material mapping resolves a barycentric triangle sample
     // back to one pattern and region, even on overlapping folds. The grip
     // must already be active when the leg solver chooses its drag plane.
-    const binding=!item.extension&&kit.materialPoint?.(sim,item,group,hit);
-    if(!item.extension&&kit.materialPoint&&!binding)continue;
+    const binding=!item.sewn&&!item.extension&&kit.materialPoint?.(sim,item,group,hit);
+    if(!item.sewn&&!item.extension&&kit.materialPoint&&!binding)continue;
     const spot=hit.point.clone().divideScalar(unit);
     // A screen drag on worn cloth pulls along its material surface, not
     // through the body just because the viewing camera is oblique. Resolve
@@ -185,15 +186,15 @@ function pick(kit,sim,outfit,command,camera,occluders){
     const normal=hit.face?.normal?.clone().applyMatrix3(
       new T.Matrix3().getNormalMatrix(inverse.clone().multiply(item.o.matrixWorld))).normalize();
     if(normal&&normal.dot(localCamera.getWorldPosition(vec()).sub(hit.point))<0)normal.negate();
-    if(item.extension){
-      const {a,b,c}=hit.face,ids=[a,b,c].map(i=>i-Math.floor(i/(item.columns+1))-(i%(item.columns+1)===item.columns?item.columns:0));
-      const nodes=ids.map(k=>item.m.p[k]);
+    if(item.sewn||item.extension){
+      const {a,b,c}=hit.face,ids=item.sewn?[a,b,c]:[a,b,c].map(i=>i-Math.floor(i/(item.columns+1))-(i%(item.columns+1)===item.columns?item.columns:0));
+      const nodes=ids.map(k=>(item.sewn?.m??item.m).p[k]);
       const w=new T.Triangle(...nodes).getBarycoord(hit.point,vec());
       if(!w)continue;
       const patch=ids.map((k,j)=>({i:3*k,weight:w.getComponent(j),offset:nodes[j].clone().divideScalar(unit).sub(spot)}));
       sim.contact15.pointer={hit:{patch,id:group},cursor:spot.clone(),prev:spot.clone()};
     }else if(!sim.contact15.setPointer(group,spot,binding))continue;
-    const plane=item.extension?new T.Plane().setFromNormalAndCoplanarPoint(localCamera.getWorldDirection(vec()),hit.point):
+    const plane=(item.extension||item.sewn)?new T.Plane().setFromNormalAndCoplanarPoint(localCamera.getWorldDirection(vec()),hit.point):
       kit.dragPlane(localCamera,hit,item,sim);
     ray.setFromCamera({x,y},camera);
     const origin=ray.ray.applyMatrix4(inverse).intersectPlane(plane,vec());
@@ -310,8 +311,9 @@ function seamMap(sim,outfit,pieces){
     const {source,labels}=it;
     if(!it.cloth||!pieces.includes(it.k)||!source||!labels||(['Sport','Base'].includes(it.k)&&!it.o.visible))continue;
     let start=0;
-    for(const [label,,count] of labels){
-      const first=start;
+    for(const [j,[label,,count]] of labels.entries()){
+      const marked=it.sewn?.regions[j].ids;
+      const first=marked?.[0]??start;
       start+=count;
       const side=label.endsWith('.L')?'L':label.endsWith('.R')?'R':source[first*3]>0?'L':'R';
       const prefix=side==='L'?'left_':'right_';
@@ -329,7 +331,8 @@ function seamMap(sim,outfit,pieces){
       }
       if(!Number.isFinite(y)||!sim.joints?.[joint])continue;
       const ids=[];
-      for(let i=first;i<start;i++){
+      for(let k=0;k<(marked?.length??count);k++){
+        const i=marked?marked[k]:first+k;
         const h=source[i*3+1]/unit;
         if(x&&h<545||target==='hem'&&h>(label==='Studio jersey'?380:470))continue;
         ids.push(i*3);
@@ -643,6 +646,7 @@ export function garmentControls(kit,sim){
   let goals,feedback,stance;
   const barrier=garmentBarrier(sim);
   const textiles=wardrobeSolver(sim,barrier);
+  const pattern=textiles&&patternWear(sim);
   if(textiles)sim.wardrobeTextiles=textiles;
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   // Size a long open panel around both legs once when laying out the cut.
@@ -749,6 +753,16 @@ export function garmentControls(kit,sim){
       return T.MathUtils.clamp(elapsed,1/240,1/30);
     },
     prepare(state,key,t){
+      if(textiles){
+        const next=selected(state,key)?pattern:null;
+        textiles.pattern?.restore();
+        if(next!==textiles.pattern){
+          if(textiles.pattern){textiles.pattern.release();textiles.resetInventory();}
+          if(next)barrier.restore();
+          textiles.pattern=next;
+          measured=regions=plan=null;
+        }
+      }
       barrier?.restore();
       // The loose shorts rely on the casing alone for support. Give it
       // firmer hoop tension without pinning the garment to the pelvis.
@@ -798,7 +812,7 @@ export function garmentControls(kit,sim){
           tunedShorts=shorts;
         }
       }
-      if(compute&&barrier)return barrier.prepareAsync().then(complete);
+      if(compute&&barrier&&!textiles?.pattern)return barrier.prepareAsync().then(complete);
       barrier?.prepare();
       complete();
       function complete(){
@@ -811,6 +825,11 @@ export function garmentControls(kit,sim){
           const lower=fitDimensions(fit,lowerKey,outfitIdentities(lowerKey)).bottom;
           const lining=looks.get(bottom)?.leg==='skirt'
             ?[lower[0],fitScales(fit,lowerKey,outfitIdentities(lowerKey)).bottom,lower[2]]:lower;
+          if(textiles.pattern){
+            pattern.step({top:upper,bottom:lower},dt);
+            textiles.report=pattern.report;
+            regions=null;
+          }else{
           textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
             material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
             anchored:fit.bodyAnchoring!==false&&!m?.layer},dt,state);
@@ -822,6 +841,7 @@ export function garmentControls(kit,sim){
           // Keep native readbacks (authored lengths, index and dimensions)
           // available to existing controls, without a second integration.
           if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
+          }
         }
         // A reach alone does not establish contact. Retain the solver's
         // matching hand and garment hit so a slower sensor can see it after
@@ -830,7 +850,7 @@ export function garmentControls(kit,sim){
           const group=solverGroup(kit,plan.seam.it,0,outfit);
           plan.gripped=['L','R'].some(side=>c.intent[side]!=null&&c.holds?.[side]?.id===group);
         }
-        barrier?.(null,true,0);
+        if(!textiles?.pattern)barrier?.(null,true,0);
         if(m?.layer)feedback=measureDressing(sim,m,goals,transit);
         else transit.clear();
         if(m?.phase!=null){
@@ -1885,6 +1905,7 @@ export function wardrobeFinish(model,list,joints,sim={}){
     styled.clear();
   }
   return (key,lowerKey=key,layers,transferring=false,state={},dt=1/30,contact=null)=>{
+    if(sim.wardrobeTextiles?.pattern)return;
     const upperLook=looks.get(outfitIdentities(key)?.top??key),lowerLook=looks.get(outfitIdentities(lowerKey)?.bottom??lowerKey);
     const signature=key+'|'+lowerKey+'|'+layers;
     if(previous!==signature){
