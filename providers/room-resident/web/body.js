@@ -1236,7 +1236,7 @@ async function bindPortrait(gltf,physics,kit){
     // An explicit initialization interval is shared by body and garment.
     // An absent timestamp would otherwise ask awake tactile tissue to
     // substitute wall time, which includes loading the portrait.
-    const observed=previousTime===undefined?fabric?.firstInterval??elapsed:elapsed;
+    const observed=fabric?.firstInterval??elapsed;
     const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint

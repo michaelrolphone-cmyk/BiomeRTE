@@ -142,6 +142,12 @@ test('only the newly selected construction requests a short initialization inter
   clock.layers(withOutfitPattern(s),outfitKey);
   assert.equal(clock.firstInterval,1/240);
   assert.equal(clock.stepTime(NaN,true),1/240);
+  // Loading the portrait updates the default look at t=0 first.
+  assert.equal(clock.stepTime(1,true),1/240);
+  assert.equal(clock.stepTime(1,false),1/240);
+  clock.prepare(withOutfitPattern(s),outfitKey,0);
+  clock.layers(withOutfitPattern(s),outfitKey);
+  assert.equal(clock.firstInterval,undefined);
   assert.equal(clock.stepTime(1/30,false),1/30);
   assert.equal(clock.stepTime(.1,true),1/30);
   clock.layers(s,outfitKey);

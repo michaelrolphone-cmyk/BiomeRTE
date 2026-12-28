@@ -690,7 +690,7 @@ export function garmentControls(kit,sim){
     openPanelContact:barrier?{project:barrier.projectParticle,resolve:barrier.openPanel,restore:barrier.restorePanel}:null,
     upperPanel,
     layers(state,key){
-      startingPattern=!!pattern&&selected(state,key);
+      startingPattern=!!pattern&&textiles.pattern!==pattern&&selected(state,key);
       if(state.motor?.layer)return kit.wardrobe[key];
       if(state.action==='change'&&state.progress>=.55&&state.progress<.72&&separate(state)){
         return wardrobeMixedLayers(kit.wardrobe,state.target,state.outfit);
@@ -762,11 +762,11 @@ export function garmentControls(kit,sim){
       previous=now;
       if(reset){
         barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;
-        // At first enrollment no previous timestamp exists. Start on the
-        // small-step end of the native clock so free fall does not span
-        // the dressing gap. A later reset still uses the ordinary clock.
-        return !Number.isFinite(elapsed)?this.firstInterval??1/30:1/30;
+        // Portrait loading already advanced the previous outfit's
+        // clock. The incoming assembly has no velocity history yet.
+        return this.firstInterval??1/30;
       }
+      if(startingPattern)return this.firstInterval;
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
       // Long render gaps must not turn gravity into a single large impulse.
       return T.MathUtils.clamp(elapsed,1/240,1/30);
