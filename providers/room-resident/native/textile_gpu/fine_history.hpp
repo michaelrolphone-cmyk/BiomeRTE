@@ -16,8 +16,11 @@ HD static void drawFine(FineScene s,U i){
  point+=e*r.detail[0];point+=v*r.detail[1];point+=unit(e.cross(v))*r.detail[2];s.draw[i]=point;
 }
 HD static void gatherFine(FineScene s,U i){s.p[i]=s.draw[s.first[i]];}
+HD static bool invalidFineBinding(FineScene s,U i){
+ return (s.draw[i]-s.p[s.bindings[i].dense]).sq()>1e-20;
+}
 HD static void checkFine(FineScene s){
- for(U i=0;i<s.bindingsN;i++)if((s.draw[i]-s.p[s.bindings[i].dense]).sq()>1e-20){*s.invalid=1;return;}
+ for(U i=0;i<s.bindingsN;i++)if(invalidFineBinding(s,i)){*s.invalid=1;return;}
 }
 HD static void relaxFine(FineScene s,U i){
  const Face& face=s.faces[i];const FineLaw& law=s.laws[face.mat];FaceWork work{};
@@ -36,7 +39,10 @@ HD static void relaxFine(FineScene s,U i){
 #ifdef __CUDACC__
 __global__ void kFineDraw(FineScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.bindingsN)drawFine(s,i);}
 __global__ void kFineGather(FineScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)gatherFine(s,i);}
-__global__ void kFineCheck(FineScene s){checkFine(s);}
+__global__ void kFineCheck(FineScene s){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i<s.bindingsN&&invalidFineBinding(s,i))atomicExch(s.invalid,1u);
+}
 __global__ void kFineRelax(FineScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.f)relaxFine(s,i);}
 #endif
 struct FineHistory {
@@ -114,7 +120,7 @@ struct FineHistory {
 #ifdef __CUDACC__
    check(cudaMemsetAsync(invalid.data,0,sizeof(U),stream));
    kFineDraw<<<(s.bindingsN+127)/128,128,0,stream>>>(s);kFineGather<<<(s.n+127)/128,128,0,stream>>>(s);
-   kFineCheck<<<1,1,0,stream>>>(s);kFineRelax<<<(s.f+127)/128,128,0,stream>>>(s);
+   kFineCheck<<<(s.bindingsN-1)/128+1,128,0,stream>>>(s);kFineRelax<<<(s.f+127)/128,128,0,stream>>>(s);
 #elif defined(BIOME_METAL)
    metalRuntime().fine(s);
 #else

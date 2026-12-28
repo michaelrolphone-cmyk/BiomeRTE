@@ -134,7 +134,9 @@ __global__ void kSkinInitGraph(SkinContactScene s,SkinWorkspace w){
 }
 __global__ void kSkinConnect(SkinContactScene s,SkinWorkspace w){
  U n=skinHeadSize(w);
- for(U i=blockIdx.x*128+threadIdx.x;i<n;i+=gridDim.x*128)skinConnect(s,w,i);
+ // Start from later keys so successive waves prepend on highly
+ // shared vertices. The sorted result is independent of issue order.
+ for(U i=blockIdx.x*128+threadIdx.x;i<n;i+=gridDim.x*128)skinConnect(s,w,n-1-i);
 }
 __global__ void kSkinRootQueue(SkinContactScene s,SkinWorkspace w){
  skinRootQueue(s,w,skinHeadSize(w),blockIdx.x*128+threadIdx.x,gridDim.x*128);
@@ -198,7 +200,7 @@ __device__ static void skinProjectGraph(Group grid,SkinContactScene s,SkinWorksp
      for(U i=rank;i<w.queries;i+=stride)skinEmitTile(s,w,i,start);
      skinInitGraph(s,w,count,rank,stride);
      grid.sync();
-     for(U i=rank;i<count;i+=stride)skinConnect(s,w,i);
+     for(U i=rank;i<count;i+=stride)skinConnect(s,w,count-1-i);
      grid.sync();
      skinRootQueue(s,w,count,rank,stride);
      grid.sync();

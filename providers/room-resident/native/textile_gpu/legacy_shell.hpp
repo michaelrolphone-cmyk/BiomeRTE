@@ -52,16 +52,25 @@ HD static void legacySweep(Scene s,Vec* faces,double* hinges,bool reverse){
 }
 struct LegacySchedule {const U* faceOrder;const U* faceOffsets;const U* hingeOrder;const U* hingeOffsets;U faceLevels,hingeLevels;};
 #ifdef __CUDACC__
-__global__ void kLegacyLayerSweep(Scene s,Vec* faces,double* hinges,LegacySchedule plan){
- U lane=threadIdx.x;
+// Each precomputed level has disjoint writable vertices. Wider levels
+// may span multiple fully resident blocks. Both launch paths execute a
+// barrier after every level, including the membrane/hinge boundary.
+template<class Group> __device__ void legacyLevels(Group group,Scene s,Vec* faces,double* hinges,LegacySchedule plan){
+ U lane=group.thread_rank(),stride=group.size();
  for(U level=0;level<plan.faceLevels;level++){
-   for(U j=plan.faceOffsets[level]+lane;j<plan.faceOffsets[level+1];j+=blockDim.x)legacyMembrane(s,plan.faceOrder[j],faces);
-   __syncthreads();
+   for(U j=plan.faceOffsets[level]+lane;j<plan.faceOffsets[level+1];j+=stride)legacyMembrane(s,plan.faceOrder[j],faces);
+   group.sync();
  }
  for(U level=0;level<plan.hingeLevels;level++){
-   for(U j=plan.hingeOffsets[level]+lane;j<plan.hingeOffsets[level+1];j+=blockDim.x)legacyHinge(s,plan.hingeOrder[j],hinges);
-   __syncthreads();
+   for(U j=plan.hingeOffsets[level]+lane;j<plan.hingeOffsets[level+1];j+=stride)legacyHinge(s,plan.hingeOrder[j],hinges);
+   group.sync();
  }
+}
+__global__ void kLegacyLayerSweep(Scene s,Vec* faces,double* hinges,LegacySchedule plan){
+ legacyLevels(cooperative_groups::this_thread_block(),s,faces,hinges,plan);
+}
+__global__ void kLegacyGrid(Scene s,Vec* faces,double* hinges,LegacySchedule plan){
+ legacyLevels(cooperative_groups::this_grid(),s,faces,hinges,plan);
 }
 __global__ void kLegacySweep(Scene s,Vec* faces,double* hinges,bool reverse){legacySweep(s,faces,hinges,reverse);}
 #endif

@@ -1627,7 +1627,7 @@ Buffer<KinematicStats> skinStats;
    emit(out.data(),out.size());flushOutput();
  }
 #ifdef __CUDACC__
- int cooperativeBlocks=0,descentBlocks=0;
+ int cooperativeBlocks=0,descentBlocks=0,legacyBlocks=0;
 #endif
  void setupContact(Header h){HostScope cost(HostPhase::Setup);
    require(ready&&!pending&&!contactReady&&h.n&&h.f&&h.h&&h.dt>0&&isFinite(h.dt)&&h.gravity>=0&&h.drag>=0&&isFinite(h.gravity)&&isFinite(h.drag),"Invalid contact topology");
@@ -1800,14 +1800,19 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
    // Descent does not require a self-contact workspace. Its partials
    // reuse one already-consumed FaceWork gradient row per block.
-   if(!legacy){
+   if(!legacy||legacyPlan.ready){
      int device=0,support=0,sm=0,blocks=0;
      check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
      if(support){
        check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));
-       check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kDescent,128,0));
-       size_t rows=std::max({h.f,h.h,h.n});
-       descentBlocks=int(std::min({size_t(sm*blocks),size_t(h.f),(rows+127)/128}));
+       if(legacy){
+         check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kLegacyGrid,128,0));
+         legacyBlocks=sm*blocks;
+       }else{
+         check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kDescent,128,0));
+         size_t rows=std::max({h.f,h.h,h.n});
+         descentBlocks=int(std::min({size_t(sm*blocks),size_t(h.f),(rows+127)/128}));
+       }
      }
    }
 #endif
@@ -1928,7 +1933,19 @@ Buffer<KinematicStats> skinStats;
    }
    if(legacy){
 #ifdef __CUDACC__
-     if(legacyPlan.ready){kLegacyLayerSweep<<<1,128,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,legacyPlan.schedule(bool(pass&1)));traceLaunch("kLegacyLayerSweep");}
+     if(legacyPlan.ready){
+       auto plan=legacyPlan.schedule(bool(pass&1));
+       U width=legacyPlan.directions[pass&1].width;
+       U blocks=std::min(U(legacyBlocks),1+(width-1)/128);
+       if(blocks>1){
+         void* args[]={&s,&legacyFaceLambda.data,&legacyHingeLambda.data,&plan};
+         check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kLegacyGrid),blocks,128,args,0,stream));
+         traceLaunch("kLegacyGrid");
+       }else{
+         kLegacyLayerSweep<<<1,128,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,plan);
+         traceLaunch("kLegacyLayerSweep");
+       }
+     }
      else {kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));traceLaunch("kLegacySweep");}
 #elif defined(BIOME_METAL)
      if(legacyPlan.ready){
