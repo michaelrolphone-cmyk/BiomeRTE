@@ -446,6 +446,8 @@ class Resident(LiveView):
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
+        from presentation_diagnostics import PresentationDiagnostics
+        self.presentation_diagnostics=PresentationDiagnostics()
         self.stop=threading.Event()
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
@@ -692,6 +694,7 @@ class Resident(LiveView):
             return
         while not self.stop.is_set():
             session=uuid.uuid4().hex;self.presentation_session=session
+            self.presentation_diagnostics.begin(session)
             addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&presentationSession='+session
             # A surviving child from a previous release must not own the
             # new renderer's singleton lock or inherit the new tab.
@@ -1071,6 +1074,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/presentation-status':
+            if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            try:accepted=service.presentation_diagnostics.record(self.data())
+            except ValueError:return self.reply(400,{'error':'invalid presentation diagnostic'})
+            return self.reply(200 if accepted else 409,{'accepted':accepted})
         if p=='/api/presentation-demand':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
@@ -1330,6 +1339,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role=='owner':
                     with w.lock:
                         state['presentationViews']={c.observer['id']:c.observer_presentation for c in service.cameras() if c.observer and c.observer_presentation is not None and c.observer_context}
+                    state['presentationDiagnostics']=service.presentation_diagnostics.snapshot()
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)

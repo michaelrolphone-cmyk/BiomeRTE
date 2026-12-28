@@ -33,7 +33,13 @@ if(location.hash)history.replaceState(null,'','/');
 async function api(path,opts={}){
   const signal=path.startsWith('/api/')?AbortSignal.timeout?.(12000):undefined;
   const result=await fetch(path,{signal,...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
-  if(!result.ok)throw new Error('HTTP '+result.status);
+  if(!result.ok){
+    const error=new Error('HTTP '+result.status);
+    if(localDisplay&&['/api/presentation-demand','/api/observer'].includes(path)){
+      try{const reason=(await result.json()).error;if(typeof reason==='string')error.presentationReason=reason}catch{}
+    }
+    throw error;
+  }
   return result;
 }
 const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
@@ -79,6 +85,23 @@ function showLogin(error=''){
   $('#login').hidden=false;$('#error').textContent=error;
   $('#unlock').onsubmit=e=>{e.preventDefault();key=e.target.key.value.trim();start()};
 }
+// Presentation reports are independent of physical progress and actual pixels.
+const presentationReported=new Map();
+function presentationError(error){return String(error?.presentationReason||error?.message||error||'unknown error').slice(0,180)}
+function presentationReport(stage,detail={}){
+  if(!source||!localSession||hosted)return;
+  const fields={...detail};for(const key of Object.keys(fields))if(fields[key]===undefined||fields[key]===null)delete fields[key];
+  if(localDisplay)fields.child=presentation;
+  // First/changed semantic outcomes are immediate; steady frames are sampled
+  // separately from the actual rendering cadence to avoid diagnostic traffic.
+  const {publication,poseAt,bodyClock,frameBytes,...meaning}=fields;
+  const identity=JSON.stringify(meaning),now=performance.now(),previous=presentationReported.get(stage);
+  if(previous?.identity===identity&&now-previous.at<10000)return;
+  presentationReported.set(stage,{identity,at:now});
+  void api('/api/presentation-status',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({session:localSession,source:localDisplay?'child':'parent',stage,...fields})}).catch(()=>{});
+}
+presentationReport('boot');
 async function start(){
   if(!key)return showLogin();
   try{
@@ -87,8 +110,8 @@ async function start(){
       if(!r.ok)return showLogin('This code is invalid, expired or already used.');
       key=(await r.json()).key;localStorage.setItem('paired',key);
     }
-    s=await (await api('/api/state')).json();
-  }catch{
+    s=await (await api('/api/state')).json();presentationReport('state-ready');
+  }catch(e){presentationReport('state-error',{error:presentationError(e)});
     if(source||sessionStorage.getItem('room-reset-ticket')){setTimeout(start,1500);return}
     return showLogin('Could not open this room.')
   }
@@ -108,9 +131,9 @@ async function start(){
     return observeRoom();
   }
   if(!source)$('#view').addEventListener('webglcontextlost',observeRoom,{once:true});
-  try{await mount()}
+  try{presentationReport('mount-start');await mount()}
   catch(e){
-    console.error(e);
+    presentationReport('mount-error',{error:presentationError(e)});console.error(e);
     if(!source)observeRoom();
     else setTimeout(()=>location.reload(),5000);
   }
@@ -2418,14 +2441,17 @@ async function mount(){
     metrics.video=rtc.stats;
     window.addEventListener('pagehide',()=>rtc.close(),{once:true});
   }
-  function observe(demand,retained=null){
+  function observe(demand,retained=null,diagnosticPose=null){
     if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
     if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
     const revision=s.roomRevision,garment=renderedOutfit(s);
     const [w,h]=observerDimensions(demand.aspect);
     if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
     const drawStart=performance.now();
-    const view=draw(demand.lens,demand);
+    const trace={generation:demand.id,...(diagnosticPose||{})};
+    if(localDisplay)presentationReport('draw-start',trace);
+    let view;try{view=draw(demand.lens,demand)}catch(e){if(localDisplay)presentationReport('draw-error',{...trace,error:presentationError(e)});throw e}
+    if(localDisplay)presentationReport('draw-complete',trace);
     const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
     const durableView=!!s.execution?.durableView;
     const renderFrame=s.execution?.frame,hostFrame=!!s.execution,solvedAt=s.execution?.solvedAt;
@@ -2439,6 +2465,7 @@ async function mount(){
     if(prior?.busy)return prior.promise;
     if(streaming&&prior&&now-prior.at<800&&!s.fabric)return;
     const pending={at:now,busy:true};snapshots.set(demand.id,pending);
+    if(localDisplay)presentationReport('encode-start',trace);
     let encoded;
     const first=hostFrame&&!presentation&&!metrics.jpegs?new Promise(resolve=>{encoded=resolve}):null;
     const complete=new Promise(resolve=>canvas.toBlob(async frame=>{
@@ -2446,9 +2473,10 @@ async function mount(){
       encoded?.();
       try{
         if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
-            view&&(screenView!==view||!canShow()))return;
+            view&&(screenView!==view||!canShow())){if(localDisplay)presentationReport('encode-discarded',{...trace,reason:!frame?'no-jpeg':'identity-changed'});return}
+        if(localDisplay)presentationReport('encode-complete',{...trace,frameBytes:frame.size});
         metrics.encodedMs=performance.now()-now;
-        await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(4000),
+        const receipt=await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(4000),
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
             ...(retained?{'X-Accepted-Presentation':JSON.stringify({...retained,session:localSession})}:{}),
@@ -2456,7 +2484,8 @@ async function mount(){
               inputSequence:demand.inputSequence,renderFrame,durableView,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
-      }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
+        if(localDisplay)presentationReport('upload-accepted',{...trace,frameBytes:frame.size,httpStatus:receipt.status});
+      }catch(e){if(localDisplay)presentationReport('upload-error',{...trace,error:presentationError(e)});if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
       finally{pending.busy=false;resolve()}
     },'image/jpeg',.90));
     pending.promise=complete;
@@ -2465,8 +2494,9 @@ async function mount(){
   function displaySolved(){
     metrics.ready=true;
     const player=posePlayer(body.root,()=>body.refreshPresentation());
-    let lastPose=0,next=0,finished=false,acceptedPose=null;
+    let lastPose=0,next=0,finished=false,acceptedPose=null,lastPublication;
     const finish=presentationChannel(presentation,packet=>{
+      lastPublication=packet.publication;presentationReport('pose-received',{publication:lastPublication,...packet.acceptedPose});
       if(packet.state.portraitDigest!==portrait)throw Error('Portrait changed');
       lastPose=performance.now();acceptedPose=packet.acceptedPose??null;
       player.accept(packet,lastPose);
@@ -2474,10 +2504,12 @@ async function mount(){
       s=packet.state;drawn=s;metrics.poses++;
       if(!canShow()||s.handset?.view!==screenView)clearScreen();
       room.update(s,s.clock,null,false);setLens(phone,body,s);
-    },()=>{finished=true;rtc.close()},residentDisplay||localDisplay);
+      presentationReport("pose-applied",{publication:lastPublication,...acceptedPose});
+    },error=>{presentationReport(error?"channel-error":"channel-stop",error?{error:presentationError(error)}:{});finished=true;rtc.close()},residentDisplay||localDisplay);
     if(localDisplay){
       // This context never advances body, room, captures, or tactile state.
       // Reproject an immutable accepted pose for present owner demand only.
+      presentationReport("channel-ready");
       let sent=null,lastDraw=-Infinity;
       async function followAccepted(){
         if(finished)return;
@@ -2487,6 +2519,8 @@ async function mount(){
             body:JSON.stringify({session:localSession,generation:s?.observer?.id??null}),signal:AbortSignal.timeout?.(3000)});
           const current=await response.json();
           const demand=retainedPresentationDemand(current,s?{...s,presentationOutfit:renderedOutfit(s)}:null,portrait);
+          const reason=!current.demand?'no-owner-demand':!lastPose?'no-accepted-pose':!acceptedPose?'no-pose-receipt':!s?'no-state':current.revision!==s.roomRevision?'revision-mismatch':current.portraitDigest!==portrait?'portrait-mismatch':current.outfit!==renderedOutfit(s)?'outfit-mismatch':demand?'eligible':'demand-rejected';
+          presentationReport('demand',{generation:current.demand?.id,publication:lastPublication,...acceptedPose,eligible:!!(lastPose&&acceptedPose&&demand),reason});
           if(current.screenView!==screenView)clearScreen();
           if(lastPose&&acceptedPose&&demand){
             delay=33;
@@ -2497,11 +2531,11 @@ async function mount(){
             const retained=!(original&&now-lastPose<2500&&!acceptedPose.materialPending);
             if((sent!==token||now-lastDraw>1000)&&!snapshots.get(demand.id)?.busy){
               player.present(now);renderer.shadowMap.needsUpdate=true;
-              await observe(demand,retained?acceptedPose:null);
+              await observe(demand,retained?acceptedPose:null,{publication:lastPublication,...acceptedPose});
               finish.painted();sent=token;lastDraw=now;
             }
           }
-        }catch(e){if(/^HTTP 40[39]/.test(e.message)){finish();return}}
+        }catch(e){presentationReport('demand-error',{error:presentationError(e)});if(/^HTTP 40[39]/.test(e.message)){finish(e);return}}
         setTimeout(followAccepted,delay);
       }
       renderer.shadowMap.autoUpdate=false;followAccepted();return;
@@ -2575,8 +2609,8 @@ async function mount(){
     }
   }
   while(s.portraitDigest&&!portrait){
-    try{await loadPortrait()}
-    catch(e){
+    try{presentationReport('portrait-loading');await loadPortrait();presentationReport('portrait-ready')}
+    catch(e){presentationReport("portrait-error",{error:presentationError(e)});
       console.error(e);
       if(hosted){await api('/host/failure',{method:'POST',body:JSON.stringify({message:'Portrait load failed'})});return}
       if(source){setTimeout(()=>location.reload(),12000);return}
@@ -2606,7 +2640,7 @@ async function mount(){
   }
   if(presentation){displaySolved();return}
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
-  const output=publisher({resident:!!hosted||!!localSession,localSession:hosted?null:localSession});
+  const output=publisher({resident:!!hosted||!!localSession,localSession:hosted?null:localSession,report:presentationReport});
   const activeCameras=new Map();
   function camera(name,now,materialPending=false,materialSnapshot=null){
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
