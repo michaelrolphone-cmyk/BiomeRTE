@@ -139,8 +139,6 @@ export class AdaptiveTextilePlacement {
   if(!this.local||!this.remote)return 0;
   const r=this.remote,l=this.local;
   const predicted=r.wallMs-r.computeMs+l.cpuMs/Math.max(r.ratio,Number.EPSILON);
-  // Batched numerical workers (including a local Metal peer) must win
-  // on delivered physical time. Spare CPU alone cannot offset a WAN loss.
   if(r.batch||this.interactive)return l.wallMs-predicted;
   return l.cpuMs-r.cpuMs-Math.max(0,predicted-l.wallMs)/(1+this.load);
  }

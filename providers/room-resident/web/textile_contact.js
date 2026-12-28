@@ -174,7 +174,7 @@ function sweep(A,B,trial,witness){
    else {
      // A new slit has two coincident lips and no established side yet.
      // Never tear them apart with an arbitrary normal on the first step.
-     if(!aa.m.faceCharts&&!bb.m.faceCharts&&(aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
+     if((aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
      if(split===1)tri.getNormal(n);else n.crossVectors(u.subVectors(now[1],now[0]),v.subVectors(now[3],now[2])).normalize();
      const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
      if(body?.m.exteriorContactNormal){
@@ -234,9 +234,7 @@ function closingRate(split){
 // so a shared UV does not suppress contact across the two lips of a slit.
 function samePatch(a,b){
  const {m,r,neighbors}=a.owner;
- // Different panels can use the same local UV range. Only actual
- // shared vertices in a sewn chart are topological neighbours.
- if(!m.uv||m.referenceP||m.faceCharts)return false;
+ if(!m.uv||m.referenceP)return false;
  if(materialSeparationSquared(a,b)>4*r*r)return false;
  if(m.revision===0&&m.form)return true;
  if(neighbors)for(const i of a.ids)for(const j of b.ids)if(neighbors[i].has(j))return true;
@@ -272,9 +270,20 @@ function sewnNeighbor(A,B,trial){
  return rows.some(([a,b])=>a.every(i=>A.ids.includes(i))&&b.every(i=>B.ids.includes(i)));
 }
 function contact(A,B,report,touch,witness){
+ // A reject-only local construction query may restrict expensive CCD
+ // to the actual changed material primitives. It never certifies a
+ // complete state; the caller must run the full query for acceptance.
+ const changed=report.trial?.rejectOnlyChanged;
+ if(changed&&!A.ids.some(i=>changed.get(A.owner.m)?.has(i))&&!B.ids.some(i=>changed.get(B.owner.m)?.has(i)))return;
  if(sewnNeighbor(A,B,report.trial))return;
  const toi=sweep(A,B,report.trial,witness);if(toi===undefined)return;
  const a=A.owner,b=B.owner;
+ if(report.trial?.intrinsicContact&&Number.isFinite(report.trial.intrinsicContact.distance(a.m,A.ids,w.slice(0,A.ids.length),b.m,B.ids,w.slice(A.ids.length),a.r+b.r))){
+   // A proven continuous material neighborhood is not a separate
+   // layer. The independent proper crossing audit and real bending
+   // response still apply; this changes no nonlocal contact clearance.
+   report.intrinsicLocal=(report.intrinsicLocal??0)+1;return;
+ }
  if(a===b&&samePatch(A,B)){
    if(witness&&toi===0&&witness.gap<=a.r+b.r+tol)witness.skip=true;
    return;
@@ -311,7 +320,7 @@ function contact(A,B,report,touch,witness){
  if(preloaded&&clearance>tol&&a===b&&a.neighbors&&A.ids.some(i=>B.ids.some(j=>a.neighbors[i].has(j)))){
    target=clearance;preloaded=false;
  }
- if(preloaded||!a.m.faceCharts&&!b.m.faceCharts&&a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
+ if(preloaded||a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
    target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
  }
  const depth=target-n.dot(d);
@@ -643,7 +652,7 @@ function pairs(a,b,edges,report){
  }
 }
 export function softContacts(meshes,constraints,dt,profile,trial,partition,collectOnly=false,collectActive=false){
- const owners=[],report=diagnostics(dt);if(collectActive)report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
+ const owners=[],report=diagnostics(dt);if(collectActive||(collectOnly&&trial?.collectActive===true))report.collectActive=true;report.trial=trial;report.collectOnly=collectOnly;report.witnesses=[];
  // A high-resolution moving surface can invalidate tens of thousands
  // of slots per projection. Stream exact BVH queries for this coupled
  // solve instead. The threshold changes storage only, never pair count.
@@ -843,4 +852,3 @@ export function projectCapsules(m,shapes,inv,dt,touch,collectOnly=false,collectA
  }
  return report;
 }
-
