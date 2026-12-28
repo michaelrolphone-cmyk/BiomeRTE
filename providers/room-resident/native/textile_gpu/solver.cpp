@@ -15,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#include <unordered_map>
 #include <type_traits>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
@@ -351,24 +352,88 @@ struct Attachment {
  double stiffness,slack,capacity,lambda;
 };
 static_assert(sizeof(Attachment)==160);
-HD static void projectLinks(Scene s,Attachment* links,U count){
+// A material sample follows the face frame, including the derivative
+// of its unit normal. Repeated nodes across faces share a single
+// gradient slot, in the CPU Map's insertion order.
+struct MaterialSample {
+ U vertex[3],slot[3];
+ double weight[3],detail[3],mix;
+};
+static_assert(sizeof(MaterialSample)==80);
+struct SampleTable { const MaterialSample* rows; const U* nodes; Vec* grad; };
+HD static Vec endpoint(Scene s,const Attachment& link,U side,SampleTable t){
+ const U count=side?link.second:link.first,off=side*4;
+ if(!count)return link.goal;
+ Vec p{};
+ if(count!=5){
+   for(U j=off;j<off+count;j++)p+=s.p[link.index[j]]*link.weight[j];
+   return p;
+ }
+ for(U k=link.index[off];k<link.index[off+1];k++){
+   const auto& r=t.rows[k];
+   Vec a=s.p[r.vertex[0]],b=s.p[r.vertex[1]],c=s.p[r.vertex[2]];
+   Vec e=b-a,v=c-a,n=e.cross(v);
+   double length=sqrt(n.sq());
+   Vec q=a*r.weight[0]+b*r.weight[1]+c*r.weight[2];
+   q+=e*r.detail[0];q+=v*r.detail[1];
+   q+=(n*(length>0?1/length:1))*r.detail[2];
+   p+=q*r.mix;
+ }
+ return p;
+}
+HD static void sampleGradient(Scene s,const U* span,SampleTable t,Vec d){
+ for(U i=span[2];i<span[3];i++)t.grad[i]=Vec{};
+ for(U k=span[0];k<span[1];k++){
+   const auto& r=t.rows[k];
+   Vec g0=d*(r.weight[0]-r.detail[0]-r.detail[1]);
+   Vec g1=d*(r.weight[1]+r.detail[0]),g2=d*(r.weight[2]+r.detail[1]);
+   if(r.detail[2]){
+     Vec a=s.p[r.vertex[0]],e=s.p[r.vertex[1]]-a,q=s.p[r.vertex[2]]-a,n=e.cross(q);
+     double length=sqrt(n.sq());
+     if(length>0){
+       n=n*(1/length);
+       Vec v=(d+n*(-n.dot(d)))*(r.detail[2]/length);
+       Vec db=q.cross(v),dc=v.cross(e);
+       g1+=db;g2+=dc;g0=g0-db-dc;
+     }
+   }
+   t.grad[r.slot[0]]+=g0*r.mix;
+   t.grad[r.slot[1]]+=g1*r.mix;
+   t.grad[r.slot[2]]+=g2*r.mix;
+ }
+}
+HD static void projectLinks(Scene s,Attachment* links,U count,SampleTable t){
  for(U l=0;l<count;l++){
-   auto& link=links[l];Vec a{},b{};
-   for(U j=0;j<link.first;j++)a+=s.p[link.index[j]]*link.weight[j];
-   if(link.second)for(U j=4;j<4+link.second;j++)b+=s.p[link.index[j]]*link.weight[j];
-   else b=link.goal;
-   Vec d=b-a;double len=sqrt(d.sq());
+   auto& link=links[l];
+   Vec d=endpoint(s,link,1,t)-endpoint(s,link,0,t);
+   double len=sqrt(d.sq());
    if(len<1e-12)continue;
    d=d*(1/len);
    double compliance[2]={};
-   for(U j=0;j<8;j++)if(link.weight[j])
-     compliance[j/4]+=(d*link.weight[j]).sq()*s.inv[link.index[j]];
+   for(U side=0;side<2;side++){
+     const U n=side?link.second:link.first,off=4*side;
+     const U* span=link.index+off;
+     if(n==5){
+       sampleGradient(s,span,t,d);
+       for(U i=span[2];i<span[3];i++)compliance[side]+=t.grad[i].sq()*s.inv[t.nodes[i]];
+     }else for(U j=0;j<n;j++)compliance[side]+=(d*link.weight[off+j]).sq()*s.inv[span[j]];
+   }
    double alpha=1/(s.dt*s.dt*link.stiffness);
    double dl=(len-link.slack-alpha*link.lambda)/(compliance[0]+compliance[1]+alpha);
    double next=mind(link.capacity*s.dt*s.dt,maxd(0,link.lambda+dl));
-   for(U j=0;j<8;j++)if(link.weight[j]){
-     U i=link.index[j];
-     s.p[i]+=(d*link.weight[j])*((j<4?1:-1)*(next-link.lambda)*s.inv[i]);
+   for(U side=0;side<2;side++){
+     const U n=side?link.second:link.first,off=4*side;
+     const U* span=link.index+off;
+     double scale=(side?-1:1)*(next-link.lambda);
+     if(n==5){
+       // The first endpoint may have changed a shared face.
+       if(side)sampleGradient(s,span,t,d);
+       for(U i=span[2];i<span[3];i++){
+         U node=t.nodes[i];s.p[node]+=t.grad[i]*(scale*s.inv[node]);
+       }
+     }else for(U j=0;j<n;j++){
+       U node=span[j];s.p[node]+=(d*link.weight[off+j])*(scale*s.inv[node]);
+     }
    }
    link.lambda=next;
  }
@@ -455,7 +520,7 @@ HD static void finishSupport(Scene s,U i,Support* out){
  s.prev[i].x+=out[i].offsetX;s.prev[i].z+=out[i].offsetZ;
 }
 #ifdef __CUDACC__
-__global__ void kLinks(Scene s,Attachment* links,U count){projectLinks(s,links,count);}
+__global__ void kLinks(Scene s,Attachment* links,U count,SampleTable t){projectLinks(s,links,count,t);}
 __global__ void kSupport(Scene s,Support* out,double r,double ms,double mk,bool slide){
  U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)floorContact(s,i,out,r,ms,mk,slide);
 }
@@ -551,19 +616,55 @@ struct Worker {
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
+ Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
+ SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
  Buffer<Attachment> links;Buffer<Support> support;
  U capacity=0;
  void prepareConstraints(Header h){
    require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
+   require((h.op==260)==(h.incidents>0)&&h.incidents<=budget/sizeof(MaterialSample)&&
+           h.incidents<=UINT32_MAX/3&&h.n<=budget/sizeof(Attachment),"Invalid sample table");
    auto rows=readArray<Attachment>(h.n);
+   auto samples=readArray<MaterialSample>(h.incidents);
+   std::vector<U> nodes;
+   U cursor=0;
    for(auto& a:rows){
-     require(a.first&&a.first<=4&&a.second<=4&&a.stiffness>0&&isFinite(a.stiffness)&&a.slack>=0&&isFinite(a.slack)&&a.capacity>=0&&a.lambda==0,"Invalid attachment");
+     require(a.first&&a.first<=5&&a.second<=5&&a.stiffness>0&&isFinite(a.stiffness)&&a.slack>=0&&isFinite(a.slack)&&a.capacity>=0&&a.lambda==0,"Invalid attachment");
      require(isFinite(a.goal.x)&&isFinite(a.goal.y)&&isFinite(a.goal.z),"Invalid target");
-     for(U j=0;j<8;j++)require(a.index[j]<init.n&&isFinite(a.weight[j])&&a.weight[j]>=0&&(j%4<(j<4?a.first:a.second)||a.weight[j]==0),"Invalid attachment node");
+     for(U side=0;side<2;side++){
+       U n=side?a.second:a.first,off=4*side;
+       U* span=a.index+off;
+       if(n!=5){
+         for(U j=0;j<4;j++)require(span[j]<init.n&&isFinite(a.weight[off+j])&&a.weight[off+j]>=0&&(j<n||a.weight[off+j]==0),"Invalid attachment node");
+         continue;
+       }
+       require(span[0]==cursor&&span[1]>cursor&&span[1]<=h.incidents,"Invalid sample range");
+       span[2]=U(nodes.size());
+       std::unordered_map<U,U> seen;
+       double mix=0;
+       for(;cursor<span[1];cursor++){
+         auto& r=samples[cursor];
+         require(isFinite(r.mix)&&r.mix>=0,"Invalid sample mix");
+         mix+=r.mix;
+         for(U j=0;j<3;j++){
+           U v=r.vertex[j];
+           require(v<init.n&&v!=r.vertex[(j+1)%3]&&isFinite(r.weight[j])&&isFinite(r.detail[j]),"Invalid sample face");
+           auto slot=seen.emplace(v,U(nodes.size()));
+           if(slot.second)nodes.push_back(v);
+           r.slot[j]=slot.first->second;
+         }
+       }
+       require(fabs(mix-1)<=1e-7,"Invalid material interpolation");
+       span[3]=U(nodes.size());
+     }
    }
+   require(cursor==h.incidents,"Unused attachment data");
+   if(sampleRows.n!=samples.size())sampleRows.allocate(samples.size());
+   if(sampleNodes.n!=nodes.size()){sampleNodes.allocate(nodes.size());sampleGrad.allocate(nodes.size());}
+   sampleRows.upload(samples.data());sampleNodes.upload(nodes.data());
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
-   require((h.op==259)==(h.materials>0),"Inconsistent box protocol");
+   require(h.op==260||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
    if(boxes.n!=h.materials){
      boxes.allocate(h.materials);
      reactions.allocate(size_t(h.materials)*init.n);
@@ -696,7 +797,7 @@ struct Worker {
    p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
  }
  Reply step(Header h){
-   const bool integrated=h.op==257||h.op==259;if(integrated)prepareConstraints(h);
+   const bool integrated=h.op==257||h.op==259||h.op==260;if(integrated)prepareConstraints(h);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
@@ -714,7 +815,7 @@ struct Worker {
      // do nothing. The numeric termination is exactly the JS loop's EPS.
      for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,128,0,stream>>>(s);}
      }
-     if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n));
+     if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated&&boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
@@ -726,7 +827,7 @@ struct Worker {
    for(U pass=0;pass<h.passes&&!s.control->failure;pass++){
      for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
      while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
-     if(integrated)projectLinks(s,links.data,U(links.n));
+     if(integrated)projectLinks(s,links.data,U(links.n),sampleTable());
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated&&boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
@@ -764,7 +865,7 @@ int main(){
     require(h.magic==MAGIC,"Invalid protocol");
     if(h.op==258){owner.reset(new Worker());continue;}
     Worker& w=*owner;
-    if(h.op==257||h.op==259){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
+    if(h.op==257||h.op==259||h.op==260){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,

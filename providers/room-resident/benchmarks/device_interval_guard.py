@@ -51,7 +51,7 @@ def enter(address, pids):
 def run(cfg):
     root = Path(__file__).resolve().parents[1]
     fixture = cfg.get("fixture", "interval")
-    need(fixture in ("interval", "box", "rollback"), "Unknown physical fixture")
+    need(fixture in ("interval", "box", "rollback", "samples"), "Unknown physical fixture")
     name = "benchmarks/device-" + fixture + ".mjs"
     entry = root / name
     size = cfg.get("grid", 12)

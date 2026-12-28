@@ -211,8 +211,11 @@ export async function variationalDevice(env=process.env){
  function solve(m,links,dt,passes,gravity,layered,boxes=[]){
    settle(false);
    const s=constraints(m);
+   const unsupported=point=>point.samples
+     ?point.samples.some(row=>new Set(row.f).size!==3)
+     :point.f.length>4||new Set(point.f).size!==point.f.length;
    if(disabled||!s.simultaneous||!m.faceCharts||m.referenceP||s.inv.some(x=>!x)||
-      links.some(({a,b,h})=>a.samples||b?.samples||a.f.length>4||b?.f.length>4||
+      links.some(({a,b,h})=>unsupported(a)||b&&unsupported(b)||
        !b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&s.bends.length&&
        dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)){
      stats.fallbacks++;return null;

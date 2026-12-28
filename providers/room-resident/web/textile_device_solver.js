@@ -81,13 +81,30 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[]){
  const continuous=!layered&&!links.length&&m.p.every((p,i)=>
    Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
    Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
- const rows=[command(boxes.length?259:257,{n:links.length,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
+ const samples=[];
+ const incidents=links.reduce((n,{a,b})=>n+(a.samples?.length??0)+(b?.samples?.length??0),0);
+ const rows=[command(incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
    gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
  for(const {a,b,h} of links){
    const v=append(rows,new Uint8Array(160));
    for(const [side,point] of [a,b].entries()){
      if(!point)continue;
-     if(point.m!==m||point.samples||!point.f.length||point.f.length>4||
+     if(point.m!==m)throw Error('A second material requires a coupled solve');
+     if(point.samples){
+       // Tag 5 selects an ordered range in the sampled material table.
+       // f,w remain the CPU address used to resolve the physical grip.
+       v.setUint32(32+side*4,5,true);
+       v.setUint32(16*side,samples.length,true);
+       for(const row of point.samples){
+         const sample=append(samples,new Uint8Array(80));
+         row.f.forEach((id,k)=>sample.setUint32(k*4,id,true));
+         for(const [k,x] of [...row.weights,...row.detail,row.weight].entries())
+           sample.setFloat64(24+8*k,x,true);
+       }
+       v.setUint32(16*side+4,samples.length,true);
+       continue;
+     }
+     if(!point.f.length||point.f.length>4||
         new Set(point.f).size!==point.f.length)throw Error('Requires detailed attachment');
      v.setUint32(32+side*4,point.f.length,true);
      point.f.forEach((id,j)=>{
@@ -98,6 +115,7 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[]){
    v.setFloat64(128,h.stiffnessNPerM??(b?850:3000),true);
    v.setFloat64(136,h.slack??0,true);v.setFloat64(144,h.capacityN??Infinity,true);
  }
+ for(const sample of samples)rows.push(sample);
  for(const b of boxes){
    if(b.row.length!==14||!b.row.every(Number.isFinite))throw Error('Invalid box descriptor');
    rows.push(doubles(b.row));
