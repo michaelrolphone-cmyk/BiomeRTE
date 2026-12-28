@@ -273,4 +273,20 @@ class LegacyAdoption(unittest.TestCase):
         self.assertNotIn("T",remote.process_record(self.children[0].pid)["status"])
 
 
+class ExportedControllerProof(unittest.TestCase):
+    def test_explicit_reachable_old_commit_matches_exported_script_bytes(self):
+        with tempfile.TemporaryDirectory() as name:
+            d=Path(name);c=d/"remote_sensenova.py";g=d/"vast_compute.py"
+            c.write_bytes(b"old controller");g.write_bytes(b"old guardian")
+            records=[{"command":"python3 -B "+str(c)+" DATA --cheapest","cwd":name},
+                     {"command":"python3 -B "+str(g)+" guardian DATA PATH LABEL","cwd":name}]
+            manifest={"commit":"a"*40,"originSha256":"repo"}
+            contents={c.name:c.read_bytes(),g.name:g.read_bytes()}
+            with patch.object(remote.repair,"verified_source",return_value=(manifest,contents)) as verify:
+                self.assertEqual(remote.verified_legacy_scripts(*records,manifest,previous_commit="a"*40),manifest)
+                self.assertEqual(verify.call_args.args[1],"a"*40)
+                g.write_bytes(b"unexpected")
+                with self.assertRaisesRegex(ValueError,"exact pushed source"):
+                    remote.verified_legacy_scripts(*records,manifest,previous_commit="a"*40)
+
 if __name__=="__main__":unittest.main()

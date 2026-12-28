@@ -711,7 +711,7 @@ def process_record(pid):
     return dict(pid=pid,created=created,command=command,status=status,cwd=cwd)
 
 
-def verified_legacy_scripts(controller,guardian,source):
+def verified_legacy_scripts(controller,guardian,source,*,previous_commit=None):
     # A matching argv alone cannot authorize retiring an unrelated Python
     # process; prove the actual old scripts belong to the same pushed repo.
     def script(record,name):
@@ -725,7 +725,14 @@ def verified_legacy_scripts(controller,guardian,source):
         return script.resolve()
     c=script(controller,"remote_sensenova.py");g=script(guardian,"vast_compute.py")
     if g.parent!=c.parent:raise ValueError("Legacy controller and guardian releases differ")
-    repo=c.parent.parents[1];commit=repair.git(repo,"rev-parse","HEAD")
+    if previous_commit is None:
+        repo=c.parent.parents[1];commit=repair.git(repo,"rev-parse","HEAD")
+    else:
+        # Operational releases may be immutable exported source trees,
+        # without .git. The owner supplies the exact prior reachable commit;
+        # verify both actual process script bytes against that commit in
+        # this replacement checkout, never trust a path or hash alone.
+        repo=Path(__file__).resolve().parents[2];commit=previous_commit
     manifest,contents=repair.verified_source(repo,commit,("remote_sensenova.py","vast_compute.py"))
     if manifest["originSha256"]!=source["originSha256"] or any((c.parent/name).read_bytes()!=blob for name,blob in contents.items()):
         raise ValueError("Legacy process scripts do not match exact pushed source")
@@ -956,7 +963,7 @@ def reconcile_stopped_receipt(data,key):
         return {k:state[k] for k in ("id","instanceId","status","providerState","providerActualStatus","providerStopVerifiedAt")}
 
 
-def recover_stopped_controller(data,key,controller,guardian):
+def recover_stopped_controller(data,key,controller,guardian,*,previous_commit=None):
     """Replace an obsolete local controller only after provider-confirmed stop.
     Keep exact existing disk, watchdog, and schedule; do not send a start/stop."""
     data=Path(data);settings=vast.Settings(data);key=check_id(key);path=sessions(data)/key
@@ -993,7 +1000,7 @@ def recover_stopped_controller(data,key,controller,guardian):
     try:
         custody_check()
         expected=(process_record(controller),process_record(guardian))
-        previous=verified_legacy_scripts(*expected,source)
+        previous=verified_legacy_scripts(*expected,source,previous_commit=previous_commit)
         inst=exact_instance(lease)
         if not vast.retained_compute_stopped(inst):raise ValueError("Provider has not verified retained disk stop")
         # The old controller may hold inference.lock for its entire paused wait.
@@ -1134,7 +1141,7 @@ def status(data):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument("data",type=Path)
     selection=parser.add_mutually_exclusive_group(required=True)
-    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");selection.add_argument("--recover-stopped-controller",metavar="SESSION_ID");selection.add_argument("--reconcile-stopped-receipt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int)
+    selection.add_argument("--offer-id",type=int);selection.add_argument("--cheapest",action="store_true");selection.add_argument("--pause-compute",metavar="SESSION_ID");selection.add_argument("--resume-compute",metavar="SESSION_ID");selection.add_argument("--adopt",metavar="SESSION_ID");selection.add_argument("--recover-stopped-controller",metavar="SESSION_ID");selection.add_argument("--reconcile-stopped-receipt",metavar="SESSION_ID");parser.add_argument("--legacy-controller",type=int);parser.add_argument("--legacy-guardian",type=int);parser.add_argument("--previous-controller-commit")
     parser.add_argument("--rate",type=float);parser.add_argument("--seconds",type=float,help="Optional explicit owner session duration; otherwise use the provider/financial deadline");parser.add_argument("--context-tokens",type=int,help="Optional explicit cap; native engine otherwise sizes itself to the actual input")
     parser.add_argument("--qualify-persistent",action="store_true",help="Run split/packed text, eye, and full synthetic Room parity before serving")
     parser.add_argument("--migrate-from");parser.add_argument("--migration-id");parser.add_argument("--min-gpu-ram",type=int);parser.add_argument("--gpu-name",action="append");parser.add_argument("--max-rate",type=float);parser.add_argument("--migration-direct-weights",action="store_true",help="Reuse only verified public native build; fetch pinned official weights on destination")
@@ -1145,7 +1152,7 @@ def main():
     if args.recover_stopped_controller:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("Recovery requires exact controller and guardian PIDs")
         signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
-        print(recover_stopped_controller(args.data,args.recover_stopped_controller,args.legacy_controller,args.legacy_guardian));return
+        print(recover_stopped_controller(args.data,args.recover_stopped_controller,args.legacy_controller,args.legacy_guardian,previous_commit=args.previous_controller_commit));return
     if args.adopt:
         if args.legacy_controller is None or args.legacy_guardian is None:parser.error("--adopt requires exact verified legacy controller and guardian PIDs")
         signal.signal(signal.SIGTERM,lambda *a:(_ for _ in ()).throw(KeyboardInterrupt()))
