@@ -76,12 +76,12 @@ export function encodeSewnContactTree(m,order,workspacePairs=0){
 
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.
-export function intervalCommand(m,links,dt,passes,gravity,layered){
+export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[]){
  const s=constraints(m);
  const continuous=!layered&&!links.length&&m.p.every((p,i)=>
    Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
    Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
- const rows=[command(257,{n:links.length,f:+continuous,h:+!!layered,passes,dt,
+ const rows=[command(boxes.length?259:257,{n:links.length,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
    gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
  for(const {a,b,h} of links){
    const v=append(rows,new Uint8Array(160));
@@ -97,6 +97,10 @@ export function intervalCommand(m,links,dt,passes,gravity,layered){
    if(!b)h.goal.toArray().forEach((x,j)=>v.setFloat64(104+j*8,x,true));
    v.setFloat64(128,h.stiffnessNPerM??(b?850:3000),true);
    v.setFloat64(136,h.slack??0,true);v.setFloat64(144,h.capacityN??Infinity,true);
+ }
+ for(const b of boxes){
+   if(b.row.length!==14||!b.row.every(Number.isFinite))throw Error('Invalid box descriptor');
+   rows.push(doubles(b.row));
  }
  return concat(rows);
 }

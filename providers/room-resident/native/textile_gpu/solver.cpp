@@ -349,6 +349,67 @@ HD static void projectLinks(Scene s,Attachment* links,U count){
    link.lambda=next;
  }
 }
+// Exact box() local coordinates, first entry face and projection order
+// from room_fabric.js. Projection occurs after self-contact, before floor.
+// Rotations are encoded using the same Math.sin/cos as the authored box.
+struct RigidBox { Vec center,half,lo,hi;double cosine,sine; };
+static_assert(sizeof(RigidBox)==112);
+HD static bool projectBox(Vec& p,Vec prev,const RigidBox& b){
+ if(maxd(p.x,prev.x)<b.lo.x||mind(p.x,prev.x)>b.hi.x||
+    maxd(p.y,prev.y)<b.lo.y||mind(p.y,prev.y)>b.hi.y||
+    maxd(p.z,prev.z)<b.lo.z||mind(p.z,prev.z)>b.hi.z)return false;
+ Vec a=p-b.center,c=prev-b.center;
+ double cs=b.cosine,sn=b.sine;
+ double q[]={a.x*cs-a.z*sn,a.y,a.x*sn+a.z*cs};
+ double old[]={c.x*cs-c.z*sn,c.y,c.x*sn+c.z*cs};
+ double half[]={b.half.x,b.half.y,b.half.z};
+ int face=0;bool outside=false;double depth=INFINITY;
+ for(int j=0;j<3;j++){
+   double d=half[j]-fabs(q[j]);
+   if(d<depth){depth=d;face=j;}
+   if(fabs(old[j])>=half[j])outside=true;
+ }
+ if(outside){
+   double enter=-INFINITY,exit=INFINITY;int hit=-1;
+   for(int j=0;j<3;j++){
+     double v=q[j]-old[j];
+     if(fabs(v)<1e-9){if(fabs(old[j])>half[j])return false;continue;}
+     double t0=(-half[j]-old[j])/v,t1=(half[j]-old[j])/v,first=mind(t0,t1);
+     if(first>=enter){enter=first;hit=j;}
+     exit=mind(exit,maxd(t0,t1));if(enter>exit)return false;
+   }
+   if(hit<0||enter<-.000001||enter>=1||exit<=0)return false;
+   face=hit;
+ }else if(depth<=0)return false;
+ q[face]=half[face]*((old[face]?old[face]:q[face])<0?-1:1);
+ p={b.center.x+q[0]*cs+q[2]*sn,b.center.y+q[1],b.center.z+q[2]*cs-q[0]*sn};
+ return true;
+}
+HD static void projectBoxes(Scene s,U i,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first){
+ Vec& p=s.p[i];const Vec old=s.prev[i];
+ for(U j=0;j<count;j++){
+   double& normalForce=reactions[size_t(j)*s.n+i];
+   if(first)normalForce=-1; // Distinguish no contact from a zero reaction.
+   Vec before=p;
+   if(!projectBox(p,old,boxes[j]))continue;
+   Vec n=p-before;double depth=sqrt(n.sq());
+   if(normalForce<0)normalForce=0;
+   if(depth>=1e-12){
+     normalForce+=depth/(s.inv[i]*s.dt*s.dt);
+     if(n.sq()>1e-24){
+       n=n*(1/depth);Vec slide=p-old;slide+=n*(-slide.dot(n));
+       double length=sqrt(slide.sq());
+       if(length>0)p+=slide*(length<=ms*depth?-1:-mk*depth/length);
+     }
+   }
+ }
+}
+#ifdef __CUDACC__
+__global__ void kBoxes(Scene s,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i<s.n)projectBoxes(s,i,boxes,count,reactions,ms,mk,first);
+}
+#endif
 struct Support {double force,offsetX,offsetZ;};
 HD static void floorContact(Scene s,U i,Support* out,double radius,double ms,double mk,bool continuous){
  Vec& p=s.p[i];Vec old=s.prev[i];double depth=radius-p.y;
@@ -465,6 +526,7 @@ struct Worker {
  U depth=0;double radius=0,muS=0,muK=0;bool contactReady=false,checkEvery=false;
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
+ Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<Attachment> links;Buffer<Support> support;
  U capacity=0;
  void prepareConstraints(Header h){
@@ -477,6 +539,20 @@ struct Worker {
    }
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
+   require((h.op==259)==(h.materials>0),"Inconsistent box protocol");
+   if(boxes.n!=h.materials){
+     boxes.allocate(h.materials);
+     reactions.allocate(size_t(h.materials)*init.n);
+   }
+   if(h.materials){
+     auto bodies=readArray<RigidBox>(h.materials);
+     for(auto& b:bodies){
+       for(Vec a:{b.center,b.half,b.lo,b.hi})require(isFinite(a.x)&&isFinite(a.y)&&isFinite(a.z),"Invalid box coordinates");
+       require(b.half.x>0&&b.half.y>0&&b.half.z>0&&b.lo.x<=b.hi.x&&b.lo.y<=b.hi.y&&b.lo.z<=b.hi.z&&
+         fabs(b.cosine*b.cosine+b.sine*b.sine-1)<1e-12,"Invalid box basis");
+     }
+     boxes.upload(bodies.data());
+   }
    if(!support.n)support.allocate(init.n);
 #ifdef __CUDACC__
    check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
@@ -491,6 +567,7 @@ struct Worker {
    out.push_back(double(usedBytes));
    for(auto& link:a)out.push_back(link.lambda);
    for(auto& node:b)out.push_back(node.force);
+   auto k=out.size();out.resize(k+reactions.n);reactions.download(out.data()+k);
    emit(out.data(),out.size());fflush(stdout);
  }
 #ifdef __CUDACC__
@@ -591,7 +668,7 @@ struct Worker {
    p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
  }
  Reply step(Header h){
-   const bool integrated=h.op==257;if(integrated)prepareConstraints(h);
+   const bool integrated=h.op==257||h.op==259;if(integrated)prepareConstraints(h);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
@@ -611,6 +688,7 @@ struct Worker {
      }
      if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n));
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated&&boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
    }
    if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
@@ -622,6 +700,7 @@ struct Worker {
      while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
      if(integrated)projectLinks(s,links.data,U(links.n));
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated&&boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
    }
    if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
@@ -657,7 +736,7 @@ int main(){
     require(h.magic==MAGIC,"Invalid protocol");
     if(h.op==258){owner.reset(new Worker());continue;}
     Worker& w=*owner;
-    if(h.op==257){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
+    if(h.op==257||h.op==259){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
-import {H,interpolateCapsules} from './room_fabric.js';
+import {H,interpolateCapsules,deviceBox} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
@@ -12,6 +12,28 @@ export function setVariationalDevice(device){
 }
 // The shared solver retains authority over elastic work, rollback, retry
 // depth, tactile readings and geometric validation for both backends.
+function intervalBoxes(m,shapes,links,dt,gravity){
+ if(!shapes.length)return [];
+ // Use exactly the same velocity prediction, handle sweep and contact
+ // margin as advance(). A nearby unsupported shape requires the CPU path.
+ const bounds=new T.Box3().setFromPoints(m.p),tmp=V();
+ const factor=Math.exp(-constraints(m).r.drag*dt)*dt/(m.stepSeconds??dt);
+ for(let i=0;i<m.p.length;i++){
+   const p=m.p[i];
+   tmp.subVectors(p,m.prev[i]).multiplyScalar(factor).add(p);tmp.y-=gravity*dt*dt;
+   bounds.expandByPoint(tmp);
+ }
+ for(const {h,b} of links)if(!b&&h.id===m.id)bounds.expandByPoint(h.goal);
+ bounds.expandByScalar(.10);
+ const boxes=[];
+ for(const o of shapes){
+   if(o.bounds&&!o.bounds.intersectsBox(bounds))continue;
+   const b=deviceBox(o);
+   if(!b)return null;
+   boxes.push(b);
+ }
+ return boxes;
+}
 function applyDeviceInterval(m,links,dt,result){
  const s=constraints(m);
  m.contacts={};m.stepSeconds=dt;m.tension=result.tension;
@@ -19,6 +41,11 @@ function applyDeviceInterval(m,links,dt,result){
  if(m.contactNodes)m.contactNodes=Object.create(null);
  for(let i=0;i<m.p.length;i++){
    m.p[i].fromArray(result.p,3*i);m.prev[i].fromArray(result.prev,3*i);
+   for(const {id,force} of result.boxes??[]){
+     if(force[i]<0)continue;
+     m.contacts[id]=true;m.contactEstimate.forceN+=force[i];
+     if(m.contactNodes)(m.contactNodes[id]??=new Set()).add(i);
+   }
    if(result.floor[i]){
      m.contacts.floor=true;m.contactEstimate.forceN+=result.floor[i];
      if(m.contactNodes)(m.contactNodes.floor??=new Set()).add(i);
@@ -881,8 +908,10 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        // adaptive subtree, callback, or coupled article through the pipe.
        variationalDevice.settle(false);
        if(!restart&&checkWork&&level===0&&from===0&&to===1&&meshes.length===1&&
-          !track&&!physicalContact&&!trialShapes.length&&!reconstruct){
-         deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered);
+          !track&&!physicalContact&&!reconstruct){
+         const boxes=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
+         if(boxes)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,boxes);
+         else variationalDevice.stats.fallbacks++;
        }else variationalDevice.stats.fallbacks++;
      }
      const result=deviceResult?applyDeviceInterval(meshes[0],elastic,h,deviceResult):

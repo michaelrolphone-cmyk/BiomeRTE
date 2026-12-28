@@ -374,6 +374,15 @@ export function describeCollider(shape){
      ...(Object.hasOwn(shape,'supportEdge')?{supportEdge:shape.supportEdge}:{})};
  }catch{return null;}
 }
+// Only an unchanged, authored closure can enter the static box kernel.
+// Bounds and padding come from the physical collider, not a visual mesh.
+export function deviceBox(shape){
+ const d=describeCollider(shape);
+ if(d?.type!=='box'||!d.bounds||typeof d.id!=='string'||shape.projectTrial)return null;
+ const yaw=readNumber(d.yaw),half=readVec(d.size).map(x=>x*.5+SKIN);
+ if(!half.every(x=>x>0))return null;
+ return {id:d.id,row:[...readVec(d.center),...half,...readVec(d.bounds[0]),...readVec(d.bounds[1]),C(yaw),S(yaw)]};
+}
 export function restoreCollider(desc){
  if(!desc||desc.version!==1||Object.hasOwn(desc,'id')&&typeof desc.id!=='string'||
     Object.hasOwn(desc,'supportEdge')&&typeof desc.supportEdge!=='boolean')throw TypeError('Invalid collider descriptor');

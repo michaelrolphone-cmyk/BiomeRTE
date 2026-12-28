@@ -208,7 +208,7 @@ export async function variationalDevice(env=process.env){
      if(!Object.is(s.tris[i].q[j],last.history[3*i+j]))return false;
    return true;
  }
- function solve(m,links,dt,passes,gravity,layered){
+ function solve(m,links,dt,passes,gravity,layered,boxes=[]){
    settle(false);
    const s=constraints(m);
    if(disabled||!s.simultaneous||!m.faceCharts||m.referenceP||s.inv.some(x=>!x)||
@@ -219,7 +219,7 @@ export async function variationalDevice(env=process.env){
    }
    const start=performance.now(),n=m.p.length,f=m.faces.length;
    try{
-     const input=intervalCommand(m,links,dt,passes,gravity,layered);
+     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes);
      if(active?.shell!==s||!identical(s,active.last)){
        const order=exportContactOrder(m);
        // Establish the traversal at its normal CPU point on a new chart.
@@ -238,7 +238,7 @@ export async function variationalDevice(env=process.env){
      const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
-     const data=receive(24*(2*n+f)+8*(1+n+links.length));
+     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length));
      const {result:r}=readDeviceReply(Buffer.concat([header,data]));
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
@@ -247,7 +247,16 @@ export async function variationalDevice(env=process.env){
        throw Error('Unphysical grip reaction');
      stats.peakBufferBytes=Math.max(stats.peakBufferBytes,values[0]);
      stats.linkCount+=links.length;stats.kernelMs+=r.deviceMs;
-     pending={...r,dt,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
+     const boxForces=boxes.map(({id},j)=>{
+       const force=new Float64Array(n);
+       for(let i=0;i<n;i++){
+         const value=data.readDoubleLE(extra+8*(values.length+j*n+i));
+         if(!(value===-1||value>=0&&Number.isFinite(value)))throw Error('Invalid box reaction');
+         force[i]=value;
+       }
+       return {id,force};
+     });
+     pending={...r,dt,boxes:boxForces,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
      return pending;
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
