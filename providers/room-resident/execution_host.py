@@ -1,0 +1,618 @@
+"""Single Room execution process. Private loopback, one host grant per process.
+
+World, native contact, the browser and the previous viewer/receipt handlers
+remain the physical implementation. This process has no account credential,
+inference scheduler, media database, or ability to acquire a rental.
+"""
+import argparse
+import collections
+import gzip
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import resource
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+import server
+import sensenova_manual
+import view_capture
+from native_contact_sparse import NativeSparse
+from world import World
+
+ROOT = Path(__file__).resolve().parent
+LIMIT = 256 << 20
+FORMAT = 'room-host/1'
+
+
+def pack(value):
+    return gzip.compress(json.dumps(value, allow_nan=False, separators=(',', ':')).encode(),
+                         compresslevel=1, mtime=0)
+
+
+def unpack(data):
+    import io
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as f:
+        raw = f.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise ValueError('oversize checkpoint')
+    row = json.loads(raw)
+    if row.get('format') != FORMAT:
+        raise ValueError('unknown Room contract')
+    return row
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def seed(state, portrait=None, source=None):
+    # Caller supplies physical data only. Never copy room.sqlite to the worker.
+    return pack(dict(format=FORMAT, state=state, portrait=portrait, source=source,
+                     sequence=0, physical=None, lastOrder=0, outcomes={}))
+
+
+def elapsed_ms(start):
+    return (time.perf_counter() - start) * 1000
+
+
+class Room(server.Resident):
+    """The physical slice of Resident. Job queues and learned archives stay home."""
+    def __init__(self, data, config, epoch):
+        self.data = data
+        self.host = config['host_id']
+        self.epoch = epoch
+        self.keys = dict(renderer=secrets.token_urlsafe(32), owner=config['key'])
+        if len(self.keys['owner']) < 32 or epoch < 1 or not self.host:
+            raise ValueError('invalid grant')
+        self.view_key = config.get('view_key') or secrets.token_urlsafe(32)
+        self.sense_key = config.get('sense_key') or secrets.token_urlsafe(32)
+        self.mode = config.get('mode', 'local')
+        self.source = config.get('source')
+        self.stop = threading.Event()
+        self.lock = threading.RLock()
+        self.deadline = 0
+        self.challenge = None
+        self.prepared = self.ready = self.draining = self.parked = False
+        self.error = None
+        self.world = None
+        self.portrait_folder = data / 'models'
+        self.portrait_folder.mkdir()
+        self.portrait = self.cycle = self.play = self.screen = self.screen_view = None
+        self.screen_at = self.eye_at = self.observer_at = self.studio_after = 0
+        self.viewers = {}
+        self.inputs = {}
+        self.frame = self.eye = self.eye_revision = None
+        self.fabric = []
+        self.fabric_seq = self.fabric_until = 0
+        self.fabric_hit = self.fabric_look = None
+        self.brain = {}
+        self.rig = 'waiting'
+        server.LiveView.__init__(self, self)
+        self.commands = collections.deque()
+        self.outcomes = {}
+        self.telemetry = {}
+        self.sensors = {}
+        self.events = collections.deque(maxlen=256)
+        self.event_id = self.frame_id = self.step_id = 0
+        self.next_save = 0
+        self.started = False
+        self.saving = self.busy = False
+        self.previous = None
+        self.device = None
+        self.restore_packet = self.current = None
+        self.metrics = {}
+        self.material = {}
+        self.child = None
+        self.last_render = 0
+        self.batch = {}
+
+    def active(self):
+        return not self.stop.is_set() and time.monotonic() < self.deadline
+
+    def renew(self, nonce, duration):
+        # The clock begins when the HOST issued the challenge, before the Mac
+        # renewed its grant. A delayed response cannot extend a retired host.
+        with self.lock:
+            challenge, self.challenge = self.challenge, None
+            if (not challenge or challenge[0] != nonce or not 0 < duration <= 120
+                    or self.deadline and not self.active()
+                    or time.monotonic() >= challenge[1] + duration):
+                raise ValueError('expired challenge')
+            self.deadline = challenge[1] + duration
+
+    def load(self, blob):
+        with self.lock:
+            if self.world or not self.active():
+                raise ValueError('already booted or expired')
+            bundle = unpack(blob)
+            if bundle.get('source') != self.source:
+                raise ValueError('different physical implementation')
+            self.portrait = bundle['portrait']
+            if self.portrait:
+                asset = self.portrait_folder/'portrait.gz'
+                if not asset.is_file() or digest(asset.read_bytes()) != self.portrait:
+                    raise ValueError('model identity')
+            s = bundle['state']
+            if bool(s.get('portrait')) != bool(self.portrait):
+                raise ValueError('missing enrolled model')
+            self.silk = bool(s['silk'])
+            w = World(self.data/'working.sqlite', portrait=bool(self.portrait),
+                      silk=self.silk, lip_rig=s.get('lipRig', False),
+                      motion_rig=self.portrait, native_contact=True)
+            with w.db:
+                view_capture.init(w.db)
+            # Bypass World restart conversion for a running physical checkpoint.
+            # The simulation epoch, action start, progress and material clocks
+            # must all agree before a destination can expose any receipts.
+            w.s = s
+            self.world = w
+            self.sequence = self.step_id = bundle['sequence']
+            self.last_order = self.last_applied = bundle['lastOrder']
+            self.restore_packet = bundle['physical']
+            self.previous = bundle.get('sample')
+            self.material = (s.get('quiltSurface') or {}).get('materialClock') or {}
+            self.latest = blob
+            self.ready = self.restore_packet is None
+            self.prepared = True
+            self.last_render = time.time()
+
+    def launch(self, command=None):
+        exe = os.getenv('CHROME') or (str(server.CHROME) if server.CHROME.exists()
+                                      else shutil.which('chromium') or shutil.which('google-chrome'))
+        address = ('http://127.0.0.1:%d/#render=%s&execution=%s'
+                   % (self.port, self.keys['renderer'], self.mode))
+        args = [exe, '--headless=new', '--enable-gpu', '--no-first-run',
+                '--no-default-browser-check', '--disable-background-timer-throttling',
+                '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+                '--disable-sync', '--disable-extensions', '--disable-popup-blocking', '--disable-background-networking',
+                '--user-data-dir='+str(self.data/'browser')]
+        if sys.platform == 'linux' and self.mode == 'remote':
+            args += ['--use-gl=angle', '--use-angle=gl', '--disable-software-rasterizer']
+        self.child = subprocess.Popen((command or args)+[address], stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def event(self, kind, **data):
+        self.event_id += 1
+        self.events.append(dict(epoch=self.epoch, sequence=self.event_id,
+                                kind=kind, at=time.time(), **data))
+
+    def queue(self, row):
+        with self.world.lock:
+            if self.draining or self.error or not self.active():
+                raise ValueError('host unavailable')
+            if type(row['order']) is not int or row['order'] <= self.last_order:
+                raise ValueError('late input')
+            if not row['id'] or not isinstance(row['payload'], dict):
+                raise ValueError('invalid operation')
+            self.last_order = row['order']
+            self.commands.append(row)
+
+    def apply(self, now):
+        w = self.world
+        if not self.commands or w.s.get('activity'):
+            return
+        row = self.commands.popleft()
+        self.last_applied = row['order']
+        payload = row['payload']
+        receipt = dict(epoch=self.epoch, id=row['id'], order=row['order'])
+        try:
+            if payload.get('revision',w.s['roomRevision']) != w.s['roomRevision']:
+                raise ValueError('old room revision')
+            if payload.get('kind') == 'supply':
+                import textiles
+                textiles.supply(w.s, payload['spec'])
+            elif payload.get('kind') == 'fabric':
+                self.handle_fabric(payload['command'])
+            elif payload.get('kind') == 'message':
+                # No simulated phone delivery or synthetic sensory result.
+                self.event('message', id=row['id'], text=payload['text'])
+            else:
+                d = payload['decision']
+                if not sensenova_manual.is_room_action(d.get('action')):
+                    raise ValueError('not a physical action')
+                w.begin(d, now, resident=payload.get('actor') == 'resident')
+            receipt.update(status='admitted', actionId=(w.s.get('activity') or {}).get('id'))
+        except (ValueError, KeyError, TypeError) as e:
+            receipt.update(status='rejected', reason=str(e)[:240])
+        self.next_save = 0
+        self.outcomes[row['id']] = receipt
+        self.event('input', receipt=receipt)
+
+    def sample(self, begin):
+        w = self.world
+        with w.lock:
+            if self.parked or self.error:
+                return dict(execution=dict(parked=True))
+            if self.restore_packet is not None:
+                return dict(self.previous, execution=dict(restore=True, frame=self.step_id))
+            if begin:
+                if self.busy:
+                    raise ValueError('second simulation writer')
+                now = time.time()
+                # Suspend the clock across travel and browser cold start.
+                if not self.started:
+                    self.started = True
+                    dt = now-w.s['time']
+                    for key in ('time','pauseTime'):
+                        if w.s.get(key) is not None:
+                            w.s[key] += dt
+                    a = w.s.get('activity')
+                    if a:
+                        a['start'] += dt
+                old = w.s.get('activity') or {}
+                w.tick(now)
+                if old and not w.s.get('activity'):
+                    self.event('outcome', actionId=old['id'], result=w.s.get('last'),
+                               clock=w.s['clock'], contact=old.get('fabricReceipt'))
+                    self.next_save = 0
+                self.apply(now)
+                self.step_id += 1
+                self.saving = self.draining or time.monotonic() >= self.next_save
+                self.busy = True
+            if self.current is None or begin:
+                t = w.s['time']
+                self.current = dict(w.snapshot(t), portraitDigest=self.portrait,
+                                    models=[], snapshotAt=t, screen=False, brain={}, rig=self.rig)
+            demand = self.render_demand()
+            if demand:
+                demand = dict(demand, inputSequence=self.camera_for(demand['id']).input_sequence)
+            return dict(self.current, observer=demand, fabric=list(self.fabric) or None,
+                        execution=dict(frame=self.step_id, save=self.saving, restore=False))
+
+    def complete(self, packet):
+        w = self.world
+        with w.lock:
+            if (not self.busy or not self.active() or packet['frame'] != self.step_id
+                    or packet['revision'] != w.s['roomRevision']
+                    or packet.get('actionId') != self.current.get('actionId')
+                    or packet['clock'] != self.current['clock']):
+                raise ValueError('mixed physical boundary')
+            self.device = packet.get('device')
+            self.metrics = packet['metrics']
+            self.last_render = time.time()
+            self.material = packet.get('materialClock') or {}
+            if self.saving:
+                start = time.perf_counter()
+                phys = packet['physical']
+                if not phys or phys['format'] != 'room-physical/1':
+                    raise ValueError('missing physical history')
+                if self.silk and self.material.get('attemptedSteps',0):
+                    accepted = (w.s.get('quiltSurface') or {}).get('materialClock')
+                    if self.material != accepted:
+                        raise ValueError('unacknowledged quilt')
+                snapshot = dict(format=FORMAT, state=w.s, physical=phys, sample=self.current,
+                                portrait=self.portrait, source=self.source, sequence=self.step_id,
+                                lastOrder=self.last_applied, outcomes=self.outcomes)
+                self.latest = pack(snapshot)
+                self.metrics['checkpointMs'] = elapsed_ms(start)
+                self.metrics['checkpointBytes'] = len(self.latest)
+                self.sequence = self.step_id
+                self.next_save = time.monotonic()+5
+                if self.draining:
+                    self.parked = True
+            self.busy = False
+
+    def status(self):
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        return dict(host_id=self.host, epoch=self.epoch, ready=self.ready and not self.error,
+                    sequence=getattr(self,'sequence',0), physicalSequence=self.step_id,
+                    clock=self.world.s['clock'] if self.world else 0,
+                    serverTime=time.time(), metrics=self.metrics, sensors=self.sensors,
+                    device=self.device, materialClock=self.material, error=self.error,
+                    busy=self.busy, parked=self.parked, frames=self.frame_id,
+                    resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss),
+                    contact=self.telemetry, batch=self.batch, lastEvent=self.event_id)
+
+    def close(self):
+        self.stop.set()
+        if self.child and self.child.poll() is None:
+            self.child.terminate()
+            try:
+                self.child.wait(5)
+            except subprocess.TimeoutExpired:
+                self.child.kill()
+                self.child.wait()
+        if self.world:
+            self.world.db.close()
+
+
+class Handler(server.Handler):
+    """No underlying owner/admin endpoints are exposed on the worker."""
+    protocol_version = 'HTTP/1.0'
+
+    def route(self):
+        self.connection.settimeout(60)
+        r = self.server.resident
+        path = urlsplit(self.path).path
+        verb = self.command
+        if path == '/' and verb == 'GET':
+            return self.reply(200,self.server.page,'text/html; charset=utf-8')
+        if path == '/view' and verb == 'GET':
+            return self.file(ROOT/'web','host_view.html')
+        auth = self.headers.get('Authorization','').encode()
+        def has(key):
+            return hmac.compare_digest(auth,('Bearer '+key).encode())
+        if has(r.keys['renderer']):
+            if not r.active() or not r.prepared or r.parked:
+                return self.reply(409)
+            return self.render(r,path,verb)
+        if self.headers.get('X-Room-Epoch') != str(r.epoch):
+            return self.reply(409)
+        admin = has(r.keys['owner'])
+        if admin and path == '/host/challenge' and verb == 'GET':
+            with r.lock:
+                r.challenge = secrets.token_hex(24),time.monotonic()
+                nonce = r.challenge[0]
+            return self.reply(200,dict(nonce=nonce,host_id=r.host,epoch=r.epoch))
+        if admin and path == '/host/renew' and verb == 'POST':
+            r.renew(**self.data())
+            return self.reply()
+        if not r.active():
+            return self.reply(409)
+        if (admin or has(r.view_key)) and path == '/api/observer' and verb == 'POST' and r.ready:
+            return self.view(r,self.data())
+        if (admin or has(r.sense_key)) and r.ready:
+            if path == '/host/events' and verb == 'POST':
+                after = self.data()['after']
+                with r.world.lock:
+                    rows = [e for e in r.events if e['sequence']>after]
+                return self.reply(200,dict(epoch=r.epoch,events=rows,
+                                  gap=bool(rows and rows[0]['sequence']>after+1)))
+            if path == '/host/eye' and verb == 'POST':
+                return self.eye(r,self.data())
+        if not admin:
+            return self.reply(403)
+        if path == '/host/status' and verb == 'GET':
+            return self.reply(200,r.status())
+        if path == '/host/model' and verb == 'PUT' and not r.world:
+            data = self.body(LIMIT)
+            if digest(data) != self.headers.get('X-Model-Sha256'):
+                raise ValueError('asset mismatch')
+            with r.lock:
+                if r.world:
+                    raise ValueError('already started')
+                with (r.portrait_folder/'portrait.gz').open('xb') as f:
+                    f.write(data)
+            return self.reply()
+        if path == '/host/start' and verb == 'POST':
+            r.load(self.body(LIMIT))
+            r.launch(self.server.browser_command)
+            return self.reply()
+        if path == '/host/stop' and verb == 'POST':
+            r.stop.set()
+            return self.reply()
+        if not r.ready:
+            return self.reply(409)
+        if path == '/host/command' and verb == 'POST':
+            r.queue(self.data(1<<20))
+            return self.reply(202)
+        if path == '/host/drain' and verb == 'POST':
+            with r.world.lock:
+                r.draining = True
+            return self.reply(202)
+        if path == '/host/checkpoint' and verb == 'GET':
+            data = r.latest
+            return self.reply(200,data,'application/octet-stream')
+        if path == '/host/ack' and verb == 'POST':
+            ack = self.data()
+            with r.world.lock:
+                for k in ack['ids']:
+                    r.outcomes.pop(k,None)
+            return self.reply()
+        return self.reply(404)
+
+    def eye(self,r,q):
+        with r.world.lock:
+            sample = r.sensors.get('eye')
+            if (not sample or sample['pending'] or sample['sequence'] <= q['after']
+                    or sample['capturedAt'] < q['notBefore']
+                    or sample['revision'] != r.world.s['roomRevision']
+                    or sample['actionId'] != (r.world.s.get('activity') or {}).get('id')
+                    or time.time()-sample['capturedAt'] > q['maxAge']):
+                return self.reply(204,b'')
+            image = r.eye
+            head = json.dumps(dict(sample,epoch=r.epoch,host=r.host,sha256=digest(image))).encode()
+        return self.reply(200,struct.pack('!I',len(head))+head+image,'application/x-room-eye')
+
+    def render(self,r,path,verb):
+        w = r.world
+        if path in ('/api/state','/host/next') and verb == 'GET':
+            return self.reply(200,r.sample(path == '/host/next'))
+        if path == '/host/restore' and verb == 'GET':
+            return self.reply(200,r.restore_packet)
+        if path == '/host/restored' and verb == 'POST':
+            row = self.data()
+            with w.lock:
+                if r.restore_packet is None or (r.silk and row['receipt']['materialClock'] != r.material):
+                    raise ValueError('bad restored clock')
+                r.device = row.get('device')
+                r.current = r.restore_packet = None
+                r.ready = True
+            return self.reply()
+        if path == '/host/failure' and verb == 'POST':
+            error = self.data()
+            r.error = r.error or error
+            return self.reply()
+        if path == '/host/complete' and verb == 'POST':
+            try:
+                r.complete(self.data(LIMIT))
+            except ValueError as exc:
+                r.error = dict(message=str(exc))
+                raise
+            return self.reply()
+        if path == '/api/observer' and verb == 'PUT':
+            data = self.body(1500000)
+            meta = json.loads(self.headers['X-Rendered-Meta'])
+            if not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+                raise ValueError('bad image')
+            with w.lock:
+                c = r.camera_for(self.headers['X-Observer'])
+                if (meta.get('inputSequence') != c.input_sequence
+                        or meta['renderFrame'] < getattr(c,'render_frame',0)):
+                    return self.reply(409)
+                c.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
+                                  self.headers.get('X-View',''),data,self.headers.get('X-Observer-Pose'),
+                                  self.headers.get('X-Observer-Outfit'))
+                r.frame_id += 1
+                c.render_frame = meta['renderFrame']
+                c.metadata = dict(meta,frameSequence=r.frame_id,physicalSequence=c.render_frame,
+                                  acceptedSteps=r.material.get('acceptedSteps'),
+                                  attemptedSteps=r.material.get('attemptedSteps'))
+            return self.reply()
+        if path == '/api/appearance' and verb == 'PUT':
+            import appearance
+            d = self.data(12<<20,renderer_gzip=True)
+            with w.lock:
+                ok = appearance.receive(w,d,time.time())
+                if ok:
+                    for name in (['body','tactile'] if d.get('articulation') else ['body']):
+                        r.sensors[name] = dict(sequence=r.step_id, bodyClock=d['clock'],
+                            capturedAt=time.time(), pending=d.get('sampleScope')=='body-before-room',
+                            actionId=d.get('actionId'),revision=d.get('revision'))
+                    r.event('body',sample=r.sensors['body'],appearance=w.appearance(time.time()))
+            return self.reply(200,dict(accepted=ok))
+        if path == '/api/eye' and verb == 'PUT':
+            data = self.body(1500000)
+            material = json.loads(self.headers['X-Material-Freshness'])
+            seq = int(self.headers['X-Host-Frame'])
+            at = float(self.headers['X-Captured-At'])
+            if not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+                raise ValueError('invalid image')
+            with w.lock:
+                if (seq != r.step_id or self.headers['X-Room-Revision'] != w.s['roomRevision']
+                        or seq <= r.sensors.get('eye',{}).get('sequence',-1)
+                        or not 0 <= time.time()-at <= 5):
+                    return self.reply(409)
+                r.eye, r.eye_at, r.eye_material = data,at,material
+                r.eye_revision = w.s['roomRevision']
+                r.sensors['eye'] = dict(sequence=seq,capturedAt=at,revision=r.eye_revision,
+                    bodyClock=material['bodyClock'],pending=material['pending'],
+                    actionId=(w.s.get('activity') or {}).get('id'),material=material)
+            return self.reply()
+        if path == '/api/textile-session' and verb == 'POST' and r.mode == 'batch':
+            # Reuse the actual verified catalog from the Mac. No session is
+            # opened on any unverified kernel or on a colocated worker.
+            q = self.data(32<<20, renderer_gzip=True)
+            def valid(message):
+                owner = message.get('owner',{})
+                keys = ['roomRevision','physicalEpoch','actionId']
+                if 'physicalElapsed' in owner:
+                    keys.append('physicalElapsed')
+                with w.lock:
+                    return r.active() and all(r.current.get(k)==owner.get(k) for k in keys)
+            if not getattr(r,'textile_sessions',None):
+                return self.reply(200,dict(mode='local',reason='No verified session available'))
+            response = r.textile_sessions.call(q,valid)
+            if q.get('kind')=='batch':
+                r.batch = dict(mode=response.get('mode'),reason=response.get('reason'),
+                               calls=r.batch.get('calls',0)+1,
+                               remote=r.batch.get('remote',0)+int(response.get('mode')=='remote'),
+                               metrics=response.get('metrics'))
+            return self.reply(200,response)
+        if ((verb == 'GET' and path in ('/model/portrait.gz','/api/screen.jpg'))
+                or (verb == 'POST' and path == '/api/native-contact')
+                or (verb == 'PUT' and path in ('/api/room-fabric','/api/textiles','/api/lens','/api/fabric'))):
+            start = time.perf_counter()
+            result = super().route()
+            if path == '/api/native-contact':
+                r.telemetry = dict(calls=r.telemetry.get('calls',0)+1,
+                                   wallMs=r.telemetry.get('wallMs',0)+elapsed_ms(start))
+            return result
+        return self.reply(403)
+
+    def view(self,r,q):
+        key = q.pop('viewer')
+        seq = q.pop('inputSequence')
+        window = q.pop('window',240)
+        stream = q.pop('stream',False)
+        control = q.pop('control',False)
+        if (not key or type(seq) is not int or type(window) is not int or not 0 < window <= 240
+                or (stream,control) not in ((True,False),(False,True)) or not q.pop('waitForFrame')):
+            raise ValueError('invalid control')
+        with r.world.lock:
+            if seq <= r.inputs.get(key,-1):
+                return self.reply(409)
+            camera = r.viewer(key)
+            if control and not camera.stream_token:
+                return self.reply(409)
+            camera.observe(q,wait=True)
+            camera.input_sequence = r.inputs[key] = seq
+            camera.observer_frame = None
+            if stream:
+                camera.stream_token = seq
+            camera.observer_ready.set()
+            camera.observer_ready = threading.Event()
+        if control:
+            return self.reply()
+        self.stream_headers(5)
+        sent = -1
+        end = time.monotonic()+window
+        while r.active() and not r.parked and time.monotonic()<end:
+            with r.world.lock:
+                demand = camera.observer_demand()
+                if camera.stream_token != seq or not demand:
+                    return
+                camera.observer_until = time.monotonic()+8
+                event = camera.observer_ready
+                meta = dict(epoch=r.epoch,busy=r.busy,seq=r.frame_id,lens=demand['lens'],
+                            id=demand['id'],inputSequence=camera.input_sequence,
+                            revision=r.world.s['roomRevision'],waiting=True,
+                            acceptedSteps=r.material.get('acceptedSteps'),
+                            attemptedSteps=r.material.get('attemptedSteps'))
+                frame = b''
+                if camera.observer_frame and camera.metadata['frameSequence']>sent:
+                    meta.update(camera.metadata,waiting=False,pose=camera.observer_pose)
+                    frame = camera.observer_frame[3]
+                    sent = meta['frameSequence']
+            head = json.dumps(meta,separators=(',',':')).encode()
+            self.wfile.write(struct.pack('!II',4+len(head)+len(frame),len(head))+head+frame)
+            event.wait(.35)
+
+
+class HostServer(server.Server):
+    def __init__(self, room, port=0, browser_command=None):
+        self.resident = room
+        self.browser_command = browser_command
+        page = ROOT/'host_bundle.html'
+        self.page = page.read_bytes() if page.exists() else server.owner_page()
+        server.ThreadingHTTPServer.__init__(self,('127.0.0.1',port),Handler)
+        room.port = self.server_port
+        self.native_contact = NativeSparse(room.data/'native-contact-cache')
+
+    def run(self):
+        r = self.resident
+        self.timeout = .2
+        cold = time.monotonic()+120
+        try:
+            while not r.stop.is_set() and (r.active() if r.deadline else time.monotonic()<cold):
+                self.handle_request()
+                if r.child and r.child.poll() is not None:
+                    r.error = dict(message='renderer exited',code=r.child.returncode)
+        finally:
+            r.close()
+            self.server_close()
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument('--epoch',type=int,required=True)
+    args.add_argument('--port',type=int,required=True)
+    options = args.parse_args()
+    config = json.loads(sys.stdin.buffer.readline(16384))
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix='execution-') as d:
+        HostServer(Room(Path(d),config,options.epoch),options.port).run()
+
+
+if __name__ == '__main__':
+    main()

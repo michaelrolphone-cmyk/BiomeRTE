@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>The Room · Host camera</title>
+<style>
+  :root { color-scheme:dark; --ink:#f2f6f3; --muted:#a6b5b3; --mint:#8ae1c6; --panel:#10191b; }
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body { margin:0; background:var(--panel); color:var(--ink); font:14px system-ui,sans-serif;
+    height:100vh; height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr) auto;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
+  header,footer,nav,.controls { display:flex; align-items:center; gap:8px }
+  header,footer { padding:10px clamp(10px,2.5vw,30px); justify-content:space-between }
+  h1 { font-size:18px; letter-spacing:-.025em; margin:0; white-space:nowrap }
+  #status { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted) }
+  #status:before { content:""; flex:none; width:8px; height:8px; border-radius:50%; background:#f2bd79 }
+  #status[data-live=true]:before { background:var(--mint) }
+  main { position:relative; min-height:0; overflow:hidden; display:grid; place-items:center;
+    background:#080e10; touch-action:none; user-select:none; cursor:grab }
+  main:active { cursor:grabbing }
+  main.fixed { cursor:default }
+  canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; pointer-events:none }
+  #placeholder { color:var(--muted); font-size:15px; text-align:center; padding:14px }
+  #readout { position:absolute; left:10px; bottom:10px; max-width:calc(100% - 20px);
+    padding:6px 10px; background:rgb(4 12 14 / .8); color:#d8e4e2; border-radius:8px;
+    font-size:12px; line-height:1.55; font-variant-numeric:tabular-nums; pointer-events:none }
+  nav,.controls { gap:4px; justify-content:center }
+  nav { background:#080e10; padding:4px; border-radius:14px }
+  button { appearance:none; font:600 14px system-ui,sans-serif; color:#d1dbda; background:none;
+    height:42px; min-width:42px; padding:0 15px; border:0; border-radius:10px; cursor:pointer;
+    touch-action:manipulation }
+  .controls button { background:#1c292b }
+  button:focus-visible,main:focus-visible { outline:2px solid white; outline-offset:-2px }
+  button:disabled { opacity:.38; cursor:default }
+  button:not(:disabled):hover { background:#314044 }
+  nav button[aria-pressed=true],nav button[aria-pressed=true]:hover { background:var(--mint);color:#102723 }
+  #pan[aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--mint);color:var(--mint) }
+  #in,#out { font-weight:400; font-size:22px; padding:0 }
+  @media (max-width:670px) {
+    footer { flex-direction:column; gap:6px; padding:7px 8px }
+    nav,.controls { width:100%; max-width:460px }
+    button { flex:1; padding:0 4px; font-size:13px }
+    #in,#out { flex:.72 }
+  }
+  @media (max-height:470px) {
+    header { padding-block:4px }
+    footer { flex-direction:row; padding:4px 6px }
+    nav,.controls { flex:1; min-width:0; gap:2px }
+    button { padding:0 5px; height:38px; min-width:33px; font-size:12px }
+    #readout { bottom:4px; left:4px; font-size:11px; padding:3px 8px }
+  }
+</style>
+<header><h1>The Room</h1><span id="status" role="status">Connecting</span></header>
+<main tabindex="0" aria-label="Camera view. Drag to orbit, shift and drag to pan, pinch or scroll to zoom.">
+  <canvas hidden aria-label="Last rendered image"></canvas>
+  <div id="placeholder">Waiting for the first frame</div>
+  <div id="readout" hidden><div id="age"></div><div id="progress"></div></div>
+</main>
+<footer>
+  <nav aria-label="Camera">
+    <button data-lens="room" aria-pressed="true">Room</button>
+    <button data-lens="follow" aria-pressed="false">Follow</button>
+    <button data-lens="eyes" aria-pressed="false">Eyes</button>
+    <button data-lens="phone" aria-pressed="false">Phone</button>
+  </nav>
+  <div class="controls" role="group" aria-label="Framing">
+    <button id="pan" aria-pressed="false" title="Toggle between orbit and pan">Pan</button>
+    <button id="out" aria-label="Zoom out">−</button>
+    <button id="in" aria-label="Zoom in">+</button>
+    <button id="reset">Reset</button>
+  </div>
+</footer>
+<script type="module">
+const $=s=>document.querySelector(s), viewport=$('main'), canvas=$('canvas');
+const ctx=canvas.getContext('2d',{alpha:false}), placeholder=$('#placeholder');
+const auth=new URLSearchParams(location.hash.slice(1));
+history.replaceState(null,'',location.pathname);
+const key=auth.get('key'), epoch=Number(auth.get('epoch'));
+const viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+const now=()=>performance.now(), positive=n=>Number.isSafeInteger(n)&&n>=0;
+const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
+const aspect=()=>clamp(viewport.clientWidth/Math.max(1,viewport.clientHeight),.45,2.5);
+const home=()=>({yaw:0,pitch:0,zoom:1,panX:0,panY:0});
+let lens='room',pose=home(),stopped=false,session,request=0,dirty=null,shown;
+let previousBytes,latest=null,decoding=false,lastAcceptedSteps=0;
+const fingers=new Map();
+const movable=()=>lens==='room'||lens==='follow';
+
+// Browser benchmark hook. Read window.__roomViewMetrics at the start and
+// end of a trial. Times are ms on the browser performance clock. The
+// firstPresentedMs and inputToVisibleMs samples measure the animation-frame
+// canvas draw after JPEG decode, excluding display scan-out. distinctFrames
+// counts changes in encoded JPEG bytes, physicalFrames counts distinct
+// physicalSequence values and acceptedFrames requires a higher acceptedSteps
+// count. captureAgeMs assumes synchronized wall clocks and may be negative.
+// Heartbeats and replayed frameSequence values never add samples.
+const metrics={viewer,epoch,connected:false,wireBytes:0,presentedFrames:0,distinctFrames:0,
+  physicalFrames:0,acceptedFrames:0,droppedFrames:0,firstPresentedMs:null,inputToVisibleMs:null,
+  frameSequence:null,physicalSequence:null,sentSequence:0,inputSequence:null,
+  capturedAt:null,encodedMs:null,acceptedSteps:null,attemptedSteps:null,busy:null,samples:[]};
+Object.defineProperty(window,'__roomViewMetrics',{get:()=>({...metrics,nowMs:now(),
+  samples:metrics.samples.map(x=>({...x}))})});
+function status(text,live=false){
+  const label=$('#status');
+  if(label.textContent!==text)label.textContent=text;
+  label.dataset.live=String(live);
+}
+function clear(message){
+  latest=shown=previousBytes=null;
+  canvas.hidden=true;
+  canvas.width=1;
+  placeholder.textContent=message;
+  placeholder.hidden=false;
+  $('#readout').hidden=true;
+}
+function update(){
+  if(stopped||document.hidden)return;
+  const age=shown?Date.now()-1000*shown.capturedAt:null;
+  if(!metrics.connected)status(shown?'Reconnecting':'Connecting');
+  else if(!shown)status('Waiting for camera');
+  else if(metrics.inputSequence!==request||dirty!==null)status('Adjusting view');
+  else if(metrics.busy)status('Physics in progress');
+  else if(age<0||age>2000)status('Last rendered frame');
+  else status('Receiving',true);
+  const counts=positive(metrics.acceptedSteps)&&positive(metrics.attemptedSteps);
+  $('#readout').hidden=!shown&&!counts;
+  $('#age').textContent=shown?
+    (age>=0?'Frame age ≈ '+(age/1000).toFixed(1)+' s':'Capture clock ahead')+
+    ' · State '+shown.physicalSequence:'';
+  $('#progress').textContent=counts?metrics.acceptedSteps+' accepted · '+metrics.attemptedSteps+' attempted':'';
+}
+setInterval(()=>{
+  if(session&&active(session)&&now()-session.activity>12000)session.abort.abort();
+  update();
+},250);
+
+function active(s){return !stopped&&!document.hidden&&s===session&&!s.abort.signal.aborted}
+function valid(s,m){
+  return active(s)&&m.epoch===epoch&&m.lens===lens&&m.inputSequence===request
+    &&positive(m.frameSequence)&&positive(m.physicalSequence)
+    &&m.frameSequence>(metrics.frameSequence??-1)&&m.physicalSequence>=(metrics.physicalSequence??0)
+    &&Number.isFinite(m.capturedAt)&&m.capturedAt>0;
+}
+function fail(text){
+  stopped=true;
+  session?.abort.abort();
+  metrics.connected=false;
+  clear(text);
+  status('View closed');
+}
+async function paint(){
+  if(decoding)return;
+  decoding=true;
+  try{
+    while(latest){
+      const {s,m,bytes,received}=latest;
+      latest=null;
+      let image;
+      try{
+        image=await createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+        const decoded=now();
+        await new Promise(requestAnimationFrame);
+        if(!valid(s,m)||m.revision!==s.revision){metrics.droppedFrames++;continue}
+        if(canvas.width!==image.width||canvas.height!==image.height){
+          canvas.width=image.width;canvas.height=image.height;
+        }
+        ctx.drawImage(image,0,0);
+        placeholder.hidden=true;canvas.hidden=false;
+        const at=now(), changed=previousBytes?.length!==bytes.length||bytes.some((b,i)=>previousBytes[i]!==b);
+        const inputMs=s.inputAt!==null&&changed?at-s.inputAt:null;
+        if(inputMs!==null)metrics.inputToVisibleMs=inputMs;
+        s.inputAt=null;
+        metrics.firstPresentedMs??=at;
+        metrics.presentedFrames++;
+        if(changed)metrics.distinctFrames++;
+        if(m.physicalSequence!==metrics.physicalSequence)metrics.physicalFrames++;
+        if(positive(m.acceptedSteps)&&m.acceptedSteps>lastAcceptedSteps){
+          lastAcceptedSteps=m.acceptedSteps;metrics.acceptedFrames++;
+        }
+        const sample={frameSequence:m.frameSequence,physicalSequence:m.physicalSequence,
+          inputSequence:m.inputSequence,capturedAt:m.capturedAt,encodedMs:m.encodedMs??null,
+          captureAgeMs:Date.now()-1000*m.capturedAt,acceptedSteps:m.acceptedSteps,
+          attemptedSteps:m.attemptedSteps,busy:m.busy,receivedMs:received,
+          presentedMs:at,decodeMs:decoded-received,inputToVisibleMs:inputMs,jpegBytes:bytes.length,changed};
+        Object.assign(metrics,{frameSequence:m.frameSequence,physicalSequence:m.physicalSequence,
+          inputSequence:m.inputSequence,capturedAt:m.capturedAt,encodedMs:sample.encodedMs});
+        metrics.samples.push(sample);
+        if(metrics.samples.length>120)metrics.samples.shift();
+        shown=m;
+        previousBytes=bytes;
+        update();
+        flush();
+      }catch{metrics.droppedFrames++}
+      finally{image?.close()}
+    }
+  }finally{decoding=false}
+}
+
+// Same !II prefix as Handler.live_stream and observer_rtc.readLive. Parse
+// arbitrary HTTP chunking with one bounded packet and one pending JPEG.
+async function read(s,reader){
+  const data=new Uint8Array(1504104), view=new DataView(data.buffer), decoder=new TextDecoder();
+  let offset=0,target=4;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done||!active(s))return;
+    s.activity=now();
+    metrics.wireBytes+=value.length;
+    for(let start=0;start<value.length;){
+      const count=Math.min(target-offset,value.length-start);
+      data.set(value.subarray(start,start+count),offset);offset+=count;start+=count;
+      if(offset<target)continue;
+      if(target===4){
+        target=4+view.getUint32(0);
+        if(target<10||target>data.length)throw Error('Stream framing');
+        continue;
+      }
+      const n=view.getUint32(4);
+      if(n<2||n>4096||8+n>target)throw Error('Stream header');
+      const m=JSON.parse(decoder.decode(data.subarray(8,8+n)));
+      const payload=data.subarray(8+n,target);
+      offset=0;target=4;
+      if(m.epoch!==epoch){fail('The execution host changed. Reopen the view.');return}
+      if(m.lens!==lens||m.inputSequence!==request){metrics.droppedFrames++;continue}
+      if(!m.waiting&&(!valid(s,m)||payload[0]!==255||payload[1]!==216||
+         (latest&&(m.frameSequence<=latest.m.frameSequence||m.physicalSequence<latest.m.physicalSequence)))){
+        metrics.droppedFrames++;continue;
+      }
+      s.revision=m.revision;
+      if(shown&&shown.revision!==m.revision)clear('Room changed. Waiting for camera');
+      if(positive(m.acceptedSteps)&&positive(m.attemptedSteps)&&m.acceptedSteps<=m.attemptedSteps){
+        metrics.acceptedSteps=m.acceptedSteps;
+        metrics.attemptedSteps=m.attemptedSteps;
+      }
+      metrics.busy=m.busy===true;
+      if(m.waiting){update();continue}
+      if(latest)metrics.droppedFrames++;
+      latest={s,m,bytes:payload.slice(),received:now()};
+      void paint();
+    }
+  }
+}
+
+async function post(s,kind){
+  const camera={viewer,lens,...pose,aspect:aspect()};
+  const signature=JSON.stringify(camera);
+  if(kind==='control'&&s.signature===signature){dirty=null;return null}
+  s.signature=signature;
+  s.lens=lens;
+  s.sentAt=now();
+  const inputSequence=++request;
+  s.inputAt=dirty;dirty=null;
+  metrics.sentSequence=inputSequence;
+  const result=await fetch('/api/observer',{method:'POST',cache:'no-store',credentials:'omit',
+    redirect:'error',signal:s.abort.signal,
+    headers:{Authorization:'Bearer '+key,'X-Room-Epoch':String(epoch),'Content-Type':'application/json'},
+    body:JSON.stringify({...camera,inputSequence,waitForFrame:true,[kind]:true})});
+  if(active(s)&&[401,403,409,410].includes(result.status))fail('Reopen the current host view.');
+  if(!result.ok)throw Error('Observer unavailable');
+  return result;
+}
+// Coalesce a drag into absolute poses. Do not invalidate every pending JPEG
+// merely because pointers run faster than the remote camera. Send the latest
+// pose after display, at drag end, or after a bounded wait for that render.
+async function flush(){
+  const s=session;
+  if(!s||!active(s)||!metrics.connected||s.sending||dirty===null)return;
+  clearTimeout(s.retry);
+  if(fingers.size&&s.lens===lens&&s.inputAt!==null&&metrics.inputSequence!==request){
+    const remaining=250-(now()-s.sentAt);
+    if(remaining>0){s.retry=setTimeout(flush,remaining);return}
+  }
+  s.sending=true;
+  try{
+    const r=await post(s,'control');
+    await r?.body?.cancel();
+  }catch{s.abort.abort()}
+  finally{s.sending=false;if(active(s)&&dirty!==null)requestAnimationFrame(flush)}
+}
+function changed(){
+  dirty=now();
+  requestAnimationFrame(flush);
+}
+async function connect(){
+  while(!stopped){
+    if(document.hidden){await new Promise(resolve=>document.addEventListener('visibilitychange',resolve,{once:true}));continue}
+    const s=session={abort:new AbortController(),activity:now()};
+    try{
+      const r=await post(s,'stream');
+      if(!active(s))continue;
+      if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream'))throw Error('Stream type');
+      metrics.connected=true;update();flush();
+      await read(s,r.body.getReader());
+    }catch{}finally{
+      s.abort.abort();
+      clearTimeout(s.retry);
+      metrics.connected=false;
+      update();
+    }
+    if(!stopped)await new Promise(resolve=>setTimeout(resolve,500));
+  }
+}
+
+function reset(){pose=home();changed()}
+for(const button of document.querySelectorAll('[data-lens]'))button.onclick=()=>{
+  if(lens===button.dataset.lens)return;
+  lens=button.dataset.lens;
+  for(const b of document.querySelectorAll('[data-lens]'))b.setAttribute('aria-pressed',String(b===button));
+  for(const b of document.querySelectorAll('.controls button'))b.disabled=!movable();
+  viewport.classList.toggle('fixed',!movable());
+  fingers.clear();clear('Waiting for camera');reset();update();
+};
+$('#pan').onclick=()=>$('#pan').setAttribute('aria-pressed',String($('#pan').getAttribute('aria-pressed')!=='true'));
+function zoom(factor){pose.zoom=clamp(pose.zoom*factor,.4,3)}
+$('#in').onclick=()=>{zoom(1.2);changed()};
+$('#out').onclick=()=>{zoom(1/1.2);changed()};
+$('#reset').onclick=reset;
+function pan(dx,dy){
+  pose.panX=clamp(pose.panX-dx/viewport.clientWidth,-4,4);
+  pose.panY=clamp(pose.panY+dy/viewport.clientHeight,-4,4);
+}
+function orbit(dx,dy){
+  // Same spherical camera limits as observer_scene.observerOrbitDrag.
+  const base=lens==='follow'?Math.atan2(1,.13):Math.atan2(Math.hypot(.67,Math.max(5.95,7.12/aspect())),1.8);
+  const a=pose.yaw-dx*2*Math.PI/viewport.clientWidth;
+  pose.yaw=Math.atan2(Math.sin(a),Math.cos(a));
+  pose.pitch=clamp(pose.pitch+dy*Math.PI/viewport.clientHeight,base-Math.PI+.012,base-.012);
+}
+viewport.oncontextmenu=e=>e.preventDefault();
+viewport.onwheel=e=>{if(movable()){e.preventDefault();zoom(Math.exp(-e.deltaY*.001));changed()}};
+viewport.onpointerdown=e=>{
+  if(!movable()||fingers.size>=2)return;
+  viewport.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button!==0||$('#pan').getAttribute('aria-pressed')==='true'});
+};
+function pair(){
+  const [a,b]=fingers.values();
+  return {x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y))};
+}
+viewport.onpointermove=e=>{
+  const old=fingers.get(e.pointerId);
+  if(!old||viewport.clientWidth<2||viewport.clientHeight<2)return;
+  const before=fingers.size===2?pair():null;
+  fingers.set(e.pointerId,{...old,x:e.clientX,y:e.clientY});
+  if(before){
+    const after=pair();
+    zoom(after.d/before.d);pan(after.x-before.x,after.y-before.y);
+  }else if(old.pan)pan(e.clientX-old.x,e.clientY-old.y);
+  else orbit(e.clientX-old.x,e.clientY-old.y);
+  changed();
+};
+for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,e=>{
+  fingers.delete(e.pointerId);
+  if(!fingers.size)flush();
+});
+viewport.onkeydown=e=>{
+  if(!movable())return;
+  const d={ArrowLeft:[-18,0],ArrowRight:[18,0],ArrowUp:[0,-18],ArrowDown:[0,18]}[e.key];
+  if(d)(e.shiftKey?pan:orbit)(...d);
+  else if(e.key==='+'||e.key==='=')zoom(1.2);
+  else if(e.key==='-')zoom(1/1.2);
+  else if(e.key==='0')pose=home();
+  else return;
+  e.preventDefault();changed();
+};
+window.addEventListener('resize',changed);
+document.addEventListener('visibilitychange',()=>{
+  fingers.clear();
+  if(document.hidden){session?.abort.abort();clear('Waiting for camera')}
+});
+if(!key||!positive(epoch)||!epoch)fail('Open this view from the active Room session.');
+else connect();
+</script>
+</html>

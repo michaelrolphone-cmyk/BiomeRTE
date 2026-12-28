@@ -1,0 +1,37 @@
+// Loopback only. A solve may publish several accepted material prefixes. No
+// control-plane request (including checkpoint replication) is awaited here.
+import {capturePhysical,restorePhysical} from './host_checkpoint.js';
+
+export function executionRuntime(api,renderer,metrics){
+  const gl=renderer.getContext(),debug=gl.getExtension('WEBGL_debug_renderer_info');
+  const device=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):null;
+  const send=(path,value)=>api('/host/'+path,{method:'POST',signal:AbortSignal.timeout(90000),
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+  let boundary=0,restored=false;
+  return {
+    async prepare(room,body,s){
+      if(!s.execution?.restore||restored)return;
+      // Bind this exact rig and topology before importing history. No warmup
+      // measurement or presentation is published, even if binding fails.
+      const packet=await (await api('/host/restore',{signal:AbortSignal.timeout(90000)})).json();
+      await body.updateAsync(s,s.clock);
+      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,()=>{});
+      const receipt=await restorePhysical({room,body,state:s},packet);
+      await send('restored',{receipt,device});
+      restored=true;
+    },
+    async complete(room,body,s){
+      const now=performance.now(),save=s.execution.save;
+      const physical=save?await capturePhysical({room,body,state:s}):null;
+      const captureMs=performance.now()-now;
+      const {updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields}=metrics;
+      await send('complete',{frame:s.execution.frame,actionId:s.actionId,revision:s.roomRevision,
+        clock:s.clock,materialClock:room.quiltPhysics.materialClock,device,
+        metrics:{updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields,captureMs},physical});
+      boundary=s.execution.frame;
+    },
+    async failure(error){
+      await send('failure',{boundary,name:error.name,message:String(error.message).slice(0,300)}).catch(()=>{});
+    }
+  };
+}

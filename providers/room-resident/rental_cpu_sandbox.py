@@ -278,11 +278,16 @@ def proc_state(pid):
     except (OSError,ValueError,IndexError):return None
 
 def portable_receipts(marker):
-    for path in marker.glob("portable-*.json"):
+    # Older single-PID supervisors must never SIGKILL a Room subreaper.
+    # Their shared preemption epoch still retires the whole tree.
+    for path in (*marker.glob("portable-*.json"), *marker.glob("room-tree-*.json")):
         try:
             row=json.loads(path.read_text());state=proc_state(row["pid"])
             if state and state["start"]==row["start"]:yield path,row,state
+            elif row.get("kind")=="room-process-tree" and path.exists():
+                raise Unavailable("Room supervisor exited without descendant teardown")
             elif state is None or state["start"]!=row["start"]:path.unlink(missing_ok=True)
+        except FileNotFoundError:continue  # A concurrently retired worker removed its own receipt.
         except (OSError,ValueError,KeyError):raise Unavailable("Unreconciled portable CPU receipt")
 
 def portable_sample(root,marker):
@@ -316,6 +321,23 @@ def portable_kill(row):
         except OSError:return True
         time.sleep(.05)
     return False
+
+def kill_receipt(path,row):
+    # A browser creates grandchildren and separate sessions. Killing its
+    # subreaper first would orphan them and falsely certify quiescence.
+    if row.get("kind")!="room-process-tree":return portable_kill(row)
+    if not path.exists():return True
+    try:
+        fd=os.pidfd_open(row["pid"])
+        try:
+            state=proc_state(row["pid"])
+            if not state or state["start"]!=row["start"]:return not path.exists()
+            signal.pidfd_send_signal(fd,signal.SIGTERM)
+        finally:os.close(fd)
+    except ProcessLookupError:return not path.exists()
+    until=time.monotonic()+8
+    while path.exists() and time.monotonic()<until:time.sleep(.02)
+    return not path.exists()
 
 def portable_probe(root,marker):
     import importlib.util,importlib.metadata
@@ -412,14 +434,16 @@ def control(request):
             with lock(marker/"admission.lock"):
                 advance_epoch(marker)
                 for path,row,state in portable_receipts(marker):
-                    if not portable_kill(row):raise Unavailable("Portable CPU termination unconfirmed")
+                    if not kill_receipt(path,row):raise Unavailable("Portable CPU termination unconfirmed")
                     terminated+=1
         if mode=="cancel":
-            path=marker/("portable-"+hashlib.sha256(request["operation"].encode()).hexdigest()+".json")
+            suffix=hashlib.sha256(request["operation"].encode()).hexdigest()+".json"
             with lock(marker/"admission.lock"):
-                if path.exists():
-                    row=json.loads(path.read_text())
-                    if not portable_kill(row):raise Unavailable("Portable CPU termination unconfirmed")
+                for prefix in ("portable-","room-tree-"):
+                    path=marker/(prefix+suffix)
+                    if path.exists():
+                        row=json.loads(path.read_text())
+                        if not kill_receipt(path,row):raise Unavailable("Portable CPU termination unconfirmed")
         if mode=="resume":
             with lock(marker/"admission.lock"):(marker/"preempt").unlink(missing_ok=True)
             return {"outcome":"ready"}

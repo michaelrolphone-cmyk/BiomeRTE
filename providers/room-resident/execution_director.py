@@ -1,0 +1,279 @@
+"""Mac-side coordinator. Inputs and checkpoint mirroring are off the hot path."""
+import contextlib
+import http.client
+import json
+from pathlib import Path
+import secrets
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+
+from execution_authority import ExecutionAuthority, Fenced
+import execution_host as host
+import execution_placement as placement
+
+ROOT = Path(__file__).resolve().parent
+
+
+class Channel:
+    def __init__(self,url,config,epoch,authority,endpoint=None):
+        self.url,self.config,self.epoch,self.authority = url,config,epoch,authority
+        self.host_id = config['host_id']
+        self.endpoint = endpoint
+        self.done = threading.Event()
+        self.failure = None
+        self.events = []
+        self.transfers = []
+        self.wake = threading.Event()
+        self.lock = threading.RLock()
+        self.after = 0
+
+    def current(self):
+        head = self.authority.status()
+        return (head['active'] and head['epoch']==self.epoch and head['host_id']==self.host_id
+                and (not self.endpoint or self.endpoint.current()))
+
+    def call(self,name,data=None,*,verb=None,headers=None,raw=False,timeout=12):
+        addr = urlsplit(self.url)
+        conn = http.client.HTTPConnection(addr.hostname,addr.port,timeout=timeout)
+        body = data if isinstance(data,bytes) else (json.dumps(data).encode() if data is not None else None)
+        try:
+            conn.request(verb or ('POST' if data is not None else 'GET'),'/host/'+name,body,
+                         {'Authorization':'Bearer '+self.config['key'],'X-Room-Epoch':str(self.epoch),
+                          **(headers or {})})
+            response = conn.getresponse()
+            payload = response.read()
+            if response.status == 204:
+                return None
+            if not 200<=response.status<300:
+                raise RuntimeError('%s HTTP %s'%(name,response.status))
+            return payload if raw else json.loads(payload)
+        finally:
+            conn.close()
+
+    def pulse(self,ttl):
+        challenge = self.call('challenge',timeout=4)
+        if (challenge['host_id'],challenge['epoch']) != (self.host_id,self.epoch) or not self.current():
+            raise Fenced('wrong execution host')
+        self.authority.renew(self.host_id,self.epoch,ttl=ttl)
+        self.call('renew',dict(nonce=challenge['nonce'],duration=ttl*.85),timeout=4)
+
+    def heartbeat(self,ttl):
+        try:
+            while not self.done.wait(ttl/4):
+                self.pulse(ttl)
+        except Exception as e:
+            self.failure = e
+            self.done.set()
+
+    def replicate(self):
+        t = time.perf_counter()
+        data = self.call('checkpoint',raw=True,timeout=60)
+        wire = host.elapsed_ms(t)
+        row = host.unpack(data)
+        previous = self.authority.status()
+        if not self.current() or row['source'] != self.config['source']:
+            raise Fenced('owner or code changed during checkpoint')
+        if row['sequence'] <= previous['sequence']:
+            return
+        outcomes = {}
+        for k,receipt in row['outcomes'].items():
+            command = self.authority.command(k)
+            if receipt['epoch'] != self.epoch or k!=receipt['id'] or not command:
+                raise Fenced('unknown receipt')
+            if command['state']=='settled' and command['receipt']==receipt:
+                continue
+            outcomes[k] = receipt
+        sha = self.authority.checkpoint(self.host_id,self.epoch,row['sequence'],row['state']['clock'],
+                      data,outcomes=outcomes,parent_sha256=previous['sha256'])
+        self.transfers.append(dict(sequence=row['sequence'],bytes=len(data),wireMs=wire,
+                                   totalMs=host.elapsed_ms(t),sha256=sha))
+        if row['outcomes']:
+            self.call('ack',dict(ids=list(row['outcomes'])))
+
+    def sync(self,draining=False):
+        with self.lock:
+            if not self.current():
+                raise Fenced('host retired')
+            status = self.call('status')
+            if status['error']:
+                raise RuntimeError(str(status['error']))
+            if not status['ready']:
+                return status
+            if status['sequence']>self.authority.status()['sequence']:
+                self.replicate()
+            if status['lastEvent']>self.after:
+                batch = self.call('events',dict(after=self.after))
+                if batch['gap'] or batch['epoch']!=self.epoch:
+                    raise Fenced('unreconciled event gap')
+                for row in batch['events']:
+                    if not self.current() or row['epoch']!=self.epoch or row['sequence']!=self.after+1:
+                        raise Fenced('event reordered')
+                    self.after += 1
+                    self.events.append(row)
+                self.events = self.events[-256:]
+            if not draining and not status['parked']:
+                for row in self.authority.dispatch(self.host_id,self.epoch):
+                    self.call('command',row)
+            return status
+
+    def loop(self):
+        try:
+            while not self.done.is_set():
+                self.sync()
+                self.wake.wait(.5)
+                self.wake.clear()
+        except Exception as e:
+            self.failure = e
+            self.done.set()
+
+    def submit(self,action_id,payload,source,revision):
+        order = self.authority.enqueue(action_id,payload,source=source,revision=revision)
+        self.wake.set()
+        return order
+
+    def drain(self,timeout=90):
+        with self.lock:
+            self.call('drain',{})
+            until = time.monotonic()+timeout
+            while time.monotonic()<until:
+                status = self.sync(True)
+                if status['parked'] and self.authority.status()['sequence']==status['sequence']:
+                    self.done.set()
+                    return status
+                time.sleep(.15)
+            raise TimeoutError('no consistent handoff boundary')
+
+    def eye(self,*,after,not_before,max_age):
+        """A retained preview is never usable as a new model observation."""
+        raw = self.call('eye',dict(after=after,notBefore=not_before,maxAge=max_age),raw=True)
+        if not raw:
+            return None
+        n = int.from_bytes(raw[:4],'big')
+        meta,image = json.loads(raw[4:4+n]),raw[4+n:]
+        if (meta['epoch']!=self.epoch or meta['host']!=self.host_id or meta['pending']
+                or meta['sha256']!=host.digest(image) or meta['capturedAt']<not_before
+                or not 0<=time.time()-meta['capturedAt']<=max_age
+                or not self.current() or not self.authority.admit(self.host_id,self.epoch,'eye',
+                                                meta['sequence'],meta['sequence'])):
+            raise Fenced('stale observation')
+        return meta,image
+
+
+@contextlib.contextmanager
+def local(config,epoch,browser_command=None):
+    with tempfile.TemporaryDirectory(prefix='room-local-') as tmp:
+        r = host.Room(Path(tmp),config,epoch)
+        service = host.HostServer(r,browser_command=browser_command)
+        worker = threading.Thread(target=service.run,daemon=True)
+        worker.start()
+        try:
+            yield 'http://127.0.0.1:%d'%r.port, r
+        finally:
+            r.stop.set()
+            worker.join(15)
+            if worker.is_alive():
+                raise Fenced('local process not stopped')
+
+
+class Director:
+    def __init__(self,authority,source,*,model=None,settings=None,files=None,root=ROOT):
+        self.authority,self.source,self.model = authority,source,model
+        self.settings,self.files,self.root = settings,files,root
+
+    @contextlib.contextmanager
+    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120):
+        """Use an isolated grant. No automatic promotion based on availability."""
+        a = self.authority
+        name = candidate.key if candidate else 'local'
+        config = dict(host_id=name,key=secrets.token_urlsafe(32),source=self.source,
+                      view_key=secrets.token_urlsafe(32),sense_key=secrets.token_urlsafe(32),
+                      mode='remote' if candidate else 'batch' if batch else 'local')
+        epoch = a.acquire(name,ttl=ttl)
+        channel = endpoint = room = None
+        threads = []
+        try:
+            with contextlib.ExitStack() as stack:
+                if candidate:
+                    endpoint = stack.enter_context(placement.launch(self.settings,candidate,
+                        source=self.root,files=self.files,port=20000+secrets.randbelow(30000),
+                        epoch=epoch,stdin=json.dumps(config).encode(),authority=a,
+                        expected_sha256=self.source))
+                    url = endpoint.url
+                else:
+                    url, room = stack.enter_context(local(config,epoch,browser_command))
+                    if batch and self.settings is not None:
+                        from textile_session_service import TextileSessions
+                        from textile_session_placement import Placement
+                        class IsolatedBatch(TextileSessions):
+                            def _placement(service):
+                                if service.placement is None:
+                                    catalog = self.settings.data/'vast-compute'/'textile-session-runtime'
+                                    release = json.loads((catalog/'release.json').read_text())
+                                    service.placement = Placement(self.settings, ROOT, catalog,
+                                        memory_bytes=release['memory_bytes'],pids=release['pids'],
+                                        timeout=release.get('transport_timeout_s'))
+                                return service.placement
+                        room.textile_sessions = IsolatedBatch(room.data, ROOT)
+                channel = Channel(url,config,epoch,a,endpoint)
+                try:
+                    channel.pulse(ttl)
+                    pulse = threading.Thread(target=channel.heartbeat,args=(ttl,),daemon=True)
+                    pulse.start()
+                    threads.append(pulse)
+                    head = a.restore(name,epoch)
+                    if self.model:
+                        data = Path(self.model).read_bytes()
+                        if host.unpack(head['snapshot'])['portrait']!=host.digest(data):
+                            raise Fenced('enrolled model changed')
+                        channel.call('model',data,verb='PUT',headers={'X-Model-Sha256':host.digest(data)},timeout=90)
+                    channel.call('start',head['snapshot'],timeout=90)
+                    until = time.monotonic()+timeout
+                    while time.monotonic()<until:
+                        if channel.failure:
+                            raise channel.failure
+                        state = channel.sync(True)
+                        if state['ready'] and state['device']:
+                            break
+                        time.sleep(.2)
+                    else:
+                        raise TimeoutError('no renderer proof')
+                    if candidate and not placement.hardware_verified(state['device'],endpoint.telemetry(),candidate.device):
+                        raise Fenced('unverified graphics path')
+                    sync = threading.Thread(target=channel.loop,daemon=True)
+                    threads.append(sync)
+                    sync.start()
+                    yield channel
+                    if channel.failure:
+                        raise channel.failure
+                    if not channel.done.is_set():
+                        channel.drain()
+                finally:
+                    channel.done.set()
+                    channel.wake.set()
+                    with contextlib.suppress(Exception):
+                        channel.call('stop',{},timeout=2)
+                    for thread in threads:
+                        thread.join(4)
+        finally:
+            # Only a stopped local tree or an authenticated remote reap receipt
+            # can shorten the grant. A partition must run out the old epoch.
+            if ((not candidate and (not room or (room.stop.is_set() and (not room.child or room.child.poll() is not None))))
+                    or (endpoint and endpoint.quiescent)):
+                with contextlib.suppress(Fenced):
+                    a.release(name,epoch)
+
+    def serve(self,consume,*,local_trial=None,trials=(),horizon_s=0):
+        """Run until consume returns. Recover on loss or scheduled preemption."""
+        target = placement.choose(local_trial,trials,horizon_s=horizon_s) if local_trial else None
+        if target:
+            try:
+                with self.run(target) as channel:
+                    return consume(channel)
+            except (Fenced,TimeoutError,RuntimeError,OSError,http.client.HTTPException):
+                pass
+        while self.authority.status()['active']:
+            time.sleep(.25)
+        with self.run() as channel:
+            return consume(channel)

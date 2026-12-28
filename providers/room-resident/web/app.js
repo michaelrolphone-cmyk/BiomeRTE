@@ -1,3 +1,4 @@
+import {executionRuntime} from './host_runtime.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
@@ -21,6 +22,7 @@ let gallery,fit,training;
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
 const presentation=source&&hash.get('presentation');
+const hosted=source&&hash.has('execution');
 const metrics=source?(globalThis.__roomPerformance={role:presentation?'observer':'simulation',updates:0,senses:0,draws:0,jpegs:0,phone:0,eyes:0,poses:0}):{};
 const role=source?'render':'owner';
 let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
@@ -31,7 +33,7 @@ async function api(path,opts={}){
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
-const remoteTextiles=source&&!presentation?new RemoteTextileDriver(
+const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
@@ -1907,7 +1909,7 @@ if(!source&&$('#workshop')){
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
 }
 async function nextState(){
-  s=await (await api('/api/state')).json();
+  s=await (await api(hosted?'/host/next':'/api/state')).json();
   if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
 }
 async function watchOwner(){
@@ -2129,7 +2131,9 @@ async function mount(){
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    void sensePassiveBody(s);
+    metrics.bodyMs=performance.now()-begin;
+    if(hosted)await sensePassiveBody(s);else void sensePassiveBody(s);
+    const materialStart=performance.now();
     const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
     let materialView=null;
@@ -2161,8 +2165,8 @@ async function mount(){
         if(!independent)observe(view);
       }
       if(!s.shutter&&!s.viewCapture){
-        if(now-lastPhone>=850)camera('phone',now,remotePending);
-        if(now-lastEye>=1800)camera('eyes',now,remotePending);
+        if(now-lastPhone>=850)camera('phone',now,hosted||remotePending);
+        if(now-lastEye>=1800)camera('eyes',now,hosted||remotePending);
       }
     }
     try{
@@ -2176,6 +2180,7 @@ async function mount(){
       remoteTextiles?.invalidate();if(changed||s!==owner)return false;
       throw e;
     }
+    metrics.materialMs=performance.now()-materialStart;
     metrics.materialClock=room.quiltPhysics.materialClock;
     metrics.quiltReportSeq=room.quiltPhysics.sequence;
     metrics.updates++;metrics.updateMs=performance.now()-begin;
@@ -2337,7 +2342,7 @@ async function mount(){
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
     if(which==='eyes'&&!materialPending)vision.observe(canvas,s);
-    const revision=s.roomRevision;
+    const revision=s.roomRevision,capturedFrame=s.execution?.frame,capturedAt=Date.now()/1000;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
     const materialFreshness={pending:!!materialPending,quiltSequence:room.quiltPhysics.sequence,shopSequence:room.textiles.shop?.seq??null,
@@ -2346,6 +2351,7 @@ async function mount(){
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
     metrics[which]++;
+    if(hosted){headers['X-Host-Frame']=String(capturedFrame);headers['X-Captured-At']=String(capturedAt);}
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }
   function observerPose(demand,aspect){
@@ -2379,7 +2385,11 @@ async function mount(){
     const revision=s.roomRevision,garment=renderedOutfit(s);
     const [w,h]=observerDimensions(demand.aspect);
     if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
+    const drawStart=performance.now();
     const view=draw(demand.lens,demand);
+    const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
+    const renderFrame=s.execution?.frame,hostFrame=!!s.execution;
+    metrics.drawMs=drawMs;
     metrics.draws++;metrics.width=w;metrics.height=h;
     const streaming=presentation&&rtc.push(canvas,demand,{revision,view,outfit:garment});
     const now=performance.now();
@@ -2391,9 +2401,12 @@ async function mount(){
       try{
         if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
             view&&(screenView!==view||!canShow()))return;
+        metrics.encodedMs=performance.now()-now;
         await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(4000),
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
+            ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
+              inputSequence:demand.inputSequence,renderFrame})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
@@ -2459,6 +2472,7 @@ async function mount(){
     try{await loadPortrait()}
     catch(e){
       console.error(e);
+      if(hosted){await api('/host/failure',{method:'POST',body:JSON.stringify({message:'Portrait load failed'})});return}
       if(source){setTimeout(()=>location.reload(),12000);return}
       return observeRoom();
     }
@@ -2485,6 +2499,7 @@ async function mount(){
     return;
   }
   if(presentation){displaySolved();return}
+  const execution=hosted?executionRuntime(api,renderer,metrics):null;
   const output=publisher();
   const activeCameras=new Set();
   function camera(name,now,materialPending=false){
@@ -2503,6 +2518,10 @@ async function mount(){
     const start=performance.now();
     try{
       await nextState();if(await dress()===false)return;
+      if(execution){
+        if(s.execution.parked){await wait(100);continue}
+        if(s.execution.restore){await execution.prepare(room,body,s);drawn=s;continue}
+      }
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
@@ -2525,7 +2544,12 @@ async function mount(){
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
       if(changed||start-lastEye>1800)camera('eyes',start);
       if(!independent&&d)observe(d);
-      void sense(start);void senseQuilt();void senseTextiles();
+      if(execution){
+        // Drain native receipts on loopback only. Do not allow a later
+        // snapshot to overtake the receipt for its own accepted prefix.
+        await Promise.all([sense(start),senseQuilt(),senseTextiles()]);
+        await execution.complete(room,body,s);
+      }else{void sense(start);void senseQuilt();void senseTextiles();}
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
         saving=s.viewCapture.id;
@@ -2533,6 +2557,7 @@ async function mount(){
       }else if(!s.viewCapture)saving=null;
     }catch(e){
       replay.release();clearScreen();
+      if(execution){await execution.failure(e);return}
       console.warn(e);await wait(500);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
