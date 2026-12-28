@@ -260,3 +260,21 @@ test('observer cutaway hides only actual obstructions and restores every scene f
   assert.throws(()=>observerCutaway(room,{root,eyes},camera,()=>{throw Error('paint failed')}),/paint failed/);
   assert.equal(front.visible,true);assert.equal(furniture.visible,true);
 });
+
+test('pending physics keeps a safe old room shot with picks suspended only until the stall ends',async()=>{
+  const p=player();
+  p.ctx.s.physicalWork={pending:true};
+  await p.feed('jpg');p.expire();
+  assert.equal(p.img.hidden,false);
+  assert.equal(p.gaps.length,1);
+  assert.match(p.status.textContent,/Last accepted frame/);
+  p.ctx.s.physicalWork.pending=false;p.expire();
+  assert.equal(p.img.hidden,true);
+});
+test('a pending operation cannot extend screen exposure or keep the wrong camera',async()=>{
+  const p=player();p.ctx.s.physicalWork={pending:true};
+  await p.feed('jpg','cam','v1');p.expire();
+  assert.equal(p.img.hidden,true);
+  await p.feed('jpg');p.camera.onclick();
+  assert.equal(p.img.hidden,true);
+});

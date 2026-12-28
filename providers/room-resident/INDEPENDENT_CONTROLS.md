@@ -1,6 +1,6 @@
 # Independent Room controls during physical work
 
-PR [#362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) includes the common implementation at `a6aac04` and the retained wardrobe runtime at its second parent `5440304`. The later attention runtime `0978e3a` already includes `5440304`.
+PR [#362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) includes the common implementation at `a6aac04` and the retained wardrobe runtime at its second parent `5440304`. The later attention runtime `c451c3b` already includes `5440304`. Its follow-up `0304d9a` rechecks a screen-free stalled view each second and displays queued capture progress.
 
 ## What blocked interaction
 
@@ -40,11 +40,13 @@ PYTHONPATH=.:tests:android python3 -m unittest test_independent_cognition test_r
 node --test tests/{observer,observer-scene,retained-presentation,physical-scheduling,wardrobe-scheduling}.test.mjs
 ```
 
-The focused campaign passed 405 Python tests at `a6aac04`. After the next attention changes at `87e2520`, 110 JavaScript tests passed and the optional enrolled presentation case skipped. Additional checks outside those counts exposed existing support-foot and generated-quilt fixture failures on the earlier baseline. Two optional WebRTC checks could not establish ICE in the Linux sandbox on either revision. JPEG delivery is measured separately.
+After integration with the capture changes, 405 focused Python checks and four capture tests passed. The subsequent deadline change passed all five stream tests again. With attention changes through `02684a0`, 136 JavaScript tests passed and the optional enrolled presentation case skipped. The retained-runtime application passed its separate 18 camera and notice tests. Additional checks outside those counts exposed existing support-foot and generated-quilt fixture failures on the earlier baseline. Two optional WebRTC checks could not establish ICE in the Linux sandbox on either revision. JPEG delivery is measured separately.
 
 ## Activation and verification
 
-For the retained installation, compare against the exact installed files before deploying the delta from `8a65266` to `5440304`. Preserve any later native, capture and attention changes, including the installed renderer progress journal. Do not overlay the whole-host tree onto the durable wardrobe deployment. The integration owner should take a single checkpointed boundary, verify the same action, accepted elapsed time, quilt sequence, body and wardrobe marker, handset ownership and goal revision, and retain pending delivery records. A warm browser scene and new material acceptance require separate observations.
+At 21:34 UTC the Mac service was unpaused, holding its phone, with a pending fabric grasp. Installed source was a mixture. The server and application matched `a6e296a`, while the brain, resident Nova and observer module matched `b8e1357`. The world and LAN files differed from both. Comparing only the Git branch name would miss that distinction.
+
+For the retained installation, verify installed files against the delta from `8a65266` to `5440304`, then incorporate the later deadline adjustment on top of the attention changes. When upgrading the older byte-image path, verify the imports for `inference_observations.py`, `execution_observations.py` and `observation_transport.py` together. The local fallback in `inference_observations.eye` continues to read the existing service camera. Merge world and LAN hunks against the actual installation. Preserve any later native, capture and attention changes, including the installed renderer progress journal. Do not overlay the whole-host tree onto the durable wardrobe deployment. The integration owner should take a single checkpointed boundary, verify the same action, accepted elapsed time, quilt sequence, body and wardrobe marker, handset ownership and goal revision, and retain pending delivery records. A warm browser scene and new material acceptance require separate observations.
 
 On the Mac, `python3 benchmarks/room_concurrent_live.py` uses the local owner credential, an independent viewer and a read-only database connection. It discards transcript and screen bodies. Match the returned camera pose, inspect accepted timestamps and check for a still-pending physical operation across the run. HTTP 200 alone cannot prove new motion, actual Android input or a resident reply.
 
