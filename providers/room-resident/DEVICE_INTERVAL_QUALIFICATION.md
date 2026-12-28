@@ -2,7 +2,7 @@
 
 **Release decision — retain the exact CPU solver for the resident.** CUDA executed accepted sewn-chart intervals on the existing 2080 Ti. There is no qualified full-room GPU release. The production kernel, renderer placement and resident data were left alone. This report supersedes the scope of the earlier [device shell experiments](TEXTILE_DEVICE_SOLVER.md) and distinguishes them from the current session path.
 
-The last measured solver at `fb143c09` took **2.093 s on CUDA versus 3.959 s on CPU** for 41.667 ms of matched neutral cloth motion. The two protected 20,000-face runs gave 1.89× and 2.27× speedups. They neither demonstrate real-time performance nor measure the dressed resident. The sampled grip used five real CUDA intervals and agreed with the checked CPU values exactly. The later release validator and cold dressing changes have no full-host GPU qualification.
+The last measured solver at `fb143c09` took **2.093 s on CUDA versus 3.959 s on CPU** for 41.667 ms of matched neutral cloth motion. The two protected 20,000-face runs gave 1.89× and 2.27× speedups. They neither demonstrate real-time performance nor measure the dressed resident. The sampled grip used five real CUDA intervals and agreed with the checked CPU values exactly. The [final enrolled M2 replay](#final-paired-replay-on-m2) matched dense positions and grip receipts after rollback, but every accepted interval used the full garment and both arms retained positive clearance deficits. The later release validator and cold dressing changes have no full-host GPU qualification.
 
 ## Baseline and hardware
 
@@ -61,6 +61,8 @@ The [guarded 20,000-face trial at `b8e13571`](benchmarks/results/textile-device-
 
 The [guarded 20,000-face trial at `fb143c09`](benchmarks/results/textile-device-interval-20261227/cuda-interval-fb143c09.json) accepted 41.667 ms of physics in 3,959.09 ms on the CPU and 2,092.84 ms on CUDA. Throughput rose from 0.010524 to 0.019909 simulated seconds per wall second (1.89×). All ten CUDA intervals committed with zero fallback or rollback. All checked grip fields matched. Sliding force differed by at most 1.32e-11 N. The maximum previous-position difference was 1.39e-17 m and the kinetic energy difference 9.81e-25 J. The worker boundary took 1,537.60 ms, including 831.76 ms of first use, 464.47 ms of kernel events and 241.37 ms of combined protocol, synchronization and transfer overhead. Node CPU time fell from 5,988.41 to 2,293.22 ms. Peak sampled device use was 248 MiB with 25% peak sampled utilization. Total trial time including both arms, admission and cleanup was 11.886 s.
 
+On `fb143c09`, the two CPU controls spent 2,101.04 ms in assembly (including 900.56 ms of line search), 1,204.10 ms in contacts (including 1,104.74 ms self-contact), 54.07 ms updating history and 306.83 ms on energy checks. The CUDA arms still spent 303.31 ms on host energy checks. The local protocol carried 19,858,616 bytes in and 10,513,432 bytes out. Averaging the eight warm CUDA intervals gives 106.69 ms per 4.167 ms interval, 25.6× the real-time budget even without first upload. The sample size is too small for a meaningful tail-latency estimate.
+
 A separate [portable 20,000-face profile](benchmarks/results/textile-device-interval-20261227/portable-20k.json) measures the JavaScript control on Linux. Five grip/release intervals spent 486.46 ms in nonlinear assembly including 136.03 ms in face gradients, 145.20 ms in hinge gradients and 176.63 ms across 30 objective trials. Contacts took 490.78 ms including 476.66 ms of self-contact. The energy check took 71.34 ms and constitutive history updates 17.62 ms. Sliding support took 61 line evaluations for 30 accepted lines and 448.22 ms of line search. Nested counters overlap. This profile has zero CUDA intervals.
 
 ## State integrity
@@ -106,7 +108,25 @@ The [post-protection Mac control](benchmarks/results/textile-device-interval-202
 
 The two resolutions had been prepared independently. Starting at `b01d69a0`, initial reduction uses the one clearance-checked full garment, its previous positions and its exact sewn material addresses. Both the reduced and reconstructed surfaces still undergo independent clearance checks. A first-interval strain failure retries on that original full state without reinterpolation. Later accepted adaptive history still follows the local refinement procedure. The initial-contact regression perturbs a speculative chart and verifies byte-identical restoration of the prepared positions.
 
-The variational admission code at `45b7d551` requires the [owner comparison record](TEXTILE_REMOTE_SESSION.md) to cover every committed interval at matched simulated time. It rejects signed deficits even if the CPU showed the same defect, uncertain swept checks, and discrepancies in reconstructed positions, material addresses or tactile receipts. A regression checks missing fields, unequal simulation durations, incomplete verification, seven positive deficits and a Boolean mistakenly used as an integer count. Neither enrolled control above is sufficient for promotion.
+### Final paired replay on M2
+
+The [common-loft CPU replay](benchmarks/results/textile-device-interval-20261227/enrolled-common-loft.json) at `b01d69a0` ran each arm from the same private inputs at the same dense face address with independent output paths. Full-arm elapsed times were 54.899 s dense and 82.662 s adaptive, including preparation, inspection and output. The table gives reported solve time alone.
+
+| Stage | Dense requested, ms | Adaptive requested, ms |
+|---|---:|---:|
+| First standing solve | 3,277.51 | 13,908.34 |
+| Second standing solve | 4,093.55 | 5,931.45 |
+| First loaded solve | 4,361.55 | 2,384.35 |
+| Second loaded solve | 4,158.73 | 2,911.03 |
+| Release | 3,929.98 | 2,617.97 |
+
+After both standing solves, each of the two opposed-probe translations and the release, the maximum Euclidean difference between corresponding dense vertex positions was exactly 0 m in all four comparisons. Each loaded and released report had identical checked work, grip force, slip, capacities, touch nodes and clearance counts. Three handles acted on four shorts nodes, totaling 0.000621280 N at second load. All handles and touches cleared on release.
+
+The shorts produced 581, 427, 25, 15 and 15 positive thickness witnesses during initial reduction. The unchanged count triggered full resolution. Active contact also restored the top before the first accepted interval. Both arms therefore used **42,096 physical triangles** at every accepted boundary. The adaptive attempt was slower overall even though it eliminated the independent-loft discrepancy. These sequential timings do not establish a speedup.
+
+Both arms still had seven positive body and two cloth deficits at second load. Both released with 20 body deficits (maximum 0.000038910 mm) and four cloth deficits (maximum 0.00000005665 mm). The work test reported zero unresolved energy in both arms. Their matching geometry and work do not qualify those states. The comparison does not establish complete swept clearance, voluntary native grasping, GPU execution or continuation through the cold enrolled host transfer.
+
+The variational admission code at `45b7d551` requires the [owner comparison record](TEXTILE_REMOTE_SESSION.md) to cover every committed interval at matched simulated time. It rejects signed deficits even if the CPU showed the same defect, uncertain swept checks, and discrepancies in reconstructed positions, material addresses or tactile receipts. A regression checks missing fields, unequal simulation durations, incomplete verification, seven positive deficits and a Boolean mistakenly used as an integer count. None of the enrolled runs qualifies for promotion.
 
 ## Reproduction and remaining work
 
