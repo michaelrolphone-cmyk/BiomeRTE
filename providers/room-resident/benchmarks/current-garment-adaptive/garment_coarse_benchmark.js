@@ -82,6 +82,13 @@ export function denseBinding(origin,reduced,mesh,material){
    }
    return added;
  }
+ function supportAt(id){
+   for(const [panel,{binding}] of reduced.charts){
+     const d=denseNodes.get(panel),a=coarseNodes.get(panel);
+     for(const [i,r] of binding.bindings)if(d.get(i)===id)return r.f.map((v,k)=>[a.get(v),r.weights[k]]);
+   }
+   throw RangeError('No native material address for dense vertex');
+ }
  const exact=update();
- return {dense,update,protect,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+ return {dense,update,protect,supportAt,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
 }

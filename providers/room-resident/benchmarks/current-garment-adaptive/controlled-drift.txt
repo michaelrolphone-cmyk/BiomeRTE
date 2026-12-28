@@ -1,0 +1,20 @@
+controlled-.125 0 patch displacement mm 1.008298 along requested mm 0.999932 relative lag mm 6.8e-05 capacity N 0.02689093169935253
+   tops full-reference dense drift rms/p95/max mm 0.321456 0.722643 1.140834
+   fittedLime full-reference dense drift rms/p95/max mm 0.574666 1.161086 2.482431
+controlled-.125 1 patch displacement mm 2.015532 along requested mm 2.011014 relative lag mm -0.011014 capacity N 0.010277992585873193
+   tops full-reference dense drift rms/p95/max mm 0.347289 0.78166 1.291636
+   fittedLime full-reference dense drift rms/p95/max mm 0.754201 1.507077 3.074933
+controlled-.25 0 patch displacement mm 1.008334 along requested mm 0.999964 relative lag mm 3.6e-05 capacity N 0.026890931699392454
+   tops full-reference dense drift rms/p95/max mm 0.294657 0.676493 1.111404
+   fittedLime full-reference dense drift rms/p95/max mm 0.492466 1.028794 2.552937
+controlled-.25 1 patch displacement mm 2.005488 along requested mm 2.00152 relative lag mm -0.00152 capacity N 0.004054912295964992
+   tops full-reference dense drift rms/p95/max mm 0.316285 0.724031 1.148685
+   fittedLime full-reference dense drift rms/p95/max mm 0.649532 1.353237 3.38621
+controlled-.5 0 patch displacement mm 1.008415 along requested mm 1.0 relative lag mm -0.0 capacity N 0.026956799999997817
+   tops full-reference dense drift rms/p95/max mm 0.200243 0.478057 1.0472
+   fittedLime full-reference dense drift rms/p95/max mm 0.340425 0.761325 2.13762
+controlled-.5 1 patch displacement mm 2.004233 along requested mm 2.000061 relative lag mm -6.1e-05 capacity N 0.0019103198478267465
+   tops full-reference dense drift rms/p95/max mm 0.21305 0.50736 1.0689
+   fittedLime full-reference dense drift rms/p95/max mm 0.437697 0.988768 2.766148
+controlled-1 0 patch displacement mm 1.008415 along requested mm 1.0 relative lag mm 0.0 capacity N 0.02695679999999746
+controlled-1 1 patch displacement mm 2.004236 along requested mm 2.00006 relative lag mm -6e-05 capacity N 0.0017508327963523126

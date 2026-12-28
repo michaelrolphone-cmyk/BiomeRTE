@@ -81,14 +81,27 @@
        contact.live.set(a.group.id,{p:a.group.p,seen:contact.clock});
      }
    }
-@@ -364,6 +397,13 @@
+@@ -349,6 +382,7 @@
+         throw error;
+       }
+       report.solveMs=performance.now()-solve;
++      report.benchmarkHandleReceipts=handles.map(h=>({id:h.id,capacityN:h.capacityN,forceEstimateN:h.forceEstimateN,slipM:h.slipM}));
+       report.profile=profile;
+       for(const {m,group} of built.articles){
+         for(const side of ['L','R']){
+@@ -364,6 +398,18 @@
        version++;publish();
        report.elapsedMs=performance.now()-start;
        report.rejected=false;report.accepted=true;
 +      const startAudit=performance.now(),dense=built.articles.map(a=>{if(a.binding){a.binding.update();return a.binding.dense;}return a.m;});
 +      report.benchmarkDenseAudit=auditOutfit(dense,dense.flatMap(m=>m.links),skin);
-+      report.benchmarkDenseThickness=dense.map(m=>({id:m.id,body:kinematicSurfaceContacts([m],constraints,surface,dt,{collectOnly:true}).witnesses.filter(w=>w.depth>0).length,
-+        cloth:softContacts([m],constraints,dt,null,{},null,true).witnesses.filter(w=>w.depth>0).length}));
++      const witnessSummary=rows=>({count:rows.filter(w=>w.depth>0).length,maxMm:1000*Math.max(0,...rows.map(w=>w.depth))});
++      report.benchmarkDenseThickness=dense.map(m=>{
++        const swept={body:witnessSummary(kinematicSurfaceContacts([m],constraints,surface,dt,{collectOnly:true}).witnesses),cloth:witnessSummary(softContacts([m],constraints,dt,null,{},null,true).witnesses)};
++        const endpoint={...m,prev:m.p.map(q=>q.clone())},skinEndpoint={...surface,prev:surface.p.map(q=>q.clone()),sweepRevision:{}};
++        const stationary={body:witnessSummary(kinematicSurfaceContacts([endpoint],constraints,skinEndpoint,dt,{collectOnly:true}).witnesses),cloth:witnessSummary(softContacts([endpoint],constraints,dt,null,{},null,true).witnesses)};
++        return {id:m.id,swept,stationary};
++      });
 +      report.benchmarkDenseMs=performance.now()-startAudit;
 +      report.benchmarkDenseReadings=physicalReadings(dense);
 +      report.benchmarkReduction=built.articles.map(a=>a.binding?.evidence??null);
