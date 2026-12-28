@@ -1,7 +1,8 @@
 import {localTextileOptions} from './textile_remote_client.js';
 import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
 import * as T from 'three';
-import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
+import {PhysicalIslandSleep,islandBounds,supportedIsland} from './physical_sleep.js';
+import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules,describeCollider,fingerCapsules} from './room_fabric.js';
 import {sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
 import {roomTextileSteps,recordRoomFull} from './room_textile_lod.js';
 import {roomAttention} from './physical_attention.js';
@@ -171,10 +172,12 @@ export function sceneSolver(pose,shouldYield,transport,attention=()=>pose?.physi
  return shouldYield?solve:(...args)=>immediate(solve(...args));
 }
 
-export function textileController(root,catalog,items){
+export function textileController(root,catalog,items,sleepConfig={}){
+ const island=new PhysicalIslandSleep({quietSeconds:45*H,...sleepConfig});let restoreSleep=null;
  const layer=new T.Group();layer.name='Workroom';const views=new Map();
  let previousStamp,previousJoints,shop,last,carry=0,dirty=false,rest=0,signature='',lastSent=0,pointer=null,previousAuthority=false;
  let packetFrame,packetRevision,packetEpoch;
+ const durable=()=>({...shop.snapshot(),...(island.certificate()?{sleepState:{...island.certificate(),checkpoint:{seq:shop.seq}}}: {})});
  function render(){
    const present=new Set();
    function item(row,create,stamp=''){
@@ -216,7 +219,8 @@ export function textileController(root,catalog,items){
    layer.updateWorldMatrix(true,true);
  }
  return {
-   layer,awake:()=>!!shop&&(rest<45||!!pointer||!!Object.keys(shop.holds).length),
+   layer,awake:()=>!!shop&&(!island.sleeping||!!pointer||!!Object.keys(shop.holds).length),
+   sleepStatus:()=>({sleeping:island.sleeping,quietSeconds:island.elapsed,reason:island.reason,measurement:island.measurement??null}),
    get shop(){return shop;},
    checkpoint(mesh){
      let record=null;
@@ -230,7 +234,7 @@ export function textileController(root,catalog,items){
          .map(m=>[m.id,anchorGoals.get(m.anchor)]),pieces:meshes.map(m=>({...m})),shells:meshes.map(mesh)};
      }
      return {shop:record,previousStamp,previousJoints,last,carry,dirty,rest,signature,previousAuthority,
-       lastSent:Number.isFinite(lastSent)?lastSent:null,pointer,packetFrame,packetRevision,packetEpoch};
+       lastSent:Number.isFinite(lastSent)?lastSent:null,pointer,packetFrame,packetRevision,packetEpoch,sleepState:island.checkpoint()};
    },
    restoreCheckpoint(row,installMesh,shift,reportShift=shift){
      let next=null;
@@ -247,7 +251,7 @@ export function textileController(root,catalog,items){
        }));
      }
      this.invalidate();
-     shop=next;
+     shop=next;if(row.sleepState)island.restoreCheckpoint(row.sleepState);
      ({previousStamp,previousJoints,last,carry,dirty,rest,signature,pointer,packetFrame,packetRevision,packetEpoch}=row);
      previousAuthority=row.previousAuthority??!!previousStamp;
      if(previousStamp)previousStamp.wall+=shift;
@@ -260,12 +264,12 @@ export function textileController(root,catalog,items){
    invalidate(){
      for(const o of views.values())release(o);
      views.clear();shop=previousStamp=previousJoints=pointer=last=null;
-     dirty=false;carry=rest=0;lastSent=-Infinity;signature='';previousAuthority=false;
+     dirty=false;carry=rest=0;island.invalidate();restoreSleep=null;lastSent=-Infinity;signature='';previousAuthority=false;
    },
    input(command,camera,scene){
      if(!shop)return false;
      const {phase,x,y,id}=command;
-     if(phase==='end'&&pointer?.id===id){pointer=null;shop.viewer=null;rest=0;return true;}
+     if(phase==='end'&&pointer?.id===id){pointer=null;shop.viewer=null;island.reset('released viewer');rest=0;return true;}
      if(!Number.isFinite(x)||!Number.isFinite(y))return false;
      const ray=new T.Raycaster();ray.setFromCamera({x,y},camera);
      if(phase==='start'){
@@ -279,28 +283,25 @@ export function textileController(root,catalog,items){
      }else if(phase==='move'&&pointer?.id===id){
        const q=ray.ray.intersectPlane(pointer.plane,V());if(q)shop.viewer.goal.copy(q).add(pointer.offset);
      }else return false;
-     rest=0;return true;
+     island.reset('viewer interaction');rest=0;return true;
    },
    update(...args){return immediate(this.updateSteps(...args));},
    *updateSteps(state,rig,authority,wall=performance.now()/1000,withSheet,shouldYield,transport){
      const begin=performance.now();
      this.elapsedMs=0;this.profile=null;
      const saved=state.textiles;
-     if(!saved){previousAuthority=false;if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
+     if(!saved){previousAuthority=false;island.invalidate();restoreSleep=null;if(shop){for(const o of views.values())release(o);views.clear();layer.removeFromParent();shop=null;}return;}
      if(!layer.parent)root.add(layer);
      if(!shop||shop.epoch!==saved.epoch||!authority&&saved.seq!==shop.seq||authority&&saved.seq>shop.seq){
-       shop=new Workshop(saved);previousStamp=previousJoints=null;pointer=null;rest=0;carry=H;last=wall;dirty=false;render();
+       shop=new Workshop(saved);previousStamp=previousJoints=null;pointer=null;island.invalidate();restoreSleep=saved.sleepState?.checkpoint?.seq===saved.seq?saved.sleepState:null;rest=0;carry=H;last=wall;dirty=false;render();
      }
      if(!authority){previousAuthority=false;previousStamp=previousJoints=null;shop.lastPads=null;dirty=false;return;}
      if(!previousAuthority){last=wall;carry=H;previousAuthority=true;}
      const cmd=state.textileOperation,pose=rig?.()||{};pose.yaw=state.yaw||0;
      const stamp=poseStamp(state,wall,authority),reset=sweepBreak(previousStamp,stamp);
-     if(reset&&reset!=='clock-gap')rest=0;
-     const sig=JSON.stringify([pose.joints,pose.pads,state.objects,state.outfit,state.quiltSurface?.seq]);
-     if(sig!==signature||cmd||pointer||Object.keys(shop.holds).length)rest=0;signature=sig;
+     if(reset&&reset!=='clock-gap'){island.reset(reset);rest=0;}
      carry+=Math.max(0,Math.min(CATCH_UP,wall-last));last=wall;
-     if(rest>=45){carry=0;return;}
-     if(carry<H)return;
+
      if(reset){
        if(reset==='reposition'){
          shop.repositionWorn(previousStamp,stamp);
@@ -321,6 +322,27 @@ export function textileController(root,catalog,items){
        const cover=garmentSurface(add=>{for(let i=0;i<quilt.length;i+=3)add(quilt[i]/1000,quilt[i+1]/1000,quilt[i+2]/1000);});
        cover.id='quilt';shapes.push(cover);
      }
+     const bounds=islandBounds(shop.meshes,shop.tools),observedShapes=shapes.concat(fingerCapsules(pose.pads,shop.lastPads));
+     const worn=pose.textileSurfaces?.();
+     const cross=!!worn?.meshes?.length&&islandBounds(worn.meshes).intersectsBox(bounds);
+     const quiltMesh=withSheet?.mesh?.(),quiltAwake=withSheet?.awake?.();
+     const quiltNear=!!quiltMesh&&islandBounds([quiltMesh]).intersectsBox(bounds);
+     // Coupled islands cannot sleep independently while the adjacent
+     // material is being driven. Without a current quilt mesh, the existing
+     // shared solve remains conservative until its first authoritative view.
+     const active=!!(cmd||pointer||shop.viewer||Object.keys(shop.holds).length||
+       shop.meshes.some(m=>m.anchor&&m.fit?.anchoring!==false)||shop.tools.some(t=>t.feedLeft>0)||
+       shop.seams.some(s=>s.kind==='clip')||cross||withSheet&&(!quiltMesh||quiltNear&&quiltAwake));
+     island.environment(bounds,observedShapes,describeCollider,[
+       shop.meshes.map(m=>[m.id,m.revision??0,m.material?.name,m.faces.length]),
+       shop.seams,shop.tools.map(t=>[t.id,t.kind,t.size,t.bottom]),quiltNear?state.quiltSurface?.seq:null]);
+     if(active){island.reset('active physical dependency');restoreSleep=null;}
+     if(restoreSleep){if(!active&&island.restore(restoreSleep))shop.observation=structuredClone(saved.observation??{});restoreSleep=null;}
+     if(island.sleeping&&!active){
+       previousStamp=stamp;previousJoints=pose.joints&&structuredClone(pose.joints);shop.lastPads=pose.pads&&structuredClone(pose.pads);
+       carry=0;return;
+     }
+     if(carry<H)return;
      const solveStart=performance.now(),count=Math.floor(carry/H);let steps=0;
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
@@ -364,6 +386,7 @@ export function textileController(root,catalog,items){
      // concentrates all of the motion at one end of the sweep.
      function* tick(sheet=[],extra=[],sheetReset){
        steps++;
+       const sampleBefore=island.before(shop.meshes,shop.tools);
        let result;
        function* together(panels,colliders,seams,handles,options){
          const live={meshes:panels.concat(sheet),shapes:colliders,seams,handles:handles.concat(extra),options:{...options,sweepBreak:reset||sheetReset}};
@@ -385,7 +408,11 @@ export function textileController(root,catalog,items){
          stats.rejected=(stats.rejected||0)+Number(!ok);
          stats.checked=(stats.checked||0)+Number(!!report.checked);
        }
-       if(retainedRigReaction(result?.rigContact))checkpointSafe=false;
+       const reaction=retainedRigReaction(result?.rigContact);
+       if(reaction)checkpointSafe=false;
+       const supported=supportedIsland(shop.meshes,shop.tools,shop.seams);
+       island.observe(sampleBefore,shop.meshes,{tools:shop.tools,dt:H,supported,active:active||reaction||sheet.length>0,
+         report:ok?(shop.observation.integration??{checked:!shop.meshes.length}):{accepted:false}});
        if(!ok){carry=0;failed=true;checkpointSafe=false;}
        return result??shop.observation.integration;
      }
@@ -407,7 +434,7 @@ export function textileController(root,catalog,items){
        // The sheet can advance locally beyond the shared prefix. Capture
        // its real clock only after the corresponding workshop tick commits
        // or rolls back, then acknowledge that prefix once on loopback.
-       combine.checkpoint=()=>({safe:checkpointSafe,workshop:checkpointSafe&&shop.seq>saved.seq?{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:shop.snapshot()}:null});
+       combine.checkpoint=()=>({safe:checkpointSafe,workshop:checkpointSafe&&shop.seq>saved.seq?{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:durable()}:null});
        combine.quiltBoundary=clock=>{
          if(applied)prefixClock={...clock};
          applied=false;
@@ -418,18 +445,14 @@ export function textileController(root,catalog,items){
      if(!prepared&&steps<count)yield* prepare();
      while(steps<count&&!failed){
        yield* tick();
-       if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material',checkpoint:checkpointSafe?{workshop:{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:shop.snapshot()}}:null};
+       if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material',checkpoint:checkpointSafe?{workshop:{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:durable()}}:null};
      }
      shop.profile=undefined;
      previousStamp=failed?null:stamp;
      previousJoints=!failed&&pose.joints&&structuredClone(pose.joints);
      packetFrame=pose.physicalFrame;packetRevision=state.roomRevision;packetEpoch=state.physicalEpoch;
      const syncStart=performance.now();
-     // Sleep only below numerical noise on supported pieces. No velocity
-     // edits. A prescribed motion or active relaxation always wakes the solve.
-     const moving=shop.meshes.some(m=>!Object.keys(m.contacts||{}).length||
-       m.p.some((p,i)=>p.distanceToSquared(m.prev[i])>1e-18))||shop.tools.some(t=>Math.abs(t.vy)>.001);
-     rest=moving||cmd||pointer||pose.garmentSurface||shop.seams.length||Object.keys(shop.holds).length?0:rest+steps;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
+     rest=island.sleeping?45:0;dirty=true;render();const finish=performance.now();this.elapsedMs=finish-begin;
      this.profile={pose:shapeStart-begin,shapes:solveStart-shapeStart,solve:syncStart-solveStart,sync:finish-syncStart,steps,...stats};
    },
    pending(state,now=performance.now()){
@@ -437,7 +460,7 @@ export function textileController(root,catalog,items){
         packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
      if(!state.execution?.save&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
-     return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:shop.snapshot(),settled:rest>=45};
+     return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:durable(),settled:island.sleeping};
    },
    ack(epoch,seq){if(shop?.epoch===epoch&&shop.seq===seq)dirty=false;}
  };

@@ -243,6 +243,18 @@ def acquisition(s,q,cmd):
     return None
 
 
+def valid_sleep_state(value):
+    if not isinstance(value,dict) or set(value)!={'version','environment','profile','quietSeconds','checkpoint'} or value['version']!=1:
+        return False
+    criteria={'quietSeconds','driftM','peakOuterSpeedMps','rmsOuterSpeedMps','bulkVelocityMps','historyDrift','peakOuterThickness','rmsOuterThickness','windowPeakThickness','windowRmsThickness'}
+    profile=value['profile'];checkpoint=value['checkpoint']
+    if not isinstance(checkpoint,dict) or set(checkpoint) not in ({'seq'},{'seq','acceptedSteps'}) or any(type(n)!=int or n<0 for n in checkpoint.values()):return False
+    return (isinstance(value['environment'],str) and isinstance(profile,dict) and set(profile)==criteria
+        and all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in profile.values())
+        and type(value['quietSeconds']) in (int,float) and math.isfinite(value['quietSeconds'])
+        and value['quietSeconds']>=profile['quietSeconds'])
+
+
 def receive(world,data,*,checkpoint_only=False):
     s=world.s;a=s.get('activity') or {};q=data
     if not isinstance(q,dict) or not s.get('silk') or q.get('revision')!=s.get('roomRevision') or q.get('operationId')!=a.get('id',''):return False
@@ -260,6 +272,11 @@ def receive(world,data,*,checkpoint_only=False):
     if 'mechanics' in q and not valid_mechanics(q['mechanics']):return False
     if 'gripOffset' in q and (not q.get('grip') or not numbers(q['gripOffset'],3) or math.hypot(*q['gripOffset'])>.06500001):return False
     if 'grip' not in q or any(k in q and type(q[k])!=bool for k in ('viewerHolding','settled')):return False
+    if 'sleepState' in q and (not valid_sleep_state(q['sleepState']) or not q.get('settled')
+        or q.get('grip') or q.get('viewerHolding') or not q.get('dynamics')
+        or not isinstance(q.get('materialClock'),dict)
+        or q['sleepState']['checkpoint']!={'seq':q['seq'],'acceptedSteps':q['materialClock'].get('acceptedSteps')}
+        or not q.get('mechanics',{}).get('checked') or q.get('mechanics',{}).get('accepted') is not True):return False
     grip=q.get('grip')
     if grip is not None and (not isinstance(grip,dict) or grip.get('hand') not in ('left','right') or not numbers(grip.get('uv'),2) or any(v<0 or v>1 for v in grip['uv'])):return False
     if q.get('hand') is not None and not numbers(q['hand'],3):return False
@@ -268,7 +285,7 @@ def receive(world,data,*,checkpoint_only=False):
     # durable material boundary once (as workshop does). Never re-advance
     # geometry or let a delayed altered packet claim a grip/outcome.
     fields=('cols','rows','positions','previous','contacts','revision','operationId','seq','grip',
-            'dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch')
+            'dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch','sleepState')
     promote=(not checkpoint_only and marker.get('quiltSeq')==q['seq'] and
        marker.get('revision')==s.get('roomRevision') and marker.get('actionId')==a.get('id','') and
        marker.get('physicalEpoch')==s.get('physicalEpoch') and all(q.get(k)==old.get(k) for k in fields) and
@@ -298,7 +315,7 @@ def receive(world,data,*,checkpoint_only=False):
             out=problem
     # Only copy the validated schema, never arbitrary renderer fields into state.
     s['quiltSurface']={k:deepcopy(q[k]) for k in ('cols','rows','positions','previous','contacts','revision','operationId','seq','grip')}
-    for k in ('dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch'):
+    for k in ('dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch','sleepState'):
         if k in q:s['quiltSurface'][k]=deepcopy(q[k])
     arms=q.get('armGeometry')
     if isinstance(arms,dict):
