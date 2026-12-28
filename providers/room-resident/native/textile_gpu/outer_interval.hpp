@@ -203,6 +203,16 @@ struct NativeOuter {
      rewind();report.iterationRetries++;extra=trial(dt,2*h.passes,start,from,to);haveExtra=true;
      if(extra.gain<=tolerance)best=extra;
    }
+   // Temporal refinement is exhausted, not spatial convergence. Keep
+   // the same physical horizon and measured work test; try the existing
+   // spatial retry choices from the exact leaf checkpoint.
+   if(prefer&&level==maxDepth&&best.gain>tolerance){
+     for(U factor=2;factor<=4;factor*=2){
+       rewind();report.iterationRetries++;Trial candidate=trial(dt,factor*h.passes,start,from,to);
+       bool chosen=candidate.gain<best.gain;if(chosen)best=candidate;
+       if(best.gain<=tolerance||factor==4){if(!chosen&&isFinite(best.gain)){rewind();best=trial(dt,best.passes,start,from,to);}break;}
+     }
+   }
    U substeps=report.substeps,maxSweeps=report.maxSweeps;double saved=unresolved,priorWork=report.workBound,priorCapsule=report.capsuleWork,priorHandle=report.handleWork;
    if(best.gain>tolerance&&(level<maxDepth||best.gain>fabs(start)+best.work)){
      rewind();double middle=(from+to)/2;
