@@ -1,3 +1,5 @@
+Latest [device interval qualification](DEVICE_INTERVAL_QUALIFICATION.md) covers the session adapter, real CUDA trials, still unsupported coupled scenes and release decision. The sections below are historical milestones.
+
 # Device-resident physical solver conversion — shell milestone
 
 The existing candidate accelerator is not a solver: it transfers ordered broad-phase candidates back to the JavaScript CPU path. The enrolled sewn wardrobe actually uses the simultaneous variational shell branch (assemblyDescent in textile_shell.js), with anisotropic calibrated stress, viscous history, signed dihedral bending and nonlinear Armijo line acceptance.

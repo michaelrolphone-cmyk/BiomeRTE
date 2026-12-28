@@ -1,0 +1,331 @@
+{
+  "source": "837811ba4d5a9c49678458f92786c3202caa1c40",
+  "scope": "Guarded neutral stepCloth comparisons on the existing rental. Ordered JavaScript CPU then supervised CUDA. Excludes enrollment, moving-body contact, renderer and WAN. No concurrent primary request-latency measurement.",
+  "receipt_sha256": "0fd64712b17651bb25f4c3801d9e8b019cd16c2c0c9025752a1b6f7d97e28d8a",
+  "gpu": "NVIDIA GeForce RTX 2080 Ti",
+  "compute_capability": "7.5",
+  "nvcc": "12.8.93",
+  "flags": "-arch=sm_75 -O3 --fmad=false -std=c++17 -x cu",
+  "total_mib": 22528,
+  "primary": "SenseNova",
+  "cleanup": false,
+  "trial_limits": {
+    "cuda_address_bytes": 8589934592,
+    "cuda_host_bytes": 536870912,
+    "cuda_device_bytes": 335544320,
+    "primary_gpu_reserve_bytes": 17179869184,
+    "node_address_bytes": 4294967296,
+    "solver_buffer_bytes": 134217728
+  },
+  "units": "Memory fields in peak, free_before, free_after, primary_after and primary_vram_bytes in bytes. util is the sampled device percentage. Short activity can fall between utilization samples. CPU times are from the Node process only.",
+  "fixtures": "The first benchmark uses n=12. For the second, [[12,false,true],[12,true,false]] in benchmarks/device-interval.mjs becomes [[100,false,true],[100,true,false]]. Further fixtures were not run in this attempt.",
+  "trials": [
+    {
+      "n": 12,
+      "report": {
+        "scope": "Neutral sewn intervals with bounded grip, release and sliding support",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 2,
+          "attempts": 10,
+          "deviceIntervals": 10,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "linkCount": 3,
+          "callBytes": 290232,
+          "replyBytes": 164632,
+          "peakBufferBytes": 1248300,
+          "kernelMs": 30.78876805305481,
+          "boundaryMs": 61.03536100000002,
+          "setupMs": 16.296559000000002
+        },
+        "cases": [
+          {
+            "faces": 288,
+            "floor": false,
+            "load": true,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 0,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                37.340153999999984,
+                21.834588000000025,
+                16.361670000000032,
+                6.631348000000003,
+                7.598174999999969
+              ],
+              "cpuUs": {
+                "user": 158739,
+                "system": 12580
+              },
+              "acceptedPerSecond": 0.23208507028120778,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439340285793e-05,
+                0.00013227977657886137,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.8815540972254547e-06,
+                3.7794221879669143e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.4654147079258877e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                18.801604000000054,
+                5.888204999999971,
+                5.762352000000021,
+                5.775933000000009,
+                4.4087880000000155
+              ],
+              "cpuUs": {
+                "user": 58307,
+                "system": 3865
+              },
+              "acceptedPerSecond": 0.5126705669330953,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439340285793e-05,
+                0.00013227977657886137,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.8815540972254547e-06,
+                3.7794221879669143e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.4654147079258877e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          },
+          {
+            "faces": 288,
+            "floor": true,
+            "load": false,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 2.498001805406602e-16,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                58.67998,
+                14.366404999999986,
+                6.48526499999997,
+                7.44737200000003,
+                6.975672999999972
+              ],
+              "cpuUs": {
+                "user": 155554,
+                "system": 7163
+              },
+              "acceptedPerSecond": 0.22173807634981244,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                0.09045284473574451,
+                0.09045400635869234,
+                0.09045405911704443,
+                0.0904545421031231,
+                0.09045488482762201
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                16.63674500000002,
+                4.266335000000026,
+                4.216863999999987,
+                4.262165999999979,
+                4.3913780000000315
+              ],
+              "cpuUs": {
+                "user": 16576,
+                "system": 59
+              },
+              "acceptedPerSecond": 0.6168546563308269,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                0.09045284473574464,
+                0.09045400635869259,
+                0.09045405911704452,
+                0.09045454210312313,
+                0.09045488482762204
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      },
+      "peak": {
+        "util": 0,
+        "vram": 167772160,
+        "node_rss": 135053312,
+        "cuda_rss": 110080000,
+        "cuda_vm": 2989875200,
+        "samples": 1
+      },
+      "free_before": 17563648000,
+      "free_after": 17563648000,
+      "primary_vram_bytes": 5502926848,
+      "node_wall_s": 0.5572960300050909,
+      "trial_wall_s": 1.1938607530028094,
+      "binary": "99299944d34b655199ac81508e9704dc27f23e24a56c846edcfe30ffc5bbec2f",
+      "driver": "595.91.07",
+      "fixture": "173db9a0ea77604b8db460593187e0d30c8a2b37efcef590dbac15339314575e",
+      "primary_after": 5502926848
+    }
+  ],
+  "aborted": {
+    "fixture": "n=100 (20,000 faces)",
+    "stage": "benchmarks/device_interval_guard.py observe during the physical trial",
+    "reason": "GPU reserve exhausted",
+    "measurement": "No accepted timing or clearance credited. The guard checks both the helper device cap and the protected remaining headroom. It returned no sample distinguishing them. The successful n=12 receipt and primary readings pertain to n=12 only.",
+    "teardown": "The trial entered its guarded finally cleanup. The outer cleanup confirmation did not print because of the exception."
+  }
+}
