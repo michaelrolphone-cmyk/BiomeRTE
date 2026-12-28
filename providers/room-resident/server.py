@@ -1196,6 +1196,9 @@ class Handler(BaseHTTPRequestHandler):
                         if wardrobe_checkpoint.current_marker(w,portrait)!=item[0]:row=None
                 return self.reply(200,{'available':row is not None,'checkpoint':row})
             started=time.monotonic();packet=self.data(wardrobe_checkpoint.LIMIT,renderer_gzip=True);decoded=time.monotonic()
+            raw_timing=packet.pop('clientTiming',{})
+            timing_keys={'captureMs','packMs','digestMs','rawBytes','packedBytes','previousAckMs','restoreReadMs','restoreDecodeMs'}
+            client_timing={k:v for k,v in raw_timing.items() if k in timing_keys and type(v) in (int,float) and 0<=v<float('inf')} if isinstance(raw_timing,dict) else {}
             if set(packet)-{'revision','physicalEpoch','actionId','wardrobeState','wardrobeRecovery','quilt','workshop','semanticBoundary'}:
                 return self.reply(400,{'error':'invalid wardrobe checkpoint'})
             prepared=wardrobe_checkpoint.prepare(packet['wardrobeState']) if 'wardrobeState' in packet else None
@@ -1222,7 +1225,9 @@ class Handler(BaseHTTPRequestHandler):
                         else:w.s.pop(k,None)
                     raise
             committed=time.monotonic()
-            return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'timing':{'decodeMs':1000*(decoded-started),'contentVerifyMs':1000*(verified-decoded),'lockWaitMs':1000*(locked-verified),'lockCommitMs':1000*(committed-locked)}})
+            timing={'decodeMs':1000*(decoded-started),'contentVerifyMs':1000*(verified-decoded),'lockWaitMs':1000*(locked-verified),'lockCommitMs':1000*(committed-locked)}
+            service.wardrobe_checkpoint_timing=dict(accepted=accepted,observedAt=time.time(),kind='restore' if verified_restore is not None else 'full' if prepared is not None else 'reference',server=timing,client=client_timing)
+            return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'timing':timing})
         if p=='/api/room-material-checkpoint':
             if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             import material_checkpoint
@@ -1431,6 +1436,7 @@ class Handler(BaseHTTPRequestHandler):
                     state['presentationDiagnostics']=service.presentation_diagnostics.snapshot()
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                     state['rendererWork']=service.renderer_progress.snapshot(now)
+                    state['wardrobeCheckpointTiming']=getattr(service,'wardrobe_checkpoint_timing',None)
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()

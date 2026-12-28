@@ -2169,17 +2169,18 @@ async function mount(){
   let drawn,clothUntil=0,acceptedPoseAt=0,acceptedPoseClock=0;
   const physicalRecovery=new PhysicalRecovery();
   const wardrobeDigest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(blob))),x=>x.toString(16).padStart(2,'0')).join('');
-  let wardrobeCache=null;
+  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null;
   async function wardrobeState(state,quiltSeq,shopSeq){
     const frame=body.wardrobeCheckpointFrame(),revision=body.wardrobeCheckpointRevision();
     if(!frame||revision===undefined||!state.outfitPatternVersion)return null;
     const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.actionId,frame.clock,revision]);
     if(wardrobeCache?.key!==key){
-      const material=body.wardrobeCheckpoint();if(!material)return null;
-      const blob=JSON.stringify(encodePhysicalValue(material));
+      const started=performance.now(),material=body.wardrobeCheckpoint();if(!material)return null;
+      const blob=JSON.stringify(encodePhysicalValue(material)),captureMs=performance.now()-started,packStart=performance.now();
       const packedBytes=new Uint8Array(await new Response(new Blob([blob]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
       let packed='';for(let i=0;i<packedBytes.length;i+=8192)packed+=String.fromCharCode(...packedBytes.subarray(i,i+8192));
-      wardrobeCache={key,sha256:await wardrobeDigest(blob),packed:btoa(packed),durable:false};
+      const bytes=btoa(packed),packMs=performance.now()-packStart,digestStart=performance.now(),sha256=await wardrobeDigest(blob);
+      wardrobeCache={key,sha256,packed:bytes,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:blob.length,packedBytes:packedBytes.length}};
     }
     return {identity:{revision:state.roomRevision,actionId:state.actionId||'',portraitDigest:state.portraitDigest,
       outfit:state.outfit,patternVersion:state.outfitPatternVersion,fit:state.wardrobeFitScales??null,
@@ -2189,21 +2190,24 @@ async function mount(){
   async function saveWardrobe(packet){
     // Its exact checkpoint member is already compressed and will be
     // stored directly. Room-only metadata is small and never re-compressed.
-    const receipt=await api('/api/wardrobe-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet)}).then(r=>r.json());
+    const start=performance.now(),clientTiming={...(packet.wardrobeState?.packed?wardrobeCache?.timing:{}),...(wardrobeRestoreTiming??{}),...(wardrobeLastAck?{previousAckMs:wardrobeLastAck.ms}:{})};
+    const receipt=await api('/api/wardrobe-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...packet,clientTiming})}).then(r=>r.json());
+    wardrobeLastAck={ms:performance.now()-start};wardrobeRestoreTiming=null;metrics.wardrobeCheckpointTiming={...clientTiming,ackMs:wardrobeLastAck.ms,server:receipt?.timing};
     const ok=receipt?.accepted&&(!packet.wardrobeState||receipt.sha256===packet.wardrobeState.sha256);
     if(ok&&packet.wardrobeState&&wardrobeCache?.sha256===receipt.sha256)wardrobeCache.durable=true;
     return ok;
   }
   async function restoreWardrobe(state){
     if(drawn||state.paused||!state.outfitPatternVersion||state.actionId&&Number.isFinite(state.physicalElapsed)&&!state.physicalRecoveryReconstructed)return state;
-    const reply=await api('/api/wardrobe-checkpoint').then(r=>r.json());
+    const readStart=performance.now(),reply=await api('/api/wardrobe-checkpoint').then(r=>r.json()),restoreReadMs=performance.now()-readStart;
     if(!reply.available)return state;
-    const row=reply.checkpoint;
+    const row=reply.checkpoint,decodeStart=performance.now();
     if(await wardrobeDigest(row.blob)!==row.sha256)throw Error('Durable wardrobe bytes changed');
     if(state.actionId&&Number.isFinite(state.physicalElapsed)&&(row.frameElapsed!==state.physicalElapsed||row.frameClock!==state.clock))
       throw new DOMException('Durable wardrobe boundary changed','AbortError');
+    const decoded=decodePhysicalValue(JSON.parse(row.blob));wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
     return {...state,clock:row.frameClock,physicalRecoveryPose:row.pose,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
-      physicalRecoveryPending:true,wardrobeCheckpointDigest:row.sha256,wardrobeCheckpoint:decodePhysicalValue(JSON.parse(row.blob)),shutter:null,viewCapture:null};
+      physicalRecoveryPending:true,wardrobeCheckpointDigest:row.sha256,wardrobeCheckpoint:decoded,shutter:null,viewCapture:null};
   }
   function fabric(command){
     const which=source?command.lens:lens;
