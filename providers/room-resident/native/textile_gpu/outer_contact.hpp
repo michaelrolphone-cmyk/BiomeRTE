@@ -57,6 +57,25 @@ HD static void gatherOuterContacts(OuterContactScene s){
  }
  if(!isFinite(r.force))r.invalid=1;*s.receipt=r;
 }
+// Scalar adaptive work receipt: no per-owner reaction/energy readback.
+// The authoritative outer policy still chooses its real rollback branch;
+// its energy/work comparison is now reduced on the numerical device in
+// exactly the original owner order, with no reordered arithmetic.
+struct OuterTrialWork {double capWork,kinematicWork,end,work,gain,handleWork;};
+struct OuterWorkOwner {const Control* control;const KinematicStats* capsule;const KinematicStats* skin;OuterTrialWork* out;};
+struct OuterWorkFinish {const DrivenWork* driven;const double* potential;double start;OuterTrialWork* out;};
+HD static void addOuterWork(OuterWorkOwner a){
+ auto c=a.capsule?*a.capsule:KinematicStats{},s=a.skin?*a.skin:KinematicStats{};
+ a.out->capWork+=c.signedWork;a.out->kinematicWork+=c.work+s.work;a.out->end+=a.control->newEnergy;
+}
+HD static void finishOuterWork(OuterWorkFinish a){
+ auto d=a.driven?*a.driven:DrivenWork{};
+ a.out->end+=a.potential?*a.potential:0;
+ a.out->work=d.positive+a.out->kinematicWork;
+ a.out->gain=a.out->end-a.start-a.out->work;a.out->handleWork=d.signedWork;
+}
 #ifdef __CUDACC__
+__global__ void kOuterWorkOwner(OuterWorkOwner a){addOuterWork(a);}
+__global__ void kOuterWorkFinish(OuterWorkFinish a){finishOuterWork(a);}
 __global__ void kOuterContacts(OuterContactScene s){gatherOuterContacts(s);}
 #endif

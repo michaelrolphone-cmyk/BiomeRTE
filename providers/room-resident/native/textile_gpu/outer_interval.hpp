@@ -14,7 +14,7 @@ struct NativeOuter {
  Worker& w;CoupledWorker* coupled=nullptr;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
  std::vector<OuterObservation> observations;
- Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;
+ Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;Buffer<OuterTrialWork> trialWork;
  double energy=0,initial=0,unresolved=0,fullDt=0;
  U maxDepth=7;bool prefer=false,fullMetal=true;
  std::vector<Reply> last;
@@ -34,25 +34,50 @@ struct NativeOuter {
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
    for(U i=0;i<count();i++){auto& p=item(i);p.resetIntervalConstraints();p.fine.trialOuter();p.updateOuterCapsules(from,to);if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};}
-   DrivenWork d{};
+   const DrivenWork* d=nullptr;
    std::vector<Reply> x;
    if(coupled){
-     auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.moveDriven(from,to,coupled->joinedP.data);
+     auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.queueDriven(from,to,coupled->joinedP.data);
      x=coupled->stepPrepared(r);
-   }else{d=w.moveDriven(from,to);x.push_back(w.stepPrepared(r));}
+   }else{d=w.queueDriven(from,to);x.push_back(w.stepPrepared(r));}
    report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved&0x7fffffffu;fullMetal=fullMetal&&bool(x[i].reserved&0x80000000u);item(i).keepOuterEnvelope();}
    if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
-   double capWork=0,kinematicWork=0,end=0;
+   if(!trialWork.n)trialWork.allocate(1);
+   auto& potentialOwner=coupled?coupled->shared:w;
+   if(potentialOwner.links.n&&!potentialOwner.linkPotentialValue.n)potentialOwner.linkPotentialValue.allocate(1);
+   OuterTrialWork total{};
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(trialWork.data,0,sizeof(OuterTrialWork),stream));
+#elif defined(BIOME_METAL)
+   *trialWork.data={};
+   MetalRuntime::Batch batch(metalRuntime(),false,true);
+#else
+   *trialWork.data={};
+#endif
    for(U i=0;i<count();i++){
-     auto& p=item(i);KinematicStats c{};if(p.capsuleProtocol)p.capsuleStats.download(&c);
-     KinematicStats skin{};if(p.skinProtocol)p.skinStats.download(&skin);
-     capWork+=c.signedWork;kinematicWork+=c.work+skin.work;end+=x[i].energy;
+     auto& p=item(i);OuterWorkOwner row{p.ctl.data,p.capsuleProtocol?p.capsuleStats.data:nullptr,p.skinProtocol?p.skinStats.data:nullptr,trialWork.data};
+#ifdef __CUDACC__
+     kOuterWorkOwner<<<1,1,0,stream>>>(row);
+#elif defined(BIOME_METAL)
+     metalRuntime().outerWorkOwner(row);
+#else
+     addOuterWork(row);
+#endif
    }
-   if(coupled){coupled->gather(false);end+=coupled->shared.storedLinkPotential(seconds,coupled->joinedP.data);}
-   else end+=w.storedLinkPotential(seconds);
-   double work=d.positive+kinematicWork,gain=end-start-work;
-   if(!isFinite(end)||!isFinite(gain))return {x,INFINITY,INFINITY,passes};
-   return {x,gain,end,passes,work,capWork,d.signedWork};
+   const double* potential=nullptr;
+   if(coupled){coupled->gather(false);potential=coupled->shared.queueLinkPotential(seconds,coupled->joinedP.data);}
+   else potential=w.queueLinkPotential(seconds);
+   OuterWorkFinish finish{d,potential,start,trialWork.data};
+#ifdef __CUDACC__
+   kOuterWorkFinish<<<1,1,0,stream>>>(finish);
+#elif defined(BIOME_METAL)
+   metalRuntime().outerWorkFinish(finish);batch.finish();
+#else
+   finishOuterWork(finish);
+#endif
+   trialWork.download(&total);
+   if(!isFinite(total.end)||!isFinite(total.gain))return {x,INFINITY,INFINITY,passes};
+   return {x,total.gain,total.end,passes,total.work,total.capWork,total.handleWork};
  }
  OuterObservation contactsReference(U owner,double from,double to){
    auto& w=item(owner);OuterObservation out{from,to,0,{}};U n=w.init.n;

@@ -12,6 +12,22 @@ from unittest.mock import patch
 from benchmarks import device_interval_guard as trial
 
 
+
+class FixtureSelection(unittest.TestCase):
+    def test_exact_existing_case_and_fresh_order(self):
+        self.assertEqual(trial.fixture_args({"fixture":"fresh-order"}),("fresh-order",12,None,[]))
+        for fixture in ("skin", "cut"):
+            for n in range(6):
+                self.assertEqual(trial.fixture_args({"fixture":fixture,"case":n}),(fixture,12,n,["--case",str(n)]))
+        for case in (-1,6,True,1.0,None,"0"):
+            with self.assertRaisesRegex(RuntimeError,"Invalid exact physical fixture case"):
+                trial.fixture_args({"fixture":"skin","case":case})
+        with self.assertRaisesRegex(RuntimeError,"Invalid exact physical fixture case"):
+            trial.fixture_args({"fixture":"outer","case":0})
+        with self.assertRaisesRegex(RuntimeError,"Unknown physical fixture"):
+            trial.fixture_args({"fixture":"../owner-data"})
+
+
 @unittest.skipUnless(sys.platform=="linux" and shutil.which("node") and shutil.which("cat"),"Linux guard")
 class Trial(unittest.TestCase):
     def setUp(self):

@@ -48,16 +48,30 @@ def enter(address, pids):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def run(cfg):
-    root = Path(__file__).resolve().parents[1]
+def fixture_args(cfg):
     fixture = cfg.get("fixture", "interval")
-    need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin", "coupled", "fine", "quilt", "rigid", "outer", "occupancy", "cut"), "Unknown physical fixture")
-    name = "benchmarks/device-" + fixture + ".mjs"
-    entry = root / name
+    need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin",
+                     "coupled", "fine", "quilt", "rigid", "outer", "occupancy",
+                     "cut", "fresh-order"), "Unknown physical fixture")
     size = cfg.get("grid", 12)
     need(type(size) is int and size >= 2 and (fixture == "interval" or "grid" not in cfg),
          "Invalid grid for fixture")
     args = [str(size)] if fixture == "interval" else []
+    # Only the existing immutable six-case skin/cut fixtures expose
+    # this exact selector. Never accept caller commands or program paths.
+    case = cfg.get("case")
+    if "case" in cfg:
+        need(fixture in ("skin", "cut") and type(case) is int and 0 <= case < 6,
+             "Invalid exact physical fixture case")
+        args += ["--case", str(case)]
+    return fixture, size, case, args
+
+
+def run(cfg):
+    root = Path(__file__).resolve().parents[1]
+    fixture, size, case, args = fixture_args(cfg)
+    name = "benchmarks/device-" + fixture + ".mjs"
+    entry = root / name
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
     need({name, "native/textile_gpu/solver.cpp",
@@ -188,7 +202,7 @@ def run(cfg):
             sample, _ = observe(cfg, primary, -1)
             live()
             return dict(fixture=fixture, fixture_sha256=files[entry.relative_to(root).as_posix()],
-                        grid=size if fixture == "interval" else None, report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
+                        grid=size if fixture == "interval" else None, case=case, report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
                         primary_vram_bytes=sum(x["bytes"] for x in primary.values()),
                         node_wall_s=elapsed, trial_wall_s=time.monotonic()-start,
                         binary=cfg["sha256"], driver=cfg["driver"])

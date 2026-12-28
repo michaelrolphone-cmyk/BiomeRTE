@@ -31,8 +31,8 @@ struct MetalRuntime {
  id<MTLLibrary> library;
  std::map<uintptr_t,id<MTLBuffer>> buffers;
  std::map<std::string,id<MTLComputePipelineState>> pipelines;
- double elapsed=0;U commandBatches=0,wholeTrialBatches=0,sweepBatches=0;
- bool batching=false,wholeBatch=false;MetalGateState* gate=nullptr;
+ double elapsed=0;U commandBatches=0,wholeTrialBatches=0,sweepBatches=0,receiptBatches=0;
+ bool batching=false,wholeBatch=false,receiptBatch=false;MetalGateState* gate=nullptr;
  id<MTLCommandBuffer> batchCommand=nil;
  id<MTLComputeCommandEncoder> batchEncoder=nil;
  std::vector<id<MTLBuffer>> descriptors;
@@ -44,16 +44,16 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:41*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:44*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan),sizeof(CrossWorkspace),sizeof(MetalCrossLayerArgs),sizeof(CrossPair),sizeof(SkinWorkspace),sizeof(SkinPair),sizeof(SkinPlan)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan),sizeof(CrossWorkspace),sizeof(MetalCrossLayerArgs),sizeof(CrossPair),sizeof(SkinWorkspace),sizeof(SkinPair),sizeof(SkinPlan),sizeof(OuterTrialWork),sizeof(OuterWorkOwner),sizeof(OuterWorkFinish)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<41;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<44;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
- ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
+ ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u receipts=%u\n",commandBatches,wholeTrialBatches,sweepBatches,receiptBatches);}
  id<MTLComputePipelineState> pipeline(const char* name){
    auto it=pipelines.find(name);if(it!=pipelines.end())return it->second;
    NSError* error=nil;id<MTLFunction> fn=[library newFunctionWithName:[NSString stringWithUTF8String:name]];
@@ -71,11 +71,11 @@ struct MetalRuntime {
    endEncoder();
    if(batchCommand){auto cmd=batchCommand;batchCommand=nil;try{finish(cmd);commandBatches++;}catch(...){descriptors.clear();throw;}descriptors.clear();}
  }
- void beginBatch(bool whole=false){if(batching)throw std::runtime_error("Nested Metal work batch");batching=true;wholeBatch=whole;}
- void endBatch(){batching=false;gate=nullptr;flush();if(wholeBatch)wholeTrialBatches++;else sweepBatches++;wholeBatch=false;}
+ void beginBatch(bool whole=false,bool receipt=false){if(batching||whole&&receipt)throw std::runtime_error("Invalid Metal work batch");batching=true;wholeBatch=whole;receiptBatch=receipt;}
+ void endBatch(){batching=false;gate=nullptr;flush();if(wholeBatch)wholeTrialBatches++;else if(receiptBatch)receiptBatches++;else sweepBatches++;wholeBatch=receiptBatch=false;}
  struct Batch {
    MetalRuntime& r;bool active=true;
-   explicit Batch(MetalRuntime& x,bool whole=false):r(x){r.beginBatch(whole);}
+   explicit Batch(MetalRuntime& x,bool whole=false,bool receipt=false):r(x){r.beginBatch(whole,receipt);}
    void finish(){if(!active)return;active=false;r.endBatch();}
    ~Batch(){if(active){try{r.endBatch();}catch(...){/* primary numerical exception is already propagating */}}}
  };
@@ -324,6 +324,12 @@ struct MetalRuntime {
    numericalCommand(s,[&](OuterContactScene& a,id<MTLComputeCommandEncoder> enc){
      translate(a.rigid,enc);translate(a.support,enc);translate(a.occupancyRoots,enc);translate(a.occupancyRanks,enc);translate(a.capsuleRanks,enc);translate(a.capsule,enc);translate(a.skinRanks,enc);translate(a.skin,enc);translate(a.crossRanks,enc);translate(a.touched,enc);translate(a.hits,enc);translate(a.receipt,enc);
    },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"outerContactKernel",1);});
+ }
+ void outerWorkOwner(OuterWorkOwner a){
+   numericalCommand(a,[&](OuterWorkOwner& r,id<MTLComputeCommandEncoder> enc){translate(r.control,enc);translate(r.capsule,enc);translate(r.skin,enc);translate(r.out,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"outerWorkOwnerKernel",1);});
+ }
+ void outerWorkFinish(OuterWorkFinish a){
+   numericalCommand(a,[&](OuterWorkFinish& r,id<MTLComputeCommandEncoder> enc){translate(r.driven,enc);translate(r.potential,enc);translate(r.out,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"outerWorkFinishKernel",1);});
  }
  void driven(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to,DrivenWork* result){
    command(s,[&](id<MTLComputeCommandEncoder> enc){

@@ -1159,35 +1159,31 @@ Buffer<KinematicStats> skinStats;
    }
    if(drivenInputs.n!=count)drivenInputs.allocate(count);drivenInputs.upload(rows.data());
  }
- DrivenWork moveDriven(double from,double to,Vec* points=nullptr){
-   if(!drivenInputs.n)return {};
+ const DrivenWork* queueDriven(double from,double to,Vec* points=nullptr){
+   if(!drivenInputs.n)return nullptr;
    Scene s{};s.p=points?points:acceptedP.data;s.inv=inv.data;
-#ifdef __CUDACC__
    if(!drivenResult.n)drivenResult.allocate(1);
+#ifdef __CUDACC__
    kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
-   DrivenWork result{};drivenResult.download(&result);return result;
 #elif defined(BIOME_METAL)
-   if(!drivenResult.n)drivenResult.allocate(1);
    metalRuntime().driven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
-   DrivenWork result{};drivenResult.download(&result);return result;
 #else
-   return updateDriven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to);
+   *drivenResult.data=updateDriven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to);
 #endif
+   return drivenResult.data;
  }
- double storedLinkPotential(double dt,Vec* points=nullptr){
-   if(!links.n)return 0;
+ const double* queueLinkPotential(double dt,Vec* points=nullptr){
+   if(!links.n)return nullptr;
    Scene s{};s.p=points?points:p.data;s.inv=inv.data;s.dt=dt;
+   if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
 #ifdef __CUDACC__
-   if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
    kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
-   double v=0;linkPotentialValue.download(&v);return v;
 #elif defined(BIOME_METAL)
-   if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
    metalRuntime().potential(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
-   double v=0;linkPotentialValue.download(&v);return v;
 #else
-   return linkPotential(s,links.data,U(links.n),sampleTable());
+   *linkPotentialValue.data=linkPotential(s,links.data,U(links.n),sampleTable());
 #endif
+   return linkPotentialValue.data;
  }
  void emitConstraints(){
    std::vector<Attachment> a(links.n);links.download(a.data());

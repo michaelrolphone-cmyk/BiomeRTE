@@ -130,7 +130,7 @@ def deferred_order_source():
 
 def outer_contact_source():
     code=scalar((probe.ROOT/'native/textile_gpu/outer_contact.hpp').read_text().split('#ifdef __CUDACC__')[0])
-    code=re.sub(r'\b(const )?(Real|Support|U|KinematicStats|OuterHit|ContactReceipt)\s*\*',r'device \1\2*',code)
+    code=re.sub(r'\b(const )?(Real|Support|U|KinematicStats|OuterHit|ContactReceipt|Control|DrivenWork|OuterTrialWork)\s*\*',r'device \1\2*',code)
     code=code.replace('ContactReceipt& r','thread ContactReceipt& r')
     return code
 
@@ -428,6 +428,9 @@ kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant Support
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
 kernel void deferredOrderKernel(constant DeferredOrderScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){gatherDeferredBounds(s,i);}
 kernel void outerContactKernel(constant OuterContactScene& s [[buffer(0)]]){gatherOuterContacts(s);}
+kernel void outerWorkOwnerKernel(constant OuterWorkOwner& a [[buffer(0)]]){addOuterWork(a);}
+kernel void outerWorkFinishKernel(constant OuterWorkFinish& a [[buffer(0)]]){finishOuterWork(a);}
+
 struct CapsuleEndpoints {device const CapsuleInput* originals;device CapsuleInput* current;U n;Real from,to;};
 kernel void capsuleEndpoints(constant CapsuleEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n)a.current[i]=capsuleInterval(a.originals[i],a.from,a.to);}
 struct EnvelopeArgs {device Bounds* bounds;device const Bounds* step;device const Attachment* links;device const U* ids;U n,initial;};
@@ -480,7 +483,7 @@ kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);out[35]=sizeof(CrossWorkspace);out[36]=sizeof(CrossLayerArgs);out[37]=sizeof(CrossPair);out[38]=sizeof(SkinWorkspace);out[39]=sizeof(SkinPair);out[40]=sizeof(SkinPlan);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);out[35]=sizeof(CrossWorkspace);out[36]=sizeof(CrossLayerArgs);out[37]=sizeof(CrossPair);out[38]=sizeof(SkinWorkspace);out[39]=sizeof(SkinPair);out[40]=sizeof(SkinPlan);out[41]=sizeof(OuterTrialWork);out[42]=sizeof(OuterWorkOwner);out[43]=sizeof(OuterWorkFinish);}
 '''
 
 if __name__=='__main__':

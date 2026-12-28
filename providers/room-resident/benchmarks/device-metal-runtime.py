@@ -44,8 +44,8 @@ def run(fixture,case=None,timeout=300):
         if fixture in ('coupled','occupancy','fine','skin','rigid','fresh-order') and not stats.get('metalFullIntervals'):raise RuntimeError('No complete numerical device interval receipt')
         if stats['device']!='metal' or stats['faults'] or (stats['fallbacks'] and fixture!='box') or not stats['metalDescents'] or stats['deviceIntervals']:
             raise RuntimeError('No genuine partial Metal runtime receipt')
-        batch=re.search(r'Metal runtime batches=(\d+) wholeTrials=(\d+) sweeps=(\d+)',detail)
-        return dict(fixture=fixture,shaderSha256=hashlib.sha256(src.encode()).hexdigest(),metalDevice=detail.splitlines()[0],runtimeBatches=dict(zip(("commands","wholeTrials","sweeps"),map(int,batch.groups()))) if batch else None,report=report)
+        batch=re.search(r'Metal runtime batches=(\d+) wholeTrials=(\d+) sweeps=(\d+)(?: receipts=(\d+))?',detail)
+        return dict(fixture=fixture,shaderSha256=hashlib.sha256(src.encode()).hexdigest(),metalDevice=detail.splitlines()[0],runtimeBatches=dict(zip(("commands","wholeTrials","sweeps","receipts"),(int(v or 0) for v in batch.groups()))) if batch else None,report=report)
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
