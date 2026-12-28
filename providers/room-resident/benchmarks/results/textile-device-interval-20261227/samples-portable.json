@@ -1,0 +1,48 @@
+{
+  "source": "fb143c096919257c227a3e2b3c2976dddc82866a",
+  "scope": "Sampled grip across sewn join and release",
+  "nodeCount": 6,
+  "samples": 5,
+  "acceptedSeconds": 0.020833333333333332,
+  "gripN": [
+    0,
+    0.001,
+    0.001,
+    0.001,
+    0
+  ],
+  "slipM": [
+    0,
+    0.0004684736453053716,
+    0.0008822958684973388,
+    0.0014071264435181407,
+    0
+  ],
+  "handleWorkJ": [
+    0,
+    3.340736284573235e-08,
+    3.669721569895053e-08,
+    3.2073631769214374e-08,
+    0
+  ],
+  "maxError": 0,
+  "stats": {
+    "protocol": "variational-v2",
+    "device": "portable",
+    "precision": "binary64",
+    "uploads": 1,
+    "attempts": 5,
+    "deviceIntervals": 0,
+    "portableIntervals": 5,
+    "rollbacks": 0,
+    "fallbacks": 0,
+    "faults": 0,
+    "linkCount": 3,
+    "callBytes": 20928,
+    "replyBytes": 12608,
+    "peakBufferBytes": 175696,
+    "kernelMs": 0.683652,
+    "boundaryMs": 7.226860000000016,
+    "setupMs": 2.245412000000016
+  }
+}
