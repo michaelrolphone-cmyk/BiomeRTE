@@ -109,3 +109,55 @@ class AcceptedExposure(unittest.TestCase):
         self.save(self.doc())
         self.db.execute("UPDATE owner_view_captures SET status='ready'")
         with self.assertRaises(ValueError):self.save(self.doc())
+
+    def queued_recording(self):
+        import camera_roll as roll
+        self.db.row_factory=sqlite3.Row
+        roll.init(self.db)
+        self.world.s = dict(residentRecording=dict(id=self.key,seconds=1,lens='front'),roomRevision=7)
+        self.plan.update(kind='video',frames=8,physicalRequest=self.key,fps=24,samples=17)
+        self.save(self.doc(0))
+        final=dict(self.doc(7),uploadId='c'*32)
+        scenes.register(self.world,final)
+        self.assertEqual(scenes.register(self.world,final)['frame'],7)
+        self.world.s = dict(roomRevision=8)
+        roll.enqueue(self.db,self.key,100.,self.plan)
+        self.db.commit()
+        return final
+
+    def test_admitted_upload_can_finish_after_recording(self):
+        import studio
+        final=self.queued_recording()
+        saved=deepcopy(self.world.s)
+        self.db.execute("INSERT INTO renders(id,created,recipe,status) VALUES('other',101,?,'queued')",
+                        (json.dumps(dict(kind='video',frames=8)),))
+        self.assertEqual(studio.claim(self.world)['id'],'other')
+        self.db.commit()
+        self.assertIsNone(studio.claim(self.world))
+        with self.assertRaises(ValueError):scenes.register(self.world,final)
+        for bad in [dict(final,capturedAt=0.),dict(final,camera=dict(self.camera,focus=1)),
+                    dict(final,uploadId='e'*32),dict(final,frame=6)]:
+            with self.assertRaises(ValueError):self.save(bad)
+        self.assertIsNone(studio.claim(self.world))
+        receipt=self.save(final)
+        item=studio.claim(self.world)
+        plan=json.loads(item['recipe'])
+        physical=plan.pop('capturePhysical')
+        self.assertEqual(plan,self.plan)
+        self.assertEqual(physical['indices'],[0,7])
+        self.assertEqual(physical['frames'][7]['digest'],receipt['digest'])
+        self.assertEqual(physical['frames'][6]['sourceFrame'],0)
+        self.assertEqual(self.world.s,saved)
+        with self.assertRaises(ValueError):self.save(final)
+
+    def test_missing_admitted_upload_never_uses_old_pose(self):
+        import studio
+        final=self.queued_recording()
+        self.db.execute('UPDATE capture_uploads SET deadline=0')
+        self.assertIsNone(studio.claim(self.world))
+        item=self.db.execute('SELECT * FROM renders').fetchone()
+        self.assertEqual(item['status'],'failed')
+        self.assertEqual(json.loads(item['recipe'])['capturePhysical']['status'],'unresolved')
+        with self.assertRaises(ValueError):self.save(final)
+        scenes.discard(self.db,self.root,self.key)
+        self.assertFalse(scenes.pending(self.db,self.key))

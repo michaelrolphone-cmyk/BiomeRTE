@@ -346,3 +346,69 @@ test('a partial closure restores the fly stop, open button and graded zipper fro
   packet.payload.body.native.native.fastening.links[2].a.binding.f[0]=0;
   await assert.rejects(restorePhysical(b.ctx,packet),/fastening/);
 });
+
+if(process.env.ROOM_CAPTURE_MEASURE==='1')test('measure distinct moving material poses and contact clearance',()=>{
+  const {run,sim,a,drawn,snapshot,state}=fixture(),samples=[];
+  const support=.89995,level=(support-PRESETS.cotton.thickness/2)/.9;
+  [[-1,level,-1],[0,level,1],[1,level,-1]].forEach((p,i)=>sim.fabric.B.set(p.map(x=>x/.0024),12*i));
+  for(let i=0;i<13;i++){
+    if(i){
+      for(const p of [...a.m.p,...a.m.prev])p.x+=.002;
+      updateAcceptedDense(a);
+      state.clock+=1/24;
+    }
+    const before=snapshot(),r=run();
+    assert.equal(r.status,'resolved',JSON.stringify(r));
+    assert.deepEqual(snapshot(),before);
+    assert.equal(r.skinTopologyReused,i!==0);
+    assert.equal(r.after.contact.violations,0);
+    assert.equal(r.unresolvedJ,0);
+    assert.ok(Math.abs(drawn.at(-1)[0].x-drawn[0][0].x-.002*i)<1e-6);
+    samples.push({ms:r.elapsedMs,solveMs:r.solveMs,acceptedFaces:r.acceptedFaces,authoredFaces:r.authoredFaces,
+      before:r.before.contact,after:r.after.contact,unresolvedJ:r.unresolvedJ});
+  }
+  console.log('MEASURE',JSON.stringify({material:samples}));
+});
+
+test('private replay refines selected keyframes, reuses a held exposure and rejects changed camera identity',async()=>{
+  const {captureReplay}=await import('../web/capture_replay.js');
+  const {createHash}=await import('node:crypto');
+  const {sim,room,matrix,drawn,state}=fixture();
+  const p=new Float64Array([0,4,0, 4,2,0, 8,.1,0]);
+  const guide={id:7,m:3,p,prev:p.slice(),radius:[.12,.12,.12],len:[0,Math.hypot(4,2),Math.hypot(4,1.9)]};
+  const geometry=new BufferGeometry();
+  geometry.setAttribute('position',new BufferAttribute(new Float32Array(9),3));
+  sim.hair={groups:[{on:true,it:{k:'HairBraid',o:{visible:true,geometry}},
+    groom:{guides:[guide],render:()=>guide.p.slice()}}],contact:{project(){}}};
+  let mounts=0,reads=0,restores=0,pose=[0];
+  const body={captureSimulation:()=>({sim,matrix,locks:{}}),refreshPresentation(){},
+    updateAsync:async()=>{mounts++;},checkpoint:()=>({pose:pose.slice()}),
+    restoreCheckpoint(row){restores++;pose=row.pose;matrix.elements[12]=pose[0];}};
+  room.prepareCapture=()=>{};
+  for(const part of [room.quiltPhysics,room.textiles])Object.assign(part,{checkpoint:()=>({}),restoreCheckpoint(){}});
+  const lens='rear',requestId='a'.repeat(32),portraitDigest='e'.repeat(64),blobs=new Map();
+  const take=async frame=>{
+    Object.assign(state,{clock:13.8+frame/24,roomRevision:'held',portraitDigest});
+    pose=[.25+frame*.005];
+    const physical=await capturePhysical({room,body,state,captureOnly:true,wall:2});
+    const camera={lens,matrix:new Matrix4().toArray(),focus:2.5,fov:83,near:.012,far:35},capturedAt=110+frame/24;
+    const raw=Buffer.from(JSON.stringify({version:1,physical,state,camera,capturedAt,requestId,frame}));
+    const digest=createHash('sha256').update(raw).digest('hex');
+    blobs.set('/physical/'+digest,raw);
+    return {frame,digest,bytes:raw.length,roomRevision:'held',portraitDigest,clock:state.clock,capturedAt,sourceFrame:frame,camera};
+  };
+  const first=await take(0),second=await take(3);
+  const frames=[first,{...first,frame:1},{...first,frame:2},second,
+    {...second,frame:4,camera:{...second.camera,focus:5}}];
+  const job={lens,portraitDigest,capturePhysical:{version:1,requestId,frames},rayKeyframes:[0,2,3,4]};
+  const read=captureReplay({job,body,room,load:async path=>{reads++;return blobs.get(path);}});
+  assert.equal((await read(0)).proof.reused,false);
+  assert.equal((await read(1)).proof,undefined);
+  assert.equal((await read(2)).proof.reused,true);
+  const update=await read(3);
+  assert.equal(update.proof.clock,second.clock);
+  assert.equal(update.proof.reused,false);
+  assert.equal(matrix.elements[12],.265);
+  await assert.rejects(read(4),/held shutter identity/);
+  assert.deepEqual([mounts,reads,restores,drawn.length],[1,2,2,2]);
+});

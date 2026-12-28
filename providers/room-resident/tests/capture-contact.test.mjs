@@ -131,3 +131,16 @@ test('capture ignores only presentation fibres and migration retains its strict 
   mesh.geometry.deleteAttribute('guide24');
   await assert.rejects(restorePhysical({...studio,captureOnly:true},shot),/Body topology mismatch/);
 });
+
+if(process.env.ROOM_CAPTURE_MEASURE==='1')test('measure native groom projection on a moving surface',()=>{
+  const samples=[];
+  for(let i=0;i<13;i++){
+    const ctx=fixture();
+    for(const v of ctx.articles[0].p)v.y+=i*.00001;
+    const r=refineCaptureContact(ctx);
+    assert.equal(r.status,'resolved',JSON.stringify(r));
+    assert.ok(r.metrics.initialGapM>r.metrics.gapM&&r.metrics.gapM<=.00002);
+    samples.push({ms:r.metrics.elapsedMs,beforeM:r.metrics.initialGapM,afterM:r.metrics.gapM});
+  }
+  console.log('MEASURE',JSON.stringify({guide:samples}));
+});

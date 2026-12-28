@@ -54,7 +54,16 @@ async function build(pack,state,capture){
   await body.loadPortrait(gltf,physics,{...kit,Mechanics:Measured,surfaceFibres:null});
   if(!capture&&WARDROBE_PATH){
     check(body.wardrobeCheckpoint,'Missing durable restore binding');
-    await body.updateAsync(state,state.clock);
+    const setup={...state,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
+      physicalRecoveryPending:true,shutter:null,viewCapture:null};
+    await body.updateAsync(setup,state.clock);
+    const evidence=body.wardrobeRecovery();
+    check(evidence?.material?.checked&&evidence.material.unresolvedJ===0&&
+      evidence.checkpointDigest===state.wardrobeCheckpointDigest&&evidence.frameClock===state.clock,
+      'No accepted durable custody');
+    const delta=Math.max(...evidence.pose.map((x,i)=>Math.abs(x-setup.physicalRecoveryPose[i])));
+    check(delta<1e-8,'Durable body pose mismatch');
+    emit('durable',{capture,maxPoseComponentError:delta,checked:true});
   }
   const canvas=new Proxy({},{get:()=>()=>({addColorStop(){}})});
   const old=globalThis.document;
@@ -70,7 +79,11 @@ async function build(pack,state,capture){
 
 async function pose(source,state,update){
   if(update)await source.body.updateAsync(state,state.clock);
-  await source.room.updateAsync(state,{wall:state.clock},source.body.fabricBody,!!state.silk,()=>{});
+  if(WARDROBE_PATH&&!update){
+    source.room.prepareCapture(state);
+    source.room.quiltPhysics.initCapture(state);
+    source.room.textiles.update(state,null,false,state.clock);
+  }else await source.room.updateAsync(state,{wall:state.clock},source.body.fabricBody,!!state.silk,()=>{});
   const wardrobe=source.wardrobe,report=wardrobe?.pattern?.report??wardrobe?.report;
   const receipt=report?.result??report;
   check(wardrobe?.articles?.length&&receipt?.checked&&!receipt.rejected&&receipt.unresolvedJ===0&&
@@ -104,13 +117,21 @@ async function run(){
   const verify=s=>check(s.portraitDigest===digest&&s.silk&&s.objects&&Number.isFinite(s.clock)&&
     s.quiltSurface?.dynamics?.format==='f64le-v1','Incomplete enrolled fixture');
   verify(state);
-  if(next){verify(next);check(!existing&&next.clock>state.clock,'Invalid next pose');}
+  if(next)verify(next);
   if(WARDROBE_PATH){
     check(!existing,'Duplicate physical owner');
     const row=read(WARDROBE_PATH),data=row.checkpoint??row;
-    check(sha(data.blob)===data.sha256&&data.frameClock===state.clock,'Wrong durable wardrobe');
+    check(row.available!==false&&sha(data.blob)===data.sha256&&Number.isFinite(data.frameClock)&&
+      Array.isArray(data.pose)&&state.outfitPatternVersion,'Wrong durable wardrobe');
+    if(state.actionId&&Number.isFinite(state.physicalElapsed))
+      check(data.frameElapsed===state.physicalElapsed&&data.frameClock===state.clock,'Wrong durable boundary');
+    state.clock=data.frameClock;
+    state.physicalRecoveryPose=data.pose;
+    state.wardrobeCheckpointDigest=data.sha256;
+    state.shutter=state.viewCapture=null;
     state.wardrobeCheckpoint=decodePhysicalValue(JSON.parse(data.blob));
   }
+  if(next)check(!existing&&next.clock>state.clock,'Invalid next pose');
   if(CAPTURE_BENCH_DIR){
     mkdirSync(CAPTURE_BENCH_DIR,{mode:0o700});
     mkdirSync(join(CAPTURE_BENCH_DIR,'Gallery','.physical-scenes'),{recursive:true,mode:0o700});

@@ -467,7 +467,9 @@ def _render(data,plan,work,stop,progress):
 def claim(world,capture_ids=None):
     rows=world.db.execute("""SELECT * FROM renders WHERE status='queued'
                  ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid""")
-    row=next((row for row in rows if capture_ids is None or row["id"] in capture_ids),None)
+    import capture_refinement
+    row=next((row for row in rows if (capture_ids is None or row['id'] in capture_ids)
+              and not capture_refinement.pending(world.db,row['id'])),None)
     if row:
         world.db.execute("UPDATE renders SET status='rendering' WHERE id=?",(row['id'],))
     return row

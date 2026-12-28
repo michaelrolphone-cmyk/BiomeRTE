@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 import zlib
 
 # Same envelope for compressed input and decoded loopback data. Never put a
@@ -18,6 +19,9 @@ LIMIT = 512 * 1024**2
 def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS capture_boundaries(
         request TEXT, frame INTEGER, receipt TEXT NOT NULL,
+        PRIMARY KEY(request,frame))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS capture_uploads(
+        request TEXT, frame INTEGER, marker TEXT NOT NULL, deadline REAL NOT NULL,
         PRIMARY KEY(request,frame))""")
 
 
@@ -111,13 +115,21 @@ def save(world, data, compressed):
             out.flush()
             os.fsync(out.fileno())
         with world.lock, world.db:
-            _check_request(world, key, camera['lens'], state, index)
+            target=_upload_target(world,doc)
             prior = world.db.execute('SELECT receipt FROM capture_boundaries WHERE request=? AND frame=?',
                                      (key,index)).fetchone()
             if prior and prior[0] != serialized:
                 raise ValueError('Cannot replace an accepted exposure')
             os.replace(temp, path)
             world.db.execute('INSERT OR IGNORE INTO capture_boundaries VALUES(?,?,?)', (key,index,serialized))
+            world.db.execute('DELETE FROM capture_uploads WHERE request=? AND frame=?',(key,index))
+            if target and not world.db.execute('SELECT 1 FROM capture_uploads WHERE request=?',(key,)).fetchone():
+                original=target['capturePhysical']
+                refreshed=manifest(world.db,key,original['created'],target)
+                if 'indices' in original:refreshed['indices']=original['indices']
+                world.db.execute("""UPDATE renders SET recipe=json_set(recipe,'$.capturePhysical',json(?))
+                                    WHERE id=? AND status='queued'""",
+                                 (json.dumps(refreshed,separators=(',',':'),allow_nan=False),key))
     finally:
         Path(temp).unlink(missing_ok=True)
     return dict(record, requestId=key)
@@ -163,4 +175,75 @@ def discard(db, data, key):
     # cannot own this file, even if it used the same immutable rig.
     for (receipt,) in db.execute('SELECT receipt FROM capture_boundaries WHERE request=?', (key,)):
         _path(data,json.loads(receipt)['digest']).unlink(missing_ok=True)
+    db.execute('DELETE FROM capture_uploads WHERE request=?', (key,))
     db.execute('DELETE FROM capture_boundaries WHERE request=?', (key,))
+
+
+def _marker(doc):
+    return dict(requestId=doc['requestId'], frame=doc['frame'], capturedAt=doc['capturedAt'],
+                camera=doc['camera'], uploadId=doc.get('uploadId'),
+                state={k:doc['state'].get(k) for k in ('clock','actionId','portraitDigest','roomRevision')})
+
+
+def register(world, doc):
+    """Only an active camera may declare a pending video exposure."""
+    try:
+        marker = _marker(doc)
+        key,index,cam,state = marker['requestId'],marker['frame'],marker['camera'],marker['state']
+        if (not re.fullmatch('[a-f0-9]{32}',key) or not re.fullmatch('[a-f0-9]{32}',marker['uploadId'])
+                or type(index)!=int or index<0 or not _number(marker['capturedAt'])
+                or not _number(state['clock']) or len(cam['matrix'])!=16
+                or not all(map(_number,cam['matrix'])) or cam['lens'] not in ('front','rear')):
+            raise ValueError('Invalid recording marker')
+        encoded=json.dumps(marker,allow_nan=False,separators=(',',':'))
+    except (KeyError,TypeError,AttributeError) as exc:
+        raise ValueError('Missing recording marker') from exc
+    with world.lock,world.db:
+        active=world.s.get('residentRecording') or {}
+        action=world.s.get('activity') or {}
+        if not (key==active.get('id') or (key==action.get('id') and action.get('action')=='video')):
+            raise ValueError('No active recording for marker')
+        _check_request(world,key,cam['lens'],state,index)
+        db=world.db
+        if db.execute('SELECT 1 FROM capture_boundaries WHERE request=? AND frame=?',(key,index)).fetchone():
+            raise ValueError('Already uploaded recording frame')
+        db.execute('INSERT OR IGNORE INTO capture_uploads VALUES(?,?,?,?)',(key,index,encoded,time.time()+180))
+        prior=db.execute('SELECT marker FROM capture_uploads WHERE request=? AND frame=?',(key,index)).fetchone()
+        if json.loads(prior[0])!=marker:raise ValueError('Conflicting recording marker')
+    return dict(requestId=key,frame=index,uploadId=marker['uploadId'])
+
+
+def pending(db,key):
+    """Studio skips only this capture. No waiting inside the claim transaction."""
+    deadline=db.execute('SELECT min(deadline) FROM capture_uploads WHERE request=?',(key,)).fetchone()[0]
+    if deadline is None:return False
+    if deadline<=time.time():
+        error='Unresolved physical recording: accepted frame upload timed out.'
+        db.execute("""UPDATE renders SET status='failed',error=?,
+                      recipe=json_set(recipe,'$.capturePhysical.status','unresolved',
+                                      '$.capturePhysical.reason',?)
+                      WHERE id=? AND status='queued'""",(error,error,key))
+    return True
+
+
+def _upload_target(world,doc):
+    key,index=doc['requestId'],doc['frame']
+    row=world.db.execute('SELECT marker,deadline FROM capture_uploads WHERE request=? AND frame=?',
+                         (key,index)).fetchone()
+    if not row:
+        if 'uploadId' in doc:raise ValueError('Unknown recording upload')
+        _check_request(world,key,doc['camera']['lens'],doc['state'],index)
+        return None
+    if row[1]<=time.time() or json.loads(row[0])!=_marker(doc):
+        raise ValueError('Expired or mismatched recording upload')
+    if (world.s.get('residentRecording') or {}).get('id')==key:return None
+    # Action video can be waiting for its Android shutter acknowledgement.
+    job=world.db.execute('SELECT status,recipe FROM renders WHERE id=?',(key,)).fetchone()
+    if not job and (world.s.get('activity') or {}).get('id')==key:return None
+    if not job or job[0]!='queued':raise ValueError('Recording no longer queued')
+    plan=json.loads(job[1])
+    if (plan.get('physicalRequest')!=key or plan.get('capturePhysical',{}).get('requestId')!=key
+            or plan['kind']!='video' or plan['lens']!=doc['camera']['lens'] or index>=plan['frames']
+            or plan.get('portraitDigest')!=doc['state'].get('portraitDigest')):
+        raise ValueError('Recording exposure differs from queued capture')
+    return plan

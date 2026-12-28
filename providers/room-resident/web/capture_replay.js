@@ -45,9 +45,11 @@ export function captureReplay({job,body,room,load}){
       requireScene(camera.lens===job.lens&&state.portraitDigest==job.portraitDigest,'changed cast or camera');
       const origin=cutOrigin(physical,state);
       const native=physical.payload.body.native,cloth=native?.garments?.textiles;
+      const pattern=cloth?.pattern??(cloth?.format==='wardrobe-physical/1'?cloth:null);
       const binding=JSON.stringify([state.portraitDigest,state.physicalEpoch,state.outfit,
         state.outfitPatternVersion,state.wardrobeFitScales,state.hair,native?.currentHair,
-        native?.currentLayers,cloth?.signature,cloth?.inventory,cloth?.pattern?.cut]);
+        native?.currentLayers,cloth?.signature,cloth?.inventory,pattern?.signature,pattern?.cut,
+        pattern?.entries?.map(e=>[e.itemId,e.material,e.draft])]);
       // Reuse only the immutable enrollment. Every new exposure replaces
       // the material, pose and contacts, even when the rig is identical.
       if(held?.binding!==binding){

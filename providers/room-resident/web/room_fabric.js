@@ -993,6 +993,13 @@ export function quiltController(pivot,catalog,items){
  // Draw a verified private result through the same authored quilt binding.
  // This never publishes a physical interval, increments seq, or ages a grip.
  drawCapture(points){apply(points);},
+ // Offline diagnostic only. Load persisted Float64 endpoints without
+ // integrating a new interval or taking over an incomplete live grip.
+ initCapture(state){
+   if(cloth||!state.quiltSurface?.dynamics||state.quiltSurface.grip||state.quiltSurface.viewerHolding)
+     throw RangeError('Requires a private, unheld durable quilt');
+   initialize(state);apply(cloth.p);
+ },
  checkpoint(mesh){
    // The ordinary owner receipt is intentionally smaller. Migration also
    // needs the sub-interval accumulator, exact contact sweep, rest detector

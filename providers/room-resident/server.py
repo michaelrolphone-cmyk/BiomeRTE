@@ -1626,6 +1626,8 @@ class Handler(BaseHTTPRequestHandler):
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
         if role=='renderer' and verb=='PUT' and p=='/api/capture-physical':
+            if self.headers.get('X-Capture-Stage')=='pending':
+                return self.reply(200,capture_refinement.register(w,self.data(8192)))
             return self.reply(200,capture_refinement.save(w,service.data,self.body(capture_refinement.LIMIT)))
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
             b=self.body(1500000)

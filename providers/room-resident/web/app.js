@@ -2826,7 +2826,8 @@ async function mount(){
     // camera, sensors and next recording interval to run during upload.
     const receipt=(async()=>{
       try{
-        const boundary=freezeScene({body,room,state:s,camera:phone,requestId,frame,lens});
+        const boundary=freezeScene({body,room,state:s,camera:phone,requestId,frame,lens,
+          recordingApi:requestId===s.recording?.id||s.videoFrame!=null?api:null});
         metrics.captureCopyMs=performance.now()-t;
         await storeScene(api,boundary);
         metrics.captureSnapshotMs=performance.now()-t;

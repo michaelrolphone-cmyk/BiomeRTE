@@ -14,7 +14,7 @@ const stateKeys=(`x z yaw distance posture phoneHeld ringPhoneMix closetOpen clo
  physicalEpoch physicalElapsed fabricHold fabricOperation textileOperation gripPhaseId physicalFrame
  physicalStop lipRig jointAngles phoneLocation pose releasedObjects heldObject heldObjects objectHolds directRoom captureKind lens constructedWardrobe wardrobeFit`).split(/\s+/);
 
-export function freezeScene({body,room,state,camera,requestId,lens,frame=0,capturedAt=Date.now()/1000,focus}){
+export function freezeScene({body,room,state,camera,requestId,lens,frame=0,capturedAt=Date.now()/1000,focus,recordingApi}){
   if(body.writing||room.writing||state.physicalRecoveryPending||state.physicalRecoveryReconstructed)
     throw Error('No completed physical boundary');
   camera.updateWorldMatrix(true,false);
@@ -23,10 +23,17 @@ export function freezeScene({body,room,state,camera,requestId,lens,frame=0,captu
     focus:focus??camera.focus};
   const copy=structuredClone(Object.fromEntries(stateKeys.filter(k=>Object.hasOwn(state,k)).map(k=>[k,state[k]])));
   if(state.execution)copy.execution={simulationTime:state.execution.simulationTime,frame:state.execution.frame};
+  // Dispatch the small marker before serializing or compressing the mesh.
+  // Bind the eventual upload to this exact accepted clock and camera.
+  const uploadId=recordingApi?Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join(''):null;
+  const marker=recordingApi?.('/api/capture-physical',{method:'PUT',signal:AbortSignal.timeout(180000),
+    headers:{'Content-Type':'application/json','X-Capture-Stage':'pending'},
+    body:JSON.stringify({requestId,frame,capturedAt,uploadId,camera:shot,
+      state:{clock:copy.clock,actionId:copy.actionId,portraitDigest:copy.portraitDigest,roomRevision:copy.roomRevision}})});
   // capturePhysical serializes synchronously, before its returned promise
   // can yield to the next live solve. Never retain pointers to solver meshes.
-  return capturePhysical({body,room,state:copy,captureOnly:true}).then(physical=>({
-    version:1,requestId,frame,capturedAt,state:copy,camera:shot,physical,sourceResolution
+  return Promise.all([capturePhysical({body,room,state:copy,captureOnly:true}),marker]).then(([physical])=>({
+    version:1,requestId,frame,capturedAt,state:copy,camera:shot,physical,sourceResolution,...(uploadId?{uploadId}:{})
   }));
 }
 
