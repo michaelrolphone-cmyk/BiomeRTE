@@ -9,6 +9,7 @@ import capture_control as control
 
 def init(db):
     db.execute("CREATE TABLE IF NOT EXISTS owner_view_captures(id TEXT PRIMARY KEY, created REAL NOT NULL, request TEXT NOT NULL, status TEXT NOT NULL, error TEXT DEFAULT '')")
+    capture_refinement.init_retained(db)
 
 def valid_id(value):
     if not isinstance(value,str) or not re.fullmatch("[a-f0-9]{32}",value):raise ValueError("Invalid capture identity")
@@ -20,7 +21,7 @@ def status(db,key):
     item=roll.items(db,key) if row[0]=='ready' else None
     return dict(id=key,status=row[0],error=row[1],**({'renderQueued':bool(item and not item.get('rawOnly') and item['status'] in ('queued','rendering','ready'))} if row[0]=='ready' else {}))
 
-def request(db,spec):
+def request(db,spec,*,retained_required=False):
     key=valid_id(spec.get("id"));lens=spec.get("lens")
     if lens not in ("room","follow","eyes","phone"):raise ValueError("Invalid camera")
     width,height=spec.get("width"),spec.get("height")
@@ -37,14 +38,27 @@ def request(db,spec):
             if type(v) not in (int,float) or not math.isfinite(v):raise ValueError("Invalid camera framing")
         if view.get("zoom",0)<=0 or view.get("aspect",0)<=0:raise ValueError("Invalid camera framing")
     obj=dict(id=key,lens=lens,width=width,height=height,view=view)
+    source=None
+    if retained_required or 'sourceId' in spec:
+        obj['sourceId']=spec.get('sourceId');obj['sourceClock']=spec.get('sourceClock')
+        source=capture_refinement.retained(db,obj['sourceId'])
+        if source and (source['clock']!=obj['sourceClock'] or not isinstance(matrix,list)
+                       or type(view.get('focus')) not in (int,float) or not math.isfinite(view['focus']) or view['focus']<=0):
+            source=None
     encoded=json.dumps(obj,separators=(",",":"),allow_nan=False)
     old=db.execute("SELECT request FROM owner_view_captures WHERE id=?",(key,)).fetchone()
-    if old and old[0]!=encoded:raise ValueError("Capture receipt conflict")
-    db.execute("INSERT OR IGNORE INTO owner_view_captures(id,created,request,status) VALUES(?,?,?,'queued')",(key,time.time(),encoded))
+    if old:
+        if old[0]!=encoded:raise ValueError("Capture receipt conflict")
+        return status(db,key)
+    unavailable=(retained_required or 'sourceId' in spec) and source is None
+    state='failed' if unavailable else 'queued'
+    error='Accepted source unavailable at this shutter. Retake the requested view when its source is available.' if unavailable else ''
+    db.execute("INSERT INTO owner_view_captures(id,created,request,status,error) VALUES(?,?,?,?,?)",(key,time.time(),encoded,state,error))
+    if source:db.execute('INSERT INTO owner_capture_source_refs VALUES(?,?)',(key,source['id']))
     return status(db,key)
 
 def pending(db):
-    row=db.execute("SELECT request FROM owner_view_captures WHERE status='queued' ORDER BY created,rowid LIMIT 1").fetchone()
+    row=db.execute("SELECT request FROM owner_view_captures WHERE status='queued' AND json_extract(request,'$.sourceId') IS NULL ORDER BY created,rowid LIMIT 1").fetchone()
     return json.loads(row[0]) if row else None
 
 def packet_path(data,key):
@@ -135,3 +149,71 @@ def accept(world,data,spec):
     import shutil
     shutil.rmtree(folder,ignore_errors=True)
     return status(world.db,key)
+
+def reconcile_unbound(world,data):
+    """Old requests without a retained scene cannot become new shutter
+    receipts. Preserve identities and any exact already stored source."""
+    with world.lock,world.db:
+        for row in world.db.execute("SELECT id,request FROM owner_view_captures WHERE status='queued' ORDER BY created,rowid").fetchall():
+            key=row['id'];request=json.loads(row['request'])
+            if request.get('sourceId'):continue
+            if world.db.execute('SELECT 1 FROM capture_boundaries WHERE request=?',(key,)).fetchone():continue
+            if world.db.execute('SELECT 1 FROM capture_uploads WHERE request=?',(key,)).fetchone():continue
+            if packet_path(data,key).is_file():continue
+            world.db.execute("UPDATE owner_view_captures SET status='failed',error=? WHERE id=? AND status='queued'",
+                ('Original shutter source was not retained. Request preserved; retake the desired view.',key))
+
+
+def pending_source(db):
+    row=db.execute("""SELECT id FROM owner_view_captures WHERE status='queued'
+        AND (json_extract(request,'$.sourceId') IS NOT NULL OR id IN (SELECT request FROM capture_boundaries))
+        ORDER BY created,rowid LIMIT 1""").fetchone()
+    return row[0] if row else None
+
+
+def prepare_source(world,data,key,stop):
+    """Independent private studio raw replay. The physical worker may be
+    stopped, progressing or blocked; no current world pose enters this job."""
+    import video_transform
+    import shutil
+    with world.lock:
+        row=world.db.execute('SELECT request,status,created FROM owner_view_captures WHERE id=?',(valid_id(key),)).fetchone()
+        if not row or row['status']!='queued':return False
+        request=json.loads(row['request'])
+        source=capture_refinement.retained(world.db,request.get('sourceId'))
+        old=world.db.execute('SELECT receipt FROM capture_boundaries WHERE request=? AND frame=0',(key,)).fetchone()
+    try:
+        if source:
+            receipt=capture_refinement.bind_retained(world,data,request,source)
+        elif old:
+            receipt=json.loads(old[0])
+        else:raise ValueError('Original accepted source unavailable')
+        doc=json.loads(capture_refinement.read_snapshot(data,receipt['digest']))
+        if doc['requestId']!=key or doc['state']['clock']!=receipt['clock'] or doc['camera']['lens']!=request['lens']:
+            raise ValueError('Frozen shutter identity changed')
+        plan=dict(kind='photo',variant='view-capture',frames=1,fps=24,
+                  lens=request['lens'],width=request['width'],height=request['height'],
+                  state=doc['state'],portraitDigest=receipt['portraitDigest'],models=[],
+                  captureCamera=doc['camera'])
+        with world.lock:
+            plan['capturePhysical']=capture_refinement.manifest(world.db,key,row['created'],plan)
+        if plan['capturePhysical']['status']!='queued':raise ValueError('Missing frozen source')
+        folder=roll.gallery(data)/'.view-source-replay'/key;folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+        video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],stop.is_set,
+                                   guides=True,preserve_owner_raster=True)
+        packet=json.loads((folder/'owner-raster.json').read_bytes())
+        camera=packet['geometry']['camera']
+        if any(camera.get(k)!=doc['camera'].get(k) for k in ('matrix','fov','near','far','focus','lens')):
+            raise ValueError('Offline view camera differs from frozen request')
+        if stop.is_set():return False
+        packet['geometry']['clock']=receipt['clock']
+        out=accept(world,data,dict(id=key,**packet,physical=True,
+                    state=doc['state'],portraitDigest=receipt['portraitDigest']))
+        shutil.rmtree(folder,ignore_errors=True)
+        return out['status']=='ready'
+    except Exception as error:
+        if stop.is_set():return False
+        with world.lock,world.db:
+            world.db.execute("UPDATE owner_view_captures SET status='failed',error=? WHERE id=? AND status='queued'",
+                ('Private accepted-scene replay failed; original request and source preserved. '+type(error).__name__,key))
+        return False

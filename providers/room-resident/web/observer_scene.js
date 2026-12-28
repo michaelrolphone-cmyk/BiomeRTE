@@ -389,7 +389,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
       if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
       const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
-        acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending}};
+        acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending,captureSource:materialView?.captureSource??null}};
       if(!ready||waiting){queued=structuredClone(packet);report("pose-queued",{child:childID,publication:packet.publication,...packet.acceptedPose});}
       else{waitingSequence=packet.publication;channel.postMessage(packet);waiting=true;}
     }

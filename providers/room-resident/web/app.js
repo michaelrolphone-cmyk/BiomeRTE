@@ -18,7 +18,7 @@ import { mountGallery } from './gallery.js';
 import { mountTraining,mountModelPriority } from './training.js';
 import {freezeScene,storeScene} from './capture_scene.js';
 import {projectPose,projectReflections} from './film.js';
-import {captureViewBuffers} from './view_capture.js';
+import {captureViewBuffers,captureCameraFromSource} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
 
@@ -64,39 +64,71 @@ if(!source){
  });
 }
 
-let viewCaptureNoticeTimer,viewCaptureGeneration=0;
-async function requestViewCapture(which,view){
-  const button=$('#view-capture'),status=$('#view-capture-status');
-  if(button.disabled)return;
-  const generation=++viewCaptureGeneration;
-  clearTimeout(viewCaptureNoticeTimer);
-  button.disabled=true;status.hidden=false;
+const captureQueue=new Map();
+const captureQueueKey='room-owner-capture-requests-v1';
+let captureNotice;
+function persistCaptureQueue(){
+  try{localStorage.setItem(captureQueueKey,JSON.stringify([...captureQueue.values()].map(r=>r.spec)));}catch{}
+}
+function captureFeedback(message){
+  if(message)captureNotice=message;
+  const status=$('#view-capture-status'),button=$('#view-capture');
+  if(!status||!button)return;
+  // A waiting shutter never disables another independent click.
+  button.disabled=false;
+  const count=captureQueue.size;
+  status.hidden=!count&&!captureNotice;
+  const queue=count?count+' capture'+(count===1?'':'s')+' queued · processing exact accepted scenes.':'';
+  status.textContent=[queue,captureNotice].filter(Boolean).join(' ');
+}
+async function monitorCapture(spec,recover=false){
+  if(captureQueue.has(spec.id))return;
+  captureQueue.set(spec.id,{spec});persistCaptureQueue();captureFeedback();
+  let receipt;
+  try{
+    let submitted=false;
+    while(!receipt){
+      try{
+        if(recover||submitted){
+          receipt=await (await api('/api/view-capture/'+spec.id,{cache:'no-store'})).json();
+        }else{
+          submitted=true;
+          receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(spec)})).json();
+        }
+      }catch(e){
+        if(/^HTTP (400|401|403|409)$/.test(e.message))throw e;
+        // Unknown transport outcome: reconcile original id. 404 permits
+        // retry of the exact same immutable request, never a new shutter.
+        if(/^HTTP 404$/.test(e.message)){recover=false;submitted=false;}
+        captureFeedback('Waiting for capture request acknowledgement…');await wait(1250);
+      }
+    }
+    while(receipt.status==='queued'){
+      await wait(750);
+      try{receipt=await (await api('/api/view-capture/'+spec.id,{cache:'no-store'})).json()}
+      catch{captureFeedback('Waiting for the Mac capture receipt…');await wait(1500)}
+    }
+    if(receipt.status!=='ready')throw Error(receipt.error||'Capture did not complete');
+    captureFeedback(receipt.renderQueued?'Saved raw capture with depth and pose. Ray-trace queued.':'Saved raw capture. '+(receipt.error||''));
+  }catch(e){captureFeedback('Capture '+spec.id.slice(0,6)+' not confirmed: '+e.message)}
+  finally{captureQueue.delete(spec.id);persistCaptureQueue();captureFeedback()}
+}
+function restoreCaptureQueue(){
+  let saved=[];try{saved=JSON.parse(localStorage.getItem(captureQueueKey)||'[]')}catch{}
+  for(const spec of saved)if(spec?.id)void monitorCapture(spec,true);
+}
+function requestViewCapture(which,view,sourceReceipt=null){
   const aspect=which==='phone'?9/16:view.aspect;
   const width=Math.max(16,16*Math.round(1024*Math.min(aspect,1)/16)),height=Math.max(16,16*Math.round(1024/Math.max(aspect,1)/16));
   const id=crypto.randomUUID().replaceAll('-','');
-  try{
-    status.textContent='Requesting aligned view capture…';
-    let receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,lens:which,width,height,view})})).json();
-    while(receipt.status==='queued'){
-      const stage=s?.rendererWork?.working?s.rendererWork.stage:
-        s?.physicalWork?.pending?s.physicalWork.phase||'Physics in progress':null;
-      status.textContent=stage?'Waiting for accepted geometry · '+stage:'Capturing RGB, depth and pose on the Mac…';
-      await wait(750);
-      try{receipt=await (await api('/api/view-capture/'+id,{cache:'no-store'})).json()}
-      catch{status.textContent='Waiting for the Mac capture receipt…';await wait(1500)}
-    }
-    if(receipt.status!=='ready')throw Error(receipt.error||'Capture did not complete');
-    status.textContent=receipt.renderQueued?'Saved raw capture with depth and pose. Ray-trace queued.':('Saved raw capture with depth and pose. '+(receipt.error||'Ray-trace geometry unavailable.'));
-    // This is only the completed shutter acknowledgement. The gallery keeps
-    // the separate live rendering/processing state; failures remain visible.
-    if(receipt.renderQueued)viewCaptureNoticeTimer=setTimeout(()=>{
-      if(generation!==viewCaptureGeneration)return;
-      status.hidden=true;status.textContent='';
-      viewCaptureNoticeTimer=undefined;
-    },15000);
-  }catch(e){status.textContent='Capture not confirmed: '+e.message}
-  finally{button.disabled=false}
+  // Freeze the requested angle against the actual accepted source shown
+  // in this viewer, even when the live solver has since moved on.
+  let resolved=view,source=sourceReceipt;
+  try{if(source)resolved={...view,...captureCameraFromSource(source,which,view,width,height)}}
+  catch{source=null;}
+  void monitorCapture({id,lens:which,width,height,view:resolved,sourceId:source?.id??null,sourceClock:source?.clock??null});
 }
+if(!source)queueMicrotask(restoreCaptureQueue);
 
 const url=async path=>URL.createObjectURL(await (await api(path)).blob());
 const human=v=>String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
@@ -1486,7 +1518,8 @@ async function observeRoom(){
   let yaw=0,pitch=0,zoom=1,panX=0,panY=0,frame,epoch=0;
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect(),...(panX||panY?[panX,panY]:[])];
-  $('#view-capture').onclick=()=>requestViewCapture(lens,{yaw,pitch,zoom,panX,panY,aspect:displayAspect()});
+  let shownCaptureSource=null;
+  $('#view-capture').onclick=()=>requestViewCapture(lens,{yaw,pitch,zoom,panX,panY,aspect:displayAspect()},shownCaptureSource);
   let generation,texture,revision,deadline,shownAt,after,staleTimer,retainedPose;
   function markRetained(receipt){
     retainedPose=receipt;
@@ -1530,6 +1563,7 @@ async function observeRoom(){
     });
   }
   function clearFrame(invalidate=true){
+    shownCaptureSource=null;
     if(invalidate)hideMotion();
     clearTimeout(deadline);
     clearTimeout(staleTimer);
@@ -1650,7 +1684,7 @@ async function observeRoom(){
     fingers.clear();
     if(viewHidden())clearFrame();else waiting();
   });
-  function present(next,decoded,id,view,requestedRevision,pose,cursor,accepted=undefined){
+  function present(next,decoded,id,view,requestedRevision,pose,cursor,accepted=undefined,captureSource=null){
     hideMotion();
     const old=frame;
     frame=next;
@@ -1665,6 +1699,7 @@ async function observeRoom(){
     clearTimeout(deadline);
     deadline=setTimeout(expire,8000);
     image.src=frame;image.hidden=false;
+    shownCaptureSource=captureSource;
     retainedPose=accepted===undefined?s.presentationViews?.[id]:accepted;
     if(retainedPose)markRetained(retainedPose);
     else{
@@ -1673,7 +1708,7 @@ async function observeRoom(){
     }
     if(old)URL.revokeObjectURL(old);
   }
-  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{})});
+  const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{}),...(shownCaptureSource?{captureAck:shownCaptureSource.id}:{})});
   if(typeof RTCPeerConnection!=='undefined'||typeof VideoDecoder!=='undefined')observerReceiver({
     api,world,image,controls,state:()=>s,outfit:()=>renderedOutfit(s),
     visible:()=>!viewHidden()&&!retainedPose,current:()=>({id:generation,view:texture,revision})
@@ -1706,7 +1741,7 @@ async function observeRoom(){
             await decoded.decode();
             if(ended||viewHidden()||epoch!==ticket||meta.lens!==lens||meta.revision!==s.roomRevision)continue;
             if(meta.view&&(!canShow()||meta.view!==s.handset?.view))continue;
-            present(next,decoded,meta.id,meta.view,meta.revision,meta.pose,undefined,meta.presentation??null);
+            present(next,decoded,meta.id,meta.view,meta.revision,meta.pose,undefined,meta.presentation??null,meta.captureSource??null);
             next=undefined;
           }finally{if(next)URL.revokeObjectURL(next)}
         }
@@ -1817,9 +1852,9 @@ async function observeRoom(){
           else waiting();
           continue;
         }
-        const receipt=r.headers.get('X-Accepted-Presentation');
+        const receipt=r.headers.get('X-Accepted-Presentation'),meta=receipt?JSON.parse(receipt):null;
         present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor,
-          receipt?JSON.parse(receipt):undefined);
+          meta?.poseAt!=null?meta:null,meta?.captureSource??null);
         next=undefined;
       }else{
         const ack=await r.json();
@@ -2204,6 +2239,78 @@ async function mount(){
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
   };
   let drawn,clothUntil=0,acceptedPoseAt=0,acceptedPoseClock=0;
+  let retainedCapture=null;
+  function acceptedCameraBases(state){
+    scene.updateMatrixWorld(true);eye.updateWorldMatrix(true,false);phone.updateWorldMatrix(true,false);
+    const at=body.eyes.getWorldPosition(new T.Vector3()),eyePosition=at.toArray();
+    const performing=!!state.motionTrack||state.action==='dance'||state.action==='pose';
+    at.y-=performing?.59:.25;
+    if(state.motionTrack)at.set(state.x,.89+(state.platform||0),state.z);
+    const bearing=state.z<-.95?.45:state.x>1.1?.35:state.yaw,radius=performing?3.25:1.46;
+    const position=at.clone().addScaledVector(new T.Vector3(Math.sin(bearing),.13,Math.cos(bearing)),radius);
+    const matrix=c=>({matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far});
+    const orbitBase=(camera,control)=>({fov:camera.fov,near:camera.near,far:camera.far,minDistance:control.minDistance,
+      maxDistance:control.maxDistance,minPolar:control.minPolarAngle,maxPolar:control.maxPolarAngle});
+    return {eyePosition,eyes:matrix(eye),phone:matrix(phone),
+      room:{...orbitBase(cam,orbit),target:[0,1.08,-.25]},
+      follow:{...orbitBase(close,follow),target:at.toArray(),position:position.toArray()}};
+  }
+  async function retainAcceptedCapture(state,recovered=false){
+    if(!source||presentation||!state.portraitDigest||drawn!==s)return null;
+    const quiltSeq=recovered?(state.quiltSurface?.seq??null):room.quiltPhysics.sequence;
+    const shopSeq=recovered?(state.textiles?.seq??null):(room.textiles.shop?.seq??null);
+    const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.clock,state.portraitDigest,state.outfit,
+      state.wardrobeFitScales,quiltSeq,shopSeq]);
+    if(retainedCapture?.key===key)return retainedCapture.receipt;
+    if(recovered){
+      const proof=body.wardrobeRecovery();
+      // A restored full durable checkpoint is an accepted past scene,
+      // not the current unaccepted proposal. Require its exact readback.
+      if(!state.physicalRecoveryRestored||!proof?.material?.checked||
+         proof.checkpointDigest!==state.wardrobeCheckpointDigest||proof.frameClock!==state.clock)return null;
+    }else if(state.physicalRecoveryPending||state.physicalRecoveryReconstructed)return null;
+    let privateRoom;
+    try{
+      const captureState={...state};
+      if(recovered){delete captureState.physicalRecoveryPending;delete captureState.physicalRecoveryReconstructed;delete captureState.physicalRecoveryRestored;}
+      const id=crypto.randomUUID().replaceAll('-',''),cameraBases=acceptedCameraBases(captureState);
+      const focus=Math.max(phone.near,phone.getWorldPosition(new T.Vector3()).distanceTo(new T.Vector3(...cameraBases.eyePosition)));
+      if(recovered){
+        // Cold presentation may have only the durable quilt raster. Build
+        // a detached private room from exact persisted Float64 endpoints,
+        // as the accepted-capture studio does. Never initialize the live
+        // material solver merely to obtain a photograph.
+        privateRoom=buildBedroom(new T.Scene(),{shadowMap:{},domElement:{dataset:{}}},{legacy:!state.objects,
+          inventory:state.roomInventoryVersion==='college-v1'});
+        privateRoom.usePrivateWardrobe('Portrait');privateRoom.prepareCapture(captureState);
+        if(captureState.silk)privateRoom.quiltPhysics.initCapture(captureState);
+        privateRoom.textiles.update(captureState,null,false,captureState.clock);
+        if(captureState.silk&&privateRoom.quiltPhysics.sequence!==quiltSeq)throw Error('Durable quilt source identity changed');
+        if(captureState.textiles&&privateRoom.textiles.shop?.seq!==shopSeq)throw Error('Durable workshop source identity changed');
+      }else{
+        if(captureState.silk)captureState.quiltSurface=room.quiltPhysics.presentation();
+        if(captureState.textiles)captureState.textiles=room.textiles.presentAccepted();
+      }
+      const boundary=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
+        lens:'phone',focus,capturedAt:acceptedPoseAt||Date.now()/1000});
+      const doc=await boundary;doc.cameraBases=cameraBases;
+      privateRoom?.dispose();privateRoom=null;
+      const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
+      const bodyBytes=await new Response(stream).blob();
+      const receipt=await api('/api/capture-source',{method:'PUT',body:bodyBytes,signal:AbortSignal.timeout(180000)}).then(r=>r.json());
+      if(receipt.id!==id||receipt.clock!==captureState.clock||receipt.roomRevision!==captureState.roomRevision)throw Error('Accepted source receipt changed');
+      retainedCapture={key,receipt};return receipt;
+    }catch(error){console.warn('Accepted capture source unavailable',error.message);return null;}
+    finally{privateRoom?.dispose();}
+  }
+  function captureSourceFor(state,material=null){
+    const r=retainedCapture?.receipt;
+    const q=material?material.quiltSurface?.seq??null:(state.physicalRecoveryReconstructed?state.quiltSurface?.seq??null:state.silk?room.quiltPhysics.sequence:null);
+    const t=material?material.textiles?.seq??null:(state.physicalRecoveryReconstructed?state.textiles?.seq??null:room.textiles.shop?.seq??null);
+    return r&&r.clock===state.clock&&r.roomRevision===state.roomRevision&&r.portraitDigest===state.portraitDigest&&
+      r.quiltSeq===q&&r.shopSeq===t?r:null;
+  }
+
   const physicalRecovery=new PhysicalRecovery();
   function fabric(command){
     const which=source?command.lens:lens;
@@ -2306,7 +2413,7 @@ async function mount(){
       lastView=now;
       const uploads=[];
       if((view||localSession)&&(!hosted||acceptedBoundary||durableSnapshot)){
-        const receipt={pending:true,poseAt:acceptedPoseAt,poseClock:acceptedPoseClock};
+        const receipt={pending:true,poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,captureSource:captureSourceFor(s,materialView)};
         let independent=output.painted;
         // This child reads new camera controls itself. Publish a detached
         // copy at the first yield and each accepted boundary, never a full
@@ -2316,7 +2423,7 @@ async function mount(){
           publishedMaterial=materialView;
         }catch(e){output.stop();console.warn(e)}
         if(view&&(!independent||durableSnapshot))uploads.push(observe(view,localSession?
-          {poseAt:acceptedPoseAt,bodyClock:acceptedPoseClock,materialPending:true}:null));
+          {poseAt:acceptedPoseAt,bodyClock:acceptedPoseClock,materialPending:true,captureSource:captureSourceFor(s,materialView)}:null));
       }
       // Pending cloth views cannot satisfy the execution host's eye or
       // shutter contracts. Keep the observer path independent of sensors.
@@ -2346,6 +2453,8 @@ async function mount(){
         if(changed||s!==owner){
           room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();invalidateLocalPhysical();return false;
         }
+        await renderWork('physical','Accepted body; durable room checkpoint; material pending',true);
+        if(s.physicalRecoveryReconstructed&&s.physicalRecoveryRestored)await retainAcceptedCapture(s,true);
         // Snapshot and transmit before any synchronous first Room solve.
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
@@ -2617,7 +2726,8 @@ async function mount(){
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
             ...(localSession?{'X-Presentation-Session':localSession}:{}),
-            ...(retained?{'X-Accepted-Presentation':JSON.stringify({...retained,session:localSession})}:{}),
+            ...(retained?{'X-Accepted-Presentation':JSON.stringify({...retained,captureSource:undefined,session:localSession})}:{}),
+            ...((diagnosticPose?.captureSource??retained?.captureSource??captureSourceFor(s))?{'X-Capture-Source':JSON.stringify((({id,clock})=>({id,clock}))(diagnosticPose?.captureSource??retained?.captureSource??captureSourceFor(s)))}:{}),
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
               inputSequence:demand.inputSequence,renderFrame,durableView,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
@@ -2857,6 +2967,7 @@ async function mount(){
       else drawn=s;
       if(source&&!presentation&&!hosted)physicalRecovery.accepted(s);
       if(s.physicalRecoveryReconstructed){await wait(1);continue;}
+      if(source&&!presentation)await retainAcceptedCapture(s);
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;
@@ -2867,7 +2978,7 @@ async function mount(){
       reportDermis(start);
       let independent=false;
       if(!hosted&&s.portraitDigest)try{
-        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
+        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false,captureSource:captureSourceFor(s)});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       for(const key of exposures.keys())
@@ -2903,7 +3014,7 @@ async function mount(){
         await execution.complete(room,body,s);
         if(s.portraitDigest)try{
           independent=output.publish(body,{...s,observer:displayDemand},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
-            true,room.textiles.shop,displayDemand?{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false}:null);
+            true,room.textiles.shop,displayDemand?{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false,captureSource:captureSourceFor(s)}:null);
           metrics.independent=independent;
         }catch(e){output.stop();console.warn(e)}
         if(!independent){
@@ -2919,11 +3030,7 @@ async function mount(){
         // before its owner's next long solve can starve the channel.
         metrics.presentationAck=await output.waitForPose();
       }else{void sense(start);void senseQuilt();void senseTextiles();}
-      // Explicit still captures retain one exact pose for all image planes.
-      if(s.viewCapture&&s.viewCapture.id!==saving){
-        saving=s.viewCapture.id;
-        void captureOwnerView(s.viewCapture);
-      }else if(!s.viewCapture)saving=null;
+      // Owner stills are prepared independently from retained accepted sources.
     }catch(e){
       replay.release();clearScreen();
       if(execution){await execution.failure(e);return}

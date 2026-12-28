@@ -159,6 +159,8 @@ class LiveView:
         self.stream_token=None
         self.observer_frame=None
         self.observer_presentation=None
+        self.observer_capture_source=None
+        self.capture_source_history=set()
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
         self.observer_ready=threading.Event()
@@ -231,7 +233,7 @@ class LiveView:
         self.observer_window=(90 if self is not self.service else 20) if remote else 8
         return self.observer_frame[3] if self.observer_frame else None
 
-    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None,presentation=None):
+    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None,presentation=None,capture_source=None):
         current=self.observer_demand()
         if (not current or current['id']!=generation or
                 not self.service.observer_safe(revision,view)):
@@ -254,6 +256,8 @@ class LiveView:
             self.healthy_since=self.observer_context[0]
         self.last_observed=self.observer_context[0]
         self.observer_presentation=presentation
+        self.observer_capture_source=capture_source
+        if capture_source:self.capture_source_history.add(capture_source['id'])
         if presentation is None:self.service.observer_at=time.time()
         self.observer_frame=(*self.observer_context,frame)
         self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
@@ -825,7 +829,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None):
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None,capture_source=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         # Only the camera shell may appear inside the same-origin dashboard.
@@ -838,7 +842,9 @@ class Handler(BaseHTTPRequestHandler):
         if observer: self.send_header('X-Observer',observer)
         if pose: self.send_header('X-Observer-Pose',pose)
         if observer and mime=='image/jpeg':
-            self.send_header('X-Accepted-Presentation',json.dumps(presentation,separators=(',',':')))
+            receipt=dict(presentation or {})
+            if capture_source:receipt['captureSource']=capture_source
+            self.send_header('X-Accepted-Presentation',json.dumps(receipt or None,separators=(',',':')))
         self.end_headers()
         self.wfile.write(result)
     def body(self,limit=16384):
@@ -1076,7 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
                 ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
                 # A still scene must renew the authorized client image too.
                 # Unchanged pixels can acquire or lose physical pick authority.
-                delivery=(camera.frame_cursor,camera.observer_pose,camera.observer_presentation)
+                delivery=(camera.frame_cursor,camera.observer_pose,camera.observer_presentation,camera.observer_capture_source)
                 fresh=bool(frame and (sent!=delivery or now-sent_at>=3))
                 if fresh or ctx_key!=last_context or now>=heartbeat:
                     seq+=1
@@ -1084,6 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
                               revision=w.s['roomRevision'],view=ctx[2] if ctx else '',
                               pose=camera.observer_pose if ctx else None,waiting=not fresh)
                     if ctx and camera.observer_presentation is not None:meta['presentation']=camera.observer_presentation
+                    if ctx and camera.observer_capture_source is not None:meta['captureSource']=camera.observer_capture_source
                     if fresh:
                         sent=delivery
                         sent_at=now
@@ -1452,6 +1459,7 @@ class Handler(BaseHTTPRequestHandler):
                 if role!='owner':return self.reply(403,{'error':'owner only'})
                 if controls=={'android':True,'stream':True}:return self.android_stream()
                 wait=controls.pop('waitForFrame',False)
+                capture_ack=controls.pop('captureAck',None)
                 viewer=controls.pop('viewer',None)
                 after=controls.pop('after',None)
                 stream=controls.pop('stream',False)
@@ -1469,6 +1477,8 @@ class Handler(BaseHTTPRequestHandler):
                     if control and viewer not in service.viewers:
                         raise ValueError('Expired stream')
                     camera=service.viewer(viewer)
+                    if isinstance(capture_ack,str) and capture_ack in camera.capture_source_history:
+                        camera.capture_source_history.intersection_update({capture_ack,(camera.observer_capture_source or {}).get('id')})
                     if control and (not camera.stream_token or not camera.observer_demand()):
                         raise ValueError('Expired stream')
                     frame=camera.observe(controls,wait=wait)
@@ -1496,17 +1506,19 @@ class Handler(BaseHTTPRequestHandler):
                     context=camera.observer_context if same else None
                     pose=camera.observer_pose
                     presentation=camera.observer_presentation if context else None
+                    capture_source=camera.observer_capture_source if context else None
                     unchanged=bool(latest and after==camera.frame_cursor)
                     gap={'waiting':True}
                     if unchanged:gap['current']=True
                     if presentation is not None:gap['presentation']=presentation
+                    if capture_source is not None:gap['captureSource']=capture_source
                     if context and not context[2] and camera.observer_window==90:
                         age=time.monotonic()-context[0]
                         gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
                 if latest and not unchanged:
-                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose,presentation=presentation)
+                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose,presentation=presentation,capture_source=capture_source)
                 return self.reply(200,gap,view=context[2] if context else None,
                                   observer=generation if context else None)
             if role=='renderer' and verb=='PUT':
@@ -1548,9 +1560,20 @@ class Handler(BaseHTTPRequestHandler):
                                 meta['poseAt']>time.time()):
                             raise ValueError('Invalid accepted presentation receipt')
                         retained={k:meta[k] for k in ('poseAt','bodyClock','materialPending')}
+                    capture_source=None
+                    if self.headers.get('X-Capture-Source'):
+                        try:source_marker=json.loads(self.headers['X-Capture-Source'])
+                        except (TypeError,ValueError):raise ValueError('Invalid capture source marker')
+                        if not isinstance(source_marker,dict):raise ValueError('Invalid capture source marker')
+                        record=capture_refinement.retained(w.db,source_marker.get('id'))
+                        if (record and record['clock']==source_marker.get('clock') and
+                                record['roomRevision']==self.headers['X-Room-Revision'] and
+                                record['portraitDigest']==service.portrait and
+                                (not retained or retained['bodyClock']==record['clock'])):
+                            capture_source={k:record[k] for k in ('id','clock','capturedAt','cameraBases')}
                     camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                             view,frame,self.headers.get('X-Observer-Pose'),
-                                            self.headers.get('X-Observer-Outfit'),retained)
+                                            self.headers.get('X-Observer-Outfit'),retained,capture_source)
                 return self.reply()
             return self.reply(403,{'error':'not allowed'})
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
@@ -1588,8 +1611,7 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         demand=service.render_demand()
                         if demand: state['observer']=demand
-                        requested=view_capture.pending(w.db)
-                        if requested:state['viewCapture']=requested
+
                         if service.fabric: state['fabric']=list(service.fabric)
                 if role=='owner':
                     state['wardrobeCheckpointTiming']=getattr(service,'wardrobe_checkpoint_timing',None)
@@ -1616,7 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='owner' and p=='/api/view-capture' and verb=='POST':
-            with w.lock,w.db:return self.reply(200,view_capture.request(w.db,self.data()))
+            with w.lock,w.db:return self.reply(200,view_capture.request(w.db,self.data(),retained_required=True))
         if role=='owner' and get and re.fullmatch(r'/api/view-capture/[a-f0-9]{32}',p):
             with w.lock:
                 receipt=view_capture.status(w.db,p.rsplit('/',1)[-1])
@@ -1625,6 +1647,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,view_capture.save_packet(w,service.data,p.rsplit('/',1)[-1],self.body(studio.LIMIT)))
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
+        if role=='renderer' and verb=='PUT' and p=='/api/capture-source':
+            if self.client_address[0]!='127.0.0.1':return self.reply(403)
+            receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT))
+            with w.lock:
+                keep={receipt['id']}
+                for camera in service.cameras():
+                    if camera.observer_demand():keep.update(camera.capture_source_history)
+            capture_refinement.prune_retained(w,service.data,keep)
+            return self.reply(200,receipt)
         if role=='renderer' and verb=='PUT' and p=='/api/capture-physical':
             if self.headers.get('X-Capture-Stage')=='pending':
                 return self.reply(200,capture_refinement.register(w,self.data(8192)))
