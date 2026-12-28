@@ -321,13 +321,7 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-// A viewer subscribes to a projection, never to the resident's camera
-// feedback loop. Motor control and captures remain consumers on their own.
-export function captureDemand(state) {
-  return {eyes:!!(state.execution?.eyeDemand||state.motor||state.fitMotion),
-    phone:!!(state.shutter||state.recording||state.execution?.phoneDemand)};
-}
-export function publisher({resident=false,onDemand=false,localSession=null,report=()=>{}}={}){
+export function publisher({resident=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
   let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null;
@@ -346,17 +340,17 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
   function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
-    if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
+    if(!state.observer&&!resident){
+      if(channel&&now-lastDemand>30000)stop();
       return false;
     }
     lastDemand=now;
     // Shader compilation on a heavily loaded Mac can take seconds.
     // Keep the authority serving fallback JPEGs until the first frame.
-    if(channel&&now-beat>(painted?6000:50000))stop();
+    // After a synchronous local solve the child's heartbeats may all be
+    // queued behind the current JS task. Let waitForPose yield to the
+    // channel before deciding whether that renderer is still available.
+    if(channel&&!localSession&&now-beat>(painted?6000:50000))stop();
     if(!channel&&now-opened>55000){
       const nonce=crypto.randomUUID();childID=nonce;
       report("channel-open",{child:nonce});opened=beat=now;
@@ -392,12 +386,12 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return painted;
   }
-  // A long solve on either execution host must not starve the ready/ack callback for
+  // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
     if(!(localSession||resident&&onDemand)||!channel||!sequence)return Promise.resolve(false);
-    const target=sequence,owner=channel;
+    const target=sequence,owner=channel,started=performance.now();
     return new Promise(resolve=>{
       let timer;
       const check=()=>{
@@ -405,7 +399,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
         if(channel!==owner||acknowledged>=target){
           poseWaiters.delete(check);const accepted=channel===owner&&acknowledged>=target;report("wait-result",{publication:target,eligible:accepted,reason:accepted?"acknowledged":"channel-closed"});resolve(accepted);return;
         }
-        const remaining=50000-(performance.now()-beat);
+        const remaining=50000-(performance.now()-(localSession?Math.max(beat,started):beat));
         if(remaining<=0){report("channel-error",{child:childID,reason:"heartbeat-expired"});stop();return}
         timer=setTimeout(check,remaining);
       };
@@ -413,7 +407,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     });
   }
   window.addEventListener('pagehide',stop,{once:true});
-  return {publish,stop,waitForPose};
+  return {publish,stop,waitForPose,get painted(){return painted}};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
@@ -424,6 +418,26 @@ export async function publishAcceptedFrames({observer,phone,eyes}){
 }
 export function samePresentationCamera(a,b){
   return !!a&&!!b&&['id','lens','yaw','pitch','zoom','aspect','panX','panY','dermisContrast'].every(key=>(a[key]??null)===(b[key]??null));
+}
+// Per-view delivery receipts are separate from the numerical clock. Only
+// the first successful draw at the original camera can be a fresh view.
+// Repainting, even with exactly the same bytes, cannot renew a pick.
+export function presentationSchedule(){
+  const sent=new Map();
+  return function plan(demand,original,pose,publication,now,wall){
+    const previous=sent.get(demand.id);
+    const repeated=previous?.publication===publication;
+    if(repeated&&samePresentationCamera(previous.camera,demand)&&now-previous.at<1000)return null;
+    const fresh=!repeated&&!pose.materialPending&&samePresentationCamera(original,demand)&&
+      wall>=pose.poseAt&&wall-pose.poseAt<2.5;
+    return {
+      receipt:fresh?null:pose,
+      delivered(){
+        if(sent.size>=8&&!sent.has(demand.id))sent.delete(sent.keys().next().value);
+        sent.set(demand.id,{camera:demand,publication,at:now});
+      }
+    };
+  };
 }
 export function retainedPresentationDemand(response,state,portrait){
   if(!response?.demand||!state||response.revision!==state.roomRevision||

@@ -37,6 +37,52 @@ def _numbers(source, *keys):
             and math.isfinite(source[k])}
 
 
+def physical_status(work, outcome, *, pending=None, remote=False):
+    """Separate the live owner, last accepted sample and last completed action.
+
+    Share only typed measurements with the independent worker. No prompts,
+    chat, native poses or internal checkpoint data cross that boundary.
+    """
+    result = {}
+    if work:
+        result.update(_numbers(work, "startedAt", "ageSeconds"))
+        if isinstance(work.get("pending"), bool):
+            result["pending"] = work["pending"]
+        if isinstance(work.get("phase"), str):
+            result["phase"] = work["phase"]
+        accepted = work.get("lastAccepted") or {}
+        if accepted:
+            sample = _numbers(accepted, "bodyClock", "quiltSequence", "shopSequence", "acceptedAt")
+            if isinstance(accepted.get("source"), str):
+                sample["source"] = accepted["source"]
+            result["lastAccepted"] = sample
+    if pending:
+        operation = dict(action=pending.get("action"), status="unresolved")
+        if not remote:
+            operation["operation"] = pending.get("id")
+        frame = pending.get("physicalFrame") or {}
+        if frame and frame.get("id")==pending.get("id"):
+            operation["acceptedFrame"] = _numbers(frame, "clock", "elapsed")
+        result["actionInProgress"] = operation
+    if outcome:
+        row = {k:outcome[k] for k in ("action", "ok", "at", "uncertain") if k in outcome}
+        if not remote:
+            row["operation"] = outcome.get("id")
+        physical = outcome.get("physical") or {}
+        row.update(_numbers(physical, "travelM", "rootDisplacementM", "elapsedS"))
+        if physical.get("evidence") in ("renderer frame", "world trajectory only"):
+            row["evidence"] = physical["evidence"]
+        contact = prior_contact(outcome)
+        if contact:
+            row["finalContact"] = contact
+        result["previousOutcome"] = row
+    if result:
+        result["meaning"] = ("An action in progress has no final receipt. A repeated frame, camera change or "
+                             "trajectory progress cannot establish motion, contact or completion. "
+                             "Earlier outcomes are historical. Independent work can continue.")
+    return result
+
+
 def _hand_reading(source):
     # Native rigid contacts use gapM. Textile pad measurements are in metres.
     result = _numbers(source, "gapM", "seatGapM", "distance", "padGap")

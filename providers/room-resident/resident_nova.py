@@ -11,6 +11,7 @@ import uuid
 
 import resident_experience as history
 import resident_motor_feedback
+import resident_phone
 import resident_sleep
 import resident_progress
 
@@ -43,6 +44,32 @@ def _goal(world):
     return world.s.get("residentMind", {}).get("novaGoal") or {}
 
 
+def _pending(owner, *, prior=False):
+    """Read existing single-operation checkpoints and overlapping receipts."""
+    first = owner.get("priorMotorPending" if prior else "pendingOperation")
+    return ([first] if first else []) + owner.get("priorConcurrentOperations" if prior else "concurrentOperations", [])
+
+
+def _set_pending(owner, rows, *, prior=False):
+    # Keep the original scalar fields for old readers. Never let admitting
+    # a second resource replace the physical operation awaiting a receipt.
+    key = "priorMotorPending" if prior else "pendingOperation"
+    extra = "priorConcurrentOperations" if prior else "concurrentOperations"
+    if rows:
+        owner[key] = rows[0]
+    else:
+        owner.pop(key, None)
+    if len(rows)>1:
+        owner[extra] = rows[1:]
+    else:
+        owner.pop(extra, None)
+    if not prior:
+        if rows:
+            owner["inFlight"] = rows[0]["operation"]
+        else:
+            owner.pop("inFlight", None)
+
+
 def _results(mind, device=None):
     """Join late device evidence only by native operation ID, never by goal or timing."""
     g = mind.get("novaGoal") or {}
@@ -73,7 +100,7 @@ def view(mind, now, availability=None, device=None):
     if not g:
         return result
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
-              "updated", "intentionId", "inFlight", "pendingOperation", "attentionEventId", "mapStatus",
+              "updated", "intentionId", "inFlight", "pendingOperation", "concurrentOperations", "attentionEventId", "mapStatus",
               "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts",
               "guidance", "reason", "editVersion", "evidenceVersion"):
         if k in g:
@@ -92,6 +119,8 @@ def view(mind, now, availability=None, device=None):
         result["lastRejectedChoice"] = evidence["lastRejectedChoice"]
     if mind.get("priorMotorPending"):
         result["earlierOperationInFlight"] = deepcopy(mind["priorMotorPending"])
+        if mind.get("priorConcurrentOperations"):
+            result["otherEarlierOperationsInFlight"] = deepcopy(mind["priorConcurrentOperations"])
     if rows:
         result["latest"] = rows[-1]
         # An advisory yield must never erase the preceding actual operation.
@@ -157,6 +186,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
         # redirect work. Explicit switches of undertaking remain possible.
         if (changed or "guidance" in update or update.get("state") == "active") and (
                 observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
+                or observed.get("concurrentOperations") != g.get("concurrentOperations")
                 or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
                 ) and update.get("change") != "replace":
             return "Physical progress changed since observation. Reconsider with current evidence."
@@ -187,7 +217,8 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new.update(originalIntent=goal, intentSource="initial delegation")
         if g:
             if g.get("pendingOperation"):
-                mind["priorMotorPending"] = dict(g["pendingOperation"], goalId=g["id"])
+                rows = _pending(mind, prior=True) + [dict(row, goalId=g["id"]) for row in _pending(g)]
+                _set_pending(mind, rows, prior=True)
             previous = _results(mind, observation.get("androidOperation"))
             prior = dict(id=g["id"], goal=g["goal"], state=g["state"])
             if previous:
@@ -258,10 +289,10 @@ def started(world, activity, origin, now):
     g = _goal(world)
     activity["novaOrigin"] = origin
     op = activity["id"]
-    g["inFlight"] = op
     parameters = _parameters(activity)
-    g["pendingOperation"] = dict(operation=op, action=activity["action"], target=activity.get("target"),
-                                 parameters=parameters, at=now, status="started, awaiting receipt")
+    row = dict(operation=op, action=activity["action"], target=activity.get("target"),
+               parameters=parameters, at=now, status="started, awaiting receipt")
+    _set_pending(g, _pending(g)+[row])
     memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"])
     history.put(world.db, dict(kind="decision and dispatch result", source="resident SenseNova",
                 at=now, operation=op, action=activity["action"], target=activity.get("target"),
@@ -308,9 +339,7 @@ def completed(world, activity, event):
     g = _goal(world)
     if not g:
         return
-    if g.get("inFlight") == activity["id"]:
-        g.pop("inFlight")
-        g.pop("pendingOperation", None)
+    _set_pending(g, [row for row in _pending(g) if row["operation"] != activity["id"]])
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
@@ -321,9 +350,8 @@ def completed(world, activity, event):
     if origin.get("visualMapping"):
         row["localization"] = origin["visualMapping"]["source"]
     mind = world.s["residentMind"]
-    pending = mind.get("priorMotorPending") or {}
-    if pending.get("operation") == activity["id"]:
-        mind.pop("priorMotorPending", None)
+    _set_pending(mind, [p for p in _pending(mind, prior=True)
+                        if p["operation"] != activity["id"]], prior=True)
     compact = dict(row)
     if compact.get("interactionValidation"):
         from android.interaction_proof import summary
@@ -391,12 +419,27 @@ class Superseded(Exception):
     pass
 
 
+def _occupied(w):
+    return w.s.get("executionPending") or w.s.get("activity")
+
+
+def _independent_android(w):
+    return (resident_phone.independent(w.s) and not w.s.get("residentPendingAndroid")
+            and not w.device.manual and not w.device.await_next)
+
+
+def _stamp(service, g):
+    w = service.world
+    return (service.epoch, g["id"], g["revision"], w.s["roomRevision"],
+            (_occupied(w) or {}).get("id"))
+
+
 def _current(service, stamp):
     w = service.world
     g = _goal(w)
-    return (not service.stop.is_set() and not resident_sleep.asleep(w) and not w.s["paused"] and not w.s.get("activity")
-            and not w.s.get("executionPending") and g.get("state") == "active"
-            and stamp == (service.epoch, g["id"], g["revision"], w.s["roomRevision"]))
+    return (not service.stop.is_set() and not resident_sleep.asleep(w) and not w.s["paused"]
+            and g.get("state") == "active" and stamp == _stamp(service, g)
+            and (not _occupied(w) or _independent_android(w)))
 
 
 class _ObservedProvider:
@@ -458,11 +501,13 @@ def step(service, provider=None):
             return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
-        if w.s.get("activity") or w.s.get("executionPending"):
-            return "body busy"
-        if not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
+        occupied = _occupied(w)
+        if occupied:
+            if not _independent_android(w) or not hybrid.readiness(service)["matched"]:
+                return "body busy"
+        elif not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
             return "awaiting matching eye"
-        stamp = (service.epoch, g["id"], g["revision"], w.s["roomRevision"])
+        stamp = _stamp(service, g)
     if provider is None:
         provider = ready_provider(service.data)
         if provider is None:
@@ -474,10 +519,20 @@ def step(service, provider=None):
         snap=mixed.get("room")
         if not snap and not mixed.get("ui"):
             return "awaiting matching eye or Android view"
+        # A native transaction may own the body, never an independent Android
+        # surface. Do not prompt repeatedly on an unchanged, declined choice.
+        occupied = _occupied(w)
+        deferred = None
+        if occupied:
+            meta = mixed["meta"]
+            deferred = (stamp, g.get("editVersion"), g.get("evidenceVersion"), g["outcomes"],
+                        meta.get("view"), meta.get("surface"), meta.get("screenSHA256"))
+            if getattr(service, "_deferred_android", None) == deferred:
+                return "body pending; no independent input selected"
         goal = g["goal"]
         motor.recall(w,snap,goal)
         mind = w.s["residentMind"]
-        device = w.device.action_evidence.context(w.s.get("activity"))
+        device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
         results = _results(mind, device)
         steps = _feedback(results)
         evidence = resident_progress.view(mind, device)
@@ -486,6 +541,15 @@ def step(service, provider=None):
         episode = mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
                 priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
                 goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
+        work = (snap["telemetry"].get("physicalWork") if snap else
+                resident_motor_feedback.physical_status(w.physical_work(),
+                    w.s.get("lastPhysicalOutcome"), pending=occupied, remote=True))
+        if work:
+            episode["physicalWork"] = work
+        if occupied:
+            episode["summary"]["available"] = (
+                "The body is occupied. Only independent Android operations are available. "
+                "No input is appropriate if the next step depends on the pending result.")
         if uncertain:
             # Propagate evidence across a yield/resume even when the most
             # recent selection has no operation. Never disclose private text.
@@ -512,7 +576,7 @@ def step(service, provider=None):
             snap["residentGoal"] = True
             snap["telemetry"].setdefault("body", {})["currentHolds"] = resident_motor_feedback.current_holds(w.s)
             snap["telemetry"]["previousPhysicalEffects"] = steps
-            snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal")}
+            snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal","physicalWork")}
             snap["telemetry"]["supportEvidenceMeaning"] = (
                 "Object support names are geometric classifications, not force or contact receipts. "
                 "A null/unknown support means no support match was established; it is not evidence of hovering, "
@@ -570,6 +634,11 @@ def step(service, provider=None):
                 g["attentionEventId"] = advisor.selection
                 origin["attentionEventId"] = advisor.selection
         if operation is None:
+            if occupied:
+                # The model declined the independent option. Keep the original
+                # delegation and receipt owner intact while it is still running.
+                service._deferred_android = deferred
+                return "body pending; no independent input selected"
             g["state"] = "yielded"
             status, observation = {
                 "none": ("no-action-selected", "No physical operation selected. Outcome unverified."),
@@ -579,6 +648,8 @@ def step(service, provider=None):
             _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status, reason_source="model selection report")
             return "yielded"
         android_action=operation.get("action")=="phone"
+        if occupied and not android_action:
+            return "body busy"
         available=w.choices(now,room_only=not android_action)
         if not motor.procedural_memory.offered(w.s,available,operation):
             _notice(w, g, origin, "Action no longer available before execution.", now, operation,

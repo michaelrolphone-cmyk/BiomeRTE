@@ -20,12 +20,39 @@ def establish_legacy_watermark(db,watermark):
     # individual message receipts. Future observations are recorded per ID.
     db.execute("INSERT OR IGNORE INTO room_perception_legacy VALUES(1,?)",(watermark,))
 
-def perceived_state(db,message):
-    row=db.execute("SELECT thought,perceived_at FROM room_perception WHERE message=?",(message,)).fetchone()
+def _perceived_state(message,row,legacy):
     if row:return dict(perceived=True,perceptionSource='individual observation receipt',perceivedAt=row[1])
-    legacy=db.execute("SELECT watermark FROM room_perception_legacy WHERE id=1").fetchone()
     if legacy and message<=legacy[0]:return dict(perceived=True,perceptionSource='legacy read-through watermark; individual observation unknown')
     return dict(perceived=False,perceptionSource='no individual receipt')
+
+def perceived_state(db,message):
+    row=db.execute("SELECT message,perceived_at FROM room_perception WHERE message=?",(message,)).fetchone()
+    legacy=None if row else db.execute("SELECT watermark FROM room_perception_legacy WHERE id=1").fetchone()
+    return _perceived_state(message,row,legacy)
+
+def incoming(db,after=None):
+    """Read one perception snapshot instead of re-reading each message under the world lock."""
+    legacy=db.execute("SELECT watermark FROM room_perception_legacy WHERE id=1").fetchone()
+    sql="""SELECT m.id,m.sender,m.body,m.stamp,m.photo,p.message,p.perceived_at
+        FROM messages m LEFT JOIN room_perception p ON p.message=m.id
+        WHERE m.sender IN ('owner','coach')"""
+    if after is not None:sql+=" AND m.id>?"
+    for row in db.execute(sql+" ORDER BY m.id",() if after is None else (after,)):
+        yield row, _perceived_state(row[0],row[5:] if row[5] is not None else None,legacy)
+
+def reply_index(db):
+    """Same resident-only links and ordering as outbound_ids, in one pass."""
+    result={}
+    for incoming,outgoing in db.execute("""SELECT l.incoming,l.outgoing FROM room_reply_links l
+            JOIN messages m ON m.id=l.outgoing AND m.sender='resident' ORDER BY l.outgoing"""):
+        result.setdefault(incoming,[]).append(outgoing)
+    return result
+
+def _metadata(sender):
+    return dict(channel='room',author=sender,recipientRoles=[x for x in ('resident','owner','coach') if x!=sender])
+
+def incoming_metadata(sender,replies,perception):
+    return dict(_metadata(sender),linkedResidentReplyIds=replies,**perception)
 
 def pending(db):
     return db.execute("""SELECT id,sender,body,stamp FROM messages
@@ -52,15 +79,14 @@ def message_metadata(db,message):
     row=db.execute("SELECT sender FROM messages WHERE id=?",(message,)).fetchone()
     if not row:return {}
     import json
-    result=dict(channel='room',author=row[0],recipientRoles=[x for x in ('resident','owner','coach') if x!=row[0]])
+    result=_metadata(row[0])
     if row[0]=='resident':
         refs=reply_ids(db,message)
         if refs:result['replyToMessageIds']=refs
         meta=db.execute("SELECT addressed_to,thought FROM room_message_provenance WHERE message=?",(message,)).fetchone()
         if meta and meta[0]:result['addressedTo']=json.loads(meta[0])
     else:
-        result['linkedResidentReplyIds']=outbound_ids(db,message)
-        result.update(perceived_state(db,message))
+        return incoming_metadata(row[0],outbound_ids(db,message),perceived_state(db,message))
     return result
 
 def operation_receipt(db,operation,digest):

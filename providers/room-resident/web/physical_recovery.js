@@ -16,18 +16,21 @@ export class PhysicalRecovery {
    }
    const requested=this.elapsed===null?0:Math.min(current.physicalElapsed,this.elapsed+H);
    const result=await request({roomRevision:current.roomRevision,physicalEpoch:current.physicalEpoch,actionId:current.actionId,physicalElapsed:requested,initial:this.elapsed===null});
-   if(result.mode==='unavailable'&&this.elapsed===null){this.reset();return current;}
-   if(result.mode!=='sample'||!result.state||recoveryOwner(result.state)!==key)throw new DOMException('Physical recovery owner superseded','AbortError');
+   if(result.mode==='unavailable'&&this.elapsed===null){this.reset();if(result.reasonCode==='missing-accepted-body-pose')throw Error(result.reason);return current;}
+   const reconstructed=result.mode==='resume'&&this.elapsed===null&&requested===0;
+   if((result.mode!=='sample'&&!reconstructed)||!result.state||recoveryOwner(result.state)!==key)throw new DOMException('Physical recovery owner superseded','AbortError');
    const sampled=result.state;
-   if(!Number.isFinite(sampled.physicalElapsed)||Math.abs(sampled.physicalElapsed-requested)>1e-6)throw Error('Physical recovery sample clock differs');
+   if(!Number.isFinite(sampled.physicalElapsed)||(reconstructed?
+       sampled.physicalElapsed<0||sampled.physicalElapsed>current.physicalElapsed+1e-6||!Array.isArray(sampled.physicalRecoveryPose):
+       Math.abs(sampled.physicalElapsed-requested)>1e-6))throw Error('Physical recovery sample clock differs');
    this.clock??=sampled.clock-sampled.physicalElapsed;
    this.requested=sampled.physicalElapsed;
-   const pending=sampled.physicalElapsed+1e-6<current.physicalElapsed;
+   const pending=reconstructed||sampled.physicalElapsed+1e-6<current.physicalElapsed;
    // Preserve real observation demands but don't consume a still/video
    // shutter on a prior recovered pose. The owner request remains queued.
    return {...current,...sampled,clock:this.clock+sampled.physicalElapsed,
      observer:current.observer,observerVideo:current.observerVideo,viewCapture:pending?null:current.viewCapture,
-     shutter:pending?null:sampled.shutter,physicalRecoveryPending:pending};
+     shutter:pending?null:sampled.shutter,physicalRecoveryPending:pending,physicalRecoveryReconstructed:reconstructed};
  }
  accepted(state){
    if(this.key&&recoveryOwner(state)===this.key&&state.physicalElapsed===this.requested){
