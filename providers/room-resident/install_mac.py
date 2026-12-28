@@ -1,5 +1,6 @@
 """Install the resident and verify the browser assets through each active listener."""
 import http.client
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -65,7 +66,7 @@ def verify_assets(connect, attempts=30):
             conn.close()
 
 
-def restart(target):
+def restart(target,timeout=45):
     # The old server may keep answering for several seconds while draining.
     def pid():
         result = launch('print', target, check=False)
@@ -75,7 +76,7 @@ def restart(target):
     old = pid()
     if old:
         launch('kill', 'SIGTERM', target)
-    for _ in range(45):
+    for _ in range(timeout):
         current = pid()
         if current and current != old:
             return
@@ -104,6 +105,36 @@ def refresh_browser(user):
                                                       timeout=4, context=context))
 
 
+def resident_args(previous,requested):
+    # An ordinary application update must not silently start a second,
+    # legacy simulation against the read replica of an existing host.
+    hosted=requested or '--execution-host' in previous.get('ProgramArguments',[])
+    return [sys.executable,'-B','-u',str(ROOT/'server.py')]+(['--execution-host'] if hosted else [])
+
+
+def verify_execution(data,timeout=600):
+    key=(data/'owner.token').read_text().strip()
+    until=time.monotonic()+timeout
+    while time.monotonic()<until:
+        conn=http.client.HTTPConnection(*lan.UPSTREAM,timeout=5)
+        try:
+            conn.request('GET','/api/execution',headers={'Authorization':'Bearer '+key})
+            response=conn.getresponse()
+            if response.status!=200:
+                raise RuntimeError('Owner execution endpoint unavailable')
+            row=json.loads(response.read())
+            if row.get('failure'):
+                raise RuntimeError('Execution service rejected its origin')
+            head=row['authority']
+            if (head['active'] and head['sequence']>0 and
+                    row['observed'].get('sequence')==head['sequence']):
+                return
+        finally:
+            conn.close()
+        time.sleep(1)
+    raise RuntimeError('No verified execution boundary after restart')
+
+
 def main():
     if sys.platform != 'darwin':
         raise SystemExit('macOS LaunchAgent only')
@@ -129,20 +160,34 @@ def main():
         if not (ROOT/'web'/(path[1:] or 'index.html')).is_file():
             raise RuntimeError(f'Missing Room browser asset {path}')
     owner_page()
+    previous=plistlib.loads(agent.read_bytes()) if agent.exists() else {}
+    args=resident_args(previous,'--execution-host' in sys.argv)
+    hosted='--execution-host' in args
+    if hosted:
+        from execution_service import Service
+        from execution_sources import stage
+        from execution_authority import verify_prior
+        with stage() as (_,_,source):
+            verify_prior(BASE/'data'/'execution'/'authority.sqlite',source)
+    def verify():
+        refresh_browser(user)
+        if hosted:
+            verify_execution(BASE/'data')
     config = dict(
-        Label=NAME, ProgramArguments=[sys.executable, '-B', '-u', str(ROOT/'server.py')],
+        Label=NAME, ProgramArguments=args,
         WorkingDirectory=str(ROOT), EnvironmentVariables=dict(
             PATH='/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
         # The resident launches Chrome for interactive live video. Background
         # scheduling also throttles the renderer and its GPU helpers.
         RunAtLoad=True, KeepAlive=True, ThrottleInterval=15,
         StandardOutPath=str(log/'resident.log'), StandardErrorPath=str(log/'resident.err'))
-    if agent.exists() and plistlib.loads(agent.read_bytes()).get('Label') != NAME:
+    if hosted:config['ExitTimeOut']=660
+    if agent.exists() and previous.get('Label') != NAME:
         raise RuntimeError('Existing LaunchAgent has a different label')
     if exists and agent.is_file() and plistlib.loads(agent.read_bytes()) == config:
         # Let the existing KeepAlive agent drain its renderer and restart.
-        restart(user+'/'+NAME)
-        refresh_browser(user)
+        restart(user+'/'+NAME,timeout=675 if hosted else 45)
+        verify()
         return
     if exists:
         launch('bootout', user+'/'+NAME)
@@ -150,7 +195,7 @@ def main():
     tmp.write_bytes(plistlib.dumps(config))
     tmp.replace(agent)
     load_agent(user, agent)
-    refresh_browser(user)
+    verify()
 
 
 if __name__ == '__main__':

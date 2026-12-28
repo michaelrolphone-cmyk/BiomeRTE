@@ -5,6 +5,32 @@ import install_mac as installer
 
 
 class LaunchTest(unittest.TestCase):
+    def test_execution_host_opt_in_survives_update(self):
+        option='--execution-host'
+        self.assertNotIn(option,installer.resident_args({},False))
+        initial=installer.resident_args({},True)
+        self.assertIn(option,initial)
+        self.assertEqual(initial,installer.resident_args(dict(ProgramArguments=initial),False))
+
+    def test_preflight_uses_current_committed_wal_without_acquiring_writer(self):
+        from pathlib import Path
+        import tempfile
+        from execution_authority import ExecutionAuthority,Fenced,verify_prior
+        from execution_host import seed
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'ctrl.db'
+            self.assertIsNone(verify_prior(path,'bundle'))
+            with ExecutionAuthority(path) as a:
+                self.assertIsNone(verify_prior(path,'bundle'))
+                a.seed(seed(dict(clock=5),source='bundle'),clock=5)
+                a.acquire('owner',ttl=30)
+                before=a.status()
+                self.assertEqual(verify_prior(path,'bundle')['sha256'],before['sha256'])
+                with self.assertRaises(Fenced):
+                    verify_prior(path,'changed')
+                self.assertEqual(a.status(),before)
+
+
     @patch('install_mac.time.sleep')
     def test_wait_for_new_process_not_draining_server(self, sleep):
         old = SimpleNamespace(stdout=b'\tpid = 123\n')

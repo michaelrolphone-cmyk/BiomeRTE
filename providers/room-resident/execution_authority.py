@@ -49,6 +49,32 @@ def _json(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+def verify_prior(path,source):
+    """Inspect a consistent read transaction without renewing or acquiring ownership."""
+    if not path.exists():
+        return None
+    from execution_host import unpack
+    db = sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)
+    try:
+        row = db.execute('''SELECT b.sequence,b.clock,b.sha256,s.snapshot
+                            FROM room_owner o JOIN room_boundaries b USING(sequence)
+                            JOIN room_snapshot s ON s.singleton=o.singleton''').fetchone()
+        if row is None:
+            if db.execute('SELECT 1 FROM room_owner').fetchone():
+                raise Fenced('Incomplete Room ownership journal')
+            return None
+        sequence,clock,digest,data = row
+        if _digest(data)!=digest:
+            raise Fenced('Corrupt earlier snapshot')
+        boundary = unpack(data)
+        if (boundary['source']!=source or boundary['sequence']!=sequence or
+                boundary['state']['clock']!=clock):
+            raise Fenced('The previous physical journal requires its matching release')
+        return dict(sequence=sequence,clock=clock,sha256=digest)
+    finally:
+        db.close()
+
+
 class ExecutionAuthority:
     """Serialize grants and commits on local storage, never across a WAN."""
 
