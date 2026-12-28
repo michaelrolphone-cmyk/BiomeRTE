@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {cpus} from 'node:os';
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {variationalDevice} from '../textile_gpu.mjs';
 import {constraints,setVariationalDevice} from '../web/textile_physics.js';
 import {PRESETS} from '../web/textile_presets.js';
@@ -39,7 +40,8 @@ function fixture(kind){
      if(poses[seq])[blade.p,blade.yaw,blade.press]=poses[seq];
      const cut=strokes.find(x=>x.seq===seq);
      if(cut)assert(shop.slice(V(...cut.start),V(...cut.end),cut.depth));
-     return {meshes:shop.meshes,shapes:shop.tools.flatMap(t=>toolShapes(t,t===blade?prior:t)),seams:shop.seams,handles:[],
+     return {seq,stroke:!!cut,meshes:shop.meshes,shapes:shop.tools.flatMap(t=>toolShapes(t,t===blade?prior:t)),seams:shop.seams,handles:[],
+       finish(){shop.seams=shop.seams.filter(s=>!(s.forceEstimateN>s.strengthN));},
        attention:roomAttention({textileOperation:{id:blade.id}},{},shop)};
    };
  }
@@ -67,7 +69,7 @@ function trial(kind,policy,reference){
  const sums={warmMs:0,peakPositionErrorM:0,peakSolidDeficitM:0,peakGripErrorM:0,peakStrain:0,peakMassErrorKg:0,
    peakTransferErrorNs:0,properCrossings:0,coplanarOverlaps:0,netWorkResidualJ:0};
  for(let i=0;i<count;i++){
-   const start=performance.now(),{meshes,shapes,seams,handles,finish,attention}=next(i),profile={};
+   const start=performance.now(),{meshes,shapes,seams,handles,finish,attention,seq,stroke}=next(i),profile={};
    const solve=sceneSolver({physicalAttention:{...attention,policy}});
    let r;
    try{r=solve(meshes,shapes,seams,handles,{dt:H,profile});finish?.(r);}
@@ -75,7 +77,7 @@ function trial(kind,policy,reference){
    const elapsed=performance.now()-start;
    const ok=!!(r.checked&&r.accepted!==false&&!r.reconstructed&&!r.rejected);
    const detail=meshes.map(m=>roomTextileResolution(m));
-   rows.push({ms:elapsed,accepted:ok,faces:detail.map((d,i)=>d?.faces??meshes[i].faces.length),
+   rows.push({seq,stroke,ms:elapsed,accepted:ok,faces:detail.map((d,i)=>d?.faces??meshes[i].faces.length),
      source:meshes.map(m=>m.faces.length),fallback:r.physicalLOD?.retries??[],reason:r.reason});
    if(i){
      sums.warmMs+=elapsed;
@@ -84,12 +86,23 @@ function trial(kind,policy,reference){
    }
    if(!ok)break;
    accepted++;
-   const positions=vector(meshes);
-   if(policy.mode==='full')reference.push(positions);
-   else if(reference[i]){
-     assert.equal(reference[i].length,positions.length,'Topology diverged from control');
+   const positions=vector(meshes),control=reference[i];
+   const crossings=staticSelfIntersections(meshes.map(m=>({...m,prev:m.p})));
+   sums.properCrossings+=crossings.proper;sums.coplanarOverlaps+=crossings.coplanar;
+   // Count every intersecting pair at every accepted endpoint, including
+   // newly split lips with the same UV. Keep the sequence and article IDs
+   // so a persistent overlap is distinguishable from multiple new hits.
+   const hits=crossings.proper||crossings.coplanar?crossings.groups:undefined;
+   if(hits||control?.hits){
+     const row=rows.at(-1);
+     row.intersections=hits??{};
+     if(control)row.sameHitsAndPositionsAsFull=isDeepStrictEqual(hits,control.hits)&&isDeepStrictEqual(positions,control.positions);
+   }
+   if(policy.mode==='full')reference.push({positions,hits});
+   else if(control){
+     assert.equal(control.positions.length,positions.length,'Topology diverged from control');
      for(let k=0;k<positions.length;k+=3){
-       const d=V().fromArray(positions,k).distanceTo(V().fromArray(reference[i],k));
+       const d=V().fromArray(positions,k).distanceTo(V().fromArray(control.positions,k));
        sums.peakPositionErrorM=Math.max(sums.peakPositionErrorM,d);
      }
    }
@@ -97,8 +110,6 @@ function trial(kind,policy,reference){
    sums.peakMassErrorKg=Math.max(sums.peakMassErrorKg,Math.abs(actualMass-initialMass));
    for(const d of detail)sums.peakTransferErrorNs=Math.max(sums.peakTransferErrorNs,d?.impulseErrorNs??0);
    for(const h of handles)sums.peakGripErrorM=Math.max(sums.peakGripErrorM,h.slipM??0);
-   const crossings=staticSelfIntersections(meshes.map(m=>({...m,prev:m.p})));
-   sums.properCrossings+=crossings.proper;sums.coplanarOverlaps+=crossings.coplanar;
    for(const m of meshes){
      assert(Number.isFinite(shellEnergy(constraints(m),m.stepSeconds).totalJ));
      sums.peakStrain=Math.max(sums.peakStrain,m.tension??0);
