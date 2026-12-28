@@ -8,7 +8,17 @@ import {constraints} from '../web/textile_physics.js';
 import {softContacts} from '../web/textile_contact.js';
 const owner={roomRevision:'neutral-room',physicalEpoch:'neutral-epoch',actionId:'actual-neutral-step'},dt=1/45;
 const events=[];
-const driver=new LocalPhysicalDriver(q=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer neutral-local-fixture'},body:JSON.stringify(q)}).then(r=>r.json()),e=>events.push(e));
+const request=(domain,q)=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer neutral-local-fixture'},body:JSON.stringify({...q,domain})}).then(r=>r.json());
+const makeDriver=domain=>new LocalPhysicalDriver(async q=>{
+ // Explicit serial fixture proves both real kernels when the actual Mac
+ // cannot retain two declared envelopes. This does not alter production.
+ if(process.env.LOCAL_PHYSICAL_SERIAL==='1'&&q.kind==='local-physical-propose'){
+   const other=domain==='room'?crossDriver:driver,otherDomain=domain==='room'?'cross':'room';
+   if(other.session){const key=other.session;other.invalidate(false);await request(otherDomain,{kind:'local-physical-close',session:key});}
+ }
+ return request(domain,q);
+},e=>events.push({...e,domain}));
+const driver=makeDriver('room'),crossDriver=makeDriver('cross');
 async function run(local,reject=false){
  const make=(id,y)=>panel({id,width:.08,length:.06,center:[0,y,0],pitch:.015,material:PRESETS.cotton});
  const room=cut(make('source',.5),V(-.06,.5,0),V(.06,.5,0),V(0,1,0),.02,()=> 'child');
@@ -18,7 +28,7 @@ async function run(local,reject=false){
  for(const m of [...room,...rig]){m.stepSeconds=dt;m.contactNodes??={};constraints(m);}
  const reports=[];rig[0].worldStart=rig[0].p.map(v=>v.clone());
  for(let i=0;i<2;i++){
-  const frame=await runScene(yieldCheck=>sceneSolver(pose,yieldCheck,local?{localDriver:driver,owner}:null)(room,[],[],[],{dt,gravity:0,preferIterations:true}),()=>{presents++;});
+  const frame=await runScene(yieldCheck=>sceneSolver(pose,yieldCheck,local?{localDriver:driver,crossDriver,owner}:null)(room,[],[],[],{dt,gravity:0,preferIterations:true}),()=>{presents++;});
   assert.ok(frame.checked&&!frame.rejected);
   reports.push({accepted:frame.checked,unresolvedJ:frame.unresolvedJ,netJ:frame.netWorkResidualJ,toleranceJ:frame.workToleranceJ,substeps:frame.substeps,rigContact:frame.rigContact});
  }
@@ -29,10 +39,10 @@ assert.equal(events.filter(e=>e.mode==='local-device').length,2,JSON.stringify(e
 assert.ok(cpu.commits>0,'No actual cross-clock contact');
 let error=0;for(const [i,x] of cpu.rows.entries()){assert.deepEqual(x.contacts,metal.rows[i].contacts);assert.deepEqual(x.nodes,metal.rows[i].nodes);for(const k of ['p','prev','history'])x[k].forEach((v,j)=>error=Math.max(error,Math.abs(v-metal.rows[i][k][j])));}
 assert.ok(error<1e-12,error);
-driver.invalidate();
+driver.invalidate();crossDriver.invalidate();
 const cpuRejected=await run(false,true),deviceRejected=await run(true,true);
 for(const [i,x] of cpuRejected.rows.entries()){const y=deviceRejected.rows[i];assert.deepEqual(x.contacts,y.contacts);assert.deepEqual(x.nodes,y.nodes);for(const k of ["p","prev","history"])x[k].forEach((v,j)=>assert.ok(Math.abs(v-y[k][j])<=1e-12));}
 assert.equal(cpuRejected.commits,deviceRejected.commits);
 assert.ok(deviceRejected.reports.some(x=>x.rigContact?.accepted===false));
-driver.invalidate();
-console.log(JSON.stringify({scope:'Actual room sceneSolver cut fragments with real cross-clock rig contact; M2 room and contact-only candidates, original writeback, rejection and aliases',geometryError:error,commits:metal.commits,events,reports:metal.reports,presents:metal.presents,cpuReports:cpu.reports,rejectedCommits:deviceRejected.commits}));
+driver.invalidate();crossDriver.invalidate();
+console.log(JSON.stringify({scope:'Actual room sceneSolver cut fragments with real cross-clock rig contact; native room and contact-only candidates, original writeback, rejection and aliases',geometryError:error,commits:metal.commits,events,reports:metal.reports,presents:metal.presents,cpuReports:cpu.reports,rejectedCommits:deviceRejected.commits}));

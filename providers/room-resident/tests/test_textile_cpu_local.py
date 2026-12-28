@@ -1,7 +1,7 @@
 import hashlib,json,pathlib,tempfile,unittest
 from unittest.mock import patch,Mock
 from textile_cpu_local import PortableCatalog,available_memory
-from textile_local_service import LocalPhysicalSessions
+from textile_local_service import LocalPhysicalSessions,PhysicalDomains
 from textile_session import SessionUnavailable
 
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -36,6 +36,37 @@ class PortableCatalogTests(unittest.TestCase):
             r=service.call(q,lambda q:True)
             self.assertEqual(r['mode'],'local-physical-candidate' if 'portable' in allowed else 'local')
             service.close()
+    def test_distinct_domains_preserve_transport_and_cross_clock(self):
+        def opener(asset,frame):
+            c=Mock();c.body_frame=frame;c.state_hash=asset['id']
+            cross=asset['id']=='cross'
+            proof=dict(scope='worker-provisional-candidate',device='portable',portableIntervals=0 if cross else 1,
+                       nativeCrossClockCandidates=1 if cross else 0,fallbacks=0,faults=0)
+            c.propose_local.return_value={'receipt':dict(localNumerical=proof,acceptedSeconds=0 if cross else .01,
+                report=dict(scope='cross-clock-contact-only' if cross else 'room')),'checkpoint':{}}
+            return c
+        service=PhysicalDomains(opener,memory_bytes=4<<30,enabled=lambda:True,devices=lambda:('portable',))
+        def q(d):return dict(kind='local-physical-propose',domain=d,session=d,previousHash=None,
+            previousBodyFrame='initial',asset={'localPhysical':True,'id':d},
+            input=dict(localPhysical={'crossClock':1} if d=='cross' else {}))
+        for d in service.DOMAINS:self.assertEqual(service.call(q(d),lambda q:True)['mode'],'local-physical-candidate')
+        self.assertEqual([service.domains[d].key for d in service.DOMAINS],list(service.DOMAINS))
+        bad=q('room');bad['input']['localPhysical']['crossClock']=1
+        self.assertEqual(service.call(bad,lambda q:True)['mode'],'local')
+        service.call(dict(kind='local-physical-close',domain='room',session='room'),lambda q:True)
+        self.assertIsNone(service.domains['room'].session)
+        self.assertEqual(service.domains['wardrobe'].key,'wardrobe')
+        service.close()
+        self.assertTrue(all(c.session is None for c in service.domains.values()))
+    def test_aggregate_remaining_reservation(self):
+        c=PortableCatalog.__new__(PortableCatalog);c.memory=4<<30
+        x=Mock();x.current.return_value=True;x.rss.return_value=2<<30;c.channels=[x]
+        with patch('textile_cpu_local.available_memory',return_value=5<<30):
+            with self.assertRaisesRegex(SessionUnavailable,'memory pressure'):c._admit()
+        with patch('textile_cpu_local.available_memory',return_value=6<<30):c._admit()
+        x.current.return_value=False
+        with patch('textile_cpu_local.available_memory',return_value=4<<30):c._admit()
+        self.assertEqual(c.channels,[])
     def test_probe_failure_is_fallback(self):
         with patch('textile_cpu_local.subprocess.check_output',side_effect=OSError('probe')):
             with self.assertRaises(SessionUnavailable):available_memory()

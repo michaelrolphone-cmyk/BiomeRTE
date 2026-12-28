@@ -35,6 +35,7 @@ def checked_file(path,expected,executable=False):
 class PortableCatalog:
     def __init__(self,source,catalog):
         self.source=pathlib.Path(source);self.catalog=pathlib.Path(catalog)
+        self.reservations=threading.RLock();self.channels=[]
         try:
             self.release=json.loads((self.catalog/"release.json").read_bytes())
             raw=(self.catalog/"manifest.json").read_bytes();self.manifest=json.loads(raw)
@@ -66,11 +67,25 @@ class PortableCatalog:
             if pathlib.PurePosixPath(name).is_absolute() or ".." in pathlib.PurePosixPath(name).parts or not f.is_file() or sha(f)!=h:
                 raise SessionUnavailable("Active CPU numerical source differs: "+name)
         return True
+    def _outstanding(self):
+        # Actual resident bytes are already reflected by memory_pressure.
+        # Reserve the remainder of every live domain's measured envelope.
+        self.channels[:]=[c for c in self.channels if c.current()]
+        return sum(max(0,self.memory-c.rss()) for c in self.channels)
+    def _admit(self):
+        if available_memory()<self.memory+self._outstanding():
+            raise SessionUnavailable("Mac memory pressure cannot admit native CPU session")
+    def _open_channel(self,asset_sha256):
+        with self.reservations:
+            self._admit()
+            channel=PortableChannel(self,asset_sha256=asset_sha256)
+            self.channels.append(channel)
+            return channel
     def open_asset(self,asset,frame):
         self.matches()
-        if available_memory()<self.memory:raise SessionUnavailable("Mac memory pressure cannot admit native CPU session")
+        with self.reservations:self._admit()
         def local(epoch):
-            return PortableChannel(self,asset_sha256=digest(wire(asset)))
+            return self._open_channel(digest(wire(asset)))
         return Coordinator(asset,self.kernel,local,body_frame=frame,checkpoint_frames=self.release["checkpoint_frames"])
 
 class PortableChannel(Channel):
@@ -101,14 +116,23 @@ class PortableChannel(Channel):
                 self.device.terminate()
                 try:self.device.wait(timeout=2)
                 except subprocess.TimeoutExpired:self.device.kill();self.device.wait()
+    def rss(self):
+        try:
+            raw=subprocess.check_output(["/bin/ps","-o","rss=","-p",f"{self.device.pid},{self.proc.pid}"],text=True,timeout=1)
+            return sum(int(v) for v in raw.split())*1024
+        except (OSError,ValueError,subprocess.SubprocessError):return 0
     def _watch(self):
         while not self.stopped.wait(1) and self.current():
             try:
-                raw=subprocess.check_output(["/bin/ps","-o","rss=","-p",f"{self.device.pid},{self.proc.pid}"],text=True,timeout=1)
-                rss=sum(int(v) for v in raw.split())*1024
+                rss=self.rss()
                 # The remaining reservation is what still needs to fit;
                 # the already resident working set is not counted twice.
-                if rss<=0 or rss>self.catalog.memory or available_memory()+rss<self.catalog.memory:break
+                if rss<=0 or rss>self.catalog.memory:break
+                with self.catalog.reservations:
+                    required=self.catalog._outstanding()
+                    # Retire newest auxiliary context first when actual
+                    # pressure rises, preserving previously admitted state.
+                    if available_memory()<required and self.catalog.channels and self.catalog.channels[-1] is self:break
             except (OSError,ValueError,SessionUnavailable,subprocess.SubprocessError):break
         if not self.stopped.is_set():
             self._stop_device()

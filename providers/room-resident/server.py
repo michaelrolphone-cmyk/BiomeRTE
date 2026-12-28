@@ -1173,7 +1173,9 @@ class Handler(BaseHTTPRequestHandler):
                     current=w.snapshot(time.time())
                     keys=('roomRevision','physicalEpoch','actionId')
                     if q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish') and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
-                    return all(current.get(k)==owner.get(k) for k in keys)
+                    mismatches=[k for k in keys if current.get(k)!=owner.get(k)]
+                    if mismatches and q.get("kind","").startswith("local-physical-"):q["_ownerMismatch"]=mismatches
+                    return not mismatches
             if p=='/api/textile-local-physical':
                 physical=service.textile_sessions.physical
                 try:limit=physical.payload_limit()
@@ -1388,7 +1390,7 @@ class Handler(BaseHTTPRequestHandler):
                         state.pop(key,None)
                 from textile_local_service import physical_preference
                 from textile_cpu_local import configured as cpu_configured
-                state['physicsDevice']=dict(mode=physical_preference(service.data),portableConfigured=cpu_configured(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None))
+                state['physicsDevice']=dict(mode=physical_preference(service.data),portableConfigured=cpu_configured(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None),byDomain=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest_by_domain',{}))
                 if role=='renderer':
                     with w.lock:
                         demand=service.render_demand()

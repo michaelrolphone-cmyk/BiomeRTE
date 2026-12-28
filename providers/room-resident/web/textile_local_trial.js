@@ -156,7 +156,8 @@ export class LocalPhysicalDriver {
  #parent=null;
  #scratch={};
  constructor(request,observe){this.request=request;this.observe=observe;this.counter=0;}
- invalidate(notify=true){
+ invalidate(notify=true,reason="renderer-owner-invalidated"){
+   this.retiredReason=reason;
    this.#parent=null;this.#scratch={};
    const key=this.session;this.session=this.last=this.sig=this.hash=this.frame=this.skinFaces=this.fineIDs=null;
    if(notify&&key)Promise.resolve(this.request({kind:'local-physical-close',session:key})).catch(()=>{});
@@ -174,8 +175,17 @@ export class LocalPhysicalDriver {
    try{
      s=skin(meshes,options);f=fine(meshes,options);sig=textileSessionSignature(meshes,seams);
      const skinMaterial=JSON.stringify(s?.body.material);
-     if(this.session&&(this.sig!==sig||this.skinFaces!==s?.body.faces||this.skinMaterial!==skinMaterial||this.skinSigned!==s?.signed||
-         this.fineIDs?.some((d,i)=>d!==f[i]?.identity)||!this.last||meshes.some((m,i)=>!matchesTextileSession(m,this.last[i],this.#parent?.meshes[i]))))this.invalidate();
+     if(this.session){
+       // Exact identity mismatch is observable without exposing geometry.
+       // None of these checks relaxes the accepted-state comparison.
+       const changes=[];
+       if(this.sig!==sig)changes.push('material-reference-topology');
+       if(this.skinFaces!==s?.body.faces)changes.push('skin-topology');
+       if(this.skinMaterial!==skinMaterial||this.skinSigned!==s?.signed)changes.push('skin-material');
+       if(this.fineIDs?.some((d,i)=>d!==f[i]?.identity))changes.push('adaptive-fine-binding');
+       if(!this.last||this.last.length!==meshes.length||(!changes.includes('material-reference-topology')&&meshes.some((m,i)=>!matchesTextileSession(m,this.last[i],this.#parent?.meshes[i]))))changes.push('accepted-parent-state');
+       if(changes.length)this.invalidate(true,changes.join(','));
+     }
      end('prepareMs',tick);tick=start();
      const owner={roomRevision:state.roomRevision,physicalEpoch:state.physicalEpoch,actionId:state.actionId};
      if(Number.isFinite(state.physicalElapsed))owner.physicalElapsed=state.physicalElapsed;
@@ -184,7 +194,7 @@ export class LocalPhysicalDriver {
      const input=physicalInput(shapes,handles,options,bodyFrame,surface.wire,f,parent?.fine);
      const initial=!this.session,key=this.session??crypto.randomUUID();
      packet={kind:'local-physical-propose',session:key,owner,previousBodyFrame:this.frame??JSON.stringify([owner,'origin']),previousHash:this.hash??null,
-       input,...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
+       input,diagnostic:{initialReason:initial?(this.retiredReason??'first-contact-set'):null,physicalFaces:meshes.map(m=>m.faces.length),fineFaces:f.map(d=>d?.dense?.faces?.length??null)},...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
      this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=skinMaterial;this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
      end('encodeMs',tick);tick=start();
      let result;
@@ -219,12 +229,12 @@ export class LocalPhysicalDriver {
            adopted=false;
          }finally{end('rollbackOrderMs',t);}
        },
-       finish:async accept=>{
+       finish:async (accept,reason=null)=>{
          if(settled||this.session!==key)return false;settled=true;
          try{
            let ack;
            const t=start();
-           try{ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept});}
+           try{ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept,diagnostic:{endpointReason:accept?null:String(reason??'renderer-endpoint-rejected').slice(0,200)}});}
            finally{end('finishRoundTripMs',t);}
            if(this.session!==key)return false;
            if(ack.mode!=='local-physical-finished'||ack.session!==key||ack.accepted!==accept||accept&&(ack.seq!==r.seq||ack.stateHash!==r.stateHash))throw Error('Colocated endpoint commit unavailable');
@@ -233,7 +243,7 @@ export class LocalPhysicalDriver {
              this.#parent={meshes:textileParent(d),skin:useReferences?surface.next:null,fine:useReferences?fineParent:null};
              this.last=decoded.meshes;this.frame=r.bodyFrame;this.hash=r.stateHash;
              this.observe?.({mode:input.localPhysical.crossClock==null?'local-device':'local-device-cross-clock',numerical:r.localNumerical,seq:r.seq});
-           }else if(initial)this.invalidate();
+           }else if(initial)this.invalidate(true,'rejected-initial-candidate');
            const retired=accept?parent?.skin:surface.next;
            if(this.session===key&&retired&&retired.xyz!==this.#parent?.skin?.xyz)this.#scratch.xyz=retired.xyz;
            return true;

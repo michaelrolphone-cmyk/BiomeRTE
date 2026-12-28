@@ -63,7 +63,7 @@ class LocalPhysicalSessions:
                 if kind=="local-physical-close":
                     if self.key==key:self._close()
                     return {"mode":"closed"}
-                if not valid(q):raise SessionUnavailable("Physical owner superseded")
+                if not valid(q):raise SessionUnavailable("Physical owner superseded"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
                 if kind=="local-physical-propose":
                     started=time.perf_counter();setup_ms=0;fresh="asset" in q
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
@@ -89,9 +89,10 @@ class LocalPhysicalSessions:
                         self.observed("cpu-fallback","Complete qualified device candidate unavailable")
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","portableIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
-                    if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
+                    if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
                     self.pending_timing=dict(started=started,setupMs=setup_ms,proposalMs=proposal_ms,warm=not fresh,
-                                             acceptedSeconds=r.get("acceptedSeconds"),device=proof.get("device"))
+                                             acceptedSeconds=r.get("acceptedSeconds"),device=proof.get("device"),
+                                             diagnostic={k:v for k,v in (q.get("diagnostic") or {}).items() if k in ("initialReason","physicalFaces","fineFaces")})
                     self.observed("candidate",numerical=proof,timing={k:v for k,v in self.pending_timing.items() if k!="started"})
                     # The coordinator verified the reconstructed checkpoint.
                     # The renderer needs the checked checkpoint only once.
@@ -100,12 +101,14 @@ class LocalPhysicalSessions:
                 if kind=="local-physical-finish":
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
-                    if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff")
+                    if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
                     timing=self.pending_timing;self.pending_timing=None
                     if timing:
                         timing=dict(timing);timing["rendererEndpointAndCommitWallMs"]=(time.perf_counter()-timing.pop("started"))*1000
                         # Rejected candidates advance no accepted time.
-                        if not result["accepted"]:timing["acceptedSeconds"]=0
+                        if not result["accepted"]:
+                            timing["acceptedSeconds"]=0
+                            timing["endpointReason"]=str((q.get("diagnostic") or {}).get("endpointReason") or "renderer-endpoint-rejected")[:200]
                     self.observed("device-accepted" if result["accepted"] else "candidate-rejected",numerical=result.get("numerical"),timing=timing)
                     return {"mode":"local-physical-finished","session":key,**result}
                 raise ValueError("Unknown colocated physical operation")
@@ -113,6 +116,40 @@ class LocalPhysicalSessions:
                 self._close()
                 self.observed("cpu-fallback",str(e)[:240])
                 return {"mode":"local","reason":str(e)[:240]}
+
+class PhysicalDomains:
+    """Separate accepted native custody for the rig, room, and cross-clock.
+
+    All calls are serialized by the authoritative renderer. Distinct
+    contact sets retain their own accepted hash and numerical history;
+    the browser still invalidates any context whose exact geometry was
+    changed by another accepted solver. No cross-domain checkpoint reuse.
+    """
+    DOMAINS=("wardrobe","room","cross")
+    def __init__(self,opener,*,memory_bytes,enabled,devices):
+        self.lock=threading.RLock();self.latest=None;self.closed=False
+        self.domains={d:LocalPhysicalSessions(opener,memory_bytes=memory_bytes,enabled=enabled,devices=devices) for d in self.DOMAINS}
+    @property
+    def latest_by_domain(self):return {k:v.latest for k,v in self.domains.items() if v.latest is not None}
+    def payload_limit(self):return self.domains["wardrobe"].payload_limit()
+    def observed(self,mode,reason=None,numerical=None,**details):
+        self.latest=dict(mode=mode,reason=reason,numerical=numerical,observedAt=time.time(),**details)
+    def close(self):
+        self.closed=True
+        # Each context interrupts its owned worker before waiting for
+        # the per-domain lock, including a concurrent pending proposal.
+        for context in self.domains.values():context.close()
+    def call(self,q,valid):
+        domain=q.get("domain","wardrobe")
+        if not isinstance(domain,str) or domain not in self.domains or self.closed:return dict(mode="local",reason="Physical domain unavailable")
+        with self.lock:
+            context=self.domains[domain]
+            cross=q.get("input",{}).get("localPhysical",{}).get("crossClock") is not None
+            if q.get("kind")=="local-physical-propose" and "domain" in q and cross!=(domain=="cross"):
+                return dict(mode="local",reason="Physical contact-set clock differs")
+            result=context.call(q,valid)
+            if context.latest:self.latest=dict(context.latest,domain=domain)
+            return result
 
 def cuda_opener(config):
     """Only trusted execution-host configuration can create this local

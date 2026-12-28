@@ -5,7 +5,7 @@ from textile_session_service import TextileSessions
 from textile_cpu_local import CATALOG
 from server import Handler as RoomHandler
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-p=argparse.ArgumentParser(description=__doc__);p.add_argument("--catalog",type=pathlib.Path,required=True);p.add_argument("--enrolled",action="store_true");a=p.parse_args()
+p=argparse.ArgumentParser(description=__doc__);p.add_argument("--catalog",type=pathlib.Path,required=True);p.add_argument("--enrolled",action="store_true");p.add_argument("--room-cross",action="store_true");a=p.parse_args()
 expected=dict(roomRevision="neutral-room",physicalEpoch="neutral-epoch",actionId="actual-neutral-step")
 if a.enrolled:
     saved=json.loads(pathlib.Path(os.environ["STATE_PATH"]).read_text());expected={k:saved[k] for k in ("roomRevision","physicalEpoch","actionId","physicalElapsed") if k in saved and saved[k] is not None}
@@ -27,14 +27,14 @@ with tempfile.TemporaryDirectory() as td:
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
         env=dict(os.environ,LOCAL_PHYSICAL_FIXTURE=f"http://127.0.0.1:{server.server_port}/")
-        script="benchmarks/device-local-cpu-loaded.mjs" if a.enrolled else "benchmarks/device-local-browser.mjs"
+        script="benchmarks/device-local-cpu-loaded.mjs" if a.enrolled else "benchmarks/device-local-room.mjs" if a.room_cross else "benchmarks/device-local-browser.mjs"
         r=subprocess.run(["node",script],cwd=ROOT,env=env,capture_output=True,text=True,timeout=1800 if a.enrolled else 180)
         if r.returncode:raise RuntimeError(r.stderr+"\n"+json.dumps(histories))
         result=[json.loads(l) for l in r.stdout.splitlines()] if a.enrolled else json.loads(r.stdout)
         assert sum(x["accepted"] is True for x in histories)>0
-        if not a.enrolled:assert sum(x["accepted"] is False for x in histories)==1
+        if not a.enrolled and not a.room_cross:assert sum(x["accepted"] is False for x in histories)==1
         accepted=[x for x in histories if x["kind"]=="local-physical-propose" and x["mode"]=="local-physical-candidate"]
-        assert all(x["numerical"]["device"]=="portable" and x["numerical"]["portableIntervals"]==1 and x["numerical"]["fallbacks"]==x["numerical"]["faults"]==0 for x in accepted)
+        assert all(x["numerical"]["device"]=="portable" and (x["numerical"]["portableIntervals"]==1 or x["numerical"]["nativeCrossClockCandidates"]==1) and x["numerical"]["fallbacks"]==x["numerical"]["faults"]==0 for x in accepted)
     finally:
         manager.close();server.shutdown();server.server_close()
-    print(json.dumps(dict(result=result,service=histories,retired=manager.physical.session is None),indent=2))
+    print(json.dumps(dict(result=result,service=histories,retired=all(c.session is None for c in manager.physical.domains.values())),indent=2))

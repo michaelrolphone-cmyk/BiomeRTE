@@ -131,7 +131,8 @@ export function sceneSolver(pose,shouldYield,transport){
      // when the wardrobe accepted its most recent trial.
      if(options?.sweepBreak)for(const m of body.meshes)
        m.worldStart?.forEach((p,i)=>p.copy(m.p[i]));
-     const r=yield* coupleSurfacesSteps(meshes,body.meshes,H,()=>body.commit(),localPhysicalCandidate);
+     const crossCandidate=shouldYield&&transport?.crossDriver?((...args)=>transport.crossDriver.propose(...args,transport.owner)):localPhysicalCandidate;
+     const r=yield* coupleSurfacesSteps(meshes,body.meshes,H,()=>body.commit(),crossCandidate);
      if(r)report.rigContact=r;
    }
    return report;

@@ -1351,11 +1351,11 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
        let report;
        try{report=candidate.adopt();}catch(error){
          rollback();candidate.rollback();
-         yield {kind:'local-physical-trial',promise:candidate.finish(false)};
+         yield {kind:'local-physical-trial',promise:candidate.finish(false,error.message)};
        }
        if(report){
          try{checkEndpoint(report);}
-         catch(error){rollback();candidate.rollback();yield {kind:'local-physical-trial',promise:candidate.finish(false)};throw error;}
+         catch(error){rollback();candidate.rollback();yield {kind:'local-physical-trial',promise:candidate.finish(false,error.message)};throw error;}
          const committed=yield {kind:'local-physical-trial',promise:candidate.finish(true)};
          if(committed){variationalDevice?.endFrame?.(report);return report;}
          // Host revocation or stale receipt leaves the original exact

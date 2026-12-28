@@ -46,9 +46,11 @@ async function api(path,opts={}){
 const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
-const localPhysical=source&&!presentation?new LocalPhysicalDriver(
-  q=>api('/api/textile-local-physical',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
-  receipt=>{metrics.localPhysical=receipt}):null;
+const makePhysicalDomain=domain=>source&&!presentation?new LocalPhysicalDriver(
+  q=>api('/api/textile-local-physical',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify({...q,domain})}).then(r=>r.json()),
+  receipt=>{metrics.localPhysical={...receipt,domain}}):null;
+const localPhysical=makePhysicalDomain('wardrobe'),localRoomPhysical=makePhysicalDomain('room'),localCrossPhysical=makePhysicalDomain('cross');
+function invalidateLocalPhysical(){localPhysical?.invalidate();localRoomPhysical?.invalidate();localCrossPhysical?.invalidate();}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 if(!source){
  const control=$('#physics-device-mode'),notice=$('#physics-device-status');
@@ -2207,7 +2209,7 @@ async function mount(){
     // frames. The existing room/cross-clock route remains authoritative
     // instead of tearing down that context for a different contact set.
     const roomPhysicalDriver=macNativeCPU?null:physicalDriver;
-    body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)localPhysical?.invalidate();
+    body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)invalidateLocalPhysical();
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
@@ -2277,20 +2279,20 @@ async function mount(){
         if(hosted)s.execution.durableView=true;
         check();if(checking)await checking;
         if(changed||s!==owner){
-          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();return false;
+          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();invalidateLocalPhysical();return false;
         }
         // Snapshot and transmit before any synchronous first Room solve.
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
-      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(roomPhysicalDriver||remoteTextiles)&&s.silk?{driver:roomPhysicalDriver?null:remoteTextiles,localDriver:roomPhysicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
+      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(roomPhysicalDriver||remoteTextiles)&&s.silk?{driver:!macNativeCPU&&roomPhysicalDriver?null:remoteTextiles,localDriver:roomPhysicalDriver,crossDriver:crossPhysicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
-        room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();
+        room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();invalidateLocalPhysical();
         return false;
       }
     }catch(e){
-      remoteTextiles?.invalidate();localPhysical?.invalidate();if(changed||s!==owner)return false;
+      remoteTextiles?.invalidate();invalidateLocalPhysical();if(changed||s!==owner)return false;
       throw e;
     }
     metrics.materialMs=performance.now()-materialStart;

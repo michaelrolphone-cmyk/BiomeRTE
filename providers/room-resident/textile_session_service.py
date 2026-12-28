@@ -8,7 +8,7 @@ import json,os,pathlib,threading,time,zlib
 import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
-from textile_local_service import LocalPhysicalSessions,physical_preference
+from textile_local_service import PhysicalDomains,physical_preference
 import textile_cpu_local as cpu_local
 class TextileSessions:
     def __init__(self,data,source,*,gpu_idle=lambda:False):
@@ -16,7 +16,7 @@ class TextileSessions:
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
         self.session=None;self.key=None;self.placement=None;self.local_placement=None;self.closed=False;self.batch_receipt=None
         self.cpu_catalog=None;self.cpu_release_stamp=None
-        self.physical=LocalPhysicalSessions(self._physical_open,memory_bytes=self._physical_memory,
+        self.physical=PhysicalDomains(self._physical_open,memory_bytes=self._physical_memory,
                                             enabled=lambda:self._cpu_enabled() or physical_preference(self.data)=="qualified",
                                             devices=lambda:("portable",) if self._cpu_enabled() else ("cuda","metal"))
     def _close(self):
