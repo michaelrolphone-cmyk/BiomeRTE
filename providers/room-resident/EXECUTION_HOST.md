@@ -267,3 +267,36 @@ Physical sequence remained 1, with zero accepted or attempted material
 steps over 30.03 s. Body/tactile stayed at their last sequence and a
 consistent drain boundary was not established. This is a visual-custody
 improvement, not a whole-host migration or sustained physical qualification.
+
+### Hosted physical-domain custody follow-up (2026-12-28)
+
+The whole-host Room now reuses the independently accepted wardrobe, room and
+cross-clock physical domains. The ordinary local browser policy and its
+complete fallback stay intact. A staged local Director defaults to the exact
+Mac portable CPU catalog (explicit Metal remains separate); it rejects drift
+between the page, local computational sources and the catalog. Existing GPU
+guard only permits one numerical helper PID: hosted CUDA parks/reopens an
+inactive domain from its full accepted checkpoint before switching, never
+an unresolved provisional endpoint. Contact-only results advance no material
+clock. This does not relax any budget or provider admission.
+
+Actual isolated hosted HTTP/renderer-client qualification on M2 with a newly
+built exact portable catalog: 29 route calls, ten proposals, five accepted
+positive-duration intervals, two accepted zero-duration cross-clock
+contacts, three deliberate renderer rejections, no fallback, and maximum
+room geometry error 1.33e-23m versus browser CPU; wardrobe geometry, previous
+coordinates and history agree exactly. The exclusive-device case restores the
+same accepted hash and logical context, with real reopen overhead, not a
+simultaneous GPU process claim. Actual neutral Chrome hosted replay admitted
+portable catalog, received 63 distinct JPEGs in 5.05s, changed camera in
+90.5ms, sensed an eye frame in 467.6ms and completed a consistent drain.
+This preview had no enrolled textile intervals. Owned Chrome subprocess
+groups are now retired before deleting the disposable profile.
+
+Exact source/catalog identities and measured receipts:
+`benchmarks/results/execution-host-physical-domains-20261228.json` and
+`benchmarks/results/execution-host-manifest-physical-domains-20261228.json`.
+The deployed Mac catalog is distinct and remains unchanged. Existing
+rented-host browser/sandbox/graphics blockers remain; no remote build,
+CUDA execution, new rental, enrolled sustained result, or operational
+cutover is claimed.
