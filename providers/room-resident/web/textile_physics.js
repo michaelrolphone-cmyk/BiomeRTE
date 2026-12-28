@@ -343,7 +343,9 @@ function* advance(meshes,shapes,links,{dt=H,passes=6,gravity=9.81,profile,track,
    if(s.history)for(let i=0;i<m.p.length;i++){
      m.prev[i].x+=s.history[2*i];m.prev[i].z+=s.history[2*i+1];
    }
+   const beginHistory=profile&&performance.now();
    endShell(s,dt);
+   if(profile)profile.historyMs+=performance.now()-beginHistory;
  }
  for(const {a,b,h,lambda} of links){
    const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
@@ -910,7 +912,11 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        if(!restart&&checkWork&&level===0&&from===0&&to===1&&meshes.length===1&&
           !track&&!physicalContact&&!reconstruct){
          const boxes=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
-         if(boxes)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,boxes);
+         if(boxes){
+           const start=profile&&performance.now();
+           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,boxes);
+           if(profile)profile.deviceTrialMs+=performance.now()-start;
+         }
          else variationalDevice.stats.fallbacks++;
        }else variationalDevice.stats.fallbacks++;
      }
@@ -1187,13 +1193,17 @@ function components(meshes,seams,handles,dt,gravity){
 export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
  const {dt=H,gravity=9.81,profile}=options;
  if(profile)Object.assign(profile,{membraneMs:0,bendingMs:0,contactMs:0,gripSeamMs:0,orderedPairs:0,candidatePairs:0,
-   capsuleMs:0,rigidMs:0,selfMs:0,refitMs:0,energyMs:0,trials:0,sweeps:0,rewinds:0});
+   capsuleMs:0,rigidMs:0,selfMs:0,refitMs:0,energyMs:0,trials:0,sweeps:0,rewinds:0,
+   assemblyMs:0,predictorMs:0,faceGradientMs:0,hingeGradientMs:0,directionMs:0,lineSearchMs:0,
+   lineAccepted:0,lineEvaluations:0,historyMs:0,endpointMs:0,deviceTrialMs:0});
  const rollback=transaction(meshes,[...seams,...handles]);
  try{
    // Run the assembly's geometric postcondition before discarding the
    // shared transaction. A failed endpoint restores history and contacts.
    const validated=report=>{
-     options.validateEndpoint?.(report);
+     const start=profile&&performance.now();
+     try{options.validateEndpoint?.(report);}
+     finally{if(profile)profile.endpointMs+=performance.now()-start;}
      variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false&&report.unresolvedJ===0);
      return report;
    };

@@ -45,7 +45,9 @@ function run(m,backend,load){
  return {frames,cpuUs:process.cpuUsage(before)};
 }
 const cases=[];
-for(const [n,floor,load] of [[12,false,true],[12,true,false]]){
+const size=Number(process.argv[2]??12);
+assert.ok(Number.isSafeInteger(size)&&size>=2);
+for(const [n,floor,load] of [[size,false,true],[size,true,false]]){
  const a=sample(n,floor),b=sample(n,floor),cpu=run(a,null,load),gpu=run(b,device,load);
  const max={};
  function close(key,x,y,eps){
@@ -67,7 +69,8 @@ for(const [n,floor,load] of [[12,false,true],[12,true,false]]){
  assert.ok(floor?cpu.frames.some(r=>r.force>0):cpu.frames.some(r=>r.grip>0&&r.slip>0));
  const summarize=({frames,cpuUs})=>{
    const wallMs=frames.map(x=>x.wall);
-   return {wallMs,cpuUs,acceptedPerSecond:dt*frames.length*1000/wallMs.reduce((a,b)=>a+b),
+   const profile=Object.fromEntries(Object.keys(frames[0].profile).map(k=>[k,frames.reduce((a,r)=>a+r.profile[k],0)]));
+   return {wallMs,cpuUs,profile,acceptedPerSecond:dt*frames.length*1000/wallMs.reduce((a,b)=>a+b),
      gripN:frames.map(x=>x.grip),supportN:frames.map(x=>x.force),slipM:frames.map(x=>x.slip),
      workJ:frames.map(x=>x.report.workBoundJ),substeps:frames.map(x=>x.report.substeps)};
  };

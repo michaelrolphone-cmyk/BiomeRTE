@@ -502,7 +502,7 @@ export function solveShell(s,dt,profile){
  s.profile=profile;
  const start=profile&&performance.now();
  if(s.simultaneous){
-   assemblyDescent(s,dt);
+   assemblyDescent(s,dt,null,profile);
    if(profile)profile.assemblyMs=(profile.assemblyMs??0)+performance.now()-start;
    s.profile=null;s.pass++;return;
  }
@@ -574,7 +574,8 @@ export function authoredTube(rest,columns,rows,scale,unit,material){
 // higher-order solve. Accumulate the full material gradient at shared
 // vertices before moving any of them. A diagonal tangent is only the
 // preconditioner. Acceptance uses every face, hinge and inertial term.
-function assemblyDescent(s,dt,placement=null){
+function assemblyDescent(s,dt,placement=null,profile=null){
+ const start=profile&&performance.now();
  const {m,inv,tris,bends}=s,p=m.p;
  const {grad,diagonal,old,all,indices}=s.assembly??={
    grad:p.map(()=>V()),diagonal:new Float64Array(p.length),old:p.map(()=>V()),
@@ -588,6 +589,7 @@ function assemblyDescent(s,dt,placement=null){
    diagonal[i]=mass;
    oldEnergy+=.5*mass*p[i].distanceToSquared(s.predicted[i]);
  }
+ const startFace=profile&&performance.now();
  for(const t of tris){
    const {U,W,face,response:r,A,e}=t,C=r.membrane;
    if(!frame(t,p,e))throw RangeError('Degenerate placement');
@@ -610,6 +612,7 @@ function assemblyDescent(s,dt,placement=null){
      diagonal[i]+=area*(d[0]*x*x+d[1]*y*y+d[2]*(x*x*vv+y*y*uu+2*x*y*uv));
    }
  }
+ const startHinge=profile&&performance.now();
  const rate=placement?0:s.r.viscosity/dt;
  for(const h of bends){
    const theta=angle(h,p,s.hingeGrad);
@@ -622,6 +625,7 @@ function assemblyDescent(s,dt,placement=null){
      diagonal[i]+=k*(1+rate)*g.lengthSq();
    }
  }
+ const startTangent=profile&&performance.now();
  // Transport the two ends of a hem thread together while preparing
  // the initial assembly. During motion the ordinary thread law applies.
  if(placement)for(const [i,j] of placement.pairs){
@@ -633,6 +637,13 @@ function assemblyDescent(s,dt,placement=null){
    slope+=grad[i].lengthSq()/diagonal[i];grad[i].multiplyScalar(-1/diagonal[i]);
  }
  if(!Number.isFinite(slope))throw RangeError('Invalid assembly tangent');
+ const search=profile&&performance.now();
+ if(profile){
+   profile.predictorMs+=startFace-start;
+   profile.faceGradientMs+=startHinge-startFace;
+   profile.hingeGradientMs+=startTangent-startHinge;
+   profile.directionMs+=search-startTangent;
+ }
  if(!slope)return false;
  for(let step=.4;step>Number.EPSILON;step*=.5){
    s.beginTrial?.();
@@ -641,11 +652,15 @@ function assemblyDescent(s,dt,placement=null){
      if(placement)q.sub(placement.origin[i]).clampLength(0,placement.radius).add(placement.origin[i]);
      else s.projectTrial?.(q,old[i],i);
    }
+   if(profile)profile.lineEvaluations++;
    const cost=localImplicitObjective(s,all,indices,dt,!!placement);
    if(cost<=oldEnergy-step*slope*1e-4){
-     s.acceptTrial?.();return true;
+     s.acceptTrial?.();
+     if(profile){profile.lineAccepted++;profile.lineSearchMs+=performance.now()-search;}
+     return true;
    }
  }
+ if(profile)profile.lineSearchMs+=performance.now()-search;
  for(let i=0;i<p.length;i++)p[i].copy(old[i]);
  return false;
 }

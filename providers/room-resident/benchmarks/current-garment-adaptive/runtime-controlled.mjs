@@ -22,7 +22,7 @@ sim.wardrobeTextiles.observeAdaptive=x=>console.log(JSON.stringify({type:"stage"
 if(process.env.PROTECTED_FILE)sim.wardrobeTextiles.benchmarkProtectedUV=JSON.parse(readFileSync(process.env.PROTECTED_FILE,'utf8'));
 const state=withOutfitPattern({...saved,action:'wait',silk:true,progress:0});
 const axes=fitDimensions(state.wardrobeFitScales,outfitKey,outfitIdentities(outfitKey));
-for(let i=0;i<2;i++){await body.updateAsync({...state,clock:state.clock+i*dt},state.clock+i*dt);const r=sim.wardrobeTextiles.pattern?.report;console.log(JSON.stringify({type:'standing',i,accepted:r?.accepted,adaptive:r?.adaptive,resolution:r?.resolution,solveMs:r?.solveMs,error:r?.error}));}
+for(let i=0;i<2;i++){await body.updateAsync({...state,clock:state.clock+i*dt},state.clock+i*dt);const r=sim.wardrobeTextiles.pattern?.report;console.log(JSON.stringify({type:'standing',i,accepted:r?.accepted,adaptive:r?.adaptive,resolution:r?.resolution,profile:r?.profile,solveMs:r?.solveMs,error:r?.error}));}
 const pattern=sim.wardrobeTextiles.pattern;
 if(process.env.PROMOTED_REFERENCE==='1'){for(const a of pattern.articles){useFull(a);a.inv=constraints(a.m).inv;}sim.wardrobeTextiles.adaptiveResolution=false;}
 if(!pattern?.report?.accepted)throw Error('No accepted initial state');
@@ -94,6 +94,6 @@ for(let i=0;i<3;i++){
  const ds=pattern.articles.map(a=>a.dense),audit=auditOutfit(ds,ds.flatMap(m=>m.links),surfaceTriangles(skin));
  const thick=rows=>({count:rows.filter(w=>w.depth>0).length,maxMm:1000*Math.max(0,...rows.map(w=>w.depth))});
  const denseThickness={body:thick(kinematicSurfaceContacts(ds,constraints,skin,dt,{collectOnly:true}).witnesses),cloth:thick(softContacts(ds,constraints,dt,null,{},null,true).witnesses)};
- console.log(JSON.stringify({type:i===2?'released':'loaded',ratio,i,wallMs:performance.now()-at,failure,accepted:r?.accepted,solveMs:r?.solveMs,handles:pre.length,capacityN:pre.reduce((n,h)=>n+h.capacityN,0),holds:contact.holds.R?.id??null,readings:r?.readings,resolution:r?.resolution,adaptive:r?.adaptive,audit:r?.audit,denseAudit:audit,thickness:denseThickness,handContacts:pattern.articles.map(a=>({id:a.m.id,nodes:a.m.contactNodes?.handR?.size??0})),handleReceipts:r?.handleReceipts,result:r?.result&&{checked:r.result.checked,unresolvedJ:r.result.unresolvedJ,workBoundJ:r.result.workBoundJ,handleWorkJ:r.result.handleWorkJ,capsuleWorkJ:r.result.capsuleWorkJ}}));
+ console.log(JSON.stringify({type:i===2?'released':'loaded',ratio,i,wallMs:performance.now()-at,failure,accepted:r?.accepted,profile:r?.profile,solveMs:r?.solveMs,handles:pre.length,capacityN:pre.reduce((n,h)=>n+h.capacityN,0),holds:contact.holds.R?.id??null,readings:r?.readings,resolution:r?.resolution,adaptive:r?.adaptive,audit:r?.audit,denseAudit:audit,thickness:denseThickness,handContacts:pattern.articles.map(a=>({id:a.m.id,nodes:a.m.contactNodes?.handR?.size??0})),handleReceipts:r?.handleReceipts,result:r?.result&&{checked:r.result.checked,unresolvedJ:r.result.unresolvedJ,workBoundJ:r.result.workBoundJ,handleWorkJ:r.result.handleWorkJ,capsuleWorkJ:r.result.capsuleWorkJ}}));
  if(failure||!r?.accepted){process.exitCode=1;break;}
 }

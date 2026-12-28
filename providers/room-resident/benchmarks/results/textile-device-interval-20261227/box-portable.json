@@ -18,9 +18,9 @@
         "callBytes": 50600,
         "replyBytes": 11792,
         "peakBufferBytes": 156036,
-        "kernelMs": 1.891628,
-        "boundaryMs": 15.387981999999965,
-        "setupMs": 11.056716000000023
+        "kernelMs": 10.241568000000001,
+        "boundaryMs": 24.23109599999998,
+        "setupMs": 10.780626999999981
     },
     "cases": [
         {
@@ -51,10 +51,12 @@
             },
             "dispatch": [
                 {
+                    "cuda": 0,
                     "portable": 1,
                     "cpu": 0
                 },
                 {
+                    "cuda": 0,
                     "portable": 1,
                     "cpu": 0
                 }
@@ -106,10 +108,12 @@
             },
             "dispatch": [
                 {
+                    "cuda": 0,
                     "portable": 1,
                     "cpu": 0
                 },
                 {
+                    "cuda": 0,
                     "portable": 1,
                     "cpu": 0
                 }
@@ -161,10 +165,12 @@
             },
             "dispatch": [
                 {
+                    "cuda": 0,
                     "portable": 0,
                     "cpu": 1
                 },
                 {
+                    "cuda": 0,
                     "portable": 1,
                     "cpu": 0
                 }

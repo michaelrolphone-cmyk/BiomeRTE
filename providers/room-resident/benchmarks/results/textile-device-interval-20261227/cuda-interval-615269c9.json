@@ -1,0 +1,624 @@
+{
+  "source": "615269c97f3de40f8e6c528648e5af96816873a1",
+  "scope": "Two separate guarded neutral stepCloth comparisons on the existing rental. Ordered JavaScript CPU then supervised CUDA. Excludes enrollment, moving-body contact, renderer and WAN. No concurrent primary request-latency measurement.",
+  "receipt_sha256": "c3e42103b6f4b9587861fb83463c15a5ba3fddd017765ccf3abee087bb477cd9",
+  "gpu": "NVIDIA GeForce RTX 2080 Ti",
+  "compute_capability": "7.5",
+  "nvcc": "12.8.93",
+  "flags": "-arch=sm_75 -O3 --fmad=false -std=c++17 -x cu",
+  "total_mib": 22528,
+  "primary": "SenseNova",
+  "cleanup": true,
+  "trial_limits": {
+    "cuda_address_bytes": 8589934592,
+    "cuda_host_bytes": 536870912,
+    "cuda_device_bytes": 335544320,
+    "primary_gpu_reserve_bytes": 17179869184,
+    "node_address_bytes": 4294967296,
+    "solver_buffer_bytes": 134217728
+  },
+  "units": "Memory fields in peak, free_before, free_after, primary_after and primary_vram_bytes in bytes. util is the sampled device percentage. Short activity can fall between utilization samples. CPU times are from the Node process only.",
+  "fixtures": "The original first benchmark uses n=12. The second replaces [[12,false,true],[12,true,false]] in benchmarks/device-interval.mjs with [[100,false,true],[100,true,false]]. No other source differs.",
+  "trials": [
+    {
+      "n": 12,
+      "report": {
+        "scope": "Neutral sewn intervals with bounded grip, release and sliding support",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 2,
+          "attempts": 10,
+          "deviceIntervals": 10,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "linkCount": 3,
+          "callBytes": 290232,
+          "replyBytes": 164632,
+          "peakBufferBytes": 1248300,
+          "kernelMs": 98.04719829559326,
+          "boundaryMs": 218.786814,
+          "setupMs": 105.09066600000006
+        },
+        "cases": [
+          {
+            "faces": 288,
+            "floor": false,
+            "load": true,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 0,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                36.90850900000001,
+                21.385816000000005,
+                13.378073,
+                6.680590999999993,
+                8.858897000000013
+              ],
+              "cpuUs": {
+                "user": 147893,
+                "system": 15220
+              },
+              "acceptedPerSecond": 0.23888181174448317,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439340285793e-05,
+                0.00013227977657886137,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.8815540972254547e-06,
+                3.7794221879669143e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.4654147079258877e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                115.992145,
+                14.85904800000003,
+                13.42243400000001,
+                12.756333999999981,
+                11.91582900000003
+              ],
+              "cpuUs": {
+                "user": 74917,
+                "system": 2471
+              },
+              "acceptedPerSecond": 0.12331371698183971,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439340285793e-05,
+                0.00013227977657886137,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.8815540972254547e-06,
+                3.7794221879669143e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.4654147079258877e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          },
+          {
+            "faces": 288,
+            "floor": true,
+            "load": false,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 2.498001805406602e-16,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                53.576123999999936,
+                13.515037000000007,
+                5.273089000000027,
+                4.850875999999971,
+                4.547656999999958
+              ],
+              "cpuUs": {
+                "user": 144905,
+                "system": 14090
+              },
+              "acceptedPerSecond": 0.25480215531965633,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                0.09045284473574451,
+                0.09045400635869234,
+                0.09045405911704443,
+                0.0904545421031231,
+                0.09045488482762201
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                23.31911200000002,
+                10.957369999999969,
+                10.969051000000036,
+                10.955999999999904,
+                11.001901999999973
+              ],
+              "cpuUs": {
+                "user": 21992,
+                "system": 1110
+              },
+              "acceptedPerSecond": 0.31000399508348586,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                0.09045284473574464,
+                0.09045400635869259,
+                0.09045405911704452,
+                0.09045454210312313,
+                0.09045488482762204
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      },
+      "peak": {
+        "util": 0,
+        "vram": 165675008,
+        "node_rss": 146530304,
+        "cuda_rss": 109817856,
+        "cuda_vm": 2989821952,
+        "samples": 2
+      },
+      "free_before": 17563648000,
+      "free_after": 17563648000,
+      "primary_vram_bytes": 5502926848,
+      "node_wall_s": 0.868190554989269,
+      "trial_wall_s": 1.4043713409919292,
+      "binary": "0e24cdc80af54af87cf6fe498d83f1e485b6ff041a1bb182ca562d03f4a530a6",
+      "driver": "595.91.07",
+      "fixture": "173db9a0ea77604b8db460593187e0d30c8a2b37efcef590dbac15339314575e",
+      "primary_after": 5502926848
+    },
+    {
+      "n": 100,
+      "report": {
+        "scope": "Neutral sewn intervals with bounded grip, release and sliding support",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 2,
+          "attempts": 10,
+          "deviceIntervals": 10,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "linkCount": 3,
+          "callBytes": 19858616,
+          "replyBytes": 10513432,
+          "peakBufferBytes": 82301932,
+          "kernelMs": 2638.411865234375,
+          "boundaryMs": 3558.313993999999,
+          "setupMs": 676.9412269999993
+        },
+        "cases": [
+          {
+            "faces": 20000,
+            "floor": false,
+            "load": true,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 0,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                611.1458479999997,
+                311.9350489999997,
+                235.23352599999998,
+                381.4221700000003,
+                221.22274199999993
+              ],
+              "cpuUs": {
+                "user": 2603559,
+                "system": 161338
+              },
+              "acceptedPerSecond": 0.01183067258809434,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439339914374e-05,
+                0.0001322797761995457,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.881554097117917e-06,
+                3.7794221771295914e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.465414707923313e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                785.5295640000004,
+                351.59116600000016,
+                290.9711419999994,
+                307.33800299999984,
+                302.4114609999997
+              ],
+              "cpuUs": {
+                "user": 935687,
+                "system": 166765
+              },
+              "acceptedPerSecond": 0.010223236208480431,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439339914374e-05,
+                0.0001322797761995457,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.881554097117917e-06,
+                3.7794221771295914e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.465414707923313e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          },
+          {
+            "faces": 20000,
+            "floor": true,
+            "load": false,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 1.3877787807814457e-17,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 9.806613902728277e-25,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 1.3248957486666768e-11,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                943.478067,
+                298.11981300000116,
+                229.35874999999942,
+                222.43364099999962,
+                216.22277600000052
+              ],
+              "cpuUs": {
+                "user": 2724352,
+                "system": 52844
+              },
+              "acceptedPerSecond": 0.010909714596924476,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                6.281188817744746,
+                6.2813000894825075,
+                6.281381486592972,
+                6.281453380652262,
+                6.2814990648007
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                763.6149160000004,
+                319.6442569999999,
+                300.3614410000009,
+                293.03065199999946,
+                293.52137499999844
+              ],
+              "cpuUs": {
+                "user": 859152,
+                "system": 97801
+              },
+              "acceptedPerSecond": 0.010574369423158252,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                6.281188817731497,
+                6.281300089470107,
+                6.281381486584006,
+                6.281453380647322,
+                6.281499064798685
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      },
+      "peak": {
+        "util": 73,
+        "vram": 260046848,
+        "node_rss": 822902784,
+        "cuda_rss": 117882880,
+        "cuda_vm": 3064270848,
+        "samples": 34
+      },
+      "free_before": 17563648000,
+      "free_after": 17563648000,
+      "primary_vram_bytes": 5502926848,
+      "node_wall_s": 12.434383036990766,
+      "trial_wall_s": 13.158857881004224,
+      "binary": "0e24cdc80af54af87cf6fe498d83f1e485b6ff041a1bb182ca562d03f4a530a6",
+      "driver": "595.91.07",
+      "fixture": "6434d07d4583c2e08975f21a0a9025b7b097ba8acae30e535e36fc1eaccd4ff4",
+      "primary_after": 5502926848
+    }
+  ]
+}
