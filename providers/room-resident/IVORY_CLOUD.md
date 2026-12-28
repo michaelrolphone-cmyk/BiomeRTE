@@ -1,6 +1,6 @@
 # Ivory and CloudSweaterShorts, construction 1
 
-**Qualification remains open.** The enrolled state and authored assets are unchanged. This PR adds one opt-in construction for `Custom~Ivory~CloudSweaterShorts`. No other selection requests the patterns. The initial standing fit, continuous movement and rendered frame rate are separate measurements.
+**Qualification remains open.** The enrolled state and authored assets are unchanged. This PR adds one opt-in construction for `Custom~Ivory~CloudSweaterShorts`. No other selection requests the patterns. The enrolled Mac accepted six standing frames with no crossings. The first took 13.11 seconds and the next five took 17.36 seconds in total for just 25 ms of simulated time across all six. Walking, sitting and adjustment timed out well before completion. Rendered frame rate was not measured.
 
 ## Reversible selection
 
@@ -61,12 +61,28 @@ The initial update of this construction requests 1/240 s on the native clock. Th
 
 The diagnostic copy included the enrolled skin intersecting the entire 0.56–1.36 m garment envelope. This preserves all garment faces and the body triangles relevant to the stationary pose. It does not model new articulation, fingers or renderer timing. The saved cut and two other grades started with zero body, self and inter-article crossings and zero positive thickness witnesses. Six consecutive short intervals completed at the saved scale with zero reported unresolved work and zero endpoint crossings. That spans only 25 ms of physical time. The final interval involved 28 top and 480 shorts skin nodes. Peak axial extensions were 9.53% in Ivory, 17.33% in the cotton and 56.31% in the elastic casing. These are local maxima. Longer-run shear, drape, support and comfort remain unverified.
 
+The eight-step cache comparison extended the stationary test to 33.33 ms. At step eight, 283 top and 1,117 shorts nodes had contacted skin. The maximum local extensions reached 12.92% in Ivory, 14.57% in the cotton and 59.93% in the elastic casing at this endpoint. The permanent seams share positions. The largest measured extension of a hem thread beyond its 1 mm span was 0.00886 mm. Zero triangle crossings alone cannot establish the comfort or long-term stability of the garment.
+
 Both a full-length Ivory and a separate width/depth/shorts-length grade completed a first short step. A deliberate cold 1/30 s control was rejected even though the endpoints cleared the skin. It retained 55.26 microjoules of positive substep residual in Ivory. That residual remains visible despite negative net interval energy.
 
-### Full resident
+### Enrolled Mac replay at e9ca20a8
+
+The Mac read the existing standing state and half-length Ivory selection immediately before replay. Each case loaded the enrolled portrait and started a new physical assembly in an isolated process. All four starts had zero intersecting pairs and zero positive thickness violations. Every completed update passed the full endpoint audit, energy check and display triangle count. An in-progress call at timeout has no accepted result. The table separates the first accepted update from later ones. Its time includes dressing preparation and excludes loading the portrait.
+
+| Case | First valid frame | Later accepted updates | Motion sampled | Largest measured joint change | End skin nodes, top / shorts |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standing | 13.112 s | 5 | 25.00 ms total including first | 0.007° | 26 / 459 |
+| Walk | 11.736 s | 6 | 25.00 ms after first | 4.107° | 124 / 881 |
+| Sit | 10.392 s | 5 | 20.83 ms after first | 0.053° | 24 / 486 |
+| Left strap adjustment | 9.605 s | 5 | 20.83 ms after first | 0.851° | 26 / 459 |
+
+The six standing updates finished in 30.47 seconds of compute time including 8.91 seconds of preparation. The last standing frame measured local peak extensions of 9.28% in Ivory, 17.35% in cotton and 56.28% in the elastic casing. The longest hem thread was 0.00748 mm over its nominal span. These are measurements before settling. They cannot establish long-term drape or elastic recovery.
+
+The three actions each had a 48-second wall budget for one second of commanded motion. Each expired during a later solve with the upper garment undergoing fractional retries. The last recorded walking trial on that unfinished step showed 355.36 microjoules of excess energy after accounting for 0.275 microjoules of work. This trial did not become an accepted frame. The observed angles compare the two thighs, two shins and right arm with the standing start. The movement samples demonstrate the beginning of articulation only. No hand contact or grip handle registered. Skin nodes show cloth-to-body contact, with no evidence yet for a complete gait, a seated pose, a successful adjustment or the resident's interpretation of tactile signals. Qualification requires repeated physically accepted updates through these actions. The current solve cost precludes interactive use.
+
+### Earlier full-resident controls
 
 An earlier projected solve at 689b78d7 accepted its first 1/30 s native frame in 141.75 seconds and completed no subsequent step within a 220-second run. Peak shorts extension reached 115%. That trial motivated simultaneous material descent and separate fine-clock qualification.
-
 
 On c2c43738 the first nominal fine startup still used a 1/30 s interval. The awake tactile clock had interpreted missing elapsed time as a request for elapsed wall time. The resulting frame was rejected after 178.00 seconds with 55.22 microjoules of positive substep residual and no crossings. Three 90-second action probes on af7c2ba8 expired before the initial standing solve completed. No action can be inferred from these attempts. The initial clock change at 4217c4b3 handled an absent timestamp. A 105-second native repeat still showed 1/30 s, because portrait installation had already updated the default look at time zero. The corrected selection check at e9ca20a8 starts the short physical interval when the new pattern first takes ownership, regardless of the previous look's timestamp. Later resets and ordinary elapsed time retain their prior handling.
 

@@ -3082,5 +3082,304 @@
     "trials": 31,
     "accepted": 0,
     "notes": "Portrait preload had already advanced the previous look. Elapsed time was finite."
+  },
+  "enrolledMacReplay": {
+    "sourceRevision": "e9ca20a89e2a77d07fa83abde5d4516d49bd8453",
+    "host": "Enrolled Mac, offline replay with saved state and portrait pack",
+    "stepRequestS": 0.004166666666666667,
+    "visualFps": null,
+    "actionSecondsRequested": 1,
+    "firstValidMsOrigin": "Start of body.update loop after loading the portrait. The initial preparation is included.",
+    "observation": "Each case starts independently at standing. Joint change is the largest angle from initial orientation across both thighs and shins, right upper arm and right forearm, sampled at the last completed call. Fraction of motion requested is not evidence of travel or a grasp. Timeouts leave the in-progress call unmeasured.",
+    "cases": {
+      "fine": {
+        "requestedSamples": 6,
+        "wallBudgetS": 85,
+        "termination": [
+          0,
+          ""
+        ],
+        "finishedCalls": 6,
+        "recordedCallMs": [
+          13112.241,
+          3244.839,
+          3221.657,
+          3838.208,
+          3630.754,
+          3421.878
+        ],
+        "errors": [],
+        "attempts": 12,
+        "latestTrial": {
+          "ids": [
+            "fittedLime"
+          ],
+          "from": 0,
+          "to": 1,
+          "level": 0,
+          "passes": 6,
+          "gain": -0.22035005071101246,
+          "work": 3.5783961596528474e-09
+        },
+        "highestHandNodeCount": 0,
+        "mostHandles": 0,
+        "initial": {
+          "intervalS": 0.004166666666666667,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "bodyThickness": 0,
+          "clothThickness": 0,
+          "preparationMs": 8909.959708
+        },
+        "acceptedFrames": 6,
+        "firstValidMs": 13112.138167000001,
+        "followingFrames": 5,
+        "latest": {
+          "frame": 5,
+          "accepted": true,
+          "actionProgress": 0,
+          "observedJointChangeRad": 0.00012424544241742053,
+          "handNodes": 0,
+          "handles": 0,
+          "lastCallMs": 3421.877833999999,
+          "dtS": 0.004166666666666667,
+          "unresolvedJ": 0,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "articles": [
+            {
+              "name": "Ivory",
+              "skinNodes": 26,
+              "peakExtension": 0.09280163901954297,
+              "peakOutsideWaist": 0.09280163901954297,
+              "excessSeamGapM": 0
+            },
+            {
+              "name": "CloudSweaterShorts",
+              "skinNodes": 459,
+              "peakExtension": 0.5627751162410983,
+              "peakOutsideWaist": 0.17347105612964064,
+              "excessSeamGapM": 7.481054547512928e-06
+            }
+          ]
+        }
+      },
+      "walk": {
+        "requestedSamples": 241,
+        "wallBudgetS": 48,
+        "termination": "timeout",
+        "finishedCalls": 7,
+        "recordedCallMs": [
+          11736.5,
+          3807.012,
+          3294.486,
+          3407.995,
+          3301.408,
+          4056.817,
+          4201.39
+        ],
+        "errors": [],
+        "attempts": 19,
+        "latestTrial": {
+          "ids": [
+            "tops"
+          ],
+          "from": 0,
+          "to": 0.5,
+          "level": 1,
+          "passes": 12,
+          "gain": 0.0003553621998088122,
+          "work": 2.746192054811281e-07
+        },
+        "highestHandNodeCount": 0,
+        "mostHandles": 0,
+        "initial": {
+          "intervalS": 0.004166666666666667,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "bodyThickness": 0,
+          "clothThickness": 0,
+          "preparationMs": 8376.534
+        },
+        "acceptedFrames": 7,
+        "firstValidMs": 11736.4095,
+        "followingFrames": 6,
+        "latest": {
+          "frame": 6,
+          "accepted": true,
+          "actionProgress": 0.025,
+          "observedJointChangeRad": 0.07168229985641772,
+          "handNodes": 0,
+          "handles": 0,
+          "lastCallMs": 4201.389791999998,
+          "dtS": 0.004166666666666667,
+          "unresolvedJ": 0,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "articles": [
+            {
+              "name": "Ivory",
+              "skinNodes": 124,
+              "peakExtension": 0.1260828911328269,
+              "peakOutsideWaist": 0.1260828911328269,
+              "excessSeamGapM": 0
+            },
+            {
+              "name": "CloudSweaterShorts",
+              "skinNodes": 881,
+              "peakExtension": 0.5827148984137105,
+              "peakOutsideWaist": 0.15945703068203954,
+              "excessSeamGapM": 8.6170286183664e-06
+            }
+          ]
+        }
+      },
+      "sit": {
+        "requestedSamples": 241,
+        "wallBudgetS": 48,
+        "termination": "timeout",
+        "finishedCalls": 6,
+        "recordedCallMs": [
+          10392.253,
+          2803.61,
+          3245.46,
+          3004.787,
+          3057.967,
+          3324.255
+        ],
+        "errors": [],
+        "attempts": 19,
+        "latestTrial": {
+          "ids": [
+            "tops"
+          ],
+          "from": 0.5,
+          "to": 0.75,
+          "level": 2,
+          "passes": 12,
+          "gain": -2.6252261634275716e-05,
+          "work": 8.610888158219797e-08
+        },
+        "highestHandNodeCount": 0,
+        "mostHandles": 0,
+        "initial": {
+          "intervalS": 0.004166666666666667,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "bodyThickness": 0,
+          "clothThickness": 0,
+          "preparationMs": 7614.155917
+        },
+        "acceptedFrames": 6,
+        "firstValidMs": 10392.202166000001,
+        "followingFrames": 5,
+        "latest": {
+          "frame": 5,
+          "accepted": true,
+          "actionProgress": 0.020833333333333332,
+          "observedJointChangeRad": 0.0009302777163458364,
+          "handNodes": 0,
+          "handles": 0,
+          "lastCallMs": 3324.2550839999967,
+          "dtS": 0.004166666666666667,
+          "unresolvedJ": 0,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "articles": [
+            {
+              "name": "Ivory",
+              "skinNodes": 24,
+              "peakExtension": 0.09396795657661539,
+              "peakOutsideWaist": 0.09396795657661539,
+              "excessSeamGapM": 0
+            },
+            {
+              "name": "CloudSweaterShorts",
+              "skinNodes": 486,
+              "peakExtension": 0.5627751162410983,
+              "peakOutsideWaist": 0.17347105612964064,
+              "excessSeamGapM": 7.481054547512928e-06
+            }
+          ]
+        }
+      },
+      "adjust": {
+        "requestedSamples": 241,
+        "wallBudgetS": 48,
+        "termination": "timeout",
+        "finishedCalls": 6,
+        "recordedCallMs": [
+          9605.334,
+          3034.45,
+          2906.66,
+          3346.145,
+          3309.609,
+          2683.711
+        ],
+        "errors": [],
+        "attempts": 21,
+        "latestTrial": {
+          "ids": [
+            "tops"
+          ],
+          "from": 0.75,
+          "to": 1,
+          "level": 2,
+          "passes": 12,
+          "gain": -2.9305443599694326e-05,
+          "work": 1.1755425052374846e-08
+        },
+        "highestHandNodeCount": 0,
+        "mostHandles": 0,
+        "initial": {
+          "intervalS": 0.004166666666666667,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "bodyThickness": 0,
+          "clothThickness": 0,
+          "preparationMs": 6704.949875
+        },
+        "acceptedFrames": 6,
+        "firstValidMs": 9605.280125000001,
+        "followingFrames": 5,
+        "latest": {
+          "frame": 5,
+          "accepted": true,
+          "actionProgress": 0.020833333333333332,
+          "observedJointChangeRad": 0.014849455765411051,
+          "handNodes": 0,
+          "handles": 0,
+          "lastCallMs": 2683.7114999999976,
+          "dtS": 0.004166666666666667,
+          "unresolvedJ": 0,
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "articles": [
+            {
+              "name": "Ivory",
+              "skinNodes": 26,
+              "peakExtension": 0.09287991527369988,
+              "peakOutsideWaist": 0.09287991527369988,
+              "excessSeamGapM": 0
+            },
+            {
+              "name": "CloudSweaterShorts",
+              "skinNodes": 459,
+              "peakExtension": 0.5627751162410983,
+              "peakOutsideWaist": 0.17347105612964064,
+              "excessSeamGapM": 7.481054547512928e-06
+            }
+          ]
+        }
+      }
+    }
   }
 }
