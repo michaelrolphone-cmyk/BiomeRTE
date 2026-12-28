@@ -2212,7 +2212,15 @@ async function mount(){
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;void sensePassiveBody(s);}
+    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;if(!s.physicalRecoveryReconstructed)void sensePassiveBody(s);}
+    if(s.physicalRecoveryReconstructed){
+      const wardrobeRecovery=body.wardrobeRecovery();
+      if(!wardrobeRecovery){drawn=null;throw Error('Reconstructed garment has no checked material receipt');}
+      const packet={revision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,wardrobeRecovery};
+      const send=()=>api('/api/room-material-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(packet)}).then(r=>r.json());
+      let receipt;try{receipt=await send();}catch{receipt=await send();}
+      if(!receipt?.accepted){drawn=null;throw new DOMException('Reconstructed wardrobe recovery not accepted','AbortError');}
+    }
     const owner=s;let valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq),durableShopSeq=s.textiles?.seq??-1;
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
     let materialView=null,materialSource=null;
@@ -2282,6 +2290,13 @@ async function mount(){
         // Snapshot and transmit before any synchronous first Room solve.
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
+      }
+      if(s.physicalRecoveryReconstructed){
+        // Re-dressing a retained body is not a new room or tactile action.
+        // The durable quilt/workshop above is presentation-only; the next
+        // real sampled trajectory interval advances all domains together.
+        void renderWork('publishing','Reconstructed wardrobe at accepted body; room material retained');
+        return true;
       }
       await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,(roomPhysicalDriver||remoteTextiles)&&s.silk?{driver:!macNativeCPU&&roomPhysicalDriver?null:remoteTextiles,localDriver:roomPhysicalDriver,crossDriver:crossPhysicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
@@ -2683,6 +2698,7 @@ async function mount(){
          s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await solve()){drawn=null;continue;}}
       else drawn=s;
       if(source&&!presentation)physicalRecovery.accepted(s);
+      if(s.physicalRecoveryReconstructed){await wait(1);continue;}
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;

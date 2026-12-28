@@ -296,7 +296,7 @@ function walkingSegment(segment){
   };
 }
 
-export function buildBody(scene,{preview=false}={}) {
+export function buildBody(scene,{preview=false,nativeContact=null}={}) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
@@ -648,7 +648,7 @@ export function buildBody(scene,{preview=false}={}) {
     const n=++version;
     let prepared;
     try{
-      prepared=await bindPortrait(gltf,physics,kit);
+      prepared=await bindPortrait(gltf,physics,kit,nativeContact);
     }catch(error){
       releaseSkin(gltf.scene);
       throw error;
@@ -722,31 +722,9 @@ export function buildBody(scene,{preview=false}={}) {
     owner?.setLocalPhysicalCandidate?.(localPhysicalDriver?(...args)=>localPhysicalDriver.propose(...args,state):null);
     try{await update(state,time,true);}finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
   }
-  function checkpoint(ops){
-    const pose=[];
-    root.traverse(o=>pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,
-      quaternion:o.quaternion,scale:o.scale,morph:o.morphTargetInfluences}));
-    return {lastTime,measuredFabricHands,pose,native:rig?.checkpoint?.(ops)};
-  }
-  function restoreCheckpoint(row,state,ops,shift){
-    if(!!row.native!==!!rig?.checkpoint)throw RangeError('Body rig mismatch');
-    let index=0;
-    root.traverse(o=>{
-      const item=row.pose[index++];
-      if(o.name!==item?.name||o.type!==item.type||!item.position?.isVector3||
-        !item.quaternion?.isQuaternion||!item.scale?.isVector3||
-        o.morphTargetInfluences?.length!==item.morph?.length)throw RangeError('Body topology mismatch');
-      o.position.copy(item.position);o.quaternion.copy(item.quaternion);o.scale.copy(item.scale);
-      o.visible=item.visible;
-      if(item.morph)for(let i=0;i<item.morph.length;i++)o.morphTargetInfluences[i]=item.morph[i];
-    });
-    if(index!==row.pose.length)throw RangeError('Body topology mismatch');
-    lastState=state;({lastTime,measuredFabricHands}=row);
-    root.updateMatrixWorld(true);
-    rig?.restoreCheckpoint?.(row.native,state,ops,shift);
-  }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
-    get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
+    wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
+    get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
@@ -1096,7 +1074,7 @@ export function environmentWind(state){
   const wind=state.environmentAirflow?.wind;
   return Number.isFinite(wind)?wind:0;
 }
-async function bindPortrait(gltf,physics,kit){
+async function bindPortrait(gltf,physics,kit,nativeContact){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
   expandWardrobe(wardrobe);
@@ -1107,6 +1085,7 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  if(nativeContact)sim.nativeContactSolver=nativeContact;
   // Only separately enrolled packs that explicitly carry the hand fit
   // revision opt in. Existing selectable model bundles remain unchanged.
   const handProfile=kit.roomHandFitProfile;
@@ -1264,11 +1243,7 @@ async function bindPortrait(gltf,physics,kit){
     if(relocated)sim.contact15?.drop?.();
     const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    // An explicit initialization interval is shared by body and garment.
-    // An absent timestamp would otherwise ask awake tactile tissue to
-    // substitute wall time, which includes loading the portrait.
-    const observed=fabric?.firstInterval??elapsed;
-    const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    const dt=dermis.frameTime(fabric?.firstInterval??elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
@@ -1372,6 +1347,14 @@ async function bindPortrait(gltf,physics,kit){
           measuredSupport=null;
         }
       }
+      const recoveryPose=state.physicalRecoveryReconstructed&&state.physicalRecoveryPose;
+      if(recoveryPose?.length===4*motorBones.length+3&&recoveryPose.every(Number.isFinite)){
+        // Reconstruct at the durable solved body, not the current wall-time
+        // target. Tissue, actual posed-skin and fabric still solve normally.
+        motorBones.forEach((k,i)=>joints[k].quaternion.fromArray(recoveryPose,4*i).normalize());
+        joints.Pelvis.position.fromArray(recoveryPose,4*motorBones.length);
+        sim.root.updateMatrixWorld(true);sim.skel.update();measuredSupport=null;
+      }
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
@@ -1445,32 +1428,17 @@ async function bindPortrait(gltf,physics,kit){
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    wardrobeRecovery(state){
+      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state);
+      if(!state.physicalRecoveryReconstructed||!frame||!report?.accepted||!report.result?.checked||report.result.unresolvedJ!==0)return null;
+      return {frameElapsed:frame.elapsed,frameClock:frame.clock,pose:frame.pose,patternVersion:state.outfitPatternVersion,
+        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:report.dt}};
+    },
     setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
-    checkpoint({mesh,native}){
-      const {look,...reading}=articulationReading??{};
-      // Keep the raw private kit and its render resources on the enrolled host.
-      // Dynamic buffers, contact histories and solved geometry transfer by value.
-      return {physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,
-        reading:articulationReading&&reading,look:look&&{expression:look.expression,
-          expressionStrength:look.expressionStrength,faceChannels:look.faceChannels},
-        native:native(sim),garments:fabric?.checkpoint(mesh),tissue:dermis.checkpoint(),
-        locks:settleHair?.checkpoint()};
-    },
-    restoreCheckpoint(row,state,{installMesh,installNative},shift){
-      if(currentLayers!==row.currentLayers||currentHair!==row.currentHair)
-        throw RangeError('Enrolled layers differ from checkpoint');
-      ({physicalEpoch,previousTime,previousChange,previousProgress}=row);
-      articulationReading=row.reading&&{...row.reading,look:{...state,...row.look}};
-      sim.skel.update();
-      fabric?.restoreCheckpoint(row.garments,installMesh,shift);
-      installNative(sim,row.native);
-      dermis.restoreCheckpoint(row.tissue,shift);
-      settleHair?.restoreCheckpoint(row.locks);
-    },
-    textileSurfaces:fabric?.textileSurfaces&&(()=>{
+    get textileSurfaces(){return fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);
-    }),poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+    })},poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
