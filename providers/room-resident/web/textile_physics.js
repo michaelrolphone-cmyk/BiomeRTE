@@ -1014,6 +1014,19 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      extra=yield* trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
+   // A deepest temporal leaf may still need spatial convergence. Retry
+   // the same interval and work test from the exact prior state.
+   if(preferIterations&&level===maxDepth&&best.gain>tolerance){
+     for(const n of [2*passes,4*passes]){
+       rewind();report.iterationRetries++;
+       const candidate=yield* trial(n);
+       if(candidate.gain<best.gain)best=candidate;
+       if(best.gain<=tolerance||n===4*passes){
+         if(candidate!==best&&Number.isFinite(best.gain)){rewind();best=yield* trial(best.n);}
+         break;
+       }
+     }
+   }
    const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps,handleWorkJ,capsuleWorkJ}=report;
    if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
