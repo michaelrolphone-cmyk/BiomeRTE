@@ -1,0 +1,97 @@
+--- a/web/ivory-cloud.js
++++ b/web/ivory-cloud.js
+@@ -14,6 +14,7 @@
+ import {shellEnergy} from './textile_shell.js';
+ import {PRESETS} from './textile_presets.js';
+ import {worldSurfaces,handContact} from './wardrobe_textiles.js';
++import {reduceDraft,denseBinding} from './garment_coarse_benchmark.js';
+ 
+ 
+ export const outfitKey='Custom~Ivory~CloudSweaterShorts';
+@@ -71,7 +72,10 @@
+   };
+   const origin=copy(),before=check();
+   const reference=before,baseline=origin;
+-  if(!reference.valid)throw RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));
++  if(!reference.valid){
++    const e=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));
++    e.contactWitnesses=[...reference.body,...reference.cloth];throw e;
++  }
+   // Relax actual rest energy, but never accept an unqualified relaxed
+   // overlap. The raw cut remains a valid fallback initial loft.
+   const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
+@@ -112,16 +116,41 @@
+       const loft=draw({body:placementBody,source,axes:axes[slot],placementLayout:draft.layout});
+       applyDressingLayout(draft,loft);
+     }
+-    const m=assemblePattern(draft,id,material);
+-    if(m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
+-    const shell=constraints(m);
+-    const placement=prepareClearAssembly(m,shell,skin,2*m.material.thickness,36);
++    const ratio=sim.wardrobeTextiles?.coarseBenchmarkRatio??1;
++    const extra=new Map(),attempts=[];
++    let reduced,m,binding,shell,placement;
++    while(true){
++      reduced=ratio<1?reduceDraft(draft,material,ratio,extra):null;
++      m=assemblePattern(reduced?.draft??draft,id,material);
++      binding=reduced?denseBinding(draft,reduced,m,material):null;
++      if(!reduced&&m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
++      shell=constraints(m);
++      try{
++        placement=prepareClearAssembly(m,shell,skin,2*m.material.thickness,36);
++        if(binding){
++          binding.update();const d=binding.dense,dt=1/240;
++          const witnesses=[...kinematicSurfaceContacts([d],constraints,skin,dt,{collectOnly:true}).witnesses,
++            ...softContacts([d],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
++          if(witnesses.length){const e=new RangeError('Dense visual contact after adaptive material dressing');e.contactWitnesses=witnesses;throw e;}
++          const v=auditOutfit([d],d.links,surfaceTriangles(skin));
++          if(v.body||v.self||v.between)throw RangeError('Dense visual geometry crosses after material dressing');
++        }
++        break;
++      }
++      catch(e){
++        if(!binding||!e.contactWitnesses?.length)throw e;
++        const added=binding.protect(e.contactWitnesses,extra);
++        attempts.push({faces:m.faces.length,witnesses:e.contactWitnesses.length,added,reason:e.message});
++        if(!added)throw e;
++      }
++    }
++    if(binding)binding.evidence.adaptiveAttempts=attempts;
+     if(shell.inv.some(w=>!Number.isFinite(w)||w<=0))throw RangeError('Unsupported or pinned node');
+     const group={id,p:new Float32Array(3*m.p.length),lookup:m.p.map((_,i)=>({m,i}))};
+     m.fitAxes=axes[slot].slice();m.anchored=false;
+-    articles.push({m,inv:shell.inv,group,item,slot});
++    articles.push({m,inv:shell.inv,group,item,slot,binding});
+     cuts[slot]={placement,measurements:draft.measurements??draft.panels.map(q=>q.measurements).filter(Boolean),
+-      joins:m.joins.map(({name,marks,lengths,slack})=>({name,lengths,marks:marks.length,slack})),panels:m.ranges};
++      joins:m.joins.map(({name,marks,lengths,slack})=>({name,lengths,marks:marks.length,slack})),panels:m.ranges,coarse:binding?.evidence};
+   }
+   const {hemY,waistY}=measureSource(articles[1].item);
+   const tapes={};
+@@ -273,7 +302,11 @@
+   }
+   function publish(){
+     for(const a of built.articles){
+-      a.view??=displayPattern(a);a.view.draw();
++      if(a.binding){
++        a.binding.update();a.visualGroup??={p:new Float32Array(3*a.binding.dense.p.length)};
++        a.view??=displayPattern({...a,m:a.binding.dense,group:a.visualGroup});
++      }else a.view??=displayPattern(a);
++      a.view.draw();
+       contact.live.set(a.group.id,{p:a.group.p,seen:contact.clock});
+     }
+   }
+@@ -364,6 +397,13 @@
+       version++;publish();
+       report.elapsedMs=performance.now()-start;
+       report.rejected=false;report.accepted=true;
++      const startAudit=performance.now(),dense=built.articles.map(a=>{if(a.binding){a.binding.update();return a.binding.dense;}return a.m;});
++      report.benchmarkDenseAudit=auditOutfit(dense,dense.flatMap(m=>m.links),skin);
++      report.benchmarkDenseThickness=dense.map(m=>({id:m.id,body:kinematicSurfaceContacts([m],constraints,surface,dt,{collectOnly:true}).witnesses.filter(w=>w.depth>0).length,
++        cloth:softContacts([m],constraints,dt,null,{},null,true).witnesses.filter(w=>w.depth>0).length}));
++      report.benchmarkDenseMs=performance.now()-startAudit;
++      report.benchmarkDenseReadings=physicalReadings(dense);
++      report.benchmarkReduction=built.articles.map(a=>a.binding?.evidence??null);
+     }
+   };
+   return api;
