@@ -526,7 +526,7 @@ export async function variationalDevice(env=process.env){
      if(!alignSingle(m,s,dt,start))return null;
      const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,track,signatureBoxes(boxes),capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      if(!fine&&active.outerRejected?.signature===signature&&active.outerRejected.revision===skin?.revision&&matchesPending(active.outerRejected.state)){
-       stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
+       stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return active.outerRejected.numerical??null;
      }
      const revision=skin?.revision;
      skin=prepareSkin(skin,active);boxes=prepareOccupancies(boxes,active);const hasFine=prepareFine(fine,active,0);if(fine&&!hasFine)return null;
@@ -554,8 +554,11 @@ export async function variationalDevice(env=process.env){
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;stats.linkCount+=report.trials*links.length;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
        if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;
-       if((word(1)===0&&report.trials)||word(1)===3)active.outerRejected={signature,revision,state:active.last};
-       return null;
+       // A checked numerical rejection owns an exact restored parent.
+       // Do not lose that distinction and replay each substep on the host.
+       const numerical=word(1)===0&&report.trials?{numericalOuterRejected:true,report}:null;
+       if(numerical||word(1)===3)active.outerRejected={signature,revision,state:active.last,numerical};
+       return numerical;
      }
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native outer receipts');
@@ -698,7 +701,7 @@ export async function variationalDevice(env=process.env){
      const signature=JSON.stringify([dt,passes,gravity,depth,maxDepth,prefer,track,colliders.map(c=>({...c,boxes:signatureBoxes(c.boxes)})),links.map(({a,b,h,source})=>[a.m.id,a.f,a.w,a.samples,b?.m?.id,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      const revisions=skins.map(s=>s?.revision);
      if(!fines.some(Boolean)&&active.outerRejected?.signature===signature&&revisions.every((rev,i)=>rev===active.outerRejected.revisions?.[i])&&matchesPending(active.outerRejected.state)){
-       stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
+       stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return active.outerRejected.numerical??null;
      }
      skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));colliders=colliders.map((c,i)=>({...c,boxes:prepareOccupancies(c.boxes,active.pieces[i])}));
      const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));if(fines.some((f,i)=>f&&!hasFine[i]))return null;
@@ -732,8 +735,9 @@ export async function variationalDevice(env=process.env){
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
        if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;
-       if((word(1)===0&&report.trials)||word(1)===3)active.outerRejected={signature,revisions,state:active.last};
-       return null;
+       const numerical=word(1)===0&&report.trials?{numericalOuterRejected:true,report}:null;
+       if(numerical||word(1)===3)active.outerRejected={signature,revisions,state:active.last,numerical};
+       return numerical;
      }
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native coupled outer receipts');

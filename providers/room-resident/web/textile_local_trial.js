@@ -203,6 +203,11 @@ export class LocalPhysicalDriver {
      tick=start();
      if(this.session!==key)throw new DOMException('Physical transaction superseded','AbortError');
      if(result.mode==='superseded'){this.invalidate(false,'renderer-owner-superseded');this.observe?.({mode:'superseded',reason:result.reason});throw new DOMException(result.reason,'AbortError');}
+     if(result.mode==='numerical-rejected'){
+       this.invalidate(false,'native-numerical-rejected');
+       this.observe?.({mode:'numerical-rejected',reason:result.reason,numerical:result.numerical});
+       const error=new RangeError(result.reason||'Native physical work rejected');error.detail=result.detail;error.physicalNumericalRejected=true;throw error;
+     }
      if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
@@ -269,6 +274,6 @@ export class LocalPhysicalDriver {
          }catch(e){if(e.name==='AbortError')throw e;if(this.session===key)this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
        }
      };
-   }catch(e){if(e.name==='AbortError')throw e;this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
+   }catch(e){if(e.name==='AbortError'||e.physicalNumericalRejected)throw e;this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
  }
 }

@@ -7,7 +7,7 @@ callback is authorized by this service.
 """
 from __future__ import annotations
 import json,pathlib,re,sys,threading,uuid,time
-from textile_session import SessionUnavailable,Channel,Coordinator,wire,digest
+from textile_session import SessionUnavailable,NativePhysicalRejected,Channel,Coordinator,wire,digest
 
 
 def physical_preference(data, update=None):
@@ -176,6 +176,19 @@ class LocalPhysicalSessions:
                 if self.key==q.get("session"):self._close()
                 self.observed("owner-superseded",str(e)[:240])
                 return {"mode":"superseded","reason":str(e)[:240]}
+            except NativePhysicalRejected as e:
+                # The trusted native worker exhausted its physical retries
+                # and restored the parent. A numerical failure is not a
+                # transport failure and must not trigger browser replay.
+                try:require_owner(q,valid," during numerical rejection")
+                except PhysicalOwnerSuperseded as stale:
+                    if self.key==q.get("session"):self._close()
+                    self.observed("owner-superseded",str(stale)[:240])
+                    return {"mode":"superseded","reason":str(stale)[:240]}
+                self._close()
+                timing=dict(acceptedSeconds=0,proposalMs=(time.perf_counter()-proposal_started)*1000) if q.get("kind")=="local-physical-propose" else dict(acceptedSeconds=0)
+                self.observed("numerical-rejected",str(e)[:240],numerical=e.numerical,timing=timing,detail=e.detail)
+                return {"mode":"numerical-rejected","reason":str(e)[:240],"detail":e.detail,"numerical":e.numerical}
             except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
                 if q.get("kind") in ("local-physical-propose","local-physical-finish"):
                     try:require_owner(q,valid," during native setup or failure")

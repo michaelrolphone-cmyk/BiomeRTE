@@ -150,3 +150,15 @@ test('superseded actual owner never falls through to local physical replay',asyn
  assert.equal(checked,0);assert.deepEqual(m.p.map(v=>v.toArray()),positions);assert.deepEqual(m.prev.map(v=>v.toArray()),previous);
  assert.deepEqual(receipts,[{mode:'superseded',reason:'Physical owner superseded (actionId)'}]);
 });
+
+test('native numerical exhaustion owns rollback and never replays browser substeps',async()=>{
+ const m=panel({id:'numerical-exhaustion',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
+ const positions=m.p.map(v=>v.toArray()),previous=m.prev.map(v=>v.toArray());let checked=0,calls=0;const receipts=[];
+ const detail={nativeOuterRejected:true,gain:1e-4,unresolvedJ:2e-4},numerical={nativeOuterRejected:3};
+ const driver=new LocalPhysicalDriver(async()=>{calls++;return {mode:'numerical-rejected',reason:'Unresolved cloth energy',detail,numerical};},r=>receipts.push(r));
+ await assert.rejects(stepClothAsync([m],[],[],[],{dt:1/240,
+   localPhysicalCandidate:(...args)=>driver.propose(...args,{roomRevision:1,physicalEpoch:1,actionId:'physical'}),
+   validateEndpoint(){checked++;}}),e=>e.physicalNumericalRejected&&e.detail.gain===detail.gain);
+ assert.equal(calls,1);assert.equal(checked,0);assert.deepEqual(m.p.map(v=>v.toArray()),positions);assert.deepEqual(m.prev.map(v=>v.toArray()),previous);
+ assert.deepEqual(receipts,[{mode:'numerical-rejected',reason:'Unresolved cloth energy',numerical}]);
+});
