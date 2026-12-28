@@ -22,6 +22,33 @@ from textile_session_guard import CudaChild, NODE, SOLVER_PROTOCOL, sha
 from textile_session_install import NODE_BINARY
 
 
+class PrimaryDemand:
+    """Read existing native inference receipts; never change or delay primary."""
+    def __init__(self, directory, primary):
+        self.directory = directory
+        self.primary = set(primary)
+        self.completed = {}
+
+    def check(self):
+        need(self.directory.is_dir(), "Primary demand receipts unavailable")
+        with os.scandir(self.directory) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                stamp = entry.stat().st_mtime_ns
+                if self.completed.get(entry.name) == stamp:
+                    continue
+                try:
+                    row = json.loads(Path(entry.path).read_text())
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError("Primary demand receipt unavailable") from exc
+                need(not (row.get("workerPid") in self.primary and
+                          row.get("status") == "running"),
+                     "Primary inference demand; auxiliary preempted")
+                self.completed[entry.name] = stamp
+
+
+
 def observe(cfg, primary, pid=None):
     sample = gpu(cfg["uuid"])
     need(sample["driver"] == cfg["driver"], "Device driver changed")
@@ -112,6 +139,13 @@ def run(cfg):
     need(cfg["buffer_bytes"] <= min(cfg["host_bytes"], cfg["vram_bytes"]) and
          cfg["host_bytes"] <= cfg["address_bytes"] <= 2**47, "Invalid memory budget")
     primary = {int(k): v for k, v in cfg["primary"].items()}
+    demand = None
+    if primary:
+        lease_session = re.fullmatch(r"[0-9]+:room-decision-([a-f0-9]{32})-[a-f0-9]+", cfg["lease"])
+        need(lease_session is not None, "Primary demand source unavailable for lease")
+        demand = PrimaryDemand(Path("/workspace/sensenova-decision") /
+                               lease_session.group(1) / "inference-receipts", primary)
+        demand.check()
     marker = fence.marker_path(cfg["lease"])
     cg = fence.cgroup_root(False)
     generation = fence.epoch(marker)
@@ -125,6 +159,7 @@ def run(cfg):
     proc = row = None
     peak = dict(util=0, vram=0, node_rss=0, cuda_rss=0, cuda_vm=0, samples=0)
     def live():
+        if demand is not None: demand.check()
         need(time.time() < cfg["deadline"] and fence.epoch(marker) == generation and
              not (marker / "preempt").exists(), "Lease expired or preempted")
     def sample_device():
