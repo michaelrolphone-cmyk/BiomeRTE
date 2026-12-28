@@ -42,7 +42,10 @@ function run(device,scenario){
  return {r,error,rows,dispatch:device&&{attempts:device.stats.attempts-before.attempts,coupled:(device.stats.coupledAttempts??0)-(before.coupledAttempts??0),fallbacks:device.stats.fallbacks-before.fallbacks,faults:device.stats.faults-before.faults}};
 }
 const backend=process.argv.includes('--reference')?null:await variationalDevice(),results=[];
-for(const scenario of [{reference:false},{reference:true},{reference:false,approach:true},{reference:true,approach:true},{reference:false,separate:true},{reference:true,separate:true}]){
+const scenarios=[{reference:false},{reference:true},{reference:false,approach:true},{reference:true,approach:true},{reference:false,separate:true},{reference:true,separate:true}];
+const caseIndex=process.argv.indexOf('--case');
+if(caseIndex>=0)assert.ok(Number.isInteger(+process.argv[caseIndex+1])&&scenarios[+process.argv[caseIndex+1]],'Invalid exact benchmark case');
+for(const scenario of caseIndex>=0?[scenarios[+process.argv[caseIndex+1]]]:scenarios){
  const cpu=run(null,scenario),native=backend&&run(backend,scenario),errors={};
  if(native){
    assert.equal(native.error,cpu.error);assert.equal(native.dispatch.faults,0);assert.equal(native.dispatch.fallbacks,0);assert.ok(native.dispatch.coupled>0,JSON.stringify(native.dispatch));
@@ -55,5 +58,6 @@ for(const scenario of [{reference:false},{reference:true},{reference:false,appro
    if(cpu.r)for(const k of ['unresolvedJ','workBoundJ','substeps','merges'])compare(k,cpu.r[k],native.r[k],1e-12);
  }
  results.push({scenario,errors,report:cpu.r,error:cpu.error,contacts:cpu.rows.map(x=>({nodes:x.nodes,contacts:x.contacts})),dispatch:native?.dispatch});
+ console.error(JSON.stringify({completedCase:scenario,error:cpu.error,dispatch:native?.dispatch}));
 }
 setVariationalDevice(null);console.log(JSON.stringify({scope:'Actual cut fragments and independent legacy reference-metric sheets',results,device:backend?.stats}));

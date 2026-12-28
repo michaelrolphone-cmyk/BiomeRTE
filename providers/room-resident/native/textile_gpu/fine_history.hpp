@@ -104,6 +104,8 @@ struct FineHistory {
    check(cudaMemsetAsync(invalid.data,0,sizeof(U),stream));
    kFineDraw<<<(s.bindingsN+127)/128,128,0,stream>>>(s);kFineGather<<<(s.n+127)/128,128,0,stream>>>(s);
    kFineCheck<<<1,1,0,stream>>>(s);kFineRelax<<<(s.f+127)/128,128,0,stream>>>(s);
+#elif defined(BIOME_METAL)
+   metalRuntime().fine(s);
 #else
    *invalid.data=0;
    for(U i=0;i<s.bindingsN;i++)drawFine(s,i);for(U i=0;i<s.n;i++)gatherFine(s,i);

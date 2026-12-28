@@ -99,6 +99,22 @@ def support_source():
     return code+support
 
 
+
+def legacy_fine_source(shell):
+    # XPBD and fine detail use private face/hinge scratch while reading
+    # the same persistent material arrays. Specialize only address spaces.
+    frame=shell[shell.index('static bool frame('):shell.index('static Real response(')]
+    response=shell[shell.index('static Real response('):shell.index('static bool hingeFrame(')]
+    hinge=shell[shell.index('static bool hingeFrame('):shell.index('static void',shell.index('static bool hingeFrame('))]
+    overloads=frame.replace('device FaceWork&','thread FaceWork&')+response.replace('device const Real* e','thread const Real* e')+hinge.replace('device HingeWork&','thread HingeWork&')
+    legacy=scalar((probe.ROOT/'native/textile_gpu/legacy_shell.hpp').read_text().split('#ifdef __CUDACC__')[0])
+    legacy=re.sub(r'\b(const )?(Face|Material|Hinge|Vec|Real)\s*([*&])',r'device \1\2\3',legacy)
+    fine=scalar((probe.ROOT/'native/textile_gpu/fine_history.hpp').read_text().split('#ifdef __CUDACC__')[0])
+    fine=re.sub(r'#ifdef __CUDA_ARCH__.*?#else\s*\*s.invalid=1;\s*#endif','atomic_store_explicit((device atomic_uint*)s.invalid,1u,memory_order_relaxed);',fine,flags=re.S)
+    fine=re.sub(r'\b(const )?(Vec|U|Real|Face|FineBind|FineLaw)\s*([*&])',r'device \1\2\3',fine)
+    fine=fine.replace('alpha=law.fraction?-softExpm1(-s.seconds/law.time):0,*q=s.q+3*i;','alpha=law.fraction?-softExpm1(-s.seconds/law.time):0;device Real* q=s.q+3*i;')
+    return overloads+legacy+fine
+
 def rigid_source():
     code=scalar((probe.ROOT/'native/textile_gpu/rigid_scene.hpp').read_text())
     code=re.sub(r'#ifdef __CUDACC__.*?#endif','',code,flags=re.S)
@@ -207,7 +223,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+r'''
 kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
 kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
 kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
@@ -262,9 +278,16 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+struct LegacyArguments {device Vec* faces;device Real* hinges;U reverse;};
+kernel void legacyShellKernel(constant Scene& s [[buffer(0)]],constant LegacyArguments& a [[buffer(1)]]){legacySweep(s,a.faces,a.hinges,bool(a.reverse));}
+kernel void fineInit(constant FineScene& s [[buffer(0)]]){*s.invalid=0;}
+kernel void fineDraw(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.bindingsN)drawFine(s,i);}
+kernel void fineGather(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.n)gatherFine(s,i);}
+kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
+kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);}
 '''
 
 if __name__=='__main__':

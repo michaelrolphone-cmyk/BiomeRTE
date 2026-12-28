@@ -14,7 +14,7 @@ import metal_shell_source
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
-def run(fixture):
+def run(fixture,case=None,timeout=300):
     if platform.system()!='Darwin':raise RuntimeError('Requires actual Mac Metal hardware')
     src=metal_shell_source.source()
     with tempfile.TemporaryDirectory() as tmp:
@@ -27,7 +27,14 @@ def run(fixture):
             env=dict(os.environ,TEXTILE_GPU_DEVICE='metal',TEXTILE_GPU_POLICY='benchmark',TEXTILE_GPU_PROTOCOL='variational-v2',
                      TEXTILE_GPU_READ_FD=str(fd[0]),TEXTILE_GPU_WRITE_FD=str(fd[1]))
             node=os.environ.get('NODE','node')
-            result=subprocess.run([node,'benchmarks/device-'+fixture+'.mjs'],cwd=ROOT,env=env,pass_fds=fd,capture_output=True,text=True,timeout=300)
+            args=[node,'benchmarks/device-'+fixture+'.mjs']
+            if case is not None:args+=['--case',str(case)]
+            try:
+                result=subprocess.run(args,cwd=ROOT,env=env,pass_fds=fd,capture_output=True,text=True,timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Only this disposable benchmark subprocess owns the GPU
+                # worker. Do not wait blindly for a long in-flight interval.
+                worker.terminate();raise
             worker.stdin.close()
             status=worker.wait(timeout=5);detail=worker.stderr.read().decode()
             if result.returncode or status:raise RuntimeError(result.stderr+detail)
@@ -39,7 +46,8 @@ def run(fixture):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid'],default='coupled')
-    print(json.dumps(run(ap.parse_args().fixture),indent=2))
+    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine'],default='coupled')
+    ap.add_argument('--case',type=int);ap.add_argument('--timeout',type=float,default=300)
+    args=ap.parse_args();print(json.dumps(run(args.fixture,args.case,args.timeout),indent=2))
 
 if __name__=='__main__':main()

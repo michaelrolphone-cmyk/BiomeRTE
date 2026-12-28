@@ -1389,6 +1389,8 @@ Buffer<KinematicStats> skinStats;
    if(legacy){
 #ifdef __CUDACC__
      kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
+#elif defined(BIOME_METAL)
+     metalRuntime().legacy(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));metalDescents++;
 #else
      legacySweep(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
 #endif

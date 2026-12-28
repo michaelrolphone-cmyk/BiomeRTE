@@ -11,6 +11,7 @@ struct MetalBoxArguments {const RigidBox* boxes;double* reactions;const U* admit
 struct MetalRigidFrame {Vec p,old;U node,next,remaining,hit;};
 struct MetalRigidScene {const RigidNode* nodes;const U* roots;const RigidPlane* planes;const SurfaceCell* cells;U count;MetalRigidFrame* stack;U depth;};
 struct MetalRigidArguments {MetalRigidScene shapes;double* reactions;const U* admitted;double muS,muK;U first;};
+struct MetalLegacyArguments {Vec* faces;double* hinges;U reverse;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -27,13 +28,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:30*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:31*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<30;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<31;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  id<MTLComputePipelineState> pipeline(const char* name){
@@ -171,6 +172,16 @@ struct MetalRuntime {
      translate(a.shapes.nodes,enc);translate(a.shapes.roots,enc);translate(a.shapes.planes,enc);translate(a.shapes.cells,enc);translate(a.shapes.stack,enc);
      translate(a.reactions,enc);translate(a.admitted,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"projectRigidKernel",s.n);
    });
+ }
+ void legacy(Scene s,Vec* faces,double* hinges,bool reverse){
+   command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalLegacyArguments a{faces,hinges,U(reverse)};translate(a.faces,enc);translate(a.hinges,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"legacyShellKernel",1);
+   });
+ }
+ template<class Fine> void fine(Fine s){
+   numericalCommand(s,[&](Fine& a,id<MTLComputeCommandEncoder> enc){
+     translate(a.coarse,enc);translate(a.draw,enc);translate(a.p,enc);translate(a.bindings,enc);translate(a.first,enc);translate(a.faces,enc);translate(a.laws,enc);translate(a.q,enc);translate(a.invalid,enc);
+   },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"fineInit",1);launch(enc,"fineDraw",s.bindingsN);launch(enc,"fineGather",s.n);launch(enc,"fineCheck",1);launch(enc,"fineRelax",s.f);});
  }
  void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}
 };
