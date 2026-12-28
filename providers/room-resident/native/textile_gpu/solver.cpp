@@ -762,6 +762,10 @@ struct Worker {
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
  Header init{};bool ready=false,pending=false,legacy=false;double prior=0;U metalDescents=0;
  Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;
+#ifdef BIOME_METAL
+ Buffer<MetalGateState> metalGate;
+ bool canBatchInterval()const{return !rigidProtocol||metalRigidReady;}
+#endif
  Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder,neighborOffsets,neighbors;
  Buffer<Vec> materialReference;Buffer<double> materialUV;bool materialCharts=true,initialForm=false;
  Buffer<ContactNode> triTree,edgeTree;Buffer<Bounds> pointBox,triBox,edgeBox;Buffer<ContactStats> contactStats;
@@ -1521,21 +1525,29 @@ Buffer<KinematicStats> skinStats;
    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
 #endif
    Scene s=beginInterval(h);
-   for(U pass=0;pass<h.passes;pass++){
-#ifndef __CUDACC__
-     if(s.control->failure)break;
-#endif
 #ifdef BIOME_METAL
-     MetalRuntime::Batch batch(metalRuntime());
+   bool full=canBatchInterval();std::unique_ptr<MetalRuntime::Batch> whole;
+   if(full){if(!metalGate.n)metalGate.allocate(1);whole=std::make_unique<MetalRuntime::Batch>(metalRuntime(),true);metalRuntime().resetGate(metalGate.data);}
+#endif
+   for(U pass=0;pass<h.passes;pass++){
+#ifdef BIOME_METAL
+     std::unique_ptr<MetalRuntime::Batch> batch;
+     if(full){metalRuntime().beginSweep();metalRuntime().checkSweep(s.control);metalRuntime().countSweep();}
+     else{if(s.control->failure)break;batch=std::make_unique<MetalRuntime::Batch>(metalRuntime());}
+#elif !defined(__CUDACC__)
+     if(s.control->failure)break;
 #endif
      descend(s,pass);
      if(integrated){projectAttachments(s);observeEnvelope(s);}
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated)projectExternal(s,h,pass);
 #ifdef BIOME_METAL
-     batch.finish();
+     if(batch)batch->finish();
 #endif
    }
+#ifdef BIOME_METAL
+   if(whole){whole->finish();MetalGateState g{};metalGate.download(&g);metalDescents=g.sweeps;}
+#endif
    finishInterval(s,integrated);
 #ifdef __CUDACC__
    check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);

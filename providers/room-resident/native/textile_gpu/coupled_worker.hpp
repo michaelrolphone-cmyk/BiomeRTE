@@ -10,6 +10,9 @@ struct CoupledWorker {
  Buffer<double> joinedInv;
  Buffer<U> ranks,touched,clock;
  Buffer<BoundaryJoin> seamRows;
+#ifdef BIOME_METAL
+ Buffer<MetalGateState> metalGate;
+#endif
  std::vector<U> seamOffsets,positive,sharedChart;
  U n=0,f=0;bool pending=false;
  static Header nextHeader(){Header h{};require(fread(&h,sizeof(h),1,stdin)==1&&h.magic==MAGIC,"Missing coupled header");return h;}
@@ -93,12 +96,17 @@ struct CoupledWorker {
 #endif
    for(U i=0;i<count;i++)scenes.push_back(pieces[i]->beginInterval(headers[i]));
    Scene attachment{};attachment.n=n;attachment.p=joinedP.data;attachment.inv=joinedInv.data;attachment.dt=h.dt;
-   for(U pass=0;pass<h.passes;pass++){
-#ifndef __CUDACC__
-     if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;
-#endif
 #ifdef BIOME_METAL
-     MetalRuntime::Batch batch(metalRuntime());
+   bool full=std::all_of(pieces.begin(),pieces.end(),[](auto& w){return w->canBatchInterval();});std::unique_ptr<MetalRuntime::Batch> whole;
+   if(full){if(!metalGate.n)metalGate.allocate(1);whole=std::make_unique<MetalRuntime::Batch>(metalRuntime(),true);metalRuntime().resetGate(metalGate.data);}
+#endif
+   for(U pass=0;pass<h.passes;pass++){
+#ifdef BIOME_METAL
+     std::unique_ptr<MetalRuntime::Batch> batch;
+     if(full){metalRuntime().beginSweep();for(auto row:scenes)metalRuntime().checkSweep(row.control);metalRuntime().countSweep();}
+     else{if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;batch=std::make_unique<MetalRuntime::Batch>(metalRuntime());}
+#elif !defined(__CUDACC__)
+     if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;
 #endif
      for(U i=0;i<count;i++)pieces[i]->descend(scenes[i],pass);
      if(shared.links.n){
@@ -129,9 +137,12 @@ struct CoupledWorker {
      for(U i=0;i<count;i++)pieces[i]->projectExternal(scenes[i],headers[i],pass,false);
      for(U i=0;i<count;i++){auto& w=*pieces[i];if(w.skinProtocol&&(w.skinEvery||pass+1==h.passes))w.solveSkin(h.dt);}
 #ifdef BIOME_METAL
-     batch.finish();
+     if(batch)batch->finish();
 #endif
    }
+#ifdef BIOME_METAL
+   if(whole){whole->finish();MetalGateState g{};metalGate.download(&g);for(auto& w:pieces)w->metalDescents=g.sweeps;}
+#endif
    for(U i=0;i<count;i++)pieces[i]->finishInterval(scenes[i],true);
 #ifdef __CUDACC__
    check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);

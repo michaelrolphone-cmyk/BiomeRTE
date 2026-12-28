@@ -244,9 +244,17 @@ using Real=Soft64;
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
     return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+r'''
+struct GateState {U allowed,sweeps;};
+struct GateArgs {device GateState* state;};
+struct GateCheck {device GateState* state;device const Control* control;};
+static bool allows(constant GateArgs& gate){return !gate.state||gate.state->allowed;}
+kernel void gateReset(constant GateArgs& gate [[buffer(0)]]){gate.state->allowed=1;gate.state->sweeps=0;}
+kernel void gatePass(constant GateArgs& gate [[buffer(0)]]){gate.state->allowed=1;}
+kernel void gateCheck(constant GateCheck& gate [[buffer(0)]]){if(gate.control->failure)gate.state->allowed=0;}
+kernel void gateCount(constant GateArgs& gate [[buffer(0)]]){if(gate.state->allowed)gate.state->sweeps++;}
 kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
-kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
-kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
+kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;occupancySweep(s,i);}
+kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;occupancyFinishSweep(s);}
 kernel void shellPredict(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.n)predict(s,i);}
 kernel void shellInitialFace(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)initialFace(s,i);}
 kernel void shellInitialHinge(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.h)initialHinge(s,i);}
@@ -260,7 +268,7 @@ kernel void shellTrialHinge(constant Scene& s [[buffer(0)]],uint i [[thread_posi
 kernel void shellAccept(constant Scene& s [[buffer(0)]]){if(!s.control->failure&&s.control->active)acceptLine(s);}
 // A whole-group exact line search keeps accepted early exits on GPU
 // instead of submitting all remaining inactive search stages.
-kernel void shellDescentGroup(constant Scene& s [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],uint3 threads [[threads_per_threadgroup]]){
+kernel void shellDescentGroup(constant Scene& s [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],uint3 threads [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
  uint count=threads.x;if(s.control->failure)return;
  for(U i=lane;i<s.f;i+=count)evaluateFace(s,i,true);
  for(U i=lane;i<s.h;i+=count)evaluateHinge(s,i,true);
@@ -281,30 +289,30 @@ kernel void shellDescentGroup(constant Scene& s [[buffer(0)]],uint lane [[thread
 }
 kernel void shellHistory(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f&&!s.control->failure)history(s,i);}
 kernel void shellFinal(constant Scene& s [[buffer(0)]]){if(!s.control->failure)finalEnergy(s);}
-kernel void contactPoints(constant ContactScene& c [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<c.n)pointBounds(c,i);}
-kernel void contactRefit(constant ContactScene& c [[buffer(0)]],constant U& depth [[buffer(1)]],uint i [[thread_position_in_grid]]){
+kernel void contactPoints(constant ContactScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)pointBounds(c,i);}
+kernel void contactRefit(constant ContactScene& c [[buffer(0)]],constant U& depth [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
  if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
  if(i<c.edgeNodes)treeBounds(c,c.edgeTree,c.edgeBounds,i,depth);
 }
-kernel void contactSelf(constant ContactScene& c [[buffer(0)]]){orderedSelf(c);}
-kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<c.n)capsulePointBounds(c,i);}
-kernel void capsuleContact(constant CapsuleScene& c [[buffer(0)]]){projectKinematicCapsules(c);}
-kernel void skinContact(constant SkinContactScene& c [[buffer(0)]]){orderedSkin(c);}
-kernel void crossContactKernel(constant CrossContact& c [[buffer(0)]],constant U& edges [[buffer(1)]]){orderedCross(c,bool(edges));}
+kernel void contactSelf(constant ContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSelf(c);}
+kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)capsulePointBounds(c,i);}
+kernel void capsuleContact(constant CapsuleScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;projectKinematicCapsules(c);}
+kernel void skinContact(constant SkinContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSkin(c);}
+kernel void crossContactKernel(constant CrossContact& c [[buffer(0)]],constant U& edges [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedCross(c,bool(edges));}
 struct LinkArguments {device Attachment* links;SampleTable samples;U count;};
 struct SupportArguments {device Support* support;Real radius,muS,muK;U continuous;};
 struct BoxArguments {device const RigidBox* boxes;device Real* reactions;device const U* admitted;U count,first;Real muS,muK;};
-kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArguments& a [[buffer(1)]]){projectLinks(s,a.links,a.count,a.samples);}
-kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
+kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArguments& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;projectLinks(s,a.links,a.count,a.samples);}
+kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
-kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
 kernel void outerContactKernel(constant OuterContactScene& s [[buffer(0)]]){gatherOuterContacts(s);}
 struct CapsuleEndpoints {device const CapsuleInput* originals;device CapsuleInput* current;U n;Real from,to;};
 kernel void capsuleEndpoints(constant CapsuleEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n)a.current[i]=capsuleInterval(a.originals[i],a.from,a.to);}
 struct EnvelopeArgs {device Bounds* bounds;device const Bounds* step;device const Attachment* links;device const U* ids;U n,initial;};
 static void storeEnvelope(threadgroup ulong* raw,U i,Bounds b){U k=6*i;raw[k]=b.lo.x.bits;raw[k+1]=b.lo.y.bits;raw[k+2]=b.lo.z.bits;raw[k+3]=b.hi.x.bits;raw[k+4]=b.hi.y.bits;raw[k+5]=b.hi.z.bits;}
 static Bounds loadEnvelope(threadgroup const ulong* raw,U i){U k=6*i;return {{Soft64::raw(raw[k]),Soft64::raw(raw[k+1]),Soft64::raw(raw[k+2])},{Soft64::raw(raw[k+3]),Soft64::raw(raw[k+4]),Soft64::raw(raw[k+5])}};}
-kernel void observeEnvelope(constant Scene& s [[buffer(0)]],constant EnvelopeArgs& a [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]]){
+kernel void observeEnvelope(constant Scene& s [[buffer(0)]],constant EnvelopeArgs& a [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
  threadgroup ulong parts[128*6];Bounds b=emptyBounds();
  for(U i=lane;i<s.n;i+=group.x){b=joinBounds(b,pointEnvelope(s.p[i]));if(a.initial)b=joinBounds(b,pointEnvelope(s.prev[i]));}
  storeEnvelope(parts,lane,b);threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -331,14 +339,14 @@ kernel void skinMergeKernel(constant SkinTreeArgs& a [[buffer(0)]],constant Skin
 kernel void skinProveKernel(constant SkinTreeArgs& a [[buffer(0)]],constant SkinLevel& l [[buffer(1)]],uint i [[thread_position_in_grid]]){skinProveOrder(a.groups+l.offset,l.count,a.bounds,a.order,a.n,i,a.fault);}
 kernel void skinLeafKernel(constant SkinTreeArgs& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.nodeCount)skinLeaf(a.nodes[i],a.order,a.faces,a.edges,bool(a.face));}
 struct LegacyArguments {device Vec* faces;device Real* hinges;U reverse;};
-kernel void legacyShellKernel(constant Scene& s [[buffer(0)]],constant LegacyArguments& a [[buffer(1)]]){legacySweep(s,a.faces,a.hinges,bool(a.reverse));}
+kernel void legacyShellKernel(constant Scene& s [[buffer(0)]],constant LegacyArguments& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;legacySweep(s,a.faces,a.hinges,bool(a.reverse));}
 kernel void fineInit(constant FineScene& s [[buffer(0)]]){*s.invalid=0;}
 kernel void fineDraw(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.bindingsN)drawFine(s,i);}
 kernel void fineGather(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.n)gatherFine(s,i);}
 kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
-kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
 kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);}
 '''
 

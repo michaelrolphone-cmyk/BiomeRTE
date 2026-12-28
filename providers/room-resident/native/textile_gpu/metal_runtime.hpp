@@ -17,14 +17,17 @@ struct MetalCapsuleEndpoints {const CapsuleInput* originals;CapsuleInput* curren
 struct MetalEnvelopeArgs {Bounds* bounds;const Bounds* step;const Attachment* links;const U* ids;U n,initial;};
 struct MetalAdmissionArgs {const Bounds* bounds;const RigidBox* boxes;const CapsuleInput* caps;const RigidNode* nodes;const U* roots;U* boxMask;U* capsuleMask;U* rigidMask;U boxesN,capsulesN,rigidN;};
 struct MetalFloorProofArgs {const Vec* p;const Vec* prev;U* result;U n;double radius;};
+struct MetalGateState {U allowed,sweeps;};
+struct MetalGateArgs {MetalGateState* state;};
+struct MetalGateCheck {MetalGateState* state;const Control* control;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
  id<MTLLibrary> library;
  std::map<uintptr_t,id<MTLBuffer>> buffers;
  std::map<std::string,id<MTLComputePipelineState>> pipelines;
- double elapsed=0;U commandBatches=0;
- bool batching=false;
+ double elapsed=0;U commandBatches=0,wholeTrialBatches=0,sweepBatches=0;
+ bool batching=false,wholeBatch=false;MetalGateState* gate=nullptr;
  id<MTLCommandBuffer> batchCommand=nil;
  id<MTLComputeCommandEncoder> batchEncoder=nil;
  std::vector<id<MTLBuffer>> descriptors;
@@ -45,6 +48,7 @@ struct MetalRuntime {
      for(int i=0;i<31;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
+ ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
  id<MTLComputePipelineState> pipeline(const char* name){
    auto it=pipelines.find(name);if(it!=pipelines.end())return it->second;
    NSError* error=nil;id<MTLFunction> fn=[library newFunctionWithName:[NSString stringWithUTF8String:name]];
@@ -62,11 +66,11 @@ struct MetalRuntime {
    endEncoder();
    if(batchCommand){auto cmd=batchCommand;batchCommand=nil;try{finish(cmd);commandBatches++;}catch(...){descriptors.clear();throw;}descriptors.clear();}
  }
- void beginBatch(){if(batching)throw std::runtime_error("Nested Metal work batch");batching=true;}
- void endBatch(){batching=false;flush();}
+ void beginBatch(bool whole=false){if(batching)throw std::runtime_error("Nested Metal work batch");batching=true;wholeBatch=whole;}
+ void endBatch(){batching=false;gate=nullptr;flush();if(wholeBatch)wholeTrialBatches++;else sweepBatches++;wholeBatch=false;}
  struct Batch {
    MetalRuntime& r;bool active=true;
-   explicit Batch(MetalRuntime& x):r(x){r.beginBatch();}
+   explicit Batch(MetalRuntime& x,bool whole=false):r(x){r.beginBatch(whole);}
    void finish(){if(!active)return;active=false;r.endBatch();}
    ~Batch(){if(active){try{r.endBatch();}catch(...){/* primary numerical exception is already propagating */}}}
  };
@@ -169,8 +173,15 @@ struct MetalRuntime {
    r.a=contact(r.a,enc);r.b=contact(r.b,enc);
    translate(r.joins,enc);translate(r.rankA,enc);translate(r.rankB,enc);translate(r.clock,enc);translate(r.touched,enc);
  },[&](id<MTLComputeCommandEncoder> enc){U row=edges;[enc setBytes:&row length:sizeof(row) atIndex:1];launch(enc,"crossContactKernel",1);});}
+ void bindGate(id<MTLComputeCommandEncoder> enc){
+   MetalGateArgs a{gate};translate(a.state,enc);[enc setBytes:&a length:sizeof(a) atIndex:7];
+ }
+ void resetGate(MetalGateState* state){gate=state;MetalGateArgs a{gate};numericalCommand(a,[&](MetalGateArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gateReset",1);});}
+ void beginSweep(){MetalGateArgs a{gate};numericalCommand(a,[&](MetalGateArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gatePass",1);});}
+ void checkSweep(const Control* c){MetalGateCheck a{gate,c};numericalCommand(a,[&](MetalGateCheck& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);translate(r.control,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gateCheck",1);});}
+ void countSweep(){MetalGateArgs a{gate};numericalCommand(a,[&](MetalGateArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gateCount",1);});}
  void launch(id<MTLComputeCommandEncoder> enc,const char* name,U n){
-   if(!n)return;auto p=pipeline(name);[enc setComputePipelineState:p];
+   if(!n)return;auto p=pipeline(name);[enc setComputePipelineState:p];bindGate(enc);
    NSUInteger group=std::min<NSUInteger>(p.threadExecutionWidth,n);
    [enc dispatchThreads:MTLSizeMake(n,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];
    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
@@ -181,7 +192,7 @@ struct MetalRuntime {
  void predict(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellPredict",s.n);launch(enc,"shellInitialFace",s.f);launch(enc,"shellInitialHinge",s.h);if(s.occupancyCount)launch(enc,"shellOccupancyInit",s.n);});}
  void descend(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){
    if(s.occupancyCount)launch(enc,"shellOccupancySweep",s.n);
-   auto p=pipeline("shellDescentGroup");[enc setComputePipelineState:p];
+   auto p=pipeline("shellDescentGroup");[enc setComputePipelineState:p];bindGate(enc);
    NSUInteger width=p.threadExecutionWidth,work=std::max(s.n,std::max(s.f,s.h));
    NSUInteger group=std::min(p.maxTotalThreadsPerThreadgroup,std::max(width,((work+width-1)/width)*width));
    [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
@@ -219,7 +230,7 @@ struct MetalRuntime {
  void observe(Scene s,Bounds* b,bool initial){
    command(s,[&](id<MTLComputeCommandEncoder> enc){
      MetalEnvelopeArgs a{b,nullptr,nullptr,nullptr,0,U(initial)};translate(a.bounds,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];
-     auto p=pipeline("observeEnvelope");[enc setComputePipelineState:p];
+     auto p=pipeline("observeEnvelope");[enc setComputePipelineState:p];bindGate(enc);
      if(p.maxTotalThreadsPerThreadgroup<128)throw std::runtime_error("Metal envelope threadgroup unsupported");
      [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
    });

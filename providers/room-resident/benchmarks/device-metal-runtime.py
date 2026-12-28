@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import subprocess
 import tempfile
 import metal_shell_source
@@ -42,11 +43,12 @@ def run(fixture,case=None,timeout=300):
         stats=report.get('device') or report['stats']
         if stats['device']!='metal' or stats['faults'] or (stats['fallbacks'] and fixture!='box') or not stats['metalDescents'] or stats['deviceIntervals']:
             raise RuntimeError('No genuine partial Metal runtime receipt')
-        return dict(fixture=fixture,shaderSha256=hashlib.sha256(src.encode()).hexdigest(),metalDevice=detail.strip(),report=report)
+        batch=re.search(r'Metal runtime batches=(\d+) wholeTrials=(\d+) sweeps=(\d+)',detail)
+        return dict(fixture=fixture,shaderSha256=hashlib.sha256(src.encode()).hexdigest(),metalDevice=detail.splitlines()[0],runtimeBatches=dict(zip(("commands","wholeTrials","sweeps"),map(int,batch.groups()))) if batch else None,report=report)
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine','skin'],default='coupled')
+    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine','skin','gate-failure'],default='coupled')
     ap.add_argument('--case',type=int);ap.add_argument('--timeout',type=float,default=300)
     args=ap.parse_args();print(json.dumps(run(args.fixture,args.case,args.timeout),indent=2))
 
