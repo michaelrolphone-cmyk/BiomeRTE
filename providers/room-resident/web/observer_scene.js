@@ -20,15 +20,58 @@ export function observerOrbitDrag(yaw,pitch,dx,dy,width,height,lens,aspect){
   const actual=Math.max(minimum,Math.min(maximum,pitch));
   return {yaw:normalized,pitch:Math.max(minimum,Math.min(maximum,actual+dy*Math.PI/height))};
 }
+const presentationOriginal=new WeakMap();
+const excluded=node=>node.name==='Portrait hair detail'||node.isCamera;
+function copiedSurface(original,view){
+  if(original===view||!original.isSkinnedMesh||original.visible||!view.isMesh||view.isSkinnedMesh||
+      original.children.length||view.children.length||original.name!==view.name||
+      !original.geometry||!view.geometry||original.geometry===view.geometry||
+      !view.geometry.attributes.position||!view.geometry.index||
+      Array.isArray(original.material)||Array.isArray(view.material)||!original.material||!view.material||
+      original.material.type!==view.material.type||original.material.name!==view.material.name||
+      view.material.map&&view.material.map!==original.material.map)return false;
+  // The native visual replacement copies the actual authored object's local
+  // frame, material identity, flags and shallow metadata. Never guess from a
+  // garment name or nearest node; ambiguous copies remain separate.
+  return original.position.equals(view.position)&&original.quaternion.equals(view.quaternion)&&original.scale.equals(view.scale)&&
+    original.matrix.equals(view.matrix)&&original.matrixAutoUpdate===view.matrixAutoUpdate&&
+    original.layers.mask===view.layers.mask&&original.castShadow===view.castShadow&&original.receiveShadow===view.receiveShadow&&
+    original.renderOrder===view.renderOrder&&
+    Object.keys(original.userData).length===Object.keys(view.userData).length&&
+    Object.keys(original.userData).every(key=>original.userData[key]===view.userData[key]);
+}
 export function modelNodes(root){
   const nodes=[];
   function walk(node){
-    if(node.name==='Portrait hair detail'||node.isCamera)return;
+    if(excluded(node))return;
     nodes.push(node);
-    for(const child of node.children)walk(child);
+    const children=node.children.filter(child=>!excluded(child)),replacements=new Map(),used=new Set();
+    for(const original of children){
+      if(!original.isSkinnedMesh||original.visible)continue;
+      const matches=children.filter(view=>copiedSurface(original,view));
+      if(matches.length!==1)continue;
+      const view=matches[0];
+      if(children.filter(other=>copiedSurface(other,view)).length!==1)continue;
+      replacements.set(original,view);used.add(view);presentationOriginal.set(view,original);
+    }
+    for(const child of children){
+      if(used.has(child))continue;
+      const view=replacements.get(child);
+      if(view)nodes.push(view);else walk(child);
+    }
   }
   walk(root);
   return nodes;
+}
+function nodeIdentity(node,root){
+  const segments=[];
+  for(let o=presentationOriginal.get(node)||node;o!==root;){
+    const parent=o.parent;if(!parent)throw Error('Presentation node detached');
+    const ordinal=parent.children.filter(child=>!excluded(child)&&child.name===o.name&&child.type===o.type).indexOf(o);
+    if(ordinal<0)throw Error('Presentation node path missing');
+    segments.push([o.name,o.type,ordinal]);o=parent;
+  }
+  return JSON.stringify(segments.reverse());
 }
 // The native renderer updates custom shader state in its physical facial
 // and material solvers. These uniforms are separate from mesh attributes.
@@ -130,8 +173,8 @@ export function readPose(nodes){
     let visible=true;
     for(let a=o.parent;a;a=a.parent)if(!a.visible){visible=false;break}
     if(!visible)continue;
-    const attrs={},formats={},solved=!!g.userData.solvedGarment;
-    for(const key of ['position','normal','color','uv']){
+    const attrs={},formats={},solved=!!g.userData.solvedGarment||presentationOriginal.has(o);
+    for(const key of solved?Object.keys(g.attributes):['position','normal','color','uv']){
       const attr=g.attributes[key];
       if(attr&&!attr.isInterleavedBufferAttribute&&(solved||attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
         attrs[key]=attr.array;
@@ -141,15 +184,16 @@ export function readPose(nodes){
     const index=g.index&&(solved||g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
     const m=o.material;
     const uniforms=snapshotUniforms(m);
-    shapes.push({i,attrs,formats,uniforms,solved,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
+    shapes.push({i,attrs,formats,uniforms,solved,material:solved?{vertexColors:!!m?.vertexColors,mapPresent:!!m?.map,side:m?.side,metalness:m?.metalness,transparent:m?.transparent,alphaTest:m?.alphaTest,depthWrite:m?.depthWrite,depthTest:m?.depthTest}:null,groups:solved?g.groups.map(x=>({...x})):null,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:!!o.isSkinnedMesh,range:g.drawRange,
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
-  return {pose,shapes,manual};
+  return {pose,shapes,manual,nodeKeys:nodes.map(node=>nodeIdentity(node,nodes[0]))};
 }
 const lerp=(a,b,t)=>a+t*(b-a);
 export function posePlayer(root,afterPose){
-  const nodes=modelNodes(root),a=new Quaternion(),b=new Quaternion();
+  const enrolled=modelNodes(root),byKey=new Map(enrolled.map(node=>[nodeIdentity(node,root),node])),a=new Quaternion(),b=new Quaternion();
+  let nodes=enrolled;
   const originals=new WeakMap(),solvedSurfaces=new WeakMap();
   const ma=new Matrix4(),mb=new Matrix4(),check=new Matrix4();
   const ap=new Vector3(),bp=new Vector3(),as=new Vector3(),bs=new Vector3();
@@ -161,8 +205,15 @@ export function posePlayer(root,afterPose){
   }
   let last,next,at=0,span=0,previousT=-1;
   function accept(frame,now){
-    if(!frame.pose||frame.pose.length!==nodes.length*11)throw Error('Presentation topology changed');
-    const same=next&&frame.identity===next.identity&&!frame.immediate;
+    if(!frame.pose||frame.pose.length!==enrolled.length*11)throw Error('Presentation topology changed: source '+(frame.pose?.length/11)+' enrolled '+enrolled.length);
+    if(frame.nodeKeys){
+      const unique=new Set(frame.nodeKeys);
+      if(frame.nodeKeys.length!==enrolled.length||unique.size!==enrolled.length||frame.nodeKeys.some(key=>!byKey.has(key)))
+        throw Error('Presentation node identity mismatch: unmatched '+frame.nodeKeys.filter(key=>!byKey.has(key)).length);
+      nodes=frame.nodeKeys.map(key=>byKey.get(key));
+    }else nodes=enrolled;
+    const aligned=!!next&&(!frame.nodeKeys&&!next.nodeKeys||frame.nodeKeys&&next.nodeKeys&&frame.nodeKeys.every((key,i)=>key===next.nodeKeys[i]));
+    const same=aligned&&frame.identity===next.identity&&!frame.immediate;
     last=same?next:null;
     next=frame;
     next.byIndex=new Map(next.shapes.map(v=>[v.i,v]));
@@ -205,7 +256,7 @@ export function posePlayer(root,afterPose){
           const unmount=mountSolvedGeometry(o,geometry);
           o.material=material.clone();
           o.material.vertexColors=!!item.attrs.color;
-          if(item.dyed)o.material.map=null;
+          if(item.dyed||item.material?.mapPresent===false)o.material.map=null;
           solvedSurfaces.set(o,()=>{
             geometry.dispose();o.material.dispose();o.material=material;unmount();
           });
@@ -230,6 +281,8 @@ export function posePlayer(root,afterPose){
           originals.delete(o);
         }
         const m=o.material;
+        if(item.solved&&m&&item.material){for(const k of ["vertexColors","side","metalness","transparent","alphaTest","depthWrite","depthTest"])if(item.material[k]!==undefined)m[k]=item.material[k];}
+        if(item.solved&&item.groups){g.clearGroups();for(const row of item.groups)g.addGroup(row.start,row.count,row.materialIndex);}
         if(m&&item.roughness!=null)m.roughness=item.roughness;
         if(m?.color&&item.color!=null)m.color.setHex(item.color);
         if(m&&item.opacity!=null)m.opacity=item.opacity;
@@ -315,9 +368,7 @@ export function publisher({resident=false,localSession=null,report=()=>{}}={}){
     }
     if(!channel||(!resident&&!ready))return false;
     if(!waiting||resident){
-      if(!nodes||lastNodeCount!==body.root.children.length){
-        nodes=modelNodes(body.root);lastNodeCount=body.root.children.length;
-      }
+      nodes=modelNodes(body.root);
       const {brain,appearance,motionLearning,playSetup,portraitVersions,...snapshot}=state;
       // Observer demand is backpressured. Sample the same live topology
       // as the body pose, independently of the slower persistence cadence.
