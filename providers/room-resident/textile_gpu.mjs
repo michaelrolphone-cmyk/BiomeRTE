@@ -1,6 +1,6 @@
 // The supervisor passes only blocking descriptors connected to the pinned
 // device process. The numerical worker never executes a path from a request.
-import {readSync,writeSync} from 'node:fs';
+import {readSync,writeSync,closeSync} from 'node:fs';
 import {endianness} from 'node:os';
 const MAGIC=0x31564754, STRIDE=33;
 const devices=['portable','metal','cuda'];
@@ -176,7 +176,7 @@ export async function variationalDevice(env=process.env){
  if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'&&!(device===1&&env.TEXTILE_GPU_POLICY==='qualified')||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
  const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,fineHistoryPacket}=await import('./web/textile_device_solver.js');
- const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
+ const {contactOrderIdentity,exportContactOrder,deferredContactTopology,initializeDeferredContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
    uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalFullIntervals:0,metalDescents:0,partialDevice:'variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact'}:{}),
@@ -225,6 +225,32 @@ export async function variationalDevice(env=process.env){
  function receive(length){
    const data=Buffer.allocUnsafe(length);transfer(reader,data,false);stats.replyBytes+=length;return data;
  }
+ // One-time native first-contact metadata exchange. A request is legal
+ // only during the ordinary candidate reply, never during a sweep once
+ // a persistent material order already exists.
+ const ORDER_METADATA_MAGIC=0x314f5244;
+ function physicalHeader(length){
+   let first=receive(4);
+   while(first.readUInt32LE(0)===ORDER_METADATA_MAGIC){
+     const h=receive(12),index=h.readUInt32LE(0),nf=h.readUInt32LE(4),ne=h.readUInt32LE(8);
+     const pieces=active?.pieces??(active?[active]:[]),piece=pieces[index];
+     try{
+       if(!piece||!(nf||ne)||nf!==(piece.pendingOrder?.triangles??0)||ne!==(piece.pendingOrder?.edges??0))throw Error('Unexpected first-contact metadata request');
+       const raw=receive(48*(nf+ne)),bounds=(start,n)=>n?Array.from({length:n*6},(_,i)=>raw.readDoubleLE(48*start+8*i)):null;
+       const order=initializeDeferredContactOrder(piece.shell.m,constraints,bounds(0,nf),bounds(nf,ne));
+       if(nf&&order.triangles.length!==nf||ne&&order.edges.length!==ne)throw Error('Incomplete first-contact material permutation');
+       const data=Buffer.alloc(4*(1+nf+ne));data.writeUInt32LE(ORDER_METADATA_MAGIC);
+       if(nf)order.triangles.forEach((v,i)=>data.writeUInt32LE(v,4*(1+i)));
+       if(ne)order.edges.forEach((v,i)=>data.writeUInt32LE(v,4*(1+nf+i)));
+       send(data);piece.order=contactOrderIdentity(piece.shell.m);piece.pendingOrder=null;
+       stats.nativeContactOrderInitializations=(stats.nativeContactOrderInitializations??0)+1;
+     }catch(e){try{send(Buffer.alloc(4));}catch{}try{closeSync(reader);}catch{}try{closeSync(writer);}catch{}throw e;}
+     first=receive(4);
+   }
+   return Buffer.concat([first,receive(length-4)]);
+ }
+ function orderFor(m){const existing=exportContactOrder(m);return existing??deferredContactTopology(m,constraints);}
+ function pendingOrder(order){return order.triangles&&order.edges?null:{triangles:order.triangles?0:order.topology.faces.length,edges:order.edges?0:order.topology.edges.length};}
  function fallback(reason){stats.fallbacks++;const rows=stats.fallbackReasons??={};rows[reason]=(rows[reason]??0)+1;}
  function disable(e){disabled=true;active=pending=null;stats.faults++;stats.lastError=e.message;}
  function settle(commit){
@@ -384,7 +410,7 @@ export async function variationalDevice(env=process.env){
  }
  function readArticle(m,links,dt,passes,boxes,capsules,skin,countTime=true,track=false,fine=false){
    const n=m.p.length,f=m.faces.length;
-     const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
+     const header=physicalHeader(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
      const groups=[...new Set(capsules.map(c=>c.id))],occupancies=boxes.filter(b=>b.type==="occupancy");
@@ -452,17 +478,14 @@ export async function variationalDevice(env=process.env){
    const n=m.p.length,f=m.faces.length;
      selectContext([m]);resolvePending();
      if(!sameTopology(s)){
-       const order=exportContactOrder(m);
-       // Establish the traversal at its normal CPU point on a new chart.
-       // Pre-sorting at t=0 would change contact order after prediction.
-       if(!order?.triangles||!order.edges){fallback('contact-order-not-instantiated');return false;}
+       const order=orderFor(m);
        const topology=encodeVariationalShell(m,m.stepSeconds??dt);
-       const tree=encodeSewnContactTree(m,order,16*(n+order.edges.length));
+       const tree=encodeSewnContactTree(m,order,16*(n+order.topology.edges.length));
        if(active){dropContext(active);send(command(258));}
        send(topology);
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
-       send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m)};stats.uploads++;stats.setupMs+=performance.now()-start;
+       send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m),pendingOrder:pendingOrder(order)};stats.uploads++;stats.setupMs+=performance.now()-start;
      }else if(!identical(s,active.last)&&!restoreOuter()){
        send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;active.last=currentState();
      }
@@ -509,7 +532,7 @@ export async function variationalDevice(env=process.env){
        [...source.origin.toArray(),...source.goal.toArray()].forEach((v,k)=>targets.writeDoubleLE(v,at+8+8*k));
      }
      send(targets);
-     const summary=receive(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=physicalHeader(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
@@ -556,13 +579,12 @@ export async function variationalDevice(env=process.env){
    const count=meshes.length,n=meshes.reduce((v,m)=>v+m.p.length,0),f=meshes.reduce((v,m)=>v+m.faces.length,0);
      selectContext(meshes);resolvePending();
      if(active?.pieces?.length!==count||!shells.every((s,i)=>sameTopology(s,active.pieces[i]))){
-       const orders=meshes.map(exportContactOrder);
-       if(orders.some(o=>!o?.triangles||!o.edges)){fallback('contact-order-not-instantiated');return false;}
+       const orders=meshes.map(orderFor);
        if(active){dropContext(active);send(command(258));}
        send(coupledTopology(meshes,orders,dt));
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected coupled solver identity');
-       active={pieces:shells.map(s=>({shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(s.m)}))};
+       active={pieces:shells.map((s,i)=>({shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(s.m),pendingOrder:pendingOrder(orders[i])}))};
        stats.uploads++;stats.setupMs+=performance.now()-start;
      }else if(!matchesPending(active.last)&&!restoreOuter()){
        send(coupledCheckpoint(meshes,dt));stats.checkpointRebases++;active.last=currentState();
@@ -621,7 +643,7 @@ export async function variationalDevice(env=process.env){
        const rows=Buffer.alloc(8+4*ids.length);rows.writeUInt32LE(+!!(skin&&skin.body.p.some((v,k)=>!v.equals(skin.body.prev[k]))));rows.writeUInt32LE(ids.length,4);
        ids.forEach((j,k)=>rows.writeUInt32LE(j,8+4*k));send(rows);
      }
-     const summary=receive(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=physicalHeader(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native coupled outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};

@@ -53,10 +53,12 @@ export function devicePacket(parts){return concat(parts);}
 // list. Leaf order is the original persistent CPU contact order; all
 // bounds are recomputed from current device-owned endpoints each sweep.
 export function encodeSewnContactTree(m,order,workspacePairs=0){
- if(!order?.triangles||!order?.edges)throw Error('Material contact requires exact source topology');
- const {edges,edgeOrder,tri,tree}=packedTrees(order),s=constraints(m);
+ if(!order?.topology?.faces?.length||!order?.topology?.edges?.length)throw Error('Material contact requires exact source topology');
+ const deferred=(order.triangles?0:16)|(order.edges?0:32);
+ const initial={...order,triangles:order.triangles??order.topology.faces.map((_,i)=>i),edges:order.edges??order.topology.edges.map((_,i)=>i)};
+ const {edges,edgeOrder,tri,tree}=packedTrees(initial),s=constraints(m);
  const extended=!m.faceCharts||!!m.referenceP,flags=+!!m.faceCharts+2*+!!m.referenceP+4*+!!m.uv+8*+(m.revision===0&&!!m.form);
- const rows=[command(extended?281:6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,incidents:extended?flags:0,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())];
+ const rows=[command(extended?281:6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,incidents:(extended?flags:0)|deferred,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())];
  if(extended){if(m.referenceP)rows.push(doubles(m.referenceP.flatMap(v=>v.toArray())));if(m.uv)rows.push(doubles(m.uv.flat()));}
  return concat(rows);
 }
@@ -190,7 +192,7 @@ export function coupledTopology(meshes,orders,dt){
  const rows=[command(270,{n:meshes.length})];
  for(const [i,m] of meshes.entries()){
    rows.push(encodeVariationalShell(m,m.stepSeconds??dt));
-   rows.push(encodeSewnContactTree(m,orders[i],16*(m.p.length+orders[i].edges.length)));
+   rows.push(encodeSewnContactTree(m,orders[i],16*(m.p.length+orders[i].topology.edges.length)));
  }
  return concat(rows);
 }

@@ -40,7 +40,7 @@ struct CoupledWorker {
    require(pieces.empty()&&h.n>1&&h.n<=budget/sizeof(Worker),"Invalid coupled chart count");
    offsets={0};faceOffsets={0};
    for(U i=0;i<h.n;i++){
-     auto p=std::make_unique<Worker>();Header x=nextHeader();
+     auto p=std::make_unique<Worker>();p->deferredIndex=i;Header x=nextHeader();
      require(x.op==1&&x.n<=UINT32_MAX-n&&x.f<=UINT32_MAX-f,"Invalid coupled chart");
      p->setup(x);Header t=nextHeader();require(t.op==6||t.op==281,"Missing coupled contact topology");p->setupContact(t);
      n+=x.n;f+=x.f;offsets.push_back(n);faceOffsets.push_back(f);pieces.push_back(std::move(p));
@@ -132,9 +132,17 @@ struct CoupledWorker {
      for(U i=0;i<count;i++)pieces[i]->observeEnvelope(scenes[i]);
      // The coupled CPU path freezes every owner's bounds BEFORE any pair
      // correction, then processes owner pairs in exact nested order.
-     for(auto& w:pieces)w->refitContact(h.dt);
+     bool deferredValid=true;
+     if(std::any_of(pieces.begin(),pieces.end(),[](auto& w){return w->deferredFlags!=0;})){
+       // Only a missing-order topology needs this one-time scalar
+       // custody check across all owners, never established sweeps.
+       for(auto& w:pieces){Control control{};w->ctl.download(&control);if(control.failure)deferredValid=false;}
+       for(auto& w:pieces)w->deferredSuppressed=!deferredValid;
+     }
+     for(auto& w:pieces)if(!w->deferredFlags||deferredValid)w->refitContact(h.dt);
      for(U i=0;i<count;i++)for(U j=0;j<count;j++){
        if(i==j){pieces[i]->solveContact(h.dt,false);continue;}
+       if(pieces[i]->deferredFlags||pieces[j]->deferredFlags)continue;
        size_t k=size_t(i)*count+j;
        CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
          seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],

@@ -671,6 +671,14 @@ __global__ void kDescent(Scene s){
  }
 }
 #endif
+struct DeferredOrderScene {const Bounds* tri;const Bounds* edge;const U* triLeaves;const U* edgeLeaves;Bounds* out;U nf,ne;};
+HD static void gatherDeferredBounds(DeferredOrderScene s,U i){
+ if(i<s.nf)s.out[i]=s.tri[s.triLeaves[i]];
+ else if(i-s.nf<s.ne)s.out[i]=s.edge[s.edgeLeaves[i-s.nf]];
+}
+#ifdef __CUDACC__
+__global__ void kDeferredBounds(DeferredOrderScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;gatherDeferredBounds(s,i);}
+#endif
 #include "outer_contact.hpp"
 #ifdef BIOME_METAL
 #include "metal_runtime.hpp"
@@ -769,6 +777,11 @@ struct Worker {
  Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder,neighborOffsets,neighbors;
  Buffer<Vec> materialReference;Buffer<double> materialUV;bool materialCharts=true,initialForm=false;
  Buffer<ContactNode> triTree,edgeTree;Buffer<Bounds> pointBox,triBox,edgeBox;Buffer<ContactStats> contactStats;
+ U deferredFlags=0,deferredIndex=0;bool deferredSuppressed=false;
+ std::vector<ContactNode> deferredTri,deferredEdge;
+ Buffer<U> deferredTriLeaves,deferredEdgeLeaves;
+ Buffer<Bounds> deferredMetadata;
+
  U depth=0;double radius=0,muS=0,muK=0;bool contactReady=false,checkEvery=false;
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
@@ -926,6 +939,7 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  void solveSkin(double dt){
+   if(deferredFlags){refitContact(dt);if(deferredFlags)return;}
    ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
    auto& g=*skinGeometry;auto& t=*g.topology;
    ContactScene b{outerSkinActive?outerSkinP.data:g.p.data,outerSkinActive?outerSkinPrev.data:g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,
@@ -1204,8 +1218,20 @@ Buffer<KinematicStats> skinStats;
    validate(tri,3,init.f);validate(tree,2,h.n);
    auto put=[](auto&b,const auto&v){b.allocate(v.size());b.upload(v.data());};
    put(contactEdges,edges);put(edgeOrder,order);put(triTree,tri);put(edgeTree,tree);
+   deferredFlags=h.incidents&48u;require((h.incidents&~(h.op==281?63u:48u))==0,"Invalid rest/deferred contact flags");
+   if(deferredFlags){
+     auto leaves=[&](const std::vector<ContactNode>& nodes,U n,Buffer<U>& dst){
+       std::vector<U> ids(n,UINT32_MAX);for(U i=0;i<nodes.size();i++)if(nodes[i].leaf)ids[nodes[i].order]=i;
+       for(U i:ids)require(i!=UINT32_MAX,"Missing deferred original primitive");
+       put(dst,ids);
+     };
+     if(deferredFlags&16u){deferredTri=tri;leaves(tri,init.f,deferredTriLeaves);}
+     if(deferredFlags&32u){for(U i=0;i<order.size();i++)require(order[i]==i,"Deferred edge input is not original order");deferredEdge=tree;leaves(tree,h.n,deferredEdgeLeaves);}
+     size_t count=deferredTriLeaves.n+deferredEdgeLeaves.n;require(count<=UINT32_MAX,"Deferred contact metadata representation overflow");
+     deferredMetadata.allocate(count);
+   }
    if(h.op==281){
-     U flags=h.incidents;require((flags&~15U)==0,"Invalid rest contact flags");
+     U flags=h.incidents&15u;
      materialCharts=bool(flags&1);initialForm=bool(flags&8);
      if(flags&2){auto ref=readArray<Vec>(init.n);for(Vec p:ref)require(isFinite(p.x)&&isFinite(p.y)&&isFinite(p.z),"Nonfinite authored contact reference");put(materialReference,ref);}
      if(flags&4){auto uv=readArray<double>(size_t(init.n)*2);for(double v:uv)require(isFinite(v),"Nonfinite material contact chart");put(materialUV,uv);}
@@ -1233,6 +1259,36 @@ Buffer<KinematicStats> skinStats;
  ContactScene contactScene(double dt){
    return {p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
  }
+ bool initializeDeferredOrder(){
+   if(!deferredFlags)return true;if(deferredSuppressed)return false;
+   // An invalid numerical candidate cannot create persistent contact
+   // metadata. This scalar boundary occurs only before a missing order.
+   Control state{};ctl.download(&state);if(state.failure)return false;
+   DeferredOrderScene s{triBox.data,edgeBox.data,deferredTriLeaves.data,deferredEdgeLeaves.data,deferredMetadata.data,U(deferredTriLeaves.n),U(deferredEdgeLeaves.n)};
+#ifdef __CUDACC__
+   kDeferredBounds<<<(s.nf+s.ne+127)/128,128,0,stream>>>(s);
+#elif defined(BIOME_METAL)
+   metalRuntime().deferredOrder(s);
+#else
+   for(U i=0;i<s.nf+s.ne;i++)gatherDeferredBounds(s,i);
+#endif
+   std::vector<Bounds> bounds(deferredMetadata.n);deferredMetadata.download(bounds.data());
+   constexpr U metadataMagic=0x314f5244u;U header[]{metadataMagic,deferredIndex,s.nf,s.ne};emit(header,4);emit(bounds.data(),bounds.size());fflush(stdout);
+   require(readArray<U>(1)[0]==metadataMagic,"Deferred contact metadata cancelled");
+   auto newOrder=[&](U n){
+     auto row=readArray<U>(n);std::vector<bool> seen(n,false);
+     for(U i:row){require(i<n&&!seen[i],"Invalid deferred contact permutation");seen[i]=true;}return row;
+   };
+   auto install=[&](std::vector<ContactNode>& nodes,const Buffer<U>& map,const std::vector<U>& perm,Buffer<ContactNode>& target){
+     std::vector<U> leaves(map.n);for(U i=0;i<nodes.size();i++)if(nodes[i].leaf)leaves[nodes[i].order]=i;auto original=nodes;
+     for(auto& node:nodes)if(node.leaf){const auto& row=original[leaves[perm[node.order]]];for(U j=0;j<node.size;j++)node.ids[j]=row.ids[j];}
+     target.upload(nodes.data());
+   };
+   if(s.nf){auto perm=newOrder(s.nf);install(deferredTri,deferredTriLeaves,perm,triTree);}
+   if(s.ne){auto perm=newOrder(s.ne);install(deferredEdge,deferredEdgeLeaves,perm,edgeTree);std::vector<U> ranks(s.ne);for(U i=0;i<s.ne;i++)ranks[perm[i]]=i;edgeOrder.upload(ranks.data());}
+   deferredFlags=0;deferredTri.clear();deferredEdge.clear();deferredTriLeaves.release();deferredEdgeLeaves.release();deferredMetadata.release();
+   return true;
+ }
  void refitContact(double dt){
    ContactScene c=contactScene(dt);
 #ifdef __CUDACC__
@@ -1245,10 +1301,11 @@ Buffer<KinematicStats> skinStats;
    for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
    for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
 #endif
+   if(deferredFlags&&initializeDeferredOrder())refitContact(dt);
  }
  void solveContact(double dt,bool refit=true){
    if(!contactReady)return;
-   if(refit)refitContact(dt);
+   if(refit)refitContact(dt);if(deferredFlags)return;
    ContactScene c=contactScene(dt);
    ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
 #ifdef __CUDACC__

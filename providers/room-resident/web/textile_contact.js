@@ -417,6 +417,35 @@ export function exportContactOrder(mesh){
  return {version:1,triangles:treeOrder(o.triTree),edges:treeOrder(o.edgeTree),
    topology:{faces:o.tris.map(t=>t.ids.slice()),edges:o.edges.map(e=>e.ids.slice())}};
 }
+// A new device chart supplies the exact first-contact primitive bounds,
+// computed after the real numerical prediction/descent. Only the original
+// V8 tree comparator/order is CPU metadata; never pre-sort rest geometry.
+export function deferredContactTopology(mesh,constraints){
+ const {inv,edges,neighbors}=typeof constraints==='function'?constraints(mesh):constraints;
+ const o=topology(mesh,inv,edges);o.neighbors=neighbors;
+ return exportContactOrder(mesh);
+}
+export function initializeDeferredContactOrder(mesh,constraints,triangleBounds,edgeBounds){
+ const {inv,edges,neighbors}=typeof constraints==='function'?constraints(mesh):constraints;
+ const o=topology(mesh,inv,edges);o.neighbors=neighbors;
+ const complete=(items,existing,rows)=>{
+   if(rows===null){if(!existing)throw Error('Missing existing contact order');return treeOrder(existing);}
+   if(existing||rows.length!==6*items.length)throw Error('Deferred contact order identity changed');
+   const staged=items.map((t,i)=>{
+     const k=6*i,values=rows.slice(k,k+6);
+     if(!values.every(Number.isFinite)||values.slice(0,3).some((v,j)=>v>values[j+3]))throw Error('Invalid first-contact primitive bounds');
+     const [x0,y0,z0,x1,y1,z1]=values;
+     return {...t,left:null,right:null,next:null,x0,y0,z0,x1,y1,z1};
+   });
+   return treeOrder(threaded(build(staged)));
+ };
+ // Publish only the validated persistent permutation, never a tentative
+ // numerical bound or partially installed order from a failed request.
+ const order={version:1,triangles:complete(o.tris,o.triTree,triangleBounds),edges:complete(o.edges,o.edgeTree,edgeBounds),
+              topology:{faces:o.tris.map(t=>t.ids.slice()),edges:o.edges.map(e=>e.ids.slice())}};
+ importContactOrder(mesh,constraints,order);
+ return exportContactOrder(mesh);
+}
 function sameIds(a,b){
  return Array.isArray(a)&&a.length===b.length&&a.every((ids,i)=>
    Array.isArray(ids)&&ids.length===b[i].length&&ids.every((id,j)=>id===b[i][j]));

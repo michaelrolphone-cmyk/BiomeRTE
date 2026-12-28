@@ -117,6 +117,12 @@ def support_source():
 
 
 
+def deferred_order_source():
+    cpp=probe.SOURCE.read_text()
+    code=scalar(cpp[cpp.index('struct DeferredOrderScene {'):cpp.index('#ifdef __CUDACC__',cpp.index('struct DeferredOrderScene {'))])
+    code=re.sub(r'\b(const )?(Bounds|U)\s*\*',r'device \1\2*',code)
+    return code
+
 def outer_contact_source():
     code=scalar((probe.ROOT/'native/textile_gpu/outer_contact.hpp').read_text().split('#ifdef __CUDACC__')[0])
     code=re.sub(r'\b(const )?(Real|Support|U|KinematicStats|OuterHit|ContactReceipt)\s*\*',r'device \1\2*',code)
@@ -258,7 +264,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+contact_workspace_source()+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+contact_workspace_source()+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+deferred_order_source()+r'''
 struct GateState {U allowed,sweeps;};
 struct GateArgs {device GateState* state;};
 struct GateCheck {device GateState* state;device const Control* control;};
@@ -406,6 +412,7 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+kernel void deferredOrderKernel(constant DeferredOrderScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){gatherDeferredBounds(s,i);}
 kernel void outerContactKernel(constant OuterContactScene& s [[buffer(0)]]){gatherOuterContacts(s);}
 struct CapsuleEndpoints {device const CapsuleInput* originals;device CapsuleInput* current;U n;Real from,to;};
 kernel void capsuleEndpoints(constant CapsuleEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n)a.current[i]=capsuleInterval(a.originals[i],a.from,a.to);}

@@ -41,7 +41,7 @@ def run(fixture,case=None,timeout=300):
             if result.returncode or status:raise RuntimeError(result.stderr+detail)
         report=json.loads(result.stdout)
         stats=report.get('device') or report['stats']
-        if fixture in ('coupled','occupancy','fine','skin','rigid') and not stats.get('metalFullIntervals'):raise RuntimeError('No complete numerical device interval receipt')
+        if fixture in ('coupled','occupancy','fine','skin','rigid','fresh-order') and not stats.get('metalFullIntervals'):raise RuntimeError('No complete numerical device interval receipt')
         if stats['device']!='metal' or stats['faults'] or (stats['fallbacks'] and fixture!='box') or not stats['metalDescents'] or stats['deviceIntervals']:
             raise RuntimeError('No genuine partial Metal runtime receipt')
         batch=re.search(r'Metal runtime batches=(\d+) wholeTrials=(\d+) sweeps=(\d+)',detail)
@@ -49,7 +49,7 @@ def run(fixture,case=None,timeout=300):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine','skin','gate-failure'],default='coupled')
+    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine','skin','gate-failure','fresh-order'],default='coupled')
     ap.add_argument('--case',type=int);ap.add_argument('--timeout',type=float,default=300)
     args=ap.parse_args();print(json.dumps(run(args.fixture,args.case,args.timeout),indent=2))
 
