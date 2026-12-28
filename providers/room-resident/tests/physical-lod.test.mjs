@@ -9,7 +9,7 @@ import {wardrobeSolver,worldSurfaces} from '../web/wardrobe_textiles.js';
 import {capturePhysical,restorePhysical} from '../web/host_checkpoint.js';
 import {localResolution,updateAcceptedDense,useFull,checkpointAdaptive,restoreAdaptive,
         installConstitutiveHistory} from '../web/adaptive_garment.js';
-import {protectedNodes,expandPatch,requestFullResolution,lodPolicy,inspectPhysicalLOD,
+import {crossingSites,protectedNodes,expandPatch,requestFullResolution,lodPolicy,inspectPhysicalLOD,
         recordLOD} from '../web/physical_lod.js';
 
 const N=12,h=.016,dt=1/120,center=6*(N+1)+6,policy={mode:'adaptive',spacingM:.065};
@@ -250,4 +250,33 @@ test('a transient failed chart is re-evaluated even at constant attention',()=>{
   for(let i=0;i<2;i++)assert.equal(localResolution(a,{},policy,[],report),false);
   adapt(a);
   assert.equal(a.lod.failed,false);
+});
+
+test('a cold restore or late rollback cannot replay the last successful full request',()=>{
+  const owner={articles:[article()],report:{accepted:true,adaptive:[],lod:{mode:'full'}}};
+  recordLOD(owner,owner.report,owner.articles);
+  assert.equal(inspectPhysicalLOD(owner).sequence,1);
+  owner.report.rejected=true;
+  assert.equal(inspectPhysicalLOD(owner).accepted,false);
+  owner.report={accepted:true,lod:{mode:'full'}};
+  assert.equal(inspectPhysicalLOD(owner).accepted,false);
+  recordLOD(owner,owner.report,owner.articles);
+  assert.equal(inspectPhysicalLOD(owner).sequence,2);
+  assert.equal(inspectPhysicalLOD(owner).accepted,true);
+});
+
+test('physical and coupled witnesses target only the involved original article',()=>{
+  const a=article(),b=article();
+  adapt(a);adapt(b);
+  b.m.id=b.binding.dense.id='other';
+  const audit={examples:{body:[{a:[a.m.id,7],b:['skin',6]}]}};
+  const affected=crossingSites([a,b],audit,true);
+  assert.deepEqual([...affected.keys()],[a]);
+  assert.deepEqual(affected.get(a),new Set(a.m.faces[7].map(i=>a.binding.sourceIndex[i])));
+  const local=crossingSites([a,b],{examples:{}},false,[
+    {depth:1e-4,b:b.binding.dense,bIds:[5,4,3]},
+    {depth:0,a:a.binding.dense,aIds:[2,3,4]}
+  ]);
+  assert.deepEqual([...local.keys()],[b]);
+  assert.deepEqual(local.get(b),new Set([5,4,3]));
 });

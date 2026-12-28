@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {cpus} from 'node:os';
+import {Scene} from 'three';
+import {buildBedroom} from '../web/bedroom.js';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {variationalDevice} from '../textile_gpu.mjs';
@@ -27,6 +29,17 @@ if(input)assert.equal(q?.dynamics?.format,'f64le-v1','Supply the original dynami
 const joints={};
 for(const [hand,parts] of Object.entries(q?.armGeometry??{}))for(const [key,id] of [['shoulder','UpperArm'],['elbow','Forearm'],['wrist','Hand']])
  if(parts[key])joints[id+(hand==='left'?'L':'R')]=parts[key];
+const subdivision=Number(process.env.ROOM_LOD_SUBDIVISION??1),interval=H/subdivision;
+assert(Number.isSafeInteger(subdivision)&&subdivision>=1);
+const authored=process.env.ROOM_LOD_ROOM==='1',cases=(process.env.ROOM_LOD_CASES??'passive,moving,grip,construction').split(',');
+if(subdivision!==1)assert(!cases.includes('construction'),'Recorded stroke timestamps require the original timestep');
+let bedroom;
+if(authored){
+ const ctx=new Proxy({},{get:()=>()=>({addColorStop(){}})});
+ globalThis.document={createElement:()=>({getContext:()=>ctx})};
+ bedroom=buildBedroom(new Scene(),{domElement:{dataset:{lite:'1'}},shadowMap:{}});
+ bedroom.update({objects:saved?.objects??{},outfit:'Pink',clock:0},0);
+}
 const cuts=readFileSync(new URL('./fixtures/stitched-cut.json',import.meta.url));
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function fixture(kind){
@@ -45,7 +58,8 @@ function fixture(kind){
        attention:roomAttention({textileOperation:{id:blade.id}},{},shop)};
    };
  }
- const shapes=collisionShapes(catalog,saved?.objects??{},joints);
+ const shapes=bedroom?bedroom.contactShapes({objects:saved?.objects??{}}).concat(collisionShapes({}, {},joints)):
+   collisionShapes(catalog,saved?.objects??{},joints);
  const sheet=q?new Sheet(vectors(q.positions),vectors(q.previous),PRESETS.quilt,null,q.dynamics):new Sheet();
  sheet.prepare(shapes,null);
  // Two mechanical probes on the same chart. Moving starts with a uniform
@@ -54,7 +68,7 @@ function fixture(kind){
  const uv=[.49,.43],at=sheet.at(uv);
  if(kind==='grip')assert(sheet.grab(uv,at));
  return i=>{
-   const hand=at.clone();hand.y+=.002*(i+1);
+   const hand=at.clone();hand.y+=.002*(i+1)/subdivision;
    const {mesh,handles}=sheet.prepare(shapes,hand);
    return {meshes:[mesh],shapes,seams:[],handles,finish:r=>sheet.finish(r),
      attention:{points:kind==='grip'?[{kind:'touch',p:at.toArray()},{kind:'intent',p:hand.toArray()}]:[]}};
@@ -72,13 +86,14 @@ function trial(kind,policy,reference){
    const start=performance.now(),{meshes,shapes,seams,handles,finish,attention,seq,stroke}=next(i),profile={};
    const solve=sceneSolver({physicalAttention:{...attention,policy}});
    let r;
-   try{r=solve(meshes,shapes,seams,handles,{dt:H,profile});finish?.(r);}
+   try{r=solve(meshes,shapes,seams,handles,{dt:interval,profile});finish?.(r);}
    catch(e){if(!e.detail)throw e; r={accepted:false,reason:e.message,...e.detail};}
    const elapsed=performance.now()-start;
    const ok=!!(r.checked&&r.accepted!==false&&!r.reconstructed&&!r.rejected);
    const detail=meshes.map(m=>roomTextileResolution(m));
    rows.push({seq,stroke,ms:elapsed,accepted:ok,faces:detail.map((d,i)=>d?.faces??meshes[i].faces.length),
-     source:meshes.map(m=>m.faces.length),fallback:r.physicalLOD?.retries??[],reason:r.reason});
+     source:meshes.map(m=>m.faces.length),fallback:r.physicalLOD?.retries??[],reason:r.reason,...(!ok&&{rejection:{gainJ:r.gain,retryGainJ:r.retryGain,
+       toleranceJ:r.workToleranceJ,initialEnergyJ:r.initialEnergy,unresolvedJ:r.unresolvedJ,retries:r.retries}})});
    if(i){
      sums.warmMs+=elapsed;
      for(const [key,v] of Object.entries(profile))if(Number.isFinite(v))profiles[key]=(profiles[key]??0)+v;
@@ -122,18 +137,18 @@ function trial(kind,policy,reference){
  for(const [k,v] of Object.entries(device?.stats??{}))if(typeof v==='number')native[k]=v-(before[k]??0);
  for(const [k,s] of Object.entries(device?.profile()?.nativeHost?.stages??{}))native[k+'ExclusiveMs']=s.exclusiveMs-stages[k].exclusiveMs;
  const warm=rows.slice(1).map(r=>r.ms).sort((a,b)=>a-b);
- return {kind,policy,accepted,warmAccepted:Math.max(0,accepted-1),acceptedSeconds:accepted*H,
+ return {kind,policy,accepted,warmAccepted:Math.max(0,accepted-1),acceptedSeconds:accepted*interval,
    warmAcceptedPerS:sums.warmMs?1000*(accepted-1)/sums.warmMs:null,
    warmMedianMs:warm[Math.ceil(warm.length/2)-1]??null,matched:Math.min(reference.length,accepted),
    ...sums,warmStages:stats,warmProfile:profiles,nativeIncludingCold:native,rows};
 }
 const results=[];
-for(const kind of (process.env.ROOM_LOD_CASES??'passive,moving,grip,construction').split(',')){
+for(const kind of cases){
  const reference=[];
  for(const policy of [{mode:'full'},...spacing.map(spacingM=>({mode:'adaptive',spacingM}))])
    results.push(trial(kind,policy,reference));
 }
-setVariationalDevice(null);
+bedroom?.dispose();setVariationalDevice(null);
 console.log(JSON.stringify({platform:process.platform,cpu:cpus()[0].model,engine:device?'portable':'js',count,
-  source:input?'persisted Float64 quilt':'authored quilt',seq:q?.seq,quiltHash:input&&sha(input),cutHash:sha(cuts),
+  interval,subdivision,supports:authored?'authored rigid Room + saved arms':'catalogue + saved arms',source:input?'persisted Float64 quilt':'authored quilt',seq:q?.seq,quiltHash:input&&sha(input),cutHash:sha(cuts),
   scope:'Wall measured per physical interval including failed attempts, topology, attention and numerical adoption. Independent audits, initial setup and rendering excluded. Mechanical grip fixture is a prescribed load.',results}));
