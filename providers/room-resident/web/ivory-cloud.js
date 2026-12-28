@@ -562,6 +562,7 @@ export function patternWear(sim){
           report.handleReceipts=handles.map(h=>({id:h.id,capacityN:h.capacityN,forceEstimateN:h.forceEstimateN,slipM:h.slipM}));
           break;
         }catch(error){
+          if(error.name==='AbortError')throw error;
           if(error.strain){
             for(const {a,rows} of error.strain){
               // A newly prepared chart has an exact, prequalified full

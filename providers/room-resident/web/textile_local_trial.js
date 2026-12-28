@@ -201,7 +201,8 @@ export class LocalPhysicalDriver {
      try{result=await this.request(packet);}
      finally{end('proposalRoundTripMs',tick);}
      tick=start();
-     if(this.session!==key)return null;
+     if(this.session!==key)throw new DOMException('Physical transaction superseded','AbortError');
+     if(result.mode==='superseded'){this.invalidate(false,'renderer-owner-superseded');this.observe?.({mode:'superseded',reason:result.reason});throw new DOMException(result.reason,'AbortError');}
      if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
@@ -248,6 +249,13 @@ export class LocalPhysicalDriver {
            try{ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept,diagnostic:{endpointReason:accept?null:String(reason??'renderer-endpoint-rejected').slice(0,200)}});}
            finally{end('finishRoundTripMs',t);}
            if(this.session!==key)return false;
+           if(ack.mode==='superseded'){
+             this.invalidate(false,'renderer-owner-superseded');this.observe?.({mode:'superseded',reason:ack.reason});
+             // Cross-clock commit may already have accepted both participants
+             // locally; missing subordinate acknowledgement must not replay it.
+             if(accept&&input.localPhysical.crossClock!=null)return false;
+             throw new DOMException(ack.reason,'AbortError');
+           }
            if(ack.mode!=='local-physical-finished'||ack.session!==key||ack.accepted!==accept||accept&&(ack.seq!==r.seq||ack.stateHash!==r.stateHash))throw Error('Colocated endpoint commit unavailable');
            if(accept){
              const useReferences=r.localReferences===1;
@@ -258,9 +266,9 @@ export class LocalPhysicalDriver {
            const retired=accept?parent?.skin:surface.next;
            if(this.session===key&&retired&&retired.xyz!==this.#parent?.skin?.xyz)this.#scratch.xyz=retired.xyz;
            return true;
-         }catch(e){if(this.session===key)this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
+         }catch(e){if(e.name==='AbortError')throw e;if(this.session===key)this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
        }
      };
-   }catch(e){this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
+   }catch(e){if(e.name==='AbortError')throw e;this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
  }
 }

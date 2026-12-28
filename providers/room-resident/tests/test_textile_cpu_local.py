@@ -1,8 +1,8 @@
-import hashlib,json,pathlib,tempfile,unittest
+import hashlib,json,pathlib,tempfile,unittest,threading,sys,time
 from unittest.mock import patch,Mock
 from textile_cpu_local import PortableCatalog,available_memory
 from textile_local_service import LocalPhysicalSessions,PhysicalDomains
-from textile_session import SessionUnavailable
+from textile_session import SessionUnavailable,Channel
 
 def sha(b):return hashlib.sha256(b).hexdigest()
 
@@ -95,6 +95,57 @@ class PortableCatalogTests(unittest.TestCase):
         self.assertEqual(service.render_parent["hash"],"h1")
         c=propose(3);self.assertEqual(c["renderState"]["meshes"][0],{"id":"article","orderParent":True});done(3,True)
         self.assertEqual(service.render_parent["hash"],"h3");service.close()
+    def test_actual_owner_race_cancels_only_owned_candidate(self):
+        entered=threading.Event();retired=threading.Event();owner={'id':'a'}
+        old=Mock();old.body_frame='initial';old.state_hash='durable-parent'
+        def blocked(*args,**kw):
+            entered.set()
+            self.assertTrue(retired.wait(5))
+            raise SessionUnavailable('owned native channel disconnected')
+        old.propose_local.side_effect=blocked
+        old.channel.interrupt.side_effect=retired.set
+        new=Mock();new.body_frame='initial';new.state_hash='durable-parent'
+        new.propose_local.return_value=dict(receipt=dict(localNumerical=dict(scope='worker-provisional-candidate',device='portable',portableIntervals=1,fallbacks=0,faults=0)),checkpoint={})
+        service=LocalPhysicalSessions(Mock(side_effect=[old,new]),memory_bytes=4<<30,devices=lambda:('portable',))
+        def valid(q):
+            if q['owner']!=owner['id']:q['_ownerMismatch']=['actionId'];return False
+            return True
+        def request(name):return dict(kind='local-physical-propose',session=name,owner=name,asset={'localPhysical':True},previousBodyFrame='initial',previousHash=None,input={})
+        result=[]
+        t=threading.Thread(target=lambda:result.append(service.call(request('a'),valid)));t.start()
+        self.assertTrue(entered.wait(5));owner['id']='b';t.join(5)
+        self.assertFalse(t.is_alive());self.assertEqual(result[0]['mode'],'superseded');self.assertIn('actionId',result[0]['reason'])
+        old.channel.interrupt.assert_called_once();old.finish_local.assert_not_called()
+        self.assertEqual(old.state_hash,'durable-parent')
+        self.assertEqual(service.call(request('b'),valid)['mode'],'local-physical-candidate')
+        new.channel.interrupt.assert_not_called()
+        service.close()
+
+    def test_supersession_interrupts_real_owned_pipe_and_preserves_next_session(self):
+        # Actual blocking transport; owner changes only once input is sent.
+        # No time limit is passed to the owned physical worker.
+        channel=Channel([sys.executable,"-c","import sys,time; sys.stdin.readline(); time.sleep(60)"],memory_bytes=1<<20,timeout=None)
+        owner={'id':'old'}
+        session=Mock();session.channel=channel;session.body_frame='origin';session.state_hash='accepted-parent'
+        session.propose_local.side_effect=lambda *a,**k:channel.call({'kind':'propose'})
+        session.close.side_effect=channel.close
+        service=LocalPhysicalSessions(lambda a,f:session,memory_bytes=4<<30,devices=lambda:('portable',))
+        q=dict(kind='local-physical-propose',session='old',owner='old',asset={'localPhysical':True},previousBodyFrame='origin',previousHash=None,input={})
+        def valid(q):
+            if q['owner']!=owner['id']:q['_ownerMismatch']=['actionId'];return False
+            return True
+        result=[];t=threading.Thread(target=lambda:result.append(service.call(q,valid)),daemon=True)
+        try:
+            t.start();deadline=time.monotonic()+5
+            while not channel.sent and time.monotonic()<deadline:time.sleep(.005)
+            self.assertGreater(channel.sent,0)
+            owner['id']='new';t.join(5)
+            self.assertFalse(t.is_alive());self.assertEqual(result[0]['mode'],'superseded')
+            self.assertIsNotNone(channel.proc.poll())
+            session.finish_local.assert_not_called();self.assertEqual(session.state_hash,'accepted-parent')
+        finally:
+            channel.interrupt();channel.close();t.join(5);service.close()
+
     def test_probe_failure_is_fallback(self):
         with patch('textile_cpu_local.subprocess.check_output',side_effect=OSError('probe')):
             with self.assertRaises(SessionUnavailable):available_memory()

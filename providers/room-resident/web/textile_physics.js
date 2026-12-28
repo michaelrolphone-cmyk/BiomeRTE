@@ -1356,7 +1356,9 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
        if(report){
          try{checkEndpoint(report);}
          catch(error){rollback();candidate.rollback();yield {kind:'local-physical-trial',promise:candidate.finish(false,error.message)};throw error;}
-         const committed=yield {kind:'local-physical-trial',promise:candidate.finish(true)};
+         let committed;
+         try{committed=yield {kind:'local-physical-trial',promise:candidate.finish(true)};}
+         catch(error){rollback();candidate.rollback();throw error;}
          if(committed){variationalDevice?.endFrame?.(report);return report;}
          // Host revocation or stale receipt leaves the original exact
          // parent in custody. Replay the same existing CPU integrator.

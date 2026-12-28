@@ -25,6 +25,16 @@ def physical_preference(data, update=None):
     except (OSError,ValueError,KeyError,TypeError):return "automatic"
 
 
+class PhysicalOwnerSuperseded(SessionUnavailable):
+    """A physical transaction no longer owns the current endpoint."""
+
+
+def require_owner(q,valid,stage):
+    if not valid(q):
+        mismatch=q.get("_ownerMismatch") or []
+        raise PhysicalOwnerSuperseded("Physical owner superseded"+stage+(" ("+",".join(mismatch)+")" if mismatch else ""))
+
+
 class LocalPhysicalSessions:
     def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True, devices=lambda:("cuda","metal")):
         self.opener=opener
@@ -53,6 +63,33 @@ class LocalPhysicalSessions:
         if active and active.channel:active.channel.close()
         with self.lock:self._close()
 
+    def _while_owned(self,q,valid,operation):
+        # Only the exact owned channel may be stopped. No time limit is
+        # imposed on current physical work or on its valid accepted parent.
+        require_owner(q,valid," before native operation")
+        channel=self.session.channel
+        done=threading.Event();guard=threading.Lock();stale=[]
+        def watch():
+            while not done.wait(.35):
+                try:require_owner(q,valid," during native operation")
+                except PhysicalOwnerSuperseded as exc:
+                    with guard:
+                        if done.is_set():return
+                        stale.append(exc)
+                    try:channel.interrupt()
+                    except (OSError,ValueError,SessionUnavailable):pass
+                    return
+        thread=threading.Thread(target=watch,daemon=True);thread.start()
+        try:
+            try:result=operation()
+            finally:
+                with guard:done.set()
+                thread.join()
+                if stale:raise stale[0]
+                require_owner(q,valid," after native operation")
+            return result
+        finally:done.set()
+
     def call(self,q,valid):
         with self.lock:
             try:
@@ -63,7 +100,7 @@ class LocalPhysicalSessions:
                 if kind=="local-physical-close":
                     if self.key==key:self._close()
                     return {"mode":"closed"}
-                if not valid(q):raise SessionUnavailable("Physical owner superseded"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
+                require_owner(q,valid,"")
                 if kind=="local-physical-propose":
                     started=time.perf_counter();setup_ms=0;fresh="asset" in q
                     if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
@@ -78,7 +115,7 @@ class LocalPhysicalSessions:
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
                     proposal_started=time.perf_counter()
                     project=q.get("rendererCodec")=="checked-render-state-v1"
-                    result=self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"])
+                    result=self._while_owned(q,valid,lambda:self.session.propose_local(q["input"],renderer_projection=True) if project else self.session.propose_local(q["input"]))
                     proposal_ms=(time.perf_counter()-proposal_started)*1000
                     r=result["receipt"];proof=r.get("localNumerical") or {}
                     cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
@@ -90,7 +127,7 @@ class LocalPhysicalSessions:
                         self.observed("cpu-fallback","Complete qualified device candidate unavailable")
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","portableIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
-                    if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
+                    require_owner(q,valid," before endpoint validation")
                     channel=getattr(self.session,"channel",None)
                     self.pending_timing=dict(started=started,setupMs=setup_ms,proposalMs=proposal_ms,warm=not fresh,
                                              nativePeakRssBytes=getattr(channel,"peak_rss",None) if type(getattr(channel,"peak_rss",None)) is int else None,
@@ -120,8 +157,8 @@ class LocalPhysicalSessions:
                     return reply
                 if kind=="local-physical-finish":
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
-                    result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
-                    if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
+                    result=self._while_owned(q,valid,lambda:self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"]))
+                    require_owner(q,valid," during endpoint handoff")
                     timing=self.pending_timing;self.pending_timing=None
                     if result["accepted"]:self.render_parent=self.pending_render
                     self.pending_render=None
@@ -135,6 +172,10 @@ class LocalPhysicalSessions:
                     self.observed("device-accepted" if result["accepted"] else "candidate-rejected",numerical=result.get("numerical"),timing=timing)
                     return {"mode":"local-physical-finished","session":key,**result}
                 raise ValueError("Unknown colocated physical operation")
+            except PhysicalOwnerSuperseded as e:
+                if self.key==q.get("session"):self._close()
+                self.observed("owner-superseded",str(e)[:240])
+                return {"mode":"superseded","reason":str(e)[:240]}
             except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
                 self._close()
                 self.observed("cpu-fallback",str(e)[:240])

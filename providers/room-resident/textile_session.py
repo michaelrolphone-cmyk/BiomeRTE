@@ -88,6 +88,13 @@ class Channel:
                 raise fault(r.get("reason","Physical worker rejected frame"))
             return r
         except (OSError,ValueError,subprocess.SubprocessError) as exc:raise SessionUnavailable(type(exc).__name__) from exc
+    def interrupt(self):
+        # Terminate the exact owned process first so the blocking reader
+        # observes EOF; close its descriptors only after the caller returns.
+        if self.proc.poll() is None:self.proc.terminate()
+        try:self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait()
+
     def close(self):
         for s in (self.proc.stdin,self.proc.stdout):
             if s:

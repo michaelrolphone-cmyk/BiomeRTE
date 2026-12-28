@@ -157,6 +157,9 @@ class PortableChannel(Channel):
                 raise SessionUnavailable("Native CPU reservation changed before acceptance")
             return r
         finally:self.active.clear()
+    def interrupt(self):
+        self._stop_device()
+        super().interrupt()
     def close(self):
         self.stopped.set()
         super().close()

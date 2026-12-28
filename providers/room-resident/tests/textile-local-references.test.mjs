@@ -139,3 +139,14 @@ test('retaining checked identical contact order refreshes actual sweep candidate
  assert.deepEqual(a.map(exportContactOrder),b.map(exportContactOrder));
  assert.equal(retainContactOrder(a[0],Symbol()),false);
 });
+
+test('superseded actual owner never falls through to local physical replay',async()=>{
+ const m=panel({id:'owner-race',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
+ const positions=m.p.map(v=>v.toArray()),previous=m.prev.map(v=>v.toArray());let checked=0;const receipts=[];
+ const driver=new LocalPhysicalDriver(async()=>({mode:'superseded',reason:'Physical owner superseded (actionId)'}),r=>receipts.push(r));
+ await assert.rejects(stepClothAsync([m],[],[],[],{dt:1/240,
+   localPhysicalCandidate:(...args)=>driver.propose(...args,{roomRevision:1,physicalEpoch:1,actionId:'old'}),
+   validateEndpoint(){checked++;}}),e=>e.name==='AbortError');
+ assert.equal(checked,0);assert.deepEqual(m.p.map(v=>v.toArray()),positions);assert.deepEqual(m.prev.map(v=>v.toArray()),previous);
+ assert.deepEqual(receipts,[{mode:'superseded',reason:'Physical owner superseded (actionId)'}]);
+});
