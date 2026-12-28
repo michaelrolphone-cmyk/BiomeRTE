@@ -135,3 +135,16 @@ test('graded cotton and elastic waistband share permanent seams and conserve cut
  const audit=auditOutfit([m],m.links,body.triangles);
  assert.deepEqual([audit.body,audit.self],[0,0]);
 });
+
+test('posed crotch placement follows the measured body without changing the sewn cut dimensions',()=>{
+ const body=block(),draft=cloudShorts({body,source});
+ // Lower the rest-to-current split while retaining the original material grade.
+ const posed=bodyMeasurements(body.triangles.map(t=>t.map(([x,y,z])=>[x,y-.012,z])));
+ const loft=cloudShorts({body:posed,source,placementLayout:draft.layout});
+ assert.deepEqual(loft.panels.map(p=>[p.id,p.p.length]),draft.panels.map(p=>[p.id,p.p.length]));
+ assert.notDeepEqual(loft.panels[0].p,draft.panels[0].p);
+ const old=JSON.stringify(draft.panels.map(p=>[p.uv,p.faces]));
+ const map=new Map(loft.panels.map(p=>[p.id,p]));for(const p of draft.panels)p.p=map.get(p.id).p;
+ assert.equal(JSON.stringify(draft.panels.map(p=>[p.uv,p.faces])),old);
+ validateJoins(draft);
+});

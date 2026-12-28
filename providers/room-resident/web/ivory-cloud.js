@@ -86,7 +86,16 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
     initialCrossings:before.audit.body+before.audit.self+before.audit.between,initialThicknessWitnesses:before.body.length+before.cloth.length,
     maxDressingCorrectionM:Math.max(...m.p.map((q,i)=>q.distanceTo(origin[i])))};
 }
-export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true}))){
+export function applyDressingLayout(draft,loft){
+  const byId=new Map(loft.panels.map(p=>[p.id,p]));
+  for(const panel of draft.panels){
+    const next=byId.get(panel.id);
+    if(!next||next.p.length!==panel.p.length)throw RangeError('Incompatible dressing chart correspondence');
+    panel.p=next.p;
+  }
+  return draft;
+}
+export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true})),placementBody=null){
   const sources={},cuts={},articles=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
@@ -97,6 +106,13 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const item=items[0],source=measureSource(item);
     sources[slot]=source.parts;
     const draft=draw({body,source,axes:axes[slot]});
+    if(placementBody){
+      // One stable material cut and a separate current-pose dressing proposal.
+      // Position only: the rest UV charts, triangulation, seams, grain and
+      // dimensions of the enrolled cut remain byte-identical.
+      const loft=draw({body:placementBody,source,axes:axes[slot],placementLayout:draft.layout});
+      applyDressingLayout(draft,loft);
+    }
     const m=assemblePattern(draft,id,material);
     if(m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
     const shell=constraints(m);
@@ -222,21 +238,28 @@ export function physicalReadings(meshes){
 // The original tape measurements belong to the cut, even after the
 // resident changes posture. Rebind exact skin addresses to the same local
 // triangle topology without replacing the current skin used for contact.
-export function measurementBlock(surface,saved){
+export function measurementBlock(surface,saved,enrolled=false){
   const n=surface.p.length;
   const points=saved?.points??new Float64Array(3*n);
   const addresses=saved?.addresses??new Uint32Array(n);
   if(!(points instanceof Float64Array)||points.length!==3*n||
      !(addresses instanceof Uint32Array)||addresses.length!==n||surface.global.size!==n)
     throw RangeError('Measurement topology changed');
+  const immutable=new Map();
+  if(enrolled&&!saved)for(const {it,n,off} of surface.skinTopology){
+    if(!it.source||it.source.length!==3*n)throw RangeError('No immutable enrolled body coordinates');
+    for(let j=0;j<n;j++)if(surface.global.has(off+j))immutable.set(off+j,it.source.subarray(j*3,j*3+3));
+  }
   for(const [key,i] of surface.global){
     if(saved){
       if(addresses[i]!==key)throw RangeError('Measurement address changed');
     }else{
-      addresses[i]=key;surface.p[i].toArray(points,3*i);
+      addresses[i]=key;
+      if(enrolled){const q=immutable.get(key);if(!q)throw RangeError('No immutable enrolled skin address');points.set(q,3*i);}
+      else surface.p[i].toArray(points,3*i);
     }
   }
-  const measured=saved?{...surface,p:surface.p.map((_,i)=>new Vector3().fromArray(points,3*i))}:surface;
+  const measured=saved||enrolled?{...surface,p:surface.p.map((_,i)=>new Vector3().fromArray(points,3*i))}:surface;
   return {cut:{points,addresses},body:bodyMeasurements(surfaceTriangles(measured,{coreOnly:true}),0,
     surfaceTriangles(measured,{armsOnly:true}))};
 }
@@ -308,8 +331,8 @@ export function patternWear(sim){
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
-        if(!block)({body:block,cut}=measurementBlock(surface,origin));
-        built=cutOutfit(sim,surface,axes,block);
+        if(!block)({body:block,cut}=measurementBlock(surface,origin,true));
+        built=cutOutfit(sim,surface,axes,block,bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true})));
         api.measurements=built.measurements;
       }
       const meshes=built.articles.map(a=>a.m),links=meshes.flatMap(m=>m.links);

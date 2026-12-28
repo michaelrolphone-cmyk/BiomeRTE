@@ -125,24 +125,32 @@ function fair(rows,first,last,budget=.0025) {
    }
  }
 }
-export function cloudShorts({body,axes=[1,1,1],source}) {
+export function cloudShorts({body,axes=[1,1,1],source,placementLayout=null}) {
   const {waistY,hemY,bandHeight,columns,rows}=source;
   if(![waistY,hemY,bandHeight,columns,rows].every(Number.isFinite)||
       !(waistY>hemY && bandHeight>0 && columns>=4 && rows>=3)||
       axes.length!==3||!axes.every(x=>Number.isFinite(x)&&x>0))
     throw RangeError('Invalid Cloud shorts measurements or grade');
   const [width,length,depth]=axes;
-  const top=waistY-bandHeight, bottom=waistY-length*(waistY-hemY);
-  const split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
+  const top=waistY-bandHeight, authoredBottom=waistY-length*(waistY-hemY);
+  let bottom=authoredBottom,split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
+  // The actual hem follows the posed crotch on initial dressing. This is
+  // not a different length grade: retain the cut's below-split span in the
+  // initial loft, including the folded turnback. A closer stance may shift
+  // the free hem down while the material keeps its exact rest dimensions.
+  if(placementLayout){
+    bottom=Math.min(bottom,split-placementLayout.belowSplit);
+    split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
+  }
   const rise=split-Math.min(.07,(split-bottom)*.45);
   if(top<=split||rise-bottom<.014)
     throw RangeError('Requested length cannot enclose the measured rise and turnback');
   const n=Math.max(12,Math.ceil(columns/2)), cols=n+1;
   const pitch=Math.min(.006,(waistY-hemY)/rows);
   const count=h=>Math.max(2,Math.ceil(h/pitch));
-  const bandRows=Math.max(source.bandRows-1||0,count(bandHeight)),upperRows=count(top-split);
-  const saddleRows=count(Math.max(split-rise,body.section(rise,'hip').rz));
-  const legRows=Math.max(count(rise-bottom-.009),rows-1-upperRows-saddleRows), crotch=upperRows+saddleRows;
+  const bandRows=placementLayout?.bandRows??Math.max(source.bandRows-1||0,count(bandHeight)),upperRows=placementLayout?.upperRows??count(top-split);
+  const saddleRows=placementLayout?.saddleRows??count(Math.max(split-rise,body.section(rise,'hip').rz));
+  const legRows=placementLayout?.legRows??Math.max(count(rise-bottom-.009),rows-1-upperRows-saddleRows), crotch=upperRows+saddleRows;
   const hemRow=crotch+legRows, last=hemRow+2;
   const row=i=>range(cols).map(j=>cols*i+j);
   const edge=(j,from,to)=>range(to-from+1).map(i=>(from+i)*cols+j);
@@ -264,5 +272,5 @@ export function cloudShorts({body,axes=[1,1,1],source}) {
     join(middle+' centre rise',left.panel,right.panel,0,0,crotch);
     join(middle+' centre waist',left.band,right.band,0,0,bandRows);
   }
-  return {panels,seams};
+  return {panels,seams,layout:{bandRows,upperRows,saddleRows,legRows,belowSplit:split-bottom}};
 }
