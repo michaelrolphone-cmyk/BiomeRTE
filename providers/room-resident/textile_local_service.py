@@ -177,6 +177,12 @@ class LocalPhysicalSessions:
                 self.observed("owner-superseded",str(e)[:240])
                 return {"mode":"superseded","reason":str(e)[:240]}
             except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
+                if q.get("kind") in ("local-physical-propose","local-physical-finish"):
+                    try:require_owner(q,valid," during native setup or failure")
+                    except PhysicalOwnerSuperseded as stale:
+                        if self.key==q.get("session"):self._close()
+                        self.observed("owner-superseded",str(stale)[:240])
+                        return {"mode":"superseded","reason":str(stale)[:240]}
                 self._close()
                 self.observed("cpu-fallback",str(e)[:240])
                 return {"mode":"local","reason":str(e)[:240]}
