@@ -28,6 +28,23 @@ class ExecutionAuthorityTests(unittest.TestCase):
         self.addCleanup(journal.close)
         return journal
 
+    def test_native_effect_can_finish_on_successor_only_for_original_action(self):
+        a = self.mac
+        a.enqueue("grab", {"kind":"fabric"})
+        a.dispatch("mac", self.epoch)
+        a.checkpoint("mac",self.epoch,78,1.5,b'admitted',outcomes={"grab":{"actionId":"native-a"}})
+        a.release("mac",self.epoch)
+        e = a.acquire("remote",ttl=30)
+        with self.assertRaises(Fenced):
+            a.checkpoint("remote",e,79,1.6,b'wrong',effects={"grab":{"id":"native-b","ok":True}})
+        self.assertEqual(a.status()["sequence"],78)
+        row = {"id":"native-a","ok":False,"fabricContact":{"outcome":"integration-rejected"}}
+        a.checkpoint("remote",e,79,1.6,b'measured',effects={"grab":row})
+        self.assertEqual(self.open().effect("grab")["outcome"],row)
+        with self.assertRaises(Fenced):
+            a.checkpoint("remote",e,80,1.7,b'late',effects={"grab":dict(row,ok=True)})
+        self.assertEqual(a.status()["sequence"],79)
+
     def test_unconsumed_operations_need_a_matching_drain_proof(self):
         a = self.mac
         a.enqueue("dispatched", {"kind": "message"})

@@ -97,11 +97,11 @@ class Channel:
                 continue
             outcomes[k] = receipt
         sha = self.authority.checkpoint(self.host_id,self.epoch,row['sequence'],row['state']['clock'],
-                      data,outcomes=outcomes,parent_sha256=previous['sha256'])
+                      data,outcomes=outcomes,effects=row.get('effects'),parent_sha256=previous['sha256'])
         self.transfers.append(dict(sequence=row['sequence'],bytes=len(data),wireMs=wire,
                                    totalMs=host.elapsed_ms(t),sha256=sha))
-        if row['outcomes']:
-            self.call('ack',dict(ids=list(row['outcomes'])))
+        if row['outcomes'] or row.get('effects'):
+            self.call('ack',dict(ids=list(row['outcomes']),effects=list(row.get('effects',{}))))
 
     def sync(self,draining=False):
         with self.lock:

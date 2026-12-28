@@ -127,6 +127,8 @@ class Room(server.Resident):
         server.LiveView.__init__(self, self)
         self.commands = collections.deque()
         self.outcomes = {}
+        self.effects = {}
+        self.active_input = None
         self.telemetry = {}
         self.sensors = {}
         self.events = collections.deque(maxlen=256)
@@ -186,6 +188,7 @@ class Room(server.Resident):
             restore_controls(w,bundle.get('controls'))
             self.sequence = self.step_id = bundle['sequence']
             self.last_order = self.last_applied = bundle['lastOrder']
+            self.active_input = bundle.get('activeInput')
             self.restore_packet = bundle['physical']
             self.previous = bundle.get('sample')
             self.material = (s.get('quiltSurface') or {}).get('materialClock') or {}
@@ -250,6 +253,8 @@ class Room(server.Resident):
                     raise ValueError('not a physical action')
                 w.begin(d, now, resident=payload.get('actor') == 'resident')
             receipt.update(status='admitted', actionId=(w.s.get('activity') or {}).get('id'))
+            if receipt['actionId']:
+                self.active_input = row['id']
         except (ValueError, KeyError, TypeError) as e:
             receipt.update(status='rejected', reason=str(e)[:240])
         self.next_save = 0
@@ -281,9 +286,19 @@ class Room(server.Resident):
                         a['start'] += dt
                 old = w.s.get('activity') or {}
                 w.tick(now)
-                if old and not w.s.get('activity'):
-                    self.event('outcome', actionId=old['id'], result=w.s.get('last'),
-                               clock=w.s['clock'], contact=old.get('fabricReceipt'))
+                if old and (w.s.get('activity') or {}).get('id')!=old['id']:
+                    outcome = w.s.get('lastOutcome') or {}
+                    if outcome.get('id')!=old['id']:
+                        raise ValueError('missing native outcome')
+                    if self.active_input:
+                        self.effects[self.active_input] = outcome
+                    # Stream a concise notification. The signed-in Mac can
+                    # read the exact measurements after durable adoption.
+                    fields = ('id','action','ok','uncertain','meaning','receiptStatus','fabricContact')
+                    self.event('outcome', command=self.active_input, actionId=old['id'],
+                               receipt={k:outcome[k] for k in fields if k in outcome},
+                               clock=w.s['clock'],durable=False)
+                    self.active_input = None
                     self.next_save = 0
                 self.apply(now)
                 self.step_id += 1
@@ -325,7 +340,8 @@ class Room(server.Resident):
                         raise ValueError('unacknowledged quilt')
                 snapshot = dict(format=FORMAT, state=w.s, physical=phys, sample=self.current, controls=controls(w),
                                 portrait=self.portrait, source=self.source, sequence=self.step_id,
-                                lastOrder=self.last_applied, outcomes=self.outcomes)
+                                lastOrder=self.last_applied, outcomes=self.outcomes,
+                                activeInput=self.active_input,effects=self.effects)
                 self.latest = pack(snapshot)
                 self.metrics['checkpointMs'] = elapsed_ms(start)
                 self.metrics['checkpointBytes'] = len(self.latest)
@@ -448,6 +464,8 @@ class Handler(server.Handler):
             with r.world.lock:
                 for k in ack['ids']:
                     r.outcomes.pop(k,None)
+                for k in ack.get('effects',[]):
+                    r.effects.pop(k,None)
             return self.reply()
         return self.reply(404)
 

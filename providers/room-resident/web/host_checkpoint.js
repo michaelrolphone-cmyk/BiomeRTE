@@ -162,9 +162,9 @@ export async function capturePhysical(ctx){
   const data=read(ctx);
   return {format,identity:identity(ctx.state),payload:encode(data)};
 }
-function apply({room,body,state},data,wall){
+function apply({room,body,state},data,wall,undo){
   const shift=finite(wall-data.wall);
-  body.restoreCheckpoint(data.body,state,{installMesh,installNative},shift);
+  body.restoreCheckpoint(data.body,state,{installMesh,installNative:(sim,row)=>installNative(sim,row,undo)},shift);
   room.textiles.restoreCheckpoint(data.textiles,installMesh,shift);
   room.quiltPhysics.restoreCheckpoint(data.quilt,state,installMesh,shift);
 }
@@ -178,6 +178,17 @@ export function verificationFields({body,quilt,textiles}){
     clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
     workshop:textiles.shop?.shells??null};
 }
+// Show the first mismatched contact address only. Do not log either hand,
+// sensor values or packet contents when a transfer fails verification.
+function contactDifference(a,b,path='nativeContact'){
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return path;
+  for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+    const child=Array.isArray(a)?path+'['+k+']':path+'.'+k;
+    if(!Object.hasOwn(a,k)||!Object.hasOwn(b,k))return child;
+    if(!same(a[k],b[k]))return contactDifference(a[k],b[k],child);
+  }
+  return path;
+}
 export async function restorePhysical(ctx,snapshot){
   available(ctx.room,ctx.body);
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(ctx.state)),'world boundary');
@@ -189,14 +200,22 @@ export async function restorePhysical(ctx,snapshot){
   // The coordinator keeps the destination fenced during preparation. There
   // are no awaits during installation or rollback, even on a late bad row.
   const before=decode(encode(read(ctx)));
-  const wall=ctx.wall??performance.now()/1000;
+  const wall=ctx.wall??performance.now()/1000,undo=[];
   try{
-    apply(ctx,data,wall);
+    apply(ctx,data,wall,undo);
     const installed=verificationFields(encode(read(ctx)));
-    for(const [key,value] of Object.entries(verificationFields(snapshot.payload)))
-      requireState(same(installed[key],value),'readback '+key);
+    for(const [key,value] of Object.entries(verificationFields(snapshot.payload))){
+      if(!same(installed[key],value)){
+        const field=key==='nativeContact'?contactDifference(value,installed[key]):key;
+        throw RangeError('Physical checkpoint mismatch: readback '+field);
+      }
+    }
+  }catch(error){
+    // Recover any live references removed during rebind before restoring values.
+    for(const reset of undo.reverse())reset();
+    apply(ctx,before,wall);
+    throw error;
   }
-  catch(error){apply(ctx,before,wall);throw error;}
   return {readback:true,sequence:data.quilt.sheet?data.quilt.seq:null,materialClock:data.quilt.sheet?{...data.quilt.materialClock}:null,
     workshop:data.textiles.shop?.seq??null};
 }
@@ -249,7 +268,7 @@ function native(sim){
     contact:c&&{values:fields(c,contactFields),hands:Object.entries(c.hands??{}).map(([k,h])=>[k,handValues(h)]),
       live:[...(c.live??[])].map(([key,row])=>[key,row.seen])}};
 }
-function installNative(sim,row){
+function installNative(sim,row,undo){
   copyBuffers(sim,row.buffers);copyBuffers(sim.fabric,row.skin);copyBuffers(sim.dermis,row.dermis);
   for(const k of ['contact','handFrame','lastReset'])sim[k]=row.scalars[k];
   requireState(sim.list.length===row.layers.length,'native layers');
@@ -282,10 +301,27 @@ function installNative(sim,row){
   if(!c)return;
   for(const key of contactFields)c[key]=row.contact.values[key];
   for(const [k,h] of row.contact.hands)installHand(c.hands[k],h);
-  for(const [key,seen] of row.contact.live){
-    const binding=c.live.get(key);
-    if(binding)binding.seen=seen;
-    else if(c.pointer?.hit?.id===key||Object.values(c.holds??{}).some(hit=>hit?.id===key))
-      throw RangeError('Missing active garment binding '+key);
+  // First wear registers pattern sources. Subsequent solves publish only the
+  // active groups. Restore the accepted map (including its traversal order)
+  // using this host's actual solver buffers, never a copied particle array.
+  const live=c.live,groups=sim.wardrobeTextiles?.articles??[];
+  const bound=new Map();
+  for(const [i,[key,seen]] of row.contact.live.entries()){
+    const group=groups.find(a=>a.group?.id===key)?.group;
+    const current=live?.get(key);
+    const binding=group&&group.p!==current?.p?{p:group.p}:current;
+    requireState(live&&binding?.p&&!bound.has(key),'nativeContact.live['+i+']');
+    bound.set(key,{binding,seen});
+  }
+  for(const hit of [c.pointer?.hit,...Object.values(c.holds??{})]){
+    requireState(hit?.id==null||bound.has(hit.id),'nativeContact missing held binding');
+  }
+  if(!live)return;
+  const previous=new Map(live);
+  undo?.push(()=>{live.clear();for(const [k,v] of previous)live.set(k,v);});
+  live.clear();
+  for(const [key,{binding,seen}] of bound){
+    binding.seen=seen;
+    live.set(key,binding);
   }
 }

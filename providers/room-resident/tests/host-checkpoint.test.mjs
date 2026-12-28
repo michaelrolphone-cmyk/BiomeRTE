@@ -223,7 +223,13 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
      material:articles.map(a=>[a.mesh,a.factors,a.support,a.world]),quilt:quilt.sheet.mesh,
      grip:quilt.sheet.grip,clock:[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps],
      workshop:textiles.shop?.shells??null};
-   return Object.fromEntries(Object.entries(items).map(([k,v])=>[k,digest(JSON.stringify(v))]));
+   // Plain JSON property insertion order is not part of the state. Ordered
+   // contact maps, solver lists and typed bytes are arrays or binary strings.
+   function canonical(k,v){
+     return v&&typeof v==='object'&&!Array.isArray(v)
+       ?Object.fromEntries(Object.keys(v).sort().map(key=>[key,v[key]])):v;
+   }
+   return Object.fromEntries(Object.entries(items).map(([k,v])=>[k,digest(JSON.stringify(v,canonical))]));
  }
  const a=await bind('source',0,state);
  await advance('beforeTransfer',a);
@@ -278,4 +284,25 @@ test('restore verifies live bound values and rolls back a partial write even wit
   };
   await assert.rejects(restorePhysical(b,packet),/readback pose/);
   assert.deepEqual(observables(b),before);
+});
+
+test('first-wear contact bindings adopt accepted order and reuse destination buffers',async t=>{
+  const state=fixture(t),a=machine(t,state,0),b=machine(t,structuredClone(state),10);
+  function bind(ctx,entries){
+    const live=new Map(entries.map(([key,seen])=>[key,{p:new Float32Array(3),seen}]));
+    const sim={root:new Scene(),list:[],contact15:{hands:{},live}};
+    ctx.body={checkpoint:({native})=>({native:{native:native(sim)}}),
+      restoreCheckpoint:(row,s,{installNative})=>installNative(sim,row.native.native)};
+    return live;
+  }
+  const source=bind(a,[['tops',47],['pants',46]]);
+  const dest=bind(b,[['pants',2],['old',1],['tops',2]]);
+  const tops=dest.get('tops').p,pants=dest.get('pants').p;
+  const snapshot=wire(await capturePhysical(a));
+  await restorePhysical(b,snapshot);
+  assert.deepEqual([...dest.keys()],[...source.keys()]);
+  assert.equal(dest.get('tops').seen,47);
+  assert.equal(dest.get('tops').p,tops);
+  assert.equal(dest.get('pants').p,pants);
+  assert.notEqual(source.get('tops').p,tops);
 });

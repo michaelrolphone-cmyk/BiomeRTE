@@ -85,6 +85,9 @@ class ExecutionAuthority:
                 ordinal INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, payload TEXT NOT NULL,
                 source TEXT, revision INTEGER,
                 state TEXT NOT NULL, epoch INTEGER, sequence INTEGER, receipt TEXT, evidence TEXT);
+            CREATE TABLE IF NOT EXISTS room_effects(
+                command TEXT PRIMARY KEY, action TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL,
+                sequence INTEGER NOT NULL, outcome TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS room_command_queue ON room_commands(state, ordinal);
             CREATE UNIQUE INDEX IF NOT EXISTS room_input_order ON room_commands(source, revision);
         """)
@@ -243,6 +246,13 @@ class ExecutionAuthority:
                         receipt=json.loads(row["receipt"]) if row["receipt"] else None,
                         evidence=row["evidence"])
 
+    def effect(self, command):
+        """Return only a durable native outcome. Admission alone is insufficient."""
+        with self._transaction(read=True) as db:
+            row = db.execute("SELECT * FROM room_effects WHERE command=?", (_name(command),)).fetchone()
+            return (dict(command=command,epoch=row["epoch"],sequence=row["sequence"],
+                         outcome=json.loads(row["outcome"])) if row else None)
+
     def unresolved(self):
         """Return IDs in original delivery order for post-crash reconciliation."""
         with self._transaction(read=True) as db:
@@ -304,7 +314,7 @@ class ExecutionAuthority:
                 raise Fenced("No matching uncertain delivery")
 
     def checkpoint(self, host_id, epoch, sequence, clock, snapshot, *,
-                   outcomes=None, parent_sha256=None):
+                   outcomes=None, effects=None, parent_sha256=None):
         """Atomically adopt an accepted boundary and a prefix of action results.
 
         Sequence counts accepted *boundaries*, not frames or attempted steps.
@@ -315,7 +325,8 @@ class ExecutionAuthority:
             raise ValueError("Invalid checkpoint sequence or clock")
         digest = _digest(snapshot)
         outcomes = {} if outcomes is None else outcomes
-        outcome_hash = _digest(_json(outcomes).encode())
+        effects = {} if effects is None else effects
+        outcome_hash = _digest(_json(dict(admissions=outcomes,effects=effects) if effects else outcomes).encode())
         receipts = {_name(key): _json(value) for key, value in outcomes.items()}
         with self._transaction() as db:
             head = self._require(db, host_id, epoch)
@@ -336,6 +347,18 @@ class ExecutionAuthority:
                     raise Fenced("Wrong action, epoch or receipt order")
                 db.executemany("UPDATE room_commands SET state='settled',sequence=?,receipt=? WHERE id=?",
                                [(sequence, receipt, key) for key, receipt in receipts.items()])
+            for command,result in effects.items():
+                row = db.execute("SELECT receipt FROM room_commands WHERE id=? AND state='settled'",
+                                 (_name(command),)).fetchone()
+                action = _name(result["id"])
+                if not row or json.loads(row[0]).get("actionId") != action or type(result["ok"]) is not bool:
+                    raise Fenced("Native outcome does not match admitted action")
+                old = db.execute("SELECT outcome,epoch FROM room_effects WHERE command=?", (command,)).fetchone()
+                outcome = _json(result)
+                if old and (old[0]!=outcome or old[1]!=epoch):
+                    raise Fenced("Conflicting native effect")
+                if not old:
+                    db.execute("INSERT INTO room_effects VALUES(?,?,?,?,?)",(command,action,epoch,sequence,outcome))
             db.execute("INSERT INTO room_boundaries VALUES(?,?,?,?,?,?)",
                        (sequence, clock, epoch, digest, head["sha256"], outcome_hash))
             if db.execute("UPDATE room_snapshot SET snapshot=?", (snapshot,)).rowcount != 1:

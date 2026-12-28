@@ -119,3 +119,28 @@ class HostTest(unittest.TestCase):
         self.a.release('test',1)
         with self.assertRaises(ObservationUnavailable):
             read('test')
+
+    def test_walk_has_distinct_admission_and_native_completion(self):
+        self.ch.submit('move',dict(decision=dict(action='walk',target='vanity'),actor='resident'),'actor',1)
+        self.ch.sync()
+        state = self.r.sample(True)
+        self.assertEqual(state['action'],'walk')
+        self.r.complete(self.packet())
+        self.ch.sync()
+        receipt = self.a.command('move')['receipt']
+        self.assertEqual(receipt['actionId'],state['actionId'])
+        self.assertIsNone(self.a.effect('move'))
+        snap = host.unpack(self.a.restore('test',1)['snapshot'])
+        self.assertEqual(snap['activeInput'],'move')
+        # Advance the fixture wall clock beyond the ordinary walk duration.
+        # The World still determines both trajectory and final outcome.
+        with patch.object(time,'time',return_value=time.time()+12):
+            self.r.sample(True)
+            self.r.complete(self.packet())
+            self.assertIsNone(self.a.effect('move'))
+            self.ch.sync()
+        proof = self.a.effect('move')
+        self.assertEqual(proof['outcome']['id'],receipt['actionId'])
+        self.assertEqual(proof['outcome']['action'],'walk')
+        self.assertEqual(self.r.effects,{})
+        self.assertEqual(self.ch.events[-1]['command'],'move')
