@@ -23,3 +23,17 @@ test('unknown cost, invalidation and measured slower remote are not permanent lo
  p.failed();assert.equal(p.useRemote,false);
  p.profile('new topology',.02);assert.equal(p.prepare,false);
 });
+
+test('multi-frame path compares delivered seconds, including transport, at high owner load',()=>{
+ const p=new AdaptiveTextilePlacement();
+ p.profile('two folded panels',1/45);
+ p.localSample(75,80);
+ p.warmed({ready:true,warmMs:4,ownerLoad:20});
+ p.remoteSample({kind:'batch',computeMs:12,wallMs:700,ownerCpuMs:1,ownerLoad:20},1,700,6);
+ assert.ok(p.benefit<0);assert.equal(p.useRemote,false);
+ p.profile('different active set',1/45);
+ p.localSample(75,80);
+ p.warmed({ready:true,warmMs:4,ownerLoad:20});
+ p.remoteSample({kind:'batch',computeMs:180,wallMs:240,ownerCpuMs:1},1,250,6);
+ assert.ok(p.benefit>0);assert.equal(p.useRemote,true);
+});

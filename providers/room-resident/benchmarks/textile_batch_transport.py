@@ -12,7 +12,7 @@ release=json.loads((catalog/'release.json').read_text())
 placement=Placement(vast.Settings(data),ROOT,catalog,memory_bytes=release['memory_bytes'],pids=release['pids'],timeout=release['transport_timeout_s'])
 assert placement.exact
 hosts=cpu.inventory(placement.settings);assert hosts
-host=next((h for h in hosts if str(h.row['id'])=='68365294'),hosts[0])
+host=hosts[0]
 placement._stage(host);assert host.key in placement.prepared
 start=time.perf_counter();startcpu=cpums()
 raw=json.loads(subprocess.check_output(['node',str(ROOT/'benchmarks/textile_session_fixture.mjs'),str(count),'direct']))
@@ -41,7 +41,10 @@ def run(remote,batch):
     finally:c.close()
 runs=[]
 for remote in (False,True):
-    serial=run(remote,False);batch=run(remote,True)
+    # Never restore WAN-per-frame traffic to construct the baseline.
+    # The local oracle checks serial equivalence. On the rental compare two
+    # independent batch owners, both with a verified prefix and group ack.
+    serial=run(remote,remote);batch=run(remote,True)
     assert serial['frames']==batch['frames'] and serial['geometry']==batch['geometry'],('same-host numeric custody differs',remote)
     runs.extend([serial,batch])
 a=array.array('d',base64.b64decode(runs[0]['geometry']));b=array.array('d',base64.b64decode(runs[2]['geometry']))
