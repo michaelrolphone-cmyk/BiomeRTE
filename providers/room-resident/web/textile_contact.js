@@ -396,6 +396,13 @@ function treeOrder(root){
  }
  visit(root);return order;
 }
+// A checkpoint can replace the ordered trees without changing any
+// positions. Compare a local token, never serialize or clone a live tree.
+export function contactOrderIdentity(mesh){
+ const o=cache.get(mesh);
+ if(o?.faces!==mesh.faces||o?.material!==mesh.material||!o?.triTree||!o.edgeTree)return null;
+ return o.orderIdentity??=Symbol();
+}
 export function exportContactOrder(mesh){
  const o=cache.get(mesh);
  if(!o||o.faces!==mesh.faces||o.material!==mesh.material)return null;

@@ -176,7 +176,7 @@ export async function variationalDevice(env=process.env){
  if(![0,2].includes(device)||device===0&&env.TEXTILE_GPU_POLICY!=='benchmark'||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
  const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply}=await import('./web/textile_device_solver.js');
- const {exportContactOrder}=await import('./web/textile_contact.js');
+ const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
    uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,
@@ -198,7 +198,8 @@ export async function variationalDevice(env=process.env){
    pending=null;
  }
  function identical(s,last){
-   if(!last||s.m.stepSeconds!==last.dt)return false;
+   if(!last||s.m.stepSeconds!==last.dt||active.order!==contactOrderIdentity(s.m)||
+      active.inv.length!==s.inv.length||s.inv.some((v,i)=>!Object.is(v,active.inv[i])))return false;
    for(let i=0;i<s.m.p.length;i++)for(const [k,axis] of ['x','y','z'].entries()){
      if(!Object.is(s.m.p[i][axis],last.p[3*i+k])||
         !Object.is(s.m.prev[i][axis],last.prev[3*i+k]))return false;
@@ -230,7 +231,7 @@ export async function variationalDevice(env=process.env){
        send(topology);
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
-       send(tree);active={shell:s};stats.uploads++;stats.setupMs+=performance.now()-start;
+       send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m)};stats.uploads++;stats.setupMs+=performance.now()-start;
      }
      stats.attempts++;
      send(input);
