@@ -503,3 +503,28 @@ buffer bytes303.8MB prior vs414.7MB current. Existing first zero-deficit
 guard passed; second same four baseline 0.697nm thickness deficits.
 The M2 remains slower than portable and no automatic deployment/backend
 selection is made from these two standing receipts.
+
+### Actual enrolled controlled load and release, exact current skin-layer source
+
+Same frozen actual body/fit and dense adaptive outfit as above, source
+29fa543a, actual native fingertip radii and shared handContact kernel.
+Portable selects one actual clear material address (clearance6.67mm
+to the body) and Metal reuses it. Controlled two 1mm tangential probe
+displacements then release, not autonomous hand reach. Both portable
+and Apple M2 completed two standing, two loaded and one release
+intervals (six full Metal numerical commits including accepted substeps,
+14 proposals/84 descents), no rejection/fallback/fault. Both pulls
+retain three actual handles, five actual touched hand nodes, bitwise
+identical per-handle force, slip and capacity (0.0269568/0.00735058N
+total capacity); release zero handles and hand contact.
+Dense coordinate errors <=1.11e-16m. Actual raw body/self/inter-article
+crossings zero and unresolved work0; small positive independent swept
+reference deficits remain on both: maximum body0.0303µm, cloth0.000339µm,
+so this is not a strict zero-positive-thickness result. Mac portable
+wall7.35/6.57/7.67s loaded/release versus Metal21.70/22.78/25.99s.
+Reproduce exact `benchmarks/device-enrolled-native.py --loaded
+--probe-address <private-temp-address> --reuse-probe` on the Metal run
+after the matching portable run (omit reuse when selecting). Original
+physical state/pack and raw numeric arrays remain local. Actual
+autonomous grasp/reach and operational production device selection are
+not inferred from the controlled material load. No active deployment.
