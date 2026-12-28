@@ -153,6 +153,35 @@ The two warm frames needed zero topology uploads and zero rebases. Explicit uplo
 
 On the RTX host, independent verification took 936 ms of the 1,333 ms mean outside the native call. Keep the checks. The dynamic state, material history, force and tactile receipts remain subject to verification on every candidate. The next large device cost is self-contact projection at 1,055/1,030 ms. The [parallel worker’s contact report](DEVICE_CONTACT_REPLAY.md) covers this kernel. The M2 remains faster on the matched warm workload.
 
+### Guarded rejection and replay
+
+The [RTX retry measurement](benchmarks/results/host-replay-rtx-20261228.json) used standing packet 1, the profiled helper and independent reference checks. The same operation was refused twice before commit. Each refusal retained the original sequence and advanced zero time. The replay advanced 1/240 s once. The three proposed state and sensory hashes matched one another and the corresponding integrated M2 observations. Each attempt executed one full device interval with zero faults or fallback. This controlled refusal follows numerical success. The separate folded-quilt candidate still lacks a completed measurement.
+
+| Attempt | M2 update (ms) | RTX proposal (ms) | Verify (ms) | Settle (ms) | RTX update (ms) | New allocations | Allocated B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Refuse 1 | 2369.23 | 3240.79 | 467.39 | 44.31 | 3817.59 | 178 | 427229444 |
+| Refuse 2 | 2430.14 | 1894.31 | 465.78 | 35.08 | 2395.17 | 0 | 0 |
+| Commit replay | 2416.61 | 1853.56 | 460.45 | 16.41 | 2330.42 | 0 | 0 |
+
+Guarded time was 13.237 s with a peak helper allocation of 620.0 MiB on the existing RTX 2080 Ti. The first update includes 65.09 ms of input encoding. The other two reuse the same request. The file includes per-attempt exclusive JS and native host scopes, nested device events and transfer counts. Session initialization and the one-time private packet transfer are outside the update timers. First-use device setup is included. The staged packet was verified against its full SHA-256 digest before the solver ran.
+
+The retry uses a separately compiled SM75 helper with the same solver source and guard. Its manifest pins the actual build inputs. The two replays each restored both article checkpoints, reused both skin contexts and sent 2,011,184 bytes to the device. Device readback remained 2,666,492 bytes per attempt. The retained native buffers peaked at 427,229,444 bytes. A zero allocation count on retry reflects capacity reuse.
+
+| Exclusive native stage (ms) | First refusal | Second refusal | Commit replay |
+|---|---:|---:|---:|
+| Startup | 251.96 | 0 | 0 |
+| Input | 412.00 | 7.42 | 6.08 |
+| Setup and preparation | 37.02 | 0.42 | 0.42 |
+| Allocation | 52.50 | 0 | 0 |
+| Upload | 12.54 | 1.15 | 1.05 |
+| Download | 2.08 | 1.91 | 1.62 |
+| Copy | 0.51 | 0.74 | 0.61 |
+| Solve including device work | 1430.36 | 1397.96 | 1397.99 |
+| Output | 16.35 | 5.68 | 5.05 |
+| Orchestration | 3.26 | 2.11 | 1.26 |
+
+Native timings are internal to the helper. They can overlap the JS process and exclude uninstrumented waiting. The independently measured JS call boundaries were 2523.98, 1506.24 and 1514.09 ms.
+
 ## Python coordinator and child processes
 
 The same two pulls and release also ran through Coordinator.propose_local, the actual CLI worker and a persistent native child. This separately includes Python wire encoding, pipe transport, candidate reconstruction, digest checking, independent verification and commit. Aggregate wall time fell by 70.7%. Mean warm update time fell from 13.275 s to 1.798 s, an 86.5% reduction. Initial session setup increased by 0.498 s. State and sensory hashes agree within this matched pair. Python and JS serialize the seed differently, so the dispatcher and coordinator controls have separate reference hashes.

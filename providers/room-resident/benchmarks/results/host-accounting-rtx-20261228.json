@@ -275,5 +275,73 @@
     "baseline": 3138.2729579999996,
     "candidate": 3031.0518975000005
   },
-  "exactStateAndSensoryMatchesPerArm": 3
+  "exactStateAndSensoryMatchesPerArm": 3,
+  "replay": {
+    "sha256": "a544b18ddfe4ea5360c85774b8ed5bda2a58ec2e56c1350a7d2944d79e3b2919",
+    "guardedMs": 13237.180420997902,
+    "matches": 3,
+    "acceptedSeconds": 0.004166666666666667,
+    "updates": [
+      {
+        "totalMs": 3817.585137,
+        "exclusiveWallMs": {
+          "dispatch": 416.25006800000074,
+          "nonNativeSolver": 300.56430499999897,
+          "nativeCall": 2523.975603000001,
+          "verification": 467.3929879999996,
+          "settlement": 44.310701999999765,
+          "encode": 65.09147100000018
+        },
+        "inclusiveDeviceMs": 1430.3328552246094,
+        "topologySetupMs": 412.20016100000066,
+        "pipeRequestBytes": 58921808,
+        "pipeReplyBytes": 2564284,
+        "deviceBytes": {
+          "upload": 61601884,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      },
+      {
+        "totalMs": 2395.173581,
+        "exclusiveWallMs": {
+          "dispatch": 248.51817299999948,
+          "nonNativeSolver": 139.55541500000072,
+          "nativeCall": 1506.2399249999999,
+          "verification": 465.78218800000104,
+          "settlement": 35.07787999999891,
+          "encode": 0
+        },
+        "inclusiveDeviceMs": 1398.0384521484375,
+        "topologySetupMs": 0,
+        "pipeRequestBytes": 2012212,
+        "pipeReplyBytes": 2564156,
+        "deviceBytes": {
+          "upload": 2011184,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      },
+      {
+        "totalMs": 2330.4171000000006,
+        "exclusiveWallMs": {
+          "dispatch": 245.12563299999965,
+          "nonNativeSolver": 94.34817000000112,
+          "nativeCall": 1514.0878479999992,
+          "verification": 460.4500680000001,
+          "settlement": 16.40538100000049,
+          "encode": 0
+        },
+        "inclusiveDeviceMs": 1398.0848999023438,
+        "topologySetupMs": 0,
+        "pipeRequestBytes": 2012212,
+        "pipeReplyBytes": 2564156,
+        "deviceBytes": {
+          "upload": 2011184,
+          "download": 2666492,
+          "deviceCopy": 8296448
+        }
+      }
+    ]
+  }
 }

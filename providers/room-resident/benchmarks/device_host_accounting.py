@@ -38,11 +38,45 @@ def partition(row, cold):
     total = row["trialWallMs"] if cold else row["updateMs"]
     require(all(v >= 0 for v in stages.values()) and abs(sum(stages.values()) - total) < .001,
             "Inconsistent timer nesting")
-    phases = {p["phase"]: p for p in row["phases"]}
+    phases = {p["phase"]: p for p in (row["phases"] if "phases" in row else row["kernels"])}
     return dict(totalMs=total, exclusiveWallMs=stages, inclusiveDeviceMs=boundary["kernelMs"],
                 topologySetupMs=boundary["setupMs"], pipeRequestBytes=boundary["callBytes"],
                 pipeReplyBytes=boundary["replyBytes"],
                 deviceBytes={k: phases[k]["bytes"] for k in ("upload", "download", "deviceCopy")})
+
+
+def verify_replay(integrated):
+    path = RESULTS / "host-replay-rtx-20261228.json"
+    result = json.loads(path.read_text())
+    trial, manifest = result["measurement"], result["manifest"]
+    files = manifest["files"]
+    require(trial["binary"] == manifest["binary"] and trial["driver"] == manifest["driver"]
+            and trial["fixture_sha256"] == files["benchmarks/device-host-packet.mjs"]
+            and trial["fixture"] == "enrolled-packet" and trial["case"] == 1, "Wrong replay")
+    for name, expected in files.items():
+        if name.startswith(("node_modules/", "benchmarks/qualified-private/")):
+            continue
+        require(digest(ROOT / name) == expected, "Replay source changed: " + name)
+    src = {k: v for k, v in files.items() if k.startswith("native/textile_gpu/")}
+    signature = hashlib.sha256(json.dumps(src, sort_keys=True, separators=(",", ":")).encode())
+    require(signature.hexdigest() == trial["native_source_sha256"], "Different native source")
+    rows, cpu = trial["report"]["rows"], integrated["replay"]["rows"]
+    require(len(rows) == len(cpu) == 3, "Missing refused attempt or commit")
+    for i, (row, reference) in enumerate(zip(rows, cpu)):
+        require(row["accepted"] == (i == 2) and row["seq"] == 1 and row["replay"] == i
+                and row["acceptedSeconds"] == (1/240 if i == 2 else 0), "Invalid settlement")
+        require(row["packetSha256"] == files["benchmarks/qualified-private/physical-frame-1.json"]
+                and all(row[k] == reference[k] == rows[0][k] for k in
+                        ("packetSha256", "stateSha256", "sensorySha256")), "Divergent replay")
+        n = row["numerical"]
+        require(n["device"] == "cuda" and n["deviceIntervals"] == 1
+                and n["faults"] == n["fallbacks"] == 0, "Incomplete replay")
+        if i:
+            require(row["nativeHost"]["allocationCount"] == row["nativeHost"]["allocatedBytes"] == 0
+                    and row["nativeBoundary"]["checkpointRebases"] == 2, "Replay custody changed")
+    return dict(sha256=digest(path), guardedMs=trial["trial_wall_s"] * 1000,
+                matches=3, acceptedSeconds=sum(r["acceptedSeconds"] for r in rows),
+                updates=[partition(r, False) for r in rows])
 
 
 def reconcile():
@@ -102,7 +136,7 @@ def reconcile():
                 source=rtx["source"], nativeManifest=native, nativeDigest=native_sha,
                 binary=rtx["cases"][0]["candidate"]["binary"],
                 coldGuarded=cold, persistentUpdates=series, warmMeanMs=warm,
-                exactStateAndSensoryMatchesPerArm=3)
+                exactStateAndSensoryMatchesPerArm=3, replay=verify_replay(integrated))
 
 
 if __name__ == "__main__":
