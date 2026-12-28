@@ -39,6 +39,26 @@ class MetalAdmission(unittest.TestCase):
         m["files"].pop("textile_gpu.mjs")
         self.assertIsNone(eligible(m, MEM, "Apple M2"))
 
+    def test_complete_variational_qualification_and_speed_policy(self):
+        m=manifest()
+        paths=("textile_session_worker.mjs","web/textile_device_solver.js","web/textile_shell.js","web/textile_physics.js","web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js","web/textile_kinematic_surface.js","web/textile_occupancy.js",
+               "native/textile_gpu/solver.cpp","native/textile_gpu/solver_metal.mm","native/textile_gpu/metal_runtime.hpp","native/textile_gpu/metal_binary64.hpp","native/textile_gpu/ordered_contact.hpp","native/textile_gpu/kinematic_contact.hpp","native/textile_gpu/skin_contact.hpp","native/textile_gpu/coupled_contact.hpp","native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","benchmarks/metal_shell_source.py","benchmarks/metal_precision.py")
+        m["files"].update({name:"b"*64 for name in paths})
+        kernel=hashlib.sha256(json.dumps(m["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        m["kernel"]=kernel
+        spec=m["metal"];spec.update(protocol="variational-v2",kernel=kernel,source_sha256="b"*64,host_reserve_bytes=512<<20)
+        q=spec["qualification"];q.update(protocol="variational-v2",kernel=kernel,device="metal",precision="binary64",machine="Apple M2",asset_sha256="1"*64,accepted_work_exact=True,contact_receipts_exact=True,history_exact=True,
+            fallbacks=0,metal_full_intervals=5,verified_intervals=5,reference_seconds=1,signed_deficits=0,swept_failures=0,dense_mismatches=0,material_address_mismatches=0,tactile_mismatches=0,rss_bytes=256<<20)
+        self.assertEqual(eligible(m,MEM,"Apple M2"),spec)
+        for key,bad in [("metal_full_intervals",0),("verified_intervals",4),("signed_deficits",1),("contact_receipts_exact",False),("asset_sha256",""),("rss_bytes",MEM),("reference_seconds",True)]:
+            other=copy.deepcopy(m);other["metal"]["qualification"][key]=bad
+            self.assertIsNone(eligible(other,MEM,"Apple M2"),key)
+        other=copy.deepcopy(m);other["files"].pop("native/textile_gpu/outer_contact.hpp")
+        self.assertIsNone(eligible(other,MEM,"Apple M2"))
+        q["metal_wall_ms"]=2000
+        self.assertEqual(eligible(m,MEM,"Apple M2"),spec) # correctness still qualifies
+        self.assertFalse(local_preferred(spec,None))      # never silently slow owner auto route
+
     def test_compare_only_equal_workloads_and_elapsed_time(self):
         spec = manifest()["metal"]
         r = dict(spec["qualification"], owner_wall_ms=400)

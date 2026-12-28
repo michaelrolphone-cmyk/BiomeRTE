@@ -16,7 +16,7 @@ def sha(b):return hashlib.sha256(b).hexdigest()
 def runtime_file(name):
     return name.startswith(("web/","node_modules/","native/textile_gpu/")) or name in (
         "package.json","textile_gpu.mjs","textile_session_worker.mjs",
-        "textile_session_guard.py","rental_cpu_sandbox.py")
+        "textile_session_guard.py","rental_cpu_sandbox.py","benchmarks/metal_shell_source.py","benchmarks/metal_precision.py")
 
 class Placement:
     def __init__(self,settings,source,catalog,*,memory_bytes,pids,timeout):
