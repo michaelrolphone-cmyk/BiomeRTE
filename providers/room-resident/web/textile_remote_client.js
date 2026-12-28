@@ -55,9 +55,7 @@ function chartData(m){
 export function textileSessionAsset(meshes,seams,{localContactOnly=false}={}){
  const rows=meshes.map(m=>{
    const {worldStart,contactNodes,...raw}=pack(m);
-   if(m.faceCharts){
-     raw.sewnChart=chartData(m);delete raw.faceCharts;delete raw.creases;
-   }
+   if(m.faceCharts){raw.sewnChart=chartData(m);delete raw.faceCharts;delete raw.creases;}
    if(worldStart&&(!localContactOnly||worldStart.length!==m.prev.length||worldStart.some((v,i)=>!v.equals(m.prev[i]))))throw Error('External kinematic sweep owns this mesh');
    return {...raw,contactNodes:contactNodes&&Object.fromEntries(Object.entries(contactNodes).map(([k,v])=>[k,[...v]]))};
  });
@@ -67,7 +65,7 @@ export function textileSessionAsset(meshes,seams,{localContactOnly=false}={}){
 }
 const asset=textileSessionAsset;
 function signature(meshes,seams){
- return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec),chartData(m)]),seams.map(link)]);
+ return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec)]),seams.map(link)]);
 }
 function matches(m,row){
  if(m.id!==row.id||m.revision!==row.revision)return false;
@@ -158,8 +156,6 @@ export class AdaptiveTextilePlacement {
   if(!this.local||!this.remote)return 0;
   const r=this.remote,l=this.local;
   const predicted=r.wallMs-r.computeMs+l.cpuMs/Math.max(r.ratio,Number.EPSILON);
-  // Batched numerical workers (including a local Metal peer) must win
-  // on delivered physical time. Spare CPU alone cannot offset a WAN loss.
   if(r.batch||this.interactive)return l.wallMs-predicted;
   return l.cpuMs-r.cpuMs-Math.max(0,predicted-l.wallMs)/(1+this.load);
  }
