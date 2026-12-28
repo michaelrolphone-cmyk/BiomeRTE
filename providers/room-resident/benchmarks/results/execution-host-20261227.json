@@ -1,0 +1,1365 @@
+{
+  "date_boise": "2026-12-27",
+  "branch": "feature/room-resident-v2",
+  "pr": 362,
+  "operational": false,
+  "pr_code": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+  "probe_receipts": {
+    "state_and_camera": {
+      "operation": "rmsh-1798425155397-6vdrho",
+      "stdout_sha256": "3069f65421517f872d36d60a08757b2cb15e068bc64de649e7d4e1d0c17ead2b"
+    },
+    "graphics": {
+      "operation": "rmsh-1798425910574-ygm5aa",
+      "stdout_sha256": "57b3cda0b97f5a6d0453ef5e4f198d9aa2b8b809586a0f473e43f4aa056b5cef"
+    },
+    "enrolled_checkpoint": {
+      "operation": "rmsh-1798424423316-v6e78w",
+      "stdout_sha256": "3c6804782596e6764c68781177876166083689aafacb4feafe086d6db333f0e2"
+    },
+    "enrolled_arm": {
+      "operation": "rmsh-1798425421401-0f9ac1",
+      "stdout_sha256": "178ea0b4d7e79021c640766bc09f23396f974b45d7d44cb85b481524e6b3a3ad"
+    },
+    "mac_transfer_diagnostic": {
+      "operation": "rmsh-1798426115696-zb0d19",
+      "stdout_sha256": "904a272c50866098cfd3e13cb142a7f280fc63b12b6669ea5fff9b65bb2fc6f0"
+    }
+  },
+  "mac_live": {
+    "at_boise": "19:33",
+    "platform": "Darwin arm64",
+    "deployed_sha256_prefixes": {
+      "server.py": "224d695886e84076",
+      "world.py": "66277bc5afead67d",
+      "web/app.js": "d303bcd43448abbe",
+      "web/body.js": "57c59f5a986d5ecb",
+      "web/room_fabric.js": "1053df5cd0bf9a26",
+      "web/textile_physics.js": "1dc16aef63c4db5d",
+      "web/textile_remote_client.js": "9fca8dde11173012",
+      "web/wardrobe_textiles.js": "7e7db08e48531098",
+      "textile_session.py": "aeca9652fe7e6031",
+      "textile_session_placement.py": "c99757a20774e8d7"
+    },
+    "quilt_source_sha256": "1053df5cd0bf9a265eb0f6bc19218f5ef4543641b65cbf2f095f132a039905a4",
+    "kernel_source_sha256": "1dc16aef63c4db5d4fb056fc7c8dfe46feb9fa11e1b07c634ba17830bd219d99",
+    "enrolled": true,
+    "outfit": "Custom~Ivory~CloudSweaterShorts",
+    "posture": "standing",
+    "paused": false,
+    "state_json_bytes": 310886,
+    "quilt_positions": 969,
+    "rows_columns": [
+      "wall_s",
+      "state_ms",
+      "camera_503_ms",
+      "room_clock_s"
+    ],
+    "samples": [
+      [
+        0.02,
+        13.6,
+        6.7,
+        498609.028
+      ],
+      [
+        0.593,
+        6.8,
+        9.5,
+        498609.598
+      ],
+      [
+        1.293,
+        9.6,
+        5.3,
+        498610.3
+      ],
+      [
+        1.985,
+        5.8,
+        14.5,
+        498610.986
+      ],
+      [
+        2.694,
+        7.4,
+        5.5,
+        498611.702
+      ],
+      [
+        3.41,
+        12.3,
+        6.2,
+        498612.415
+      ],
+      [
+        4.102,
+        21.6,
+        11.5,
+        498613.092
+      ],
+      [
+        4.805,
+        9.8,
+        12,
+        498613.805
+      ],
+      [
+        5.511,
+        5.5,
+        7.2,
+        498614.519
+      ]
+    ],
+    "quilt_every_sample": {
+      "sequence": 177299,
+      "attempted": 5287,
+      "accepted": 5138,
+      "accepted_at": 1798422831.932,
+      "last_mechanics_accepted": true
+    },
+    "accepted_delta": 0,
+    "room_clock_delta_s": 5.491,
+    "camera_503": 9,
+    "camera_frames": 0,
+    "owner_canvas_fps": null,
+    "load_average": [
+      5.95,
+      8.58,
+      8.95
+    ]
+  },
+  "rental_existing_probe": {
+    "count": 1,
+    "purpose": "decision",
+    "model": "GeForce RTX 2080 Ti",
+    "driver": "595.91.07",
+    "gpu_percent": 0,
+    "used_mib": 5252,
+    "free_mib": 16750,
+    "cpu_max": "877714 100000",
+    "memory_max": 98077507584,
+    "memory_current": 11950231552,
+    "python": "3.12.3",
+    "machine": "x86_64",
+    "driver_capabilities": "compute,utility",
+    "available": [
+      "libEGL_nvidia.so.0",
+      "libGLX_nvidia.so.0",
+      "libGLESv2_nvidia.so.2"
+    ],
+    "missing": [
+      "chromium",
+      "google-chrome",
+      "libEGL.so.1",
+      "libGL.so.1",
+      "libX11.so.6",
+      "libnss3.so",
+      "libatk-1.0.so.0",
+      "libgbm.so.1",
+      "libvulkan.so.1"
+    ],
+    "unprivileged_user_namespace": "Operation not permitted",
+    "verified_graphics": false,
+    "lease_changes": 0
+  },
+  "initial_mac_transfer": {
+    "revision": "fa8476efbb501f3be5ef37ca01834221f1b2d258",
+    "node": "25.9.0",
+    "quilt": 177299,
+    "command_wall_s": 545.55,
+    "exit": -15,
+    "quiescent": true,
+    "qualification": "Stopped without an enrolled comparison receipt. Includes command startup and teardown."
+  },
+  "initial_mac_replay": {
+    "revision": "dc0059f51385c6a4b3250faf53eed738db59429d",
+    "python": "3.11.7",
+    "attempt_limit_s": 240,
+    "command_wall_s": 248.476,
+    "origin": {
+      "source": "fe2e169a74dabca68b42f4a531866e779754a0d8a5c0db374563dfc7096fde0b",
+      "origin": "aa24af6b040cdc3733488c0f9c28c6cbcd71145a7258becae277bba79a99bc84",
+      "quilt": 177299,
+      "preview": false,
+      "outfit": "Custom~Ivory~CloudSweaterShorts",
+      "eligible": 0,
+      "errors": [
+        "Chromium not installed on existing rental"
+      ]
+    },
+    "completed_rows": [
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "error": "TimeoutError",
+          "reason": "no consistent handoff boundary",
+          "ready": false
+        }
+      }
+    ],
+    "unreported": "Wrapper stopped the replay after 240.048 seconds. No remaining arm or workload result. No source change to the live system."
+  },
+  "linux_preview": [
+    {
+      "name": "prior",
+      "revision": "da04271cd546bf6f6e3164ef4aaaa347b950e900",
+      "source_sha256": "a1da634dae7d3c26206408d96695160c72fc9b6b70b71e01a12548d457abb0a4",
+      "enrolled": false,
+      "location": "local",
+      "epochs": [
+        1,
+        2,
+        3
+      ],
+      "boot_ms": 6320.880018000025,
+      "eye": {
+        "sequence": 5,
+        "jpeg_bytes": 19478,
+        "route": "local"
+      },
+      "stream": {
+        "first_frame_ms": 3905.709667999872,
+        "wall_s": 9.002105498000674,
+        "delivered_frames": 4,
+        "distinct_payloads": 4,
+        "input_ms": 2972.5175180001315,
+        "control_ack_ms": 1.2667320006585214,
+        "stream_mbps": 0.6753131255071573,
+        "frame_encode_ms": {
+          "n": 4,
+          "p50": 1348.8999999994412,
+          "p95": 2588,
+          "maximum": 2588
+        },
+        "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "drain_sequence": 14,
+      "loss_detected": "ConnectionRefusedError",
+      "recovered_from_sequence": 16,
+      "stale_rejected": true,
+      "final_sequence": 17
+    },
+    {
+      "name": "readback",
+      "revision": "704a44aba0f868038b0aa70636e758d44a60681a",
+      "source_sha256": "f9338e09913022015f226a56b6d40b651fdbc1875ede47f94e511fb8299844c9",
+      "enrolled": false,
+      "location": "local",
+      "epochs": [
+        1,
+        2,
+        3
+      ],
+      "boot_ms": 10625.460063999526,
+      "eye": {
+        "sequence": 7,
+        "jpeg_bytes": 20388,
+        "route": "local"
+      },
+      "stream": {
+        "first_frame_ms": 6131.161725000311,
+        "wall_s": 9.002589075000287,
+        "delivered_frames": 1,
+        "distinct_payloads": 1,
+        "input_ms": 5535.708222000721,
+        "control_ack_ms": 1.671807000093395,
+        "stream_mbps": 0.17175236891504467,
+        "frame_encode_ms": {
+          "n": 1,
+          "p50": 1554.0999999996275,
+          "p95": 1554.0999999996275,
+          "maximum": 1554.0999999996275
+        },
+        "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "drain_sequence": 15,
+      "loss_detected": "ConnectionRefusedError",
+      "recovered_from_sequence": 17,
+      "stale_rejected": true,
+      "final_sequence": 18
+    },
+    {
+      "revision": "a0323d064092d6eb6a56d7a924b50b4fc9ca666d",
+      "source_sha256": "9205409d12b0ac231a19be9ad4794535ebb8d6b79cb9ce5c953aa9f3245fcf66",
+      "enrolled": false,
+      "location": "local",
+      "epochs": [
+        1,
+        2,
+        3
+      ],
+      "boot_ms": 8605.82360800072,
+      "eye": {
+        "sequence": 6,
+        "jpeg_bytes": 20435,
+        "route": "local"
+      },
+      "stream": {
+        "first_frame_ms": 5080.041248000271,
+        "wall_s": 9.002261582000756,
+        "delivered_frames": 2,
+        "distinct_payloads": 2,
+        "input_ms": 5814.17911599965,
+        "control_ack_ms": 2.957984999738983,
+        "stream_mbps": 0.33954401037529675,
+        "frame_encode_ms": {
+          "n": 2,
+          "p50": 1628.3999999994412,
+          "p95": 1730.2000000001863,
+          "maximum": 1730.2000000001863
+        },
+        "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "drain_sequence": 15,
+      "loss_detected": "ConnectionRefusedError",
+      "recovered_from_sequence": 17,
+      "stale_rejected": true,
+      "final_sequence": 18
+    },
+    {
+      "revision": "4bf5a30081b5bdcce2d6cde68cd2028e1db3237d",
+      "source_sha256": "e89393ef60b8f2d12318838036064769b9d67c7a41361d6cb626368d49c97a20",
+      "enrolled": false,
+      "location": "local",
+      "epochs": [
+        1,
+        2,
+        3
+      ],
+      "boot_ms": 9339.694479000173,
+      "eye": {
+        "sequence": 1,
+        "jpeg_bytes": 20164,
+        "route": "local"
+      },
+      "stream": {
+        "first_frame_ms": 5276.297573999727,
+        "wall_s": 9.003691036999953,
+        "delivered_frames": 0,
+        "distinct_payloads": 0,
+        "input_ms": null,
+        "control_ack_ms": 1.3635059995067422,
+        "stream_mbps": 0.00419028150177075,
+        "frame_encode_ms": {
+          "n": 0,
+          "p50": null,
+          "p95": null,
+          "maximum": null
+        },
+        "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+      },
+      "drain_sequence": 9,
+      "loss_detected": "ConnectionRefusedError",
+      "recovered_from_sequence": 11,
+      "stale_rejected": true,
+      "final_sequence": 12
+    }
+  ],
+  "mac_transfer_diagnostic": {
+    "revision": "da04271cd546bf6f6e3164ef4aaaa347b950e900",
+    "fixture": {
+      "quilt": 177299,
+      "actor": "enrolled",
+      "outfit": "Custom~Ivory~CloudSweaterShorts"
+    },
+    "wall_s": 57.52455,
+    "exit_code": 1,
+    "log_columns": [
+      "stage",
+      "phase",
+      "elapsed_ms",
+      "rss_mib",
+      "accepted_quilt_counter_if_reported"
+    ],
+    "log": [
+      [
+        "inputs",
+        "start",
+        0,
+        69
+      ],
+      [
+        "inputs",
+        "done",
+        68,
+        106
+      ],
+      [
+        "source.rig",
+        "start",
+        69,
+        106
+      ],
+      [
+        "source.rig",
+        "done",
+        965,
+        525
+      ],
+      [
+        "source.preview",
+        "start",
+        965,
+        525
+      ],
+      [
+        "source.preview",
+        "done",
+        966,
+        525
+      ],
+      [
+        "source.portraitAndFirstSolve",
+        "start",
+        966,
+        525
+      ],
+      [
+        "source.portraitAndFirstSolve",
+        "done",
+        20744,
+        241
+      ],
+      [
+        "source.buildRoom",
+        "start",
+        20744,
+        241
+      ],
+      [
+        "source.buildRoom",
+        "done",
+        21580,
+        304
+      ],
+      [
+        "source.room",
+        "start",
+        21580,
+        304
+      ],
+      [
+        "source.room",
+        "done",
+        21832,
+        309,
+        5138
+      ],
+      [
+        "beforeTransfer.body",
+        "start",
+        21834,
+        309
+      ],
+      [
+        "beforeTransfer.body",
+        "done",
+        32177,
+        243
+      ],
+      [
+        "beforeTransfer.room",
+        "start",
+        32177,
+        243
+      ],
+      [
+        "beforeTransfer.room",
+        "done",
+        36749,
+        265,
+        5139
+      ],
+      [
+        "destination.rig",
+        "start",
+        36749,
+        265
+      ],
+      [
+        "destination.rig",
+        "done",
+        37107,
+        707
+      ],
+      [
+        "destination.preview",
+        "start",
+        37107,
+        707
+      ],
+      [
+        "destination.preview",
+        "done",
+        37107,
+        707
+      ],
+      [
+        "destination.portraitAndFirstSolve",
+        "start",
+        37108,
+        707
+      ],
+      [
+        "destination.portraitAndFirstSolve",
+        "done",
+        51045,
+        791
+      ],
+      [
+        "destination.buildRoom",
+        "start",
+        51047,
+        791
+      ],
+      [
+        "destination.buildRoom",
+        "done",
+        51412,
+        825
+      ],
+      [
+        "destination.room",
+        "start",
+        51413,
+        825
+      ],
+      [
+        "destination.room",
+        "done",
+        51500,
+        830,
+        5138
+      ],
+      [
+        "capture",
+        "start",
+        51500,
+        830
+      ],
+      [
+        "capture",
+        "done",
+        52311,
+        893
+      ],
+      [
+        "serialize",
+        "start",
+        52312,
+        893
+      ],
+      [
+        "serialize",
+        "done",
+        52373,
+        945
+      ],
+      [
+        "parse",
+        "start",
+        52379,
+        945
+      ],
+      [
+        "parse",
+        "done",
+        52400,
+        969
+      ],
+      [
+        "restore",
+        "start",
+        52400,
+        969
+      ],
+      [
+        "restore",
+        "done",
+        56286,
+        1073
+      ],
+      [
+        "compareBoundary",
+        "start",
+        56286,
+        1073
+      ]
+    ],
+    "assertion": "transfer changed a physical field",
+    "mismatch": [
+      "nativeContact"
+    ],
+    "from_sha256": "1fd22e11c5b0ce5e1a75faf9ad98ca15bcb7e83f9c003cc7285a8aec69616e44",
+    "restored_sha256": "dbf1dfee0cf2b33e97413d33b86175eb68a15f4d10da16473afc5b55f780822a",
+    "continued": false
+  },
+  "linux_display": {
+    "enrolled": false,
+    "source_sha256": "f9338e09913022015f226a56b6d40b651fdbc1875ede47f94e511fb8299844c9",
+    "requested": "local",
+    "actual_batch_calls": 0,
+    "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "display": {
+      "epoch": 1,
+      "first_canvas_ms": 5075.0999999996275,
+      "input_to_visible_ms": 5261,
+      "wall_s": 15.222599999999627,
+      "counts": {
+        "presentedFrames": 3,
+        "distinctFrames": 3,
+        "physicalFrames": 3,
+        "acceptedFrames": 0,
+        "droppedFrames": 0,
+        "wireBytes": 517880
+      },
+      "distinct_displayed_fps": 0.19707540104844595,
+      "accepted_displayed_fps": 0,
+      "stream_mbps": 0.27216375651991787
+    }
+  },
+  "mac_idle_704a44ab": {
+    "revision": "704a44aba0f868038b0aa70636e758d44a60681a",
+    "op": "rmsh-1798426297624-jffl9p",
+    "stdout_sha256": "f6c8add9d0c1f4136a8dd824da6810f2ef275ef2b14b75bd0bba0a1bd640e254",
+    "first_frame_timeout_s": 45,
+    "drain_timeout_s": 30,
+    "records": [
+      {
+        "source": "f9338e09913022015f226a56b6d40b651fdbc1875ede47f94e511fb8299844c9",
+        "origin": "357bf9f66729d674d1c10a2d95e41d0fe68472ae6af026f65c43697fb81c907a",
+        "quilt": 177299,
+        "preview": false,
+        "outfit": "Custom~Ivory~CloudSweaterShorts",
+        "eligible": 0,
+        "errors": [
+          "Chromium not installed on existing rental"
+        ]
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 20256.893042009324,
+          "time_to_first_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 11715.199999928474,
+            "senseMs": 77.69999992847443,
+            "bodyMs": 11657.699999928474,
+            "materialMs": 48,
+            "captureMs": 656.1999999284744,
+            "checkpointMs": 1229.3072909815237,
+            "checkpointBytes": 17634582
+          },
+          "accepted_steps": null,
+          "attempted_steps": null,
+          "distinct_payloads": null,
+          "wall_s": null,
+          "input_ms": null,
+          "stream_mbps": null,
+          "frame_encode_ms": null,
+          "sensory_ms": null,
+          "status_rtt_ms": null,
+          "batch": {},
+          "error": "FirstFrameTimeout",
+          "busy": true,
+          "last_sequence": 1
+        }
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "startup_ms": 20256.893042009324,
+          "ready": false,
+          "error": "FirstFrameTimeout",
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 11715.199999928474,
+            "senseMs": 77.69999992847443,
+            "bodyMs": 11657.699999928474,
+            "materialMs": 48,
+            "captureMs": 656.1999999284744,
+            "checkpointMs": 1229.3072909815237,
+            "checkpointBytes": 17634582
+          },
+          "handoff": false,
+          "time_to_first_ms": null,
+          "limitation": "no consistent handoff boundary"
+        }
+      },
+      {
+        "arm": "batch",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 25802.50774999149,
+          "time_to_first_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 14041.699999928474,
+            "senseMs": 184.5,
+            "bodyMs": 13909.100000023842,
+            "materialMs": 62.200000047683716,
+            "captureMs": 864.0999999046326,
+            "checkpointMs": 1049.2237920407206,
+            "checkpointBytes": 17634579
+          },
+          "accepted_steps": null,
+          "attempted_steps": null,
+          "distinct_payloads": null,
+          "wall_s": null,
+          "input_ms": null,
+          "stream_mbps": null,
+          "frame_encode_ms": null,
+          "sensory_ms": null,
+          "status_rtt_ms": null,
+          "batch": {},
+          "error": "FirstFrameTimeout",
+          "busy": true,
+          "last_sequence": 1
+        }
+      },
+      {
+        "arm": "batch",
+        "workload": "idle",
+        "result": {
+          "startup_ms": 25802.50774999149,
+          "ready": false,
+          "error": "FirstFrameTimeout",
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 14041.699999928474,
+            "senseMs": 184.5,
+            "bodyMs": 13909.100000023842,
+            "materialMs": 62.200000047683716,
+            "captureMs": 864.0999999046326,
+            "checkpointMs": 1049.2237920407206,
+            "checkpointBytes": 17634579
+          },
+          "handoff": false,
+          "time_to_first_ms": null,
+          "limitation": "no consistent handoff boundary"
+        }
+      }
+    ],
+    "same_command_regressions": {
+      "test_observation_transport": "pass",
+      "test_observer_fallback": "pass",
+      "run_s": 16.936
+    },
+    "wall_s": 230.511
+  },
+  "linux_display_experiment": {
+    "enrolled": false,
+    "source_sha256": "705c3a5953b5d47853ab85ff0a0ecf83ea828d82cb6eaf3d5537a20d45715dd0",
+    "requested": "local",
+    "actual_batch_calls": 0,
+    "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "display": {
+      "epoch": 1,
+      "first_canvas_ms": 12060.299999999814,
+      "input_to_visible_ms": null,
+      "wall_s": 12.25610000000056,
+      "counts": {
+        "presentedFrames": 0,
+        "distinctFrames": 0,
+        "physicalFrames": 0,
+        "acceptedFrames": 0,
+        "droppedFrames": 0,
+        "wireBytes": 6348
+      },
+      "distinct_displayed_fps": 0,
+      "accepted_displayed_fps": 0,
+      "stream_mbps": 0.004143569324662632
+    },
+    "scope": "Development experiment with the presentation process also forced on the synthetic stand-in. No follow-up image in the window. Restricted the additional renderer to enrolled actors, preserving the original preview behavior."
+  },
+  "focused_tests_before_warm_display": {
+    "revision": "a0323d064092d6eb6a56d7a924b50b4fc9ca666d",
+    "python_pass": 73,
+    "node_pass": 40,
+    "node_skipped": 2
+  },
+  "mac_transfer_readback": {
+    "revision": "a0323d064092d6eb6a56d7a924b50b4fc9ca666d",
+    "operation": "rmsh-1798426618549-m29nyv",
+    "stdout_sha256": "b107f2f7c934d3e335b32e8c19fb5135732ed0690a1ed39780cd5b4083d9a2da",
+    "raw_summary": [
+      "1 115.86523799994029",
+      "inputs 60.56 108",
+      "source.rig 968.99 555",
+      "source.preview 1.18 555",
+      "source.portraitAndFirstSolve 14383.49 593",
+      "source.buildRoom 425.07 514",
+      "source.room 123.05 521 5138",
+      "beforeTransfer.body 64662.17 244",
+      "beforeTransfer.room 5806.68 245 5139",
+      "destination.rig 759.86 704",
+      "destination.preview 0.52 704",
+      "destination.portraitAndFirstSolve 21235.75 336",
+      "destination.buildRoom 291.91 378",
+      "destination.room 108.89 384 5138",
+      "capture 796.04 455",
+      "serialize 80.07 522",
+      "parse 22.08 542 29269878"
+    ],
+    "columns": "First line child exit code and elapsed seconds. Following lines phase, duration ms, RSS MiB, optional quilt accepted count or serialized byte count.",
+    "error": "Physical checkpoint mismatch: readback nativeContact.hands[0][1].values.pinch.data[0]",
+    "continued": false
+  },
+  "linux_display_latest": {
+    "revision": "3f74ef57e3f829e756f6e1f03fab0b6e80a7c014",
+    "enrolled": false,
+    "source_sha256": "31c60b82fa2caa7a4121767343ada1adb78c3d7fc47b729760cd656bb10eed7a",
+    "requested": "local",
+    "actual_batch_calls": 0,
+    "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "display": {
+      "epoch": 1,
+      "first_canvas_ms": 5686.399999999441,
+      "input_to_visible_ms": 4659.5999999996275,
+      "wall_s": 15.137599999999628,
+      "counts": {
+        "presentedFrames": 6,
+        "distinctFrames": 6,
+        "physicalFrames": 6,
+        "acceptedFrames": 0,
+        "droppedFrames": 0,
+        "wireBytes": 1028852
+      },
+      "distinct_displayed_fps": 0.3963640207166359,
+      "accepted_displayed_fps": 0,
+      "stream_mbps": 0.5437332205898031
+    }
+  },
+  "tests": {
+    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "python": {
+      "passed": 76,
+      "failed": 0,
+      "seconds": 37.413,
+      "hardware": "Linux CPU, Playwright and software Chromium. GPU telemetry fixtures.",
+      "guard_pressure_repeats_passed": 12
+    },
+    "javascript": {
+      "passed": 61,
+      "failed": 0,
+      "skipped": 2,
+      "seconds": 19.629363324,
+      "reason": "Enrollment pack and its matching live state only available on Mac."
+    },
+    "expanded_presentation": {
+      "revision": "d1730e0af265c0b907577e8d2f136730fab0fba3",
+      "passed": 2,
+      "failed": 1,
+      "test": "tests/accepted-material-presentation.test.mjs:40",
+      "attempted": 1,
+      "accepted": 0,
+      "baseline_reproduced": "aab4c9a4affcef4ec220115f9550de3a8bdb09c5"
+    },
+    "additional_regressions": "Linux test_observation_transport AF_UNIX socket creation returned EPERM, and test_observer_fallback timed out waiting for a WebRTC offer. Both passed on the Mac. A prior wider textile-scene energy rejection also reproduced on the original reference branch."
+  },
+  "code_integrated_at": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+  "mac_idle_3f74ef57": {
+    "revision": "3f74ef57e3f829e756f6e1f03fab0b6e80a7c014",
+    "operation": "rmsh-1798426888444-8u74ww",
+    "stdout_sha256": "063259d28cdb64841eb5c410c88b025bb2d3964b349c90f6bce04df0e81cd4d2",
+    "first_frame_timeout_s": 45,
+    "drain_timeout_s": 35,
+    "records": [
+      {
+        "source": "31c60b82fa2caa7a4121767343ada1adb78c3d7fc47b729760cd656bb10eed7a",
+        "origin": "977d9fa447ecbbf2583823404ffe6c0733f190827f721f7e727787fce79bc122",
+        "quilt": 177299,
+        "preview": false,
+        "outfit": "Custom~Ivory~CloudSweaterShorts",
+        "eligible": 0,
+        "errors": [
+          "Chromium not installed on existing rental"
+        ]
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 27060.699875000864,
+          "time_to_first_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 13856.399999976158,
+            "bodyMs": 13792.299999952316,
+            "materialMs": 57.5,
+            "captureMs": 1739.4000000953674,
+            "checkpointMs": 2836.489374982193,
+            "checkpointBytes": 27889927
+          },
+          "accepted_steps": null,
+          "attempted_steps": null,
+          "distinct_payloads": null,
+          "wall_s": null,
+          "input_ms": null,
+          "stream_mbps": null,
+          "frame_encode_ms": null,
+          "sensory_ms": null,
+          "status_rtt_ms": null,
+          "batch": {},
+          "error": "FirstFrameTimeout",
+          "busy": true,
+          "last_sequence": 1,
+          "first_presentation_process": null,
+          "presentation_process_frames": null,
+          "pose_age_ms": null
+        }
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "startup_ms": 27060.699875000864,
+          "ready": false,
+          "error": "FirstFrameTimeout",
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 13856.399999976158,
+            "bodyMs": 13792.299999952316,
+            "materialMs": 57.5,
+            "captureMs": 1739.4000000953674,
+            "checkpointMs": 2836.489374982193,
+            "checkpointBytes": 27889927
+          },
+          "handoff": false,
+          "time_to_first_ms": null,
+          "limitation": "no consistent handoff boundary"
+        }
+      },
+      {
+        "arm": "batch",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 22187.991583021358,
+          "time_to_first_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 12083.700000047684,
+            "bodyMs": 12037.600000023842,
+            "materialMs": 40.200000047683716,
+            "captureMs": 1177.4000000953674,
+            "checkpointMs": 2398.1322499457747,
+            "checkpointBytes": 27889971
+          },
+          "accepted_steps": null,
+          "attempted_steps": null,
+          "distinct_payloads": null,
+          "wall_s": null,
+          "input_ms": null,
+          "stream_mbps": null,
+          "frame_encode_ms": null,
+          "sensory_ms": null,
+          "status_rtt_ms": null,
+          "batch": {},
+          "error": "FirstFrameTimeout",
+          "busy": true,
+          "last_sequence": 1,
+          "first_presentation_process": null,
+          "presentation_process_frames": null,
+          "pose_age_ms": null
+        }
+      },
+      {
+        "arm": "batch",
+        "workload": "idle",
+        "result": {
+          "startup_ms": 22187.991583021358,
+          "ready": false,
+          "error": "FirstFrameTimeout",
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 12083.700000047684,
+            "bodyMs": 12037.600000023842,
+            "materialMs": 40.200000047683716,
+            "captureMs": 1177.4000000953674,
+            "checkpointMs": 2398.1322499457747,
+            "checkpointBytes": 27889971
+          },
+          "handoff": false,
+          "time_to_first_ms": null,
+          "limitation": "no consistent handoff boundary"
+        }
+      }
+    ],
+    "wall_s": 228.181
+  },
+  "mac_transfer_4bf5a300": {
+    "revision": "4bf5a30081b5bdcce2d6cde68cd2028e1db3237d",
+    "operation": "rmsh-1798427789580-sb6wa6",
+    "stdout_sha256": "2a5fd1882e4844dd031c6ce3f2a51d9ac2eaccdaa226fa855ca39569b4c14f38",
+    "wall_s": 101.362,
+    "columns": "First line child exit code and elapsed seconds. Following lines phase, duration ms, RSS MiB, optional quilt accepted count or serialized byte count.",
+    "raw_summary": [
+      "1 95.7329205829883",
+      "inputs 43.98 108",
+      "source.rig 1072.79 474",
+      "source.preview 1.29 474",
+      "source.portraitAndFirstSolve 21862.37 509",
+      "source.buildRoom 402.11 539",
+      "source.room 120.33 544 5138",
+      "beforeTransfer.body 16380.63 1416",
+      "beforeTransfer.room 5238.43 414 5139",
+      "destination.rig 5426.84 1305",
+      "destination.preview 0.66 1305",
+      "destination.portraitAndFirstSolve 24377.75 593",
+      "destination.buildRoom 4632.62 1555",
+      "destination.room 153.52 1435 5138",
+      "capture 1852.26 536",
+      "serialize 610.25 628",
+      "parse 339.0 777  73086817"
+    ],
+    "error": "RangeError: Physical checkpoint mismatch: tops material or topology",
+    "continued": false
+  },
+  "mac_idle_d1730e0a": {
+    "revision": "d1730e0af265c0b907577e8d2f136730fab0fba3",
+    "operation": "rmsh-1798428102337-wzr3hh",
+    "stdout_sha256": "160fd2ad80b033bb4aa08e65313c65f03a619275c6bf6da8679f23c207d93713",
+    "wall_s": 66.792,
+    "first_frame_timeout_s": 45,
+    "drain_timeout_s": 130,
+    "records": [
+      {
+        "source": "9e7d272829ce0c45538ade989e945b7e9633b681bd55dd5f845d2fcbd2547a3a",
+        "origin": "293126eec276364d10bf4f95b26950bf26b20ae7d480928df214f8d2dbada71a",
+        "quilt": 177299,
+        "preview": false,
+        "outfit": "Custom~Ivory~CloudSweaterShorts",
+        "eligible": 0,
+        "errors": []
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 14044.459500000812,
+          "time_to_first_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {},
+          "accepted_steps": null,
+          "attempted_steps": null,
+          "distinct_payloads": null,
+          "wall_s": null,
+          "input_ms": null,
+          "stream_mbps": null,
+          "frame_encode_ms": null,
+          "sensory_ms": null,
+          "status_rtt_ms": null,
+          "batch": {},
+          "error": "FirstFrameTimeout",
+          "busy": true,
+          "last_sequence": 0,
+          "first_presentation_process": null,
+          "presentation_process_frames": null,
+          "pose_age_ms": null,
+          "first_draw_ms": null,
+          "first_encode_ms": null,
+          "first_jpeg_bytes": null,
+          "first_pose_age_ms": null,
+          "control_ack_ms": null,
+          "frame_draw_ms": null,
+          "contact": null,
+          "client_cpu_s": null,
+          "client_peak_rss_bytes": null,
+          "source_resources": null,
+          "clock_delta_s": null,
+          "accepted_sim_s_per_wall_min": null,
+          "accepted_fps": null
+        }
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "error": "RuntimeError",
+          "reason": "{'boundary': 0, 'name': 'TypeError', 'message': \"Cannot read properties of undefined (reading 'getX')\"}",
+          "ready": false
+        }
+      }
+    ]
+  },
+  "linux_4de7af3d": {
+    "revision": "4de7af3d51ed0b96ebc7956fdf7775782849bff9",
+    "source_sha256": "d4f167fe08923bc43d6f1c0ac41a75abf6e5558668c79e7aeff1a6e16ad4ba0a",
+    "enrolled": false,
+    "location": "local",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "boot_ms": 1141.2719929994637,
+    "eye": {
+      "sequence": 2,
+      "jpeg_bytes": 19461,
+      "route": "local"
+    },
+    "stream": {
+      "first_frame_ms": 5451.961291000771,
+      "wall_s": 9.003090662001341,
+      "delivered_frames": 4,
+      "distinct_payloads": 4,
+      "input_ms": 2149.879607000912,
+      "control_ack_ms": 1.3092610006424366,
+      "stream_mbps": 0.6752187918819266,
+      "frame_encode_ms": {
+        "n": 4,
+        "p50": 1738.2999999998137,
+        "p95": 1848.5,
+        "maximum": 1848.5
+      },
+      "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+    },
+    "drain_sequence": 11,
+    "loss_detected": "ConnectionRefusedError",
+    "recovered_from_sequence": 13,
+    "stale_rejected": true,
+    "final_sequence": 14
+  },
+  "linux_d1730e0a": {
+    "revision": "d1730e0af265c0b907577e8d2f136730fab0fba3",
+    "source_sha256": "9e7d272829ce0c45538ade989e945b7e9633b681bd55dd5f845d2fcbd2547a3a",
+    "enrolled": false,
+    "location": "local",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "boot_ms": 1683.8682319994405,
+    "eye": {
+      "sequence": 1,
+      "jpeg_bytes": 20164,
+      "route": "local"
+    },
+    "stream": {
+      "first_frame_ms": 4676.721353000175,
+      "wall_s": 9.024151157000233,
+      "delivered_frames": 3,
+      "distinct_payloads": 3,
+      "input_ms": 2222.027222000179,
+      "control_ack_ms": 1.7497619992354885,
+      "stream_mbps": 0.5061954216554223,
+      "frame_encode_ms": {
+        "n": 3,
+        "p50": 1871.5,
+        "p95": 2222.10000000149,
+        "maximum": 2222.10000000149
+      },
+      "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+    },
+    "drain_sequence": 7,
+    "loss_detected": "ConnectionRefusedError",
+    "recovered_from_sequence": 9,
+    "stale_rejected": true,
+    "final_sequence": 10
+  },
+  "linux_f9f12c6e": {
+    "revision": "f9f12c6ebf66252f6e3155cd0245be8723599fa9",
+    "source_sha256": "e9bd93ddf20b40d08a6011ede0a3fdd66f90312cc87b8f4c0ad376f101924a4b",
+    "enrolled": false,
+    "location": "local",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "boot_ms": 1237.6895749985124,
+    "eye": {
+      "sequence": 1,
+      "jpeg_bytes": 20164,
+      "route": "local"
+    },
+    "stream": {
+      "first_frame_ms": 4125.6148020002,
+      "wall_s": 9.015814279000551,
+      "delivered_frames": 3,
+      "distinct_payloads": 3,
+      "input_ms": 2379.204328000924,
+      "control_ack_ms": 2.330929999516229,
+      "stream_mbps": 0.5067841748517589,
+      "frame_encode_ms": {
+        "n": 3,
+        "p50": 2422.5,
+        "p95": 3334.0999999996275,
+        "maximum": 3334.0999999996275
+      },
+      "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+    },
+    "drain_sequence": 7,
+    "loss_detected": "ConnectionRefusedError",
+    "recovered_from_sequence": 9,
+    "stale_rejected": true,
+    "final_sequence": 10
+  },
+  "linux_display_f9f12c6e": {
+    "revision": "f9f12c6ebf66252f6e3155cd0245be8723599fa9",
+    "enrolled": false,
+    "source_sha256": "e9bd93ddf20b40d08a6011ede0a3fdd66f90312cc87b8f4c0ad376f101924a4b",
+    "requested": "local",
+    "actual_batch_calls": 0,
+    "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "display": {
+      "epoch": 1,
+      "first_canvas_ms": 11847.900000000373,
+      "input_to_visible_ms": 3688.5,
+      "wall_s": 15.301,
+      "counts": {
+        "presentedFrames": 6,
+        "distinctFrames": 6,
+        "physicalFrames": 6,
+        "acceptedFrames": 0,
+        "droppedFrames": 0,
+        "wireBytes": 1028499
+      },
+      "distinct_displayed_fps": 0.3921312332527286,
+      "accepted_displayed_fps": 0,
+      "stream_mbps": 0.5377421083589308
+    }
+  },
+  "tests_at_451c6eab": {
+    "python": {
+      "passed": 74,
+      "failed": 0,
+      "seconds": 45.471,
+      "hardware": "Linux CPU, Playwright and software Chromium. GPU telemetry fixtures.",
+      "guard_pressure_repeats_passed": 12
+    },
+    "javascript": {
+      "passed": 42,
+      "failed": 0,
+      "skipped": 2,
+      "seconds": 15.544317,
+      "reason": "Enrollment pack and its matching live state only available on Mac."
+    },
+    "additional_regressions": "Linux test_observation_transport AF_UNIX socket creation returned EPERM, and test_observer_fallback timed out waiting for a WebRTC offer. Both passed on the Mac. A prior wider textile-scene energy rejection also reproduced on the original reference branch.",
+    "expanded_presentation": {
+      "revision": "d1730e0af265c0b907577e8d2f136730fab0fba3",
+      "passed": 2,
+      "failed": 1,
+      "test": "tests/accepted-material-presentation.test.mjs:40",
+      "attempted": 1,
+      "accepted": 0,
+      "baseline_reproduced": "aab4c9a4affcef4ec220115f9550de3a8bdb09c5"
+    }
+  },
+  "linux_0dd49ed5": {
+    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "source_sha256": "b5e8ad6af5e4dd34adc8c89f99122759b07894b07e7ab5e0ecb79473e3aab6bc",
+    "enrolled": false,
+    "location": "local",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "boot_ms": 833.334904998992,
+    "eye": {
+      "sequence": 1,
+      "jpeg_bytes": 20164,
+      "route": "local"
+    },
+    "stream": {
+      "first_frame_ms": 4073.990270999275,
+      "wall_s": 9.001573583000209,
+      "delivered_frames": 4,
+      "distinct_payloads": 4,
+      "input_ms": 1972.102903000632,
+      "control_ack_ms": 4.037090000565513,
+      "stream_mbps": 0.6755023378893884,
+      "frame_encode_ms": {
+        "n": 4,
+        "p50": 1532.0999999996275,
+        "p95": 2618.199999999255,
+        "maximum": 2618.199999999255
+      },
+      "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+    },
+    "drain_sequence": 9,
+    "loss_detected": "ConnectionRefusedError",
+    "recovered_from_sequence": 11,
+    "stale_rejected": true,
+    "final_sequence": 12
+  },
+  "linux_display_0dd49ed5": {
+    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "enrolled": false,
+    "source_sha256": "b5e8ad6af5e4dd34adc8c89f99122759b07894b07e7ab5e0ecb79473e3aab6bc",
+    "requested": "local",
+    "actual_batch_calls": 0,
+    "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "display": {
+      "epoch": 1,
+      "first_canvas_ms": 9027.099999999627,
+      "input_to_visible_ms": 2084.199999999255,
+      "wall_s": 15.13739999999851,
+      "counts": {
+        "presentedFrames": 6,
+        "distinctFrames": 6,
+        "physicalFrames": 6,
+        "acceptedFrames": 0,
+        "droppedFrames": 0,
+        "wireBytes": 1027550
+      },
+      "distinct_displayed_fps": 0.3963692576004196,
+      "accepted_displayed_fps": 0,
+      "stream_mbps": 0.5430523075297482
+    }
+  },
+  "mac_transfer_f9f12c6e": {
+    "revision": "f9f12c6ebf66252f6e3155cd0245be8723599fa9",
+    "operation": "rmsh-1798428295536-2rd1gs",
+    "stdout_sha256": "4751f30151082efd66ec3b941d787712bd38629bf48809f469b01af665d0eb58",
+    "wall_s": 471.37,
+    "columns": "First line child exit code and elapsed seconds. Following lines phase, duration ms, RSS MiB, optional quilt accepted count or serialized byte count.",
+    "raw_summary": [
+      "-15 465.5976056250511",
+      "inputs 96.05 104",
+      "source.rig 1045.22 502",
+      "source.preview 1.33 502",
+      "source.portraitAndFirstSolve 24509.49 482",
+      "source.buildRoom 739.52 456",
+      "source.room 189.96 447 5138",
+      "beforeTransfer.body 20949.1 533",
+      "beforeTransfer.room 4664.33 531 5139",
+      "capture 1454.29 651",
+      "serialize 465.17 866",
+      "parse 226.75 986  76679008",
+      "destination.rig 5005.87 1442",
+      "destination.preview 4.46 1092",
+      "destination.portraitAndFirstSolve 25640.53 507",
+      "destination.buildRoom 321.26 482",
+      "destination.room 76.81 490 5138",
+      "restore 25501.6 1308",
+      "compareBoundary 4143.37 666"
+    ],
+    "error": "Isolated Node watchdog elapsed during sourceContinuation.body",
+    "continued": false,
+    "matched_boundary": true,
+    "accepted_before": 5138,
+    "accepted_at_transfer": 5139,
+    "last_progress": {
+      "elapsed_ms": 460781.7405,
+      "phase": "sourceContinuation.body",
+      "from": 0.5,
+      "to": 0.75,
+      "level": 2,
+      "passes": 6
+    },
+    "qualification": "Fresh enrolled rigs in one Mac Node process. Equal installed boundary signatures. Subsequent CPU comparison not reached."
+  }
+}
