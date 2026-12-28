@@ -1258,7 +1258,7 @@ Buffer<KinematicStats> skinStats;
      void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
    }else kOrderedSelf<<<1,1,0,stream>>>(c);
 #elif defined(BIOME_METAL)
-   metalRuntime().self(c);
+   metalRuntime().self(c,w);
 #else
    if(capacity){
      bool potential=false;

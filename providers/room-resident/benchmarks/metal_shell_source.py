@@ -36,6 +36,16 @@ def ordered_contact():
         tail=tail.replace(a,b)
     return head+scene+tail
 
+
+def contact_workspace_source():
+    code=scalar((probe.ROOT/'native/textile_gpu/ordered_contact.hpp').read_text().split('// Candidate storage is a device workspace')[1])
+    code=re.sub(r'\b(const )?(U|ContactPair|ContactStats|ContactPlan|ContactNode|Bounds)\s*\*',r'device \1\2*',code)
+    code=code.replace('bool* potential','thread bool* potential').replace('const ContactPair& pair','thread const ContactPair& pair').replace('ContactPair&q=w.pairs','device ContactPair&q=w.pairs')
+    # Each independent pair writes its actual device-owned row. The native
+    # local row's operation sequence and ordered reduction are unmodified.
+    code=code.replace('ContactStats row{};c.report=&row;ContactPair q=w.pairs[i];narrowContact(c,q.ids,q.split);w.rows[i]=row;','w.rows[i]={};c.report=w.rows+i;ContactPair q=w.pairs[i];narrowContact(c,q.ids,q.split);')
+    code=code.replace('ContactStats r=w.rows[i],&d=*c.report;','ContactStats r=w.rows[i];device ContactStats& d=*c.report;')
+    return '//'+code
 def device_scene(code,name,types):
     start=code.index('struct '+name+' {');end=code.index('};',start)+2
     scene=code[start:end]
@@ -243,7 +253,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+contact_workspace_source()+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+r'''
 struct GateState {U allowed,sweeps;};
 struct GateArgs {device GateState* state;};
 struct GateCheck {device GateState* state;device const Control* control;};
@@ -293,6 +303,25 @@ kernel void contactPoints(constant ContactScene& c [[buffer(0)]],uint i [[thread
 kernel void contactRefit(constant ContactScene& c [[buffer(0)]],constant U& depth [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
  if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
  if(i<c.edgeNodes)treeBounds(c,c.edgeTree,c.edgeBounds,i,depth);
+}
+kernel void contactPlanInit(constant ContactWorkspace& w [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;*w.plan={};}
+kernel void contactCountPairs(constant ContactScene& c [[buffer(0)]],constant ContactWorkspace& w [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate)||i>=w.queries)return;bool potential=false;w.counts[i]=queryPairs(c,i,nullptr,&potential);if(potential)atomic_store_explicit((device atomic_uint*)&w.plan->potential,1u,memory_order_relaxed);
+}
+kernel void contactPrefix(constant ContactWorkspace& w [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(w.plan->potential)prefix(w);}
+kernel void contactEmitPairs(constant ContactScene& c [[buffer(0)]],constant ContactWorkspace& w [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;if(w.plan->count&&i<w.queries)queryPairs(c,i,w.pairs+w.offsets[i]);
+}
+kernel void contactLayers(constant ContactScene& c [[buffer(0)]],constant ContactWorkspace& w [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;if(w.plan->count)dependencyLayers(c,w);
+}
+kernel void contactApplyLayers(constant ContactScene& c [[buffer(0)]],constant ContactWorkspace& w [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;if(w.plan->overflow){if(!lane)orderedSelf(c);return;}
+ for(U level=1;level<=w.plan->levels;level++){
+   for(U i=w.levelOffsets[level]+lane;i<w.levelOffsets[level+1];i+=group.x)applyOneContact(c,w,w.levelOrder[i]);
+   threadgroup_barrier(mem_flags::mem_device);
+ }
+ if(!lane)reduceOrdered(c,w);
 }
 kernel void contactSelf(constant ContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSelf(c);}
 kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)capsulePointBounds(c,i);}
@@ -363,7 +392,7 @@ kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);}
 '''
 
 if __name__=='__main__':

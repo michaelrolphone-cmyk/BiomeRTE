@@ -43,13 +43,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:32*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:35*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<32;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<35;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
@@ -161,7 +161,16 @@ struct MetalRuntime {
    launch(enc,"contactPoints",c.n);
    for(int d=int(depth);d>=0;d--){U row=U(d);[enc setBytes:&row length:sizeof(row) atIndex:1];launch(enc,"contactRefit",std::max(c.triNodes,c.edgeNodes));}
  });}
- void self(ContactScene c){contactCommand(c,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"contactSelf",1);});}
+ void self(ContactScene c,ContactWorkspace w){
+   contactCommand(c,[&](id<MTLComputeCommandEncoder> enc){
+     if(!w.capacity){launch(enc,"contactSelf",1);return;}
+     translate(w.counts,enc);translate(w.offsets,enc);translate(w.pairs,enc);translate(w.rows,enc);translate(w.last,enc);translate(w.levelOffsets,enc);translate(w.levelOrder,enc);translate(w.levelCursor,enc);translate(w.plan,enc);
+     [enc setBytes:&w length:sizeof(w) atIndex:1];launch(enc,"contactPlanInit",1);launch(enc,"contactCountPairs",w.queries);launch(enc,"contactPrefix",1);launch(enc,"contactEmitPairs",w.queries);launch(enc,"contactLayers",1);
+     auto p=pipeline("contactApplyLayers");[enc setComputePipelineState:p];bindGate(enc);
+     NSUInteger lanes=p.threadExecutionWidth,group=std::min(p.maxTotalThreadsPerThreadgroup,lanes*4);
+     [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+   });
+ }
  template<class Payload,class Translate,class Run> void numericalCommand(Payload value,Translate addresses,Run run){
    encode([&](id<MTLComputeCommandEncoder> enc){addresses(value,enc);[enc setBytes:&value length:sizeof(value) atIndex:0];run(enc);});
  }
