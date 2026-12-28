@@ -2,7 +2,8 @@
 // studio, after restorePhysical readback. No live driver, clock or commit.
 import {Vector3} from 'three';
 import {constraints,stepCloth,binding,placementSeams} from './textile_physics.js';
-import {shellEnergy} from './textile_shell.js';
+import {shellEnergy,beginShell,solveShell,implicitContactMetric} from './textile_shell.js';
+import {materialAttachmentPoint} from './textile_attachment_geometry.js';
 import {PRESETS,resolveMaterial} from './textile_presets.js';
 import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
 import {softContacts,kinematicSurfaceContacts,projectCapsules,exportContactOrder,importContactOrder} from './textile_contact.js';
@@ -196,6 +197,189 @@ function audit(meshes,skin,triangles,shapes,seams,dt){
   return {body,self,between,violations,maximumM,uncertain};
 }
 
+// The frozen body cannot supply work by moving. A nominal thickness
+// residual is a placement inconsistency, not a 1/dt contact impulse.
+// Move the two stored velocity endpoints together in this PRIVATE scene,
+// without integrating time, committing strain history or claiming force.
+export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,handles,dt,initial){
+  const original=meshes.map(m=>({p:copy(m.p),prev:copy(m.prev),contacts:structuredClone(m.contacts),contactNodes:structuredClone(m.contactNodes),estimate:structuredClone(m.contactEstimate)}));
+  const joins=placementSeams(meshes,seams),shells=meshes.map(constraints);
+  const links=seams.map(h=>({h,a:binding(meshes,h.a),b:binding(meshes,h.b)}));
+  requireCapture(links.every(r=>r.a&&r.b),'Missing static seam binding');
+  const held=handles.map(h=>({h,a:binding(meshes,h)}));
+  const anchorPoints=held.map(({a})=>materialAttachmentPoint(a).clone());
+  const index=new Map(meshes.map((m,i)=>[m,i])),parent=meshes.map((_,i)=>i);
+  const root=i=>parent[i]===i?i:(parent[i]=root(parent[i]));
+  const join=(a,b)=>{if(index.has(a)&&index.has(b))parent[root(index.get(b))]=root(index.get(a));};
+  for(const l of links)join(l.a.m,l.b.m);
+  const linkEnergy=({a,b,h})=>{
+    const x=Math.max(0,materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal)-(h.slack??0)),k=h.stiffnessNPerM??(b?850:3000);
+    const elastic=Math.min(x,(h.capacityN??Infinity)/k);return k*elastic*(x-.5*elastic);
+  };
+  const energies=()=>meshes.map((m,i)=>{
+    const e=shellEnergy(shells[i],m.stepSeconds??dt);
+    return {...e,linkJ:0};
+  });
+  function completeEnergy(){
+    const e=energies();
+    for(const l of [...links,...held])e[index.get(l.a.m)].linkJ+=linkEnergy(l);
+    return e;
+  }
+  const baseline=completeEnergy(),history=meshes.map((m,i)=>m.p.map((v,j)=>v.clone().sub(m.prev[j])));
+  const restoreVelocity=()=>{for(const [i,m] of meshes.entries())m.prev=m.p.map((p,j)=>p.equals(original[i].p[j])?original[i].prev[j].clone():p.clone().sub(history[i][j]));};
+  const restore=()=>{for(const [i,m] of meshes.entries()){
+    const o=original[i];m.p.forEach((p,j)=>p.copy(o.p[j]));m.prev=copy(o.prev);
+    m.contacts=o.contacts;m.contactNodes=o.contactNodes;m.contactEstimate=o.estimate;
+  }};
+  const clear=q=>!q.body&&!q.self&&!q.between&&!q.violations&&!q.uncertain;
+  const rawClear=q=>!q.body&&!q.self&&!q.between&&!q.uncertain;
+  const better=(a,b)=>a.maximumM<b.maximumM||a.maximumM===b.maximumM&&a.violations<b.violations;
+  const totals=e=>e.reduce((v,r)=>v+r.totalJ+r.linkJ,0);
+  function balances(e){
+    const components=new Map();
+    for(const [i,x] of e.entries()){
+      const key=root(i),r=components.get(key)??{articles:[],beforeJ:0,afterJ:0,kineticBeforeJ:0,kineticAfterJ:0};
+      r.articles.push(meshes[i].id);r.beforeJ+=baseline[i].totalJ+baseline[i].linkJ;r.afterJ+=x.totalJ+x.linkJ;
+      r.kineticBeforeJ+=baseline[i].kineticJ;r.kineticAfterJ+=x.kineticJ;components.set(key,r);
+    }
+    return [...components.values()].map(r=>({...r,deltaJ:r.afterJ-r.beforeJ,
+      toleranceJ:Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(r.beforeJ)+Math.abs(r.afterJ)))}));
+  }
+  function ledger(e,q,iterations){
+    let displacementM=0,velocityErrorMps=0;
+    for(const [i,m] of meshes.entries())for(const [j,v] of m.p.entries()){
+      displacementM=Math.max(displacementM,v.distanceTo(original[i].p[j]));
+      velocityErrorMps=Math.max(velocityErrorMps,v.clone().sub(m.prev[j]).distanceTo(history[i][j])/(m.stepSeconds??dt));
+    }
+    const components=balances(e);
+    const attachmentDisplacementM=held.reduce((max,{a},i)=>Math.max(max,materialAttachmentPoint(a).distanceTo(anchorPoints[i])),0);
+    const seamForces=links.map(({a,b,h})=>{
+      const gap=Math.max(0,materialAttachmentPoint(a).distanceTo(materialAttachmentPoint(b))-(h.slack??0));
+      return {forceN:Math.min((h.stiffnessNPerM??850)*gap,h.capacityN??Infinity),strengthN:h.strengthN??Infinity};
+    });
+    const failedSeams=seamForces.filter(r=>!Number.isFinite(r.forceN)||r.forceN>r.strengthN).length;
+    const maxSeamForceN=Math.max(0,...seamForces.map(r=>r.forceN));
+    return {status:clear(q)&&components.every(r=>r.deltaJ<=r.toleranceJ)?'resolved':'unresolved',
+      staticAttachments:{checked:attachmentDisplacementM<=1e-8&&!failedSeams,attachmentDisplacementM,failedSeams,maxSeamForceN},
+      physicalSeconds:0,iterations,displacementM,velocityErrorMps,beforeJ:totals(baseline),afterJ:totals(e),
+      staticDeltaJ:totals(e)-totals(baseline),components,contact:q};
+  }
+  // Only existing geometric witnesses and the existing contact projection
+  // kernels determine placement. No synthetic pins or virtual body motion.
+  function project(){
+    for(const m of meshes)m.prev=m.p;
+    const trial={seamAdjacency:joins.adjacency};
+    const soft=softContacts(meshes,constraints,dt,null,trial,null,true),active=new Set();
+    for(const w of soft.witnesses)if(w.depth>1e-8){join(w.a,w.b);if(index.has(w.a))active.add(w.a);if(index.has(w.b))active.add(w.b);}
+    // Do not keep changing a different article after its true endpoint
+    // already satisfies the existing physical gap criterion.
+    if(active.size)softContacts(meshes.filter(m=>active.has(m)),constraints,dt,null,trial);
+    for(const [i,m] of meshes.entries()){
+      const body=kinematicSurfaceContacts([m],constraints,skin,dt,{collectOnly:true});
+      if(body.witnesses.some(w=>w.depth>1e-8))kinematicSurfaceContacts([m],constraints,skin,dt);
+      const rigid=projectCapsules(m,shapes,shells[i].inv,dt,null,true);
+      if(rigid.witnesses.some(w=>w.depth>1e-8))projectCapsules(m,shapes,shells[i].inv,dt);
+      for(const [j,p] of m.p.entries())if(shells[i].inv[j]){
+        if(m.material.thickness/2-p.y>1e-8)p.y=m.material.thickness/2;
+        for(const shape of shapes)if(!shape.segment&&(!shape.bounds||shape.bounds.containsPoint(p))){
+          const q=p.clone();if(shape.project(q,p)&&q.distanceTo(p)>1e-8)p.copy(q);
+        }
+      }
+    }
+    restoreVelocity();
+  }
+  function relax(selected,horizon,method){
+    // The horizon is the existing numerical material metric only; no
+    // time or constitutive memory is advanced. Other independent
+    // components are not disturbed to subsidize this one's energy.
+    for(const m of meshes)m.prev=copy(m.p);
+    const ids=new Set(meshes.filter((_,i)=>selected.has(i)).map(m=>m.id));
+    const own=placementSeams(meshes,seams.filter(h=>ids.has(h.a.id)&&ids.has(h.b.id)));
+    for(const i of selected){
+      const shell=shells[i];beginShell(shell,horizon);
+      if(method==="gradient"){
+        // This canonical shell metric has no quasistatic option; zero the
+        // inertial target at the current position, so its material gradient
+        // is the static constitutive gradient, then add actual gravity.
+        shell.predicted.forEach((p,j)=>p.copy(shell.m.p[j]));
+        const metric=implicitContactMetric(shell,horizon,{gradient:true});
+        for(const [j,p] of shell.m.p.entries())for(let ax=0;ax<3;ax++){
+          const k=3*j+ax,d=metric.diag[k],g=metric.gradient[k]+(ax===1?9.81*horizon*horizon*metric.mass[k]:0);
+          if(d>0&&Number.isFinite(d)&&Number.isFinite(g))p.setComponent(ax,p.getComponent(ax)-g/d);
+        }
+      }else solveShell(shell,horizon);
+    }
+    own.reset();own.solve(horizon);restoreVelocity();
+  }
+  const positions=()=>meshes.map(m=>copy(m.p));
+  const set=points=>{for(const [i,m] of meshes.entries())m.p.forEach((v,j)=>v.copy(points[i][j]));restoreVelocity();};
+  const blend=(a,b,f)=>{for(const [i,m] of meshes.entries())m.p.forEach((v,j)=>v.copy(a[i][j]).lerp(b[i][j],f));restoreVelocity();};
+  const movement=(a,b)=>a.reduce((max,points,i)=>points.reduce((n,v,j)=>Math.max(n,v.distanceTo(b[i][j])),max),0);
+  let iterations=0;
+  // First find the actual common hard-contact endpoint. The source is a
+  // thickness inconsistency, never an excuse to cross another surface.
+  function projectToClear(q){
+    if(!rawClear(q))return null;
+    while(!clear(q)&&iterations<96){
+      const prior=positions();project();iterations++;
+      const next=audit(meshes,skin,triangles,shapes,seams,dt);
+      if(rawClear(next)&&better(next,q)){q=next;continue;}
+      const proposed=positions(),move=movement(prior,proposed);let progress=false;
+      for(let f=.5;move*f>Number.EPSILON;f*=.5){
+        blend(prior,proposed,f);const trial=audit(meshes,skin,triangles,shapes,seams,dt);
+        if(rawClear(trial)&&better(trial,q)){q=trial;progress=true;break;}
+      }
+      if(!progress){set(prior);return null;}
+    }
+    return clear(q)?q:null;
+  }
+  if(!rawClear(initial)){restore();return ledger(baseline,initial,0);}
+  let q=projectToClear(initial);
+  if(!q){restore();return {...ledger(baseline,initial,iterations),status:'unresolved'};}
+  let e=completeEnergy(),current=ledger(e,q,iterations);
+  if(current.status==='resolved')return current;
+  // The clearance projection can store potential at zero time. Report
+  // that cost honestly, then seek a passive feasible endpoint per actual
+  // contact-connected component with the original shell metric.
+  const placement=structuredClone(current);
+  for(let pass=0;pass<96;pass++){
+    const offenders=current.components.filter(r=>r.deltaJ>r.toleranceJ);
+    if(!offenders.length)return {...current,placement};
+    let progress=false;
+    for(const offender of offenders){
+      const ids=new Set(offender.articles),selected=new Set(meshes.flatMap((m,i)=>ids.has(m.id)?[i]:[]));
+      const prior=positions(),old=e,oldQ=q,oldLedger=current;
+      let accepted=false;
+      for(const method of ["gradient","shell"])for(let horizon=H;horizon>Number.EPSILON&&!accepted&&iterations<96;horizon*=.5){
+        set(prior);relax(selected,horizon,method);
+        const proposed=positions(),move=movement(prior,proposed);
+        if(move<=Number.EPSILON)break;
+        for(let f=1;move*f>Number.EPSILON;f*=.5){
+          blend(prior,proposed,f);
+          const trial=audit(meshes,skin,triangles,shapes,seams,dt);
+          const checked=projectToClear(trial);
+          if(!checked)continue;
+          const after=completeEnergy(),result=ledger(after,checked,iterations);
+          const revised=result.components.find(r=>r.articles.some(id=>ids.has(id)));
+          if(!revised||revised.articles.some(id=>!ids.has(id)))continue;
+          const oldComponent=oldLedger.components.find(r=>r.articles.join('|')===revised.articles.join('|'));
+          const nonCoupled=result.components.filter(r=>r!==revised).every(r=>{
+            const before=oldLedger.components.find(x=>x.articles.join('|')===r.articles.join('|'));
+            return before&&r.afterJ<=before.afterJ+r.toleranceJ;
+          });
+          if(oldComponent&&nonCoupled&&revised.afterJ<oldComponent.afterJ){
+            q=checked;e=after;current=result;progress=accepted=true;break;
+          }
+        }
+      }
+      if(!accepted){set(prior);e=old;q=oldQ;current=oldLedger;}
+    }
+    if(!progress)break;
+  }
+  const rejected={...current,placement,status:'unresolved'};restore();return rejected;
+
+}
+
 export function refineCaptureMaterial({body,room,state}){
   const start=performance.now(),report={status:'unresolved'};
   try{
@@ -242,7 +426,26 @@ export function refineCaptureMaterial({body,room,state}){
       adaptiveArticles:articles.filter(a=>a.binding).length});
     const sample=()=>({...readings(meshes,seams,dt),contact:audit(meshes,skin.world,triangles,shapes,seams,dt)});
     report.before=sample();
+    if(report.before.contact.violations){
+      report.reconstruction=reconstructCaptureClearance(meshes,skin.world,triangles,shapes,seams,handles,dt,report.before.contact);
+      requireCapture(report.reconstruction.status==='resolved','Unresolved static capture contact or energy');
+      report.reconstructed=sample();
+    }
     const solveAt=performance.now();
+    // A shutter has no prescribed extra time. Select an independently
+    // accepted full material reconstruction before running any dynamics.
+    // It is not a fallback from a rejected simulated step. Actual attachment
+    // locations and seam strength must survive the zero-time correction.
+    const staticProof=report.reconstruction;
+    const staticExposure=staticProof?.status==='resolved'&&staticProof.staticAttachments.checked;
+    if(staticExposure){
+      report.after=sample();
+      const q=report.after.contact;
+      requireCapture(!q.body&&!q.self&&!q.between&&!q.violations&&!q.uncertain,'Unresolved static exposure contact');
+      Object.assign(report,{method:'zero-time-reconstruction',checked:true,maximumRefinementStepSeconds:dt,dt:0,
+        physicalSeconds:0,substeps:0,unresolvedJ:0,workBoundJ:0,spatialAttempts:staticProof.iterations,
+        normalForceSource:'retained-source-only',solveMs:performance.now()-solveAt});
+    }else{
     const physicalContact=kinematicSurfaceProjector(skin.world,constraints);
     const incomplete=new RangeError('Unresolved capture contact');
     let result,prior=Infinity;
@@ -271,7 +474,9 @@ export function refineCaptureMaterial({body,room,state}){
       }
     }
     Object.assign(report,{substeps:result.substeps,unresolvedJ:result.unresolvedJ,
+      method:'dynamic-refinement',checked:true,physicalSeconds:dt,
       workBoundJ:result.workBoundJ,spatialAttempts:report.attempts.length,solveMs:performance.now()-solveAt});
+    }
 
     // Present only after all components, including the quilt and workshop,
     // pass together. Keep the restored solver values and journal untouched.

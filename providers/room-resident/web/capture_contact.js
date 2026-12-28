@@ -134,9 +134,15 @@ function solve({rows,segments},surfaces,rigid,matrix,hair,metrics){
   let verify=false,obstacles;
   const region=new Box3(),current=new Box3(),path=new Box3();
   const margin=segments.reduce((r,{segment})=>Math.max(r,segment.r),toleranceM);
-  for(let pass=0;pass<=32;pass++){
+  // Keep the original independent audit cadence, not its former hard
+  // termination. A still has no time horizon: genuine decreasing geometric
+  // residual can continue until the same contact and inextensibility
+  // criterion is met. A full block without physical residual progress
+  // rejects the snapshot rather than looping or loosening the tolerance.
+  let previousCheckpoint=Infinity;
+  for(let pass=0;;pass++){
     let gap=0,lengthError=0,count=0;
-    const audit=pass===0||pass===32||verify;
+    const checkpoint=pass%32===0,audit=checkpoint||verify;
     for(const row of rows){
       const {p,g,fixed,nodes}=row;
       if(!audit){
@@ -208,8 +214,12 @@ function solve({rows,segments},surfaces,rigid,matrix,hair,metrics){
     Object.assign(metrics,{passes:pass,gapM:gap,lengthErrorM:lengthError,contacts:count});
     verify=gap<=toleranceM&&lengthError<=toleranceM;
     if(audit&&verify)return;
+    if(checkpoint){
+      const residual=Math.max(gap,lengthError);
+      if(!(residual<previousCheckpoint))throw Error('Capture contact: unresolved guide tension or penetration; checked residual stalled');
+      previousCheckpoint=residual;
+    }
   }
-  throw Error('Capture contact: unresolved guide tension or penetration');
 }
 
 export function refineCaptureContact({body,room,state,articles=[],skin}){
