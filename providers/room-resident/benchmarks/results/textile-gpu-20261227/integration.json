@@ -80,5 +80,24 @@
       ]
     },
     "pythonPassed": 28
+  },
+  "postIntegration": {
+    "head": "94cb8a3ccf11dae2413a8a9d42f39e6420143729",
+    "javascript": {
+      "counts": {
+        "tests": 202,
+        "pass": 187,
+        "fail": 6,
+        "skipped": 9
+      },
+      "failures": [
+        "actual room accepts intermediate material presentation without changing final numerical custody",
+        "a stale refinement can be retried from the same state without accepting the impact energy",
+        "consecutive strokes through a stitched stack at 0.0005 m preserve mass and finite contact",
+        "gravity, support and material anisotropy, then free fall",
+        "machine needle needs layers and thread, applies a measured feed and preserves seams under tension",
+        "two separate grips survive a split and move with their own fragment"
+      ]
+    }
   }
 }

@@ -114,6 +114,8 @@ python3 -B benchmarks/textile_gpu_session.py portable /tmp/textile_candidates_in
 python3 -B benchmarks/textile_gpu_layers.py portable /tmp/textile_candidates_integrated
 ```
 
+**Post-integration check at `94cb8a3ccf11dae2413a8a9d42f39e6420143729`.** The full JavaScript suite recorded 187 passes, nine environment skips and six failures. The concurrent impact test now checks successful refinement and work tolerance, and passes. The other six failures above all reproduce in the CPU control. The numerical changes after the device trials have no qualified GPU catalog entry.
+
 To reproduce the control from repository root, prepare a fresh worktree and use the same Node runtime and dependencies as above.
 
 ```bash
