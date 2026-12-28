@@ -22,3 +22,13 @@ CPU catalogs and the pinned Node and bundle installer stay unchanged. For a meas
 Staging checks the current rental lease and verifies the installer and binary before copying. The remote installer checks the installed owner manifest, protocol, kernel and bytes, then links a complete owner-executable file without replacing any existing artifact. It never starts the program. The session guard independently validates qualification, capacity, hardware, primary workload and the executable descriptor before launch. If a helper is missing or rejected, the exact CPU worker stays available. Metal candidate catalogs cannot enable the variational protocol.
 
 The nonlinear release also binds `qualification.asset_sha256` to the SHA-256 of the exact initial session asset used for qualification. Delta initializations are reconstructed and verified before checking the digest. Reusing the same immutable asset at a later accepted checkpoint remains possible. Changed enrollment, new material or altered topology requires new evidence. The worker records an exclusion and dispatches the CPU reference when a digest differs. The owner must report `accepted_work_exact`, `contact_receipts_exact` and `history_exact` against that reference along with measured wall time, device identity, and accepted duration. A neutral chart cannot qualify a garment, even when the helper binary is identical.
+
+For variational workloads the hashed closure includes `web/textile_attachment_geometry.js`. The owner must compare the full dense representation independently on both arms at every committed boundary. Use the same accepted time grid. Report `reference_seconds` equal to `accepted_seconds` and `verified_intervals` equal to `device_intervals`. Count the following across the matched run.
+
+* `signed_deficits` counts positive material thickness and signed separation violations on either arm, including those present in both.
+* `swept_failures` counts crossings, failed or indeterminate time-of-impact checks on either arm.
+* `dense_mismatches` counts discrepancies in reconstructed geometry beyond the validated physical tolerances.
+* `material_address_mismatches` covers changed seams, binding addresses, attachments and topology.
+* `tactile_mismatches` covers changed touch identity, force, friction and slip receipts.
+
+All five counts must be measured integer zeros. A missing measurement must stay absent. This makes the worker fall back to the CPU reference. The qualification record is an owner attestation, so retain the independent comparison evidence and the per-interval receipts with the release.

@@ -52,7 +52,7 @@ def cuda_release(manifest,mem,lease=None):
             check(all(name in manifest["files"] for name in (
                 "textile_session_worker.mjs","web/textile_device_solver.js",
                 "web/textile_shell.js","web/textile_physics.js",
-                "web/room_fabric.js","web/textile_contact.js",
+                "web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js",
                 "native/textile_gpu/ordered_contact.hpp")) and
                 q["gpu_uuid"]==candidate["gpu_uuid"] and
                 q["driver_version"]==candidate["driver_version"] and
@@ -65,6 +65,17 @@ def cuda_release(manifest,mem,lease=None):
                 type(q["device_intervals"]) is int and q["device_intervals"]>0 and
                 "address_limit_bytes" in candidate and "host_reserve_bytes" in candidate,
                 "Missing resident-solver qualification")
+            # A CPU match alone can reproduce an invalid state. Compare
+            # identical accepted time and require independent clearance and
+            # dense-surface checks at every committed device boundary.
+            check(type(q["reference_seconds"]) in (int,float) and
+                  q["reference_seconds"]==q["accepted_seconds"] and
+                  type(q["verified_intervals"]) is int and
+                  q["verified_intervals"]==q["device_intervals"] and
+                  all(type(q[field]) is int and q[field]==0 for field in (
+                    "signed_deficits","swept_failures","dense_mismatches",
+                    "material_address_mismatches","tactile_mismatches")),
+                  "Incomplete or invalid physical boundary comparison")
         for field in ("sha256","kernel","source_sha256"):
             check(re.fullmatch(r"[0-9a-f]{64}",candidate[field]),"Invalid CUDA digest")
         kernel=hashlib.sha256(json.dumps(manifest["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest()

@@ -38,7 +38,7 @@ def solver_release(binary="b"*64):
     del files[guard.CUDA_SOURCE]
     for name in (guard.SOLVER_SOURCE,"web/textile_device_solver.js","web/textile_shell.js",
                  "native/textile_gpu/ordered_contact.hpp","textile_session_worker.mjs","web/textile_physics.js",
-                 "web/room_fabric.js","web/textile_contact.js"):
+                 "web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js"):
         files[name]=hashlib.sha256(name.encode()).hexdigest()
     kernel=hashlib.sha256(json.dumps(files,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     m["kernel"]=kernel
@@ -47,6 +47,8 @@ def solver_release(binary="b"*64):
                 address_limit_bytes=8*1024**3,host_reserve_bytes=256*MIB,buffer_bytes=128*MIB)
     spec["qualification"].update(kernel=kernel,protocol=guard.SOLVER_PROTOCOL,device="cuda",
         precision="binary64",workload="loaded",device_intervals=3,fallbacks=0,
+        reference_seconds=.25,verified_intervals=3,signed_deficits=0,swept_failures=0,
+        dense_mismatches=0,material_address_mismatches=0,tactile_mismatches=0,
         asset_sha256="8"*64,accepted_work_exact=True,contact_receipts_exact=True,history_exact=True,
         virtual_bytes=6*1024**3,rss_bytes=175*MIB,vram_bytes=290*MIB,
         gpu_uuid=UUID,driver_version="123.45")
@@ -104,6 +106,19 @@ class Eligibility(unittest.TestCase):
             bad=copy.deepcopy(m)
             bad["files"][field]="0"*64
             self.assertIsNone(guard.cuda_release(bad,MEM))
+
+    def test_accepted_work_is_not_independent_geometry_or_sensor_proof(self):
+        for key,value in (("reference_seconds",.2),("verified_intervals",2),
+                          ("signed_deficits",7),("swept_failures",1),
+                          ("dense_mismatches",1),("material_address_mismatches",1),
+                          ("tactile_mismatches",1),("signed_deficits",False)):
+            m=solver_release()
+            q=m["cuda"]["qualification"]
+            with self.subTest(key=key,value=value):
+                q[key]=value
+                self.assertIsNone(guard.cuda_release(m,MEM))
+                del q[key]
+                self.assertIsNone(guard.cuda_release(m,MEM))
 
     def test_exact_source_binary_and_measured_benefit(self):
         m = release()
