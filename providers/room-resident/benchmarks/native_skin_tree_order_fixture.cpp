@@ -57,5 +57,15 @@ int main(){
      }
    }
  }
- std::printf("Exact rank-equivalent skin trees: %u\n",tested);
+ // Explicit inherited-order witness: authored B(id0),A(id1),C,D.
+ // The root splits on X and sorts A before B. Child's Y centres tie,
+ // and it must retain A,B rather than fall back to authored B,A.
+ Vec p[]={{2,-2,0},{2,2,0},{1,-2,0},{1,2,0},{10,0,0},{10,0,0},{11,0,0},{11,0,0}};
+ EdgeIds e[]={{0,1},{2,3},{4,5},{6,7}};SkinTreeBuild fast,slow;
+ require(fast.build(p,p,nullptr,e,false,4),"Inherited tie build failed");
+ reference(slow,p,p,nullptr,e,false,4);
+ require(fast.branches.data[0].axis==0&&fast.branches.data[1].axis==1,"Inherited tie witness not exercised");
+ require(fast.nodes.data[2].ids[0]==2&&fast.nodes.data[3].ids[0]==0,"Stable parent A,B order was lost");
+ require(slow.nodes.data[2].ids[0]==2&&slow.nodes.data[3].ids[0]==0,"Reference parent order mismatch");
+ std::printf("Exact rank-equivalent skin trees: %u; explicit inherited tie passed\n",tested);
 }
