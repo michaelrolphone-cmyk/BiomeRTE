@@ -2151,6 +2151,7 @@ async function mount(){
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
       if(acceptedBoundary){
+        if(hosted)s.execution.materialClock=room.quiltPhysics.materialClock;
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
       }
@@ -2182,6 +2183,7 @@ async function mount(){
     }
     metrics.materialMs=performance.now()-materialStart;
     metrics.materialClock=room.quiltPhysics.materialClock;
+    if(hosted)s.execution.materialClock=metrics.materialClock;
     metrics.quiltReportSeq=room.quiltPhysics.sequence;
     metrics.updates++;metrics.updateMs=performance.now()-begin;
     return true;
@@ -2389,6 +2391,7 @@ async function mount(){
     const view=draw(demand.lens,demand);
     const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
     const renderFrame=s.execution?.frame,hostFrame=!!s.execution;
+    const {acceptedSteps,attemptedSteps}=(presentation?s.execution?.materialClock:room.quiltPhysics.materialClock)||{};
     metrics.drawMs=drawMs;
     metrics.draws++;metrics.width=w;metrics.height=h;
     const streaming=presentation&&rtc.push(canvas,demand,{revision,view,outfit:garment});
@@ -2406,7 +2409,7 @@ async function mount(){
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
-              inputSequence:demand.inputSequence,renderFrame})}:{}),
+              inputSequence:demand.inputSequence,renderFrame,acceptedSteps,attemptedSteps})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}

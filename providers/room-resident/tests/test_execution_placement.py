@@ -118,7 +118,17 @@ class Placement(unittest.TestCase):
 # Hold a socket and an independent child session, just like a browser with
 # descendants. The fixture never touches a system service or a rental.
 HOST = """
-import argparse, json, socket, subprocess, sys, time
+import argparse, json, os, socket, subprocess, sys, time
+from pathlib import Path
+home = Path(os.environ['HOME'])
+assert home == Path(os.environ['XDG_RUNTIME_DIR'])
+assert home.stat().st_mode & 0o777 == 0o700
+assert os.geteuid() != 0
+assert int(Path('/proc/self/oom_score_adj').read_text()) == 1000
+assert len(os.sched_getaffinity(0)) <= 2
+assert Path('web/nested/data.json').read_bytes() == b'{}'
+assert 'OWNER_TOKEN' not in os.environ
+(home/'probe').write_text('writable')
 args=argparse.ArgumentParser()
 args.add_argument('--port',type=int)
 args.add_argument('--epoch',type=int)
@@ -138,8 +148,10 @@ with socket.socket() as s:
 # The guard and test use a private marker directory. Driver and cgroup
 # observations are fixtures. SSH is a pipe, with real subprocesses throughout.
 SUPERVISOR = """
-import execution_guard as g, sys,json,time
+import execution_guard as g, os,sys,json,time
 from pathlib import Path
+os.umask(0o077)
+os.environ['OWNER_TOKEN'] = 'private'
 g.fence.marker_path=lambda lease:Path(sys.argv[1])
 g.fence.cgroup_root=lambda *args:Path(sys.argv[1])
 g.fence.cpu_capacity=lambda root:8
@@ -160,7 +172,9 @@ class Supervision(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         (root / 'execution_host.py').write_text(HOST)
-        raw, sha = placement._bundle(root, ['execution_host.py'])
+        (root / 'web/nested').mkdir(parents=True)
+        (root / 'web/nested/data.json').write_bytes(b'{}')
+        raw, sha = placement._bundle(root, ['execution_host.py','web/nested/data.json'])
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             port = s.getsockname()[1]
@@ -187,6 +201,41 @@ class Supervision(unittest.TestCase):
         self.assertIsNotNone(fence.proc_state(pid))
         return proc, root, pid
 
+    def test_staged_permissions_when_ssh_runs_as_root(self):
+        # Exercise the exact group permission path even in unprivileged CI.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'web').mkdir(mode=0o700)
+            script = root / 'web' / 'page.js'
+            script.write_text('test')
+            script.chmod(0o600)
+            user = dict(user=65534, group=65534, extra_groups=[])
+            with (patch.object(guard,'worker_user',return_value=user), patch.object(os,'chown') as chown,
+                  patch.object(subprocess, 'Popen') as launch):
+                guard.start(dict(cpu=2,port=9441,epoch=4),root,'/usr/bin/chromium',b'{}')
+                self.assertEqual(launch.call_args.kwargs['user'], 65534)
+                self.assertEqual(launch.call_args.kwargs['extra_groups'], [])
+                chown.assert_any_call(script,-1,65534)
+                chown.assert_any_call(root / 'home',65534,65534)
+            self.assertEqual(root.stat().st_mode & 0o777,0o750)
+            self.assertEqual((root / 'web').stat().st_mode & 0o777,0o750)
+            self.assertEqual(script.stat().st_mode & 0o777,0o640)
+            self.assertEqual((root / 'home').stat().st_mode & 0o777,0o700)
+
+    def test_descriptor_permission_probe_is_exact(self):
+        # Simulate a root supervisor lacking ptrace capability. The helper
+        # is a real child, reading the test owner's descriptors at its UID.
+        if os.geteuid() == 0:
+            self.skipTest('Unprivileged descriptor check')
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            s.listen()
+            user=dict(user=os.geteuid(), group=os.getegid())
+            with (patch.object(Path, 'iterdir', side_effect=PermissionError),
+                  patch.object(guard, 'worker_user', return_value=user)):
+                self.assertTrue(guard.listening(os.getpid(),s.getsockname()[1]))
+                self.assertFalse(guard.owns_fd(os.getpid(),{'socket:[0]'}))
+
     def test_primary_preempts_separate_child_session_before_quiescent(self):
         proc, root, pid = self.start()
         with patch.object(fence, 'marker_path', return_value=root), patch.object(fence, 'cgroup_root', return_value=root):
@@ -195,6 +244,7 @@ class Supervision(unittest.TestCase):
         self.assertEqual(result['terminated'], 1)
         self.assertIsNone(fence.proc_state(pid))
         proc.wait(timeout=3)
+        self.assertTrue(json.loads(proc.stdout.readlines()[-1])['quiescent'])
         self.assertFalse(list(root.glob('room-tree-*.json')))
 
     def test_control_disconnect_reaps_all_children(self):

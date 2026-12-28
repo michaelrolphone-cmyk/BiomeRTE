@@ -52,6 +52,17 @@ class Channel:
         finally:
             conn.close()
 
+    def viewer_grant(self):
+        if not self.current():
+            raise Fenced('no active producer')
+        return self.url+'/view#key='+self.config['view_key']+'&epoch='+str(self.epoch)
+
+    def observation_grant(self):
+        if not self.current():
+            raise Fenced('no active producer')
+        return dict(host_id=self.host_id,epoch=self.epoch,sense_key=self.config['sense_key'],
+                    network_url=self.url,local_url=self.config['local_url'])
+
     def pulse(self,ttl):
         challenge = self.call('challenge',timeout=4)
         if (challenge['host_id'],challenge['epoch']) != (self.host_id,self.epoch) or not self.current():
@@ -129,7 +140,10 @@ class Channel:
             self.done.set()
 
     def submit(self,action_id,payload,source,revision):
-        order = self.authority.enqueue(action_id,payload,source=source,revision=revision)
+        if self.done.is_set() or not self.current():
+            raise Fenced('no active command channel')
+        order = self.authority.enqueue(action_id,payload,source=source,revision=revision,
+                                       host_id=self.host_id,epoch=self.epoch)
         self.wake.set()
         return order
 
@@ -140,6 +154,7 @@ class Channel:
             while time.monotonic()<until:
                 status = self.sync(True)
                 if status['parked'] and self.authority.status()['sequence']==status['sequence']:
+                    self.authority.parked(self.host_id,self.epoch,status['sequence'],status['queued'])
                     self.done.set()
                     return status
                 time.sleep(.15)
@@ -196,13 +211,16 @@ class Director:
         try:
             with contextlib.ExitStack() as stack:
                 if candidate:
+                    port = 20000+secrets.randbelow(30000)
+                    config['local_url']='http://127.0.0.1:%d'%port
                     endpoint = stack.enter_context(placement.launch(self.settings,candidate,
-                        source=self.root,files=self.files,port=20000+secrets.randbelow(30000),
+                        source=self.root,files=self.files,port=port,
                         epoch=epoch,stdin=json.dumps(config).encode(),authority=a,
                         expected_sha256=self.source))
                     url = endpoint.url
                 else:
                     url, room = stack.enter_context(local(config,epoch,browser_command))
+                    config['local_url']=url
                     if batch and self.settings is not None:
                         from textile_session_service import TextileSessions
                         from textile_session_placement import Placement
@@ -264,9 +282,30 @@ class Director:
                 with contextlib.suppress(Fenced):
                     a.release(name,epoch)
 
+    def monitor(self,bind,stop,*,local_trial=None,trials=(),horizon_s=0,drain_margin_s=90):
+        """Bind consumers once per epoch. The caller owns a durable input queue.
+
+        bind installs read handles and returns immediately. The host continues
+        even while the owner is disconnected. No callback replays an input.
+        """
+        def watch(channel):
+            bind(channel)
+            while not stop.is_set():
+                if channel.done.wait(.25):
+                    if channel.failure:
+                        raise channel.failure
+                    raise Fenced('lost execution owner')
+                if channel.endpoint:
+                    left = channel.endpoint.candidate.host.row['deadline']-time.time()
+                    if left <= drain_margin_s:
+                        channel.drain(timeout=max(1,left-1))
+                        raise Fenced('scheduled return')
+        return self.serve(watch,local_trial=local_trial,trials=trials,horizon_s=horizon_s)
+
     def serve(self,consume,*,local_trial=None,trials=(),horizon_s=0):
         """Run until consume returns. Recover on loss or scheduled preemption."""
-        target = placement.choose(local_trial,trials,horizon_s=horizon_s) if local_trial else None
+        target = (placement.choose(local_trial,trials,horizon_s=horizon_s)
+                  if local_trial and local_trial.source_sha256 == self.source else None)
         if target:
             try:
                 with self.run(target) as channel:

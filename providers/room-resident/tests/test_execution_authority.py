@@ -28,6 +28,22 @@ class ExecutionAuthorityTests(unittest.TestCase):
         self.addCleanup(journal.close)
         return journal
 
+    def test_unconsumed_operations_need_a_matching_drain_proof(self):
+        a = self.mac
+        a.enqueue("dispatched", {"kind": "message"})
+        queued = a.dispatch("mac", self.epoch)
+        with self.assertRaises(Fenced):
+            a.parked("mac", self.epoch, 76, queued)
+        with self.assertRaises(Fenced):
+            a.parked("mac", self.epoch, 77, queued + [dict(id="unknown",order=55)])
+        self.assertEqual(a.command("dispatched")["state"], "dispatched")
+        a.parked("mac", self.epoch, 77, queued)
+        a.release("mac", self.epoch)
+        new = a.acquire("other", ttl=12)
+        self.assertEqual(a.dispatch("other", new), queued)
+        with self.assertRaises(Fenced):
+            a.parked("mac", self.epoch, 77, queued)
+
     def test_grant_and_orderly_handoff_preserve_exact_bytes_and_clock(self):
         a = self.mac
         with self.assertRaises(Fenced):

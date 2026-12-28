@@ -139,23 +139,60 @@ test('prepared fitted bindings preserve a sized shell, skin sweep, velocity and 
 });
 
 import {loadRig} from '../train_movement.mjs';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 const {ROOM_PHYSICAL_STATE,PORTRAIT_PACK}=process.env;
 // Supply the private renderer /api/state snapshot and its matching enrolled
 // pack. No raw pose, surface or in-memory checkpoint is emitted to stdout.
 test('enrolled transfer continues the exact CPU boundary and one subsequent interval',
  {skip:!ROOM_PHYSICAL_STATE||!PORTRAIT_PACK},async t=>{
+ const timing=process.env.ROOM_CHECKPOINT_TIMING==='1',started=performance.now();
+ let stage,lastProgress;
+ function mark(phase,details={}){
+   if(!timing)return;
+   // Flush before entering a synchronous fit or a long fractional retry.
+   // Only stage metadata and aggregate counters may leave the process.
+   writeSync(2,JSON.stringify({checkpoint:stage,phase,elapsedMs:performance.now()-started,
+     rssBytes:process.memoryUsage.rss(),...details})+'\n');
+ }
+ function begin(name){stage=name;lastProgress=-Infinity;mark('start');return performance.now();}
+ function done(start,details){const ms=performance.now()-start;mark('done',{ms,...details});return ms;}
+ function progress(details){
+   if(timing&&performance.now()-lastProgress>=5000){lastProgress=performance.now();mark('progress',details);}
+ }
+ const inputs=begin('inputs');
  const state=JSON.parse(readFileSync(ROOM_PHYSICAL_STATE,'utf8')),bytes=readFileSync(PORTRAIT_PACK);
  const digest=value=>createHash('sha256').update(value).digest('hex');
  assert.equal(digest(bytes),state.portraitDigest);
  assert.ok(state.silk&&state.quiltSurface?.dynamics&&Number.isFinite(state.clock));
- async function bind(wall,boundary){
+ done(inputs,{patternSelected:!!state.outfitPatternVersion});
+ async function updateRoom(name,{room,body,state,wall}){
+   const at=begin(name+'.room');
+   const show=timing?()=>progress({accepted:room.quiltPhysics.materialClock?.acceptedSteps}):undefined;
+   await room.updateAsync(state,{wall},body.fabricBody,true,show);
+   done(at,{accepted:room.quiltPhysics.materialClock?.acceptedSteps});
+ }
+ async function bind(name,wall,boundary){
+   const load=begin(name+'.rig');
    const s=structuredClone(boundary),scene=new Scene(),body=buildBody(scene);
    const {gltf,physics,kit}=await loadRig(bytes);
+   done(load);
+   const preview=begin(name+'.preview');
    await body.updateAsync(s,s.clock);
-   await body.loadPortrait(gltf,physics,{...kit,surfaceFibres:null});
-   await body.updateAsync(s,s.clock);
+   done(preview);
+   const portrait={...kit,surfaceFibres:null};
+   if(timing)portrait.restoreReach=sim=>{
+     if(sim.wardrobeTextiles)sim.wardrobeTextiles.trace=({from,to,level,passes,decision})=>
+       progress({from,to,level,passes,decision});
+     return kit.restoreReach?.(sim);
+   };
+   // loadPortrait installs the real rig and solves lastState at lastTime.
+   // Updating it again at the same clock can advance awake tissue using
+   // the wall time of the first solve (body_tactile.frameTime).
+   const dress=begin(name+'.portraitAndFirstSolve');
+   await body.loadPortrait(gltf,physics,portrait);
+   done(dress);
+   const build=begin(name+'.buildRoom');
    const ctx=new Proxy({},{get:()=>()=>({addColorStop(){}})});
    const old=globalThis.document;
    globalThis.document={createElement:()=>({getContext:()=>ctx})};
@@ -163,15 +200,18 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
    try{
      room=buildBedroom(scene,{domElement:{dataset:{}},shadowMap:{}});
      room.usePrivateWardrobe('Portrait');
-     await room.updateAsync(s,{wall},body.fabricBody,true);
+     done(build);
+     await updateRoom(name,{room,body,state:s,wall});
    }finally{globalThis.document=old;}
    t.after(()=>room.dispose());
    return {room,body,state:s,wall};
  }
- async function advance(ctx){
+ async function advance(name,ctx){
+   const at=begin(name+'.body');
    ctx.wall+=H+1e-8;ctx.state.clock+=H+1e-8;
    await ctx.body.updateAsync(ctx.state,ctx.state.clock);
-   await ctx.room.updateAsync(ctx.state,{wall:ctx.wall},ctx.body.fabricBody,true);
+   done(at);
+   await updateRoom(name,ctx);
  }
  function signature(packet){
    const {body,quilt,textiles}=packet.payload;
@@ -185,21 +225,32 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
      workshop:textiles.shop?.shells??null};
    return Object.fromEntries(Object.entries(items).map(([k,v])=>[k,digest(JSON.stringify(v))]));
  }
- const a=await bind(0,state);
- await advance(a);
- const b=await bind(90,a.state);
- const start=performance.now(),packet=await capturePhysical(a),captured=performance.now();
- const serialized=JSON.stringify(packet),sent=performance.now();
- const receipt=await restorePhysical(b,JSON.parse(serialized)),received=performance.now();
+ const a=await bind('source',0,state);
+ await advance('beforeTransfer',a);
+ const b=await bind('destination',90,a.state);
+ const start=begin('capture');
+ const packet=await capturePhysical(a),captureMs=done(start);
+ const serialize=begin('serialize');
+ const serialized=JSON.stringify(packet),serializeMs=done(serialize);
+ const checkpointBytes=Buffer.byteLength(serialized);
+ const parse=begin('parse');
+ const parsed=JSON.parse(serialized),parseMs=done(parse,{checkpointBytes});
+ const restore=begin('restore');
+ const receipt=await restorePhysical(b,parsed),installMs=done(restore);
+ const compare=begin('compareBoundary');
  const initial=signature(packet);
  assert.deepEqual(signature(await capturePhysical(b)),initial,'transfer changed a physical field');
- await advance(a);await advance(b);
- const next=await capturePhysical(a);
- assert.deepEqual(signature(await capturePhysical(b)),signature(next),'trajectory diverged after transfer');
- console.log(JSON.stringify({checkpointBytes:Buffer.byteLength(serialized),captureMs:captured-start,
-   serializeMs:sent-captured,restoreMs:received-sent,sequence:receipt.sequence,
-   accepted:next.payload.quilt.materialClock.acceptedSteps-receipt.materialClock.acceptedSteps,
-   initial,continued:signature(next)}));
+ done(compare);
+ await advance('sourceContinuation',a);
+ await advance('destinationContinuation',b);
+ const verify=begin('compareContinuation');
+ const next=await capturePhysical(a),continued=signature(next);
+ assert.deepEqual(signature(await capturePhysical(b)),continued,'trajectory diverged after transfer');
+ const accepted=next.payload.quilt.materialClock.acceptedSteps-receipt.materialClock.acceptedSteps;
+ done(verify,{accepted});
+ assert.equal(accepted,1,'continuation must include an accepted quilt interval');
+ console.log(JSON.stringify({checkpointBytes,captureMs,serializeMs,parseMs,installMs,
+   restoreMs:parseMs+installMs,sequence:receipt.sequence,accepted,initial,continued}));
 });
 
 test('checkpoint boundaries flush unsent current receipts through the existing owner channel',t=>{

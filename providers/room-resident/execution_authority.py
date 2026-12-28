@@ -268,6 +268,25 @@ class ExecutionAuthority:
                 self._require(db, host_id, epoch)
             return actions
 
+    def parked(self, host_id, epoch, sequence, queued):
+        """A drained host has locked out writers before reporting its queue.
+
+        Requeue only the exact unconsumed entries from that epoch. No inference
+        about nonexecution can be drawn from missing or delayed receipts.
+        """
+        with self._transaction() as db:
+            head = self._require(db, host_id, epoch)
+            if head["sequence"] != sequence:
+                raise Fenced("Stale drain proof")
+            for command in queued:
+                if not _seq(command["order"]):
+                    raise Fenced("Invalid pending command")
+                changed = db.execute("""UPDATE room_commands SET state='pending',epoch=NULL
+                        WHERE id=? AND ordinal=? AND state='dispatched' AND epoch=?""",
+                        (_name(command["id"]), command["order"], epoch))
+                if changed.rowcount != 1:
+                    raise Fenced("Wrong parked command")
+
     def resolve(self, host_id, epoch, action_id, *, decision, evidence):
         """Only explicit proof of nonexecution permits requeue. Retire keeps
         the uncertain history without claiming success or retrying the action.

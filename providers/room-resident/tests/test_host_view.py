@@ -256,6 +256,7 @@ class HostViewTests(unittest.TestCase):
                 page.locator('[data-lens="follow"]').click()
             wait_for(lambda: seq in room.inputs.values())
             with room.world.lock:
+                room.step_id = seq
                 demand = room.render_demand()
             self.assertEqual(demand["lens"], "follow" if seq == 3 else "room")
             frame = self.jpeg(page, color)

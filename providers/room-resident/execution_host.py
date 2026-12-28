@@ -24,6 +24,7 @@ import time
 from urllib.parse import urlsplit
 
 import server
+import execution_observations
 import sensenova_manual
 import view_capture
 from native_contact_sparse import NativeSparse
@@ -59,6 +60,32 @@ def seed(state, portrait=None, source=None):
     # Caller supplies physical data only. Never copy room.sqlite to the worker.
     return pack(dict(format=FORMAT, state=state, portrait=portrait, source=source,
                      sequence=0, physical=None, lastOrder=0, outcomes={}))
+
+
+def controls(world):
+    # All fields belong to the existing fit controller. Its initial sentinel
+    # is the sole non-finite value. Old sample times stay old after migration.
+    fit = dict(vars(world.fit))
+    if fit['last_reach'] == float('-inf'):
+        fit['last_reach'] = None
+    fields = ('viewer_quilt_grip','quilt_settled','articulation_observation',
+              'tool_sites','observed_tool_contact','fit_samples','renderer_fit_at')
+    return dict(fit=fit,contact={k:getattr(world,k) for k in fields if hasattr(world,k)})
+
+
+def restore_controls(world,stored):
+    if not stored:
+        return
+    fit = dict(stored['fit'])
+    if set(fit)!=set(vars(world.fit)):
+        raise ValueError('incompatible garment fit controller')
+    if fit['last_reach'] is None:
+        fit['last_reach'] = float('-inf')
+    vars(world.fit).update(fit)
+    for k in ('viewer_quilt_grip','quilt_settled','articulation_observation',
+              'tool_sites','observed_tool_contact','fit_samples','renderer_fit_at'):
+        if k in stored['contact']:
+            setattr(world,k,stored['contact'][k])
 
 
 def elapsed_ms(start):
@@ -156,6 +183,7 @@ class Room(server.Resident):
             # must all agree before a destination can expose any receipts.
             w.s = s
             self.world = w
+            restore_controls(w,bundle.get('controls'))
             self.sequence = self.step_id = bundle['sequence']
             self.last_order = self.last_applied = bundle['lastOrder']
             self.restore_packet = bundle['physical']
@@ -246,6 +274,8 @@ class Room(server.Resident):
                     for key in ('time','pauseTime'):
                         if w.s.get(key) is not None:
                             w.s[key] += dt
+                    if w.fit.motion:
+                        w.fit.motion['start'] += dt
                     a = w.s.get('activity')
                     if a:
                         a['start'] += dt
@@ -284,13 +314,16 @@ class Room(server.Resident):
             if self.saving:
                 start = time.perf_counter()
                 phys = packet['physical']
-                if not phys or phys['format'] != 'room-physical/1':
+                if (not phys or phys['format'] != 'room-physical/1' or not phys.get('payload')
+                        or not phys.get('identity') or any(phys['identity'].get(key)!=self.current.get(key)
+                        for key in ('clock','roomRevision','physicalEpoch','actionId','portraitDigest',
+                                    'x','z','yaw','outfit','wardrobeFitScales','silk'))):
                     raise ValueError('missing physical history')
                 if self.silk and self.material.get('attemptedSteps',0):
                     accepted = (w.s.get('quiltSurface') or {}).get('materialClock')
                     if self.material != accepted:
                         raise ValueError('unacknowledged quilt')
-                snapshot = dict(format=FORMAT, state=w.s, physical=phys, sample=self.current,
+                snapshot = dict(format=FORMAT, state=w.s, physical=phys, sample=self.current, controls=controls(w),
                                 portrait=self.portrait, source=self.source, sequence=self.step_id,
                                 lastOrder=self.last_applied, outcomes=self.outcomes)
                 self.latest = pack(snapshot)
@@ -307,9 +340,10 @@ class Room(server.Resident):
         return dict(host_id=self.host, epoch=self.epoch, ready=self.ready and not self.error,
                     sequence=getattr(self,'sequence',0), physicalSequence=self.step_id,
                     clock=self.world.s['clock'] if self.world else 0,
-                    serverTime=time.time(), metrics=self.metrics, sensors=self.sensors,
+                    serverTime=time.time(), metrics=dict(self.metrics), sensors=dict(self.sensors),
                     device=self.device, materialClock=self.material, error=self.error,
                     busy=self.busy, parked=self.parked, frames=self.frame_id,
+                    queued=[dict(id=q['id'],order=q['order']) for q in self.commands] if self.parked else [],
                     resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss),
                     contact=self.telemetry, batch=self.batch, lastEvent=self.event_id)
 
@@ -368,6 +402,10 @@ class Handler(server.Handler):
                     rows = [e for e in r.events if e['sequence']>after]
                 return self.reply(200,dict(epoch=r.epoch,events=rows,
                                   gap=bool(rows and rows[0]['sequence']>after+1)))
+            if path == '/host/measurements' and verb == 'GET':
+                with r.world.lock:
+                    samples = dict(r.sensors)
+                return self.reply(200,dict(host=r.host,epoch=r.epoch,sensors=samples))
             if path == '/host/eye' and verb == 'POST':
                 return self.eye(r,self.data())
         if not admin:
@@ -457,8 +495,13 @@ class Handler(server.Handler):
                 raise ValueError('bad image')
             with w.lock:
                 c = r.camera_for(self.headers['X-Observer'])
-                if (meta.get('inputSequence') != c.input_sequence
+                if (self.headers['X-Room-Revision'] != w.s['roomRevision']
+                        or meta['renderFrame'] > r.step_id or meta.get('inputSequence') != c.input_sequence
                         or meta['renderFrame'] < getattr(c,'render_frame',0)):
+                    return self.reply(409)
+                previous = getattr(c,'metadata',None)
+                if previous and (meta['capturedAt']<previous['capturedAt'] or
+                        meta['renderFrame']<previous['renderFrame']):
                     return self.reply(409)
                 c.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                   self.headers.get('X-View',''),data,self.headers.get('X-Observer-Pose'),
@@ -466,8 +509,8 @@ class Handler(server.Handler):
                 r.frame_id += 1
                 c.render_frame = meta['renderFrame']
                 c.metadata = dict(meta,frameSequence=r.frame_id,physicalSequence=c.render_frame,
-                                  acceptedSteps=r.material.get('acceptedSteps'),
-                                  attemptedSteps=r.material.get('attemptedSteps'))
+                                  acceptedSteps=meta.get('acceptedSteps'),
+                                  attemptedSteps=meta.get('attemptedSteps'))
             return self.reply()
         if path == '/api/appearance' and verb == 'PUT':
             import appearance
@@ -479,7 +522,10 @@ class Handler(server.Handler):
                         r.sensors[name] = dict(sequence=r.step_id, bodyClock=d['clock'],
                             capturedAt=time.time(), pending=d.get('sampleScope')=='body-before-room',
                             actionId=d.get('actionId'),revision=d.get('revision'))
-                    r.event('body',sample=r.sensors['body'],appearance=w.appearance(time.time()))
+                    import articulation
+                    sample = w.appearance(time.time())
+                    sample['articulation'] = articulation.model_view(sample.get('articulation'))
+                    r.event('body',sample=r.sensors['body'],appearance=sample)
             return self.reply(200,dict(accepted=ok))
         if path == '/api/eye' and verb == 'PUT':
             data = self.body(1500000)
@@ -495,9 +541,9 @@ class Handler(server.Handler):
                     return self.reply(409)
                 r.eye, r.eye_at, r.eye_material = data,at,material
                 r.eye_revision = w.s['roomRevision']
-                r.sensors['eye'] = dict(sequence=seq,capturedAt=at,revision=r.eye_revision,
+                r.sensors['eye'] = execution_observations.header(r,dict(sequence=seq,capturedAt=at,revision=r.eye_revision,
                     bodyClock=material['bodyClock'],pending=material['pending'],
-                    actionId=(w.s.get('activity') or {}).get('id'),material=material)
+                    actionId=(w.s.get('activity') or {}).get('id'),material=material))
             return self.reply()
         if path == '/api/textile-session' and verb == 'POST' and r.mode == 'batch':
             # Reuse the actual verified catalog from the Mac. No session is
