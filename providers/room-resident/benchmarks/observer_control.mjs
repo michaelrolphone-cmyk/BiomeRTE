@@ -56,9 +56,22 @@ if(hash.has('presentation')){
   await event('published');
   send.publish({root},state,'fixture',true,undefined,{pending:true,poseAt:Date.now()/1000,poseClock:10});
   const ack=send.waitForPose().then(ok=>event(ok?'ack':'failed'));
-  if(hash.get('mode')==='awaited')await ack;
+  if(hash.get('mode')!=='unawaited')await ack;
   await event('entered');
-  const until=performance.now()+1800;
-  while(performance.now()<until){} // block only this browsing context
+  if(hash.get('mode')==='wardrobe'){
+    const {article}=await import('./wardrobe_article.mjs');
+    const {kit,prepare,accepted}=article(48,16);
+    const progress=(phase,serial)=>api('/api/physical-progress','POST',JSON.stringify({session,phase,serial}));
+    await progress('wardrobe',1);
+    for(let i=0;i<24;i++){
+      await kit.stepAsync(...prepare(),async()=>null);
+      accepted();
+      if(!i)await event('firstChecked');
+    }
+    await progress(null,2);
+  }else{
+    const until=performance.now()+1800;
+    while(performance.now()<until){} // block only this browsing context
+  }
   await event('exited');
 }

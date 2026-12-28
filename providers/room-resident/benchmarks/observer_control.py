@@ -30,7 +30,7 @@ CHROME = os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google
 clock = time.perf_counter
 
 
-def measure(folder, mode, script):
+def measure(folder, mode, script, concurrent=None):
     resident = server.Resident(folder/'data')
     resident.presentation_session = secrets.token_hex(16)
     events = {}
@@ -75,6 +75,7 @@ def measure(folder, mode, script):
 
     browser = None
     try:
+        if concurrent: concurrent.prepare(resident, httpd.server_address)
         observe()
         address = f'http://127.0.0.1:{httpd.server_port}/#mode={mode}&render={resident.keys["renderer"]}&session={resident.presentation_session}'
         browser = subprocess.Popen([CHROME, '--headless=new', '--enable-unsafe-swiftshader',
@@ -82,7 +83,12 @@ def measure(folder, mode, script):
             '--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows',
             '--user-data-dir='+str(folder/'chrome'),address], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wait_for('entered')
-        time.sleep(.1)
+        if concurrent:
+            wait_for('firstChecked')
+            concurrent.exercise()
+            assert 'exited' not in events
+        else:
+            time.sleep(.1)
         frames, poses, samples = set(), set(), []
         for change in (dict(yaw=.4),dict(pitch=.3),dict(zoom=1.25)):
             start = clock()
