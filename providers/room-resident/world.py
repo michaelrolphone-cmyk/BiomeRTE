@@ -842,7 +842,8 @@ class World:
     def persist(self):
         import resident_experience
         resident_experience.flush(self.db,self.s)
-        # Local append-only data collection is independent of action/learning.
+        # Local append-only motion episodes are independent of planning or
+        # model learning. A collector failure cannot gate a native action.
         import motion_dataset
         motion_dataset.collect_safely(self.db,self.s)
         self.db.execute('INSERT OR REPLACE INTO state VALUES(1,?)',(json.dumps(motor_catalog.state_for_storage(self.db,self.s),allow_nan=False),))
