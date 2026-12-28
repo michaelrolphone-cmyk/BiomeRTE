@@ -4,7 +4,7 @@ import articulation
 from copy import deepcopy
 import room_fabric,textiles
 
-def receive(world,packet,*,portrait_digest=None):
+def receive(world,packet,*,portrait_digest=None,prepared_wardrobe=None,verified_restore=None):
     """Called under the World lock and SQLite transaction; both owners or neither."""
     s=world.s;a=s.get('activity') or {}
     if not isinstance(packet,dict) or set(packet)-{'revision','physicalEpoch','actionId','quilt','workshop','wardrobeRecovery','wardrobeState','semanticBoundary'}:return False
@@ -15,7 +15,7 @@ def receive(world,packet,*,portrait_digest=None):
     if type(semantic) is not bool or semantic and (wardrobe is None or recovery is not None or q is None and shop is None):return False
     if wardrobe is not None and recovery is None and q is None and shop is None:
         import wardrobe_checkpoint
-        return wardrobe_checkpoint.store(world,wardrobe,portrait_digest)
+        return wardrobe_checkpoint.store(world,wardrobe,portrait_digest,**({} if prepared_wardrobe is None else {"prepared":prepared_wardrobe}))
     if recovery is not None:
         # This is explicit material reconstruction, never an accepted
         # trajectory interval or mutation of the saved room checkpoint.
@@ -23,7 +23,7 @@ def receive(world,packet,*,portrait_digest=None):
         restored=recovery.get('checkpointDigest');boundary=a.get('physicalFrame') or {};material=recovery.get('material')
         if restored:
             import wardrobe_checkpoint
-            saved=wardrobe_checkpoint.read(world,portrait_digest)
+            saved=wardrobe_checkpoint.read(world,portrait_digest) if verified_restore is None else verified_restore[1] if wardrobe_checkpoint.current_marker(world,portrait_digest)==verified_restore[0] else None
             if not saved or saved['sha256']!=restored or wardrobe is not None:return False
             if not a.get('physicalOrigin'):boundary=dict(elapsed=saved['frameElapsed'],clock=saved['frameClock'],pose=saved['pose'])
         if (not boundary or recovery.get('frameElapsed')!=boundary.get('elapsed') or recovery.get('frameClock')!=boundary.get('clock') or
@@ -42,7 +42,7 @@ def receive(world,packet,*,portrait_digest=None):
             'bodyError':error,'advancesResidentTime':False,**({'checkpointDigest':restored} if restored else {})}
         if wardrobe is not None:
             import wardrobe_checkpoint
-            if not wardrobe_checkpoint.store(world,wardrobe,portrait_digest):return False
+            if not wardrobe_checkpoint.store(world,wardrobe,portrait_digest,**({} if prepared_wardrobe is None else {"prepared":prepared_wardrobe})):return False
         s['_wardrobeRecovery']=mark
         return True
     if q is None and shop is None:return False
@@ -56,7 +56,7 @@ def receive(world,packet,*,portrait_digest=None):
         if wardrobe is not None:
             if not isinstance(wardrobe,dict):return False
             raw=wardrobe.get('blob')
-            if raw is not None and (not isinstance(raw,str) or hashlib.sha256(raw.encode()).hexdigest()!=wardrobe.get('sha256')):return False
+            if raw is not None and (not isinstance(raw,str) or (prepared_wardrobe is None and hashlib.sha256(raw.encode()).hexdigest()!=wardrobe.get('sha256'))):return False
             canonical=dict(packet,wardrobeState={**{k:v for k,v in wardrobe.items() if k!='packed'},'blob':None})
         digest=hashlib.sha256(json.dumps(canonical,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
     except (TypeError,ValueError,OverflowError):return False
@@ -75,7 +75,7 @@ def receive(world,packet,*,portrait_digest=None):
         if shop is not None and not textiles.receive(world,shop,checkpoint_only=not semantic):restore();return False
         if wardrobe is not None:
             import wardrobe_checkpoint
-            if not wardrobe_checkpoint.store(world,wardrobe,portrait_digest):restore();return False
+            if not wardrobe_checkpoint.store(world,wardrobe,portrait_digest,**({} if prepared_wardrobe is None else {"prepared":prepared_wardrobe})):restore();return False
         nextmark={**owner,'digest':digest}
         if all(mark.get(k)==v for k,v in owner.items()):
             for k in ('quiltSeq','shopSeq'):

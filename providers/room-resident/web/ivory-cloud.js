@@ -357,6 +357,7 @@ export function patternWear(sim){
       dense.fitAxes=axes[e.slot].slice();dense.anchored=false;
       restoreAdaptive(a,e.adaptive,installCheckpointMesh,copyLinks);
       copyLinks(a.m.links,e.links);installCheckpointMesh(a.m,e.physical);a.inv=constraints(a.m).inv;
+      if(e.world===null)a.world=null;
       if(e.world){
         worldSurfaces([a],e.world.lastMatrix,e.world.frame,()=>false);
         installCheckpointMesh(a.world.mesh,e.world.mesh);a.world.rejected=e.world.rejected;
@@ -374,8 +375,18 @@ export function patternWear(sim){
     // Re-read the exact working state before accepting custody; readback
     // compares topology, previous state, contact order, fine history and
     // adaptive binding, not just the displayed vertices.
-    if(!equalPhysicalValue(encodePhysicalValue(captureDurable()),encodePhysicalValue(row)))
-      throw RangeError('Durable wardrobe readback differs');
+    const actual=encodePhysicalValue(captureDurable()),expected=encodePhysicalValue(row);
+    if(!equalPhysicalValue(actual,expected)){
+      const diff=(a,b,path='pattern')=>{
+        if(Object.is(a,b))return null;
+        if(!a||!b||typeof a!=='object'||typeof b!=='object')return path;
+        for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+          if(!Object.hasOwn(a,k)||!Object.hasOwn(b,k))return path+'.'+k;
+          const d=diff(a[k],b[k],path+'.'+k);if(d)return d;
+        }return null;
+      };
+      throw RangeError('Durable wardrobe readback differs at '+diff(actual,expected));
+    }
   }
   const api={restore,release,get articles(){return built?.articles??[];},get checkpointRevision(){return checkpointRevision;},captureDurable,
     reject(error){

@@ -51,3 +51,24 @@ class DurableWardrobe(unittest.TestCase):
             bad=copy.deepcopy(row);bad['frame']['elapsed']=.01
             self.assertFalse(wc.store(w,bad,'model'));self.assertEqual(w.s,old)
             w.db.close()
+    def test_offlock_prepare_and_decode_do_not_grant_stale_authority(self):
+        with tempfile.TemporaryDirectory() as t,patch('world.sample',side_effect=lambda s,at:s):
+            w,pose=self.fixture(Path(t)/'s.db');row=self.row(w,pose)
+            prepared=wc.prepare(row);self.assertTrue(prepared)
+            self.assertFalse(wc.prepare({'blob':'wrong','sha256':'missing'}))
+            self.assertFalse(wc.store(w,copy.deepcopy(row),'model',prepared=prepared))
+            w.s['physicalEpoch']='new';self.assertFalse(wc.store(w,row,'model',prepared=prepared))
+            w.s['physicalEpoch']='e';self.assertTrue(wc.store(w,row,'model',prepared=prepared))
+            held=wc.load_current(w,'model');decoded=wc.decode_current(held)
+            self.assertEqual(decoded['sha256'],row['sha256'])
+            self.assertEqual(wc.current_marker(w,'model'),held[0])
+            w.s['wardrobeFitScales']={'other':1.1}
+            self.assertIsNone(wc.current_marker(w,'model'))
+            self.assertEqual(wc.decode_current(held)['sha256'],row['sha256'])
+            w.s['wardrobeFitScales']={};w.s['physicalEpoch']='new'
+            recovery=dict(frameElapsed=.125,frameClock=10.,pose=pose,patternVersion='pattern',checkpointDigest=decoded['sha256'],
+                          material=dict(checked=True,unresolvedJ=0,reconstructionIntervalS=0))
+            packet=dict(revision='r',physicalEpoch='new',actionId='a',wardrobeRecovery=recovery)
+            self.assertTrue(mc.receive(w,packet,portrait_digest='model',verified_restore=(held[0],decoded)))
+            w.s['wardrobeFitScales']={'other':1.1};self.assertFalse(mc.receive(w,packet,portrait_digest='model',verified_restore=(held[0],decoded)))
+            w.db.close()
