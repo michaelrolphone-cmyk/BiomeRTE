@@ -6,14 +6,30 @@ No browser-supplied executable, device selector, lease or physical
 callback is authorized by this service.
 """
 from __future__ import annotations
-import json,pathlib,re,sys,threading,uuid
+import json,pathlib,re,sys,threading,uuid,time
 from textile_session import SessionUnavailable,Channel,Coordinator,wire,digest
 
 
+def physical_preference(data, update=None):
+    """An explicit owner selection, independent of all media/rental targets."""
+    path=pathlib.Path(data)/"textile-device-mode.json"
+    if update is not None:
+        if type(update) is not dict or set(update)!={"mode"} or update["mode"] not in ("automatic","qualified"):
+            raise ValueError("Unknown physical device preference")
+        from vast_compute import atomic_json
+        atomic_json(path,dict(mode=update["mode"]))
+        return update["mode"]
+    try:
+        mode=json.loads(path.read_text())["mode"]
+        return mode if mode in ("automatic","qualified") else "automatic"
+    except (OSError,ValueError,KeyError,TypeError):return "automatic"
+
+
 class LocalPhysicalSessions:
-    def __init__(self, opener, *, memory_bytes=None):
+    def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True):
         self.opener=opener
         self.memory_bytes=memory_bytes
+        self.enabled=enabled;self.latest=None
         self.lock=threading.RLock()
         self.session=self.key=None
         self.closed=False
@@ -23,6 +39,9 @@ class LocalPhysicalSessions:
         if memory is None:memory=getattr(self.opener,'memory_bytes',None)
         if type(memory) is not int or memory<=0:raise SessionUnavailable('Exact colocated memory reservation unavailable')
         return memory//4
+
+    def observed(self,mode,reason=None,numerical=None):
+        self.latest=dict(mode=mode,observedAt=time.time(),reason=reason,numerical=numerical)
 
     def _close(self):
         if self.session:self.session.close()
@@ -46,6 +65,7 @@ class LocalPhysicalSessions:
                     return {"mode":"closed"}
                 if not valid(q):raise SessionUnavailable("Physical owner superseded")
                 if kind=="local-physical-propose":
+                    if not self.enabled():raise SessionUnavailable("Explicit qualified device mode is not selected")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
                             raise ValueError("Invalid colocated physical asset")
@@ -63,18 +83,22 @@ class LocalPhysicalSessions:
                     if (proof.get("scope")!="worker-provisional-candidate" or proof.get("device") not in ("cuda","metal")
                             or not full or proof.get("fallbacks")!=0 or proof.get("faults")!=0):
                         self._close()
+                        self.observed("cpu-fallback","Complete qualified device candidate unavailable")
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
+                    self.observed("candidate",numerical=proof)
                     return {"mode":"local-physical-candidate","session":key,"receipt":r,"checkpoint":result["checkpoint"]}
                 if kind=="local-physical-finish":
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
                     if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff")
+                    self.observed("device-accepted" if result["accepted"] else "candidate-rejected",numerical=result.get("numerical"))
                     return {"mode":"local-physical-finished","session":key,**result}
                 raise ValueError("Unknown colocated physical operation")
             except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
                 self._close()
+                self.observed("cpu-fallback",str(e)[:240])
                 return {"mode":"local","reason":str(e)[:240]}
 
 def cuda_opener(config):

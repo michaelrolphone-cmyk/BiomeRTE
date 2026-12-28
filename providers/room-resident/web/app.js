@@ -46,10 +46,20 @@ async function api(path,opts={}){
 const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
-const localPhysical=source&&!presentation&&hash.get('physics')==='qualified'?new LocalPhysicalDriver(
+const localPhysical=source&&!presentation?new LocalPhysicalDriver(
   q=>api('/api/textile-local-physical',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.localPhysical=receipt}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+if(!source){
+ const control=$('#physics-device-mode'),notice=$('#physics-device-status');
+ if(control)control.addEventListener('change',async()=>{
+   control.disabled=true;notice.textContent='Saving physical compute preference…';
+   try{const r=await api('/api/physics-device',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:control.value})}).then(r=>r.json());control.value=r.mode;notice.textContent='Saved; applies at the next physical boundary.';}
+   catch(error){notice.textContent='Preference not saved: '+error.message;}
+   finally{control.disabled=false;}
+ });
+}
+
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
   const button=$('#view-capture'),status=$('#view-capture-status');
@@ -1311,6 +1321,12 @@ function info(){
   $('#time').textContent=stamp(Date.now()/1000);
   $('#pause').textContent=s.paused?'Return control':'Take control';
   modelPriority?.render(s.brain?.modelWorkPriority);
+  const physicalSelect=$('#physics-device-mode'),physicalStatus=$('#physics-device-status');
+  if(physicalSelect&&!physicalSelect.disabled){
+    physicalSelect.value=s.physicsDevice?.mode??'automatic';
+    const latest=s.physicsDevice?.latest;
+    physicalStatus.textContent=physicalSelect.value==='automatic'?'Existing automatic placement':!latest?'Qualified GPU selected; waiting for actual physical candidate':latest.mode==='device-accepted'?'Last qualified GPU candidate accepted':latest.mode==='cpu-fallback'?'Mac/host CPU fallback: '+(latest.reason??'not available'):latest.mode==='candidate-rejected'?'Candidate rejected by original physical checks; previous accepted state retained':'Native numerical candidate pending independent physical acceptance';
+  }
   renderSleep(s.sleep);
   $('#action').textContent=s.paused?'Manual control':s.sleep?.asleep?'Asleep':s.action==='style_room'?'Adjusting the room':s.actionId?human(s.action)+(s.target?' · '+s.target:''):s.brain.status==='thinking'?'Thinking':human(s.posture);
   $('#detail').textContent=s.grip?(s.grip.contact?'Holding ':'Reaching for ')+(s.objectNames?.[s.grip.id]||s.grip.id):s.phoneHeld?'Phone in hand':s.ringLight?.mounted?'Phone on ring light':s.objects?.phone?'Phone set down':'Phone on vanity';
@@ -2016,7 +2032,7 @@ async function mount(){
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene);
-  if(localPhysical)body.setLocalPhysicalDriver(localPhysical);
+
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -2155,6 +2171,8 @@ async function mount(){
   }
   async function solve(){
     const begin=performance.now(),coldRoom=!drawn;
+    const physicalDriver=localPhysical&&(hash.get('physics')==='qualified'||!hosted&&s.physicsDevice?.mode==='qualified')?localPhysical:null;
+    body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)localPhysical?.invalidate();
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
@@ -2228,7 +2246,7 @@ async function mount(){
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
-      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(localPhysical||remoteTextiles)&&s.silk?{driver:localPhysical?null:remoteTextiles,localDriver:localPhysical,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
+      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(physicalDriver||remoteTextiles)&&s.silk?{driver:physicalDriver?null:remoteTextiles,localDriver:physicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
         room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();

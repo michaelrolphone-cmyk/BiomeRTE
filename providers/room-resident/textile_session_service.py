@@ -8,14 +8,15 @@ import json,os,pathlib,threading,time,zlib
 import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
-from textile_local_service import LocalPhysicalSessions
+from textile_local_service import LocalPhysicalSessions,physical_preference
 class TextileSessions:
     def __init__(self,data,source,*,gpu_idle=lambda:False):
         self.gpu_idle=gpu_idle
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
-        self.session=None;self.key=None;self.placement=None;self.closed=False;self.batch_receipt=None
-        self.physical=LocalPhysicalSessions(lambda asset,frame:self._placement().open_local_physical(asset,frame),
-                                            memory_bytes=lambda:self._placement().local_physical_memory())
+        self.session=None;self.key=None;self.placement=None;self.local_placement=None;self.closed=False;self.batch_receipt=None
+        self.physical=LocalPhysicalSessions(lambda asset,frame:self._local_placement().open_local_physical(asset,frame),
+                                            memory_bytes=lambda:self._local_placement().local_physical_memory(),
+                                            enabled=lambda:physical_preference(self.data)=="qualified")
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None
@@ -40,6 +41,18 @@ class TextileSessions:
             self.placement.gpu_idle=self.gpu_idle
             self.release_mtime=(catalog/"release.json").stat().st_mtime
         return self.placement
+    def _local_placement(self):
+        # A separately qualified local GPU bundle must not replace the
+        # currently selected WAN catalog or trigger a rental.
+        catalog=self.data/"vast-compute"/"textile-local-device-runtime"
+        path=catalog/"release.json"
+        stamp=path.stat().st_mtime_ns
+        if self.local_placement is None or getattr(self,"local_release_stamp",None)!=stamp:
+            release=json.loads(path.read_text())
+            self.local_placement=Placement(None,self.source,catalog,memory_bytes=release["memory_bytes"],pids=release["pids"],timeout=None)
+            self.local_placement.gpu_idle=self.gpu_idle
+            self.local_release_stamp=stamp
+        return self.local_placement
     def call(self,q,valid):
         if isinstance(q.get("kind"),str) and q["kind"].startswith("local-physical-"):
             return {"mode":"local","reason":"Colocated physical input requires the local-only route"}

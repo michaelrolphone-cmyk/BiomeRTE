@@ -42,20 +42,20 @@ class Placement:
         return Channel([node,str(self.source/"textile_session_worker.mjs")],memory_bytes=self.memory,timeout=self.timeout)
     def local_physical_memory(self):
         if not self.exact or not self._matches():raise SessionUnavailable("Active numerical source differs")
-        spec=metal.eligible(self.manifest,self.memory,metal.machine_name())
+        spec=metal.eligible(self.manifest,self.memory,metal.machine_name(),explicit=True)
         if not spec or spec.get("protocol")!="variational-v2":raise SessionUnavailable("No qualified local numerical device")
         return self.memory-(spec.get("host_reserve_bytes") or 0)
 
     def open_local_physical(self,asset,body_frame):
         """Explicit colocated GPU candidate; never selects or contacts a rental."""
         if not self.exact or not self._matches():raise SessionUnavailable("Active numerical source differs")
-        spec=metal.eligible(self.manifest,self.memory,metal.machine_name())
+        spec=metal.eligible(self.manifest,self.memory,metal.machine_name(),explicit=True)
         if (not spec or spec.get("protocol")!="variational-v2" or
-                spec["qualification"]["asset_sha256"]!=sha(wire(asset)) or not self.gpu_idle()):
+                not self.gpu_idle()):
             raise SessionUnavailable("No exact qualified colocated device for this physical asset")
         def local(epoch):
             return metal.MetalChannel(self.source,self.catalog,spec,self.gpu_idle,
-                memory_bytes=self.memory,timeout=None,physical_local=True)
+                memory_bytes=self.memory,timeout=None,physical_local=True,physical_asset=sha(wire(asset)))
         return Coordinator(asset,self.kernel,local,body_frame=body_frame,checkpoint_frames=self.release["checkpoint_frames"])
 
     def _stage_cuda(self,host,argv):

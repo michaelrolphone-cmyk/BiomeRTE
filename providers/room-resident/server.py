@@ -1107,6 +1107,10 @@ class Handler(BaseHTTPRequestHandler):
             except SparseUnavailable:
                 return self.reply(503,{'error':'native sparse contact unavailable'})
             return self.reply(200,result,'application/octet-stream')
+        if role=='owner' and p=='/api/physics-device' and verb in ('GET','POST'):
+            from textile_local_service import physical_preference
+            mode=physical_preference(service.data,self.data() if verb=='POST' else None)
+            return self.reply(200,dict(mode=mode))
         if p in ('/api/textile-session','/api/textile-local-physical'):
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             from textile_session_service import TextileSessions
@@ -1128,9 +1132,14 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/textile-local-physical':
                 physical=service.textile_sessions.physical
                 try:limit=physical.payload_limit()
-                except (OSError,ValueError,RuntimeError) as e:return self.reply(503,dict(mode='local',reason=str(e)))
+                except (OSError,ValueError,RuntimeError) as e:
+                    physical.observed('cpu-fallback',str(e))
+                    return self.reply(200,dict(mode='local',reason=str(e)))
                 packet=self.data(limit,renderer_gzip=True)
-                return self.reply(200,physical.call(packet,valid))
+                if getattr(service,"renderer_progress",None):
+                    with service.renderer_progress.request():result=physical.call(packet,valid)
+                else:result=physical.call(packet,valid)
+                return self.reply(200,result)
             packet=self.data(32*1024*1024,renderer_gzip=True)
             return self.reply(200,service.textile_sessions.call(packet,valid))
         if p=='/api/textiles':
@@ -1325,6 +1334,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
                 state=w.snapshot(now)
+                from textile_local_service import physical_preference
+                state['physicsDevice']=dict(mode=physical_preference(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None))
                 if role=='renderer':
                     with w.lock:
                         demand=service.render_demand()

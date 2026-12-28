@@ -24,7 +24,7 @@ def positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def eligible(manifest, memory, machine):
+def eligible(manifest, memory, machine, *, explicit=False):
     """The qualification is bound to the exact code closure and host model."""
     try:
         device = manifest["metal"]
@@ -50,7 +50,19 @@ def eligible(manifest, memory, machine):
             return None
         if not all(positive(q[k]) for k in ("metal_wall_ms", "cpu_wall_ms", "accepted_seconds")):
             return None
+        if device.get("manual_only") and not explicit:return None
         if variational:
+            # The explicit same-host trial accepts exactly the original
+            # CPU reference's measured signed contact residual, without
+            # requiring artificial absolute zero where the actual CPU
+            # endpoint has the same residual. Auto remains unchanged.
+            signed=q.get("signed_deficits")
+            same_reference=(explicit and device.get("manual_only") is True and
+                            type(signed) is int and signed>=0 and signed==q.get("reference_signed_deficits") and
+                            type(q.get("signed_deficit_max_m")) in (int,float) and
+                            math.isfinite(q["signed_deficit_max_m"]) and q["signed_deficit_max_m"]>=0 and
+                            q["signed_deficit_max_m"]==q.get("reference_signed_deficit_max_m"))
+            if not (type(signed) is int and signed==0 or same_reference):return None
             # A full common numerical interval is distinct from the earlier
             # candidate-only qualification and partial Metal shell receipt.
             required=("textile_session_worker.mjs","web/textile_device_solver.js","web/textile_shell.js","web/textile_physics.js","web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js","web/textile_kinematic_surface.js","web/textile_occupancy.js",
@@ -63,7 +75,7 @@ def eligible(manifest, memory, machine):
                     type(q["metal_full_intervals"]) is not int or q["metal_full_intervals"]<=0 or
                     type(q["verified_intervals"]) is not int or q["verified_intervals"]!=q["metal_full_intervals"] or
                     type(q["reference_seconds"]) not in (int,float) or q["reference_seconds"]!=q["accepted_seconds"] or
-                    not all(type(q[k]) is int and q[k]==0 for k in ("signed_deficits","swept_failures","dense_mismatches","material_address_mismatches","tactile_mismatches")) or
+                    not all(type(q[k]) is int and q[k]==0 for k in ("swept_failures","dense_mismatches","material_address_mismatches","tactile_mismatches")) or
                     type(device["host_reserve_bytes"]) is not int or
                     type(q["rss_bytes"]) is not int or
                     not 0<q["rss_bytes"]<=device["host_reserve_bytes"]<memory or
@@ -102,7 +114,7 @@ def local_preferred(spec, rental):
 
 class MetalChannel(Channel):
     """No SSH or rental lease. The worker still uses ordinary batch custody."""
-    def __init__(self, source, catalog, spec, idle, *, memory_bytes, timeout, physical_local=False):
+    def __init__(self, source, catalog, spec, idle, *, memory_bytes, timeout, physical_local=False, physical_asset=None):
         self.idle = idle
         self.reserve=spec.get("host_reserve_bytes")
         self.stopped = threading.Event()
@@ -127,8 +139,9 @@ class MetalChannel(Channel):
             if variational:
                 device_env.update(TEXTILE_GPU_PROTOCOL="variational-v2",TEXTILE_GPU_ASSET=spec["qualification"]["asset_sha256"])
             if physical_local:
-                if not variational:raise SessionUnavailable("Full native local physical solver required")
+                if not variational or not isinstance(physical_asset,str) or not re.fullmatch("[a-f0-9]{64}",physical_asset):raise SessionUnavailable("Full native local physical solver required")
                 device_env["TEXTILE_PHYSICAL_LOCAL"]="1"
+                device_env["TEXTILE_GPU_ASSET"]=physical_asset
             super().__init__([node, str(Path(source)/"textile_session_worker.mjs")],
                 memory_bytes=memory_bytes-(self.reserve or 0), timeout=timeout, pass_fds=fds,device_env=device_env)
         except BaseException:

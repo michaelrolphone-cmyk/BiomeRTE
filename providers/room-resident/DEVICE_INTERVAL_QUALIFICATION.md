@@ -664,3 +664,37 @@ and match the CPU's geometry and measured contact/energy. Rejected
 ownership remains independent and draws no accepted physical state.
 Ten focused Python tests and actual existing M2 outer regression
 also pass with zero faults/fallbacks. Exact report updated.
+
+### Explicit same-host qualified device trial
+
+The owner's existing automatic placement remains the default. Style/Fit
+offers a separately persisted physics-device trial, independent from
+image/LoRA/rental settings. It never starts/rents a provider, and a
+long in-flight physical trial retains its current owner and endpoint;
+the next physical boundary sees the new preference. Only the trusted
+local renderer route can ask for numerical candidates. The exact
+verified same-host device source/binary and primary/resource guard
+still control actual admission. A trusted host binds each dynamic
+geometry asset's actual SHA at session admission, rather than
+incorrectly demanding the initial benchmark asset hash for every
+future pose. The ordinary automatic qualification/asset policy and WAN
+batch protocol stay unchanged; a separate local-only catalog contains
+the device trial, not the active rental catalog. Actual device receipts,
+candidate rejection and CPU fallback are distinct owner status.
+
+A real existing MetalChannel (not the unguarded native benchmark
+harness) admitted the dynamic neutral signed moving skin asset and
+completed one genuine rejection/rollback and one actual full Metal
+interval with original endpoint custody. Exact positions and previous
+positions, history difference 1.059e-22, same contact nodes and force,
+raw body/self/between crossings0, both CPU and Metal have exactly two
+positive signed thickness witnesses with identical max11.553760119nm;
+cloth deficits0 both. As the original reference has those exact same
+residuals, the explicit-only qualification admits parity without an
+invented absolute-zero barrier; existing automatic strict policy is
+unchanged. Actual elapsed775.2ms vs CPU21.4ms, measured helper RSS
+26,951,680 bytes during this neutral fixture,512MiB native allocation
+reservation and1GiB host reserve,4GiB existing total allocation. No
+fault/fallback, all helpers retired. This is not a performance claim
+or general guarantee against every physical failure. Verified original
+native callbacks and CPU fallback remain the authority.

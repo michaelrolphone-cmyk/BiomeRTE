@@ -255,7 +255,7 @@ def run(cfg):
     if spec and not gpu_idle(spec):spec=None
     if local_physical:
         check(spec and spec.get("protocol")==SOLVER_PROTOCOL and
-              spec["qualification"]["asset_sha256"]==cfg.get("asset_sha256"),
+              isinstance(cfg.get("asset_sha256"),str) and re.fullmatch(r"[a-f0-9]{64}",cfg["asset_sha256"]),
               "Exact qualified colocated GPU unavailable")
     def enter_with_address(address):
         os.nice(19)
@@ -319,6 +319,7 @@ def run(cfg):
             if local_physical:
                 check(gpu is not None,"Colocated GPU admission unavailable")
                 env["TEXTILE_PHYSICAL_LOCAL"]="1"
+                env["TEXTILE_GPU_ASSET"]=cfg["asset_sha256"]
             check(time.time()<float(cfg["deadline"]),"Rental expired during placement")
             # The permission model is a seat belt for this fixed audited
             # source, not a sandbox for untrusted JS. No caller code is accepted.
