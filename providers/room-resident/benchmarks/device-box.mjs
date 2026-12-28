@@ -53,8 +53,8 @@ function run(backend,kind){
      const delta=k=>backend.stats[k]-before[k];
      assert.equal(delta('faults'),0);
      assert.equal(delta('fallbacks'),+expectedFallback,kind+' fallback');
-     assert.equal(delta(backend.stats.device==='cuda'?'deviceIntervals':'portableIntervals'),+!expectedFallback,kind+' native acceptance');
-     attempts.push({cuda:delta('deviceIntervals'),portable:delta('portableIntervals'),cpu:delta('fallbacks')});
+     assert.equal(delta(backend.stats.device==='cuda'?'deviceIntervals':backend.stats.device==='metal'?'metalShellIntervals':'portableIntervals'),+!expectedFallback,kind+' native acceptance');
+     attempts.push({cuda:delta('deviceIntervals'),portable:delta('portableIntervals'),metal:backend.stats.device==='metal'?delta('metalShellIntervals'):0,cpu:delta('fallbacks')});
    }
    snapshots.push(row);return row;
  }
@@ -70,7 +70,7 @@ function run(backend,kind){
 }
 const device=process.argv.includes('--reference')?null:await variationalDevice();
 if(!process.argv.includes('--reference')){
- assert.ok(['portable','cuda'].includes(process.env.TEXTILE_GPU_DEVICE));
+ assert.ok(['portable','cuda','metal'].includes(process.env.TEXTILE_GPU_DEVICE));
  assert.equal(device?.stats.device,process.env.TEXTILE_GPU_DEVICE);
 }
 const cases=[];

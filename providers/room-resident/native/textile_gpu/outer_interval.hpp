@@ -5,9 +5,9 @@
 // unresolved work residual is NOT a successful native outer proposal.
 struct NativeOuterReceipt {
  U magic,accepted,substeps,retries,iterationRetries,maxSweeps,trials,sweeps;
- double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;
+ double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;U metalDescents,reserved;
 };
-static_assert(sizeof(NativeOuterReceipt)==88);
+static_assert(sizeof(NativeOuterReceipt)==96);
 struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
 struct OuterMemory {};struct OuterSkinOrdering {};struct OuterFineHistory {};
@@ -40,7 +40,7 @@ struct NativeOuter {
      auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.moveDriven(from,to,coupled->joinedP.data);
      x=coupled->stepPrepared(r);
    }else{d=w.moveDriven(from,to);x.push_back(w.stepPrepared(r));}
-   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++)item(i).keepOuterEnvelope();
+   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved;item(i).keepOuterEnvelope();}
    if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
    double capWork=0,kinematicWork=0,end=0;
    for(U i=0;i<count();i++){

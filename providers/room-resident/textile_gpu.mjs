@@ -173,13 +173,13 @@ export async function variationalDevice(env=process.env){
  if(env.TEXTILE_GPU_PROTOCOL!=='variational-v2'||endianness()!=='LE')return null;
  const reader=Number(env.TEXTILE_GPU_READ_FD),writer=Number(env.TEXTILE_GPU_WRITE_FD);
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
- if(![0,2].includes(device)||device===0&&env.TEXTILE_GPU_POLICY!=='benchmark'||
+ if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
  const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,fineHistoryPacket}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
-   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,
+   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalDescents:0,partialDevice:'shell+links+self/capsule/skin/cross+box/floor-contact'}:{}),
    faults:0,checkpointRebases:0,provisionalSubsteps:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
  let active=null,pending=null,disabled=false;
  const contexts=new Map();let selected=null,nextContext=1,frameMeshes=null;
@@ -233,7 +233,7 @@ export async function variationalDevice(env=process.env){
      commit=!!commit&&!!active&&matchesPending(pending);
      send(command(commit?3:4));
      if(commit){
-       active.last=pending;stats[device===2?'deviceIntervals':'portableIntervals']++;
+       active.last=pending;stats[device===2?'deviceIntervals':device===1?'metalShellIntervals':'portableIntervals']++;
      }else stats.rollbacks++;
    }catch(e){disable(e);}
    pending=null;
@@ -394,7 +394,7 @@ export async function variationalDevice(env=process.env){
      for(let i=0;i<links.length;i++)if(values[i+1]>(links[i].h.capacityN??Infinity)*dt*dt)
        throw Error('Unphysical grip reaction');
      stats.peakBufferBytes=Math.max(stats.peakBufferBytes,values[0]);
-     stats.linkCount+=links.length;if(countTime)stats.kernelMs+=r.deviceMs;
+     stats.linkCount+=links.length;if(countTime)stats.kernelMs+=r.deviceMs;if(device===1&&countTime)stats.metalDescents+=r.metalDescents??0;
      const boxForces=boxes.map(({id},j)=>{
        const force=new Float64Array(n);
        for(let i=0;i<n;i++){
@@ -507,11 +507,12 @@ export async function variationalDevice(env=process.env){
        [...source.origin.toArray(),...source.goal.toArray()].forEach((v,k)=>targets.writeDoubleLE(v,at+8+8*k));
      }
      send(targets);
-     const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=receive(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
+     if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){
@@ -617,11 +618,12 @@ export async function variationalDevice(env=process.env){
        const rows=Buffer.alloc(8+4*ids.length);rows.writeUInt32LE(+!!(skin&&skin.body.p.some((v,k)=>!v.equals(skin.body.prev[k]))));rows.writeUInt32LE(ids.length,4);
        ids.forEach((j,k)=>rows.writeUInt32LE(j,8+4*k));send(rows);
      }
-     const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=receive(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native coupled outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
+     if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      stats.coupledAttempts=(stats.coupledAttempts??0)+report.trials;
      active.checkpoints?.clear();stats.linkCount+=report.trials*links.length;

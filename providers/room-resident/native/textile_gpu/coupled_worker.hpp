@@ -37,6 +37,8 @@ struct CoupledWorker {
    Reply r{MAGIC,0,
 #ifdef __CUDACC__
      2,
+#elif defined(BIOME_METAL)
+     1,
 #else
      0,
 #endif
@@ -76,6 +78,9 @@ struct CoupledWorker {
  std::vector<Reply> stepPrepared(Header h){
    require(!pending,"Pending coupled candidate");
    auto started=std::chrono::steady_clock::now();std::vector<Scene> scenes;
+#ifdef BIOME_METAL
+   double metalStart=metalRuntime().elapsed;
+#endif
    U count=U(pieces.size());
    for(auto& r:headers){r.dt=h.dt;r.passes=h.passes;}
 #ifdef __CUDACC__
@@ -110,6 +115,8 @@ struct CoupledWorker {
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2)};
 #ifdef __CUDACC__
        kCross<<<1,1,0,stream>>>(c,i<=j);
+#elif defined(BIOME_METAL)
+       metalRuntime().cross(c,i<=j);
 #else
        orderedCross(c,i<=j);
 #endif
@@ -121,7 +128,11 @@ struct CoupledWorker {
 #ifdef __CUDACC__
    check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
+   #ifdef BIOME_METAL
+   double ms=metalRuntime().elapsed-metalStart;
+#else
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+#endif
 #endif
    double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
    std::vector<Reply> rows;bool failure=false;

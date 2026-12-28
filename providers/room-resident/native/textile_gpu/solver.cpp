@@ -671,12 +671,17 @@ __global__ void kDescent(Scene s){
  }
 }
 #endif
+#ifdef BIOME_METAL
+#include "metal_runtime.hpp"
+#endif
 template<class T> struct Buffer {
  T* data=nullptr;size_t n=0;
  ~Buffer(){release();}
  void release(){
 #ifdef __CUDACC__
  if(data)cudaFree(data);
+#elif defined(BIOME_METAL)
+ if(data)metalRuntime().release(data);
 #else
  delete[] data;
 #endif
@@ -687,6 +692,8 @@ template<class T> struct Buffer {
  n=count;usedBytes+=n*sizeof(T);
 #ifdef __CUDACC__
  check(cudaMalloc(reinterpret_cast<void**>(&data),n*sizeof(T)));
+#elif defined(BIOME_METAL)
+ data=static_cast<T*>(metalRuntime().allocate(n*sizeof(T)));
 #else
  data=new T[n];
 #endif
@@ -744,7 +751,7 @@ struct Worker {
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
  Buffer<Vec> p,prev,acceptedP,acceptedPrev,predicted,old,direction;
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
- Header init{};bool ready=false,pending=false,legacy=false;double prior=0;
+ Header init{};bool ready=false,pending=false,legacy=false;double prior=0;U metalDescents=0;
  Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;
  Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder,neighborOffsets,neighbors;
  Buffer<Vec> materialReference;Buffer<double> materialUV;bool materialCharts=true,initialForm=false;
@@ -801,6 +808,8 @@ struct Worker {
    CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt,outerAdmission?admittedCapsules.data:nullptr};
 #ifdef __CUDACC__
    kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);kCapsules<<<1,1,0,stream>>>(s);
+#elif defined(BIOME_METAL)
+   metalRuntime().capsules(s);
 #else
    for(U i=0;i<s.n;i++)capsulePointBounds(s,i);projectKinematicCapsules(s);
 #endif
@@ -910,6 +919,8 @@ Buffer<KinematicStats> skinStats;
      for(int d=int(maxDepth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    };
    refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;kSkin<<<1,1,0,stream>>>(s);
+#elif defined(BIOME_METAL)
+   metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;metalRuntime().skin(s);
 #else
    auto refit=[](ContactScene c){
      for(U i=0;i<c.n;i++)pointBounds(c,i);
@@ -1187,6 +1198,8 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
    kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
    for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
+#elif defined(BIOME_METAL)
+   metalRuntime().refit(c,depth);
 #else
    for(U i=0;i<c.n;i++)pointBounds(c,i);
    for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
@@ -1204,6 +1217,8 @@ Buffer<KinematicStats> skinStats;
      kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kPrefix<<<1,1,0,stream>>>(w);kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kLayers<<<1,1,0,stream>>>(c,w);
      void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
    }else kOrderedSelf<<<1,1,0,stream>>>(c);
+#elif defined(BIOME_METAL)
+   metalRuntime().self(c);
 #else
    if(capacity){
      bool potential=false;
@@ -1230,6 +1245,8 @@ Buffer<KinematicStats> skinStats;
    return {MAGIC,0,
 #ifdef __CUDACC__
  2,
+#elif defined(BIOME_METAL)
+ 1,
 #else
  0,
 #endif
@@ -1256,7 +1273,7 @@ Buffer<KinematicStats> skinStats;
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h){
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
-   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
+   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();metalDescents=0;
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
    if(occupancyCount){
      s.occupancy=occupancyGrids.data;s.occupancyRoots=occupancyRoots.data;s.occupancyCount=occupancyCount;
@@ -1272,6 +1289,8 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
 #define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128,0,stream>>>(s)
    LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
+#elif defined(BIOME_METAL)
+   metalRuntime().predict(s);
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
 #endif
@@ -1357,6 +1376,9 @@ Buffer<KinematicStats> skinStats;
 #endif
      return;
    }
+#ifdef BIOME_METAL
+   if(!s.occupancyCount){metalRuntime().descend(s);metalDescents++;return;}
+#endif
 #ifdef __CUDACC__
    if(descentBlocks){
      void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
@@ -1372,6 +1394,8 @@ Buffer<KinematicStats> skinStats;
  void projectAttachments(Scene s){
 #ifdef __CUDACC__
    if(links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
+#elif defined(BIOME_METAL)
+   metalRuntime().links(s,links.data,U(links.n),sampleTable());
 #else
    projectLinks(s,links.data,U(links.n),sampleTable());
 #endif
@@ -1383,6 +1407,10 @@ Buffer<KinematicStats> skinStats;
    if(rigidProtocol){if(rigid.count)kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
    else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
+#elif defined(BIOME_METAL)
+   if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
+   else metalRuntime().boxes(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
+   metalRuntime().floor(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #else
    if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
    else if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
@@ -1406,8 +1434,18 @@ Buffer<KinematicStats> skinStats;
 #undef LAUNCH
 #else
    if(integrated)fine.evolve(s);
+#ifdef BIOME_METAL
+   if(integrated)metalRuntime().supportFinish(s,support.data);
+#else
    if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
-   if(!s.control->failure){for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);}
+#endif
+   if(!s.control->failure){
+#ifdef BIOME_METAL
+     metalRuntime().history(s);
+#else
+     for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);
+#endif
+   }
 #endif
  }
  Reply receipt(Header h,double wall,double kernel){
@@ -1416,10 +1454,12 @@ Buffer<KinematicStats> skinStats;
    return {MAGIC,c.failure,
 #ifdef __CUDACC__
  2,
+#elif defined(BIOME_METAL)
+ 1,
 #else
  0,
 #endif
- init.n,init.f,c.accepted,c.tries,0,c.newEnergy,c.tension,wall,kernel};
+ init.n,init.f,c.accepted,c.tries,metalDescents,c.newEnergy,c.tension,wall,kernel};
  }
  Reply step(Header h){
    if(isIntegrated(h))prepareConstraints(h);return stepPrepared(h);
@@ -1427,6 +1467,9 @@ Buffer<KinematicStats> skinStats;
  Reply stepPrepared(Header h){
    const bool integrated=isIntegrated(h);
    auto started=std::chrono::steady_clock::now();
+#ifdef BIOME_METAL
+   double metalStart=metalRuntime().elapsed;
+#endif
 #ifdef __CUDACC__
    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
 #endif
@@ -1444,7 +1487,11 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
    check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
+   #ifdef BIOME_METAL
+   double ms=metalRuntime().elapsed-metalStart;
+#else
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+#endif
 #endif
    return receipt(h,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),double(ms));
  }
@@ -1553,6 +1600,8 @@ int main(){
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,
+#elif defined(BIOME_METAL)
+ 1,
 #else
  0,
 #endif

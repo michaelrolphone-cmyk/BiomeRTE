@@ -29,6 +29,9 @@ struct Soft64 {
  bool isInf()const{return (bits&~signMask())==expMask();}
  bool finite()const{return (bits&expMask())!=expMask();}
  explicit operator bool()const{return (bits&~signMask())!=0;}
+#ifdef __METAL_VERSION__
+ explicit operator bool()const device{return (bits&~signMask())!=0;}
+#endif
  static Bits64 jam(Bits64 a,int distance){
    if(distance<=0)return a;
    if(distance>=64)return a?1:0;
@@ -132,6 +135,12 @@ inline Soft64 softFloor(Soft64 a){
  return x.sign?whole-Soft64(1):whole;
 }
 inline bool softFinite(Soft64 a){return a.finite();}
+inline Soft64 softCeil(Soft64 a){return -softFloor(-a);}
+inline Soft64 softHypot(Soft64 a,Soft64 b){
+ a=softAbs(a);b=softAbs(b);if(a.isInf()||b.isInf())return Soft64::inf(false);
+ if(a.isNan()||b.isNan())return Soft64::nan();if(a<b){Soft64 q=a;a=b;b=q;}
+ if(!a)return a;Soft64 ratio=b/a;return a*softSqrt(1+ratio*ratio);
+}
 inline Soft64 softExpm1(Soft64 x){
  if(!x.finite())return x.isNan()?x:x.sign()?Soft64(-1):x;
  // For the actual shell drag/relaxation these arguments are nonpositive.
@@ -141,12 +150,38 @@ inline Soft64 softExpm1(Soft64 x){
  Soft64 v=1;for(int i=24;i>=2;i--)v=1+x*v/Soft64(i);
  v*=x;while(reductions-->0)v*=2+v;return v;
 }
-inline Soft64 softExp(Soft64 x){return 1+softExpm1(x);}
+inline Soft64 softExp(Soft64 x){
+ if(!x.finite())return x.isNan()?x:x.sign()?Soft64(0):x;
+ if(softAbs(x)<=Soft64::raw(0x3fc0000000000000ul))return 1+softExpm1(x);
+ if(x>710)return Soft64::inf(false);if(x< -746)return Soft64(0);
+ const Soft64 ln2=Soft64::raw(0x3fe62e42fefa39eful),hi=Soft64::raw(0x3fe62e42fee00000ul),lo=Soft64::raw(0x3dea39ef35793c76ul);
+ Soft64 rounded=softFloor(x/ln2+Soft64::raw(0x3fe0000000000000ul));
+ auto q=rounded.unpack();int k=q.m?int(q.m>>(52-q.e)):0;if(q.sign)k=-k;
+ Soft64 r=(x-Soft64(k)*hi)-Soft64(k)*lo,v=1+softExpm1(r);auto u=v.unpack();
+ return Soft64::pack(false,u.e+k,u.m<<3);
+}
+inline Soft64 softLog1p(Soft64 x){
+ if(x.isNan()||x< -1)return Soft64::nan();if(x== -1)return Soft64::inf(true);if(x.isInf())return x;
+ if(!x)return x;
+ if(softAbs(x)<=Soft64::raw(0x3fc0000000000000ul)){
+   Soft64 v=0;for(int i=32;i>=1;i--)v=1/Soft64(i)-x*v;return x*v;
+ }
+ Soft64 y=1+x;auto r=y.unpack();int e=r.e;
+ Soft64 m=Soft64::pack(false,0,r.m<<3);
+ if(m>Soft64::raw(0x3ff6a09e667f3bcdul)){m=m/2;e++;}
+ Soft64 z=(m-1)/(m+1),z2=z*z,sum=0;
+ for(int i=67;i>0;i-=2)sum=1/Soft64(i)+z2*sum;
+ const Soft64 hi=Soft64::raw(0x3fe62e42fee00000ul),lo=Soft64::raw(0x3dea39ef35793c76ul);
+ return Soft64(e)*hi+(2*z*sum+Soft64(e)*lo);
+}
 inline Soft64 softAtan2(Soft64 y,Soft64 x){
  if(x.isNan()||y.isNan())return Soft64::nan();
  const Soft64 pi=Soft64::raw(0x400921fb54442d18ul);
  const Soft64 octant=Soft64::raw(0x3fda827999fcef32ul);
  Soft64 ax=softAbs(x),ay=softAbs(y);
+ if(ax.isInf()&&ay.isInf()){Soft64 a=x.sign()?3*pi/4:pi/4;return y.sign()?-a:a;}
+ if(ax.isInf())return x.sign()?(y.sign()?-pi:pi):Soft64::zero(y.sign());
+ if(ay.isInf())return y.sign()?-pi/2:pi/2;
  if(!ay)return x.sign()?(y.sign()?-pi:pi):y;
  if(!ax)return y.sign()?-pi/2:pi/2;
  bool swap=ay>ax;Soft64 q=swap?ax/ay:ay/ax;

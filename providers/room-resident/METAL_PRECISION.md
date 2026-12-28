@@ -67,3 +67,36 @@ production selector, rented instance or active room computation changed.
 
 Reproduce with `python3 benchmarks/metal_binary64.py --metal --cases 100000`
 and `python3 benchmarks/metal_precision.py --metal`.
+
+## Benchmark-only common native worker on actual Metal
+
+The original common Worker now has a benchmark-only Metal executable
+with persistent shared buffers and a generated shader derived from the
+same native C++ equations. Exact software binary64 is used throughout
+the dispatched kernels: predictor, variational descent, constitutive
+history, self-contact, moving capsules, signed/unsigned triangle skin,
+cross-owner contact, shared material links, ordinary rotated boxes and
+floor support. It validates the real CPU/Metal struct layout and maps
+actual GPU addresses for every owned buffer. No source path is loaded
+from a worker request. The Metal receipt explicitly identifies partial
+GPU work; full deviceIntervals remain zero.
+
+Actual Apple M2 tests through the same inherited-pipe variational-v2
+entry point: adaptive rail (480 native sweeps, 22 certified outer
+proposals, 21/22 certified original rail intervals; maximum position
+5.56e-16m), loaded two-material moving skin/capsule/seam/grip and
+four-substep native coupled outer, actual component merge/replay, and
+rotated box/support/friction/release. The original custom unsupported
+callback remains a real CPU compatibility case. Physical coordinate,
+history, work, energy, force and ordered contact assertions retain
+their previous tolerances. Four portable adjacent tests passed; the
+new explicit hardware runtime test passed; current integer arithmetic
+and all 288 actual Metal shell intervals still pass.
+
+This partial runtime is not a performance or production-readiness
+claim. The adaptive rail took roughly 26s with separate synchronous
+shell/contact dispatches, much slower than the portable native CPU
+run. General authored rigid compounds, sampled occupancy Armijo,
+legacy shell, fine history, moving-body BVH construction, envelope
+and complete command-chain residency are still being ported. The
+benchmark selector accepts Metal only for explicit diagnostic policy.
