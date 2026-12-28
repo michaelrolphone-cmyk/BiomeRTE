@@ -23,6 +23,7 @@ const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
 const presentation=source&&hash.get('presentation');
 const hosted=source&&hash.has('execution');
+const residentDisplay=presentation&&hash.get('resident')==='1';
 const metrics=source?(globalThis.__roomPerformance={role:presentation?'observer':'simulation',updates:0,senses:0,draws:0,jpegs:0,phone:0,eyes:0,poses:0}):{};
 const role=source?'render':'owner';
 let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
@@ -2154,14 +2155,14 @@ async function mount(){
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
       if(acceptedBoundary){
-        if(hosted)s.execution.materialClock=room.quiltPhysics.materialClock;
+        if(hosted){s.execution.materialClock=room.quiltPhysics.materialClock;s.execution.solvedAt=Date.now()/1000;}
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
       }
       if(now-lastCheck>=350)check();
       if(now-lastView<1000/30)return;
       lastView=now;
-      if(view){
+      if(view&&(!hosted||acceptedBoundary)){
         let independent=false;
         if(s.portraitDigest)try{
           independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true,undefined,materialView);
@@ -2393,11 +2394,11 @@ async function mount(){
     const drawStart=performance.now();
     const view=draw(demand.lens,demand);
     const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
-    const renderFrame=s.execution?.frame,hostFrame=!!s.execution;
+    const renderFrame=s.execution?.frame,hostFrame=!!s.execution,solvedAt=s.execution?.solvedAt;
     const {acceptedSteps,attemptedSteps}=(presentation?s.execution?.materialClock:room.quiltPhysics.materialClock)||{};
     metrics.drawMs=drawMs;
     metrics.draws++;metrics.width=w;metrics.height=h;
-    const streaming=presentation&&rtc.push(canvas,demand,{revision,view,outfit:garment});
+    const streaming=presentation&&!residentDisplay&&rtc.push(canvas,demand,{revision,view,outfit:garment});
     const now=performance.now();
     for(const [id,v] of snapshots)if(now-v.at>10000)snapshots.delete(id);
     const prior=snapshots.get(demand.id);
@@ -2412,7 +2413,7 @@ async function mount(){
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
-              inputSequence:demand.inputSequence,renderFrame,acceptedSteps,attemptedSteps})}:{}),
+              inputSequence:demand.inputSequence,renderFrame,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
@@ -2431,7 +2432,33 @@ async function mount(){
       s=packet.state;drawn=s;metrics.poses++;
       if(!canShow()||s.handset?.view!==screenView)clearScreen();
       room.update(s,s.clock,null,false);setLens(phone,body,s);
-    },()=>{finished=true;rtc.close()});
+    },()=>{finished=true;rtc.close()},residentDisplay);
+    if(residentDisplay){
+      // Reproject the most recent completed geometry for a new camera. No
+      // physics or sensory calls are made by this presentation context.
+      const sent=new Map();
+      async function follow(){
+        if(finished)return;
+        let delay=100;
+        try{
+          const response=await api('/host/camera',{signal:AbortSignal.timeout(3000)});
+          const {revision,demand}=await response.json();
+          if(lastPose&&demand&&s.roomRevision===revision){
+            delay=33;
+            const token=[demand.inputSequence,s.execution.frame,s.execution.materialClock?.acceptedSteps].join('/');
+            if(sent.get(demand.id)!==token&&!snapshots.get(demand.id)?.busy){
+              player.present(performance.now());
+              renderer.shadowMap.needsUpdate=true;
+              observe(demand);finish.painted();
+              if(sent.size>=8)sent.clear();
+              sent.set(demand.id,token);
+            }
+          }
+        }catch(e){if(/^HTTP 40[39]/.test(e.message)){finish();return}}
+        setTimeout(follow,delay);
+      }
+      follow();return;
+    }
     const interval=1000/30;
     function tick(){
       if(finished)return;
@@ -2506,7 +2533,7 @@ async function mount(){
   }
   if(presentation){displaySolved();return}
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
-  const output=publisher();
+  const output=publisher({resident:!!hosted});
   const activeCameras=new Set();
   function camera(name,now,materialPending=false){
     if(activeCameras.has(name))return;
@@ -2543,18 +2570,24 @@ async function mount(){
       }
       reportDermis(start);
       let independent=false;
-      if(s.portraitDigest)try{
+      if(!hosted&&s.portraitDigest)try{
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
       if(changed||start-lastEye>1800)camera('eyes',start);
-      if(!independent&&d)observe(d);
+      if(!hosted&&!independent&&d)observe(d);
       if(execution){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.
         await Promise.all([sense(start),senseQuilt(),senseTextiles()]);
         await execution.complete(room,body,s);
+        s.execution.solvedAt=Date.now()/1000;
+        if(s.portraitDigest)try{
+          independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
+            true,room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
+        }catch(e){output.stop();console.warn(e)}
+        if(!independent&&d)observe(d);
       }else{void sense(start);void senseQuilt();void senseTextiles();}
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){

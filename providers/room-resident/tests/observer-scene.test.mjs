@@ -249,3 +249,22 @@ test('five CSS pixels move smoothly and both poles reverse without accumulated d
   }
  }
 });
+
+test('resident presentation retains exactly the latest completed pose during cold start and backpressure',t=>{
+  const {channels,opened}=browser(t);
+  const src=figure(),send=publisher({resident:true});
+  const emit=n=>{src.root.position.x=n;send.publish(src,{execution:{frame:n}},'room');};
+  emit(1);emit(2);
+  const [channel]=channels;
+  assert.match(opened[0][0].hash,/resident=1/);
+  src.root.position.x=99;
+  channel.receive({ready:true});
+  assert.equal(channel.sent[0].pose[0],2);
+  assert.equal(channel.sent[0].immediate,true);
+  emit(3);emit(4);
+  assert.equal(channel.sent.length,1);
+  channel.receive({ack:true});
+  assert.equal(channel.sent.length,2);
+  assert.equal(channel.sent[1].state.execution.frame,4);
+  send.stop();
+});

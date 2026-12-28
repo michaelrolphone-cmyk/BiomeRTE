@@ -126,7 +126,7 @@ class Channel:
                 self.events = self.events[-256:]
             if not draining and not status['parked']:
                 for row in self.authority.dispatch(self.host_id,self.epoch):
-                    self.call('command',row)
+                    self.call('command',dict(row,source=self.authority.command(row['id'])['source']))
             return status
 
     def loop(self):

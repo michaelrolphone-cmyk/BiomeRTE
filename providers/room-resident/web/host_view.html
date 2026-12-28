@@ -125,11 +125,12 @@ function update(){
   else if(metrics.busy)status('Physics in progress');
   else if(age<0||age>2000)status('Last rendered frame');
   else status('Receiving',true);
+  const solved=shown?.solvedAt?(Date.now()-1000*shown.solvedAt)/1000:null;
   const counts=positive(metrics.acceptedSteps)&&positive(metrics.attemptedSteps);
   $('#readout').hidden=!shown&&!counts;
   $('#age').textContent=shown?
     (age>=0?'Frame age ≈ '+(age/1000).toFixed(1)+' s':'Capture clock ahead')+
-    ' · State '+shown.physicalSequence:'';
+    ' · State '+shown.physicalSequence+(solved>=0&&solved!==null?' · Pose ≈ '+solved.toFixed(1)+' s old':''):'';
   $('#progress').textContent=counts?metrics.acceptedSteps+' accepted · '+metrics.attemptedSteps+' attempted':'';
 }
 setInterval(()=>{
@@ -181,7 +182,7 @@ async function paint(){
           lastAcceptedSteps=m.acceptedSteps;metrics.acceptedFrames++;
         }
         const sample={frameSequence:m.frameSequence,physicalSequence:m.physicalSequence,
-          inputSequence:m.inputSequence,capturedAt:m.capturedAt,encodedMs:m.encodedMs??null,
+          inputSequence:m.inputSequence,capturedAt:m.capturedAt,solvedAt:m.solvedAt??null,encodedMs:m.encodedMs??null,
           captureAgeMs:Date.now()-1000*m.capturedAt,acceptedSteps:m.acceptedSteps,
           attemptedSteps:m.attemptedSteps,busy:m.busy,receivedMs:received,
           presentedMs:at,decodeMs:decoded-received,inputToVisibleMs:inputMs,jpegBytes:bytes.length,changed};

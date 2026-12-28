@@ -239,7 +239,13 @@ class Room(server.Resident):
         try:
             if payload.get('revision',w.s['roomRevision']) != w.s['roomRevision']:
                 raise ValueError('old room revision')
-            if payload.get('kind') == 'supply':
+            if payload.get('kind') == 'fit':
+                spec = payload['command']
+                if (row.get('source')!='owner' or spec.get('action') not in
+                        ('fit_anchor','fit_scale','fit_default','outfit_pattern')):
+                    raise ValueError('owner fit command required')
+                receipt['fit'] = w.style(spec,now)
+            elif payload.get('kind') == 'supply':
                 import textiles
                 textiles.supply(w.s, payload['spec'])
             elif payload.get('kind') == 'fabric':
@@ -486,6 +492,15 @@ class Handler(server.Handler):
         w = r.world
         if path in ('/api/state','/host/next') and verb == 'GET':
             return self.reply(200,r.sample(path == '/host/next'))
+        if path == '/host/camera' and verb == 'GET':
+            # Only the local display renderer can query live camera demand.
+            # Never re-read a mesh or manufacture an extra physical sample.
+            with w.lock:
+                demand = r.render_demand()
+                if demand:
+                    demand = dict(demand,inputSequence=r.camera_for(demand['id']).input_sequence)
+                revision = w.s['roomRevision']
+            return self.reply(200,dict(revision=revision,demand=demand))
         if path == '/host/restore' and verb == 'GET':
             return self.reply(200,r.restore_packet)
         if path == '/host/restored' and verb == 'POST':

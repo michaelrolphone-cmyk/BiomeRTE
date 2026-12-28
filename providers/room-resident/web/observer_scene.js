@@ -252,16 +252,23 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-export function publisher(){
+export function publisher({resident=false}={}){
+  // A resident display stays on this machine. Retain one immutable completed
+  // pose while its presentation process is starting or drawing a prior pose.
+  let queued;
+  function flush(){
+    if(!queued||waiting||!ready||!channel)return;
+    channel.postMessage(queued);waiting=true;queued=undefined;
+  }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
   const stop=()=>{
     channel?.postMessage({stop:true});channel?.close();
-    channel=null;ready=waiting=painted=false;nodes=null;
+    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;
   };
   function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
-    if(!state.observer){
+    if(!state.observer&&!resident){
       if(channel&&now-lastDemand>30000)stop();
       return false;
     }
@@ -279,15 +286,16 @@ export function publisher(){
         if(data?.ready){ready=true;waiting=false}
         if(data?.ack)waiting=false;
         if(data?.painted)painted=true;
+        flush();
       };
       // No opener allows an independent renderer process. The random
       // fragment never travels to the HTTP server or to an owner browser.
       const url=new URL('/',location.origin);
-      url.hash=new URLSearchParams({presentation:nonce,render:sessionStorage.getItem('render')});
+      url.hash=new URLSearchParams({presentation:nonce,render:sessionStorage.getItem('render'),...(resident?{resident:'1'}:{})});
       window.open(url,'_blank','noopener,noreferrer');
     }
-    if(!channel||!ready)return false;
-    if(!waiting){
+    if(!channel||(!resident&&!ready))return false;
+    if(!waiting||resident){
       if(!nodes||lastNodeCount!==body.root.children.length){
         nodes=modelNodes(body.root);lastNodeCount=body.root.children.length;
       }
@@ -298,15 +306,16 @@ export function publisher(){
         snapshot.textiles=workshop.snapshot();
       if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
-      channel.postMessage({...readPose(nodes),state:snapshot,identity,immediate});
-      waiting=true;
+      const packet={...readPose(nodes),state:snapshot,identity,immediate:resident||immediate};
+      if(!ready||waiting)queued=structuredClone(packet);
+      else{channel.postMessage(packet);waiting=true;}
     }
     return painted;
   }
   window.addEventListener('pagehide',stop,{once:true});
   return {publish,stop};
 }
-export function presentationChannel(nonce,receive,close){
+export function presentationChannel(nonce,receive,close,resident=false){
   const channel=new BroadcastChannel('room-display-'+nonce);
   let last=performance.now(),closed=false;
   function finish(error){
@@ -316,7 +325,7 @@ export function presentationChannel(nonce,receive,close){
     clearInterval(timer);channel.close();close();window.close();
   }
   const timer=setInterval(()=>{
-    if(performance.now()-last>45000)finish();
+    if(!resident&&performance.now()-last>45000)finish();
     else channel.postMessage({alive:true});
   },1000);
   channel.onmessage=({data})=>{

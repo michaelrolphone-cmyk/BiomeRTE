@@ -148,6 +148,7 @@ class Stream:
                     displayed = time.monotonic()
                 self.events.append(dict(time=received, at=now, displayed=displayed, digest=pixel, size=len(jpeg),
                                         step=steps, physical=physical, control=control, busy=m.get('busy') is True,
+                                        display_process=m.get('display') is True, solved=m.get('solvedAt'),
                                         captured=m.get('capturedAt'), draw=m.get('drawMs'), encode=m.get('encodedMs')))
                 self.first.set()
         except Exception as exc:
@@ -298,6 +299,10 @@ def record(url, key, epoch, seconds, *, endpoint=None, flow=None, primary=None, 
         clock_delta_s=clock_delta, accepted_steps=accepted, attempted_steps=attempted,
         accepted_sim_s_per_wall_min=60*simulated/elapsed if simulated is not None else None,
         accepted_sim_s_per_wall_s=simulated/elapsed if simulated is not None else None,
+        first_presentation_process=first['display_process'],
+        presentation_process_frames=sum(e['display_process'] for e in events),
+        pose_age_ms=stats(1000*(e['at']+offset-e['solved']) for e in events
+                          if offset is not None and _number(e['solved'])),
         first_frame_ms=1000*(first['time']-stream.started), distinct_frames=len(accepted_frames),
         accepted_fps=len(accepted_frames)/elapsed, delivered_frames=len(events),
         distinct_payloads=len({e['digest'] for e in events}), busy_frames=sum(e['busy'] for e in events),

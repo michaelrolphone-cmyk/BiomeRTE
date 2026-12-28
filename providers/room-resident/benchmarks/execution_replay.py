@@ -170,7 +170,8 @@ def main():
                 def report(sample):
                     keep = ('startup_ms','time_to_first_ms','renderer','last_metrics','accepted_steps',
                             'attempted_steps','distinct_payloads','wall_s','input_ms','stream_mbps',
-                            'frame_encode_ms','sensory_ms','status_rtt_ms','batch','error','busy','last_sequence')
+                            'frame_encode_ms','sensory_ms','status_rtt_ms','batch','error','busy','last_sequence',
+                            'first_presentation_process','presentation_process_frames','pose_age_ms')
                     print(json.dumps(dict(arm=arm,workload=name,phase='before drain',
                               observations={k:sample.get(k) for k in keep}),allow_nan=False),flush=True)
                 try:
