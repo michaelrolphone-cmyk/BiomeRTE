@@ -15,6 +15,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vector>
+#include <type_traits>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
 #include <cooperative_groups.h>
@@ -146,31 +147,42 @@ HD static void gather(Scene s,U i){
  }
  s.nodeDiag[i]=s.inv[i]?g.sq()/d:0;s.direction[i]=s.inv[i]?g*(-1/d):Vec{0,0,0};
 }
-HD static void beginLine(Scene s){
+HD static void startSearch(Control& c,double energy,double slope){
+ if(!isFinite(energy)||!isFinite(slope)){c.failure=1;c.active=0;return;}
+ c.oldEnergy=energy;c.slope=slope;c.step=.4;c.active=slope>0&&!c.failure;
+}
+#ifndef __CUDACC__
+static void beginLine(Scene s){
  Control&c=*s.control;double scale=s.dt*s.dt,energy=0,slope=0;
  // Same deterministic binary64 reduction order as the JS objective.
  // Parallel terms, serial reduction on the device, no host sync/readback.
  for(U i=0;i<s.n;i++){energy+=s.nodeEnergy[i];slope+=s.nodeDiag[i];}
  for(U i=0;i<s.f;i++)energy+=s.fw[i].energy*scale;
  for(U i=0;i<s.h;i++)energy+=s.hw[i].energy*scale;
- if(!isFinite(energy)||!isFinite(slope)){c.failure=1;c.active=0;return;}
- c.oldEnergy=energy;c.slope=slope;c.step=.4;c.active=slope>0&&!c.failure;
+ startSearch(c,energy,slope);
 }
+#endif
 HD static void propose(Scene s,U i){
  if(!s.control->active)return;
  if(s.inv[i])s.p[i]=s.old[i]+s.direction[i]*s.control->step;
 }
-HD static void acceptLine(Scene s){
- Control&c=*s.control;if(!c.active)return;double cost=0;
- for(U i=0;i<s.f;i++)cost+=s.fw[i].energy;
- for(U i=0;i<s.h;i++)cost+=s.hw[i].energy;
- cost*=s.dt*s.dt;
- for(U i=0;i<s.n;i++)if(s.inv[i])cost+=.5*(s.p[i]-s.predicted[i]).sq()/s.inv[i];
+HD static void decideSearch(Scene s,double cost){
+ Control&c=*s.control;
  c.tries++;c.newEnergy=cost;
  if(isFinite(cost)&&cost<=c.oldEnergy-c.step*c.slope*1e-4){c.active=0;c.accepted++;return;}
  c.step*=.5;
  if(c.step<=EPS){for(U i=0;i<s.n;i++)s.p[i]=s.old[i];c.active=0;}
 }
+#ifndef __CUDACC__
+static void acceptLine(Scene s){
+ Control&c=*s.control;if(!c.active)return;double cost=0;
+ for(U i=0;i<s.f;i++)cost+=s.fw[i].energy;
+ for(U i=0;i<s.h;i++)cost+=s.hw[i].energy;
+ cost*=s.dt*s.dt;
+ for(U i=0;i<s.n;i++)if(s.inv[i])cost+=.5*(s.p[i]-s.predicted[i]).sq()/s.inv[i];
+ decideSearch(s,cost);
+}
+#endif
 HD static void history(Scene s,U i){
  FaceWork&r=s.fw[i];const Face&t=s.faces[i];const Material&mat=s.materials[t.mat];
  if(!frame(t,s.p,r)){r.energy=INFINITY;return;}
@@ -179,13 +191,15 @@ HD static void history(Scene s,U i){
  for(U j=0;j<2;j++)if(mat.loss[j])q[j]=r.e[j]<=1e-12?0:maxd(q[j],r.e[j]);
  double stress[3],diag[3];r.energy=t.area*response(mat,r.e,q,stress,diag);
 }
-HD static void finalEnergy(Scene s){
+#ifndef __CUDACC__
+static void finalEnergy(Scene s){
  Control&c=*s.control;double e=0,tension=0;
  for(U i=0;i<s.f;i++){e+=s.fw[i].energy;tension=maxd(tension,maxd(s.fw[i].e[0],s.fw[i].e[1]));}
  for(U i=0;i<s.h;i++){HingeWork&r=s.hw[i];if(hingeFrame(s.hinges[i],s.p,r)){double x=wrap(r.theta-s.hinges[i].rest);e+=.5*s.hinges[i].k*x*x;}else e=INFINITY;}
  for(U i=0;i<s.n;i++)if(s.inv[i])e+=.5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt)+s.gravity*s.p[i].y/s.inv[i];
  c.newEnergy=e;c.tension=tension;if(!isFinite(e))c.failure=1;
 }
+#endif
 #ifdef __CUDACC__
 #define PER(NAME,COUNT,FN) __global__ void NAME(Scene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.COUNT&&!s.control->failure){FN;}}
 PER(kPredict,n,predict(s,i))
@@ -198,9 +212,81 @@ PER(kPropose,n,propose(s,i))
 PER(kLineFace,f,if(s.control->active)evaluateFace(s,i,false))
 PER(kLineHinge,h,if(s.control->active)evaluateHinge(s,i,false))
 PER(kHistory,f,history(s,i))
-__global__ void kBegin(Scene s){if(!s.control->failure)beginLine(s);}
-__global__ void kAccept(Scene s){if(!s.control->failure)acceptLine(s);}
-__global__ void kFinal(Scene s){if(!s.control->failure)finalEnergy(s);}
+// One block streams ordered tiles. Parallel lanes read the strided
+// face/hinge records and calculate per-node contributions. Only addition
+// stays serial, over hot shared memory, in precisely the reference order.
+// A tree reduction would change Armijo decisions near equilibrium.
+enum class Term { Inertia, Slope, FaceCost, HingeCost, Trial, FinalNode, Tension };
+__device__ double* energyTile(){
+ __shared__ double tile[1024];
+ return tile;
+}
+template<Term term> __device__ double orderedTerms(Scene s,U count,double start,double scale=1){
+ constexpr U tileSize=1024;
+ double* tile=energyTile();
+ for(U offset=0;offset<count;){
+   const U n=min(count-offset,tileSize);
+   for(U j=threadIdx.x;j<n;j+=blockDim.x){
+     U i=offset+j;double value;
+     if constexpr(term==Term::Inertia)value=s.nodeEnergy[i];
+     if constexpr(term==Term::Slope)value=s.nodeDiag[i];
+     if constexpr(term==Term::FaceCost)value=s.fw[i].energy*scale;
+     if constexpr(term==Term::HingeCost)value=s.hw[i].energy*scale;
+     if constexpr(term==Term::Trial)value=s.inv[i]?.5*(s.p[i]-s.predicted[i]).sq()/s.inv[i]:0;
+     if constexpr(term==Term::FinalNode)value=s.inv[i]?
+       .5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt)+s.gravity*s.p[i].y/s.inv[i]:0;
+     if constexpr(term==Term::Tension)value=maxd(s.fw[i].e[0],s.fw[i].e[1]);
+     tile[j]=value;
+   }
+   __syncthreads();
+   if(!threadIdx.x){
+     #pragma unroll 8
+     for(U j=0;j<n;j++){
+       if constexpr(term==Term::Tension)start=maxd(start,tile[j]);
+       else start+=tile[j];
+     }
+   }
+   __syncthreads();
+   offset+=n;
+ }
+ return start;
+}
+__device__ void startBlock(Scene s){
+ double scale=s.dt*s.dt;
+ double e=orderedTerms<Term::Inertia>(s,s.n,0);
+ double slope=orderedTerms<Term::Slope>(s,s.n,0);
+ e=orderedTerms<Term::FaceCost>(s,s.f,e,scale);
+ e=orderedTerms<Term::HingeCost>(s,s.h,e,scale);
+ if(!threadIdx.x)startSearch(*s.control,e,slope);
+}
+__device__ void acceptBlock(Scene s){
+ double e=orderedTerms<Term::FaceCost>(s,s.f,0);
+ e=orderedTerms<Term::HingeCost>(s,s.h,e);
+ e=orderedTerms<Term::Trial>(s,s.n,e*(s.dt*s.dt));
+ if(!threadIdx.x)decideSearch(s,e);
+}
+__global__ void kBegin(Scene s){if(!s.control->failure)startBlock(s);}
+__global__ void kAccept(Scene s){if(!s.control->failure&&s.control->active)acceptBlock(s);}
+__global__ void kFinalHinges(Scene s){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i>=s.h||s.control->failure)return;
+ HingeWork&r=s.hw[i];r.energy=INFINITY;
+ if(hingeFrame(s.hinges[i],s.p,r)){
+   const double x=wrap(r.theta-s.hinges[i].rest);
+   r.energy=.5*s.hinges[i].k*x*x;
+ }
+}
+__global__ void kFinal(Scene s){
+ if(s.control->failure)return;
+ double e=orderedTerms<Term::FaceCost>(s,s.f,0);
+ double tension=orderedTerms<Term::Tension>(s,s.f,0);
+ e=orderedTerms<Term::HingeCost>(s,s.h,e);
+ e=orderedTerms<Term::FinalNode>(s,s.n,e);
+ if(!threadIdx.x){
+   s.control->newEnergy=e;s.control->tension=tension;
+   if(!isFinite(e))s.control->failure=1;
+ }
+}
 __global__ void kContactPoints(ContactScene c){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<c.n)pointBounds(c,i);}
 __global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x*blockDim.x+threadIdx.x;
  if(edges){if(i<c.edgeNodes)treeBounds(c,c.edgeTree,c.edgeBounds,i,depth);}
@@ -302,7 +388,7 @@ __global__ void kDescent(Scene s){
  grid.sync();
  for(U i=rank;i<s.n;i+=stride)gather(s,i);
  grid.sync();
- if(!rank)beginLine(s);
+ if(!blockIdx.x)startBlock(s);
  grid.sync();
  while(s.control->active){
    for(U i=rank;i<s.n;i+=stride)propose(s,i);
@@ -310,7 +396,7 @@ __global__ void kDescent(Scene s){
    for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,false);
    for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,false);
    grid.sync();
-   if(!rank)acceptLine(s);
+   if(!blockIdx.x)acceptBlock(s);
    grid.sync();
  }
 }
@@ -339,14 +425,20 @@ template<class T> struct Buffer {
 #ifdef __CUDACC__
  if(n){check(cudaMemcpyAsync(data,p,n*sizeof(T),cudaMemcpyHostToDevice,stream));check(cudaStreamSynchronize(stream));}
 #else
- if(n==1)*data=*p;else if(n)std::copy(p,p+n,data);
+ if constexpr(std::is_same_v<T,Control>||std::is_same_v<T,ContactStats>){
+   if(n!=1)throw std::runtime_error("Invalid scalar buffer size");
+   *data=*p;
+ }else if(n)std::copy(p,p+n,data);
 #endif
  }
  void download(T* p)const{
 #ifdef __CUDACC__
  if(n){check(cudaMemcpyAsync(p,data,n*sizeof(T),cudaMemcpyDeviceToHost,stream));check(cudaStreamSynchronize(stream));}
 #else
- if(n==1)*p=*data;else if(n)std::copy(data,data+n,p);
+ if constexpr(std::is_same_v<T,Control>||std::is_same_v<T,ContactStats>){
+   if(n!=1)throw std::runtime_error("Invalid scalar buffer size");
+   *p=*data;
+ }else if(n)std::copy(data,data+n,p);
 #endif
  }
  void copy(const Buffer&src){if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
@@ -512,17 +604,17 @@ struct Worker {
        void* args[]={&s};
        check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
      }else{
-     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,1,0,stream>>>(s);
+     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,128,0,stream>>>(s);
      // Device owns the acceptance/line state; subsequent inactive launches
      // do nothing. The numeric termination is exactly the JS loop's EPS.
-     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,1,0,stream>>>(s);}
+     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,128,0,stream>>>(s);}
      }
      if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n));
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
    }
    if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
-   LAUNCH(kHistory,s.f);kFinal<<<1,1,0,stream>>>(s);check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);kFinal<<<1,128,0,stream>>>(s);check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
    for(U pass=0;pass<h.passes&&!s.control->failure;pass++){
