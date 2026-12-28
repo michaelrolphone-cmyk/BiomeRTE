@@ -38,7 +38,7 @@ export function readDeviceReply(bytes,offset=0,{state=true}={}){
  if(b.getUint32(0,true)!==MAGIC)throw Error('Device receipt identity changed');
  const [status,device,n,f,accepted,tries]=Array.from({length:6},(_,i)=>b.getUint32(4*(i+1),true));
  const [energy,tension,wallMs,deviceMs]=Array.from({length:4},(_,i)=>b.getFloat64(32+i*8,true));
- const result={status,device,n,f,accepted,tries,energy,tension,wallMs,deviceMs,...(device===1?{metalDescents:b.getUint32(28,true)}:{})};
+ const result={status,device,n,f,accepted,tries,energy,tension,wallMs,deviceMs,...(device===1?{metalDescents:b.getUint32(28,true)&0x7fffffff,metalFullCandidate:!!(b.getUint32(28,true)&0x80000000)}:{})};
  let end=offset+REPLY_BYTES;
  if(state){
    const take=count=>{const a=new Float64Array(count),v=new DataView(bytes.buffer,bytes.byteOffset+end,count*8);for(let i=0;i<count;i++)a[i]=v.getFloat64(i*8,true);end+=count*8;return a;};

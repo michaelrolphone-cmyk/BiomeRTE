@@ -299,6 +299,10 @@ kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread
 kernel void capsuleContact(constant CapsuleScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;projectKinematicCapsules(c);}
 kernel void skinContact(constant SkinContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSkin(c);}
 kernel void crossContactKernel(constant CrossContact& c [[buffer(0)]],constant U& edges [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedCross(c,bool(edges));}
+struct DrivenArguments {device Attachment* links;device const DrivenInput* rows;SampleTable samples;device DrivenWork* result;U n;Real from,to;};
+struct LinkPotentialArguments {device const Attachment* links;SampleTable samples;device Real* result;U n;};
+kernel void drivenWorkKernel(constant Scene& s [[buffer(0)]],constant DrivenArguments& a [[buffer(1)]]){*a.result=updateDriven(s,a.links,a.rows,a.n,a.samples,a.from,a.to);}
+kernel void linkPotentialKernel(constant Scene& s [[buffer(0)]],constant LinkPotentialArguments& a [[buffer(1)]]){*a.result=linkPotential(s,a.links,a.n,a.samples);}
 struct LinkArguments {device Attachment* links;SampleTable samples;U count;};
 struct SupportArguments {device Support* support;Real radius,muS,muK;U continuous;};
 struct BoxArguments {device const RigidBox* boxes;device Real* reactions;device const U* admitted;U count,first;Real muS,muK;};

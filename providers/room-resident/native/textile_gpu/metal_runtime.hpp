@@ -20,6 +20,8 @@ struct MetalFloorProofArgs {const Vec* p;const Vec* prev;U* result;U n;double ra
 struct MetalGateState {U allowed,sweeps;};
 struct MetalGateArgs {MetalGateState* state;};
 struct MetalGateCheck {MetalGateState* state;const Control* control;};
+struct MetalDrivenArguments {Attachment* links;const DrivenInput* rows;SampleTable samples;DrivenWork* result;U n;double from,to;};
+struct MetalPotentialArguments {const Attachment* links;SampleTable samples;double* result;U n;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -285,6 +287,16 @@ struct MetalRuntime {
    numericalCommand(s,[&](OuterContactScene& a,id<MTLComputeCommandEncoder> enc){
      translate(a.rigid,enc);translate(a.support,enc);translate(a.occupancyRoots,enc);translate(a.occupancyRanks,enc);translate(a.capsuleRanks,enc);translate(a.capsule,enc);translate(a.skinRanks,enc);translate(a.skin,enc);translate(a.crossRanks,enc);translate(a.touched,enc);translate(a.hits,enc);translate(a.receipt,enc);
    },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"outerContactKernel",1);});
+ }
+ void driven(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to,DrivenWork* result){
+   command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalDrivenArguments a{links,rows,t,result,n,from,to};translate(a.links,enc);translate(a.rows,enc);translate(a.samples.rows,enc);translate(a.samples.nodes,enc);translate(a.samples.grad,enc);translate(a.result,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"drivenWorkKernel",1);
+   });
+ }
+ void potential(Scene s,const Attachment* links,U n,SampleTable t,double* result){
+   command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalPotentialArguments a{links,t,result,n};translate(a.links,enc);translate(a.samples.rows,enc);translate(a.samples.nodes,enc);translate(a.samples.grad,enc);translate(a.result,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"linkPotentialKernel",1);
+   });
  }
  void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}
 };

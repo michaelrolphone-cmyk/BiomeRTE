@@ -16,7 +16,7 @@ struct NativeOuter {
  std::vector<OuterObservation> observations;
  Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;
  double energy=0,initial=0,unresolved=0,fullDt=0;
- U maxDepth=7;bool prefer=false;
+ U maxDepth=7;bool prefer=false,fullMetal=true;
  std::vector<Reply> last;
  constexpr static U original=UINT32_MAX;
  struct Trial {std::vector<Reply> reply;double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
@@ -40,7 +40,7 @@ struct NativeOuter {
      auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.moveDriven(from,to,coupled->joinedP.data);
      x=coupled->stepPrepared(r);
    }else{d=w.moveDriven(from,to);x.push_back(w.stepPrepared(r));}
-   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved;item(i).keepOuterEnvelope();}
+   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++){report.metalDescents+=x[i].reserved&0x7fffffffu;fullMetal=fullMetal&&bool(x[i].reserved&0x80000000u);item(i).keepOuterEnvelope();}
    if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
    double capWork=0,kinematicWork=0,end=0;
    for(U i=0;i<count();i++){
@@ -159,9 +159,9 @@ struct NativeOuter {
      require(ref.force==out.force&&ref.hits.size()==out.hits.size()&&(!out.hits.size()||!memcmp(ref.hits.data(),out.hits.data(),out.hits.size()*sizeof(OuterHit))),"Compact observation differs from reference");
 #endif
 #endif
-     report.reserved++;return out;
+     require(report.reserved<0x7fffffffu,"Outer observation receipt capacity");report.reserved++;return out;
    }
-   return contactsReference(owner,from,to);
+   fullMetal=false;return contactsReference(owner,from,to);
  }
  bool interval(double from,double to,U level){
    double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
@@ -234,7 +234,7 @@ struct NativeOuter {
      restore(original);
      for(U i=0;i<count();i++){auto& p=item(i);p.pending=true;p.priorCandidate=finalDt;}
      if(coupled)coupled->pending=true;
-     report.accepted=1;report.end=energy;
+     report.accepted=1;report.end=energy;if(fullMetal)report.reserved|=0x80000000u;
      emit(&report,1);emit(&finalDt,1);
      if(coupled)coupled->emitCandidate(last);else{w.candidate(last.front());w.emitConstraints();}
      for(const auto& o:observations){

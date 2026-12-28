@@ -1134,6 +1134,10 @@ Buffer<KinematicStats> skinStats;
    if(!drivenResult.n)drivenResult.allocate(1);
    kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
    DrivenWork result{};drivenResult.download(&result);return result;
+#elif defined(BIOME_METAL)
+   if(!drivenResult.n)drivenResult.allocate(1);
+   metalRuntime().driven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
+   DrivenWork result{};drivenResult.download(&result);return result;
 #else
    return updateDriven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to);
 #endif
@@ -1144,6 +1148,10 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
    if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
    kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
+   double v=0;linkPotentialValue.download(&v);return v;
+#elif defined(BIOME_METAL)
+   if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
+   metalRuntime().potential(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
    double v=0;linkPotentialValue.download(&v);return v;
 #else
    return linkPotential(s,links.data,U(links.n),sampleTable());
@@ -1510,7 +1518,13 @@ Buffer<KinematicStats> skinStats;
 #else
  0,
 #endif
- init.n,init.f,c.accepted,c.tries,metalDescents,c.newEnergy,c.tension,wall,kernel};
+ init.n,init.f,c.accepted,c.tries,
+#ifdef BIOME_METAL
+ (metalDescents&0x7fffffffu)|((isIntegrated(h)&&canBatchInterval()&&metalDescents)?0x80000000u:0u),
+#else
+ metalDescents,
+#endif
+ c.newEnergy,c.tension,wall,kernel};
  }
  Reply step(Header h){
    if(isIntegrated(h))prepareConstraints(h);return stepPrepared(h);

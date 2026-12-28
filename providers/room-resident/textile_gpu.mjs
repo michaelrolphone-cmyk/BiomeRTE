@@ -173,13 +173,13 @@ export async function variationalDevice(env=process.env){
  if(env.TEXTILE_GPU_PROTOCOL!=='variational-v2'||endianness()!=='LE')return null;
  const reader=Number(env.TEXTILE_GPU_READ_FD),writer=Number(env.TEXTILE_GPU_WRITE_FD);
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
- if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'||
+ if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'&&!(device===1&&env.TEXTILE_GPU_POLICY==='qualified')||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
  const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,fineHistoryPacket}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
-   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalDescents:0,partialDevice:'variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact'}:{}),
+   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalFullIntervals:0,metalDescents:0,partialDevice:'variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact'}:{}),
    faults:0,checkpointRebases:0,provisionalSubsteps:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
  let active=null,pending=null,disabled=false;
  const contexts=new Map();let selected=null,nextContext=1,frameMeshes=null;
@@ -234,6 +234,8 @@ export async function variationalDevice(env=process.env){
      send(command(commit?3:4));
      if(commit){
        active.last=pending;stats[device===2?'deviceIntervals':device===1?'metalShellIntervals':'portableIntervals']++;
+       if(device===1&&pending.metalWhole){stats.metalFullIntervals++;if(env.TEXTILE_GPU_POLICY==='qualified')stats.deviceIntervals++;}
+
      }else stats.rollbacks++;
    }catch(e){disable(e);}
    pending=null;
@@ -513,7 +515,7 @@ export async function variationalDevice(env=process.env){
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
-     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+summary.readUInt32LE(92);
+     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+(summary.readUInt32LE(92)&0x7fffffff);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){
@@ -526,7 +528,7 @@ export async function variationalDevice(env=process.env){
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native outer receipts');
      const finalDt=receive(8).readDoubleLE(0);if(!(finalDt>0&&finalDt<=dt))throw Error('Invalid final native substep');
-     pending=readArticle(m,links,finalDt,passes*4,boxes,capsules,skin,false,track,hasFine);stats.linkCount+=(report.trials-1)*links.length;
+     pending=readArticle(m,links,finalDt,passes*4,boxes,capsules,skin,false,track,hasFine);pending.metalWhole=device===1&&pending.metalFullCandidate&&!!(summary.readUInt32LE(92)&0x80000000);stats.linkCount+=(report.trials-1)*links.length;
      const groups=[...new Set(capsules.map(c=>c.id))];
      let priorNodes={},priorContacts={},force=0,to=0;const intervals=[];
      for(let j=0;j<report.substeps;j++){
@@ -625,7 +627,7 @@ export async function variationalDevice(env=process.env){
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
-     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+summary.readUInt32LE(92);
+     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+(summary.readUInt32LE(92)&0x7fffffff);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      stats.coupledAttempts=(stats.coupledAttempts??0)+report.trials;
      active.checkpoints?.clear();stats.linkCount+=report.trials*links.length;
@@ -639,7 +641,7 @@ export async function variationalDevice(env=process.env){
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native coupled outer receipts');
      const finalDt=receive(8).readDoubleLE(0);if(!(finalDt>0&&finalDt<=dt))throw Error('Invalid coupled final native substep');
-     pending=readCoupled(meshes,links,finalDt,passes*4,colliders,skins,track,hasFine,false);
+     pending=readCoupled(meshes,links,finalDt,passes*4,colliders,skins,track,hasFine,false);pending.metalWhole=device===1&&pending.articles.every(r=>r.metalFullCandidate)&&!!(summary.readUInt32LE(92)&0x80000000);
      const observations=meshes.map(()=>({nodes:{},contacts:{},force:0,to:0}));const intervals=[];
      for(let j=0;j<report.substeps;j++)for(const [i,m] of meshes.entries()){
        const prior=observations[i],{boxes,capsules}=colliders[i],groups=[...new Set(capsules.map(c=>c.id))],skin=skins[i];

@@ -41,6 +41,7 @@ def run(fixture,case=None,timeout=300):
             if result.returncode or status:raise RuntimeError(result.stderr+detail)
         report=json.loads(result.stdout)
         stats=report.get('device') or report['stats']
+        if fixture in ('coupled','occupancy','fine','skin','rigid') and not stats.get('metalFullIntervals'):raise RuntimeError('No complete numerical device interval receipt')
         if stats['device']!='metal' or stats['faults'] or (stats['fallbacks'] and fixture!='box') or not stats['metalDescents'] or stats['deviceIntervals']:
             raise RuntimeError('No genuine partial Metal runtime receipt')
         batch=re.search(r'Metal runtime batches=(\d+) wholeTrials=(\d+) sweeps=(\d+)',detail)
