@@ -1066,6 +1066,26 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      }
    }
  }
+ if(variationalDevice?.solveCoupledOuter&&checkWork&&meshes.length>1&&!track&&!reconstruct&&!captured.length&&!meshes.some(m=>m.requireClearance)){
+   const skins=meshes.map(m=>physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null);
+   const colliders=meshes.map(m=>intervalBoxes(m,shapes,elastic,dt,gravity,true));
+   if((!physicalContact||skins.every(Boolean))&&colliders.every(c=>c&&!c.unsupported)){
+     const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
+     const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy);
+     if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
+     if(candidate){
+       for(const link of driven)link.h.goal.copy(link.source.goal);
+       applyCoupledInterval(meshes,elastic,candidate.finalDt,candidate.candidate);
+       const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
+       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance){
+         for(const [i,m] of meshes.entries()){const row=candidate.observations[i];m.contacts=row.contacts;if(m.contactNodes)m.contactNodes=row.nodes;m.contactEstimate.forceN=row.force;}
+         energy=actual;nativeOuter=true;
+         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
+         Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
+       }else{for(const shell of shells)restore(shell,'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
+     }
+   }
+ }
  const count=2**depth;
  if(!nativeOuter)for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){
    const error=new RangeError('Nonfinite cloth state');

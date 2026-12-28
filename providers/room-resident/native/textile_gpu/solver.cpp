@@ -554,15 +554,15 @@ __global__ void kBoxes(Scene s,const RigidBox* boxes,U count,double* reactions,d
 }
 #endif
 #include "rigid_scene.hpp"
-HD static void expandAdmission(Bounds* box,const Attachment* links,U n){
- for(U i=0;i<n;i++)if(!links[i].second)*box=joinBounds(*box,pointEnvelope(links[i].goal));
+HD static void expandAdmission(Bounds* box,const Attachment* links,U n,const U* ids=nullptr){
+ for(U i=0;i<n;i++){const auto& link=links[ids?ids[i]:i];if(!link.second)*box=joinBounds(*box,pointEnvelope(link.goal));}
  box->lo+=Vec{-.10,-.10,-.10};box->hi+=Vec{.10,.10,.10};
 }
 HD static bool continuousFloor(const Vec* p,const Vec* prev,U n,double r){
  for(U i=0;i<n;i++)if(fabs(p[i].y-r)>EPS||fabs(prev[i].y-r)>EPS)return false;return true;
 }
 #ifdef __CUDACC__
-__global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n){expandAdmission(box,links,n);}
+__global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n,const U* ids){expandAdmission(box,links,n,ids);}
 __global__ void kMaskBoxes(const RigidBox* boxes,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,{boxes[i].lo,boxes[i].hi});}
 __global__ void kMaskCapsules(const CapsuleInput* caps,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,caps[i].bounds);}
 __global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=overlap(*b,s.nodes[s.roots[i]].bounds);}
@@ -704,7 +704,8 @@ struct Worker {
  Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
  Buffer<Bounds> sweptEnvelope,admissionEnvelope;bool trackEnvelope=false,outerAdmission=false;
- Buffer<U> admittedBoxes,admittedCapsules,admittedRigids,floorProof;
+ Buffer<U> admittedBoxes,admittedCapsules,admittedRigids,floorProof,outerAdmissionIndices;
+ const Attachment* sharedAdmissionLinks=nullptr;
  FineHistory fine;
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
@@ -992,9 +993,9 @@ Buffer<KinematicStats> skinStats;
    }
    if(drivenInputs.n!=count)drivenInputs.allocate(count);drivenInputs.upload(rows.data());
  }
- DrivenWork moveDriven(double from,double to){
+ DrivenWork moveDriven(double from,double to,Vec* points=nullptr){
    if(!drivenInputs.n)return {};
-   Scene s{};s.p=acceptedP.data;s.inv=inv.data;
+   Scene s{};s.p=points?points:acceptedP.data;s.inv=inv.data;
 #ifdef __CUDACC__
    if(!drivenResult.n)drivenResult.allocate(1);
    kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
@@ -1003,9 +1004,9 @@ Buffer<KinematicStats> skinStats;
    return updateDriven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to);
 #endif
  }
- double storedLinkPotential(double dt){
+ double storedLinkPotential(double dt,Vec* points=nullptr){
    if(!links.n)return 0;
-   Scene s{};s.p=p.data;s.inv=inv.data;s.dt=dt;
+   Scene s{};s.p=points?points:p.data;s.inv=inv.data;s.dt=dt;
 #ifdef __CUDACC__
    if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
    kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
@@ -1197,13 +1198,13 @@ Buffer<KinematicStats> skinStats;
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
    kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);
-   kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,links.data,U(links.n));
+   kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);
    if(boxes.n)kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);
    if(capsules.n)kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);
    if(rigid.count)kMaskRigids<<<(rigid.count+127)/128,128,0,stream>>>(rigid,admissionEnvelope.data,admittedRigids.data);
 #else
    Bounds b=emptyBounds();for(U i=0;i<s.n;i++){b=joinBounds(b,pointEnvelope(s.p[i]));b=joinBounds(b,pointEnvelope(s.prev[i]));}
-   expandAdmission(&b,links.data,U(links.n));*admissionEnvelope.data=b;
+   expandAdmission(&b,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);*admissionEnvelope.data=b;
    for(U i=0;i<boxes.n;i++)admittedBoxes.data[i]=overlap(b,{boxes.data[i].lo,boxes.data[i].hi});
    for(U i=0;i<capsules.n;i++)admittedCapsules.data[i]=overlap(b,capsules.data[i].bounds);
    for(U i=0;i<rigid.count;i++)admittedRigids.data[i]=overlap(b,rigid.nodes[rigid.roots[i]].bounds);
@@ -1397,7 +1398,8 @@ int main(){
       continue;
     }
     if(coupled){
-      if(h.op==271)coupled->step(h);
+      if(h.op==287){NativeOuter outer(*coupled);outer.run(h);}
+      else if(h.op==271)coupled->step(h);
       else if(h.op==272)coupled->reset(h);
       else if(h.op==3||h.op==4)coupled->commit(h.op==3);
       else if(h.op==5)break;

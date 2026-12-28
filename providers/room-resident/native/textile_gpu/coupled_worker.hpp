@@ -58,10 +58,10 @@ struct CoupledWorker {
    }
    if(seamRows.n!=rows.size())seamRows.allocate(rows.size());seamRows.upload(rows.data());
  }
- void step(Header h){
+ std::vector<Header> headers;
+ void prepare(Header h){
    require(!pending&&h.n==pieces.size()&&h.dt>0&&isFinite(h.dt)&&h.passes>0,"Invalid coupled interval");
-   auto started=std::chrono::steady_clock::now();std::vector<Header> headers;std::vector<Scene> scenes;
-   U count=U(pieces.size());
+   headers.clear();U count=U(pieces.size());
    for(U i=0;i<count;i++){
      Header x=nextHeader();auto& w=*pieces[i];
      require(w.isIntegrated(x)&&!x.n&&!x.incidents&&x.dt==h.dt&&x.passes==h.passes,"Invalid coupled article interval");
@@ -69,6 +69,15 @@ struct CoupledWorker {
    }
    Header sharedHeader=nextHeader();require(sharedHeader.op==257||sharedHeader.op==260,"Missing shared attachment packet");
    shared.prepareLinks(sharedHeader);prepareSeams();
+ }
+ void gather(bool accepted){
+   for(U i=0;i<pieces.size();i++)copyPart(joinedP.data+offsets[i],accepted?pieces[i]->acceptedP.data:pieces[i]->p.data,pieces[i]->init.n);
+ }
+ std::vector<Reply> stepPrepared(Header h){
+   require(!pending,"Pending coupled candidate");
+   auto started=std::chrono::steady_clock::now();std::vector<Scene> scenes;
+   U count=U(pieces.size());
+   for(auto& r:headers){r.dt=h.dt;r.passes=h.passes;}
 #ifdef __CUDACC__
    check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
@@ -119,11 +128,15 @@ struct CoupledWorker {
    for(U i=0;i<count;i++){auto r=pieces[i]->receipt(headers[i],wall,ms);failure|=r.status!=0;rows.push_back(r);}
    pending=!failure;
    if(failure)for(auto& p:pieces)p->pending=false;
-   for(U i=0;i<count;i++){pieces[i]->candidate(rows[i]);pieces[i]->emitConstraints();}
+   return rows;
+ }
+ void emitCandidate(const std::vector<Reply>& rows){
+   for(U i=0;i<pieces.size();i++){pieces[i]->candidate(rows[i]);pieces[i]->emitConstraints();}
    std::vector<Attachment> a(shared.links.n);shared.links.download(a.data());
    std::vector<double> lambda;for(const auto& row:a)lambda.push_back(row.lambda);emit(lambda.data(),lambda.size());
    std::vector<U> rc(ranks.n),tc(touched.n);ranks.download(rc.data());touched.download(tc.data());emit(rc.data(),rc.size());emit(tc.data(),tc.size());fflush(stdout);
  }
+ void step(Header h){prepare(h);auto rows=stepPrepared(h);emitCandidate(rows);}
  void commit(bool accept){
    require(pending,"No coupled candidate");for(auto& p:pieces){if(accept)p->commit();else p->pending=false;}pending=false;
  }

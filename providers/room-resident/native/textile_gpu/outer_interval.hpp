@@ -12,31 +12,50 @@ struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
 struct OuterMemory {};struct OuterSkinOrdering {};
 struct NativeOuter {
- Worker& w;Header h{};
+ Worker& w;CoupledWorker* coupled=nullptr;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
  std::vector<OuterObservation> observations;
  double energy=0,initial=0,unresolved=0,fullDt=0;
  U maxDepth=7;bool prefer=false;
- Reply last{};
+ std::vector<Reply> last;
  constexpr static U original=UINT32_MAX;
- struct Trial {Reply reply{};double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
+ struct Trial {std::vector<Reply> reply;double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
  NativeOuter(Worker& worker):w(worker){}
- void restore(U token){if(w.pending)w.pending=false;w.restoreOuter(token);}
- void save(U token){if(!w.saveOuter(token))throw OuterMemory{};}
+ NativeOuter(CoupledWorker& owner):w(*owner.pieces.front()),coupled(&owner){}
+ U count()const{return coupled?U(coupled->pieces.size()):1;}
+ Worker& item(U i){return coupled?*coupled->pieces[i]:w;}
+ bool pending()const{return coupled?coupled->pending:w.pending;}
+ void restore(U token){if(coupled)coupled->pending=false;for(U i=0;i<count();i++){auto& p=item(i);p.pending=false;p.restoreOuter(token);}}
+ bool saveAll(U token){bool valid=true;for(U i=0;i<count();i++)valid=item(i).saveOuter(token)&&valid;return valid;}
+ void save(U token){if(!saveAll(token))throw OuterMemory{};}
+ void commit(){if(coupled)coupled->commit(true);else w.commit();}
  static Header embedded(){Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
  Trial trial(double seconds,U passes,double start,double from,double to){
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(!r.h&&!w.links.n&&w.onContinuousFloor())?1:0;
-   w.resetIntervalConstraints();w.updateOuterCapsules(from,to);if(!w.updateOuterSkin(from,to))throw OuterSkinOrdering{};DrivenWork d=w.moveDriven(from,to);Reply x=w.stepPrepared(r);report.trials++;report.sweeps+=passes;report.kernelMs+=x.deviceMs;
-   if(x.status||!w.pending)return {x,INFINITY,INFINITY,passes};
-   KinematicStats c{};if(w.capsuleProtocol)w.capsuleStats.download(&c);
-   KinematicStats skin{};if(w.skinProtocol)w.skinStats.download(&skin);
-   double end=x.energy+w.storedLinkPotential(seconds),gain=end-start-(d.positive+c.work+skin.work);
+   for(U i=0;i<count();i++){auto& p=item(i);p.resetIntervalConstraints();p.updateOuterCapsules(from,to);if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};}
+   DrivenWork d{};
+   std::vector<Reply> x;
+   if(coupled){
+     auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.moveDriven(from,to,coupled->joinedP.data);
+     x=coupled->stepPrepared(r);
+   }else{d=w.moveDriven(from,to);x.push_back(w.stepPrepared(r));}
+   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;
+   if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
+   double capWork=0,kinematicWork=0,end=0;
+   for(U i=0;i<count();i++){
+     auto& p=item(i);KinematicStats c{};if(p.capsuleProtocol)p.capsuleStats.download(&c);
+     KinematicStats skin{};if(p.skinProtocol)p.skinStats.download(&skin);
+     capWork+=c.signedWork;kinematicWork+=c.work+skin.work;end+=x[i].energy;
+   }
+   if(coupled){coupled->gather(false);end+=coupled->shared.storedLinkPotential(seconds,coupled->joinedP.data);}
+   else end+=w.storedLinkPotential(seconds);
+   double work=d.positive+kinematicWork,gain=end-start-work;
    if(!isFinite(end)||!isFinite(gain))return {x,INFINITY,INFINITY,passes};
-   return {x,gain,end,passes,d.positive+c.work+skin.work,c.signedWork,d.signedWork};
+   return {x,gain,end,passes,work,capWork,d.signedWork};
  }
- OuterObservation contacts(double from,double to){
-   OuterObservation out{from,to,0,{}};U n=w.init.n;
+ OuterObservation contacts(U owner,double from,double to){
+   auto& w=item(owner);OuterObservation out{from,to,0,{}};U n=w.init.n;
    std::vector<double> rigid(w.reactions.n);w.reactions.download(rigid.data());
    std::vector<Support> support(n);w.support.download(support.data());
    U roots=n?U(rigid.size()/n):0;
@@ -59,6 +78,19 @@ struct NativeOuter {
      std::vector<U> rank(n);w.skinRanks.download(rank.data());
      std::vector<OuterHit> hits;for(U i=0;i<n;i++)if(rank[i]!=UINT32_MAX)hits.push_back({3,0,i,rank[i]});
      std::sort(hits.begin(),hits.end(),[](auto a,auto b){return a.rank<b.rank;});out.hits.insert(out.hits.end(),hits.begin(),hits.end());
+   }
+   if(coupled){
+     std::vector<U> rows(coupled->ranks.n),flags(coupled->touched.n);
+     coupled->ranks.download(rows.data());coupled->touched.download(flags.data());
+     for(U j=0;j<count();j++)if(j!=owner){
+       bool touched=flags[size_t(owner)*count()+j]||flags[size_t(j)*count()+owner];
+       if(touched){
+         std::vector<OuterHit> hits;
+         for(U i=0;i<n;i++){U rank=rows[size_t(j)*coupled->n+coupled->offsets[owner]+i];if(rank!=UINT32_MAX)hits.push_back({4,j,i,rank});}
+         if(hits.empty())hits.push_back({4,j,UINT32_MAX,0});
+         std::sort(hits.begin(),hits.end(),[](auto a,auto b){return a.rank<b.rank;});out.hits.insert(out.hits.end(),hits.begin(),hits.end());
+       }
+     }
    }
    require(isFinite(out.force),"Nonfinite native outer contact force");
    return out;
@@ -90,21 +122,32 @@ struct NativeOuter {
        }
      }
    }
-   if(!isFinite(best.gain)||!w.pending){rewind();return false;}
+   if(!isFinite(best.gain)||!pending()){rewind();return false;}
    report.workBound=priorWork+best.work;report.capsuleWork=priorCapsule+best.capsuleWork;report.handleWork=priorHandle+best.handleWork;
    unresolved=saved+maxd(0,best.gain);report.substeps=substeps+1;
    report.maxSweeps=std::max(maxSweeps,best.passes);
-   observations.push_back(contacts(from,to));energy=best.end;last=best.reply;w.commit();
+   for(U i=0;i<count();i++)observations.push_back(contacts(i,from,to));energy=best.end;last=best.reply;commit();
    return true;
  }
  void run(Header cmd){
-   require(w.ready&&!w.pending&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&cmd.materials<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
-   h=embedded();require(w.isIntegrated(h)&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/4,"Invalid native outer material interval");
-   // Rigid bodies retain original geometry; moving triangle skins, capsules
-   // and attachment targets are interpolated per actual trial.
-   w.prepareConstraints(h);w.beginOuterCapsules();w.beginOuterSkin(cmd.materials!=0);w.prepareDriven();w.fine.active=false;w.outerAdmission=true;
+   require(w.ready&&!pending()&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&cmd.materials<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
+   h=embedded();require((coupled?h.op==271:w.isIntegrated(h))&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/4,"Invalid native outer material interval");
+   if(coupled){coupled->prepare(h);coupled->shared.prepareDriven();}
+   else{w.prepareConstraints(h);w.prepareDriven();}
+   for(U i=0;i<count();i++){
+     auto& p=item(i);p.beginOuterCapsules();
+     bool moving=cmd.materials!=0;
+     if(coupled){
+       auto info=readArray<U>(2);moving=info[0]!=0;
+       require(info[0]<=1&&info[1]<=coupled->shared.links.n,"Invalid coupled admission index");
+       auto links=readArray<U>(info[1]);for(U j:links)require(j<coupled->shared.links.n,"Invalid coupled admission target");
+       if(p.outerAdmissionIndices.n!=links.size())p.outerAdmissionIndices.allocate(links.size());p.outerAdmissionIndices.upload(links.data());
+       p.sharedAdmissionLinks=coupled->shared.links.data;
+     }
+     p.beginOuterSkin(moving);p.fine.active=false;p.outerAdmission=true;
+   }
    fullDt=h.dt;initial=energy=cmd.previousDt;maxDepth=cmd.f;prefer=cmd.h!=0;
-   bool saved=w.saveOuter(original),valid=saved,memory=!saved,ordering=false;
+   bool saved=saveAll(original),valid=saved,memory=!saved,ordering=false;
    try{
      if(saved){U count=U(1)<<cmd.n;
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
@@ -115,14 +158,16 @@ struct NativeOuter {
    // The caller's established compatibility path handles any positive
    // unresolved local work, unsupported recovery or uncertain proposal.
    valid=valid&&unresolved==0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
-     observations.size()==report.substeps&&!observations.empty();
+     observations.size()==size_t(report.substeps)*count()&&!observations.empty();
    if(valid){
-     w.p.copy(w.acceptedP);w.prev.copy(w.acceptedPrev);w.q.copy(w.acceptedQ);
-     double finalDt=w.prior;restore(original);w.pending=true;w.priorCandidate=finalDt;
+     double finalDt=w.prior;
+     for(U i=0;i<count();i++){auto& p=item(i);p.p.copy(p.acceptedP);p.prev.copy(p.acceptedPrev);p.q.copy(p.acceptedQ);}
+     restore(original);
+     for(U i=0;i<count();i++){auto& p=item(i);p.pending=true;p.priorCandidate=finalDt;}
+     if(coupled)coupled->pending=true;
      report.accepted=1;report.end=energy;
-     // Include actual last accepted substep duration in the candidate
-     // receipt's reserved field via a separate binary64 value.
-     emit(&report,1);emit(&finalDt,1);w.candidate(last);w.emitConstraints();
+     emit(&report,1);emit(&finalDt,1);
+     if(coupled)coupled->emitCandidate(last);else{w.candidate(last.front());w.emitConstraints();}
      for(const auto& o:observations){
        double values[]={o.from,o.to,o.force};U n=U(o.hits.size());
        emit(values,3);emit(&n,1);emit(o.hits.data(),o.hits.size());
@@ -131,6 +176,6 @@ struct NativeOuter {
      if(saved)restore(original);
      report.accepted=memory?2:ordering?3:0;emit(&report,1);
    }
-   w.outerAdmission=false;w.outerSkinActive=false;fflush(stdout);
+   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;}fflush(stdout);
  }
 };

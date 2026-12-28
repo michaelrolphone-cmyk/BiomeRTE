@@ -252,3 +252,32 @@ Four actual adjacent physical suites passed; 18 guard tests passed or
 skipped according to host capability (7 passed,11 Linux-only skipped).
 No CUDA execution of these new bytes or real enrolled moving dense
 multi-article outer route is yet verified.
+
+### Native coupled outer acceptance
+
+The same NativeOuter controller now drives either one article or the
+existing common CoupledWorker, preserving the exact shared attachment
+and all-owner contact order. Each candidate owns all article checkpoints,
+actual shared handle targets, per-owner admission bounds, moving skin
+and capsule sweeps, link potential, measured work, and accumulated
+per-substep ordered contacts. Only accepted final state and sparse touch
+observations cross the caller boundary. Independent component sweep
+tracking still uses the original native per-trial compatibility route;
+a discovered overlap replays the whole coupled component.
+
+Actual portable stepCloth qualification: four certified native coupled
+outer proposals (including the physical partition merge/replay). One
+certified loaded two-material fixture accepted four substeps/24 sweeps
+with signed moving skin, moving hand capsule, seam and grip; dyadic
+fixture geometry makes the original comparator mathematically unambiguous.
+Every coordinate, material history, force, work and touch order matched
+the CPU exactly. The original decimal moving geometry triggers an actual
+floating comparator ambiguity in native subinterval construction; safe
+fallback preserved its exact original four-substep result and all
+measurements rather than silently reordering. First original loaded
+single interval work error 1.06e-22 J; all other measured discrepancies
+zero. The positive CPU-local residual release likewise retains the
+original per-trial path. Across native tests: 15 trials, zero helper
+faults and zero unsupported-kernel fallbacks, one ordering fallback,
+five accepted physical updates. Dense fine-history outer custody is
+the next integration boundary; no CUDA hardware claim here.
