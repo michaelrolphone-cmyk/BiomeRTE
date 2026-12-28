@@ -117,6 +117,11 @@ class MaterialCheckpointTest(unittest.TestCase):
         self.assertTrue(material_checkpoint.receive(self.w,p))
         self.assertNotIn('fabricReceipt',self.w.s['activity'])
         self.assertEqual(self.w.s['quiltSurface']['operationId'],'neutral-action')
+        geometry=deepcopy(self.w.s['quiltSurface'])
+        self.assertTrue(room_fabric.receive(self.w,p['quilt']))
+        self.assertEqual(self.w.s['activity']['fabricReceipt']['outcome'],'missed')
+        self.assertEqual(self.w.s['quiltSurface'],geometry)
+        self.assertFalse(room_fabric.receive(self.w,p['quilt']))
     def test_checkpoint_accepts_actual_deeper_substep_metadata(self):
         p,_=self.fixture()
         p['quilt']['dynamics']['stepSeconds']=1/(45*2048)

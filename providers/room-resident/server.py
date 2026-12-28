@@ -1214,12 +1214,36 @@ class Handler(BaseHTTPRequestHandler):
                         w.persist()
                         w.textiles_checkpoint=stamp
             return self.reply(200,{'accepted':accepted})
+        if p=='/api/wardrobe-checkpoint':
+            if role!='renderer' or verb not in ('GET','PUT') or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
+            import wardrobe_checkpoint,material_checkpoint
+            if verb=='GET':
+                with w.lock:
+                    row=wardrobe_checkpoint.read(w,getattr(service,'portrait',None))
+                return self.reply(200,{'available':row is not None,'checkpoint':row})
+            packet=self.data(wardrobe_checkpoint.LIMIT,renderer_gzip=True)
+            if set(packet)-{'revision','physicalEpoch','actionId','wardrobeState','wardrobeRecovery','quilt','workshop','semanticBoundary'}:
+                return self.reply(400,{'error':'invalid wardrobe checkpoint'})
+            from copy import deepcopy
+            fields=('activity','quiltSurface','textiles','fabricHold','_materialCheckpoint','_wardrobeCheckpoint','_wardrobeRecovery')
+            with w.lock,w.db:
+                before={k:deepcopy(w.s[k]) for k in fields if k in w.s}
+                try:
+                    accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None))
+                    if accepted:w.persist()
+                    accepted_sha=(w.s.get('_wardrobeCheckpoint') or {}).get('sha256') if accepted else None
+                except BaseException:
+                    for k in fields:
+                        if k in before:w.s[k]=before[k]
+                        else:w.s.pop(k,None)
+                    raise
+            return self.reply(200,{'accepted':accepted,'sha256':accepted_sha})
         if p=='/api/room-material-checkpoint':
             if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             import material_checkpoint
             packet=self.data(32*1024*1024+128*1024,renderer_gzip=True)
             with w.lock,w.db:
-                accepted=material_checkpoint.receive(w,packet)
+                accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None))
                 if accepted:w.persist()
             return self.reply(200,{'accepted':accepted})
         if p=='/api/room-fabric':

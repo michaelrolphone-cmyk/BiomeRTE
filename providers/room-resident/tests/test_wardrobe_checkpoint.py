@@ -1,0 +1,53 @@
+import copy,hashlib,json,sqlite3,tempfile,unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import wardrobe_checkpoint as wc,material_checkpoint as mc
+class DurableWardrobe(unittest.TestCase):
+    def fixture(self,path):
+        db=sqlite3.connect(path)
+        pose=[0.,0.,0.,1.]*17+[0.,.83,0.]
+        s=dict(roomRevision='r',physicalEpoch='e',outfit='actual',outfitPatternVersion='pattern',
+            wardrobeFitScales={},x=0,z=0,yaw=0,posture='standing',quiltSurface={'seq':7},
+            activity=dict(id='a',start=100.,duration=2.,physicalOrigin={'x':0}))
+        w=SimpleNamespace(db=db,s=s)
+        return w,pose
+    def row(self,w,pose):
+        b=json.dumps(dict(format='wardrobe-native/1',pattern={'format':'wardrobe-physical/1'},native={}))
+        frame=dict(id='a',epoch='e',clock=10.,elapsed=.125,pose=pose)
+        return dict(identity=wc._room_identity(w.s,'model',frame),frame=frame,blob=b,sha256=hashlib.sha256(b.encode()).hexdigest())
+    def test_exact_boundary_reopen_reference_owner_and_recovery(self):
+        with tempfile.TemporaryDirectory() as t, patch('world.sample',side_effect=lambda s,at:s):
+            path=Path(t)/'state.sqlite';w,pose=self.fixture(path)
+            row=self.row(w,pose);packet=dict(revision='r',physicalEpoch='e',actionId='a',wardrobeState=row)
+            self.assertTrue(mc.receive(w,packet,portrait_digest='model'))
+            self.assertTrue(mc.receive(w,packet,portrait_digest='model'))
+            self.assertEqual(wc.read(w,'model')['blob'],row['blob'])
+            old=w.db.execute('select payload from wardrobe_physical_checkpoint').fetchone()[0]
+            ref=copy.deepcopy(packet);ref['wardrobeState']['blob']=None
+            w.s['quiltSurface']['seq']=8;ref['wardrobeState']['identity']['quiltSeq']=8
+            self.assertTrue(mc.receive(w,ref,portrait_digest='model'))
+            self.assertEqual(w.db.execute('select payload from wardrobe_physical_checkpoint').fetchone()[0],old)
+            w.db.commit();s=copy.deepcopy(w.s);w.db.close()
+            with sqlite3.connect(path) as reopened:
+                w=SimpleNamespace(db=reopened,s=s);w.s['physicalEpoch']='new'
+                saved=wc.read(w,'model');self.assertEqual(saved['blob'],row['blob']);self.assertEqual(saved['sha256'],row['sha256'])
+                recovery=dict(frameElapsed=.125,frameClock=10.,pose=pose,patternVersion='pattern',checkpointDigest=saved['sha256'],
+                              material=dict(checked=True,unresolvedJ=0,reconstructionIntervalS=0))
+                self.assertTrue(mc.receive(w,dict(revision='r',physicalEpoch='new',actionId='a',wardrobeRecovery=recovery),portrait_digest='model'))
+                self.assertEqual(w.s['_wardrobeRecovery']['mode'],'restored-exact-wardrobe')
+                self.assertFalse(w.s['_wardrobeRecovery']['advancesResidentTime'])
+                w.s['wardrobeFitScales']={'different':1.2};self.assertIsNone(wc.read(w,'model'))
+                self.assertFalse(mc.receive(w,ref,portrait_digest='model'))
+                w.s['wardrobeFitScales']={};self.assertIsNotNone(wc.read(w,'model'));self.assertIsNone(wc.read(w,'other'))
+    def test_corrupt_blob_stale_frame_and_bad_reference_no_mutation(self):
+        with tempfile.TemporaryDirectory() as t,patch('world.sample',side_effect=lambda s,at:s):
+            w,pose=self.fixture(Path(t)/'s.db');before=copy.deepcopy(w.s);row=self.row(w,pose)
+            bad=copy.deepcopy(row);bad['blob']+='changed'
+            self.assertFalse(wc.store(w,bad,'model'));self.assertEqual(w.s,before)
+            bad=copy.deepcopy(row);bad['blob']=None
+            self.assertFalse(wc.store(w,bad,'model'));self.assertEqual(w.s,before)
+            self.assertTrue(wc.store(w,row,'model'));old=copy.deepcopy(w.s)
+            bad=copy.deepcopy(row);bad['frame']['elapsed']=.01
+            self.assertFalse(wc.store(w,bad,'model'));self.assertEqual(w.s,old)
+            w.db.close()

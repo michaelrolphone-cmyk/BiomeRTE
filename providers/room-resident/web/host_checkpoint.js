@@ -381,3 +381,9 @@ function installNative(sim,row,undo){
     live.set(key,binding);
   }
 }
+
+// Same exact checkpoint codec and numerical mesh/native bindings are used
+// by the local durable wardrobe custody, without starting another solver.
+export {encode as encodePhysicalValue,decode as decodePhysicalValue,mesh as checkpointMesh,
+        installMesh as installCheckpointMesh,native as checkpointNative,installNative as installCheckpointNative,
+        same as equalPhysicalValue};

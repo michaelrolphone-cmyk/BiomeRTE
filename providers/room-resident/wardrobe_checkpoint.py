@@ -1,0 +1,130 @@
+"""Durable exact renderer-owned wardrobe, in the existing Room SQLite transaction.
+
+A snapshot is a private opaque physical checkpoint; never include its arrays
+in World state, model prompts, owner-facing state or media. Its identity is the
+coherent accepted body/material boundary, not a current wall-clock target.
+"""
+import gzip,hashlib,json,math,sqlite3,base64,io,binascii
+from copy import deepcopy
+import articulation,physical_state
+
+FORMAT='wardrobe-native/1'
+# The existing complete execution checkpoint resource envelope, not a new
+# garment size or physical time cap.
+LIMIT=256<<20
+
+def _sha(raw):return hashlib.sha256(raw).hexdigest()
+def _json(value):return json.dumps(value,separators=(',',':'),sort_keys=True,allow_nan=False)
+def _pose(value):return articulation._body_pose(value)
+def _pose_equal(a,b):
+    e=articulation._body_error(_pose(a),_pose(b))
+    return e is not None and e['maxJointErrorDegrees']<=1e-5 and e['pelvisErrorM']<=1e-8
+
+def _room_identity(s,portrait,frame=None):
+    a=s.get('activity') or {};root=s
+    if a and frame and a.get('physicalOrigin') and type(frame.get('elapsed')) in (int,float):
+        from world import sample
+        root=sample(s,a['start']+frame['elapsed'])
+    return dict(revision=s.get('roomRevision'),actionId=(s.get('activity') or {}).get('id',''),
+        portraitDigest=portrait,outfit=s.get('outfit'),patternVersion=s.get('outfitPatternVersion'),
+        fit=s.get('wardrobeFitScales'),root=[root.get(k) for k in ('x','z','yaw','posture')],
+        quiltSeq=(s.get('quiltSurface') or {}).get('seq'),shopSeq=(s.get('textiles') or {}).get('seq'))
+
+def store(world,row,portrait):
+    """Called only after accepted complete renderer scene, under World lock+db.
+
+    Room material sequences must already be the exact durable accepted room
+    boundary (normal room/workshop receipts may still carry semantic effects).
+    A failed write never replaces the preceding complete physical packet.
+    """
+    s=world.s;a=s.get('activity') or {}
+    if not isinstance(row,dict) or set(row)-{'identity','frame','blob','sha256','packed'} or not {'identity','frame','blob','sha256'}<=set(row):return False
+    ident=row['identity'];frame=row['frame'];blob=row['blob'];compressed=row.get('packed')
+    if not isinstance(ident,dict) or not isinstance(frame,dict) or blob is not None and not isinstance(blob,str) or compressed is not None and (not isinstance(compressed,str) or blob is not None):return False
+    if ident!=_room_identity(s,portrait,frame) or not portrait or not ident['patternVersion']:return False
+    if frame.get('id')!=ident['actionId'] or frame.get('epoch')!=s.get('physicalEpoch'):return False
+    clock=frame.get('clock');t=frame.get('elapsed')
+    if type(clock) not in (int,float) or not math.isfinite(clock):return False
+    moving=bool(a.get('physicalOrigin'))
+    if moving:
+        if type(t) not in (int,float) or not math.isfinite(t):return False
+    elif t is not None:return False
+    try:
+        pose=_pose(frame.get('pose'))
+        if pose is None:return False
+        packed=None
+        if blob is None and compressed is None:
+            # Refer only to the currently verified exact same body material;
+            # room-only accepted intervals may change quilt/workshop seq,
+            # never the wardrobe geometry, pose or physical owner.
+            try:old=world.db.execute('SELECT marker FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+            except sqlite3.OperationalError:return False
+            if not old:return False
+            old=json.loads(old[0]);same=lambda x:{k:v for k,v in x.items() if k not in ('quiltSeq','shopSeq')}
+            if (old['sha256']!=row['sha256'] or (s.get('_wardrobeCheckpoint') or {}).get('sha256')!=old['sha256'] or
+                old['physicalEpoch']!=frame['epoch'] or old['frameClock']!=clock or old['frameElapsed']!=t or
+                same(old['identity'])!=same(ident) or not _pose_equal(old['pose'],pose)):return False
+            digest=old['sha256'];size=old['bytes']
+        else:
+            # Transport compression is retained byte-for-byte in the
+            # durable SQLite slot; avoid compressing 65MB of physical state
+            # twice. Validate decoded shape/content digest independently.
+            if compressed is not None:
+                packed=base64.b64decode(compressed,validate=True)
+                if len(packed)>LIMIT:return False
+                with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:raw=stream.read(LIMIT+1)
+            else:raw=blob.encode('utf-8')
+            size=len(raw)
+            if size>LIMIT:return False
+            parsed=json.loads(raw)
+            if not isinstance(parsed,dict) or parsed.get('format')!=FORMAT or not isinstance(parsed.get('pattern'),dict) or parsed['pattern'].get('format')!='wardrobe-physical/1' or not isinstance(parsed.get('native'),dict):return False
+            digest=_sha(raw)
+            if digest!=row['sha256']:return False
+            del parsed
+            if packed is None:packed=gzip.compress(raw,compresslevel=1,mtime=0)
+        # Keep the previous verified material+body boundary if anything fails.
+        prior=deepcopy(a.get('physicalFrame'))
+        if moving and not physical_state.capture(s,a,{'physicalEpoch':frame['epoch'],'physicalFrame':frame}):return False
+        marker=dict(identity=ident,physicalEpoch=frame['epoch'],frameClock=clock,frameElapsed=t,pose=pose,sha256=digest,bytes=size)
+        try:
+            world.db.execute('CREATE TABLE IF NOT EXISTS wardrobe_physical_checkpoint (id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, payload BLOB NOT NULL)')
+            if packed is None:world.db.execute('UPDATE wardrobe_physical_checkpoint SET marker=? WHERE id=1',(_json(marker),))
+            else:world.db.execute('INSERT OR REPLACE INTO wardrobe_physical_checkpoint VALUES(1,?,?)',(_json(marker),packed))
+        except BaseException:
+            if moving:
+                if prior is None:a.pop('physicalFrame',None)
+                else:a['physicalFrame']=prior
+            raise
+        # Public state has metadata only, never private pose or geometry bytes.
+        s['_wardrobeCheckpoint']={k:v for k,v in marker.items() if k not in ('pose','identity')}
+        return True
+    except (TypeError,ValueError,OverflowError,OSError,binascii.Error,EOFError):return False
+
+def read(world,portrait):
+    """A fresh renderer may restore only the exact still-current saved state.
+
+    The physical epoch is intentionally refreshed on process start. The old
+    checkpoint is not a new owner token: the trusted local read rebinds it
+    only after exact room/fit/asset/action/frame identities still agree.
+    """
+    s=world.s;a=s.get('activity') or {}
+    try:
+        item=world.db.execute('SELECT marker,payload FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+        if not item:return None
+        marker=json.loads(item[0])
+        if marker['identity']!=_room_identity(s,portrait,a.get('physicalFrame')):return None
+        if (s.get('_wardrobeCheckpoint') or {}).get('sha256')!=marker['sha256']:return None
+        if a.get('physicalOrigin'):
+            frame=a.get('physicalFrame') or {}
+            if frame.get('elapsed')!=marker['frameElapsed'] or frame.get('clock')!=marker['frameClock'] or not _pose_equal(frame.get('pose'),marker['pose']):return None
+        elif marker['frameElapsed'] is not None:return None
+        # Exact content readback, including signed zero and typed arrays.
+        import io
+        with gzip.GzipFile(fileobj=io.BytesIO(item[1])) as stream:raw=stream.read(LIMIT+1)
+        if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=marker['sha256']:return None
+        return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],blob=raw.decode('utf-8'))
+    except (TypeError,ValueError,KeyError,OverflowError,OSError):return None
+    except Exception as exc:
+        import sqlite3
+        if isinstance(exc,sqlite3.OperationalError) and 'no such table' in str(exc):return None
+        raise
