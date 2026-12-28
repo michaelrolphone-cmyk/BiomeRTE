@@ -153,7 +153,8 @@ test('measured opening during release differs from a slip, absent hand or unopen
    assert.ok(!missed.events.some(e=>e.kind==='released'));
  }
 });
-for(const gap of [PRESETS.cotton.thickness,.0005])test('consecutive strokes through a stitched stack at '+gap+' m preserve mass and finite contact',()=>{
+for(const gap of [PRESETS.cotton.thickness,.00054,.0005])test('consecutive strokes through a stitched stack at '+gap+' m '+
+ (gap<PRESETS.cotton.thickness?'reject unpowered separation and roll back':'preserve mass and finite contact'),()=>{
  const pieces=[0,1].map(i=>panel({id:'cloth-'+(i+1),width:.075,length:.145,
    center:[0,.009+i*gap,0],material:PRESETS.cotton}));
  const s=stock(pieces[0]);s.pieces.push(pack(pieces[1]));s.serial=2;
@@ -162,10 +163,30 @@ for(const gap of [PRESETS.cotton.thickness,.0005])test('consecutive strokes thro
  const support=box('table',[0,-.01,0],[1,.02,1]);
  for(let j=0;j<6;j++){
    shop.slice(V(-.040+j*.011,.010,-.009),V(-.029+j*.011,.010,-.009),.007);
-   shop.step({},[support],null,0,'');
+   const boundary=()=>structuredClone({
+     seams:shop.seams,meshes:shop.meshes.map(m=>({p:m.p.map(p=>p.toArray()),prev:m.prev.map(p=>p.toArray()),
+       step:m.stepSeconds,faces:m.faces,uv:m.uv,history:constraints(m).tris.map(t=>Array.from(t.q))}))});
+   const before=boundary(),accepted=shop.step({},[support],null,0,'');
    near(shop.meshes.reduce((a,m)=>a+mass(m),0),initial);
-   // A 20 micron initial overlap does work as the layers separate.
-   if(gap>=PRESETS.cotton.thickness||j>=3)assert.ok(shop.observation.integration.unresolvedJ<1e-7);
+   const report=shop.observation.integration;
+   if(gap<PRESETS.cotton.thickness){
+     // Raising the top fabric 20 microns off a supported stack requires
+     // positive work. Neither a stationary table nor a cut supplies it.
+     assert.equal(accepted,false);
+     assert.equal(report.accepted,false);assert.equal(report.reason,'Unresolved cloth energy');
+     assert.equal(report.workBoundJ,0);assert.ok(report.gain>report.workToleranceJ);
+     assert.ok(report.unresolvedJ>report.workToleranceJ);
+     assert.deepEqual(boundary(),before);
+     for(const m of shop.meshes){
+       assert.ok(m.p.every((p,i)=>p.equals(m.prev[i])));
+       assert.equal(m.stepSeconds,undefined);
+       // No accepted interval exists. The retained state has zero velocity.
+       const e=shellEnergy(constraints(m),H);
+       assert.equal(e.kineticJ,0);assert.ok(Number.isFinite(e.totalJ));
+     }
+     continue;
+   }
+   assert.equal(accepted,true);assert.ok(report.checked&&report.unresolvedJ<1e-7);
    for(const m of shop.meshes){
      assert.ok(Number.isFinite(shellEnergy(constraints(m),m.stepSeconds).totalJ));
      assert.ok(m.tension<.01);
