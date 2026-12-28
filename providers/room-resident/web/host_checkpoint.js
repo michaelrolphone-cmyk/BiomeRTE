@@ -189,7 +189,8 @@ function apply({room,body,state},data,wall,undo){
 export function verificationFields({body,quilt,textiles}){
   const native=body.native?.native,articles=body.native?.garments?.textiles?.entries;
   return {pose:body.pose,tissue:native?.buffers,skin:native?.skin,nativeContact:native?.contact,
-    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world]),
+    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world,
+      ...(a.adaptive?[a.links,a.adaptive]:[])]),
     quilt:quilt.sheet?.mesh,grip:quilt.sheet?.grip,viewerGrip:quilt.sheet?.viewerGrip,
     clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
     workshop:textiles.shop?.shells??null};
@@ -219,7 +220,15 @@ export async function restorePhysical(ctx,snapshot){
   const wall=ctx.wall??performance.now()/1000,undo=[];
   try{
     apply(ctx,data,wall,undo);
-    const installed=verificationFields(encode(read(ctx)));
+    const current=encode(read(ctx));
+    // An original fine-only packet predates adaptive binding records.
+    // Accept it only after restoring the original dense topology and
+    // verifying no reduction was introduced by the receiving host.
+    const old=snapshot.payload.body.native?.garments?.textiles?.entries;
+    current.body.native?.garments?.textiles?.entries?.forEach((a,i)=>{
+      if(a.adaptive&&!Object.hasOwn(old?.[i]??{},'adaptive')&&a.adaptive.binding===null)delete a.adaptive;
+    });
+    const installed=verificationFields(current);
     for(const [key,value] of Object.entries(verificationFields(snapshot.payload))){
       if(!same(installed[key],value)){
         const field=key==='nativeContact'?contactDifference(value,installed[key]):key;

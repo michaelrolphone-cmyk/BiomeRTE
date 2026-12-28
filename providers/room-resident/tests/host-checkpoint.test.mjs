@@ -236,7 +236,7 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
    // Wall clocks and profiling are intentionally not trajectory inputs.
    const items={pose:body.pose,tissue:body.native.native.buffers,skin:body.native.native.skin,
      nativeContact:body.native.native.contact,posed:body.native.native.posed,
-     material:articles.map(a=>[a.mesh,a.factors,a.support,a.world]),quilt:quilt.sheet.mesh,
+     material:articles.map(a=>[a.mesh,a.factors,a.support,a.world,a.adaptive,a.links]),quilt:quilt.sheet.mesh,
      grip:quilt.sheet.grip,clock:[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps],
      workshop:textiles.shop?.shells??null};
    // Plain JSON property insertion order is not part of the state. Ordered

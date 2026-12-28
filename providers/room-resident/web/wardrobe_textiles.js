@@ -1320,6 +1320,25 @@ function enrollPatterns(body,w,c,originals,patterns){
  }
 }
 
+// Room-space contact uses the same article, but has its own sweep and
+// shell cache. A generic JSON clone drops these aliases and can diverge
+// on the very first released interval after a loaded checkpoint.
+const sharedWorldFields=['relaxedStrain','contacts','contactNodes','contactEstimate'];
+function worldState(a){
+ const m=a.world.mesh;
+ const shared=sharedWorldFields.filter(k=>m[k]!==undefined&&m[k]===a.m[k]);
+ const {tris}=constraints(m);
+ const q=new Float64Array(3*tris.length);
+ for(let i=0;i<tris.length;i++)q.set(tris[i].q,3*i);
+ return {shared,q};
+}
+function installWorldState(a,{shared,q}={}){
+ const m=a.world.mesh,{tris}=constraints(m);
+ if(!(q instanceof Float64Array)||q.length!==3*tris.length||!Array.isArray(shared)||
+    !shared.every(k=>sharedWorldFields.includes(k)))throw RangeError('Adaptive world history changed');
+ for(const k of shared)m[k]=a.m[k];
+ for(const [i,t] of tris.entries())for(let j=0;j<3;j++)t.q[j]=q[3*i+j];
+}
 export function wardrobeSolver(sim,barrier){
  const w=sim.weave,c=sim.contact15;
  if(!w?.step||!c?.live||!barrier)return;
@@ -1353,7 +1372,9 @@ export function wardrobeSolver(sim,barrier){
      const entries=api.articles.map(a=>{
        const {identity,slot,placed,factors,support,world}=a;
        const links=a.m.links??a.links??a.group?.links??[];
-       return {identity,slot,placed,factors,support,mesh:mesh(a.m),links,
+       const adaptive=api.pattern?.checkpointAdaptive?.(a,mesh);
+       if(adaptive&&world)adaptive.world=worldState(a);
+       return {identity,slot,placed,factors,support,mesh:mesh(a.m),links,...(adaptive&&{adaptive}),
          world:world&&{frame:world.frame,rejected:world.rejected,lastMatrix:world.lastMatrix,mesh:mesh(world.mesh)}};
      });
      return {signature,inventory,version,stamp,reset,report:api.report,entries,pattern:api.pattern?.checkpoint()};
@@ -1363,25 +1384,32 @@ export function wardrobeSolver(sim,barrier){
         row.signature!==signature||row.inventory!==inventory)throw RangeError('Wardrobe inventory changed');
      ({version,stamp,reset}=row);
      api.report=row.report;
-     for(const [i,a] of api.articles.entries()){
-       const entry=row.entries[i],links=a.m.links??a.links??a.group?.links??[];
-       if(entry.slot!==a.slot||entry.identity!==a.identity||entry.links.length!==links.length)
-         throw RangeError('Wardrobe construction changed');
+     const installLinks=(links,saved)=>{
+       if(saved.length!==links.length)throw RangeError('Wardrobe seam count changed');
        for(const [j,link] of links.entries()){
-         const source=entry.links[j];
+         const source=saved[j];
          for(const key of ['forceEstimateN','slipM','strain']){
            if(source[key]===undefined)delete link[key];else link[key]=source[key];
          }
        }
+     };
+     for(const [i,a] of api.articles.entries()){
+       const entry=row.entries[i];
+       if(entry.slot!==a.slot||entry.identity!==a.identity||entry.adaptive&&!api.pattern?.restoreAdaptive)
+         throw RangeError('Wardrobe construction changed');
+       api.pattern?.restoreAdaptive?.(a,entry.adaptive,installMesh,installLinks);
+       installLinks(a.m.links??a.links??a.group?.links??[],entry.links);
        installMesh(a.m,entry.mesh);
+       if(a.dense)a.inv=constraints(a.m).inv;
        a.factors=entry.factors;a.support=entry.support;a.placed=entry.placed;
-       delete a.world;
+       if(entry.world===null)a.world=null;else delete a.world;
        // Preserve a separate room-space sweep. Previous velocity is not
        // the start of a collision interval across a changing actor pose.
        const world=entry.world;
        if(world){
          worldSurfaces([a],world.lastMatrix,world.frame,()=>false);
          installMesh(a.world.mesh,world.mesh);a.world.rejected=world.rejected;
+         if(entry.adaptive)installWorldState(a,entry.adaptive.world);
        }
      }
      if(api.pattern)api.pattern.restoreCheckpoint(row.pattern);

@@ -24,8 +24,15 @@ export function reduceDraft(draft,material,ratio,extraProtected=new Map()){
    charts.set(p.id,{p,coarse,binding});
    return {...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces};
  });
- const seams=draft.seams.map(s=>({...s,a:[s.a[0],s.a[1].map(i=>charts.get(s.a[0]).coarse.sourceMap[i])],b:[s.b[0],s.b[1].map(i=>charts.get(s.b[0]).coarse.sourceMap[i])]}));
- return {draft:{...draft,panels,seams},charts,prepareMs:performance.now()-start};
+ return {draft:sewnDraft(draft,panels,charts),charts,prepareMs:performance.now()-start};
+}
+function sewnDraft(draft,panels,charts){
+ const side=([id,path])=>[id,path.map(i=>{
+   const {sourceMap,sites}=charts.get(id).coarse;
+   if(sites[sourceMap[i]]!==i)throw RangeError('Lost material seam address');
+   return sourceMap[i];
+ })];
+ return {...draft,panels,seams:draft.seams.map(s=>({...s,a:side(s.a),b:side(s.b)}))};
 }
 export function chartNodes(mesh,panels){
  const maps=new Map(),uvs=new Map(panels.map(p=>[p.id,new Map(p.uv.map((q,i)=>[q,i]))]));
@@ -36,7 +43,7 @@ export function chartNodes(mesh,panels){
  }
  return maps;
 }
-export function denseBinding(origin,reduced,mesh,material){
+export function denseBinding(origin,reduced,mesh,material,baseline){
  const dense=assemblePattern(origin,mesh.id,material),coarseNodes=chartNodes(mesh,reduced.draft.panels),denseNodes=chartNodes(dense,origin.panels);
  const seamDelta=Math.max(...mesh.joins.flatMap((j,i)=>j.lengths.map((v,k)=>Math.abs(v-dense.joins[i].lengths[k]))));
  if(seamDelta>1e-12)throw RangeError('Sewn metric altered');
@@ -143,8 +150,25 @@ export function denseBinding(origin,reduced,mesh,material){
    }
    throw RangeError('No native material address for dense vertex');
  }
+ // A strain reset changes the reference difference independently of the
+ // binding's source positions. Keep both when crossing an execution host.
+ if(baseline!==undefined){
+   if(!(baseline instanceof Float64Array)||baseline.length!==referenceEdges.length||!baseline.every(Number.isFinite))
+     throw RangeError('Adaptive strain baseline changed');
+   referenceEdges.forEach((edge,i)=>{edge.base=baseline[i];});
+ }
+ function checkpoint(){
+   // Preserve the actual reduction, even after contact protection or a
+   // new material representation at release. Current positions cannot
+   // recreate the tangent-frame residuals of the original UV binding.
+   const panels=[...reduced.charts].map(([id,{p,coarse}])=>({
+     id,basis:Float64Array.from(p.p.flat()),sites:Uint32Array.from(coarse.sites),
+     faces:Uint32Array.from(coarse.faces.flat())
+   }));
+   return {panels,baseline:Float64Array.from(referenceEdges,e=>e.base)};
+ }
  const exact=update();
- return {dense,update,protect,supportAt,strainSites,advanceHistory,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+ return {dense,update,protect,supportAt,strainSites,advanceHistory,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
 }
 
 // Reconstruct the cut from accepted material addresses, not from the
@@ -271,4 +295,65 @@ export function installConstitutiveHistory(m,history){
  if(history&&history.length!==3*s.tris.length)throw RangeError('Constitutive history shape changed');
  m.relaxedStrain=history?.slice()??new Array(3*s.tris.length).fill(0);
  for(const [i,t] of s.tris.entries())for(let j=0;j<3;j++)t.q[j]=m.relaxedStrain[3*i+j];
+}
+
+// Restore the exact coarse support against the destination's immutable
+// material charts. Re-running geometric simplification on a new pose can
+// select different triangles even with the same target and protected set.
+function rebind(draft,dense,{panels,baseline}){
+ if(!Array.isArray(panels)||panels.length!==draft.panels.length||!(baseline instanceof Float64Array))
+   throw RangeError('Adaptive panel count or baseline changed');
+ const charts=new Map(),reduced=[];
+ const origin={...draft,panels:draft.panels.map((local,index)=>{
+   const {id,basis,sites,faces}=panels[index],n=local.uv.length;
+   if(id!==local.id||!(basis instanceof Float64Array)||basis.length!==3*n||
+      !basis.every(Number.isFinite)||!(sites instanceof Uint32Array)||!sites.length||
+      !sites.every((v,i)=>v<n&&(!i||sites[i-1]<v))||!(faces instanceof Uint32Array)||
+      !faces.length||faces.length%3||!faces.every(i=>i<sites.length)||
+      new Set(faces).size!==sites.length)throw RangeError('Invalid adaptive material addresses');
+   const p={...local,p:Array.from({length:n},(_,i)=>[basis[i*3],basis[i*3+1],basis[i*3+2]])};
+   const sourceMap=new Array(n);
+   sites.forEach((v,i)=>{sourceMap[v]=i;});
+   const coarse={sites:Array.from(sites),sourceMap,uv:Array.from(sites,i=>p.uv[i]),
+     faces:Array.from({length:faces.length/3},(_,i)=>[faces[i*3],faces[i*3+1],faces[i*3+2]])};
+   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+   const binding=bindSewnChart(panel,p.p.map(q=>new Vector3(...q)),coarse);
+   charts.set(id,{p,coarse,binding});
+   reduced.push({...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces});
+   return p;
+ })};
+ const cut=sewnDraft(origin,reduced,charts);
+ const m=assemblePattern(cut,dense.id,dense.material);
+ return {m,binding:denseBinding(origin,{draft:cut,charts},m,dense.material,baseline)};
+}
+
+export function checkpointAdaptive(a,mesh){
+ return {format:'sewn-adaptive/1',extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom,
+   binding:a.binding?.checkpoint()??null,
+   fine:a.binding?{mesh:mesh(a.dense),links:a.dense.links}:null};
+}
+export function restoreAdaptive(a,row,installMesh,installLinks){
+ // Earlier physical/1 checkpoints represented only the original fine mesh.
+ // Their entire topology must still pass the enclosing installMesh check.
+ if(row===undefined){
+   Object.assign(a,{m:a.dense,binding:null,extra:new Map(),contactActive:undefined,refineRoom:undefined});
+   return;
+ }
+ if(row?.format!=='sewn-adaptive/1'||!(row.extra instanceof Map)||
+    ![row.refineRoom,row.contactActive].every(v=>v===undefined||typeof v==='boolean')||
+    (row.binding===null)!==(row.fine===null))
+   throw RangeError('Invalid adaptive checkpoint');
+ for(const [id,sites] of row.extra){
+   const p=a.draft.panels.find(p=>p.id===id);
+   if(!p||!(sites instanceof Set)||![...sites].every(i=>Number.isInteger(i)&&i>=0&&i<p.uv.length))
+     throw RangeError('Invalid protected contact address');
+ }
+ const next=row.binding?rebind(a.draft,a.dense,row.binding):{m:a.dense,binding:null};
+ if(next.binding){
+   installLinks(a.dense.links,row.fine.links);
+   installMesh(a.dense,row.fine.mesh);
+ }
+ // Keep the original dense object bound to the view and native hand
+ // lookup. Only the private physical chart is replaceable.
+ Object.assign(a,next,{extra:row.extra,contactActive:row.contactActive,refineRoom:row.refineRoom});
 }
