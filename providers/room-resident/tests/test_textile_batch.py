@@ -48,6 +48,37 @@ class TextileBatchTests(unittest.TestCase):
                 self.assertEqual(q['frames'][-1]['receipt']['geometry'][0]['xyzF64LE'],self.raw['baseline'][3]['geometry'])
                 self.assertEqual(resumed.seq,4)
             finally:resumed.close()
+    def test_actual_rejected_interval_retains_only_verified_prefix(self):
+        c=self.open()
+        try:
+            inputs=[self.raw['inputs'][0],dict(self.raw['inputs'][1],gravity=100000.,adaptive=False),self.raw['inputs'][2]]
+            q=c.advance_batch(inputs);self.assertEqual(len(q['frames']),1);self.assertEqual(c.seq,1)
+            self.assertEqual(q['rejected']['seq'],2);self.assertFalse(q['rejected']['report']['accepted'])
+            recovered=c.advance_batch(self.raw['inputs'][1:3],geometry=True)
+            self.assertEqual(c.seq,3);self.assertEqual(recovered['frames'][-1]['receipt']['geometry'][0]['xyzF64LE'],self.raw['baseline'][2]['geometry'])
+        finally:c.close()
+    def test_renderer_batch_ack_is_separate_from_candidate_and_exact_clock(self):
+        from textile_session_service import TextileSessions
+        class P:
+            release={'checkpoint_frames':2}
+            def open(_,asset,*,body_frame,checkpoint_frames,adaptive=False):
+                return Coordinator(asset,'batch-fixture',self.factory,self.factory,body_frame=body_frame,checkpoint_frames=checkpoint_frames,remote_only=True)
+        with tempfile.TemporaryDirectory() as d:
+            class Service(TextileSessions):
+                def _placement(_):return P()
+            s=Service(d,ROOT);folder=pathlib.Path(d)/'vast-compute';folder.mkdir()
+            try:
+                clock={'acceptedSteps':10,'attemptedSteps':11,'acceptedAt':1.0}
+                owner={'roomRevision':'r','physicalEpoch':'e','actionId':''}
+                r=s.call(dict(kind='batch',session='fixture',owner=owner,asset=self.raw['asset'],previousBodyFrame='fold-body-0',previousHash=None,inputs=self.raw['inputs'][:3],baseClock=clock,adaptive=True),lambda _:True)
+                self.assertEqual(len(r['frames']),3);self.assertTrue((folder/'textile-session-batch-candidate.json').exists());self.assertFalse((folder/'textile-session-batch-accepted.json').exists())
+                q=dict(kind='batch-accepted',session='fixture',owner=owner,seq=r['seq'],stateHash=r['stateHash'],acceptedIntervals=3,rejectedApplied=False,materialClock={'acceptedSteps':13,'attemptedSteps':14,'acceptedAt':2.0})
+                self.assertEqual(s.call(q,lambda _:True)['mode'],'accepted')
+                accepted=json.loads((folder/'textile-session-batch-accepted.json').read_text());self.assertEqual(len(accepted['frames']),3)
+                self.assertEqual(accepted['frames'][-1]['stateHash'],r['stateHash'])
+                self.assertNotEqual(s.call(dict(q,materialClock={'acceptedSteps':14,'attemptedSteps':15,'acceptedAt':2.0}),lambda _:True)['mode'],'accepted')
+                self.assertEqual(json.loads((folder/'textile-session-batch-accepted.json').read_text()),accepted)
+            finally:s.close()
     def test_corrupt_or_stale_batch_never_commits(self):
         c=self.open()
         try:

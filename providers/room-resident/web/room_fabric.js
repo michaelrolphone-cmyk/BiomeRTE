@@ -1101,7 +1101,7 @@ export function quiltController(pivot,catalog,items){
    // the previous solve. The workshop may further shorten this interval.
    if(authority&&count>1&&!cmd&&!held&&!cloth.grip&&!cloth.viewerGrip&&!viewer&&!cloth.needsPlacement&&advance.batch){
      const plan=Array.from({length:count},(_,i)=>({shapes:interpolateCapsules(shapes,i/count,(i+1)/count),handles:[],options:{dt:H,sweepBreak:reset}}));
-     batch=yield* resultOf(advance.batch([cloth.mesh],plan,[]));
+     batch=yield* resultOf(advance.batch([cloth.mesh],plan,[],{...materialClock}));
    }
    for(let step=0;step<count;step++){
      // Each grip advances on the same interval as its fingers. Never
@@ -1129,7 +1129,7 @@ export function quiltController(pivot,catalog,items){
        if(batch){
          const report=batch.apply(step,{meshes:[cloth.mesh],shapes:interpolateCapsules(shapes,step/count,(step+1)/count),seams:[],handles:[],options:{dt:H,sweepBreak:reset}});
          if(report){cloth.handles=[];cloth.finish(report);}
-         else{batch=null;yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});}
+         else{if(batch.finalize)yield {kind:'textile-session',promise:batch.finalize({...materialClock})};batch=null;yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});}
        }else yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});
      }catch(error){
        // The integration transaction has restored geometry, velocity
@@ -1176,6 +1176,7 @@ export function quiltController(pivot,catalog,items){
        yield {kind:'accepted-material',quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};
      }
    }
+   if(batch?.finalize)yield {kind:'textile-session',promise:batch.finalize({...materialClock})};
    carry-=count*H;
    if(simulated&&cloth.integration?.accepted!==false){
      previousStamp=stamp;

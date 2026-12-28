@@ -136,11 +136,11 @@ export function sceneSolver(pose,shouldYield,transport){
  }
  // A complete coherent plan has no future local feedback dependency.
  // Remote intervals share one guarded operation, never a WAN call per tick.
- solve.batch=function*(meshes,plan,seams){
+ solve.batch=function*(meshes,plan,seams,baseClock){
    if(!transport||!shouldYield||plan.length<2||typeof transport.driver.proposeBatch!=='function')return null;
    batchMeasured=true;
    if(!(transport.driver.select?.(meshes,seams,plan[0].handles??[],plan[0].options,transport.owner)??true))return null;
-   const batch=yield {kind:'textile-session',promise:transport.driver.proposeBatch(meshes,plan,seams,transport.owner)};
+   const batch=yield {kind:'textile-session',promise:transport.driver.proposeBatch(meshes,plan,seams,transport.owner,baseClock)};
    if(!batch)return null;
    const body=pose?.textileSurfaces?.();
    if(!batch.validate(body)){batch.reject();return null;}

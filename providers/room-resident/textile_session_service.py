@@ -12,7 +12,7 @@ class TextileSessions:
     def __init__(self,data,source,*,gpu_idle=lambda:False):
         self.gpu_idle=gpu_idle
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
-        self.session=None;self.key=None;self.placement=None;self.closed=False
+        self.session=None;self.key=None;self.placement=None;self.closed=False;self.batch_receipt=None
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None
@@ -39,7 +39,7 @@ class TextileSessions:
     def call(self,q,valid):
         begin=time.perf_counter();cpu=time.thread_time()
         result=self._call(q,valid)
-        if q.get("kind") in ("prepare","cancel-prepare"):return result
+        if q.get("kind") in ("prepare","cancel-prepare","batch-accepted"):return result
         if result.get("metrics"):
             result["metrics"].update(ownerCpuMs=(time.thread_time()-cpu)*1000,ownerWallMs=(time.perf_counter()-begin)*1000,
                 ownerLoad=os.getloadavg()[0]/max(1,os.cpu_count() or 1))
@@ -56,6 +56,17 @@ class TextileSessions:
                 if self.closed:return {"mode":"local","reason":"Numerical service closed"}
                 key=q.get("session")
                 if not isinstance(key,str) or not key or len(key)>128:return {"mode":"local","reason":"Invalid session identity"}
+                if q.get("kind")=="batch-accepted":
+                    if not valid(q):return {"mode":"local","reason":"Superseded batch acceptance owner"}
+                    r=self.batch_receipt
+                    if not r or r["session"]!=key:return {"mode":"local","reason":"Batch candidate receipt unavailable"}
+                    n=q.get("acceptedIntervals");rejected=q.get("rejectedApplied") is True;clock=q.get("materialClock");base=r["baseClock"]
+                    if type(n) is not int or n<0 or n>len(r["frames"]) or rejected and (n!=len(r["frames"]) or not r["rejected"]) or not isinstance(clock,dict) or not isinstance(base,dict):raise SessionUnavailable("Invalid accepted batch prefix")
+                    last=r["frames"][n-1] if n else r["initial"]
+                    if q.get("seq")!=last["seq"] or q.get("stateHash")!=last["stateHash"] or clock.get("acceptedSteps")!=base.get("acceptedSteps",-1)+n or clock.get("attemptedSteps")!=base.get("attemptedSteps",-1)+n+int(rejected):raise SessionUnavailable("Accepted batch material clock differs")
+                    accepted=dict(r,frames=r["frames"][:n],rejected=r["rejected"] if rejected else None,materialClock=clock,acceptedIntervals=n,acceptedAt=time.time(),kind="renderer-accepted")
+                    vast.atomic_json(self.data/"vast-compute"/"textile-session-batch-accepted.json",accepted)
+                    return {"mode":"accepted","seq":last["seq"],"stateHash":last["stateHash"]}
                 if q.get("kind") in ("prepare","cancel-prepare"):
                     if not valid(q):return {"mode":"local","reason":"Superseded physical owner"}
                     if q["kind"]=="cancel-prepare":
@@ -87,6 +98,7 @@ class TextileSessions:
                 if (not initial and q.get("previousHash")!=self.session.state_hash
                         or q.get("previousBodyFrame")!=self.session.body_frame):
                     self._close();return {"mode":"local","reason":"Renderer checkpoint differs"}
+                start_checkpoint={"seq":self.session.seq,"stateHash":self.session.state_hash}
                 b=self.session.advance_batch(q["inputs"],geometry=False)
                 if not valid(q):self._close();return {"mode":"local","reason":"Physical owner superseded during remote batch"}
                 metrics=b["metrics"]
@@ -97,7 +109,11 @@ class TextileSessions:
                 frames=[dict(checkpoint=x["checkpoint"],seq=x["receipt"]["seq"],stateHash=x["receipt"]["stateHash"],bodyFrame=x["receipt"]["bodyFrame"],
                     report=x["receipt"]["report"],handles=x["receipt"]["handles"],seams=x["receipt"].get("seams",[]),acceptedSeconds=x["receipt"]["acceptedSeconds"],
                     computeMs=x["receipt"]["computeMs"],sensory=x["receipt"]["sensory"]) for x in b["frames"]]
+                self.batch_receipt=dict(kind="worker-verified-candidate",session=key,owner=q.get("owner"),initial=start_checkpoint,baseClock=q.get("baseClock"),frames=[
+                    {k:x["receipt"][k] for k in ("seq","stateHash","previousHash","inputHash","bodyFrame","acceptedSeconds","report","sensory","handles","seams")} for x in b["frames"]],
+                    rejected=b["rejected"],metrics=metrics,verifiedAt=time.time())
+                vast.atomic_json(self.data/"vast-compute"/"textile-session-batch-candidate.json",self.batch_receipt)
                 return dict(mode="metal" if device=="metal" else self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
-                    frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
+                    initial=start_checkpoint,frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
             except (OSError,ValueError,SessionUnavailable,KeyError,TypeError,zlib.error) as exc:
                 self._close();return {"mode":"local","category":getattr(exc,"category","transport"),"reason":str(exc)[:240],"retryAfter":vast.VAST_STATUS_INTERVAL}

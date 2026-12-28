@@ -1096,7 +1096,7 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     current=w.snapshot(time.time())
                     keys=('roomRevision','physicalEpoch','actionId')
-                    if q.get('kind')=='batch' and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
+                    if q.get('kind') in ('batch','batch-accepted') and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
                     return all(current.get(k)==owner.get(k) for k in keys)
             packet=self.data(32*1024*1024,renderer_gzip=True)
             return self.reply(200,service.textile_sessions.call(packet,valid))

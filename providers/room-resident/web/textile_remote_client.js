@@ -137,11 +137,11 @@ export class AdaptiveTextilePlacement {
   const predicted=r.wallMs-r.computeMs+l.cpuMs/Math.max(r.ratio,Number.EPSILON);
   // Batched numerical workers (including a local Metal peer) must win
   // on delivered physical time. Spare CPU alone cannot offset a WAN loss.
-  if(r.batch)return l.wallMs-predicted;
+  if(r.batch||this.interactive)return l.wallMs-predicted;
   return l.cpuMs-r.cpuMs-Math.max(0,predicted-l.wallMs)/(1+this.load);
  }
  get prepare(){return this.expensive&&this.credit>=this.prepareCost&&(!this.remote||this.benefit>0);}
- get useRemote(){return this.mode==='remote'||(this.ready&&this.prepare);}
+ get useRemote(){return this.mode==='remote'&&(!this.interactive||!this.remote||this.benefit>0)||(this.ready&&this.prepare);}
  remoteSample(metrics,ownerMs,wallMs,intervals=1){
   if(!metrics||!Number.isFinite(metrics.computeMs)||!Number.isFinite(metrics.wallMs))return;
   if(Number.isFinite(metrics.ownerLoad))this.load=Math.max(0,metrics.ownerLoad);
@@ -166,7 +166,7 @@ export class RemoteTextileDriver {
  constructor(request,observe,{adaptive=false}={}){this.request=request;this.observe=observe;this.session=null;this.last=null;this.retryAt=0;this.counter=0;this.policy=adaptive?new AdaptiveTextilePlacement():null;this.preparing=null;this.prepareAt=0;this.preparationGeneration=0;this.warmRequested=false;}
  select(meshes,seams,handles,options,owner){
   if(!this.policy)return true;
-  this.lastOwner=owner;this.portable=!(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||options?.profile||meshes.some(m=>m.worldStart||m.kinematicSurface));
+  this.lastOwner=owner;this.policy.interactive=!!owner.interactive;this.portable=!(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||options?.profile||meshes.some(m=>m.worldStart||m.kinematicSurface));
   const key=JSON.stringify([meshes.map(m=>[m.id,m.revision,m.p.length,m.faces.length]),seams.length,handles.length]);
   const old=this.policy.key;this.policy.profile(key,options?.dt??1/45);
   if(!this.portable){this.invalidate();return false;}
@@ -203,7 +203,7 @@ export class RemoteTextileDriver {
   const key=this.session;this.session=null;this.unread=false;this.seq=0;this.last=null;this.shapes=null;this.handles=null;this.sig=null;this.hash=null;
   if(key)void this.request({kind:'close',session:key}).catch(()=>{});
  }
- async proposeBatch(meshes,plan,seams,owner){
+ async proposeBatch(meshes,plan,seams,owner,baseClock){
   if(plan.length<2||performance.now()<this.retryAt)return null;
   const start=performance.now();
   let sig;
@@ -230,7 +230,7 @@ export class RemoteTextileDriver {
     inputs.push(input);plans.push({colliders,h,stamp,bodyFrame});oldShapes=colliders;oldHandles=h;
    }
    const encoded=performance.now()-start;
-   const pending=this.request({kind:'batch',session:key,owner,previousBodyFrame:base,previousHash:this.hash??null,inputs,...(initial?{asset:initial}:{}),...(this.policy?{adaptive:true}:{})});
+   const pending=this.request({kind:'batch',session:key,owner,previousBodyFrame:base,previousHash:this.hash??null,inputs,baseClock,...(initial?{asset:initial}:{}),...(this.policy?{adaptive:true}:{})});
    const requestCpu=performance.now()-start-encoded,result=await pending,received=performance.now();
    if(this.session!==key)return null;
    if(result.session!==key||!Array.isArray(result.frames)||result.frames.length>plan.length||
@@ -246,7 +246,7 @@ export class RemoteTextileDriver {
    });
    if(rows.length&&(result.stateHash!==rows.at(-1).frame.stateHash||result.bodyFrame!==rows.at(-1).frame.bodyFrame))throw Error('Batch state identity differs');
    if(result.rejected&&(result.rejected.report?.accepted!==false||result.rejected.seq!==result.seq+1||result.rejected.bodyFrame!==plans[rows.length]?.bodyFrame))throw Error('Rejected plan identity differs');
-   let next=0,cpu=performance.now()-received;
+   let next=0,cpu=performance.now()-received,rejectionApplied=false;
    const reject=reason=>{if(this.session!==key)return null;this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason});return null;};
    return {length:rows.length+Number(!!result.rejected),accepted:rows.length,
     validate:(body)=>this.session===key&&!rows.some(x=>overlap(x.d,body)),
@@ -259,7 +259,7 @@ export class RemoteTextileDriver {
          current.meshes.some((m,j)=>m!==meshes[j]||!matches(m,prior[j]))||
          signature(current.meshes,current.seams)!==sig||frameInput(meshes,current).stamp!==plans[i].stamp)
         return reject('Physical input changed before adoption');
-      if(i===rows.length&&result.rejected){next++;const report=result.rejected.report;reject('Physical interval rejected');return report;}
+      if(i===rows.length&&result.rejected){rejectionApplied=true;const report=result.rejected.report;reject('Physical interval rejected');return report;}
       if(!row||overlap(row.d,body))return reject('Complete contact set changed before adoption');
       adopt(row.d,current.handles??[],current.seams,row.frame);
      }catch(e){return reject(e.message);}
@@ -271,6 +271,11 @@ export class RemoteTextileDriver {
         placement:this.policy&&{mode:this.policy.mode,estimatedLocalMs:this.policy.local?.cpuMs,estimatedBenefitMs:this.policy.benefit,warmMs:this.policy.warmMs,handoffMs:this.policy.handoffMs}});
      }
      return row.frame.report;
+    },
+    finalize:(materialClock)=>{
+     if(!baseClock||!next&&!rejectionApplied)return Promise.resolve(null);
+     const last=next?rows[next-1].frame:result.initial;
+     return this.request({kind:'batch-accepted',session:key,owner,seq:last.seq,stateHash:last.stateHash,acceptedIntervals:next,rejectedApplied:rejectionApplied,materialClock}).catch(()=>null);
     },
     reject:()=>reject('Room and wardrobe share swept contact; solve together locally')
    };

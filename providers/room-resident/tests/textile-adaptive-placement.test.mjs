@@ -37,3 +37,9 @@ test('multi-frame path compares delivered seconds, including transport, at high 
  p.remoteSample({kind:'batch',computeMs:180,wallMs:240,ownerCpuMs:1},1,250,6);
  assert.ok(p.benefit>0);assert.equal(p.useRemote,true);
 });
+
+test('interactive demand prefers measured wall-speed rather than slower CPU offload',()=>{
+ const p=new AdaptiveTextilePlacement();p.profile('a',.02);p.localSample(200,250);p.warmed({ready:true,warmMs:30,ownerLoad:2});
+ p.remoteSample({computeMs:150,wallMs:350,ownerCpuMs:10,handoffMs:10},5,360);
+ assert.equal(p.useRemote,true);p.interactive=true;assert.equal(p.useRemote,false);
+});

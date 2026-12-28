@@ -2166,7 +2166,7 @@ async function mount(){
       }
     }
     try{
-      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed}}:null);
+      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
         room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();

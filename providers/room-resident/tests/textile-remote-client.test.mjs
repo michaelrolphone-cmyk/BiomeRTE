@@ -15,7 +15,7 @@ function fixture(){
 }
 const coords=m=>m.p.flatMap(v=>v.toArray());
 test('live scene generator adopts exact midstream contact cache and ordered collider data',async()=>{
- const a=fixture(),b=fixture(),shapes=[box('bed',[0,-.1,0],[2,.2,2])];const owner={roomRevision:'r',physicalEpoch:'e',actionId:'a',physicalElapsed:0};
+ const a=fixture(),b=fixture(),shapes=[box('bed',[0,-.3,0],[2,.2,2])];const owner={roomRevision:'r',physicalEpoch:'e',actionId:'a',physicalElapsed:0};
  const w=worker(),receipts=[],driver=new RemoteTextileDriver(w.request,r=>receipts.push(r));
  try{
   for(let i=0;i<2;i++){stepCloth([a],shapes,[],[],{dt:H});stepCloth([b],shapes,[],[],{dt:H});}
@@ -38,4 +38,14 @@ test('shared room-body sweep rejects unadopted candidate without changing local 
   const before=coords(m),candidate=await driver.proposeBatch([m],[{shapes:[]},{shapes:[]}],[],{roomRevision:'r',physicalEpoch:'e',actionId:'a'});
   assert.ok(candidate);assert.equal(candidate.apply(0,undefined,{meshes:[fixture()]}),null);assert.deepEqual(coords(m),before);
  }finally{driver.invalidate();w.close();}
+});
+
+test('formerly accepted overlapping support yields a real work-balance rejection without moving the rejected state',()=>{
+ const m=fixture(),shapes=[box('bed',[0,-.1,0],[2,.2,2])];let rejected=false;
+ for(let i=0;i<4;i++){
+  const before=coords(m),previous=m.prev.flatMap(v=>v.toArray());
+  try{stepCloth([m],shapes,[],[],{dt:H});}
+  catch(e){assert.match(e.message,/Unresolved cloth energy/);assert.deepEqual(coords(m),before);assert.deepEqual(m.prev.flatMap(v=>v.toArray()),previous);rejected=true;break;}
+ }
+ assert.ok(rejected);
 });
