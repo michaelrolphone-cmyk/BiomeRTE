@@ -1089,7 +1089,7 @@ export function garmentControls(kit,sim){
       }
       outfit=key;
       changing=state.action==='change';
-      paired?.prepare({changing,identity:outfitSlots(key).bottom,fit:fitDimensions(state.wardrobeFitScales||{},key,outfitIdentities(key)).bottom,anchored:state.wardrobeFitScales?.bodyAnchoring!==false,material:wardrobeMaterial(key,'bottom')});
+      paired?.prepare({changing,identity:outfitSlots(key).bottom,fit:fitDimensions(state.wardrobeFitScales||{},key,outfitIdentities(key)).bottom,anchored:state.wardrobeFitScales?.bodyAnchoring!==false,material:wardrobeMaterial(key,'bottom'),posture:state.posture});
       if(changing||grip&&!c.pointer)release();
       const motion=state.fitMotion;
       if(motion||state.action==='adjust'&&(state.fitDelta||state.target?.endsWith('_strap'))){

@@ -4,7 +4,7 @@ import {intrinsicMetricAudit} from './textile_metric_audit.js';
 import {contactAwareAssemblyProposalSteps} from './textile_initial_placement.js';
 import {intrinsicContactAudit,intrinsicContactGraph} from './textile_intrinsic_contact.js';
 import {installRefinedRenderAttributes} from './textile_refined_render.js';
-import {qualifyTransitionEmbedding} from './textile_transition_embedding.js';
+import {qualifyTransitionEmbedding,transitionSupportDomain} from './textile_transition_embedding.js';
 // Native fitted sewn lower ownership. It preserves actual source material
 // addresses, owner grip, independent fit scales and the ordinary native
 // transfer path. The installed article is selected only for construction
@@ -17,7 +17,7 @@ import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 import {connectedMaterialMetric,constrainedMaterialProposal} from './textile_global_step.js';
 import {shellEnergy,beginShell} from './textile_shell.js';
 import {skinObstacle,handContact,comparisonHandles,FitGeometryError} from './wardrobe_textiles.js';
-import {kinematicSurfaceContacts,softContacts} from './textile_contact.js';
+import {kinematicSurfaceContacts,kinematicTriangleQuery,softContacts} from './textile_contact.js';
 import {posedBodySurface,bindExteriorContact,bodyUnionRayAudit,posedSkinWinding} from './textile_kinematic_surface.js';
 import {denseContactRows,solveMaterialContactRows,materialContactSteps} from './textile_bound_contact.js';
 import {staticMaterialContactRows,signedMaterialContactRows,exteriorPathWitness,signedContactPoint,coarseMaterialSurfaces,staticSelfIntersections} from './textile_static_contact.js';
@@ -60,10 +60,32 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  let refinement=null;
  {
    const clearance=material.thickness*.5,skin=skinObstacle(barrier),surfaces=preliminary.pair.sewn.panels.map((p,i)=>({id:preliminary.pair.pieces[i].m.id,p:preliminary.assembled[i],faces:p.pattern.faces,used:p.pattern.uv.map((_,j)=>j),gradient:(i,n)=>new Map(),material}));
+   const domains=surfaces.map((s,side)=>transitionSupportDomain(s.faces,preliminary.pair.sewn.split,preliminary.pair.charts[side].stride));
+   const crossingAudits=surfaces.map(s=>staticMaterialContactRows([s],assemblyBody,clearance,(_,n)=>n,{collectFaces:true}));
+   const nonlocal=crossingAudits.map((q,side)=>({id:surfaces[side].id,crossings:q.intersections,outsideTransition:q.crossingFaces.filter(r=>!domains[side].containsFace(r.face)).length}));
+   if(nonlocal.some(q=>q.outsideTransition)){
+     // These are actual proper triangle/body intersections on material
+     // outside this local constructive algorithm, not a distance or
+     // count cap. Keep the native article authoritative; the invalid
+     // candidate never owns a rendered triangle or physical state.
+     throw new FitGeometryError('Initial sewn assembly intersects the body outside its branch transition',{initialBodyContacts:nonlocal,requiresGlobalAssembly:true});
+   }
+   const query=kinematicTriangleQuery(assemblyBody),bounds=new Box3().setFromPoints(assemblyBody.p);
    const counts=surfaces.map((s,side)=>{
-     const crossings=staticMaterialContactRows([s],assemblyBody,clearance,(_,n)=>n,{collectFaces:true}),inside=[];
-     for(const i of new Set(s.faces.flat())){const p=s.p[i],q=p.clone();if(skin.project(q,p,false)){const w=posedSkinWinding(assemblyBody,p);if(Math.abs(w)>.5)inside.push({i,w});}}
-     return {id:s.id,crossings:crossings.intersections,split:preliminary.pair.sewn.split,stride:preliminary.pair.charts[side].stride,inside:inside.map(q=>({...q,row:Math.floor(q.i/preliminary.pair.charts[side].stride),col:q.i%preliminary.pair.charts[side].stride,crotch:preliminary.pair.sewn.panels[side].crotch.ids.includes(q.i)})),faces:crossings.crossingFaces.map(q=>q.face)};
+     const crossings=crossingAudits[side],inside=[],globalInside=[];let certifiedExterior=0;
+     for(const i of new Set(s.faces.flat())){
+       const p=s.p[i],q=p.clone();
+       if(skin.project(q,p,false)){
+         const w=posedSkinWinding(assemblyBody,p);
+         if(Math.abs(w)>.5){
+           if(domains[side].containsSite(i))inside.push({i,w});
+           else if(exteriorPathWitness(assemblyBody,p,clearance,null,query,bounds))certifiedExterior++;
+           else globalInside.push(i);
+         }
+       }
+     }
+     if(globalInside.length)throw new FitGeometryError('Initial sewn assembly has unresolved body occupancy outside its branch transition',{initialBodyContacts:nonlocal,globalInside:globalInside.length,article:s.id,requiresGlobalAssembly:true});
+     return {id:s.id,crossings:crossings.intersections,split:preliminary.pair.sewn.split,stride:preliminary.pair.charts[side].stride,certifiedExterior,inside:inside.map(q=>({...q,row:Math.floor(q.i/preliminary.pair.charts[side].stride),col:q.i%preliminary.pair.charts[side].stride,crotch:preliminary.pair.sewn.panels[side].crotch.ids.includes(q.i)})),faces:crossings.crossingFaces.map(q=>q.face)};
    });
    const proof=qualifyTransitionEmbedding(preliminary.pair.sewn.panels.map((p,i)=>({id:surfaces[i].id,material,reference:preliminary.pair.charts[i].p,positions:surfaces[i].p,faces:p.pattern.faces,uv:p.pattern.uv,periodU:p.pattern.periodU,crotch:p.crotch,sewnSites:new Set(preliminary.pair.sewn.seam.flatMap(x=>x[i].f))})),assemblyBody,clearance,counts.map(s=>s.inside.map(q=>q.i)),preliminary.assemblyFrame);
    sim.pairedFittedObserver?.({phase:"transitionProof",stats:proof.stats,self:proof.self,pairs:proof.pairs,passes:proof.passes,accepted:proof.accepted,sharedMoves:proof.sharedMoves,knots:proof.knots,corridors:proof.corridors,corridorMinM:proof.corridorMinM});
@@ -441,9 +463,25 @@ export function buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identit
  return {catalog,g,items,group,result,step,stepAsync,publish,binding,restore,get active(){return active},get report(){return report}};
 }
 
+// Structural source identity is independent of regenerated native
+// group objects, temporary visible indices and changing simulation
+// positions. Store an exact copy of the authored metric/source and full
+// topology before a rejected candidate is discarded.
+export function fittedAdmissionSource(catalog,g,id,copy=false){
+ const array=a=>a?(copy?a.slice():a):null;
+ const parts=g.parts.map(p=>{
+   const it=p.mesh.it;
+   return {address:[it.id,p.start,p.i,p.begin,p.count],source:array(it.fitOriginalSource??it.source),pattern:array(it.o.geometry.userData.garmentPattern??it.o.geometry.index?.array)};
+ });
+ return {key:JSON.stringify([catalog.key??id,parts.map(p=>p.address)]),parts};
+}
+export function sameFittedAdmissionSource(a,b){
+ const exact=(x,y)=>x===y||!!x&&!!y&&x.length===y.length&&x.every((v,i)=>v===y[i]);
+ return a.key===b.key&&a.parts.length===b.parts.length&&a.parts.every((p,i)=>{const q=b.parts[i];return exact(p.source,q.source)&&exact(p.pattern,q.pattern);});
+}
 export function installNativeFittedLower(sim,barrier,supportRing){
  const stretch=sim.weave?.stretch,c=sim.contact15;if(!stretch||!c||!barrier?.replacePattern)return null;
- const native=stretch.step,unsupported=new WeakMap(),telemetry={nativeSteps:0,sharedSteps:0};let article=null,eligible=true,identity=null,fit=[1,1,1],anchored=true,material=null,lastReport=null;
+ const native=stretch.step,telemetry={nativeSteps:0,sharedSteps:0};let unsupported=new WeakMap(),article=null,eligible=true,identity=null,fit=[1,1,1],anchored=true,material=null,posture=null,lastReport=null;const failedAdmissions=new Map();
  function release(){article?.restore();article=null;}
  stretch.step=function(body,dt,reset){
    if(article?.active&&eligible&&!reset&&article.catalog.g===article.g&&article.items.every(it=>it.o.visible)){
@@ -453,21 +491,54 @@ export function installNativeFittedLower(sim,barrier,supportRing){
    }
    if(article)release();telemetry.nativeSteps++;return native.call(this,body,dt,reset);
  };
- function accept(accepted){if(accepted)telemetry.sharedSteps++;lastReport=article.report;if(!accepted&&!article.active){article.restore();article=null;}}
+ function rememberFailure(catalog,g,id,report){
+   const source=fittedAdmissionSource(catalog,g,id,true),list=failedAdmissions.get(source.key)??[];
+   const i=list.findIndex(x=>sameFittedAdmissionSource(x.source,source));
+   if(i>=0)list[i]={source,report};else list.push({source,report});
+   failedAdmissions.set(source.key,list);
+ }
+ function accept(accepted){
+   if(accepted)telemetry.sharedSteps++;lastReport=article.report;
+   if(!accepted&&!article.active){rememberFailure(article.catalog,article.g,article.group.id,lastReport);article.restore();article=null;}
+ }
  function findArticle(){
      if(!eligible||!material)return false;
      if(!article)for(const catalog of stretch.groups){
        if(!catalog.awake||!catalog.g)continue;
        const g=catalog.g,id=[...c.live].find(([,v])=>v.p===g.p)?.[0];
+       if(!id)continue;
+       const source=fittedAdmissionSource(catalog,g,id),failures=failedAdmissions.get(source.key)??[],failed=failures.find(x=>sameFittedAdmissionSource(x.source,source));
+       if(c.pointer?.hit?.id===id||['L','R'].some(s=>c.holds?.[s]?.id===id)){
+         // Real owner/resident manipulation changes dressing context.
+         // The current native grip retains ownership; after release a
+         // new physically tested admission is permitted.
+         if(failed)failedAdmissions.set(source.key,failures.filter(x=>x!==failed));
+         continue;
+       }
+       if(failed){lastReport=failed.report;continue;}
        const signature=g.parts.map(p=>[p.mesh.it,p.mesh.it.source,p.mesh.it.o.geometry.userData.garmentPattern,p.start,p.begin,p.count]);
        const old=unsupported.get(g);if(old&&old.length===signature.length&&old.every((row,i)=>row.every((v,k)=>v===signature[i][k])))continue;
-       if(!id||c.pointer?.hit?.id===id||['L','R'].some(s=>c.holds?.[s]?.id===id))continue;
-       article=buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identity,fit,supportRing);if(article)break;unsupported.set(g,signature);
+       try{article=buildNativeFittedGroup(catalog,id,g,sim,barrier,material,identity,fit,supportRing);}
+       catch(error){
+         if(!(error instanceof FitGeometryError))throw error;
+         lastReport={checked:true,rejected:true,reason:error.message,...error.detail};
+         rememberFailure(catalog,g,id,lastReport);
+       }
+       if(article)break;
+       // The failed initial article is not a physical state. Preserve
+       // the existing native material owner for the same authored
+       // article/fit instead of repeating the same cold admission each
+       // render frame. A genuine outfit or fit edit reopens admission.
+       unsupported.set(g,signature);
      }
      return !!article;
  }
  return {
-   prepare({changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial}){if(changing||identity!==next)release();eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;},
+   prepare({changing=false,identity:next,fit:nextFit,anchored:nextAnchor,material:nextMaterial,posture:nextPosture}){
+     if(changing||identity!==next)release();
+     if(changing||identity!==next||!same(fit,nextFit)||anchored!==nextAnchor||material!==nextMaterial||posture!==nextPosture){unsupported=new WeakMap();failedAdmissions.clear();lastReport=null;}
+     eligible=!changing;identity=next;fit=nextFit;anchored=nextAnchor;material=nextMaterial;posture=nextPosture;
+   },
    step(dt){if(!findArticle())return;accept(article.step(dt,fit,anchored));},
    async stepAsync(dt){
      const progress=sim.nativeContactSolver?.progress;

@@ -11,6 +11,16 @@ import {lowerExit} from './textile_sewn_embedding.js';
 const V=(...a)=>new Vector3(...a);
 const key=(a,b)=>Math.min(a,b)+':'+Math.max(a,b);
 function surface(id,material,positions,faces){return {id,material,p:positions,prev:positions,faces,used:positions.map((_,i)=>i),gradient:()=>new Map()};}
+// The transition refiner repairs the actual branching chart, not an
+// arbitrary globally invalid dressing. Its domain is the incident
+// source-material span of the joined branch row, independent of garment
+// name, dimensions or resolution. Contacts elsewhere require a valid
+// global material assembly before a local transition refinement.
+export function transitionSupportDomain(faces,split,stride){
+ const sites=new Set();
+ for(const f of faces)if(f.some(i=>Math.floor(i/stride)===split))for(const i of f)sites.add(i);
+ return {sites,containsFace:f=>f.every(i=>sites.has(i)),containsSite:i=>sites.has(i)};
+}
 export function qualifyTransitionEmbedding(panels,body,clearance,flagged=[],frame=null){
  const query=kinematicTriangleQuery(body),extent=new Box3().setFromPoints(body.p),identity=(_,n)=>n;
  const out=[],stats=[],tasks=[];
