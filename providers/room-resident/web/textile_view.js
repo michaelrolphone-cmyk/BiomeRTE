@@ -186,6 +186,7 @@ export function textileController(root,catalog,items){
  return {
    layer,awake:()=>!!shop&&(rest<45||!!pointer||!!Object.keys(shop.holds).length),
    get shop(){return shop;},
+   presentAccepted(){if(shop)render();return shop?.snapshot();},
    invalidate(){
      for(const o of views.values())release(o);
      views.clear();shop=previousStamp=previousJoints=pointer=last=null;
@@ -294,7 +295,10 @@ export function textileController(root,catalog,items){
        };
        yield* resultOf(withSheet(combine));
      }
-     while(steps<count&&!failed)yield* tick();
+     while(steps<count&&!failed){
+       yield* tick();
+       if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material'};
+     }
      shop.profile=undefined;
      previousStamp=failed?null:stamp;
      previousJoints=!failed&&pose.joints&&structuredClone(pose.joints);

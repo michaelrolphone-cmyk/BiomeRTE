@@ -2131,6 +2131,7 @@ async function mount(){
     setLens(phone,body,s);drawn=s;
     const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
+    let materialView=null;
     const check=()=>{
       if(checking)return;
       lastCheck=performance.now();
@@ -2140,17 +2141,21 @@ async function mount(){
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    function present({remotePending=false}={}){
+    function present({remotePending=false,acceptedBoundary=false,quilt}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
+      if(acceptedBoundary){
+        materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
+        metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
+      }
       if(now-lastCheck>=350)check();
       if(now-lastView<1000/30)return;
       lastView=now;
       if(view){
         let independent=false;
         if(s.portraitDigest)try{
-          independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true);
+          independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true,undefined,materialView);
         }catch(e){output.stop();console.warn(e)}
         if(!independent)observe(view);
       }
@@ -2496,7 +2501,7 @@ async function mount(){
       reportDermis(start);
       let independent=false;
       if(s.portraitDigest)try{
-        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop);
+        independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
