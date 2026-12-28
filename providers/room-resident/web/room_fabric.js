@@ -1283,7 +1283,7 @@ export function quiltController(pivot,catalog,items){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||resting<REST_STEPS;
      const verdictChanged=lastPacket?.mechanics.accepted!==(cloth.integration.accepted!==false);
-     if(authority&&(state.execution?.save||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
+     if(authority&&(wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }

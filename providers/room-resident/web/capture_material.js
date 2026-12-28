@@ -11,7 +11,12 @@ import {capsule,H,padReading,pinchDepth} from './room_fabric.js';
 import {toolShapes} from './textile_shop.js';
 import {surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
-import {trialDense} from './adaptive_garment.js';
+function trialDense(a){
+  if(!a.binding)return a.m;
+  if(a.lod)throw RangeError('Capture source uses a newer unbound LOD representation');
+  a.binding.update();
+  return a.binding.dense;
+}
 export {bindCaptureRig} from './garments.js';
 
 const requireCapture=(ok,message)=>{if(!ok)throw RangeError(message);};

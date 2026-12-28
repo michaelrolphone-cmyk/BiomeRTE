@@ -2,9 +2,7 @@ import {localTextileOptions} from './textile_remote_client.js';
 import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
 import * as T from 'three';
 import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
-import {sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
-import {roomTextileSteps,recordRoomFull} from './room_textile_lod.js';
-import {roomAttention} from './physical_attention.js';
+import {stepClothSteps,sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
 import {resolveMaterial} from './textile_presets.js';
@@ -104,7 +102,7 @@ function release(o){
 // The rig has its own clock. All room fabrics on the 45 Hz clock enter
 // one transaction with the same collision shapes, grips and thread links.
 // A sleeping or absent consumer never advances the other one twice.
-export function sceneSolver(pose,shouldYield,transport,attention=()=>pose?.physicalAttention){
+export function sceneSolver(pose,shouldYield,transport){
  let batchMeasured=false,singleInvalidated=false;
  function* solve(meshes,shapes,seams,handles,options){
    let report,body;
@@ -114,8 +112,7 @@ export function sceneSolver(pose,shouldYield,transport,attention=()=>pose?.physi
    // Measure only active solver slices, excluding presentation/event loop
    // yields. Wall separately captures the actual frame duration.
    const localPhysicalCandidate=shouldYield&&transport?.localDriver?((...args)=>transport.localDriver.propose(...args,transport.owner)):undefined;
-   const starts=new Map(),steps=roomTextileSteps(meshes,shapes,seams,handles,
-     {...options,shouldYield,localPhysicalCandidate},attention(),starts),start=performance.now();
+   const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield,localPhysicalCandidate}),start=performance.now();
    let active=0,method='next',value;
    while(true){
      const t=performance.now(),r=steps[method](value);active+=performance.now()-t;
@@ -135,13 +132,8 @@ export function sceneSolver(pose,shouldYield,transport,attention=()=>pose?.physi
      if(options?.sweepBreak)for(const m of body.meshes)
        m.worldStart?.forEach((p,i)=>p.copy(m.p[i]));
      const crossCandidate=shouldYield&&transport?.crossDriver?((...args)=>transport.crossDriver.propose(...args,transport.owner)):localPhysicalCandidate;
-     // Reduced trials journal their own particles. Cross-clock CCD needs
-     // the exact dense start, even if the final substep was very short.
-     for(const [m,row] of starts)m.worldStart=row;
-     try{
-       const r=yield* coupleSurfacesSteps(meshes,body.meshes,H,()=>body.commit(),crossCandidate);
-       if(r)report.rigContact=r;
-     }finally{for(const m of starts.keys())delete m.worldStart;}
+     const r=yield* coupleSurfacesSteps(meshes,body.meshes,H,()=>body.commit(),crossCandidate);
+     if(r)report.rigContact=r;
    }
    return report;
  }
@@ -161,8 +153,6 @@ export function sceneSolver(pose,shouldYield,transport,attention=()=>pose?.physi
    return {...batch,apply(i,live){
      const current=pose?.textileSurfaces?.();
      const report=batch.apply(i,live,current);if(!report)return null;
-     // A precomputed remote batch operates on the complete chart.
-     for(const m of meshes)recordRoomFull(m,'batch');
      if(current?.meshes.some(m=>m.rejection))report.rigContact={accepted:false,reason:'Wardrobe trial rejected'};
      else if(plan[i].options?.sweepBreak&&current?.meshes.length)for(const m of current.meshes)m.worldStart?.forEach((p,j)=>p.copy(m.p[j]));
      return report;
@@ -325,7 +315,7 @@ export function textileController(root,catalog,items){
      const stats=this.measure?{}:null;
      if(stats)shop.profile={};
      if(this.trace)shop.trace=this.trace;
-     const solve=sceneSolver(pose,shouldYield,transport,()=>roomAttention(state,currentPose(steps),shop));
+     const solve=sceneSolver(pose,shouldYield,transport);
      let failed=false,checkpointSafe=true;
      const startPads=shop.lastPads;
      const currentPose=i=>({...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,i/count),pads:interpolatePose(startPads,pose.pads,i/count)});
@@ -435,7 +425,7 @@ export function textileController(root,catalog,items){
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch||packetRevision!==state.roomRevision||
         packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
-     if(!state.execution?.save&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
+     if(now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
      return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:shop.snapshot(),settled:rest>=45};
    },

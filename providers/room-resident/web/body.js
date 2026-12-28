@@ -1,3 +1,4 @@
+import {encodePhysicalValue,decodePhysicalValue,checkpointNative,installCheckpointNative,equalPhysicalValue} from './host_checkpoint.js';
 // The resident's pose is expressed in metres relative to her feet. +Y is up,
 // +Z is forward. Both the built-in character and imported skins use this pose.
 import * as T from 'three';
@@ -10,7 +11,6 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
-import {roomAttention} from './physical_attention.js';
 import {textileReading} from './textile_physics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
@@ -297,24 +297,7 @@ function walkingSegment(segment){
   };
 }
 
-// Resolve the current wearer on each call. A release callback stays bound to
-// the original pattern even if the resident changes outfits while it is held.
-export function bodyResolution(getPattern){
-  return {
-    requestFullResolution(){
-      const pattern=getPattern();
-      if(!pattern?.articles?.length||typeof pattern.requestFullResolution!=='function')
-        throw Error('No built wardrobe pattern available for full resolution');
-      return pattern.requestFullResolution();
-    },
-    inspectPhysicalLOD(){
-      const pattern=getPattern();
-      return pattern?.articles?.length?pattern.inspectPhysicalLOD():null;
-    }
-  };
-}
-
-export function buildBody(scene,{preview=false,capture=false}={}) {
+export function buildBody(scene,{preview=false,nativeContact=null,capture=false}={}) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
@@ -668,7 +651,7 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     const n=++version;
     let prepared;
     try{
-      prepared=await bindPortrait(gltf,physics,kit);
+      prepared=await bindPortrait(gltf,physics,kit,nativeContact);
     }catch(error){
       releaseSkin(gltf.scene);
       throw error;
@@ -734,9 +717,7 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     const pads={};if(rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
-    const pose={joints,hands:measuredFabricHands,pads,physicalFrame:rig?.physicalFrame?.(lastState),garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
-    pose.physicalAttention=roomAttention(lastState,pose,lastState.textiles,eyes);
-    return pose;
+    return {joints,hands:measuredFabricHands,pads,physicalFrame:rig?.physicalFrame?.(lastState),garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
@@ -745,7 +726,21 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     writing=true;
     const owner=rig;
     owner?.setLocalPhysicalCandidate?.(localPhysicalDriver?(...args)=>localPhysicalDriver.propose(...args,state):null);
-    try{await update(state,time,true);}finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
+    try{
+      await update(state,time,true);
+      const pose=state.wardrobeCheckpoint?.pose;
+      if(pose){
+        let i=0;root.traverse(o=>{
+          const saved=pose[i++];
+          if(o.name!==saved?.name||o.type!==saved.type||!saved.position?.isVector3||!saved.quaternion?.isQuaternion||!saved.scale?.isVector3||
+            o.morphTargetInfluences?.length!==saved.morph?.length)throw RangeError('Durable body node topology changed');
+          o.position.copy(saved.position);o.quaternion.copy(saved.quaternion);o.scale.copy(saved.scale);o.visible=saved.visible;
+          if(saved.morph)for(let j=0;j<saved.morph.length;j++)o.morphTargetInfluences[j]=saved.morph[j];
+        });
+        if(i!==pose.length)throw RangeError('Durable body node count changed');
+        root.updateMatrixWorld(true);owner?.restoreWardrobeSkeleton?.();
+      }
+    }finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
   }
   function checkpoint(ops){
     const pose=[];
@@ -771,13 +766,20 @@ export function buildBody(scene,{preview=false,capture=false}={}) {
     root.updateMatrixWorld(true);
     rig?.restoreCheckpoint?.(row.native,state,ops,shift);
   }
+  function durableWardrobe(){
+    const row=rig?.wardrobeCheckpoint?.();if(!row)return null;
+    const pose=[];root.traverse(o=>pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,quaternion:o.quaternion,scale:o.scale,morph:o.morphTargetInfluences}));
+    return {...row,pose};
+  }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
     wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
+    wardrobeCheckpoint:durableWardrobe,
+    wardrobeCheckpointRevision:()=>rig?.wardrobeCheckpointRevision?.(),
+    wardrobeCheckpointFrame:()=>rig?.physicalFrame?.(lastState,true),
     get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
     captureSimulation(){return capture?rig?.captureSimulation?.():undefined},
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
-    ...bodyResolution(()=>rig?.physicalPattern),
     get fabricHeld(){return !!rig?.fabric?.held},
     get dermisAwake(){return !!rig?.dermis?.awake()},
     dermis(command,camera,scene){return rig?.dermis?.input(command,camera,scene)??false;},
@@ -1125,7 +1127,7 @@ export function environmentWind(state){
   const wind=state.environmentAirflow?.wind;
   return Number.isFinite(wind)?wind:0;
 }
-async function bindPortrait(gltf,physics,kit){
+async function bindPortrait(gltf,physics,kit,nativeContact){
   const {scene:model,animations}=gltf;
   const {parts,wardrobe,whole,segments,Mechanics,JointPose,Editor}=kit;
   expandWardrobe(wardrobe);
@@ -1136,6 +1138,7 @@ async function bindPortrait(gltf,physics,kit){
   const skin=bindSkin(model,{},true);
   prepareBodySurface(list);
   const sim=new Mechanics(model,list,physics),editor=new Editor(sim,new JointPose(sim));
+  if(nativeContact)sim.nativeContactSolver=nativeContact;
   // Only separately enrolled packs that explicitly carry the hand fit
   // revision opt in. Existing selectable model bundles remain unchanged.
   const handProfile=kit.roomHandFitProfile;
@@ -1292,11 +1295,7 @@ async function bindPortrait(gltf,physics,kit){
     if(relocated)sim.contact15?.drop?.();
     const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    // An explicit initialization interval is shared by body and garment.
-    // An absent timestamp would otherwise ask awake tactile tissue to
-    // substitute wall time, which includes loading the portrait.
-    const observed=fabric?.firstInterval??elapsed;
-    const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    const dt=dermis.frameTime(fabric?.firstInterval??elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,
@@ -1425,6 +1424,21 @@ async function bindPortrait(gltf,physics,kit){
       if(pending)yield pending;
       // During a staged swap the incoming top precedes the new lower panel.
       finishClothes(outfit,lowerKey,layers,state.motor?.layer==='upper',state,dt,fabric?.openPanelContact);
+      if(state.wardrobeCheckpoint?.native){
+        const saved=state.wardrobeCheckpoint.native,undo=[];
+        installCheckpointNative(sim,saved,undo);
+        if(!equalPhysicalValue(encodePhysicalValue(checkpointNative(sim)),encodePhysicalValue(saved)))
+          throw RangeError('Durable native wardrobe contact readback differs');
+        const controller=state.wardrobeCheckpoint.controller;
+        if(!controller)throw RangeError('Durable garment-controller history unavailable');
+        if(currentLayers!==controller.currentLayers||currentHair!==controller.currentHair)throw RangeError('Durable enrolled wardrobe layers changed');
+        ({previousTime,previousChange,previousProgress}=controller);
+        const shift=performance.now()/1000-controller.wall;
+        fabric?.restoreController(controller.garment,shift);
+        dermis.restoreCheckpoint(controller.tissue,shift);settleHair?.restoreCheckpoint(controller.locks);
+        // Rebind fresh process authority only; physical histories are exact.
+        physicalEpoch=state.physicalEpoch;
+      }
       // After native integration, measure true rig geometry; do not report
       // the numerical command as if it were the resulting physical pose.
       articulationReading={progress:state.actionId?t:1,policyGeneration:state.policyGeneration,policyFaceRequest:state.policyFaceRequest,bodyPoseRequest:bodyTarget?.raw??null,bodyPoseConstraints,
@@ -1475,19 +1489,28 @@ async function bindPortrait(gltf,physics,kit){
     return {...(radiusM>0?{radiusM,indexRadiusM,thumbRadiusM}:{}),index:model.parent.localToWorld(h.index.clone().multiplyScalar(.0024)).toArray(),
       thumb:model.parent.localToWorld(h.thumb.clone().multiplyScalar(.0024)).toArray()};
   }
-  function physicalFrame(state){
-    if(!state.actionId||!Number.isFinite(state.physicalElapsed))return;
-    return {id:state.actionId,epoch:state.physicalEpoch,clock:state.clock,elapsed:state.physicalElapsed,
+  function physicalFrame(state,allowIdle=false){
+    if(!allowIdle&&(!state.actionId||!Number.isFinite(state.physicalElapsed)))return;
+    return {id:state.actionId||'',epoch:state.physicalEpoch,clock:state.clock,elapsed:state.actionId&&Number.isFinite(state.physicalElapsed)?state.physicalElapsed:null,
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    wardrobeCheckpointRevision(){return sim.wardrobeTextiles?.pattern?.checkpointRevision;},
+    wardrobeCheckpoint(){
+      const pattern=sim.wardrobeTextiles?.pattern?.captureDurable();
+      return pattern?{format:'wardrobe-native/1',pattern,native:checkpointNative(sim),
+        controller:{wall:performance.now()/1000,currentLayers,currentHair,previousTime,previousChange,previousProgress,
+          garment:fabric?.checkpointController(),tissue:dermis.checkpoint(),locks:settleHair?.checkpoint()}}:null;
+    },
+    restoreWardrobeSkeleton(){sim.skel.update();},
     // Called only by the isolated capture stage after restoring the accepted pose.
     captureSimulation(){return {sim,matrix:model.parent.matrixWorld.clone(),locks:settleHair?.checkpoint()}},
     wardrobeRecovery(state){
-      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state);
+      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state,true);
       if(!state.physicalRecoveryReconstructed||!frame||!report?.accepted||!report.result?.checked||report.result.unresolvedJ!==0)return null;
       return {frameElapsed:frame.elapsed,frameClock:frame.clock,pose:frame.pose,patternVersion:state.outfitPatternVersion,
-        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:report.dt}};
+        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:state.physicalRecoveryRestored?0:report.dt},
+        ...(state.physicalRecoveryRestored?{checkpointDigest:state.wardrobeCheckpointDigest}:{})};
     },
     setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
     checkpoint({mesh,native}){
@@ -1512,10 +1535,10 @@ async function bindPortrait(gltf,physics,kit){
       settleHair?.restoreCheckpoint(row.locks);
     },
     get physicalPattern(){return sim.wardrobeTextiles?.pattern;},
-    textileSurfaces:fabric?.textileSurfaces&&(()=>{
+    get textileSurfaces(){return fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);
-    }),poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
+    })},poseJoints:{...skin.poseJoints,...joints},groomReach:bindGroomReach(sim),hairFit:()=>measureHair(list,joints,currentHair),
     toolSense:state=>({sites:hairContactSites(sim,state),contact:settleHair?.evidence?.()??null}),
      articulationSense:(state,shapes,external,profile)=>{
        if(!articulationReading)return null;
