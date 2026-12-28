@@ -4,12 +4,14 @@ import http.client
 import json
 from pathlib import Path
 import secrets
+import sys
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit
 
 from execution_authority import ExecutionAuthority, Fenced
+from textile_session import SessionUnavailable
 import execution_host as host
 import execution_checkpoint
 import execution_placement as placement
@@ -197,12 +199,11 @@ class Channel:
 
 
 @contextlib.contextmanager
-def local(config,epoch,browser_command=None,physical_opener=None):
+def local(config,epoch,browser_command=None,physical_opener=None,physical_device="portable",physical_memory=None):
     with tempfile.TemporaryDirectory(prefix='room-local-') as tmp:
         r = host.Room(Path(tmp),config,epoch)
         if physical_opener:
-            from textile_local_service import LocalPhysicalSessions
-            r.local_physical=LocalPhysicalSessions(physical_opener)
+            r.bind_physical(physical_opener,physical_device,memory_bytes=physical_memory)
         service = host.HostServer(r,browser_command=browser_command)
         worker = threading.Thread(target=service.run,daemon=True)
         worker.start()
@@ -220,24 +221,57 @@ class Director:
         self.authority,self.source,self.model = authority,source,model
         self.settings,self.files,self.root = settings,files,root
 
+    def local_physics(self,physical_catalog=None,local_physical_catalog=None,device="automatic",gpu_idle=None):
+        if device not in ('automatic','portable','metal'):
+            raise ValueError("Unknown local physical device")
+        if local_physical_catalog is None and device!='metal' and self.settings is not None and sys.platform=='darwin':
+            from textile_cpu_local import configured,CATALOG
+            if configured(self.settings.data):local_physical_catalog=Path(self.settings.data)/CATALOG
+        catalog=local_physical_catalog or physical_catalog
+        if not catalog:
+            if device!='automatic':raise SessionUnavailable("Explicit local physical catalog unavailable")
+            return None,'portable',None
+        # stage() is a deployment archive of the page and Python; the
+        # local runtime still uses the imported exact JS/worker source.
+        # Verify the archived page before selecting that source.
+        numerical_root=self.root
+        try:
+            if not (numerical_root/'textile_session_worker.mjs').is_file():
+                from browser_page import owner_page
+                if (numerical_root/'host_bundle.html').read_bytes()!=owner_page():
+                    raise SessionUnavailable("Staged renderer differs")
+                numerical_root=ROOT
+            if device=='metal':
+                if not callable(gpu_idle):raise ValueError("Trusted local primary-work check required")
+                from textile_local_service import metal_opener
+                return metal_opener(numerical_root,catalog,gpu_idle),'metal',None
+            from textile_cpu_local import PortableCatalog
+            portable=PortableCatalog(numerical_root,catalog)
+            return portable.open_asset,'portable',portable.memory
+        except (OSError,ValueError,RuntimeError):
+            if device!='automatic':raise
+            # Complete browser CPU fallback stays available on missing or
+            # mismatched exact portable artifacts.
+            return None,'portable',None
+
     @contextlib.contextmanager
-    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120,physical_catalog=None,gpu_idle=None):
+    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120,physical_catalog=None,gpu_idle=None,local_device="automatic",local_physical_catalog=None):
         """Use an isolated grant. No automatic promotion based on availability."""
         a = self.authority
         name = candidate.key if candidate else 'local'
         config = dict(host_id=name,key=secrets.token_urlsafe(32),source=self.source,
                       view_key=secrets.token_urlsafe(32),sense_key=secrets.token_urlsafe(32),
                       mode='remote' if candidate else 'batch' if batch else 'local')
-        physical_opener=None
-        if physical_catalog:
-            if batch:raise ValueError("Dependent colocated physics is not WAN batch")
-            if candidate:
-                from execution_cuda import configuration
-                config['colocated_physical'] = configuration(self.root,physical_catalog,candidate)
-            else:
-                if not callable(gpu_idle):raise ValueError("Trusted local primary-work check required")
-                from textile_local_service import metal_opener
-                physical_opener=metal_opener(self.root,physical_catalog,gpu_idle)
+        physical_opener=physical_memory=None
+        physical_device='portable'
+        if batch and (physical_catalog or local_physical_catalog):
+            raise ValueError("Dependent colocated physics is not WAN batch")
+        if candidate and physical_catalog:
+            from execution_cuda import configuration
+            config['colocated_physical'] = configuration(self.root,physical_catalog,candidate)
+        elif not candidate and not batch:
+            physical_opener,physical_device,physical_memory=self.local_physics(
+                physical_catalog,local_physical_catalog,local_device,gpu_idle)
         epoch = a.acquire(name,ttl=ttl)
         channel = endpoint = room = None
         threads = []
@@ -252,7 +286,7 @@ class Director:
                         expected_sha256=self.source))
                     url = endpoint.url
                 else:
-                    url, room = stack.enter_context(local(config,epoch,browser_command,physical_opener))
+                    url, room = stack.enter_context(local(config,epoch,browser_command,physical_opener,physical_device,physical_memory))
                     config['local_url']=url
                     if batch and self.settings is not None:
                         from textile_session_service import TextileSessions

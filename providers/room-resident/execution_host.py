@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import resource
 import secrets
+import signal
 import shutil
 import struct
 import subprocess
@@ -109,11 +110,10 @@ class Room(server.Resident):
         self.local_physical = None
         self.solver = dict(mode='cpu', calls=0, proposals=0, accepted=0, contacts=0, declined=0,
                            cpuFallbacks=0, deviceIntervals=0, acceptSeconds=0, requestBytes=0, wallMs=0)
-        self.pending_numerical = None
+        self.pending_numerical = {}
         if config.get('colocated_physical') and self.mode == 'remote':
             from execution_cuda import opener
-            from textile_local_service import LocalPhysicalSessions
-            self.local_physical = LocalPhysicalSessions(opener(config['colocated_physical'], self.active))
+            self.bind_physical(opener(config['colocated_physical'], self.active), 'cuda')
             self.solver.update(mode='cuda-available', kernel=config['colocated_physical']['kernel'])
         self.source = config.get('source')
         self.stop = threading.Event()
@@ -158,6 +158,15 @@ class Room(server.Resident):
         self.child = None
         self.last_render = 0
         self.batch = {}
+
+    def bind_physical(self, opener, device, *, memory_bytes=None, exclusive_device=None):
+        from textile_local_service import PhysicalDomains
+        if self.local_physical is not None:
+            raise ValueError('physical domains already bound')
+        self.local_physical = PhysicalDomains(opener, memory_bytes=memory_bytes or getattr(opener,'memory_bytes',None),
+                                              enabled=self.active, devices=lambda:(device,),
+                                              exclusive_device=(device=="cuda" if exclusive_device is None else exclusive_device))
+        self.solver.update(mode=device+'-available', device=device)
 
     def active(self):
         return not self.stop.is_set() and time.monotonic() < self.deadline
@@ -228,7 +237,8 @@ class Room(server.Resident):
             from execution_graphics import CHROME_GPU_ARGS
             args += CHROME_GPU_ARGS
         self.child = subprocess.Popen((command or args)+[address], stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      start_new_session=True)
 
     def event(self, kind, **data):
         self.event_id += 1
@@ -456,6 +466,13 @@ class Room(server.Resident):
 
         start = time.perf_counter()
         with self.local_physical.lock:
+            domain=q.get('domain','wardrobe')
+            # The service validates the domain before any owned numerical work.
+            known=isinstance(domain,str) and domain in ('wardrobe','room','cross')
+            if known and q.get('kind')=='local-physical-finish':
+                pending=self.pending_numerical.get(domain)
+                if not pending or pending[:2]!=(q.get('session'),q.get('seq')):
+                    return dict(mode='local',reason='Unmatched numerical endpoint')
             result = self.local_physical.call(q, valid)
             row = dict(self.solver)
             row['calls'] += 1
@@ -464,28 +481,34 @@ class Room(server.Resident):
             mode = result['mode']
             if mode == 'local-physical-candidate':
                 receipt = result['receipt']
-                self.pending_numerical = (result['session'], receipt['seq'], receipt['acceptedSeconds'])
+                self.pending_numerical[domain] = (result['session'], receipt['seq'], receipt['acceptedSeconds'])
                 row['proposals'] += 1
                 row['mode'] = 'provisional'
             elif mode == 'local-physical-finished' and result['accepted']:
-                session, seq, seconds = self.pending_numerical
+                session, seq, seconds = self.pending_numerical[domain]
                 if (session, seq) != (result['session'], result['seq']):
                     raise ValueError('Unmatched numerical endpoint')
                 proof = result['numerical']
                 row.update(mode='device-accepted', device=proof['device'])
                 row['deviceIntervals'] += proof.get('deviceIntervals', 0)
+                row['portableIntervals'] = row.get('portableIntervals',0) + proof.get('portableIntervals',0)
+                row['metalFullIntervals'] = row.get('metalFullIntervals',0) + proof.get('metalFullIntervals',0)
                 row['acceptSeconds'] += seconds  # per contact set, not integrated Room time
                 row['accepted'] += int(seconds > 0)
                 row['contacts'] += int(seconds == 0)
-                self.pending_numerical = None
+                self.pending_numerical.pop(domain,None)
             elif mode == 'local-physical-finished':
                 row['declined'] += 1
                 row['mode'] = 'candidate-rejected'
-                self.pending_numerical = None
+                self.pending_numerical.pop(domain,None)
             elif mode == 'local':
                 row['cpuFallbacks'] += 1
                 row.update(mode='cpu-fallback', lastReason=result.get('reason', '')[:240])
-                self.pending_numerical = None
+                if known and self.local_physical.domains[domain].key != (self.pending_numerical.get(domain) or (None,))[0]:
+                    self.pending_numerical.pop(domain,None)
+            elif mode in ('closed','superseded') and known:
+                pending=self.pending_numerical.get(domain)
+                if pending and pending[0]==q.get('session'):self.pending_numerical.pop(domain,None)
             self.solver = row
             return result
 
@@ -501,17 +524,28 @@ class Room(server.Resident):
                     resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss,
                                    peakRssBytes=ru.ru_maxrss*(1 if sys.platform=='darwin' else 1024),
                                    loadAverage1m=os.getloadavg()[0]),
-                    contact=self.telemetry, batch=self.batch, solver=self.solver, lastEvent=self.event_id)
+                    contact=self.telemetry, batch=self.batch, solver=self.solver,
+                    solverDomains=getattr(self.local_physical,'latest_by_domain',{}), lastEvent=self.event_id)
 
     def close(self):
         self.stop.set()
-        if self.child and self.child.poll() is None:
-            self.child.terminate()
-            try:
-                self.child.wait(5)
-            except subprocess.TimeoutExpired:
-                self.child.kill()
-                self.child.wait()
+        if self.child:
+            # Own a separate process group for this disposable renderer. A
+            # stopped browser parent alone does not mean its profile writers
+            # and subprocesses are quiescent. Never signal the caller group.
+            group=self.child.pid
+            def signal_group(sig):
+                try:os.killpg(group,sig);return True
+                except ProcessLookupError:return False
+            if signal_group(signal.SIGTERM):
+                until=time.monotonic()+5
+                while time.monotonic()<until:
+                    self.child.poll()
+                    if not signal_group(0):break
+                    time.sleep(.02)
+                else:
+                    signal_group(signal.SIGKILL)
+            self.child.wait()
         if self.local_physical:self.local_physical.close()
         if getattr(self,'textile_sessions',None):
             self.textile_sessions.close()

@@ -2210,7 +2210,8 @@ async function mount(){
     // The portable wardrobe keeps its accepted checkpoint between body
     // frames. The existing room/cross-clock route remains authoritative
     // instead of tearing down that context for a different contact set.
-    const roomPhysicalDriver=macNativeCPU?null:physicalDriver;
+    const roomPhysicalDriver=!macNativeCPU&&physicalDriver?localRoomPhysical:null;
+    const crossPhysicalDriver=!macNativeCPU&&physicalDriver?localCrossPhysical:null;
     body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)invalidateLocalPhysical();
     const retainedRecoveryBody=s.physicalRecoveryPending&&drawn?.actionId===s.actionId&&
       drawn.physicalEpoch===s.physicalEpoch&&drawn.physicalElapsed===s.physicalElapsed&&acceptedPoseClock===s.clock;

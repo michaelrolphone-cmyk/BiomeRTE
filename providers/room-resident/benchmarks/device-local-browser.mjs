@@ -24,7 +24,7 @@ function body(y,oldY){
 }
 const events=[],state={roomRevision:'neutral-room',physicalEpoch:'neutral-epoch',actionId:'actual-neutral-step'};
 if(process.env.LOCAL_PHYSICAL_ELAPSED)state.physicalElapsed=Number(process.env.LOCAL_PHYSICAL_ELAPSED);
-const driver=new LocalPhysicalDriver(q=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer neutral-local-fixture'},body:JSON.stringify(q)}).then(r=>r.json()),r=>events.push(r));
+const driver=new LocalPhysicalDriver(q=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(process.env.LOCAL_PHYSICAL_AUTH??'neutral-local-fixture')},body:JSON.stringify(q)}).then(r=>r.json()),r=>events.push(r));
 const m=sample(),ref=sample(),initial=physicalBytes(m.p.flatMap(p=>p.toArray())),s=body(.5001,.5005);
 const opts={dt,passes:6,gravity:0,preferIterations:true,physicalContactEachSweep:true,physicalContact:kinematicSurfaceProjector(s,constraints)};
 let callbacks=0;

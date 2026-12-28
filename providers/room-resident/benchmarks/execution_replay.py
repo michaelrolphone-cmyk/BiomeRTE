@@ -59,7 +59,7 @@ def scenarios(view):
 
 def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
            *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None,physical_catalog=None,
-           verify_primary=False):
+           verify_primary=False,local_physical_catalog=None):
     if verify_primary and primary is not None:
         raise ValueError('Choose one primary inference callback')
     if candidate and physical_catalog:
@@ -71,7 +71,7 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
         a.seed(origin,clock=host.unpack(origin)['state']['clock'])
         move = director.Director(a,source,model=model,settings=settings,files=files,root=root)
         with move.run(candidate,batch=arm=='batch',browser_command=browser,
-                      physical_catalog=physical_catalog if candidate else None,timeout=600) as channel:
+                      physical_catalog=physical_catalog if candidate else None,local_physical_catalog=local_physical_catalog,timeout=600) as channel:
             result['startup_ms'] = host.elapsed_ms(start)
             def submit():
                 channel.submit('qualification',dict(decision=decision,actor='resident'),'qualification',1)
@@ -137,6 +137,7 @@ def main():
     parser.add_argument('--seconds',type=float,default=20)
     parser.add_argument('--drain-timeout',type=float,default=90)
     parser.add_argument('--progress',action='store_true')
+    parser.add_argument('--local-physical-catalog',type=Path,help='Exact isolated Mac CPU catalog for local hosted qualification')
     parser.add_argument('--preview',action='store_true',help='Unenrolled local verification only')
     parser.add_argument('--compact',action='store_true')
     opts = parser.parse_args()
@@ -168,7 +169,7 @@ def main():
                 try:
                     row = replay(view,model,settings,source,files,root,origin,scenarios(view)[name],
                                  arm,opts.seconds,candidate=candidates[0] if arm=='remote' else None,
-                                 physical_catalog=catalog,drain_timeout=opts.drain_timeout,progress=report if opts.progress else None)
+                                 physical_catalog=catalog,local_physical_catalog=opts.local_physical_catalog,drain_timeout=opts.drain_timeout,progress=report if opts.progress else None)
                 except Exception as exc:
                     row = dict(error=type(exc).__name__,reason=str(exc)[:220],ready=False)
                 if opts.compact:

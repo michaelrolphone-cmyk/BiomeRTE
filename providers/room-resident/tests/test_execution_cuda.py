@@ -17,6 +17,7 @@ from unittest.mock import patch
 import execution_cuda as adapter
 import execution_guard as outer
 from execution_host import Room
+from execution_director import Director
 from textile_local_service import LocalPhysicalSessions
 
 
@@ -218,6 +219,27 @@ adapter.run(json.loads(sys.argv[3]))
         self.assertEqual(json.loads(reply), dict(protocol='variational-v2', child=False,
                                                  received='xyz', physical='1', asset='f'*64))
 
+    def test_local_portable_catalog_and_explicit_metal_are_distinct(self):
+        root=self.root
+        (root/'textile_session_worker.mjs').write_text("fixture")
+        configured=SimpleNamespace(data=root)
+        d=Director(None,'source',root=root,settings=configured)
+        portable=SimpleNamespace(open_asset=lambda a,b:None,memory=123)
+        with patch('execution_director.sys.platform','darwin'), \
+             patch('textile_cpu_local.configured',return_value=True), \
+             patch('textile_cpu_local.PortableCatalog',return_value=portable) as open_cpu, \
+             patch('textile_local_service.metal_opener') as open_metal:
+            self.assertEqual(d.local_physics(self.catalog),(portable.open_asset,'portable',123))
+            open_cpu.assert_called_once_with(root,root/'textile-native-cpu-runtime')
+            with self.assertRaisesRegex(ValueError,'primary-work'):d.local_physics(self.catalog,device='metal')
+            idle=lambda:True
+            self.assertEqual(d.local_physics(self.catalog,device='metal',gpu_idle=idle)[1],'metal')
+            open_metal.assert_called_once_with(root,self.catalog,idle)
+            open_cpu.side_effect=RuntimeError("source drift")
+            self.assertEqual(d.local_physics(self.catalog),(None,'portable',None))
+            with self.assertRaisesRegex(RuntimeError,'source drift'):
+                d.local_physics(self.catalog,device='portable')
+
     def test_only_finished_endpoints_count_and_cold_cpu_stays_complete(self):
         r = Room(self.room, dict(host_id='mac', key='x'*40), 1)
         self.addCleanup(r.close)
@@ -234,7 +256,7 @@ adapter.run(json.loads(sys.argv[3]))
                 propose_local=lambda item:dict(receipt=dict(seq=1, acceptedSeconds=.01, localNumerical=proof),
                                               checkpoint={}),
                 finish_local=lambda **k:dict(seq=1, accepted=k['accept'], numerical=proof))
-        r.local_physical = LocalPhysicalSessions(open_asset)
+        r.bind_physical(open_asset,'cuda',memory_bytes=4<<30)
         start = dict(kind='local-physical-propose', owner=r.current, session='a', previousBodyFrame='pose',
                      asset=dict(localPhysical=True), input={})
         end = dict(kind='local-physical-finish', owner=r.current, session='a', seq=1,
@@ -249,8 +271,8 @@ adapter.run(json.loads(sys.argv[3]))
         self.assertEqual(r.solver['deviceIntervals'], 2)
         self.assertEqual(r.solver['requestBytes'], 30)
         r.busy = False
-        self.assertEqual(r.numerical(start, 10)['mode'], 'local')
-        self.assertEqual(r.solver['cpuFallbacks'], 1)
+        self.assertEqual(r.numerical(start, 10)['mode'], 'superseded')
+        self.assertEqual(r.solver['cpuFallbacks'], 0)
         self.assertEqual(r.solver['accepted'], 1)
 
 

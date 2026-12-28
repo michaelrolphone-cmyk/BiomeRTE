@@ -211,6 +211,26 @@ class Coordinator:
     def _commit(self,r):
         a=self.channel.call(dict(kind="commit",**self._id(),seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"]))
         self._check(a,"committed",seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"])
+    def park_local_physical(self):
+        """Release only the exact worker, retaining fully accepted custody.
+
+        No pending endpoint may be interrupted as a context switch. The
+        browser retains the same accepted checkpoint/hash and frame identity.
+        """
+        with self.lock:
+            if not self.local_physical or self.local_pending or not self.checkpoint:
+                raise SessionUnavailable("Physical context has no consistent park boundary")
+            if self.channel:
+                self.channel.close()
+                self.channel=None
+
+    def resume_local_physical(self):
+        with self.lock:
+            if not self.local_physical or self.local_pending or not self.checkpoint:
+                raise SessionUnavailable("Physical context has no accepted checkpoint")
+            if not self.channel:
+                self._start(self.local,"local")
+
     def _local_physical_current(self):
         if not self.local_physical or isinstance(self.channel,RemoteChannel) or not self.channel:
             raise SessionUnavailable("Physical callback requires one colocated numerical host")

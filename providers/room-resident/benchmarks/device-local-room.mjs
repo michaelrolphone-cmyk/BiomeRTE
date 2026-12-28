@@ -8,7 +8,7 @@ import {constraints} from '../web/textile_physics.js';
 import {softContacts} from '../web/textile_contact.js';
 const owner={roomRevision:'neutral-room',physicalEpoch:'neutral-epoch',actionId:'actual-neutral-step'},dt=1/45;
 const events=[];
-const request=(domain,q)=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer neutral-local-fixture'},body:JSON.stringify({...q,domain})}).then(r=>r.json());
+const request=(domain,q)=>fetch(process.env.LOCAL_PHYSICAL_FIXTURE,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+(process.env.LOCAL_PHYSICAL_AUTH??'neutral-local-fixture')},body:JSON.stringify({...q,domain})}).then(r=>r.json());
 const makeDriver=domain=>new LocalPhysicalDriver(async q=>{
  // Explicit serial fixture proves both real kernels when the actual Mac
  // cannot retain two declared envelopes. This does not alter production.
