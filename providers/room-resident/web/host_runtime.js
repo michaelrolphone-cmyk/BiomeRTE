@@ -9,6 +9,9 @@ export function executionRuntime(api,renderer,metrics){
     headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
   let boundary=0,restored=false;
   return {
+    // Report the live WebGL adapter before the first expensive body solve.
+    // A device receipt is neither an accepted frame nor a restored state.
+    announce(){return send('device',{device})},
     async prepare(room,body,s){
       if(!s.execution?.restore||restored)return;
       // Bind this exact rig and topology before importing history. No warmup

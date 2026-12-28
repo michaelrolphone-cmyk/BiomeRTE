@@ -39,6 +39,24 @@ class HostTest(unittest.TestCase):
                     clock=r.current['clock'],metrics={},physical=dict(format='room-physical/1',
                           payload={'test':True},identity=dict(r.current)))
 
+    def test_renderer_announcement_is_not_physical_progress(self):
+        c = http.client.HTTPConnection('127.0.0.1',self.r.port,timeout=5)
+        self.addCleanup(c.close)
+        c.request('POST','/host/device',json.dumps(dict(device='fixture')),
+                  {'Authorization':'Bearer '+self.r.keys['renderer']})
+        response = c.getresponse()
+        self.assertEqual(response.status,200)
+        response.read()
+        status = self.ch.sync(True)
+        self.assertEqual(status['device'],'fixture')
+        self.assertEqual((status['sequence'],status['frames']),(0,0))
+        self.assertFalse(self.ch.transfers)
+        self.r.sample(True)
+        with self.assertRaisesRegex(ValueError,'device changed'):
+            self.r.complete(dict(self.packet(),device='other'))
+        self.r.complete(self.packet())
+        self.assertEqual(self.ch.sync(True)['sequence'],1)
+
     def test_ordered_journal_and_current_owner(self):
         self.assertIn(self.r.view_key,self.ch.viewer_grant())
         self.assertNotIn(self.r.keys['owner'], self.ch.viewer_grant())

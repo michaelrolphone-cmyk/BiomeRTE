@@ -320,6 +320,13 @@ class Room(server.Resident):
             return dict(self.current, observer=demand, fabric=list(self.fabric) or None,
                         execution=dict(frame=self.step_id, save=self.saving or self.draining, restore=False))
 
+    def bind_device(self, device):
+        if not isinstance(device,str) or not device or len(device)>1024:
+            raise ValueError('no renderer device')
+        if self.device is not None and self.device!=device:
+            raise ValueError('renderer device changed')
+        self.device = device
+
     def complete(self, packet):
         w = self.world
         with w.lock:
@@ -328,7 +335,7 @@ class Room(server.Resident):
                     or packet.get('actionId') != self.current.get('actionId')
                     or packet['clock'] != self.current['clock']):
                 raise ValueError('mixed physical boundary')
-            self.device = packet.get('device')
+            self.bind_device(packet.get('device'))
             self.metrics = packet['metrics']
             self.last_render = time.time()
             self.material = packet.get('materialClock') or {}
@@ -492,6 +499,11 @@ class Handler(server.Handler):
         w = r.world
         if path in ('/api/state','/host/next') and verb == 'GET':
             return self.reply(200,r.sample(path == '/host/next'))
+        if path == '/host/device' and verb == 'POST':
+            row = self.data()
+            with w.lock:
+                r.bind_device(row.get('device'))
+            return self.reply()
         if path == '/host/camera' and verb == 'GET':
             # Only the local display renderer can query live camera demand.
             # Never re-read a mesh or manufacture an extra physical sample.
@@ -509,7 +521,7 @@ class Handler(server.Handler):
                 if (r.restore_packet is None or row['receipt'].get('readback') is not True
                         or (r.silk and row['receipt']['materialClock'] != r.material)):
                     raise ValueError('bad restored clock')
-                r.device = row.get('device')
+                r.bind_device(row.get('device'))
                 r.current = r.restore_packet = None
                 r.ready = True
             return self.reply()

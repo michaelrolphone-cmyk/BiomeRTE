@@ -2404,7 +2404,11 @@ async function mount(){
     const prior=snapshots.get(demand.id);
     if(prior?.busy||streaming&&prior&&now-prior.at<800&&!s.fabric)return;
     const pending={at:now,busy:true};snapshots.set(demand.id,pending);
+    let encoded;
+    const first=hostFrame&&!presentation&&!metrics.jpegs?new Promise(resolve=>{encoded=resolve}):null;
     canvas.toBlob(async frame=>{
+      // Yield only for the initial local encode, never for a viewer reply.
+      encoded?.();
       try{
         if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
             view&&(screenView!==view||!canShow()))return;
@@ -2419,6 +2423,7 @@ async function mount(){
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
       finally{pending.busy=false}
     },'image/jpeg',.90);
+    return first;
   }
   function displaySolved(){
     metrics.ready=true;
@@ -2547,6 +2552,7 @@ async function mount(){
     }).catch(console.warn).finally(()=>activeCameras.delete(name));
   }
   let saving=null;
+  if(execution)try{await execution.announce()}catch(e){await execution.failure(e);return}
   while(true){
     const start=performance.now();
     try{
@@ -2581,13 +2587,20 @@ async function mount(){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.
         await Promise.all([sense(start),senseQuilt(),senseTextiles()]);
-        await execution.complete(room,body,s);
         s.execution.solvedAt=Date.now()/1000;
+        await execution.complete(room,body,s);
         if(s.portraitDigest)try{
           independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
             true,room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
         }catch(e){output.stop();console.warn(e)}
-        if(!independent&&d)observe(d);
+        if(!independent){
+          // A viewer may have connected or moved during the solve. This
+          // loopback endpoint reads camera controls only, never body state.
+          try{
+            const {revision,demand}=await (await api('/host/camera',{signal:AbortSignal.timeout(1500)})).json();
+            if(demand&&revision===s.roomRevision)await observe(demand);
+          }catch(e){console.warn(e)}
+        }
       }else{void sense(start);void senseQuilt();void senseTextiles();}
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
