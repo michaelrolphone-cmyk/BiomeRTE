@@ -746,6 +746,7 @@ export function buildBody(scene,{preview=false}={}) {
     rig?.restoreCheckpoint?.(row.native,state,ops,shift);
   }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
+    wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
     get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
@@ -1372,6 +1373,14 @@ async function bindPortrait(gltf,physics,kit){
           measuredSupport=null;
         }
       }
+      const recoveryPose=state.physicalRecoveryReconstructed&&state.physicalRecoveryPose;
+      if(recoveryPose?.length===4*motorBones.length+3&&recoveryPose.every(Number.isFinite)){
+        // Reconstruct at the durable solved body, not the current wall-time
+        // target. Tissue, actual posed-skin and fabric still solve normally.
+        motorBones.forEach((k,i)=>joints[k].quaternion.fromArray(recoveryPose,4*i).normalize());
+        joints.Pelvis.position.fromArray(recoveryPose,4*motorBones.length);
+        sim.root.updateMatrixWorld(true);sim.skel.update();measuredSupport=null;
+      }
       sim.contact=true;
       sim.integrate(dt,reset);
       sim.handFrame=motion?frame:540;
@@ -1445,6 +1454,12 @@ async function bindPortrait(gltf,physics,kit){
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    wardrobeRecovery(state){
+      const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state);
+      if(!state.physicalRecoveryReconstructed||!frame||!report?.accepted||!report.result?.checked||report.result.unresolvedJ!==0)return null;
+      return {frameElapsed:frame.elapsed,frameClock:frame.clock,pose:frame.pose,patternVersion:state.outfitPatternVersion,
+        material:{checked:true,unresolvedJ:0,reconstructionIntervalS:report.dt}};
+    },
     setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
     checkpoint({mesh,native}){
       const {look,...reading}=articulationReading??{};

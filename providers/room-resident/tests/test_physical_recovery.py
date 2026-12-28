@@ -19,6 +19,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertAlmostEqual(recovery_sample(w,q,101.,sample)['state']['physicalElapsed'],.125)
         s['activity']['physicalFrame']={'elapsed':.125}
         self.assertEqual(recovery_sample(w,{**q,'physicalElapsed':0.,'initial':True},101.,sample)['mode'],'unavailable')
+        pose=[0.,0.,0.,1.]*17+[0.,.83,0.]
+        s['activity']['physicalFrame']={'elapsed':.125,'clock':9.125,'pose':pose}
+        before=deepcopy(s)
+        r=recovery_sample(w,{**q,'physicalElapsed':0.,'initial':True},101.,sample)
+        self.assertEqual(r['mode'],'resume');self.assertEqual(r['state']['physicalElapsed'],.125)
+        self.assertEqual(r['state']['clock'],9.125);self.assertEqual(r['state']['physicalRecoveryPose'],pose)
+        self.assertEqual(s,before)
+        self.assertEqual(recovery_sample(w,{**q,'physicalElapsed':0.,'initial':True,'actionId':'stale'},101.,sample)['mode'],'superseded')
         self.assertEqual(recovery_sample(w,{**q,'physicalElapsed':0.},101.,sample)['mode'],'superseded')
         self.assertEqual(recovery_sample(w,{**q,'actionId':'other'},101.,sample)['mode'],'superseded')
     def test_renderer_endpoint_owner_scope_and_read_only_sample(self):

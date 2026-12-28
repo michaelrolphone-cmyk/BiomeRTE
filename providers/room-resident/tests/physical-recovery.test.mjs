@@ -19,3 +19,14 @@ test('new owner never consumes old sampled or accepted interval',async()=>{
  const next={...current,actionId:'b'};
  await assert.rejects(c.sample(next,true,async()=>({mode:'sample',state:old})),e=>e.name==='AbortError');
 });
+
+test('cold durable frame reconstructs only there and resumes next real interval',async()=>{
+ const c=new PhysicalRecovery(),seen=[],pose=[0,0,0,1];
+ const request=async q=>{seen.push(q);return q.initial?{mode:'resume',state:{...current,physicalElapsed:.03,clock:100.03,physicalRecoveryPose:pose}}:{mode:'sample',state:{...current,physicalElapsed:q.physicalElapsed,clock:100+q.physicalElapsed}}};
+ const a=await c.sample(current,true,request);
+ assert.equal(a.physicalElapsed,.03);assert.equal(a.clock,100.03);assert.deepEqual(a.physicalRecoveryPose,pose);
+ assert.equal(a.physicalRecoveryReconstructed,true);assert.equal(a.viewCapture,null);assert.equal(a.shutter,null);
+ c.accepted(a);const next=await c.sample(current,false,request);
+ assert.equal(next.physicalElapsed,.03+H);assert.equal(next.physicalRecoveryReconstructed,false);assert.equal(next.physicalRecoveryPose,undefined);
+ assert.deepEqual(seen.map(q=>q.physicalElapsed),[0,.03+H]);
+});

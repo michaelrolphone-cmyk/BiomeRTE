@@ -122,4 +122,24 @@ class MaterialCheckpointTest(unittest.TestCase):
         p['quilt']['dynamics']['stepSeconds']=1/(45*2048)
         self.assertTrue(material_checkpoint.receive(self.w,p))
         self.assertEqual(self.w.s['quiltSurface']['dynamics']['stepSeconds'],1/(45*2048))
+    def test_reconstructed_wardrobe_marker_preserves_exact_accepted_room_and_body(self):
+        s=self.w.s
+        pose=[0.,0.,0.,1.]*17+[0.,.83,0.]
+        s['activity']=dict(id='a',physicalFrame=dict(elapsed=.125,clock=100.125,pose=pose))
+        s['outfitPatternVersion']='actual-version'
+        before=deepcopy(s)
+        packet=dict(revision=s['roomRevision'],physicalEpoch=s['physicalEpoch'],actionId='a',
+            wardrobeRecovery=dict(frameElapsed=.125,frameClock=100.125,pose=pose,patternVersion='actual-version',
+              material=dict(checked=True,unresolvedJ=0,reconstructionIntervalS=1/240)))
+        self.assertTrue(material_checkpoint.receive(self.w,packet))
+        marker=deepcopy(s['_wardrobeRecovery'])
+        self.assertEqual(marker['mode'],'reconstructed-no-wardrobe-checkpoint');self.assertFalse(marker['advancesResidentTime'])
+        self.assertEqual(s['activity'],before['activity']);self.assertEqual(s.get('quiltSurface'),before.get('quiltSurface'))
+        with self.w.db:self.w.persist()
+        self.assertEqual(json.loads(self.w.db.execute('select data from state').fetchone()[0])['_wardrobeRecovery'],marker)
+        self.assertTrue(material_checkpoint.receive(self.w,packet))
+        bad=deepcopy(packet);bad['wardrobeRecovery']['pose'][-2]+=.01
+        self.assertFalse(material_checkpoint.receive(self.w,bad));self.assertEqual(s['_wardrobeRecovery'],marker)
+        bad=deepcopy(packet);bad['actionId']='stale';self.assertFalse(material_checkpoint.receive(self.w,bad))
+        self.assertEqual(s['activity'],before['activity'])
 if __name__=='__main__':unittest.main()
