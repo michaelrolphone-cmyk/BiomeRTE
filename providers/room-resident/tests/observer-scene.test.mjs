@@ -302,3 +302,22 @@ test('local accepted pose waiter clears on explicit presentation stop instead of
   const {channels}=browser(t),src=figure(),send=publisher({resident:true,localSession:'local'});
   send.publish(src,{clock:1},'room');const pending=send.waitForPose();send.stop();assert.equal(await pending,false);
 });
+
+test('appended accepted dense replacement maps to its enrolled logical mesh and restores authored surface',()=>{
+ const make=()=>{const root=new T.Group(),mesh=new T.SkinnedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+   mesh.name='authored garment';root.add(mesh);return {root,mesh}};
+ const a=make(),b=make(),sourceOriginal=a.mesh.geometry,destOriginal=b.mesh.geometry;
+ const dense=new T.PlaneGeometry(2,2,12,8),view=new T.Mesh(dense,a.mesh.material.clone());
+ view.name=a.mesh.name;view.visible=true;a.root.add(view);a.mesh.visible=false;
+ const sourceNodes=modelNodes(a.root),childNodes=modelNodes(b.root);
+ assert.equal(sourceNodes.length,childNodes.length);assert.equal(sourceNodes[1],view);
+ const frame=structuredClone({...readPose(sourceNodes),identity:'same',immediate:true});
+ assert.equal(frame.shapes[0].solved,true);
+ const player=posePlayer(b.root);player.accept(frame,1);player.present(2);
+ assert.equal(b.mesh.isSkinnedMesh,false);assert.deepEqual(b.mesh.geometry.attributes.position.array,dense.attributes.position.array);
+ assert.deepEqual(b.mesh.geometry.index.array,dense.index.array);
+ assert.deepEqual(b.mesh.getVertexPosition(0,new T.Vector3()).toArray(),Array.from(dense.attributes.position.array.slice(0,3)));
+ a.root.remove(view);a.mesh.visible=true;
+ player.accept(structuredClone({...readPose(modelNodes(a.root)),identity:'same',immediate:true}),3);player.present(4);
+ assert.equal(b.mesh.isSkinnedMesh,true);assert.equal(b.mesh.geometry,destOriginal);assert.equal(a.mesh.geometry,sourceOriginal);
+});
