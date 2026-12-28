@@ -85,8 +85,18 @@ def admit(plan,frames,path,ordinal,frame,raster=None):
     # payloads, contact points, error traces or paths in a public receipt.
     def metrics(values):
         result={k:v for k,v in values.items() if _number(v) or isinstance(v,bool)}
-        for k in ('before','after','contact','metrics'):
+        for k in ('before','after','contact','metrics','reconstruction','placement','staticAttachments'):
             if isinstance(values.get(k),dict):result[k]=metrics(values[k])
+        for key,allowed in (
+            ('status',('resolved','unresolved')),
+            ('method',('zero-time-reconstruction','dynamic-refinement')),
+            ('normalForceSource',('retained-source-only',)),
+        ):
+            if values.get(key) in allowed:result[key]=values[key]
+        if isinstance(values.get('components'),list):
+            # Preserve independent energy accounting without material names,
+            # identifiers, contact positions or arbitrary renderer text.
+            result['components']=[metrics(r) for r in values['components'] if isinstance(r,dict)]
         return result
     for key in ('material','contact'):
         row[key]=dict(metrics(proof[key]),status='resolved')
