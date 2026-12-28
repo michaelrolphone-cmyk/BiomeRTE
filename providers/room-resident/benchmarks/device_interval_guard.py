@@ -90,6 +90,14 @@ def run(cfg):
     def live():
         need(time.time() < cfg["deadline"] and fence.epoch(marker) == generation and
              not (marker / "preempt").exists(), "Lease expired or preempted")
+    def sample_device():
+        live()
+        need(child.proc.poll() is None, "CUDA helper exited before accounting")
+        sample, vram = observe(cfg, primary, child.proc.pid)
+        need(child.proc.poll() is None, "CUDA helper exited during accounting")
+        peak["vram"] = max(peak["vram"], vram)
+        peak["util"] = max(peak["util"], sample["util"])
+        peak["samples"] += 1
     def budget(before, events, extra=0):
         after, active, latest = fence.portable_sample(cg, marker)
         limits = fence.budget(before, after, fence.cpu_capacity(cg), cfg["primary_reserve_bytes"])
@@ -117,7 +125,12 @@ def run(cfg):
                                         preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),
                                         pass_fds=fds, start_new_session=True, stdin=subprocess.DEVNULL,
                                         stdout=output, stderr=errors)
-                child.detach()
+                # Pin the diagnostic writer until the last two-part GPU
+                # observation. Node exiting between the device-free and
+                # per-PID queries must not retire the CUDA context. Keep
+                # no reader here, so helper failure still reaches Node.
+                # CudaChild.close handles both normal and preempted exit.
+                child.proc.stdout.close()
                 state = fence.proc_state(proc.pid)
                 need(state, "Cannot identify Node")
                 row = dict(pid=proc.pid, start=state["start"], memory=cfg["node_bytes"])
@@ -147,10 +160,7 @@ def run(cfg):
                             raise
                     need(peak["cuda_rss"] <= cfg["host_bytes"], "CUDA RSS exceeded")
                 if time.monotonic() - last_gpu >= .25:
-                    sample, vram = observe(cfg, primary, child.proc.pid)
-                    peak["vram"] = max(peak["vram"], vram)
-                    peak["util"] = max(peak["util"], sample["util"])
-                    peak["samples"] += 1
+                    sample_device()
                     last_gpu = time.monotonic()
                 time.sleep(.05)
             if proc.returncode:
@@ -160,6 +170,7 @@ def run(cfg):
             output.seek(0)
             result = json.loads(output.read(cfg["node_bytes"] // 4))
             elapsed = time.monotonic() - launched
+            sample_device()
         finally:
             try:
                 if proc is not None:

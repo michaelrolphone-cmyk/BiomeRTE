@@ -93,3 +93,22 @@ console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
             with patch.object(trial,"gpu",return_value=dict(driver="driver",apps={17:own},free=free,util=0)):
                 with self.assertRaisesRegex(RuntimeError,why):
                     trial.observe(self.cfg,{},17)
+
+    def test_exiting_node_cannot_retire_helper_mid_sample(self):
+        # The guard samples device totals and process attribution separately.
+        # A helper losing its final writer between these queries used to exit.
+        original = trial.observe
+        observed = []
+        def check_live(cfg, primary, pid=None):
+            if pid is not None and pid > 0:
+                time.sleep(.03)
+                state = trial.fence.proc_state(pid)
+                self.assertTrue(state and state.get("state") != "Z")
+                observed.append(pid)
+            return original(cfg, primary, pid)
+        with patch.object(trial, "observe", side_effect=check_live):
+            result = trial.run(self.cfg)
+        self.assertGreaterEqual(len(observed), 1)
+        self.assertEqual(result["peak"]["samples"], len(observed))
+        self.assertIsNone(trial.fence.proc_state(observed[-1]))
+        self.assertEqual(list(self.marker.glob("portable-*.json")), [])
