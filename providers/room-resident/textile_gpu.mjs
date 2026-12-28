@@ -375,7 +375,6 @@ export async function variationalDevice(env=process.env){
    const unsupported=point=>point.samples?point.samples.some(row=>new Set(row.f).size!==3):point.f.length>4||new Set(point.f).size!==point.f.length;
    if(disabled)return 'device-fault';
    if(shells.some(s=>!s.simultaneous&&(s.projected||s.coupled)))return 'projected-shell';
-   if(shells.length>1&&shells.some(s=>!s.m.faceCharts||s.m.referenceP))return 'coupled-reference-contact-metric';
    if(shells.some(s=>s.inv.some(x=>!x)))return 'fixed-material-DOF';
    if(links.some(({a,b})=>unsupported(a)||b&&unsupported(b)))return 'different-attachment-metric';
    if(links.some(({a,b,h})=>!b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&shells.some(s=>s.m===a.m&&s.bends.length&&dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)))return 'implicit-stiff-grip-predictor';

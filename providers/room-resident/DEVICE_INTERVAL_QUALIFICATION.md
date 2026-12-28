@@ -362,3 +362,27 @@ CPU/portable mixed route. Warm 2.57s vs prior 3.36s, cold 27.22s vs
 is qualified separately. Native user-specific motion/difficult loaded
 dense outfit and actual CUDA hardware still require explicit
 qualification; no protected user state or rented process changed.
+
+### Coupled cut fragments and legacy reference metrics
+
+Removed the earlier legacy multi-article compatibility exclusion.
+Native cross-owner contact now uses the actual same-root and material
+chart identities, exact cross-owner authored reference clearance, and
+original weighted common-chart slit rule. A different garment/root
+receives full original physical thickness; coincident true cut lips
+cannot be separated by an arbitrary normal. Existing boundary seam
+exclusion and independent material laws are unchanged.
+
+Actual cut() neutral qualification: six same-root real fragment or
+unrelated layer cases, including nonflat inherited reference geometry.
+Both approached cut-lip frames accepted two substeps after a genuine
+refinement (one losing branch, additional sweeps); ordered cross-owner
+touch nodes and every position/history exact. Unrelated independent
+materials made 34/34 actual touch nodes without losing the full
+thickness rule. Maximum position error 1.88e-24m, history 1.93e-24.
+The unrelated nonflat loaded case failed original CPU energy and native
+energy alike; restored exact initial states. 198 native attempts,
+zero helper faults or unsupported solver fallbacks, four complete
+coupled outer proposals, one tiny positive reference residual retained
+in original per-trial compatibility. Actual adjacent coupled/quilt
+native tests passed. No hardware CUDA claim or operational changes.

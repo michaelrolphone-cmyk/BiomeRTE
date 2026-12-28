@@ -10,7 +10,7 @@ struct CoupledWorker {
  Buffer<double> joinedInv;
  Buffer<U> ranks,touched,clock;
  Buffer<BoundaryJoin> seamRows;
- std::vector<U> seamOffsets,positive;
+ std::vector<U> seamOffsets,positive,sharedChart;
  U n=0,f=0;bool pending=false;
  static Header nextHeader(){Header h{};require(fread(&h,sizeof(h),1,stdin)==1&&h.magic==MAGIC,"Missing coupled header");return h;}
  template<class T> static void copyPart(T*dst,const T*src,size_t n){
@@ -44,10 +44,10 @@ struct CoupledWorker {
  }
  void prepareSeams(){
    U count=U(pieces.size());size_t pairs=size_t(count)*count;
-   auto columns=readArray<U>(pairs*2);seamOffsets.assign(pairs+1,0);positive.resize(pairs);
+   auto columns=readArray<U>(pairs*3);seamOffsets.assign(pairs+1,0);positive.resize(pairs);sharedChart.resize(pairs);
    for(size_t i=0;i<pairs;i++){
-     positive[i]=columns[i*2];require(positive[i]<=1&&columns[i*2+1]<=UINT32_MAX-seamOffsets[i],"Invalid coupled seam count");
-     seamOffsets[i+1]=seamOffsets[i]+columns[i*2+1];
+     positive[i]=columns[i*3];sharedChart[i]=columns[i*3+2];require(positive[i]<=1&&sharedChart[i]<=3&&columns[i*3+1]<=UINT32_MAX-seamOffsets[i],"Invalid coupled seam count");
+     seamOffsets[i+1]=seamOffsets[i]+columns[i*3+1];
    }
    require(seamOffsets.back()<=budget/sizeof(BoundaryJoin),"Coupled seam admission exceeded");
    auto rows=readArray<BoundaryJoin>(seamOffsets.back());
@@ -107,7 +107,7 @@ struct CoupledWorker {
        CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
          seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
-         touched.data+k,bool(positive[k])};
+         touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2)};
 #ifdef __CUDACC__
        kCross<<<1,1,0,stream>>>(c,i<=j);
 #else

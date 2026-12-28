@@ -208,7 +208,7 @@ export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,t
  const adjacency=boundarySeamAdjacency(links),columns=[],seams=[];
  for(const a of meshes)for(const b of meshes){
    const joins=adjacency.get(a)?.get(b)??[];
-   columns.push(+(a.id>b.id),joins.length);
+   columns.push(+(a.id>b.id),joins.length,+!!(a.root&&a.root===b.root)+2*+(a.materialChart===b.materialChart));
    for(const [x,y] of joins)seams.push(x[0],x[1]??0,y[0],y[1]??0,x.length,y.length);
  }
  rows.push(words(columns),words(seams));return concat(rows);
