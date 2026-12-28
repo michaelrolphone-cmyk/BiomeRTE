@@ -31,7 +31,9 @@ class DeviceRollback(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(worker.wait(timeout=5), 0)
                 report = json.loads(result.stdout)
-                self.assertEqual(report["stats"]["rollbacks"], 2)
+                self.assertGreater(report["stats"]["rollbacks"], 2)
+                self.assertEqual(report["stats"]["fallbacks"], 0)
+                self.assertGreater(report["stats"]["checkpointRebases"], 0)
                 print(result.stdout.strip())
 
 

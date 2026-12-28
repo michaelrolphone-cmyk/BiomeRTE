@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
-import {H,interpolateCapsules,deviceBox} from './room_fabric.js';
+import {H,interpolateCapsules,deviceBox,deviceCapsule} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
@@ -13,7 +13,7 @@ export function setVariationalDevice(device){
 // The shared solver retains authority over elastic work, rollback, retry
 // depth, tactile readings and geometric validation for both backends.
 function intervalBoxes(m,shapes,links,dt,gravity){
- if(!shapes.length)return [];
+ if(!shapes.length)return {boxes:[],capsules:[]};
  // Use exactly the same velocity prediction, handle sweep and contact
  // margin as advance(). A nearby unsupported shape requires the CPU path.
  const bounds=new T.Box3().setFromPoints(m.p),tmp=V();
@@ -25,14 +25,15 @@ function intervalBoxes(m,shapes,links,dt,gravity){
  }
  for(const {h,b} of links)if(!b&&h.id===m.id)bounds.expandByPoint(h.goal);
  bounds.expandByScalar(.10);
- const boxes=[];
+ const boxes=[],capsules=[];
  for(const o of shapes){
    if(o.bounds&&!o.bounds.intersectsBox(bounds))continue;
+   if(o.segment){const c=deviceCapsule(o);if(!c)return null;capsules.push(c);continue;}
    const b=deviceBox(o);
    if(!b)return null;
    boxes.push(b);
  }
- return boxes;
+ return {boxes,capsules};
 }
 function applyDeviceInterval(m,links,dt,result){
  const s=constraints(m);
@@ -60,7 +61,15 @@ function applyDeviceInterval(m,links,dt,result){
    const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
    if(b)h.strain=Math.max(0,length-h.slack);else h.slipM=length;
  }
- return {workBoundJ:0,capsuleWorkJ:0,contactFeasible:true};
+ const cap=result.capsuleContact;
+ if(cap){
+   m.contactEstimate.forceN+=cap.force;
+   for(const {id,nodes} of cap.contacts)if(nodes.length){
+     m.contacts[id]=true;
+     if(m.contactNodes){const set=m.contactNodes[id]??=new Set();for(const i of nodes)set.add(i);}
+   }
+ }
+ return {workBoundJ:cap?.work??0,capsuleWorkJ:cap?.signedWork??0,contactFeasible:true};
 }
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
@@ -906,19 +915,18 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      }
      let deviceResult;
      if(variationalDevice){
-       // A retry starts from the shared checkpoint. Do not shuttle an
-       // adaptive subtree, callback, or coupled article through the pipe.
-       variationalDevice.settle(false);
-       if(!restart&&checkWork&&level===0&&from===0&&to===1&&meshes.length===1&&
-          !track&&!physicalContact&&!reconstruct){
-         const boxes=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
-         if(boxes){
+       // The exact numerical rewind/rebase preserves the same resident
+       // device topology through the existing adaptive retry tree.
+       // Unsupported physical callbacks still use the original solver.
+       if(checkWork&&meshes.length===1&&!track&&!physicalContact&&!reconstruct){
+         const colliders=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
+         if(colliders){
            const start=profile&&performance.now();
-           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,boxes);
+           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders.boxes,colliders.capsules);
            if(profile)profile.deviceTrialMs+=performance.now()-start;
          }
-         else variationalDevice.stats.fallbacks++;
-       }else variationalDevice.stats.fallbacks++;
+         else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
+       }else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
      }
      const result=deviceResult?applyDeviceInterval(meshes[0],elastic,h,deviceResult):
        yield* run(trialShapes,h,n,from,to);

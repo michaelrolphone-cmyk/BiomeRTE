@@ -60,8 +60,9 @@ function run(backend){
  const release=step(),released=state(m);
  if(backend){
    const {uploads,attempts,rollbacks,fallbacks}=backend.stats;
-   assert.deepEqual({uploads,attempts,rollbacks,count:backend.stats[counter]},{uploads:1,attempts:4,rollbacks:2,count:2});
-   assert.ok(fallbacks>0,'failed interval did not exercise the CPU retries');
+   assert.equal(uploads,1);assert.equal(backend.stats[counter],2);
+   assert.ok(attempts>4&&rollbacks>2&&backend.stats.checkpointRebases>0,'rejected subtree did not exercise native numeric rewinds');
+   assert.equal(fallbacks,0,'supported retries must stay in native solver');
  }
  // Keep the same shell and input geometry while replacing mass or
  // traversal order as the checkpoint installer does.

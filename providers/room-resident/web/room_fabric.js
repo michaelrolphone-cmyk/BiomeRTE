@@ -383,6 +383,15 @@ export function deviceBox(shape){
  if(!half.every(x=>x>0))return null;
  return {id:d.id,row:[...readVec(d.center),...half,...readVec(d.bounds[0]),...readVec(d.bounds[1]),C(yaw),S(yaw)]};
 }
+// Only the original native swept capsule is serializable. Custom segment
+// projectors still use the existing CPU path.
+export function deviceCapsule(shape){
+ const desc=describeCollider(shape);
+ if(desc?.type!=='capsule'||!shape.segment||!shape.bounds||!shape.id)return null;
+ const {a,b,oldA,oldB,r}=shape.segment;
+ const row=[...a.toArray(),...b.toArray(),...oldA.toArray(),...oldB.toArray(),r,...shape.bounds.min.toArray(),...shape.bounds.max.toArray()];
+ return row.every(Number.isFinite)?{id:shape.id,row}:null;
+}
 export function restoreCollider(desc){
  if(!desc||desc.version!==1||Object.hasOwn(desc,'id')&&typeof desc.id!=='string'||
     Object.hasOwn(desc,'supportEdge')&&typeof desc.supportEdge!=='boolean')throw TypeError('Invalid collider descriptor');

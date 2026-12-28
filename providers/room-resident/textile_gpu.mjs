@@ -175,12 +175,12 @@ export async function variationalDevice(env=process.env){
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
  if(![0,2].includes(device)||device===0&&env.TEXTILE_GPU_POLICY!=='benchmark'||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
- const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply}=await import('./web/textile_device_solver.js');
+ const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
    uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,
-   faults:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
+   faults:0,checkpointRebases:0,provisionalSubsteps:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
  let active=null,pending=null,disabled=false;
  function send(data){transfer(writer,data,true);stats.callBytes+=data.length;}
  function receive(length){
@@ -190,6 +190,7 @@ export async function variationalDevice(env=process.env){
  function settle(commit){
    if(!pending)return;
    try{
+     commit=!!commit&&!!active&&identical(active.shell,pending);
      send(command(commit?3:4));
      if(commit){
        active.last=pending;stats[device===2?'deviceIntervals':'portableIntervals']++;
@@ -197,9 +198,12 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);}
    pending=null;
  }
+ function sameTopology(s){
+   return active?.shell===s&&active.order===contactOrderIdentity(s.m)&&
+      active.inv.length===s.inv.length&&!s.inv.some((v,i)=>!Object.is(v,active.inv[i]));
+ }
  function identical(s,last){
-   if(!last||s.m.stepSeconds!==last.dt||active.order!==contactOrderIdentity(s.m)||
-      active.inv.length!==s.inv.length||s.inv.some((v,i)=>!Object.is(v,active.inv[i])))return false;
+   if(!last||s.m.stepSeconds!==last.dt||!sameTopology(s))return false;
    for(let i=0;i<s.m.p.length;i++)for(const [k,axis] of ['x','y','z'].entries()){
      if(!Object.is(s.m.p[i][axis],last.p[3*i+k])||
         !Object.is(s.m.prev[i][axis],last.prev[3*i+k]))return false;
@@ -208,8 +212,7 @@ export async function variationalDevice(env=process.env){
      if(!Object.is(s.tris[i].q[j],last.history[3*i+j]))return false;
    return true;
  }
- function solve(m,links,dt,passes,gravity,layered,boxes=[]){
-   settle(false);
+ function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[]){
    const s=constraints(m);
    const unsupported=point=>point.samples
      ?point.samples.some(row=>new Set(row.f).size!==3)
@@ -218,12 +221,23 @@ export async function variationalDevice(env=process.env){
       links.some(({a,b,h})=>unsupported(a)||b&&unsupported(b)||
        !b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&s.bends.length&&
        dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)){
-     stats.fallbacks++;return null;
+     settle(false);stats.fallbacks++;return null;
    }
    const start=performance.now(),n=m.p.length,f=m.faces.length;
    try{
-     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes);
-     if(active?.shell!==s||!identical(s,active.last)){
+     // The host transaction may have accepted a left child, retried it
+     // from an ancestor, or discarded a candidate. Align the device to
+     // its exact host state, never count a provisional child as an outer
+     // accepted physical interval.
+     if(pending){
+       const keep=identical(s,pending);
+       send(command(keep?3:4));
+       if(keep){active.last=pending;stats.provisionalSubsteps++;}
+       else stats.rollbacks++;
+       pending=null;
+     }
+     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules);
+     if(!sameTopology(s)){
        const order=exportContactOrder(m);
        // Establish the traversal at its normal CPU point on a new chart.
        // Pre-sorting at t=0 would change contact order after prediction.
@@ -235,13 +249,16 @@ export async function variationalDevice(env=process.env){
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
        send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m)};stats.uploads++;stats.setupMs+=performance.now()-start;
+     }else if(!identical(s,active.last)){
+       send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;
      }
      stats.attempts++;
      send(input);
      const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
-     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length));
+     const groups=[...new Set(capsules.map(c=>c.id))];
+     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length?3+n*groups.length:0)));
      const {result:r}=readDeviceReply(Buffer.concat([header,data]));
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
@@ -259,7 +276,24 @@ export async function variationalDevice(env=process.env){
        }
        return {id,force};
      });
-     pending={...r,dt,boxes:boxForces,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
+     let capsuleContact;
+     if(capsules.length){
+       let at=extra+8*(values.length+n*boxes.length);
+       const take=()=>{const v=data.readDoubleLE(at);at+=8;return v;};
+       const force=take(),work=take(),signedWork=take();
+       if(![force,work,signedWork].every(Number.isFinite)||force<0||work<0)throw Error('Invalid capsule work receipt');
+       const contacts=groups.map(id=>{
+         const nodes=[];
+         for(let i=0;i<n;i++){
+           const rank=take();
+           if(!Number.isSafeInteger(rank)||rank< -1||rank>=n*groups.length)throw Error('Invalid capsule touch order');
+           if(rank>=0)nodes.push([i,rank]);
+         }
+         nodes.sort((a,b)=>a[1]-b[1]);return {id,nodes:nodes.map(r=>r[0])};
+       });
+       capsuleContact={force,work,signedWork,contacts};
+     }
+     pending={...r,dt,boxes:boxForces,capsuleContact,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
      return pending;
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}

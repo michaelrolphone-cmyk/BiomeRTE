@@ -49,6 +49,7 @@ struct Material {
 };
 struct Face { U idx[3],mat; double u[3],v[3],area; };
 struct Hinge { U idx[4]; double k,rest; };
+#include "kinematic_contact.hpp"
 struct Incident { U kind,index,slot,reserved; };
 struct Control { double oldEnergy,slope,step,newEnergy,tension; U failure,active,accepted,tries; };
 struct Header { U magic,op,n,f,h,materials,incidents,passes; double dt,previousDt,gravity,drag,hingeViscosity; };
@@ -310,6 +311,8 @@ __global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x
  else if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
 }
 __global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
+__global__ void kCapsulePoints(CapsuleScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)capsulePointBounds(s,i);}
+__global__ void kCapsules(CapsuleScene s){projectKinematicCapsules(s);}
 __global__ void kCountPairs(ContactScene c,ContactWorkspace w){
  U i=blockIdx.x*blockDim.x+threadIdx.x;
  if(i>=w.queries)return;
@@ -619,10 +622,39 @@ struct Worker {
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
  Buffer<Attachment> links;Buffer<Support> support;
+ Buffer<CapsuleInput> capsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
+ U capsuleGroups=0;bool capsuleProtocol=false;
+ void prepareCapsules(){
+   auto sizes=readArray<U>(2);
+   require(sizes[0]<=budget/sizeof(CapsuleInput)&&sizes[1]>0&&sizes[1]<=sizes[0]&&size_t(sizes[1])*init.n<=budget/sizeof(U),"Invalid capsule table");
+   auto input=readArray<CapsuleInput>(sizes[0]);capsuleGroups=sizes[1];
+   for(auto& c:input){
+     require(c.group<capsuleGroups&&c.positive<=1&&c.radius>=0&&isFinite(c.radius),"Invalid capsule");
+     for(Vec v:{c.a,c.b,c.oldA,c.oldB,c.bounds.lo,c.bounds.hi})require(isFinite(v.x)&&isFinite(v.y)&&isFinite(v.z),"Nonfinite capsule");
+     require(c.bounds.lo.x<=c.bounds.hi.x&&c.bounds.lo.y<=c.bounds.hi.y&&c.bounds.lo.z<=c.bounds.hi.z,"Invalid capsule bounds");
+   }
+   if(capsules.n!=input.size())capsules.allocate(input.size());capsules.upload(input.data());
+   if(capsuleRanks.n!=size_t(capsuleGroups)*init.n)capsuleRanks.allocate(size_t(capsuleGroups)*init.n);
+   if(!capsuleStats.n)capsuleStats.allocate(1);
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(capsuleRanks.data,255,capsuleRanks.n*sizeof(U),stream));check(cudaMemsetAsync(capsuleStats.data,0,sizeof(KinematicStats),stream));
+#else
+   std::fill_n(capsuleRanks.data,capsuleRanks.n,UINT32_MAX);*capsuleStats.data=KinematicStats{};
+#endif
+ }
+ void solveCapsules(double dt){
+   if(!capsuleProtocol||!capsules.n)return;
+   CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt};
+#ifdef __CUDACC__
+   kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);kCapsules<<<1,1,0,stream>>>(s);
+#else
+   for(U i=0;i<s.n;i++)capsulePointBounds(s,i);projectKinematicCapsules(s);
+#endif
+ }
  U capacity=0;
  void prepareConstraints(Header h){
    require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
-   require((h.op==260)==(h.incidents>0)&&h.incidents<=budget/sizeof(MaterialSample)&&
+   require((h.op==261||(h.op==260)==(h.incidents>0))&&h.incidents<=budget/sizeof(MaterialSample)&&
            h.incidents<=UINT32_MAX/3&&h.n<=budget/sizeof(Attachment),"Invalid sample table");
    auto rows=readArray<Attachment>(h.n);
    auto samples=readArray<MaterialSample>(h.incidents);
@@ -664,7 +696,7 @@ struct Worker {
    sampleRows.upload(samples.data());sampleNodes.upload(nodes.data());
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
-   require(h.op==260||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
+   require(h.op==260||h.op==261||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
    if(boxes.n!=h.materials){
      boxes.allocate(h.materials);
      reactions.allocate(size_t(h.materials)*init.n);
@@ -678,6 +710,7 @@ struct Worker {
      }
      boxes.upload(bodies.data());
    }
+   capsuleProtocol=h.op==261;if(capsuleProtocol)prepareCapsules();
    if(!support.n)support.allocate(init.n);
 #ifdef __CUDACC__
    check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
@@ -693,6 +726,11 @@ struct Worker {
    for(auto& link:a)out.push_back(link.lambda);
    for(auto& node:b)out.push_back(node.force);
    auto k=out.size();out.resize(k+reactions.n);reactions.download(out.data()+k);
+   if(capsuleProtocol){
+     KinematicStats k{};capsuleStats.download(&k);out.push_back(k.force);out.push_back(k.work);out.push_back(k.signedWork);
+     std::vector<U> ranks(capsuleRanks.n);capsuleRanks.download(ranks.data());
+     for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
+   }
    emit(out.data(),out.size());fflush(stdout);
  }
 #ifdef __CUDACC__
@@ -797,7 +835,7 @@ struct Worker {
    p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
  }
  Reply step(Header h){
-   const bool integrated=h.op==257||h.op==259||h.op==260;if(integrated)prepareConstraints(h);
+   const bool integrated=h.op==257||h.op==259||h.op==260||h.op==261;if(integrated)prepareConstraints(h);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
@@ -817,6 +855,7 @@ struct Worker {
      }
      if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated&&capsuleProtocol)solveCapsules(h.dt);
      if(integrated&&boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
    }
@@ -829,6 +868,7 @@ struct Worker {
      while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
      if(integrated)projectLinks(s,links.data,U(links.n),sampleTable());
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated&&capsuleProtocol)solveCapsules(h.dt);
      if(integrated&&boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
      if(integrated)for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
    }
@@ -845,6 +885,16 @@ struct Worker {
  0,
 #endif
  init.n,init.f,c.accepted,c.tries,0,c.newEnergy,c.tension,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),double(ms)};
+ }
+ // Rewind only the actual numerical state. The immutable rest
+ // topology, device allocations and BVH order remain resident.
+ void resetAccepted(Header h){
+   require(ready&&!pending&&h.n==init.n&&h.f==init.f&&h.previousDt>0&&isFinite(h.previousDt),"Invalid numerical checkpoint");
+   auto x=readArray<Vec>(h.n),v=readArray<Vec>(h.n);auto z=readArray<double>(size_t(h.f)*3);
+   for(const auto& a:x)require(isFinite(a.x)&&isFinite(a.y)&&isFinite(a.z),"Nonfinite checkpoint");
+   for(const auto& a:v)require(isFinite(a.x)&&isFinite(a.y)&&isFinite(a.z),"Nonfinite checkpoint");
+   for(double a:z)require(isFinite(a),"Nonfinite checkpoint history");
+   acceptedP.upload(x.data());acceptedPrev.upload(v.data());acceptedQ.upload(z.data());prior=h.previousDt;
  }
  double priorCandidate=0;
  void candidate(const Reply&r){std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
@@ -865,7 +915,7 @@ int main(){
     require(h.magic==MAGIC,"Invalid protocol");
     if(h.op==258){owner.reset(new Worker());continue;}
     Worker& w=*owner;
-    if(h.op==257||h.op==259||h.op==260){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
+    if(h.op==257||h.op==259||h.op==260||h.op==261){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,
@@ -878,6 +928,7 @@ int main(){
     else if(h.op==4){require(w.pending,"No candidate");w.pending=false;}
     else if(h.op==5)break;
     else if(h.op==6)w.setupContact(h);
+    else if(h.op==262)w.resetAccepted(h);
     else if(h.op==7){Reply r=w.directContact(h);w.candidate(r);}
     else throw std::runtime_error("Unsupported command");
   }

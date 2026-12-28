@@ -59,7 +59,7 @@ HD static double closingRate(Vec n,const Vec* travel,U split){
  double a=n.dot(travel[0]),b=n.dot(travel[1]),c=n.dot(travel[2]),d=n.dot(travel[3]);
  return split==1?maxd(maxd(b,c),d)-a:maxd(c,d)-mind(a,b);
 }
-HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi){
+HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi,int orientation=-1){
  constexpr double tol=1e-8;double t=0;
  for(U iter=0;;iter++){
    Vec now[4];for(U i=0;i<4;i++)now[i]=old[i]+travel[i]*t;
@@ -69,7 +69,7 @@ HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,d
      n=split==1?unit((now[3]-now[2]).cross(now[1]-now[2])):unit((now[1]-now[0]).cross(now[3]-now[2]));
      if(!n.sq())return false;
      double sign=n.y?n.y:(n.x?n.x:n.z);
-     if((first>second)!=(sign>0))n=n*(-1);
+     if((orientation<0?first>second:orientation!=0)!=(sign>0))n=n*(-1);
    }
    if(gap<=skin+tol){toi=t;return true;}
    double rate=closingRate(n,travel,split);

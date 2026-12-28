@@ -1,0 +1,74 @@
+// Kinematic CCD uses the same conservative four-feature sweep and Coulomb
+// projection as sewn self-contact. Only cloth DOFs receive a displacement.
+struct KinematicStats {double force,work,signedWork;U sequence,reserved;};
+struct CapsuleInput {Vec a,b,oldA,oldB;double radius;Bounds bounds;U group,positive;};
+static_assert(sizeof(CapsuleInput)==160);
+struct CapsuleScene {
+ Vec*p;const Vec*prev;const double*inv;U n,faces,edges,groups,count;
+ const Face* materialFaces;const EdgeIds* materialEdges;const CapsuleInput* bodies;
+ Bounds* points;U* ranks;KinematicStats* result;double radius,muS,muK,dt;
+};
+HD static bool exactly(Vec a,Vec b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}
+HD static Bounds sweptBox(Vec a,Vec b,double r){
+ return {{mind(a.x,b.x)-r,mind(a.y,b.y)-r,mind(a.z,b.z)-r},{maxd(a.x,b.x)+r,maxd(a.y,b.y)+r,maxd(a.z,b.z)+r}};
+}
+HD static Bounds primitiveBounds(CapsuleScene s,const U* ids,U n){
+ Bounds b=s.points[ids[0]];for(U j=1;j<n;j++)b=joinBounds(b,s.points[ids[j]]);return b;
+}
+HD static bool endpointNear(CapsuleScene s,const U* ids,Vec p,Vec q,double r){
+ Bounds b=sweptBox(s.p[ids[0]],s.prev[ids[0]],0);
+ for(U j=1;j<3;j++)b=joinBounds(b,sweptBox(s.p[ids[j]],s.prev[ids[j]],0));
+ return overlap(sweptBox(p,q,r),b);
+}
+HD static void touchKinematic(CapsuleScene s,U group,U i){
+ U& rank=s.ranks[size_t(group)*s.n+i];
+ if(rank==UINT32_MAX)rank=s.result->sequence++;
+}
+HD static void capsulePair(CapsuleScene s,const CapsuleInput& shape,const U* ids,U split,Vec a,Vec oldA,ContactStats& r){
+ Vec p[4],old[4],travel[4],normal{};double inv[4]={},w[4],toi=0;
+ p[0]=a;old[0]=oldA;
+ if(split==2){p[1]=shape.b;old[1]=shape.oldB;}
+ for(U i=split;i<4;i++){U n=ids[i-split];p[i]=s.p[n];old[i]=s.prev[n];inv[i]=s.inv[n];}
+ for(U i=0;i<4;i++)travel[i]=p[i]-old[i];
+ if(!swept(old,travel,split,0,0,s.radius+shape.radius,normal,w,toi,int(shape.positive)))return;
+ if(toi<0)r.uncertain++;
+ double effective=0;Vec d{},q{};
+ for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
+ double depth=s.radius+shape.radius-normal.dot(d);if(depth<=0||!effective)return;
+ q+=normal*(-normal.dot(q));double slide=sqrt(q.sq());
+ double ms=sqrt(s.muS*s.muS),mk=sqrt(s.muK*s.muK);
+ d=normal*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
+ double kinematic=0;
+ for(U i=0;i<split;i++)kinematic-=w[i]*d.dot(travel[i])/(effective*s.dt*s.dt);
+ if(kinematic)r.signedWorkJ+=kinematic;
+ for(U i=split;i<4;i++){
+   if(!inv[i]||!w[i])continue;
+   U n=ids[i-split];s.p[n]+=d*(inv[i]*w[i]/effective);
+   if(toi>=0)touchKinematic(s,shape.group,n);
+ }
+ if(toi<0)return;
+ if(split==1)r.vertexFace++;else r.edgeEdge++;
+ r.maxCorrectionM=maxd(r.maxCorrectionM,depth);r.normalImpulseNs+=depth/(effective*s.dt);
+}
+HD static void capsulePointBounds(CapsuleScene s,U i){s.points[i]=sweptBox(s.p[i],s.prev[i],s.radius);}
+HD static void projectKinematicCapsules(CapsuleScene s){
+ ContactStats report{};
+ for(U j=0;j<s.count;j++){
+   const CapsuleInput& shape=s.bodies[j];double before=report.normalImpulseNs;
+   const bool sphere=exactly(shape.a,shape.b)&&exactly(shape.oldA,shape.oldB);
+   for(U k=0;k<s.faces;k++){
+     const U* f=s.materialFaces[k].idx;
+     if(!overlap(primitiveBounds(s,f,3),shape.bounds))continue;
+     if(sphere||endpointNear(s,f,shape.a,shape.oldA,shape.radius+s.radius+1e-8))capsulePair(s,shape,f,1,shape.a,shape.oldA,report);
+     if(!sphere&&endpointNear(s,f,shape.b,shape.oldB,shape.radius+s.radius+1e-8))capsulePair(s,shape,f,1,shape.b,shape.oldB,report);
+   }
+   if(!sphere)for(U k=0;k<s.edges;k++){
+     U e[]={s.materialEdges[k].a,s.materialEdges[k].b};
+     if(overlap(primitiveBounds(s,e,2),shape.bounds))capsulePair(s,shape,e,2,shape.a,shape.oldA,report);
+   }
+   double speed=maxd(sqrt((shape.a-shape.oldA).sq()),sqrt((shape.b-shape.oldB).sq()))/s.dt;
+   report.workBoundJ+=(report.normalImpulseNs-before)*hypot(1,s.muS)*speed;
+ }
+ s.result->force+=report.normalImpulseNs/s.dt;
+ s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
+}

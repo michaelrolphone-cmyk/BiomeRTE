@@ -1,0 +1,225 @@
+[
+  {
+    "scope": "Actual native swept capsule, bounded grip, release via stepCloth",
+    "device": {
+      "protocol": "variational-v2",
+      "device": "portable",
+      "precision": "binary64",
+      "uploads": 2,
+      "attempts": 289,
+      "deviceIntervals": 0,
+      "portableIntervals": 2,
+      "rollbacks": 189,
+      "fallbacks": 0,
+      "faults": 0,
+      "checkpointRebases": 15,
+      "provisionalSubsteps": 98,
+      "linkCount": 179,
+      "callBytes": 164344,
+      "replyBytes": 689464,
+      "peakBufferBytes": 156176,
+      "kernelMs": 31.747833999999994,
+      "boundaryMs": 63.2931630000013,
+      "setupMs": 2.086958999999979
+    },
+    "results": [
+      {
+        "kind": "sphere",
+        "error": {
+          "p": 0,
+          "prev": 0,
+          "history": 0,
+          "force": 0,
+          "workBoundJ": 5.293955920339377e-23,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 1.1580528575742387e-23,
+          "substeps": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "dispatch": [
+          {
+            "native": 1,
+            "fallback": 0,
+            "rollbacks": 0
+          },
+          {
+            "native": 0,
+            "fallback": 0,
+            "rollbacks": 62
+          },
+          {
+            "native": 0,
+            "fallback": 0,
+            "rollbacks": 38
+          }
+        ],
+        "control": [
+          {
+            "work": 9.830074000187737e-09,
+            "signedWork": 8.51807172874972e-09,
+            "force": 3.407227924573056e-05,
+            "nodes": {
+              "handR": [
+                6,
+                12,
+                7,
+                13
+              ]
+            },
+            "substeps": 1,
+            "unresolvedJ": 0,
+            "grip": null
+          },
+          {
+            "work": 1.957564244943546e-07,
+            "signedWork": 1.822036599095561e-07,
+            "force": 0.0014797483304565444,
+            "nodes": {
+              "handR": [
+                7,
+                12,
+                13,
+                6
+              ]
+            },
+            "substeps": 21,
+            "unresolvedJ": 3.757714172647009e-09,
+            "grip": {
+              "force": 0.001,
+              "slip": 8.785287573374682e-05
+            }
+          },
+          {
+            "work": 0,
+            "signedWork": 0,
+            "force": 0,
+            "nodes": {},
+            "substeps": 29,
+            "unresolvedJ": 9.804728264259119e-09,
+            "grip": null
+          }
+        ]
+      },
+      {
+        "kind": "segment",
+        "error": {
+          "p": 5.082197683525802e-21,
+          "prev": 4.658681209898652e-21,
+          "history": 0,
+          "force": 0,
+          "workBoundJ": 3.308722450212111e-24,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 8.271806125530277e-24,
+          "substeps": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0,
+          "gripforce": 0,
+          "gripslip": 0
+        },
+        "dispatch": [
+          {
+            "native": 1,
+            "fallback": 0,
+            "rollbacks": 0
+          },
+          {
+            "native": 0,
+            "fallback": 0,
+            "rollbacks": 68
+          },
+          {
+            "native": 0,
+            "fallback": 0,
+            "rollbacks": 21
+          }
+        ],
+        "control": [
+          {
+            "work": 1.6990937212175284e-08,
+            "signedWork": 1.472349145977043e-08,
+            "force": 5.8892736446221535e-05,
+            "nodes": {
+              "handR": [
+                6,
+                12,
+                7,
+                13
+              ]
+            },
+            "substeps": 1,
+            "unresolvedJ": 0,
+            "grip": null
+          },
+          {
+            "work": 2.311271857216299e-07,
+            "signedWork": 2.1727141503187698e-07,
+            "force": 0.0017538892138623408,
+            "nodes": {
+              "handR": [
+                6,
+                12,
+                7,
+                13
+              ]
+            },
+            "substeps": 29,
+            "unresolvedJ": 5.842060587372358e-09,
+            "grip": {
+              "force": 0.001,
+              "slip": 7.888998060920115e-05
+            }
+          },
+          {
+            "work": 0,
+            "signedWork": 0,
+            "force": 0,
+            "nodes": {},
+            "substeps": 22,
+            "unresolvedJ": 8.793583784184653e-09,
+            "grip": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "scope": "two rejected stiff grips, release, changed inverse mass and ordered contact restore",
+    "unresolvedJ": [
+      6.128353019579463e-05,
+      6.128353019579463e-05
+    ],
+    "acceptedSeconds": 0.016666666666666666,
+    "forceN": 0.0014808931067553648,
+    "slipM": 4.936310355853898e-07,
+    "stats": {
+      "protocol": "variational-v2",
+      "device": "portable",
+      "precision": "binary64",
+      "uploads": 3,
+      "attempts": 174,
+      "deviceIntervals": 0,
+      "portableIntervals": 4,
+      "rollbacks": 86,
+      "fallbacks": 0,
+      "faults": 0,
+      "checkpointRebases": 4,
+      "provisionalSubsteps": 84,
+      "linkCount": 171,
+      "callBytes": 117264,
+      "replyBytes": 437256,
+      "peakBufferBytes": 175128,
+      "kernelMs": 16.948741000000002,
+      "boundaryMs": 46.42699999999979,
+      "setupMs": 6.370083000000022
+    }
+  }
+]
