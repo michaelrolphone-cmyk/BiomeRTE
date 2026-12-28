@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
-import {H,interpolateCapsules,deviceBox,deviceCapsule,describeCollider} from './room_fabric.js';
+import {H,interpolateCapsules,deviceBox,deviceCapsule,deviceRigid,describeCollider} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {deviceSurfaceFor} from './textile_kinematic_surface.js';
@@ -29,9 +29,9 @@ function intervalBoxes(m,shapes,links,dt,gravity){
  const boxes=[],capsules=[];
  for(const o of shapes){
    if(o.bounds&&!o.bounds.intersectsBox(bounds))continue;
-   if(o.segment){const c=deviceCapsule(o);if(!c)return {unsupported:describeCollider(o)?.type??'modified-capsule'};capsules.push(c);continue;}
-   const b=deviceBox(o);
-   if(!b)return {unsupported:describeCollider(o)?.type??'custom-projector'};
+   if(o.segment){const c=deviceCapsule(o);if(!c)return {unsupported:(describeCollider(o)?.type??'modified-capsule')+':'+(o.id??'anonymous')};capsules.push(c);continue;}
+   const b=deviceBox(o)??deviceRigid(o);
+   if(!b)return {unsupported:(describeCollider(o)?.type??'custom-projector')+':'+(o.id??'anonymous')};
    boxes.push(b);
  }
  return {boxes,capsules};
@@ -953,8 +953,8 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          });
          if(colliders.every(c=>c&&!c.unsupported)&&(!physicalContact||skins.every(Boolean))){
            const start=profile&&performance.now();
-           if(meshes.length===1)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders[0].boxes,colliders[0].capsules,skins[0],!!track,fines[0]);
-           else if(variationalDevice.solveCoupled)deviceResult=variationalDevice.solveCoupled(meshes,elastic,h,n,gravity,colliders,skins,!!track,fines);
+           if(meshes.length===1)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders[0].boxes,colliders[0].capsules,skins[0],!!track,fines[0],level);
+           else if(variationalDevice.solveCoupled)deviceResult=variationalDevice.solveCoupled(meshes,elastic,h,n,gravity,colliders,skins,!!track,fines,level);
            if(profile)profile.deviceTrialMs+=performance.now()-start;
          }else{variationalDevice.settle(false);variationalDevice.fallback?.(colliders.some(c=>c?.unsupported)?'unsupported-environment-collider:'+colliders.find(c=>c?.unsupported).unsupported:'nondeclarative-skin');}
        }else{variationalDevice.settle(false);variationalDevice.fallback?.(track?'component-swept-bound':reconstruct?'initial-placement-reconstruction':'unchecked-material-work');}

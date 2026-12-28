@@ -521,6 +521,7 @@ __global__ void kBoxes(Scene s,const RigidBox* boxes,U count,double* reactions,d
  if(i<s.n)projectBoxes(s,i,boxes,count,reactions,ms,mk,first);
 }
 #endif
+#include "rigid_scene.hpp"
 struct Support {double force,offsetX,offsetZ;};
 HD static void floorContact(Scene s,U i,Support* out,double radius,double ms,double mk,bool continuous){
  Vec& p=s.p[i];Vec old=s.prev[i];double depth=radius-p.y;
@@ -627,18 +628,22 @@ template<class T> static std::vector<T> readArray(size_t n){
 }
 template<class T> static void emit(const T*p,size_t n){if(n)require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");}
 #include "fine_history.hpp"
+#include "legacy_shell.hpp"
 struct Worker {
  Buffer<Face> faces;Buffer<Hinge> hinges;Buffer<Material> mat;Buffer<U> offsets;Buffer<Incident> incident;
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
  Buffer<Vec> p,prev,acceptedP,acceptedPrev,predicted,old,direction;
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
- Header init{};bool ready=false,pending=false;double prior=0;
- Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder;
+ Header init{};bool ready=false,pending=false,legacy=false;double prior=0;
+ Buffer<Vec> legacyFaceLambda;Buffer<double> legacyHingeLambda;
+ Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder,neighborOffsets,neighbors;
+ Buffer<Vec> materialReference;Buffer<double> materialUV;bool materialCharts=true,initialForm=false;
  Buffer<ContactNode> triTree,edgeTree;Buffer<Bounds> pointBox,triBox,edgeBox;Buffer<ContactStats> contactStats;
  U depth=0;double radius=0,muS=0,muK=0;bool contactReady=false,checkEvery=false;
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
+ Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
  Buffer<Bounds> sweptEnvelope;bool trackEnvelope=false;
  FineHistory fine;
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
@@ -733,7 +738,7 @@ struct Worker {
 #endif
  }
  void solveSkin(double dt){
-   ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
+   ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
    ContactScene b{skinP.data,skinPrev.data,nullptr,U(skinP.n),U(skinEdges.n),U(skinTriTree.n),U(skinEdgeTree.n),skinEdges.data,nullptr,skinTriTree.data,skinEdgeTree.data,skinPoints.data,skinTriangleBounds.data,skinEdgeBounds.data,0,muS,muK,dt,nullptr};
    SkinContactScene s{a,b,skinOffsets.data,skinIncident.data,skinFaces.data,U(skinFaces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
@@ -753,7 +758,7 @@ struct Worker {
  }
  U capacity=0;
  void prepareLinks(Header h){
-   require((h.op==264||h.op==261||(h.op==260)==(h.incidents>0))&&h.incidents<=budget/sizeof(MaterialSample)&&
+   require((h.op==284||h.op==264||h.op==261||(h.op==260)==(h.incidents>0))&&h.incidents<=budget/sizeof(MaterialSample)&&
            h.incidents<=UINT32_MAX/3&&h.n<=budget/sizeof(Attachment),"Invalid sample table");
    auto rows=readArray<Attachment>(h.n);
    auto samples=readArray<MaterialSample>(h.incidents);
@@ -796,15 +801,49 @@ struct Worker {
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
  }
+ void prepareRigid(Header h){
+   auto z=readArray<U>(4);
+   require(z[0]>=z[1]&&z[1]==h.materials&&size_t(z[0])<=budget/sizeof(RigidNode)&&
+     size_t(z[2])<=budget/sizeof(RigidPlane)&&size_t(z[3])<=budget/sizeof(SurfaceCell),"Invalid rigid scene");
+   auto roots=readArray<U>(z[1]);auto nodes=readArray<RigidNode>(z[0]);auto planes=readArray<RigidPlane>(z[2]);auto cells=readArray<SurfaceCell>(z[3]);
+   auto finite=[](Vec p){return isFinite(p.x)&&isFinite(p.y)&&isFinite(p.z);};
+   for(U i=0;i<z[0];i++){
+     const auto& r=nodes[i];require(r.type<=3&&r.next>i&&r.next<=z[0]&&finite(r.bounds.lo)&&finite(r.bounds.hi)&&
+       r.bounds.lo.x<=r.bounds.hi.x&&r.bounds.lo.y<=r.bounds.hi.y&&r.bounds.lo.z<=r.bounds.hi.z,"Invalid rigid node");
+     if(r.type==0){
+       const auto& b=r.box;require(r.next==i+1&&finite(b.center)&&finite(b.half)&&finite(b.lo)&&finite(b.hi)&&b.half.x>0&&b.half.y>0&&b.half.z>0&&
+         fabs(b.cosine*b.cosine+b.sine*b.sine-1)<1e-12,"Invalid rigid box");
+     }else if(r.type==1)require(r.next==i+1&&r.count>=5&&r.start<=z[2]&&r.count<=z[2]-r.start,"Invalid disk plane span");
+     else if(r.type==2){
+       require(r.next==i+1&&r.start<=z[3]&&r.count<=z[3]-r.start,"Invalid surface cell span");
+       for(U j=1;j<r.count;j++)require(cells[r.start+j-1].key<cells[r.start+j].key,"Unordered surface cells");
+     }else{
+       require(r.count&&r.start==i+1,"Invalid compound child span");
+       U end=r.start;for(U j=0;j<r.count;j++){require(end<r.next,"Truncated compound");end=nodes[end].next;}
+       require(end==r.next,"Incomplete compound");
+       for(U j=0;j<16;j++)require(isFinite(r.matrix[j])&&isFinite(r.inverse[j]),"Invalid compound transform");
+     }
+   }
+   U end=0;for(U i:roots){require(i==end&&i<z[0],"Unordered physical rigid roots");end=nodes[i].next;}require(end==z[0],"Unused rigid node");
+   for(auto p:planes)require(finite(p.n)&&isFinite(p.k),"Nonfinite disk plane");
+   for(auto c:cells)require(isFinite(c.key)&&finite(c.p),"Nonfinite surface cell");
+   auto put=[](auto& b,const auto& v){if(b.n!=v.size())b.allocate(v.size());b.upload(v.data());};
+   put(rigidNodes,nodes);put(rigidRoots,roots);put(rigidPlanes,planes);put(rigidCells,cells);
+   require(h.materials<=budget/sizeof(double)/init.n,"Rigid reaction admission exceeded");
+   if(reactions.n!=size_t(h.materials)*init.n)reactions.allocate(size_t(h.materials)*init.n);
+ }
  void prepareConstraints(Header h){
    require(contactReady&&ready&&!pending&&h.f<=3&&h.h<=1,"Invalid support protocol");
    prepareLinks(h);
    trackEnvelope=bool(h.f&2);if(trackEnvelope&&!sweptEnvelope.n)sweptEnvelope.allocate(1);
+   rigidProtocol=h.op==284;
+   bool extraCapsules=false,extraSkin=false;
+   if(rigidProtocol){auto flags=readArray<U>(2);require(flags[0]<=1&&flags[1]<=1,"Invalid rigid protocol flags");extraCapsules=flags[0];extraSkin=flags[1];prepareRigid(h);}
+   else {
    require(h.op==260||h.op==261||h.op==264||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
-   if(boxes.n!=h.materials){
-     boxes.allocate(h.materials);
-     reactions.allocate(size_t(h.materials)*init.n);
-   }
+   if(boxes.n!=h.materials)boxes.allocate(h.materials);
+   require(h.materials<=budget/sizeof(double)/init.n,"Rigid reaction admission exceeded");
+   if(reactions.n!=size_t(h.materials)*init.n)reactions.allocate(size_t(h.materials)*init.n);
    if(h.materials){
      auto bodies=readArray<RigidBox>(h.materials);
      for(auto& b:bodies){
@@ -814,8 +853,9 @@ struct Worker {
      }
      boxes.upload(bodies.data());
    }
-   capsuleProtocol=h.op==261||h.op==264;if(capsuleProtocol)prepareCapsules();
-   skinProtocol=h.op==264;if(skinProtocol)prepareSkin();
+   }
+   capsuleProtocol=h.op==261||h.op==264||extraCapsules;if(capsuleProtocol)prepareCapsules();
+   skinProtocol=h.op==264||extraSkin;if(skinProtocol)prepareSkin();
    if(!support.n)support.allocate(init.n);
 #ifdef __CUDACC__
    check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
@@ -867,6 +907,16 @@ struct Worker {
    validate(tri,3,init.f);validate(tree,2,h.n);
    auto put=[](auto&b,const auto&v){b.allocate(v.size());b.upload(v.data());};
    put(contactEdges,edges);put(edgeOrder,order);put(triTree,tri);put(edgeTree,tree);
+   if(h.op==281){
+     U flags=h.incidents;require((flags&~15U)==0,"Invalid rest contact flags");
+     materialCharts=bool(flags&1);initialForm=bool(flags&8);
+     if(flags&2){auto ref=readArray<Vec>(init.n);for(Vec p:ref)require(isFinite(p.x)&&isFinite(p.y)&&isFinite(p.z),"Nonfinite authored contact reference");put(materialReference,ref);}
+     if(flags&4){auto uv=readArray<double>(size_t(init.n)*2);for(double v:uv)require(isFinite(v),"Nonfinite material contact chart");put(materialUV,uv);}
+     std::vector<U> off(size_t(init.n)+1),adj(size_t(edges.size())*2);
+     for(auto e:edges){off[e.a+1]++;off[e.b+1]++;}for(U i=0;i<init.n;i++)off[i+1]+=off[i];
+     auto cur=off;for(auto e:edges){adj[cur[e.a]++]=e.b;adj[cur[e.b]++]=e.a;}
+     put(neighborOffsets,off);put(neighbors,adj);
+   }
    pointBox.allocate(init.n);triBox.allocate(h.f);edgeBox.allocate(h.h);contactStats.allocate(1);
    radius=h.dt;muS=h.gravity;muK=h.drag;checkEvery=h.passes!=0;contactReady=true;
    capacity=h.materials;
@@ -884,7 +934,7 @@ struct Worker {
  }
  void resetContact(){if(contactReady){ContactStats c{};contactStats.upload(&c);}}
  ContactScene contactScene(double dt){
-   return {p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
+   return {p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
  }
  void refitContact(double dt){
    ContactScene c=contactScene(dt);
@@ -941,6 +991,7 @@ struct Worker {
  }
  void setup(Header h){
    require(!ready&&h.n&&h.f&&h.materials&&h.incidents,"Invalid initial topology");
+   require(h.passes<=1,"Unsupported native shell family");legacy=h.passes==1;
    init=h;prior=h.previousDt;require(prior>0&&isFinite(prior),"Invalid previous interval");
    auto xs=readArray<Vec>(h.n),vs=readArray<Vec>(h.n);auto mass=readArray<double>(h.n),history=readArray<double>(size_t(h.f)*3);
    auto fs=readArray<Face>(h.f);auto hs=readArray<Hinge>(h.h);auto ms=readArray<Material>(h.materials);
@@ -954,9 +1005,9 @@ struct Worker {
    for(auto&r:ms){require(isFinite(r.relax)&&r.relax>=0&&r.relax<=1&&isFinite(r.relaxTime)&&r.relaxTime>0&&isFinite(r.viscosity)&&r.viscosity>=0,"Invalid material law");for(double v:r.C)require(isFinite(v),"Invalid stiffness");for(double v:r.hardening)require(isFinite(v),"Invalid hardening");for(double v:r.compression)require(isFinite(v),"Invalid compression");for(double v:r.loss)require(isFinite(v),"Invalid softening");}
    auto put=[](auto&b,const auto&v){b.allocate(v.size());b.upload(v.data());};
    put(faces,fs);put(hinges,hs);put(mat,ms);put(offsets,off);put(incident,adj);put(inv,mass);put(acceptedP,xs);put(acceptedPrev,vs);put(acceptedQ,history);
-   p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
+   p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);if(legacy){legacyFaceLambda.allocate(h.f);legacyHingeLambda.allocate(h.h);}ready=true;
  }
- bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264;}
+ bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h){
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
@@ -967,6 +1018,14 @@ struct Worker {
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
 #endif
+   if(legacy){
+#ifdef __CUDACC__
+     check(cudaMemsetAsync(legacyFaceLambda.data,0,legacyFaceLambda.n*sizeof(Vec),stream));
+     if(legacyHingeLambda.n)check(cudaMemsetAsync(legacyHingeLambda.data,0,legacyHingeLambda.n*sizeof(double),stream));
+#else
+     std::fill_n(legacyFaceLambda.data,legacyFaceLambda.n,Vec{});std::fill_n(legacyHingeLambda.data,legacyHingeLambda.n,0.);
+#endif
+   }
    if(isIntegrated(h))observeEnvelope(s,true);
    return s;
  }
@@ -980,7 +1039,15 @@ struct Worker {
    *sweptEnvelope.data=b;
 #endif
  }
- void descend(Scene s){
+ void descend(Scene s,U pass){
+   if(legacy){
+#ifdef __CUDACC__
+     kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
+#else
+     legacySweep(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
+#endif
+     return;
+   }
 #ifdef __CUDACC__
    if(descentBlocks){
      void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
@@ -1002,11 +1069,14 @@ struct Worker {
  }
  void projectExternal(Scene s,Header h,U pass,bool includeSkin=true){
    if(capsuleProtocol)solveCapsules(h.dt);
+   RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
-   if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   if(rigidProtocol){if(rigid.count)kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0);}
+   else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
    kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #else
-   if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0);}
+   else if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
    for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #endif
    observeEnvelope(s);
@@ -1046,7 +1116,7 @@ struct Worker {
 #ifndef __CUDACC__
      if(s.control->failure)break;
 #endif
-     descend(s);
+     descend(s,pass);
      if(integrated){projectAttachments(s);observeEnvelope(s);}
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated)projectExternal(s,h,pass);
@@ -1058,6 +1128,28 @@ struct Worker {
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
 #endif
    return receipt(h,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),double(ms));
+ }
+ // The original outer integrator owns level checkpoints. Keep the
+ // corresponding exact numerical states device-resident at those real
+ // boundaries; a rewind does not upload an unchanged chart or endpoint.
+ struct OuterCheckpoint {Buffer<Vec> p,prev;Buffer<double> q;double dt=0;};
+ std::unordered_map<U,std::unique_ptr<OuterCheckpoint>> outer;
+ bool saveOuter(U token){
+   require(ready&&!pending&&token,"Invalid outer checkpoint identity");
+   auto it=outer.find(token);
+   if(it==outer.end()){
+     const size_t need=acceptedP.n*sizeof(Vec)+acceptedPrev.n*sizeof(Vec)+acceptedQ.n*sizeof(double);
+     if(need>budget-usedBytes)return false;
+     try{
+       auto row=std::make_unique<OuterCheckpoint>();row->p.allocate(acceptedP.n);row->prev.allocate(acceptedPrev.n);row->q.allocate(acceptedQ.n);
+       it=outer.emplace(token,std::move(row)).first;
+     }catch(const std::exception&){return false;}
+   }
+   auto& row=*it->second;row.p.copy(acceptedP);row.prev.copy(acceptedPrev);row.q.copy(acceptedQ);row.dt=prior;return true;
+ }
+ void restoreOuter(U token){
+   require(ready&&!pending&&outer.count(token),"Missing exact device outer checkpoint");
+   auto& row=*outer.at(token);acceptedP.copy(row.p);acceptedPrev.copy(row.prev);acceptedQ.copy(row.q);prior=row.dt;
  }
  // Rewind only the actual numerical state. The immutable rest
  // topology, device allocations and BVH order remain resident.
@@ -1103,6 +1195,15 @@ int main(){
     auto& context=*contexts.at(selected);auto& owner=context.owner;auto& coupled=context.coupled;
     if(h.op==258){require(!context.pending(),"Pending physical context reset");owner.reset(new Worker());coupled.reset();continue;}
     if(h.op==270){require(!owner->ready&&!coupled,"Existing device scene");coupled=std::make_unique<CoupledWorker>();coupled->setup(h);continue;}
+    if(h.op==282||h.op==283){
+      bool ok=true;
+      if(coupled){
+        require(!coupled->pending,"Pending coupled checkpoint");
+        for(auto& p:coupled->pieces){if(h.op==282)p->restoreOuter(h.n);else ok=p->saveOuter(h.n)&&ok;}
+      }else if(h.op==282)owner->restoreOuter(h.n);else ok=owner->saveOuter(h.n);
+      if(h.op==283){U receipt=ok?1:0;emit(&receipt,1);fflush(stdout);}
+      continue;
+    }
     if(h.op==277||h.op==278){
       Worker* piece=owner.get();
       if(coupled){require(h.n<coupled->pieces.size(),"Invalid fine article");piece=coupled->pieces[h.n].get();}
@@ -1120,7 +1221,7 @@ int main(){
       continue;
     }
     Worker& w=*owner;
-    if(h.op==257||h.op==259||h.op==260||h.op==261||h.op==264){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
+    if(h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__
  2,
@@ -1132,7 +1233,7 @@ int main(){
     else if(h.op==3){w.commit();}
     else if(h.op==4){require(w.pending,"No candidate");w.pending=false;}
     else if(h.op==5)break;
-    else if(h.op==6)w.setupContact(h);
+    else if(h.op==6||h.op==281)w.setupContact(h);
     else if(h.op==262)w.resetAccepted(h);
     else if(h.op==7){Reply r=w.directContact(h);w.candidate(r);}
     else throw std::runtime_error("Unsupported command");

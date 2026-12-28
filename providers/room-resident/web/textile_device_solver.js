@@ -14,19 +14,19 @@ export function command(op,{n=0,f=0,h=0,materials=0,incidents=0,passes=0,dt=0,pr
 }
 export function encodeVariationalShell(m,previousDt){
  const shell=constraints(m);
- if(!shell.simultaneous)throw Error('Native variational qualification requires actual variational constitutive path');
+ if(!shell.simultaneous&&(shell.projected||shell.coupled))throw Error('Unsupported projected shell family');
  const n=m.p.length, f=shell.tris.length,h=shell.bends.length,materials=[],lookup=new Map();
  const ids=shell.tris.map(t=>{if(!lookup.has(t.response)){lookup.set(t.response,materials.length);materials.push(t.response);}return lookup.get(t.response);});
  const incident=Array.from({length:n},()=>[]);
  shell.tris.forEach((t,i)=>t.face.forEach((k,j)=>incident[k].push([0,i,j,0])));
- shell.bends.forEach((t,i)=>t.nodes.forEach((k,j)=>incident[k].push([1,i,j,0])));
+ shell.bends.forEach((t,i)=>(t.nodes??[t.a,t.b,t.c,t.d]).forEach((k,j)=>incident[k].push([1,i,j,0])));
  const offsets=[0];for(const rows of incident)offsets.push(offsets.at(-1)+rows.length);
- const chunks=[command(1,{n,f,h,materials:materials.length,incidents:offsets.at(-1),previousDt}),doubles(m.p.flatMap(v=>v.toArray())),doubles(m.prev.flatMap(v=>v.toArray())),doubles(shell.inv),doubles(shell.tris.flatMap(t=>t.q))];
+ const chunks=[command(1,{n,f,h,materials:materials.length,incidents:offsets.at(-1),previousDt,passes:+!shell.simultaneous}),doubles(m.p.flatMap(v=>v.toArray())),doubles(m.prev.flatMap(v=>v.toArray())),doubles(shell.inv),doubles(shell.tris.flatMap(t=>t.q))];
  for(const [i,t] of shell.tris.entries()){
    const v=append(chunks,new Uint8Array(72));[...t.face,ids[i]].forEach((x,k)=>v.setUint32(4*k,x,true));[...t.u,...t.v,t.A].forEach((x,k)=>v.setFloat64(16+8*k,x,true));
  }
  for(const t of shell.bends){
-   const v=append(chunks,new Uint8Array(32));t.nodes.forEach((k,j)=>v.setUint32(4*j,k,true));v.setFloat64(16,t.k,true);v.setFloat64(24,t.rest,true);
+   const v=append(chunks,new Uint8Array(32));(t.nodes??[t.a,t.b,t.c,t.d]).forEach((k,j)=>v.setUint32(4*j,k,true));v.setFloat64(16,t.k,true);v.setFloat64(24,t.rest,true);
  }
  for(const r of materials)chunks.push(doubles([...r.membrane.flat(),...r.compression,...r.hardening,...(r.tensileSoftening??[]).concat([0,0,0]).slice(0,3),r.relaxationFraction,r.relaxationTime||1,r.viscosity]));
  chunks.push(words(offsets),words(incident.flat(2)));
@@ -53,9 +53,12 @@ export function devicePacket(parts){return concat(parts);}
 // list. Leaf order is the original persistent CPU contact order; all
 // bounds are recomputed from current device-owned endpoints each sweep.
 export function encodeSewnContactTree(m,order,workspacePairs=0){
- if(!m.faceCharts||m.referenceP||!order?.triangles||!order?.edges)throw Error('Sewn contact qualification requires exact source topology');
+ if(!order?.triangles||!order?.edges)throw Error('Material contact requires exact source topology');
  const {edges,edgeOrder,tri,tree}=packedTrees(order),s=constraints(m);
- return concat([command(6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())]);
+ const extended=!m.faceCharts||!!m.referenceP,flags=+!!m.faceCharts+2*+!!m.referenceP+4*+!!m.uv+8*+(m.revision===0&&!!m.form);
+ const rows=[command(extended?281:6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,incidents:extended?flags:0,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())];
+ if(extended){if(m.referenceP)rows.push(doubles(m.referenceP.flatMap(v=>v.toArray())));if(m.uv)rows.push(doubles(m.uv.flat()));}
+ return concat(rows);
 }
 function packedTrees(order){
  const edges=order.topology.edges,edgeOrder=Array(edges.length);
@@ -78,6 +81,25 @@ function packedTrees(order){
  return {edges,edgeOrder,tri,tree};
 }
 
+function encodeRigidScene(shapes){
+ const nodes=[],roots=[],planes=[],cells=[];
+ function push(row){
+   const i=nodes.length;nodes.push(null);
+   const type=row.type==='disk'?1:row.type==='surface'?2:row.type==='compound'?3:0;
+   let start=0,count=0;
+   if(type===1){start=planes.length;count=row.planes.length;planes.push(...row.planes);}
+   else if(type===2){start=cells.length;count=row.cells.length;cells.push(...row.cells);}
+   else if(type===3){start=i+1;count=row.components.length;for(const shape of row.components)push(shape);}
+   const b=row.bounds??row.row.slice(6,12),view=new DataView(new ArrayBuffer(432));
+   [type,start,count,nodes.length].forEach((v,k)=>view.setUint32(k*4,v,true));
+   b.forEach((v,k)=>view.setFloat64(16+k*8,v,true));
+   if(type===0)row.row.forEach((v,k)=>view.setFloat64(64+k*8,v,true));
+   if(type===3){row.matrix.forEach((v,k)=>view.setFloat64(176+k*8,v,true));row.inverse.forEach((v,k)=>view.setFloat64(304+k*8,v,true));}
+   nodes[i]=new Uint8Array(view.buffer);return i;
+ }
+ for(const shape of shapes)roots.push(push(shape));
+ return concat([words([nodes.length,roots.length,planes.length,cells.length]),words(roots),...nodes,doubles(planes.flat()),doubles(cells.flat())]);
+}
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.
 export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,offsets=null,track=false){
@@ -87,7 +109,8 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
  const samples=[];
  const incidents=links.reduce((n,{a,b})=>n+(a.samples?.length??0)+(b?.samples?.length??0),0);
- const rows=[command(skin?264:capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous+2*+track,h:+!!layered,passes,dt,
+ const rigid=boxes.some(b=>b.type&&b.type!=='box');
+ const rows=[command(rigid?284:skin?264:capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous+2*+track,h:+!!layered,passes,dt,
    gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
  for(const {a,b,h} of links){
    const v=append(rows,new Uint8Array(160));
@@ -121,7 +144,8 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    v.setFloat64(136,h.slack??0,true);v.setFloat64(144,h.capacityN??Infinity,true);
  }
  for(const sample of samples)rows.push(sample);
- for(const b of boxes){
+ if(rigid)rows.push(words([+(capsules.length>0||!!skin),+!!skin]),encodeRigidScene(boxes));
+ else for(const b of boxes){
    if(b.row.length!==14||!b.row.every(Number.isFinite))throw Error('Invalid box descriptor');
    rows.push(doubles(b.row));
  }

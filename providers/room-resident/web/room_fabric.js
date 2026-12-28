@@ -392,6 +392,30 @@ export function deviceCapsule(shape){
  const row=[...a.toArray(),...b.toArray(),...oldA.toArray(),...oldB.toArray(),r,...shape.bounds.min.toArray(),...shape.bounds.max.toArray()];
  return row.every(Number.isFinite)?{id:shape.id,row}:null;
 }
+// Exact authored rigid descriptor for native intervals. Child order,
+ // full affine transform/inverse, sampled cell identity and broad
+ // bounds remain the values used by the original closure.
+export function deviceRigid(shape){
+ if(shape.projectTrial)return null;
+ const d=describeCollider(shape);if(!d?.bounds||typeof d.id!=='string')return null;
+ function node(desc){
+   const bounds=desc.bounds?.flatMap(v=>readVec(v));if(!bounds)return null;
+   if(desc.type==='box'){
+     const yaw=readNumber(desc.yaw),half=readVec(desc.size).map(x=>x*.5+SKIN);
+     if(!half.every(x=>x>0))return null;
+     return {type:'box',bounds,row:[...readVec(desc.center),...half,...bounds,C(yaw),S(yaw)]};
+   }
+   if(desc.type==='disk')return {type:'disk',bounds,planes:desc.planes.map(([n,k])=>[...readVec(n),readNumber(k)])};
+   if(desc.type==='surface')return {type:'surface',bounds,cells:desc.cells.map(([k,v])=>[k,...readVec(v)]).sort((a,b)=>a[0]-b[0])};
+   if(desc.type==='compound'){
+     const components=desc.components.map(node);if(components.some(x=>!x))return null;
+     const matrix=readVec(desc.matrix,16),inverse=new T.Matrix4().fromArray(matrix).invert().toArray();
+     return {type:'compound',bounds,matrix,inverse,components};
+   }
+   return null;
+ }
+ try{const row=node(d);return row?{...row,id:d.id}:null;}catch{return null;}
+}
 export function restoreCollider(desc){
  if(!desc||desc.version!==1||Object.hasOwn(desc,'id')&&typeof desc.id!=='string'||
     Object.hasOwn(desc,'supportEdge')&&typeof desc.supportEdge!=='boolean')throw TypeError('Invalid collider descriptor');

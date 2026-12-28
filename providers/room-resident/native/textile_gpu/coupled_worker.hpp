@@ -26,7 +26,7 @@ struct CoupledWorker {
    for(U i=0;i<h.n;i++){
      auto p=std::make_unique<Worker>();Header x=nextHeader();
      require(x.op==1&&x.n<=UINT32_MAX-n&&x.f<=UINT32_MAX-f,"Invalid coupled chart");
-     p->setup(x);Header t=nextHeader();require(t.op==6,"Missing coupled contact topology");p->setupContact(t);
+     p->setup(x);Header t=nextHeader();require(t.op==6||t.op==281,"Missing coupled contact topology");p->setupContact(t);
      n+=x.n;f+=x.f;offsets.push_back(n);faceOffsets.push_back(f);pieces.push_back(std::move(p));
    }
    require(size_t(h.n)<=budget/sizeof(U)/n&&size_t(h.n)<=UINT32_MAX/n&&size_t(h.n)<=budget/sizeof(U)/h.n,"Coupled receipt admission exceeded");
@@ -81,7 +81,7 @@ struct CoupledWorker {
 #ifndef __CUDACC__
      if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;
 #endif
-     for(U i=0;i<count;i++)pieces[i]->descend(scenes[i]);
+     for(U i=0;i<count;i++)pieces[i]->descend(scenes[i],pass);
      if(shared.links.n){
        // Device-to-device gather/scatter across article allocations.
        for(U i=0;i<count;i++)copyPart(joinedP.data+offsets[i],scenes[i].p,scenes[i].n);

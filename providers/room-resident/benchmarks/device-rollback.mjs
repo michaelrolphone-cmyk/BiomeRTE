@@ -61,7 +61,7 @@ function run(backend){
  if(backend){
    const {uploads,attempts,rollbacks,fallbacks}=backend.stats;
    assert.equal(uploads,1);assert.equal(backend.stats[counter],2);
-   assert.ok(attempts>4&&rollbacks>2&&backend.stats.checkpointRebases>0,'rejected subtree did not exercise native numeric rewinds');
+   assert.ok(attempts>4&&rollbacks>2&&backend.stats.deviceOuterRestores>0,'rejected subtree did not exercise device-resident outer rewinds');
    assert.equal(fallbacks,0,'supported retries must stay in native solver');
  }
  // Keep the same shell and input geometry while replacing mass or

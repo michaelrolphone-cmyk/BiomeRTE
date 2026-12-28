@@ -11,6 +11,8 @@ struct ContactScene {
  const EdgeIds* edge;const U* edgeOrder;const ContactNode* triTree;const ContactNode* edgeTree;
  Bounds* points;Bounds* triangles;Bounds* edgeBounds;double radius,muS,muK,dt;
  ContactStats* report;
+ const Vec* reference=nullptr;const double* uv=nullptr;const U* neighborOffsets=nullptr;const U* neighbors=nullptr;
+ bool faceCharts=true,initialForm=false;
 };
 HD static double clamp01(double x){return maxd(0,mind(1,x));}
 HD static Vec unit(Vec a){double len=sqrt(a.sq());return len?a*(1/len):a;}
@@ -59,13 +61,14 @@ HD static double closingRate(Vec n,const Vec* travel,U split){
  double a=n.dot(travel[0]),b=n.dot(travel[1]),c=n.dot(travel[2]),d=n.dot(travel[3]);
  return split==1?maxd(maxd(b,c),d)-a:maxd(c,d)-mind(a,b);
 }
-HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi,int orientation=-1){
+HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,double skin,Vec& n,double*w,double&toi,int orientation=-1,const double* material=nullptr){
  constexpr double tol=1e-8;double t=0;
  for(U iter=0;;iter++){
    Vec now[4];for(U i=0;i<4;i++)now[i]=old[i]+travel[i]*t;
    n=split==1?closestFace(now,w):closestEdges(now,w);double gap=sqrt(n.sq());
    if(gap>1e-12)n=n*(1/gap);
    else{
+     if(material){double x=0,y=0;for(U i=0;i<4;i++){x+=w[i]*material[2*i];y+=w[i]*material[2*i+1];}if(x*x+y*y<=tol*tol)return false;}
      n=split==1?unit((now[3]-now[2]).cross(now[1]-now[2])):unit((now[1]-now[0]).cross(now[3]-now[2]));
      if(!n.sq())return false;
      double sign=n.y?n.y:(n.x?n.x:n.z);
@@ -78,16 +81,42 @@ HD static bool swept(const Vec* old,const Vec* travel,U split,U first,U second,d
    t+=(gap-skin)/rate;
  }
 }
+HD static bool neighboring(ContactScene c,const U* ids,U split){
+ if(!c.neighborOffsets)return false;
+ for(U i=0;i<split;i++)for(U k=c.neighborOffsets[ids[i]];k<c.neighborOffsets[ids[i]+1];k++)
+   for(U j=split;j<4;j++)if(c.neighbors[k]==ids[j])return true;
+ return false;
+}
+HD static double materialDistance(ContactScene c,const U* ids,const double* w){
+ if(!c.uv)return INFINITY;
+ double x=0,y=0;for(U i=0;i<4;i++){x+=w[i]*c.uv[2*ids[i]];y+=w[i]*c.uv[2*ids[i]+1];}
+ return x*x+y*y;
+}
+HD static double referenceClearance(ContactScene c,const U* ids,U split){
+ if(!c.reference)return INFINITY;
+ Vec ref[4],q{};double w[4];
+ for(U i=0;i<4;i++)ref[i]=c.reference[ids[i]];
+ Vec n=split==1?closestFace(ref,w):closestEdges(ref,w);
+ for(U i=0;i<4;i++)q+=ref[i]*w[i];
+ return maxd(0,q.dot(unit(n)));
+}
 HD static void narrowContact(ContactScene c,const U* ids,U split){
  Vec points[4],previous[4],travel[4],n{};double inverses[4],w[4],toi=0;
  for(U i=0;i<4;i++){points[i]=c.p[ids[i]];previous[i]=c.prev[ids[i]];travel[i]=points[i]-previous[i];inverses[i]=c.inv[ids[i]];}
- if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi))return;
+ double material[8];const double* chart=nullptr;
+ if(!c.faceCharts&&c.uv){for(U i=0;i<4;i++){material[2*i]=c.uv[2*ids[i]];material[2*i+1]=c.uv[2*ids[i]+1];}chart=material;}
+ if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi,-1,chart))return;
+ if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return;
  if(toi<0)c.report->uncertain++;
  Vec d{},q{};double effective=0;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inverses[i];d+=points[i]*w[i];q+=travel[i]*w[i];}
- // Sewn chart (faceCharts, no referenceP): no shared-UV or reference
- // exemption. Shared actual vertices were excluded by the traversal.
- double depth=2*c.radius-n.dot(d);if(depth<=0||!effective)return;
+ // Nonflat bedding and cut charts retain their actual authored
+ // rest clearance and local topological adjacency. Never convert the
+ // reference geometry into an artificial full-thickness barrier.
+ double target=2*c.radius,clearance=referenceClearance(c,ids,split);bool preloaded=clearance<target;
+ if(preloaded&&clearance>1e-8&&neighboring(c,ids,split)){target=clearance;preloaded=false;}
+ if(preloaded)target=mind(target,maxd(0,n.dot(d)-n.dot(q)));
+ double depth=target-n.dot(d);if(depth<=0||!effective)return;
  q+=n*(-n.dot(q));double slide=sqrt(q.sq()),ms=sqrt(c.muS*c.muS),mk=sqrt(c.muK*c.muK);
  d=n*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
  for(U i=0;i<4;i++)if(inverses[i]&&w[i])c.p[ids[i]]+=d*(inverses[i]*w[i]/effective);

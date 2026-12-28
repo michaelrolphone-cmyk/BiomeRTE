@@ -248,6 +248,29 @@ export async function variationalDevice(env=process.env){
    if(active?.pieces)return last?.articles?.length===active.pieces.length&&active.pieces.every((piece,i)=>identical(piece.shell,last.articles[i],piece));
    return !!active?.shell&&identical(active.shell,last);
  }
+ function exactCurrent(piece){
+   const s=piece.shell,m=s.m;
+   return {dt:m.stepSeconds,p:Float64Array.from(m.p.flatMap(v=>v.toArray())),prev:Float64Array.from(m.prev.flatMap(v=>v.toArray())),history:Float64Array.from(s.tris.flatMap(t=>t.q))};
+ }
+ function currentState(){
+   return active.pieces?{articles:active.pieces.map(exactCurrent)}:exactCurrent(active);
+ }
+ function restoreOuter(){
+   if(!active?.checkpoints)return false;
+   for(const [level,row] of active.checkpoints)if(matchesPending(row)){
+     send(command(282,{n:level+1}));active.last=row;stats.deviceOuterRestores=(stats.deviceOuterRestores??0)+1;return true;
+   }
+   return false;
+ }
+ function saveOuter(level){
+   if(!Number.isSafeInteger(level)||level<0||level>=0xfffffffe)return;
+   const rows=active.checkpoints??=new Map();
+   if(rows.has(level)&&matchesPending(rows.get(level)))return;
+   send(command(283,{n:level+1}));const ok=receive(4).readUInt32LE(0);
+   if(ok!==0&&ok!==1)throw Error('Invalid device outer checkpoint receipt');
+   if(ok){rows.set(level,matchesPending(active.last)?active.last:currentState());stats.deviceOuterSaves=(stats.deviceOuterSaves??0)+1;}
+   else{rows.delete(level);stats.deviceOuterMemoryFallbacks=(stats.deviceOuterMemoryFallbacks??0)+1;}
+ }
  function resolvePending(){
    if(!pending)return;
    const keep=matchesPending(pending);send(command(keep?3:4));
@@ -313,8 +336,8 @@ export async function variationalDevice(env=process.env){
  function unsupportedReason(shells,links,dt){
    const unsupported=point=>point.samples?point.samples.some(row=>new Set(row.f).size!==3):point.f.length>4||new Set(point.f).size!==point.f.length;
    if(disabled)return 'device-fault';
-   if(shells.some(s=>!s.simultaneous))return 'nonvariational-shell';
-   if(shells.some(s=>!s.m.faceCharts||s.m.referenceP))return 'different-rest-contact-metric';
+   if(shells.some(s=>!s.simultaneous&&(s.projected||s.coupled)))return 'projected-shell';
+   if(shells.length>1&&shells.some(s=>!s.m.faceCharts||s.m.referenceP))return 'coupled-reference-contact-metric';
    if(shells.some(s=>s.inv.some(x=>!x)))return 'fixed-material-DOF';
    if(links.some(({a,b})=>unsupported(a)||b&&unsupported(b)))return 'different-attachment-metric';
    if(links.some(({a,b,h})=>!b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&shells.some(s=>s.m===a.m&&s.bends.length&&dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)))return 'implicit-stiff-grip-predictor';
@@ -380,7 +403,7 @@ export async function variationalDevice(env=process.env){
      }
      return {...r,dt,boxes:boxForces,capsuleContact,skinContact,sweptBounds,fineToken,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
  }
- function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,track=false,fine=null){
+ function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,track=false,fine=null,level=null){
    const s=constraints(m);
    const reason=unsupportedReason([s],links,dt);if(reason){settle(false);fallback(reason);return null;}
    const start=performance.now(),n=m.p.length,f=m.faces.length;
@@ -402,9 +425,10 @@ export async function variationalDevice(env=process.env){
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected solver identity');
        send(tree);active={shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(m)};stats.uploads++;stats.setupMs+=performance.now()-start;
-     }else if(!identical(s,active.last)){
-       send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;
+     }else if(!identical(s,active.last)&&!restoreOuter()){
+       send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;active.last=currentState();
      }
+     saveOuter(level);
      skin=prepareSkin(skin,active);
      const hasFine=prepareFine(fine,active,0);
      const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin,null,track);
@@ -414,7 +438,7 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
- function solveCoupled(meshes,links,dt,passes,gravity,colliders,skins,track=false,fines=[]){
+ function solveCoupled(meshes,links,dt,passes,gravity,colliders,skins,track=false,fines=[],level=null){
    const shells=meshes.map(constraints);
    const reason=unsupportedReason(shells,links,dt);if(reason){settle(false);fallback(reason);return null;}
    const start=performance.now(),n=meshes.reduce((v,m)=>v+m.p.length,0),f=meshes.reduce((v,m)=>v+m.faces.length,0);
@@ -430,9 +454,10 @@ export async function variationalDevice(env=process.env){
        if(hello.device!==device||hello.n!==n||hello.f!==f)throw Error('Unexpected coupled solver identity');
        active={pieces:shells.map(s=>({shell:s,inv:Float64Array.from(s.inv),order:contactOrderIdentity(s.m)}))};
        stats.uploads++;stats.setupMs+=performance.now()-start;
-     }else if(!matchesPending(active.last)){
-       send(coupledCheckpoint(meshes,dt));stats.checkpointRebases++;
+     }else if(!matchesPending(active.last)&&!restoreOuter()){
+       send(coupledCheckpoint(meshes,dt));stats.checkpointRebases++;active.last=currentState();
      }
+     saveOuter(level);
      skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));
      const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));
      send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track));stats.attempts++;
