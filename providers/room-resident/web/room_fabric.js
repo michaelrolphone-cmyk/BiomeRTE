@@ -1096,8 +1096,8 @@ export function quiltController(pivot,catalog,items){
    const count=Math.floor(carry/H),simulated=count>0;
    let prior=read(previousPads?.[side])??fingers,batch=null;
    // Only predeclare intervals whose complete contact inputs are already
-   // known. A grip, command, placement, viewer or coupled workshop can
-   // depend on a preceding solve, so those retain the exact local path.
+   // known. Grips, commands, placement and viewer inputs can depend on
+   // the previous solve. The workshop may further shorten this interval.
    if(authority&&count>1&&!cmd&&!held&&!cloth.grip&&!cloth.viewerGrip&&!viewer&&!cloth.needsPlacement&&advance.batch){
      const plan=Array.from({length:count},(_,i)=>({shapes:interpolateCapsules(shapes,i/count,(i+1)/count),handles:[],options:{dt:H,sweepBreak:reset}}));
      batch=yield* resultOf(advance.batch([cloth.mesh],plan,[]));
@@ -1124,8 +1124,9 @@ export function quiltController(pivot,catalog,items){
      }
      if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
      try{
+       if(batch&&(viewer||cloth.grip||cloth.viewerGrip)){batch.reject();batch=null;}
        if(batch){
-         const report=batch.apply(step);
+         const report=batch.apply(step,{meshes:[cloth.mesh],shapes:interpolateCapsules(shapes,step/count,(step+1)/count),seams:[],handles:[],options:{dt:H,sweepBreak:reset}});
          if(report){cloth.handles=[];cloth.finish(report);}
          else{batch=null;yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});}
        }else yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});
@@ -1168,7 +1169,7 @@ export function quiltController(pivot,catalog,items){
        }
      }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
-     if(presentBoundary&&!final&&!batch){
+     if(presentBoundary&&!final){
        apply(cloth.p);
        // Neither increment the durable receipt sequence nor expose a provisional solve.
        yield {kind:'accepted-material',quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};
