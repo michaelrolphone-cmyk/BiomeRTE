@@ -1,6 +1,7 @@
 // Cut-and-sew sleeveless jersey. All dimensions, including material UVs,
 // are metres. Draft once on the enrolled block. Moving skin is a collider,
 // never a new material reference or a prescribed garment trajectory.
+import {PRESETS} from './textile_presets.js';
 const {PI, hypot, min, max, ceil, abs} = Math;
 const mix = (a,b,t) => a + (b-a)*t;
 const interpolate = (a,b,t) => a.map((u,i) => mix(u,b[i],t));
@@ -287,7 +288,8 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
   function at(y,face,t) {
     const h=(y-baseY)/(top-baseY)*(sections.length-1);
     const a=max(0,min(sections.length-2,Math.floor(h)));
-    return interpolate(sections[a][face].at(t),sections[a+1][face].at(t),h-a);
+    const q=interpolate(sections[a][face].at(t),sections[a+1][face].at(t),h-a);
+    return body.dressingPoint?.(q,PRESETS.wardrobe.thickness)??q;
   }
   const limit=min(chest.y,...join,...neck);
   const waistY=min(waist.y,limit);

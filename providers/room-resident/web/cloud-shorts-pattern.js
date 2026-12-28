@@ -31,17 +31,47 @@ function resample(curve, n) {
 }
 // Roll from a two-leg cross section to one open waist. Route the free
 // cloth around the convex support between a centre seam and its outseam.
-function support(curve,sign) {
-  const p=[];
-  for(const c of curve){
-    while(p.length>=2){
-      const a=p.at(-2),b=p.at(-1);
-      if(sign*((b[0]-a[0])*(c[2]-b[2])-(b[2]-a[2])*(c[0]-b[0])) < -1e-13)break;
-      p.pop();
+// Select the actual exterior side of the full convex support. A local
+// monotone stack can retain a whole medial detour if the first tangent
+// reverses on an asymmetric body, then drop it in the next material row.
+export function support(curve,sign) {
+  const start=curve[0],end=curve.at(-1),turn=(a,b,c)=>
+    (b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]);
+  const ordered=[...curve].sort((a,b)=>a[0]-b[0]||a[2]-b[2]);
+  const unique=ordered.filter((p,i)=>!i||p[0]!==ordered[i-1][0]||p[2]!==ordered[i-1][2]);
+  const half=points=>{
+    const h=[];
+    for(const p of points){while(h.length>=2&&turn(h.at(-2),h.at(-1),p)<=0)h.pop();h.push(p);}
+    h.pop();return h;
+  };
+  const boundary=[...half(unique),...half([...unique].reverse())];
+  // The rise/outseam endpoints are distinct material seams. If either
+  // lies inside the support hull, a convex shortcut cannot certify it.
+  // Reinsert actual collinear boundary endpoints, never project them.
+  for(const p of [start,end])if(!boundary.includes(p)){
+    let found=false;
+    for(let i=0;i<boundary.length;i++){
+      const a=boundary[i],b=boundary[(i+1)%boundary.length];
+      const d=(p[0]-a[0])*(p[0]-b[0])+(p[2]-a[2])*(p[2]-b[2]);
+      if(Math.abs(turn(a,b,p))<=Number.EPSILON*Math.max(1,dist(a,b)**2)&&d<=0){boundary.splice(i+1,0,p);found=true;break;}
     }
-    p.push(c);
+    if(!found){
+      // A seam can be just inside the convex support of the sampled half
+      // arc without entering the leg itself. Retain it by joining to the
+      // actual first tangent on the desired side, not an opposite arc.
+      const score=q=>sign*turn(start,end,q);
+      const candidates=boundary.filter(q=>score(q)>=0);
+      if(!candidates.length)throw RangeError('Unsupported sewn rise tangent');
+      const q=candidates.reduce((best,x)=>dist(p,x)<dist(p,best)?x:best);
+      const at=boundary.indexOf(q);boundary.splice(at,0,p);
+    }
   }
-  return p;
+  const first=boundary.indexOf(start),last=boundary.indexOf(end),paths=[1,-1].map(dir=>{
+    const path=[start];for(let i=(first+dir+boundary.length)%boundary.length;i!==last;i=(i+dir+boundary.length)%boundary.length)path.push(boundary[i]);
+    path.push(end);return path;
+  });
+  const score=path=>path.slice(1,-1).reduce((v,q)=>v+sign*turn(start,end,q),0)/Math.max(1,path.length-2);
+  return score(paths[0])>=score(paths[1])?paths[0]:paths[1];
 }
 const region = side => side<0?'left':'right';
 function gapAt(body,y){

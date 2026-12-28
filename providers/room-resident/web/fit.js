@@ -627,6 +627,12 @@ function stylePanel(api,getState){
       try{notice.textContent=await send({action:'fit_scale',scope,scale,outfit:getState().wardrobeFit.outfit,...(axis==='uniform'?{}:{axis})})?'Fit scale saved. Fabric settles in its new size.':'Fit scale not confirmed.'}
       finally{b.disabled=false}
     };
+    $('#fit-outfit-pattern').onchange=async()=>{
+      const box=$('#fit-outfit-pattern'),notice=$('#wardrobe-scale-status'),enabled=box.checked;
+      box.disabled=true;
+      try{const ok=await send({action:'outfit_pattern',enabled});notice.textContent=ok?(enabled?'Sewn construction selected; physical preparation may take time.':'Original construction selected.'):'Construction change not confirmed.';if(!ok)box.checked=!enabled}
+      finally{box.disabled=false}
+    };
     $('#fit-body-anchor').onchange=async()=>{
       const box=$('#fit-body-anchor'),notice=$('#wardrobe-scale-status'),enabled=box.checked;
       box.disabled=true;
@@ -677,6 +683,9 @@ function stylePanel(api,getState){
       $('#wardrobe-items-note').textContent=items.onePiece?items.label+'. Applying separate pieces replaces this outfit.':items.label;
     }
     canApplyItems();
+    const pattern=$('#fit-outfit-pattern'),patternRow=$('#fit-outfit-pattern-row');
+    patternRow.hidden=state.outfit!=='Custom~Ivory~CloudSweaterShorts';
+    if(!pattern.disabled)pattern.checked=state.outfitPatternVersion==='ivory-cloud/1';
     const fit=state.wardrobeFit;
     if(fit){
       const anchor=$('#fit-body-anchor');if(!anchor.disabled)anchor.checked=fit.bodyAnchoring!==false;
