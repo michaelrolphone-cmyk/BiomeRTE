@@ -10,6 +10,17 @@ struct CoupledWorker {
  Buffer<double> joinedInv;
  Buffer<U> ranks,touched,clock;
  Buffer<BoundaryJoin> seamRows;
+ Buffer<CrossPair> crossPairs;Buffer<CrossPlan> crossPlan;
+ Buffer<U> crossCounts,crossOffsets,crossLast,crossLevelOffsets,crossLevelOrder,crossLevelCursor;
+ U crossCapacity=0;
+ void prepareCrossWorkspace(){
+   U cap=0,queries=0;for(auto& w:pieces){cap=std::max(cap,w->capacity);size_t sum=size_t(w->init.n)+w->contactEdges.n;if(sum>UINT32_MAX)return;queries=std::max(queries,U(sum));}
+   if(!cap)return;
+   size_t bytes=size_t(cap)*sizeof(CrossPair)+(size_t(queries)*2+1+n+size_t(cap)*3+3)*sizeof(U)+sizeof(CrossPlan);
+   if(bytes>budget-usedBytes)return;
+   try{crossPairs.allocate(cap);crossPlan.allocate(1);crossCounts.allocate(queries);crossOffsets.allocate(size_t(queries)+1);crossLast.allocate(n);crossLevelOffsets.allocate(size_t(cap)+2);crossLevelOrder.allocate(cap);crossLevelCursor.allocate(size_t(cap)+1);crossCapacity=cap;}
+   catch(const std::exception&){crossPairs.release();crossPlan.release();crossCounts.release();crossOffsets.release();crossLast.release();crossLevelOffsets.release();crossLevelOrder.release();crossLevelCursor.release();crossCapacity=0;}
+ }
 #ifdef BIOME_METAL
  Buffer<MetalGateState> metalGate;
 #endif
@@ -37,6 +48,9 @@ struct CoupledWorker {
    require(size_t(h.n)<=budget/sizeof(U)/n&&size_t(h.n)<=UINT32_MAX/n&&size_t(h.n)<=budget/sizeof(U)/h.n,"Coupled receipt admission exceeded");
    joinedP.allocate(n);joinedInv.allocate(n);ranks.allocate(size_t(n)*h.n);touched.allocate(size_t(h.n)*h.n);clock.allocate(1);
    shared.init.n=n;
+#if defined(__CUDACC__) || defined(BIOME_METAL)
+   prepareCrossWorkspace();
+#endif
    for(U i=0;i<h.n;i++)copyPart(joinedInv.data+offsets[i],pieces[i]->inv.data,pieces[i]->init.n);
    require(h.n<=UINT32_MAX,"Invalid article count");
    Reply r{MAGIC,0,
@@ -127,9 +141,15 @@ struct CoupledWorker {
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2)};
 #ifdef __CUDACC__
-       kCross<<<1,1,0,stream>>>(c,i<=j);
+       if(crossCapacity){
+         CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
+         kCrossCount<<<(w.queries+127)/128,128,0,stream>>>(c,w);kCrossPrefix<<<1,1,0,stream>>>(w);kCrossEmit<<<(w.queries+127)/128,128,0,stream>>>(c,w);kCrossLayers<<<1,1,0,stream>>>(c,w);kCrossApply<<<1,128,0,stream>>>(c,w,i<=j);
+       }else kCross<<<1,1,0,stream>>>(c,i<=j);
 #elif defined(BIOME_METAL)
-       metalRuntime().cross(c,i<=j);
+       if(crossCapacity){
+         CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
+         metalRuntime().crossLayers(c,w,i<=j);
+       }else metalRuntime().cross(c,i<=j);
 #else
        orderedCross(c,i<=j);
 #endif

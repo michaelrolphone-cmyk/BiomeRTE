@@ -76,7 +76,7 @@ def skin_contact():
     return code
 
 def coupled_contact():
-    code=scalar((probe.ROOT/'native/textile_gpu/coupled_contact.hpp').read_text())
+    code=scalar((probe.ROOT/'native/textile_gpu/coupled_contact.hpp').read_text().split("#ifdef __CUDACC__")[0])
     code=re.sub(r'\b(const )?(Vec|U|Real|ContactScene|ContactNode|Bounds|BoundaryJoin)\s*([*&])',r'thread \1\2\3',code)
     a=code.index('struct CrossContact {');b=code.index('};',a)+2
     code=code[:a]+code[a:b].replace('thread ','device ')+code[b:]
@@ -85,6 +85,11 @@ def coupled_contact():
     code=code.replace('const auto& o=i<split?','thread const auto& o=i<split?')
     # A boundary row lives on the device, so the includes helper's feature
     # argument always remains the actual private narrow-phase ids.
+    start=code.index('struct CrossWorkspace {');end=code.index('};',start)+2
+    workspace=code[start:end].replace('thread ','device ')
+    workspace=workspace.replace('CrossPair*','device CrossPair*').replace('CrossPlan*','device CrossPlan*')
+    code=code[:start]+workspace+code[end:]
+    code=code.replace('CrossPair* out','device CrossPair* out').replace('thread const ContactNode* tree','device const ContactNode* tree')
     return code
 
 def attachment_source():
@@ -327,6 +332,16 @@ kernel void contactSelf(constant ContactScene& c [[buffer(0)]],constant GateArgs
 kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)capsulePointBounds(c,i);}
 kernel void capsuleContact(constant CapsuleScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;projectKinematicCapsules(c);}
 kernel void skinContact(constant SkinContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSkin(c);}
+struct CrossLayerArgs {CrossWorkspace w;U edges;};
+kernel void crossCountKernel(constant CrossContact& c [[buffer(0)]],constant CrossLayerArgs& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&i<a.w.queries)a.w.counts[i]=crossQuery(c,i,nullptr);}
+kernel void crossPrefixKernel(constant CrossLayerArgs& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate))crossPrefix(a.w);}
+kernel void crossEmitKernel(constant CrossContact& c [[buffer(0)]],constant CrossLayerArgs& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&a.w.plan->count&&i<a.w.queries)crossQuery(c,i,a.w.pairs+a.w.offsets[i]);}
+kernel void crossLayersKernel(constant CrossContact& c [[buffer(0)]],constant CrossLayerArgs& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&a.w.plan->count)crossLayers(c,a.w);}
+kernel void crossApplyKernel(constant CrossContact& c [[buffer(0)]],constant CrossLayerArgs& a [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;auto w=a.w;if(w.plan->overflow){if(!lane)orderedCross(c,bool(a.edges));return;}
+ for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=group.x)applyCross(c,w,w.levelOrder[i]);threadgroup_barrier(mem_flags::mem_device);}
+ if(!lane)orderedCrossRanks(c,w);
+}
 kernel void crossContactKernel(constant CrossContact& c [[buffer(0)]],constant U& edges [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedCross(c,bool(edges));}
 struct DrivenArguments {device Attachment* links;device const DrivenInput* rows;SampleTable samples;device DrivenWork* result;U n;Real from,to;};
 struct LinkPotentialArguments {device const Attachment* links;SampleTable samples;device Real* result;U n;};
@@ -392,7 +407,7 @@ kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);out[35]=sizeof(CrossWorkspace);out[36]=sizeof(CrossLayerArgs);out[37]=sizeof(CrossPair);}
 '''
 
 if __name__=='__main__':

@@ -24,6 +24,7 @@ struct MetalDrivenArguments {Attachment* links;const DrivenInput* rows;SampleTab
 struct MetalPotentialArguments {const Attachment* links;SampleTable samples;double* result;U n;};
 struct MetalLegacySchedule {const U* faceOrder;const U* faceOffsets;const U* hingeOrder;const U* hingeOffsets;U faceLevels,hingeLevels;};
 struct MetalLegacyLayerArguments {Vec* faces;double* hinges;MetalLegacySchedule plan;};
+struct MetalCrossLayerArgs {CrossWorkspace w;U edges;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -43,13 +44,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:35*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:38*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan),sizeof(CrossWorkspace),sizeof(MetalCrossLayerArgs),sizeof(CrossPair)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<35;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<38;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
@@ -193,6 +194,16 @@ struct MetalRuntime {
  void beginSweep(){MetalGateArgs a{gate};numericalCommand(a,[&](MetalGateArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gatePass",1);});}
  void checkSweep(const Control* c){MetalGateCheck a{gate,c};numericalCommand(a,[&](MetalGateCheck& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);translate(r.control,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gateCheck",1);});}
  void countSweep(){MetalGateArgs a{gate};numericalCommand(a,[&](MetalGateArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.state,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"gateCount",1);});}
+ void crossLayers(CrossContact c,CrossWorkspace w,bool edges){
+   numericalCommand(c,[&](CrossContact& r,id<MTLComputeCommandEncoder> enc){
+     r.a=contact(r.a,enc);r.b=contact(r.b,enc);translate(r.joins,enc);translate(r.rankA,enc);translate(r.rankB,enc);translate(r.clock,enc);translate(r.touched,enc);
+   },[&](id<MTLComputeCommandEncoder> enc){
+     MetalCrossLayerArgs a{w,U(edges)};translate(a.w.counts,enc);translate(a.w.offsets,enc);translate(a.w.pairs,enc);translate(a.w.last,enc);translate(a.w.levelOffsets,enc);translate(a.w.levelOrder,enc);translate(a.w.levelCursor,enc);translate(a.w.plan,enc);
+     [enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"crossCountKernel",w.queries);launch(enc,"crossPrefixKernel",1);launch(enc,"crossEmitKernel",w.queries);launch(enc,"crossLayersKernel",1);
+     auto p=pipeline("crossApplyKernel");[enc setComputePipelineState:p];bindGate(enc);NSUInteger lanes=p.threadExecutionWidth,group=std::min(p.maxTotalThreadsPerThreadgroup,lanes*4);
+     [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+   });
+ }
  void launch(id<MTLComputeCommandEncoder> enc,const char* name,U n){
    if(!n)return;auto p=pipeline(name);[enc setComputePipelineState:p];bindGate(enc);
    NSUInteger group=std::min<NSUInteger>(p.threadExecutionWidth,n);
