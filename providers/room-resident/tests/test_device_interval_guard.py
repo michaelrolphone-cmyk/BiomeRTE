@@ -78,3 +78,18 @@ console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
                 with self.assertRaises(RuntimeError):
                     trial.run(self.cfg)
             self.assertFalse(list(self.marker.glob("portable-*.json")))
+
+    def test_only_pinned_fixture_and_integer_size(self):
+        for update in ({"fixture":"../other"}, {"fixture":"box"}, {"grid":True},
+                       {"fixture":"rollback","grid":12}, {"grid":0}):
+            with self.subTest(update=update), self.assertRaises(RuntimeError):
+                trial.run({**self.cfg,**update})
+        r=trial.run({**self.cfg,"fixture":"interval","grid":100})
+        self.assertEqual(r["grid"],100)
+        self.assertEqual(r["fixture_sha256"],self.cfg["files"]["benchmarks/device-interval.mjs"])
+
+    def test_distinct_device_and_primary_pressure(self):
+        for free,own,why in ((1<<30,513<<20,"Helper VRAM"),(700<<20,128<<20,"headroom")):
+            with patch.object(trial,"gpu",return_value=dict(driver="driver",apps={17:own},free=free,util=0)):
+                with self.assertRaisesRegex(RuntimeError,why):
+                    trial.observe(self.cfg,{},17)

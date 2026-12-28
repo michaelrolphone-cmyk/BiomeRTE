@@ -32,9 +32,11 @@ def observe(cfg, primary, pid=None):
         state = fence.proc_state(p)
         need(state and state["start"] == row["start"], "Primary identity changed")
     need(pid is not None or sample["util"] == 0, "Primary GPU busy")
-    need(0 <= own <= cfg["vram_bytes"] and
-         sample["free"] >= cfg["primary_gpu_reserve_bytes"] + cfg["vram_bytes"] - own,
-         "GPU reserve exhausted")
+    need(0 <= own <= cfg["vram_bytes"],
+         f"Helper VRAM {own} exceeds device allowance {cfg['vram_bytes']}")
+    required = cfg["primary_gpu_reserve_bytes"] + cfg["vram_bytes"] - own
+    need(sample["free"] >= required,
+         f"Protected GPU headroom unavailable: {sample['free']} free, {required} needed, helper {own}")
     return sample, own
 
 
@@ -48,10 +50,17 @@ def enter(address, pids):
 
 def run(cfg):
     root = Path(__file__).resolve().parents[1]
-    entry = root / "benchmarks/device-interval.mjs"
+    fixture = cfg.get("fixture", "interval")
+    need(fixture in ("interval", "box", "rollback"), "Unknown physical fixture")
+    name = "benchmarks/device-" + fixture + ".mjs"
+    entry = root / name
+    size = cfg.get("grid", 12)
+    need(type(size) is int and size >= 2 and (fixture == "interval" or "grid" not in cfg),
+         "Invalid grid for fixture")
+    args = [str(size)] if fixture == "interval" else []
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
-    need({"benchmarks/device-interval.mjs", "native/textile_gpu/solver.cpp",
+    need({name, "native/textile_gpu/solver.cpp",
           "native/textile_gpu/ordered_contact.hpp", "web/textile_device_solver.js",
           "textile_gpu.mjs", "web/textile_physics.js", "web/textile_shell.js",
           "node_modules/three/build/three.module.js"} <= files.keys(), "Incomplete trial")
@@ -104,7 +113,7 @@ def run(cfg):
                                        root, installation=root)
                 env.update(TEXTILE_GPU_POLICY="benchmark", PATH="/usr/bin:/bin", UV_THREADPOOL_SIZE="1")
                 proc = subprocess.Popen([str(NODE), "--permission", "--allow-fs-read=" + str(root),
-                                         "--v8-pool-size=1", str(entry)], cwd=root, env=env,
+                                         "--v8-pool-size=1", str(entry), *args], cwd=root, env=env,
                                         preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),
                                         pass_fds=fds, start_new_session=True, stdin=subprocess.DEVNULL,
                                         stdout=output, stderr=errors)
@@ -167,7 +176,8 @@ def run(cfg):
             live()
             sample, _ = observe(cfg, primary, -1)
             live()
-            return dict(report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
+            return dict(fixture=fixture, fixture_sha256=files[entry.relative_to(root).as_posix()],
+                        grid=size if fixture == "interval" else None, report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
                         primary_vram_bytes=sum(x["bytes"] for x in primary.values()),
                         node_wall_s=elapsed, trial_wall_s=time.monotonic()-start,
                         binary=cfg["sha256"], driver=cfg["driver"])
