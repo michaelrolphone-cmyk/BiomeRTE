@@ -1,0 +1,261 @@
+{
+  "source": "ea6c4fde211b0f9a22a6a0f974ec2f45e5f808ed",
+  "guard": "b00694b3436ec53cee729408b691705c2e74c886",
+  "accounting": "04be6e1015ab8b4a25b1aabe3d96079b6683c6b7",
+  "hardware": {
+    "gpu": "RTX 2080 Ti",
+    "compute_capability": "7.5",
+    "driver": "595.91.07",
+    "nvcc": "12.8.93",
+    "gpu_total_mib": 22528,
+    "gpu_free_mib": 16750,
+    "primary_mib": 5248,
+    "cgroup_memory_limit": 98077507584,
+    "cgroup_memory_current": 12047974400
+  },
+  "sanity": {
+    "exact": true,
+    "cycles": 3,
+    "values": 4096,
+    "device_ms": 0.131904006,
+    "device_bytes": 32768,
+    "own_vram_bytes": 165675008,
+    "host_rss_bytes": 107896832,
+    "host_virtual_peak_bytes": 2989203456
+  },
+  "guarded_trials": [
+    {
+      "binary": "df9d0facea5789ea87453261dc36179650bc7a06e9931a184f8d11b42c52a8aa",
+      "results": {
+        "contact/packet-1.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2685603840,
+              "VmSize": 2654629888,
+              "VmHWM": 81911808,
+              "VmRSS": 81911808
+            },
+            "own_vram_bytes": 0,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 0.4986333329870831
+          },
+          "output_bytes": 1152
+        },
+        "contact/packet-0.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2734129152,
+              "VmSize": 2700578816,
+              "VmHWM": 105226240,
+              "VmRSS": 105226240
+            },
+            "own_vram_bytes": 0,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 0.4545502049877541
+          },
+          "output_bytes": 1152
+        },
+        "contact/packet-2.bin": {
+          "error": "GPU busy or driver changed"
+        }
+      }
+    },
+    {
+      "binary": "dd141d481fa27affc42fc923784b6c3d4b6d70f9cc1d1b90cda14def246e1a75",
+      "results": {
+        "shell20/packet-0.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2990153728,
+              "VmSize": 2922815488,
+              "VmHWM": 109203456,
+              "VmRSS": 109203456
+            },
+            "own_vram_bytes": 165675008,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 0.5102218180109048
+          },
+          "output_bytes": 239440
+        },
+        "shell70/packet-0.bin": {
+          "error": "GPU busy or driver changed"
+        }
+      }
+    },
+    {
+      "binary": "feeb69884918e7bae3996bc4c393f485ca8bae44809ddfdbf006377017ac49c2",
+      "results": {
+        "shell70/packet-0.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2995879936,
+              "VmSize": 2922999808,
+              "VmHWM": 113418240,
+              "VmRSS": 112107520
+            },
+            "own_vram_bytes": 188743680,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 1.0955862909904681
+          },
+          "output_bytes": 2853040
+        },
+        "contact/packet-2.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2685603840,
+              "VmSize": 2667024384,
+              "VmHWM": 103579648,
+              "VmRSS": 103579648
+            },
+            "own_vram_bytes": 165675008,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 0.4778733669954818
+          },
+          "output_bytes": 1152
+        },
+        "contact/packet-3.bin": {
+          "metrics": {
+            "host": {
+              "VmPeak": 2734129152,
+              "VmSize": 2700578816,
+              "VmHWM": 105402368,
+              "VmRSS": 105402368
+            },
+            "own_vram_bytes": 0,
+            "primary_vram_bytes": 5502926848,
+            "free_before": 17563648000,
+            "free_after": 17563648000,
+            "elapsed_s": 0.45355126200593077
+          },
+          "output_bytes": 608
+        }
+      }
+    }
+  ],
+  "parity": {
+    "shell20": [
+      {
+        "scope": "Variational shell only, no contact or complete interval qualification",
+        "records": [
+          {
+            "interval": 0,
+            "device": 2,
+            "nodes": 861,
+            "faces": 1600,
+            "lineAccepted": 6,
+            "lineEvaluations": 6,
+            "cpuMs": 116.32833299999993,
+            "deviceMs": 23.29804801940918,
+            "wallMs": 23.3577,
+            "error": {
+              "positionM": 0,
+              "previousM": 0,
+              "history": 0,
+              "energyJ": 7.28583859910259e-17,
+              "tension": 0
+            }
+          },
+          {
+            "interval": 1,
+            "device": 2,
+            "nodes": 861,
+            "faces": 1600,
+            "lineAccepted": 6,
+            "lineEvaluations": 6,
+            "cpuMs": 40.520624999999654,
+            "deviceMs": 23.302143096923828,
+            "wallMs": 23.35917,
+            "error": {
+              "positionM": 0,
+              "previousM": 0,
+              "history": 0,
+              "energyJ": 2.0816681711721685e-17,
+              "tension": 0
+            }
+          }
+        ]
+      }
+    ],
+    "shell70": [
+      {
+        "scope": "Variational shell only, no contact or complete interval qualification",
+        "records": [
+          {
+            "interval": 0,
+            "device": 2,
+            "nodes": 10011,
+            "faces": 19600,
+            "lineAccepted": 6,
+            "lineEvaluations": 6,
+            "cpuMs": 202.92504199999985,
+            "deviceMs": 190.9721221923828,
+            "wallMs": 191.082849,
+            "error": {
+              "positionM": 1.3552527156068805e-20,
+              "previousM": 0,
+              "history": 0,
+              "energyJ": 5.551115123125783e-17,
+              "tension": 0
+            }
+          },
+          {
+            "interval": 1,
+            "device": 2,
+            "nodes": 10011,
+            "faces": 19600,
+            "lineAccepted": 6,
+            "lineEvaluations": 6,
+            "cpuMs": 187.55095899999992,
+            "deviceMs": 190.9720001220703,
+            "wallMs": 191.063589,
+            "error": {
+              "positionM": 2.710505431213761e-20,
+              "previousM": 1.3552527156068805e-20,
+              "history": 0,
+              "energyJ": 1.609823385706477e-15,
+              "tension": 0
+            }
+          }
+        ]
+      }
+    ],
+    "contact": [
+      {
+        "scope": "Ordered sewn self-contact kernel only; no moving-body/capsule/outer interval acceptance",
+        "device": 2,
+        "vertexFace": 4,
+        "edgeEdge": 1,
+        "normalImpulseNs": 5.362657818785455e-06,
+        "previousExact": true,
+        "positionErrorM": 0,
+        "dependencyLayersAndOverflowExact": true
+      },
+      {
+        "scope": "Combined native variational prediction, six sweeps, actual ordered self-contact, constitutive history; outer work acceptance not yet ported",
+        "device": 2,
+        "contacts": 7,
+        "normalImpulseNs": 1.6587423535557852e-06,
+        "positionErrorM": 5.421010862427522e-20,
+        "historyError": 2.117582368135751e-22,
+        "energyErrorJ": 2.652271916090028e-20
+      }
+    ]
+  },
+  "limits": {
+    "address_bytes": 8589934592,
+    "physical_host_bytes": 536870912,
+    "device_bytes": 268435456,
+    "remaining_primary_gpu_bytes": 17179869184
+  },
+  "scope": "Neutral device shell and ordered self-contact, no complete body/contact/outer accepted interval, no production GPU selection. Existing primary remained resident and exact before/after each packet. No new rent."
+}
