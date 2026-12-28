@@ -1,11 +1,12 @@
 import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
+import {PhysicalIslandSleep,islandBounds,supportedIsland} from './physical_sleep.js';
 // Detached cloth in room metres. Material coordinates survive every fold.
 // There are no attitude, bed-anchor or rest-position springs.
 import * as T from 'three';
 import {PRESETS,resolveMaterial} from './textile_presets.js';
 import {projectCapsules,softContacts} from './textile_contact.js';
 import {mass,pack} from './textile_mesh.js';
-import {constraints,stepCloth} from './textile_physics.js';
+import {constraints,stepCloth,sweptBounds} from './textile_physics.js';
 import {makeShell,beginShell,solveShell,shellEnergy} from './textile_shell.js';
 export const COLS=17, ROWS=19;
 const N=COLS*ROWS,H=1/45,SKIN=.009,C=Math.cos,S=Math.sin,P=Math.PI;
@@ -281,7 +282,7 @@ export class Sheet {
  finish(report){
    const m=this.mesh;
    if(!report||typeof report.then==='function')throw TypeError('Expected a completed quilt integration');
-   this.rigReaction=retainedRigReaction(report.rigContact);
+   this.retainedSleep=null;this.rigReaction=retainedRigReaction(report.rigContact);
    this.integration=report.accepted===false?report:report.components?.find(c=>c.ids.includes(m.id))??report;
    this.contacts={};this.contactNodes.clear();
    if(this.integration.accepted===false){this.capsuleContact=null;return;}
@@ -945,7 +946,8 @@ function visiblePick(command,camera,scene,radius,pivot){
    return {uv,point:hit.point.clone()};
  }
 }
-export function quiltController(pivot,catalog,items){
+export function quiltController(pivot,catalog,items,sleepConfig={}){
+ const island=new PhysicalIslandSleep(sleepConfig);let restoreSleep=null;
  pivot.userData.roomFabric=true;
  let previousJoints,previousPads,restOrigin=initialSheet(),current=null,viewerOnly=false,viewer=null,reportedAwake=false;
  let previousStamp;
@@ -962,7 +964,12 @@ export function quiltController(pivot,catalog,items){
    if(cloth)return;
    const saved=state.quiltSurface,held=state.fabricHold;
    materialClock={...emptyClock(),...saved?.materialClock};
-   if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous),PRESETS.quilt,null,saved.dynamics);seq=saved.seq||0;}
+   if(saved){cloth=new Sheet(vectors(saved.positions),vectors(saved.previous),PRESETS.quilt,null,saved.dynamics);seq=saved.seq||0;
+     restoreSleep=saved.settled&&saved.mechanics?.accepted&&saved.mechanics?.checked&&!saved.grip&&saved.dynamics&&
+       saved.sleepState?.checkpoint?.seq===saved.seq&&saved.sleepState?.checkpoint?.acceptedSteps===materialClock.acceptedSteps?saved.sleepState:null;
+     if(restoreSleep)cloth.retainedSleep={contacts:saved.contacts,mechanics:saved.mechanics};
+
+   }
    else {
      const authored=initialSheet(),at=items.get('quilt').pivot,base=catalog.quilt.center;
      cloth=new Sheet(authored.map(v=>v.sub(V(...base)).applyQuaternion(at.quaternion).add(at.position)));
@@ -977,7 +984,7 @@ export function quiltController(pivot,catalog,items){
      const shoulder=joints?.['UpperArm'+suffix],elbow=joints?.['Forearm'+suffix],wrist=joints?.['Hand'+suffix];
      if(shoulder&&elbow&&wrist)arms[side]={shoulder,elbow,wrist};
    }
-   return {cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
+   const row={cols:COLS,rows:ROWS,positions:quant(cloth.p),previous:quant(cloth.prev),grip:cloth.grip?{uv:cloth.grip.uv,hand:gripHand}:null,
      dynamics:saveDynamics(cloth.mesh),mechanics:response(cloth),materialClock:{...materialClock},
      ...(cloth.grip&&{gripOffset:cloth.grip.offset.toArray(),
        support:{...pads?.[gripHand],point:cloth.at(cloth.grip.uv).toArray()}}),
@@ -985,8 +992,11 @@ export function quiltController(pivot,catalog,items){
      operationId:id||'',revision,seq:++seq,hand:hand?.toArray()||null,
      outcome:cloth.integration?.accepted===false&&(cloth.grip||current.state.fabricOperation)?'integration-rejected':outcome,
      physicalEpoch:current.state.physicalEpoch,physicalFrame,
-     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&resting>=REST_STEPS,
+     viewerHolding:!!viewer,settled:!viewer&&!cloth.grip&&island.sleeping,
+     ...(island.certificate()?{sleepState:{...island.certificate(),checkpoint:{seq,acceptedSteps:materialClock.acceptedSteps}}}:{}),
      ...(contactDiagnostic?{contactDiagnostic}: {}),armGeometry:arms};
+   if(row.sleepState&&new TextEncoder().encode(JSON.stringify(row)).length>=65536)delete row.sleepState;
+   return row;
  }
  return {
  get sheet(){return cloth;},
@@ -1006,12 +1016,12 @@ export function quiltController(pivot,catalog,items){
    // and grip provenance, including a pending, unacknowledged receipt.
    const sheet=cloth&&{mesh:mesh(cloth.mesh),grip:cloth.grip,viewerGrip:cloth.viewerGrip,
      contacts:cloth.contacts,contactNodes:cloth.contactNodes,needsPlacement:cloth.needsPlacement,
-     integration:cloth.integration,capsuleContact:cloth.capsuleContact,selfReport:cloth.selfReport,
+     integration:cloth.integration,capsuleContact:cloth.capsuleContact,selfReport:cloth.selfReport,retainedSleep:cloth.retainedSleep,
      placement:cloth.placement,handles:cloth.handles?.map(({owner,...h})=>({...h,owner:owner===cloth.grip?'grip':'viewerGrip'}))};
    return {sheet,previousJoints,previousPads,restOrigin,viewerOnly,viewer,reportedAwake,previousStamp,
      contactDiagnostic,materialClock,reached,lastClock,carry,seq,lastPacket,
      lastReportAt:Number.isFinite(lastReportAt)?lastReportAt:null,lastCmd,attempt,outcome,gripHand,
-     resting,signature,lastMarker,changed,authority:current?.authority};
+     resting,signature,lastMarker,changed,authority:current?.authority,sleepState:island.checkpoint()};
  },
  restoreCheckpoint(row,state,installMesh,shift){
    if(!row.sheet){
@@ -1034,7 +1044,7 @@ export function quiltController(pivot,catalog,items){
    if(previousStamp)previousStamp.wall+=shift;
    if(lastClock!=null)lastClock+=shift;
    current={state,authority:row.authority};
-   cloth=next;apply(cloth.p);
+   cloth=next;island.invalidate();if(row.sleepState)island.restoreCheckpoint(row.sleepState);apply(cloth.p);
  },
  get materialClock(){return {...materialClock};},
  get sequence(){return seq;},
@@ -1044,16 +1054,16 @@ export function quiltController(pivot,catalog,items){
    cloth=viewer=gripHand=previousStamp=previousJoints=previousPads=current=lastPacket=null;
    contactDiagnostic=lastClock=null;lastMarker=lastCmd=signature=outcome='';
    viewerOnly=attempt=reached=changed=reportedAwake=false;
-   seq=carry=resting=0;lastReportAt=-Infinity;materialClock=emptyClock();
+   seq=carry=resting=0;island.invalidate();restoreSleep=null;lastReportAt=-Infinity;materialClock=emptyClock();
  },
  viewerHeld(){return !!viewer;},
- viewerActive(){return viewerOnly&&(!!viewer||resting<REST_STEPS);},
+ viewerActive(){return viewerOnly&&(!!viewer||!island.sleeping);},
  input(command,camera,scene,radius){
    const {id,phase,x,y}=command||{};
    if(id==null||viewer&&viewer.id!==id)return false;
    if(phase==='end'||phase==='cancel'){
      if(!viewer)return false;
-     viewer=null;cloth.viewerGrip=null;resting=0;return true;
+     viewer=null;cloth.viewerGrip=null;island.reset('released viewer grip');resting=0;return true;
    }
    if(!current||!camera||!Number.isFinite(x)||!Number.isFinite(y))return false;
    if(phase==='start'){
@@ -1066,12 +1076,12 @@ export function quiltController(pivot,catalog,items){
      const w=weights(hit.uv),spot=blend(cloth.p,w);
      viewer={id,plane,origin,spot};
      cloth.viewerGrip={uv:hit.uv,w,goal:spot.clone()};
-     viewerOnly=!current.authority;resting=0;return true;
+     viewerOnly=!current.authority;island.reset('viewer grip');resting=0;return true;
    }
    if(phase!=='move'||!viewer)return false;
    const ray=new T.Raycaster();ray.setFromCamera({x,y},camera);
    const target=ray.ray.intersectPlane(viewer.plane,V());if(!target)return false;
-   cloth.viewerGrip.goal.copy(viewer.spot).add(target.sub(viewer.origin));resting=0;
+   cloth.viewerGrip.goal.copy(viewer.spot).add(target.sub(viewer.origin));island.reset('moving viewer grip');resting=0;
    return true;
  },
  update(...args){return immediate(this.updateSteps(...args));},
@@ -1081,7 +1091,7 @@ export function quiltController(pivot,catalog,items){
    if(!authority&&!this.viewerActive()){
      previousStamp=previousJoints=previousPads=null;lastClock=null;carry=0;changed=false;
      const mark=saved&&[saved.revision,saved.seq,saved.operationId,saved.materialClock?.acceptedSteps].join(':');
-     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;previousJoints=previousPads=null;resting=0;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
+     if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;previousJoints=previousPads=null;island.invalidate();restoreSleep=null;resting=0;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
      return;
    }
    if(cloth&&saved?.seq>seq){
@@ -1089,7 +1099,7 @@ export function quiltController(pivot,catalog,items){
      // samples and material memory supersede the entire local trial.
      cloth=viewer=gripHand=previousStamp=null;
      viewerOnly=attempt=reached=changed=false;contactDiagnostic=null;outcome='';
-     lastClock=null;carry=0;lastReportAt=-Infinity;
+     lastClock=null;carry=0;island.invalidate();restoreSleep=null;lastReportAt=-Infinity;
      initialize(state);apply(cloth.p);
    }
    if(lastPacket&&(lastPacket.revision!==state.roomRevision||
@@ -1101,7 +1111,7 @@ export function quiltController(pivot,catalog,items){
    const stamp=poseStamp(state,wall,authority),reset=sweepBreak(previousStamp,stamp);
    if(reset){
      previousJoints=previousPads=null;
-     if(reset!=='clock-gap')resting=0;
+     if(reset!=='clock-gap'){island.reset(reset);resting=0;}
      if(cloth.grip)delete cloth.grip.lastGoal;
    }
    const id=state.actionId||'',progress=state.progress||0,action=cmd?.action,point=cmd?.uv||held?.uv;
@@ -1158,14 +1168,21 @@ export function quiltController(pivot,catalog,items){
    // miss contact outside it and misses between distant endpoints.
    const body=collisionShapes({}, {},pose.joints,null,previousJoints);
    body.push(...fingerCapsules(pose.pads,previousPads));
-   const bounds=new T.Box3().setFromPoints(cloth.p).expandByScalar(half);
+   const bounds=islandBounds([cloth.mesh]);
    const clothing=!pose.textileSurfaces&&pose.garmentSurface?garmentSurface(pose.garmentSurface):null;
    const nearby=body.some(shape=>shape.bounds.intersectsBox(bounds))||!!clothing?.bounds.intersectsBox(bounds);
-   const poseSig=Object.values(nearby?pose.joints??{}:{}).flat().map(n=>Math.round(n*1000)).join(',')+'|'+
-      JSON.stringify([state.objects||{},nearby&&pose.pads]);
-   const key=poseSig+'|'+(nearby?state.outfit:'');
-   if(signature!==key||advance.wake?.(cloth.mesh))resting=0; // keep awake across the next fixed step after a furniture move
-   const needs=cmd||cloth.grip||viewer||nearby&&(state.fitMotion||state.fabric)||resting<REST_STEPS;signature=key;
+   const poses={};for(const [k,item] of items){if(!softBed(k))continue;
+     const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
+   const shapes=collisionShapes(catalog,poses,{},items).concat(body);
+   if(clothing?.samples)shapes.push(clothing);
+   const worn=pose.textileSurfaces?.();
+   const coupling=!!worn?.meshes?.some(m=>sweptBounds(m).intersectsBox(bounds));
+   island.environment(bounds,shapes,describeCollider,[cloth.mesh.revision,cloth.material.name]);
+   const active=!!(cmd||held||cloth.grip||viewer||cloth.viewerGrip||
+     nearby&&(state.fitMotion||state.fabric)||coupling||advance.wake?.(cloth.mesh));
+   if(active){island.reset('active physical dependency');restoreSleep=null;}
+   if(restoreSleep){if(active||!island.restore(restoreSleep))cloth.retainedSleep=null;restoreSleep=null;}
+   const needs=active||!island.sleeping;
    if(lastClock!==null)carry+=clamp(wall-lastClock,0,CATCH_UP);
    else if(state.textiles)carry=H;
    lastClock=wall;
@@ -1179,10 +1196,6 @@ export function quiltController(pivot,catalog,items){
    if(!action&&cloth.grip&&!held){
      cloth.grip=null;gripHand=null;outcome='';
    }
-   const poses={};for(const [k,item] of items){if(!softBed(k))continue;
-     const p=item.pivot;poses[k]=[...p.position.toArray(),p.rotation.y];}
-   const shapes=collisionShapes(catalog,poses,{},items).concat(body);
-   if(clothing?.samples)shapes.push(clothing);
    const count=Math.floor(carry/H),simulated=count>0;
    let prior=read(previousPads?.[side])??fingers,batch=null;
    // Only predeclare intervals whose complete contact inputs are already
@@ -1213,7 +1226,7 @@ export function quiltController(pivot,catalog,items){
          cloth.grip.capacityN=2*cloth.material.response.staticFriction*180*indent;
        }
      }
-     if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
+     const sampleBefore=island.before([cloth.mesh]);
      try{
        if(batch&&(viewer||cloth.grip||cloth.viewerGrip)){batch.reject();batch=null;}
        if(batch){
@@ -1237,7 +1250,7 @@ export function quiltController(pivot,catalog,items){
        // Publish this failure without consuming a future grasp attempt.
        // A later accepted interval must establish its own contact.
        attempt=priorAttempt;outcome=priorOutcome;
-       resting=0;break;
+       island.reset('integration rejected');resting=0;break;
      }
      materialClock.acceptedSteps++;
      // Renderer and receiver run on the same host. Retain the completion
@@ -1261,8 +1274,13 @@ export function quiltController(pivot,catalog,items){
          attempt=true;
        }
      }
-     resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
-     if(cloth.rigReaction)checkpointSafe=false;
+     const reading=response(cloth);
+     island.observe(sampleBefore,[cloth.mesh],{dt:H,active:active||!!cloth.grip,
+       supported:cloth.contactNodes.size>0&&supportedIsland([cloth.mesh],[],[],()=>Object.keys(cloth.contacts))&&!cloth.selfReport?.uncertain&&!cloth.capsuleContact?.uncertain,
+       report:cloth.integration,kineticSpeed:Math.sqrt(2*reading.kineticJ/reading.massKg),
+       energy:{storedJ:reading.membraneJ+reading.bendingJ+reading.gravityJ,massKg:reading.massKg}});
+     resting=island.sleeping?REST_STEPS:0;
+     if(cloth.rigReaction){checkpointSafe=false;island.reset('coupled reaction');resting=0;}
      if(presentBoundary&&!final){
        apply(cloth.p);
        // Persist the complete accepted contacting room set, not an
@@ -1281,7 +1299,7 @@ export function quiltController(pivot,catalog,items){
    }
    if(simulated){
      apply(cloth.p);
-     const awake=!!viewer||!!cloth.grip||resting<REST_STEPS;
+     const awake=!!viewer||!!cloth.grip||!island.sleeping;
      const verdictChanged=lastPacket?.mechanics.accepted!==(cloth.integration.accepted!==false);
      if(authority&&(wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
@@ -1291,7 +1309,8 @@ export function quiltController(pivot,catalog,items){
  pending(){return changed?lastPacket:null;},
  acknowledge(seq){if(seq===lastPacket?.seq)changed=false;},
  read(){if(!changed||!lastPacket)return null;changed=false;return lastPacket;},
- awake(){return !cloth||!!cloth.grip||!!viewer||resting<REST_STEPS;},
+ awake(){return !cloth||!!cloth.grip||!!viewer||!island.sleeping;},
+ sleepStatus(){return {sleeping:island.sleeping,quietSeconds:island.elapsed,reason:island.reason,measurement:island.measurement??null};},
  state(){return cloth;}
  };
 }
