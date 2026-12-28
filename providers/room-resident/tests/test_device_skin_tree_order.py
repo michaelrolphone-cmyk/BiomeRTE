@@ -9,4 +9,4 @@ class SkinTreeOrder(unittest.TestCase):
             exe=Path(d)/"tree"
             subprocess.run(["c++","-O3","-ffp-contract=off","-std=c++17","benchmarks/native_skin_tree_order_fixture.cpp","-o",str(exe)],cwd=ROOT,check=True)
             out=subprocess.check_output([str(exe)],cwd=ROOT,text=True,timeout=120)
-            self.assertIn("Exact rank-equivalent skin trees: 100",out)
+            self.assertIn("Exact rank-equivalent skin trees: 200",out)

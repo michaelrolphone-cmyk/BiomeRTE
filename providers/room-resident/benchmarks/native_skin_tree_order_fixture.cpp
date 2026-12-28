@@ -23,7 +23,7 @@ int main(){
  for(U n:{1u,2u,3u,7u,16u,31u,65u,129u,513u,2047u}){
    std::vector<Vec> p(3*n),prev(3*n);std::vector<U> faces(3*n);std::vector<EdgeIds> edges(n);SkinTreeBuild fast,slow;
    for(U i=0;i<n;i++){edges[i]={i*3,i*3+1};for(U j=0;j<3;j++)faces[i*3+j]=i*3+j;}
-   for(U motion=0;motion<5;motion++){
+   for(U motion=0;motion<10;motion++){
      for(U i=0;i<n;i++)for(U j=0;j<3;j++){
        U k=i*3+j;
        // deliberately duplicated centres/ties, changing longest axis and
@@ -31,6 +31,17 @@ int main(){
        p[k]={double((i*17+motion*13)%23)/8+double(j)/32,
          double((i*7+motion*3)%11)/4,double((i*3+motion*5)%19)/16};
        prev[k]=p[k]+Vec{double((i+motion)%4)/32,-double((i+motion)%3)/64,0.0};
+       if(motion>=5){
+         // All exact centres on one or more axes, with different box widths.
+         // Axis ties must inherit the preceding stable sort, not original IDs.
+         const double width=double((i*5+motion)%17+1)/32;
+         double x=motion==5||motion==8?0.0:double(i%3);
+         double y=motion==6||motion==8?0.0:double(i%2);
+         double z=motion>=7?0.0:double(i%4);
+         if(motion==9)x=y=z=0.0;
+         p[k]={x+width,y+width,z+width};
+         prev[k]={x-width,y-width,z-width};
+       }
      }
      for(bool face:{false,true}){
        require(fast.build(p.data(),prev.data(),faces.data(),edges.data(),face,n),"Optimized ordering fault");
