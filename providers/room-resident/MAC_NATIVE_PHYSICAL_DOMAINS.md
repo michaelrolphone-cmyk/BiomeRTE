@@ -103,3 +103,49 @@ accept/reject/rollback with original same-domain physics.
 
 Monotone owner exact side2c7f0ea3bff5e62a867a8db929ab0f6c3bc16c96 is
 qualified but not yet activated, pending next coordinated safe release.
+
+## Matched full-resolution integration horizon experiment
+Exact enrolled current standing fit and pose, static same skin/hand input,
+same first accepted coarse state and full material-history transfer, actual
+native CPU endpoint on Mac. Both runs matched pre-refinement SHA
+6b0f1bd426445b5fe2c3ff0c1c10dcb2fb3ed4e202f41bb4f74adf9cdba9dc54,
+full position/previous/strain SHA
+f64bd93be305c0faf9875e79dffa7be77a47faac3cf7d98cd3833379b3f2e3b0,
+full numerical asset SHA
+537f5194c4b58fd69d19b027fd43a9e509788a36d47674401879e4eb3bcdb369.
+Both promoted all 42,096 triangles; no visual or physical fidelity
+changes, no forced hand contact. Private full/pre-refinement material
+checkpoints retained locally at the owner-authorized fixture. No media,
+geometry, or personal content published.
+
+| Actual metric | 1×1/30s | 8×1/240s |
+| --- | ---: | ---: |
+| Accepted physical time | .0333333s | .0333333s |
+| Accepted endpoints | 1 | 8 |
+| Renderer solve wall | 25.858s | 64.288s |
+| Native attempts / sweeps | 61 / 528 | 51 / 414 |
+| Actual substeps / retry / iteration retry | 18 / 16 / 27 | 26 / 7 / 18 |
+| Proposal RTT total | 23.158s | 29.083s |
+| Decode / adopt total | .548s / .447s | 13.664s / 7.532s |
+| Original endpoint checks total | .709s | 4.877s |
+| Final tops/bottom actual skin force | .0160/.0333N | .0441/.0751N |
+| Max signed body/fabric thickness witnesses | .248/.004 µm | .917/.494 µm |
+| Raw body/self/interarticle intersections | 0/0/0 | 0/0/0 |
+| External handle/capsule/unresolved work | 0/0/0J | 0/0/0J |
+| Native fallback/fault | 0/0 | 0/0 |
+
+Eight short complete wall endpoints: 11.617, 6.103, 6.566, 6.649,
+8.321, 6.661, 9.902, 8.469s. First cold then seven warm. The long
+branch accepted the larger interval via its original retry tree, but
+still 2.49× faster in complete wall time. Short reduces native numerical
+sweeps, not complete orchestration. Adaptive horizon is not justified as
+a blanket change. Histories and configurations differ: max component
+position difference top1.061mm/bottom6.833mm, previous1.065/10.828mm,
+strain .01972/.21245. These are real different time-discretization
+trajectories (not equivalence despite both accepted). The controlled
+static long25.858s also not the previous live183.135s moving/real-time
+body update; do not infer universal speedup. The next useful change is
+retain exact accepted device/browser state and avoid repeated full
+geometry decode/adopt/validation when the complete physical operation
+can safely remain colocated, without skipping necessary physical
+endpoint decisions.
