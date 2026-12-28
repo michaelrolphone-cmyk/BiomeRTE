@@ -201,3 +201,27 @@ For the currently qualified single-article stationary contact domain, the native
 Actual four accepted 1/960 s substeps under a real stationary support: endpoint/previous/history and energy bitwise identical to CPU and original per-candidate native path, force 0.0127079713 N (difference1.388e-17N), precise contact nodes and work receipt; output 9,840→3,488 bytes. Original static jersey rail convergence workload 21 of 22 qualified physical intervals: native frame19 executed one losing trial followed by two accepted child substeps, three total native trials/18 sweeps; max position4.858e-16m, history3.934e-16, force2.492e-15N, all original retry/substep/work counts equal. One positive-residual interval was correctly deferred to previous path, not credited. Actual current source report in native-outer-portable.json.
 
 Each immutable posed-body sweep is now shared across all independent/coupled physical contexts on the same device, with its own retained exact topology and binary64 endpoints/bounds. Only genuine matching source revision/ordering can reuse it. A different numeric update shares immutable topology without overwriting another context's body. Actual enrolled two accepted standing frames (36,512 physical/40,714 dense faces): six native physical trials, zero fault, independent original 7,690-face fine history error0 in each, body/self/between raw intersections0; total input118.66 MB vs202.63, second-frame input4.84 MB vs9.47. Device body uploads2 full+1 numeric and3 shared reuses instead of4 full+2 numeric. Mac portable native wall timing varied with concurrent qualification (no GPU speed claim). Exact receipts in enrolled-shared-skin-portable.json. Still open: moving actuator/native outer subtree, native outer moving skin and adaptive fine/coupled article clock, projected occupancy compatibility, fully signed enrolled surface and actual CUDA/Metal operational qualification. No deployment or rental.
+
+### Native outer moving capsule and driven attachment work
+
+The same adaptive outer controller now interpolates original swept capsule
+geometry and grip targets for each exact trial, using the original measured
+handle and kinematic-work accounting. Losing child branches restore all work
+counters as well as material state. The capsule broad phase retains the
+original 9 mm skin and 30 um sweep expansion. Static triangle geometry
+remains the outer compatibility domain; moving triangle skin still uses
+the qualified native per-trial route.
+
+Portable binary64 qualification through the actual stepCloth entry:
+four adjacent fixture suites passed. Native outer certified both initial
+moving hand sphere and segment frames (each six sweeps), matching exact
+touch node order and measured forces 34.072 uN and 58.893 uN; maximum
+position error 5.09e-21 m, work discrepancy 5.30e-23 J. Four later loaded
+or release capsule trials had positive original CPU local residual and
+were replayed by the established per-trial compatibility route, not
+reported as new outer successes. This conservative reattempt costs extra
+compute and is not a speed claim. A separate driven grip after mass
+change certified 15 uJ work, 1.480893 mN force and 0.493631 um slip;
+two deliberate stiff-grip rejections preserved exact full accepted state
+and reused deterministic rejection without repeating native outer work.
+GPU hardware execution of these new bytes is not yet qualified.

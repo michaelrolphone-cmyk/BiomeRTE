@@ -1039,29 +1039,30 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    energy=best.end;return true;
  }
  // The native worker now owns the complete adaptive work tree for
- // a single article with stationary declarative contacts/fixed goals.
- // No tentative geometry crosses the worker boundary. Moving bodies,
+ // a single article with declarative contacts and driven handles.
+ // No tentative geometry crosses the worker boundary. Moving triangle skins,
  // dense reconstruction and independent component tracing retain the
  // original per-trial path until their native outer custody is qualified.
  let nativeOuter=false;
- if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!track&&!reconstruct&&!captured.length&&!driven.length&&!meshes[0].requireClearance){
+ if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!track&&!reconstruct&&!captured.length&&!meshes[0].requireClearance){
    const m=meshes[0],skin=physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null;
    const colliders=intervalBoxes(m,shapes,elastic,dt,gravity,true);
    const stationary=(!physicalContact||skin&&skin.body.p.every((v,i)=>v.equals(skin.body.prev[i])))&&
-     colliders&&!colliders.unsupported&&colliders.capsules.every(c=>c.row.slice(0,6).every((v,i)=>v===c.row[6+i]));
+     colliders&&!colliders.unsupported;
    if(stationary){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
      const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
      if(candidate){
+       for(const link of driven)link.h.goal.copy(link.source.goal);
        applyDeviceInterval(m,elastic,candidate.finalDt,candidate.candidate);
-       const actual=total(),gain=actual-initialEnergy,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)));
+       const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
        if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance){
          m.contacts=candidate.contacts;if(m.contactNodes)m.contactNodes=candidate.nodes;
          m.contactEstimate.forceN=candidate.force;energy=actual;nativeOuter=true;
-         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps'])report[k]=candidate.report[k];
+         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
          Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
-       }else{restore(shells[0],'outer');variationalDevice.settle(false);energy=initialEnergy;}
+       }else{restore(shells[0],'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
      }
    }
  }

@@ -69,6 +69,7 @@ function run(backend){
  const s=constraints(m);s.inv=s.inv.map(v=>v*.5);
  const h=grip(.0001);
  const loaded=step([h]),measured=state(m);
+ if(backend)assert.ok(loaded.nativeOuter&&loaded.handleWorkJ>0,"Driven grip not certified natively");
  const order=exportContactOrder(m);
  order.triangles.reverse();order.edges.reverse();
  importContactOrder(m,constraints,order);
@@ -91,4 +92,4 @@ const {stats}=dev;
 assert.equal(stats.faults,0);assert.equal(stats[native==='cuda'?'portableIntervals':'deviceIntervals'],0);
 assert.equal(stats.uploads,3);assert.equal(stats[counter],4);
 console.log(JSON.stringify({scope:'two rejected stiff grips, release, changed inverse mass and ordered contact restore',
-  unresolvedJ:portable.failures.map(e=>e.unresolvedJ),acceptedSeconds:4*dt,forceN:portable.forceN,slipM:portable.slipM,stats}));
+  unresolvedJ:portable.failures.map(e=>e.unresolvedJ),acceptedSeconds:4*dt,drivenProof:portable.loaded.nativeOuter,drivenWorkJ:portable.loaded.handleWorkJ,forceN:portable.forceN,slipM:portable.slipM,stats}));

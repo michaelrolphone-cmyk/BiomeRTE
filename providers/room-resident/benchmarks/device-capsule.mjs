@@ -39,7 +39,7 @@ function run(device,kind){
      p:m.p.flatMap(p=>p.toArray()),prev:m.prev.flatMap(p=>p.toArray()),history:[...m.relaxedStrain],energy:shellEnergy(constraints(m),dt),h:h&&{force:h.forceEstimateN,slip:h.slipM}};
    if(device){
      const key=device.stats.device==='cuda'?'deviceIntervals':'portableIntervals';
-     dispatch.push({native:device.stats[key]-before[key],fallback:device.stats.fallbacks-before.fallbacks,rollbacks:device.stats.rollbacks-before.rollbacks});
+     dispatch.push({native:device.stats[key]-before[key],fallback:device.stats.fallbacks-before.fallbacks,rollbacks:device.stats.rollbacks-before.rollbacks,outer:r.nativeOuter??null});
      assert.equal(device.stats.faults-before.faults,0);
    }
    snap.push(row);
@@ -63,7 +63,7 @@ for(const kind of ['sphere','segment']){
    for(const k of Object.keys(x.energy))compare(k,x.energy[k],y.energy[k]);
    if(x.h)for(const k of Object.keys(x.h))compare('grip'+k,x.h[k],y.h[k],1e-10);
  }
- if(native){assert.equal(native.dispatch[0].native,1);assert.ok(native.dispatch.every(r=>r.fallback===0),JSON.stringify(native.dispatch));}
+ if(native){assert.equal(native.dispatch[0].native,1);assert.ok(native.dispatch[0].outer,"Moving capsule did not use certified native outer");assert.ok(native.dispatch.every(r=>r.fallback===0),JSON.stringify(native.dispatch));}
  results.push({kind,error,dispatch:native?.dispatch,control:cpu.snap.map(x=>({work:x.r.workBoundJ,signedWork:x.r.capsuleWorkJ,force:x.force,nodes:x.nodes,substeps:x.r.substeps,unresolvedJ:x.r.unresolvedJ,grip:x.h}))});
 }
 setVariationalDevice(null);console.log(JSON.stringify({scope:'Actual native swept capsule, bounded grip, release via stepCloth',device:backend?.stats,results}));

@@ -460,17 +460,36 @@ HD static void projectLinks(Scene s,Attachment* links,U count,SampleTable t){
    link.lambda=next;
  }
 }
+HD static double attachmentPotential(Scene s,const Attachment& link,SampleTable t){
+ double distance=sqrt((endpoint(s,link,0,t)-endpoint(s,link,1,t)).sq());
+ double x=maxd(0,distance-link.slack),elastic=mind(x,link.capacity/link.stiffness);
+ return link.stiffness*elastic*(x-.5*elastic);
+}
 HD static double linkPotential(Scene s,const Attachment* links,U count,SampleTable t){
  double total=0;
- for(U i=0;i<count;i++){
-   const auto& link=links[i];double distance=sqrt((endpoint(s,link,0,t)-endpoint(s,link,1,t)).sq());
-   double x=maxd(0,distance-link.slack),elastic=mind(x,link.capacity/link.stiffness);
-   total+=link.stiffness*elastic*(x-.5*elastic);
- }
+ for(U i=0;i<count;i++)total+=attachmentPotential(s,links[i],t);
  return total;
+}
+struct DrivenInput {U index,reserved;Vec origin,goal;};
+struct DrivenWork {double positive,signedWork;};
+static_assert(sizeof(DrivenInput)==56);
+HD static DrivenWork updateDriven(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to){
+ DrivenWork d{};
+ for(U i=0;i<n;i++){
+   auto r=rows[i];auto& link=links[r.index];
+   link.goal=r.origin+(r.goal-r.origin)*from;
+   double before=attachmentPotential(s,link,t);
+   link.goal=r.origin+(r.goal-r.origin)*to;
+   double work=attachmentPotential(s,link,t)-before;
+   d.positive+=maxd(0,work);d.signedWork+=work;
+ }
+ return d;
 }
 #ifdef __CUDACC__
 __global__ void kLinkPotential(Scene s,const Attachment* links,U n,SampleTable t,double* out){*out=linkPotential(s,links,n,t);}
+__global__ void kDriven(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to,DrivenWork* result){
+ *result=updateDriven(s,links,rows,n,t,from,to);
+}
 #endif
 // Exact box() local coordinates, first entry face and projection order
 // from room_fabric.js. Projection occurs after self-contact, before floor.
@@ -689,8 +708,8 @@ struct Worker {
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
  Buffer<Attachment> links,initialLinks;Buffer<Support> support;
- Buffer<double> linkPotentialValue;
- Buffer<CapsuleInput> capsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
+ Buffer<double> linkPotentialValue;Buffer<DrivenInput> drivenInputs;Buffer<DrivenWork> drivenResult;
+ Buffer<CapsuleInput> capsules,outerCapsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
  U capsuleGroups=0;bool capsuleProtocol=false;
  void prepareCapsules(){
    auto sizes=readArray<U>(2);
@@ -708,6 +727,15 @@ struct Worker {
    if(capsuleRanks.n)check(cudaMemsetAsync(capsuleRanks.data,255,capsuleRanks.n*sizeof(U),stream));check(cudaMemsetAsync(capsuleStats.data,0,sizeof(KinematicStats),stream));
 #else
    std::fill_n(capsuleRanks.data,capsuleRanks.n,UINT32_MAX);*capsuleStats.data=KinematicStats{};
+#endif
+ }
+ void beginOuterCapsules(){if(capsuleProtocol){if(outerCapsules.n!=capsules.n)outerCapsules.allocate(capsules.n);outerCapsules.copy(capsules);}}
+ void updateOuterCapsules(double from,double to){
+   if(!capsuleProtocol||!capsules.n)return;
+#ifdef __CUDACC__
+   kCapsuleInterval<<<(capsules.n+127)/128,128,0,stream>>>(outerCapsules.data,capsules.data,U(capsules.n),from,to);
+#else
+   for(U i=0;i<capsules.n;i++)capsules.data[i]=capsuleInterval(outerCapsules.data[i],from,to);
 #endif
  }
  void solveCapsules(double dt){
@@ -923,6 +951,27 @@ struct Worker {
    std::fill_n(support.data,init.n,Support{});
    if(capsuleProtocol){std::fill_n(capsuleRanks.data,capsuleRanks.n,UINT32_MAX);*capsuleStats.data=KinematicStats{};}
    if(skinProtocol){std::fill_n(skinRanks.data,skinRanks.n,UINT32_MAX);*skinStats.data=KinematicStats{};}
+#endif
+ }
+ void prepareDriven(){
+   U count=readArray<U>(1)[0];require(count<=links.n,"Invalid driven attachments");
+   auto rows=readArray<DrivenInput>(count);
+   std::vector<Attachment> source(links.n);initialLinks.download(source.data());
+   std::vector<bool> seen(links.n);
+   for(auto r:rows){require(r.index<links.n&&!seen[r.index]&&!source[r.index].second,"Invalid driven index");seen[r.index]=true;
+     for(Vec v:{r.origin,r.goal})require(isFinite(v.x)&&isFinite(v.y)&&isFinite(v.z),"Invalid driven target");
+   }
+   if(drivenInputs.n!=count)drivenInputs.allocate(count);drivenInputs.upload(rows.data());
+ }
+ DrivenWork moveDriven(double from,double to){
+   if(!drivenInputs.n)return {};
+   Scene s{};s.p=acceptedP.data;s.inv=inv.data;
+#ifdef __CUDACC__
+   if(!drivenResult.n)drivenResult.allocate(1);
+   kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
+   DrivenWork result{};drivenResult.download(&result);return result;
+#else
+   return updateDriven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to);
 #endif
  }
  double storedLinkPotential(double dt){

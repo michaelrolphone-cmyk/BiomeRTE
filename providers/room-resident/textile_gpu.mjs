@@ -470,7 +470,7 @@ export async function variationalDevice(env=process.env){
    const start=performance.now();
    try{
      if(!alignSingle(m,s,dt,start))return null;
-     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,boxes,capsules,links.map(({a,b,h})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN])]);
+     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,boxes,capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      if(active.outerRejected?.signature===signature&&active.outerRejected.revision===skin?.revision&&matchesPending(active.outerRejected.state)){
        stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
      }
@@ -478,11 +478,18 @@ export async function variationalDevice(env=process.env){
      skin=prepareSkin(skin,active);prepareFine(null,active,0);
      send(command(286,{n:depth,f:maxDepth,h:+prefer,dt,previousDt:initialEnergy}));
      send(intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin));
-     const summary=receive(64),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const driven=links.flatMap((link,i)=>link.source?[{i,source:link.source}]:[]);
+     const targets=Buffer.alloc(4+56*driven.length);targets.writeUInt32LE(driven.length);
+     for(const [j,{i,source}] of driven.entries()){
+       const at=4+56*j;targets.writeUInt32LE(i,at);
+       [...source.origin.toArray(),...source.goal.toArray()].forEach((v,k)=>targets.writeDoubleLE(v,at+8+8*k));
+     }
+     send(targets);
+     const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>2)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
-       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0};
-     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs].every(Number.isFinite))throw Error('Nonfinite native outer report');
+       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
+     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){

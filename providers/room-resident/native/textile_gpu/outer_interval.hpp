@@ -1,13 +1,13 @@
 // The existing adaptive work policy, executed on the native worker.
 // Its first admitted domain is a single article with fully declarative
-// stationary contacts and fixed attachment targets. Only actual accepted
+// mesh contacts, moving capsules and driven attachment targets. Only actual accepted
 // observations/final geometry cross the caller boundary. A positive
 // unresolved work residual is NOT a successful native outer proposal.
 struct NativeOuterReceipt {
  U magic,accepted,substeps,retries,iterationRetries,maxSweeps,trials,sweeps;
- double end,netResidual,tolerance,kernelMs;
+ double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;
 };
-static_assert(sizeof(NativeOuterReceipt)==64);
+static_assert(sizeof(NativeOuterReceipt)==88);
 struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
 struct OuterMemory {};
@@ -19,19 +19,20 @@ struct NativeOuter {
  U maxDepth=7;bool prefer=false;
  Reply last{};
  constexpr static U original=UINT32_MAX;
- struct Trial {Reply reply{};double gain=INFINITY,end=INFINITY;U passes=0;};
+ struct Trial {Reply reply{};double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
  NativeOuter(Worker& worker):w(worker){}
  void restore(U token){if(w.pending)w.pending=false;w.restoreOuter(token);}
  void save(U token){if(!w.saveOuter(token))throw OuterMemory{};}
  static Header embedded(){Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
- Trial trial(double seconds,U passes,double start){
+ Trial trial(double seconds,U passes,double start,double from,double to){
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(!r.h&&!w.links.n&&w.onContinuousFloor())?1:0;
-   w.resetIntervalConstraints();Reply x=w.stepPrepared(r);report.trials++;report.sweeps+=passes;report.kernelMs+=x.deviceMs;
+   w.resetIntervalConstraints();w.updateOuterCapsules(from,to);DrivenWork d=w.moveDriven(from,to);Reply x=w.stepPrepared(r);report.trials++;report.sweeps+=passes;report.kernelMs+=x.deviceMs;
    if(x.status||!w.pending)return {x,INFINITY,INFINITY,passes};
-   double end=x.energy+w.storedLinkPotential(seconds),gain=end-start;
+   KinematicStats c{};if(w.capsuleProtocol)w.capsuleStats.download(&c);
+   double end=x.energy+w.storedLinkPotential(seconds),gain=end-start-(d.positive+c.work);
    if(!isFinite(end)||!isFinite(gain))return {x,INFINITY,INFINITY,passes};
-   return {x,gain,end,passes};
+   return {x,gain,end,passes,d.positive+c.work,c.signedWork,d.signedWork};
  }
  OuterObservation contacts(double from,double to){
    OuterObservation out{from,to,0,{}};U n=w.init.n;
@@ -45,7 +46,7 @@ struct NativeOuter {
      if(support[i].force){require(isFinite(support[i].force)&&support[i].force>0,"Nonfinite outer floor reaction");out.force+=support[i].force;out.hits.push_back({1,0,i,0});}
    }
    if(w.capsuleProtocol){
-     KinematicStats r{};w.capsuleStats.download(&r);require(isFinite(r.force)&&r.force>=0&&r.work==0&&r.signedWork==0,"Nonstationary capsule in static outer interval");out.force+=r.force;
+     KinematicStats r{};w.capsuleStats.download(&r);require(isFinite(r.force)&&r.force>=0&&isFinite(r.work)&&r.work>=0&&isFinite(r.signedWork),"Invalid capsule work in outer interval");out.force+=r.force;
      std::vector<U> rank(w.capsuleRanks.n);w.capsuleRanks.download(rank.data());
      for(U j=0;j<w.capsuleGroups;j++){
        std::vector<OuterHit> hits;for(U i=0;i<n;i++)if(rank[size_t(j)*n+i]!=UINT32_MAX)hits.push_back({2,j,i,rank[size_t(j)*n+i]});
@@ -65,30 +66,31 @@ struct NativeOuter {
    double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
    const size_t historyStart=observations.size();U token=level+1;save(token);
    auto rewind=[&](){restore(token);energy=start;observations.resize(historyStart);};
-   Trial best=trial(dt,h.passes,start),extra;bool haveExtra=false;
+   Trial best=trial(dt,h.passes,start,from,to),extra;bool haveExtra=false;
    if(prefer&&best.gain>tolerance&&level<maxDepth){
-     rewind();report.iterationRetries++;extra=trial(dt,2*h.passes,start);haveExtra=true;
+     rewind();report.iterationRetries++;extra=trial(dt,2*h.passes,start,from,to);haveExtra=true;
      if(extra.gain<=tolerance)best=extra;
    }
-   U substeps=report.substeps,maxSweeps=report.maxSweeps;double saved=unresolved;
-   if(best.gain>tolerance&&(level<maxDepth||best.gain>fabs(start))){
+   U substeps=report.substeps,maxSweeps=report.maxSweeps;double saved=unresolved,priorWork=report.workBound,priorCapsule=report.capsuleWork,priorHandle=report.handleWork;
+   if(best.gain>tolerance&&(level<maxDepth||best.gain>fabs(start)+best.work)){
      rewind();double middle=(from+to)/2;
      if(level<maxDepth)report.retries++;
      if(level<maxDepth&&interval(from,middle,level+1)&&unresolved-saved<=best.gain&&
        interval(middle,to,level+1)&&unresolved-saved<=best.gain)return true;
      if(haveExtra&&extra.gain<best.gain)best=extra;
      for(U factor=haveExtra?4:2;factor<=4;factor*=2){
-       rewind();report.iterationRetries++;Trial candidate=trial(dt,factor*h.passes,start);
+       rewind();report.iterationRetries++;Trial candidate=trial(dt,factor*h.passes,start,from,to);
        bool chosen=candidate.gain<best.gain;if(chosen)best=candidate;
        if(best.gain<=tolerance||factor==4){
          // The current candidate must be the exact selected trial, not a
          // different state with a coincident scalar residual.
-         if(!chosen&&isFinite(best.gain)){rewind();best=trial(dt,best.passes,start);}
+         if(!chosen&&isFinite(best.gain)){rewind();best=trial(dt,best.passes,start,from,to);}
          break;
        }
      }
    }
    if(!isFinite(best.gain)||!w.pending){rewind();return false;}
+   report.workBound=priorWork+best.work;report.capsuleWork=priorCapsule+best.capsuleWork;report.handleWork=priorHandle+best.handleWork;
    unresolved=saved+maxd(0,best.gain);report.substeps=substeps+1;
    report.maxSweeps=std::max(maxSweeps,best.passes);
    observations.push_back(contacts(from,to));energy=best.end;last=best.reply;w.commit();
@@ -97,9 +99,9 @@ struct NativeOuter {
  void run(Header cmd){
    require(w.ready&&!w.pending&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
    h=embedded();require(w.isIntegrated(h)&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/4,"Invalid native outer material interval");
-   // Host admits only stationary declarative bodies and fixed handles.
-   // Independently verify the actual native work stays zero on acceptance.
-   w.prepareConstraints(h);w.fine.active=false;w.outerAdmission=true;
+   // Stationary triangle skins and rigid bodies retain their original geometry;
+   // moving capsules and attachment targets are interpolated per actual trial.
+   w.prepareConstraints(h);w.beginOuterCapsules();w.prepareDriven();w.fine.active=false;w.outerAdmission=true;
    fullDt=h.dt;initial=energy=cmd.previousDt;maxDepth=cmd.f;prefer=cmd.h!=0;
    bool saved=w.saveOuter(original),valid=saved,memory=!saved;
    try{
@@ -107,8 +109,8 @@ struct NativeOuter {
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
      }
    }catch(const OuterMemory&){valid=false;memory=true;}
-   report.end=energy;report.netResidual=energy-initial;
-   report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)));
+   report.end=energy;report.netResidual=energy-initial-report.workBound;
+   report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)+fabs(report.workBound)));
    // The caller's established compatibility path handles any positive
    // unresolved local work, unsupported recovery or uncertain proposal.
    valid=valid&&unresolved==0&&isFinite(energy)&&report.netResidual<=report.tolerance&&

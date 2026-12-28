@@ -12,6 +12,21 @@ HD static bool exactly(Vec a,Vec b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}
 HD static Bounds sweptBox(Vec a,Vec b,double r){
  return {{mind(a.x,b.x)-r,mind(a.y,b.y)-r,mind(a.z,b.z)-r},{maxd(a.x,b.x)+r,maxd(a.y,b.y)+r,maxd(a.z,b.z)+r}};
 }
+// Exact original room capsule interpolation, including its swept broad phase.
+HD static CapsuleInput capsuleInterval(CapsuleInput c,double from,double to){
+ if((from==0&&to==1)||(exactly(c.a,c.oldA)&&exactly(c.b,c.oldB)))return c;
+ Vec a=c.a,b=c.b,oa=c.oldA,ob=c.oldB;
+ c.a=oa+(a-oa)*to;c.b=ob+(b-ob)*to;
+ c.oldA=oa+(a-oa)*from;c.oldB=ob+(b-ob)*from;
+ const double r=(c.radius+.009)+.00003;
+ c.bounds=joinBounds(sweptBox(c.a,c.oldA,r),sweptBox(c.b,c.oldB,r));
+ return c;
+}
+#ifdef __CUDACC__
+__global__ void kCapsuleInterval(const CapsuleInput* originals,CapsuleInput* current,U n,double from,double to){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)current[i]=capsuleInterval(originals[i],from,to);
+}
+#endif
 HD static Bounds primitiveBounds(CapsuleScene s,const U* ids,U n){
  Bounds b=s.points[ids[0]];for(U j=1;j<n;j++)b=joinBounds(b,s.points[ids[j]]);return b;
 }
