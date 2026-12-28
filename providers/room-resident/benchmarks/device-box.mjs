@@ -53,8 +53,8 @@ function run(backend,kind){
      const delta=k=>backend.stats[k]-before[k];
      assert.equal(delta('faults'),0);
      assert.equal(delta('fallbacks'),+expectedFallback,kind+' fallback');
-     assert.equal(delta('portableIntervals'),+!expectedFallback,kind+' portable acceptance');
-     attempts.push({portable:delta('portableIntervals'),cpu:delta('fallbacks')});
+     assert.equal(delta(backend.stats.device==='cuda'?'deviceIntervals':'portableIntervals'),+!expectedFallback,kind+' native acceptance');
+     attempts.push({cuda:delta('deviceIntervals'),portable:delta('portableIntervals'),cpu:delta('fallbacks')});
    }
    snapshots.push(row);return row;
  }
@@ -69,7 +69,10 @@ function run(backend,kind){
  return {snapshots,attempts};
 }
 const device=process.argv.includes('--reference')?null:await variationalDevice();
-if(!process.argv.includes('--reference'))assert.equal(device?.stats.device,'portable');
+if(!process.argv.includes('--reference')){
+ assert.ok(['portable','cuda'].includes(process.env.TEXTILE_GPU_DEVICE));
+ assert.equal(device?.stats.device,process.env.TEXTILE_GPU_DEVICE);
+}
 const cases=[];
 for(const kind of ['top','side','custom']){
  const cpu=run(null,kind),other=device&&run(device,kind);
@@ -99,4 +102,4 @@ for(const kind of ['top','side','custom']){
 }
 setVariationalDevice(null);
 console.log(JSON.stringify({scope:'Rotated box top, swept side, friction, release and custom fallback',yaw,dt,
-  mode:device?'portable':'JS control only',stats:device?.stats,cases}));
+  mode:device?.stats.device??'JS control only',stats:device?.stats,cases}));

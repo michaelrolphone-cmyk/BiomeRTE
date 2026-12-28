@@ -110,9 +110,15 @@ HD static void evaluateFace(Scene s,U i,bool gradient){
  if(!frame(t,s.p,r)){r.energy=INFINITY;for(U j=0;j<3;j++){r.first[j]={};r.second[j]={};r.diag[j]=0;}return;}
  double stress[3],d[3],energy=response(mat,r.e,s.q+3*i,stress,d);
  double rate=mat.viscosity/s.dt,viscous=0,scale=s.dt*s.dt;
+ if(!gradient){
+   // localImplicitObjective accumulates nine individual products.
+   // Factoring the sum as in the derivative path shifts the Armijo test.
+   for(U a=0;a<3;a++)for(U b=0;b<3;b++)
+     viscous+=(r.e[a]-r.start[a])*mat.C[3*a+b]*(r.e[b]-r.start[b]);
+   r.energy=t.area*(energy+.5*mat.viscosity/s.dt*viscous);return;
+ }
  for(U a=0;a<3;a++){double f=0;for(U b=0;b<3;b++)f+=mat.C[3*a+b]*(r.e[b]-r.start[b]);viscous+=(r.e[a]-r.start[a])*f;stress[a]+=rate*f;d[a]+=rate*mat.C[3*a+a];}
- r.energy=t.area*(energy+.5*rate*viscous);
- if(!gradient)return;
+ r.energy=(t.area*scale)*(energy+.5*rate*viscous);
  double area=t.area*scale,a=stress[0]*r.iu,b=stress[1]*r.iv,c=stress[2],uu=r.Uv.sq(),vv=r.W.sq(),uv=r.Uv.dot(r.W);
  for(U j=0;j<3;j++){
    double x=t.u[j],y=t.v[j];
@@ -124,7 +130,7 @@ HD static void evaluateHinge(Scene s,U i,bool gradient){
  const Hinge&h=s.hinges[i];HingeWork&r=s.hw[i];
  if(!hingeFrame(h,s.p,r)){r.energy=INFINITY;for(U j=0;j<4;j++){r.grad[j]={};r.diag[j]=0;}return;}
  double rate=s.hingeViscosity/s.dt,x=wrap(r.theta-h.rest),y=wrap(r.theta-r.start),k=s.dt*s.dt*h.k;
- r.energy=.5*h.k*(x*x+rate*y*y);
+ r.energy=.5*(gradient?k:h.k)*(x*x+rate*y*y);
  if(gradient)for(U j=0;j<4;j++){Vec g=r.grad[j];r.diag[j]=k*(1+rate)*g.sq();r.grad[j]=g*(k*(x+rate*y));}
 }
 HD static void predict(Scene s,U i){
@@ -153,12 +159,12 @@ HD static void startSearch(Control& c,double energy,double slope){
 }
 #ifndef __CUDACC__
 static void beginLine(Scene s){
- Control&c=*s.control;double scale=s.dt*s.dt,energy=0,slope=0;
+ Control&c=*s.control;double energy=0,slope=0;
  // Same deterministic binary64 reduction order as the JS objective.
  // Parallel terms, serial reduction on the device, no host sync/readback.
  for(U i=0;i<s.n;i++){energy+=s.nodeEnergy[i];slope+=s.nodeDiag[i];}
- for(U i=0;i<s.f;i++)energy+=s.fw[i].energy*scale;
- for(U i=0;i<s.h;i++)energy+=s.hw[i].energy*scale;
+ for(U i=0;i<s.f;i++)energy+=s.fw[i].energy;
+ for(U i=0;i<s.h;i++)energy+=s.hw[i].energy;
  startSearch(c,energy,slope);
 }
 #endif
@@ -193,10 +199,19 @@ HD static void history(Scene s,U i){
 }
 #ifndef __CUDACC__
 static void finalEnergy(Scene s){
- Control&c=*s.control;double e=0,tension=0;
- for(U i=0;i<s.f;i++){e+=s.fw[i].energy;tension=maxd(tension,maxd(s.fw[i].e[0],s.fw[i].e[1]));}
- for(U i=0;i<s.h;i++){HingeWork&r=s.hw[i];if(hingeFrame(s.hinges[i],s.p,r)){double x=wrap(r.theta-s.hinges[i].rest);e+=.5*s.hinges[i].k*x*x;}else e=INFINITY;}
- for(U i=0;i<s.n;i++)if(s.inv[i])e+=.5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt)+s.gravity*s.p[i].y/s.inv[i];
+ Control&c=*s.control;double membrane=0,bending=0,kinetic=0,gravity=0,tension=0;
+ for(U i=0;i<s.f;i++){membrane+=s.fw[i].energy;tension=maxd(tension,maxd(s.fw[i].e[0],s.fw[i].e[1]));}
+ for(U i=0;i<s.h;i++){
+   HingeWork&r=s.hw[i];
+   if(!hingeFrame(s.hinges[i],s.p,r)){c.failure=1;return;}
+   double x=wrap(r.theta-s.hinges[i].rest);
+   bending+=.5*s.hinges[i].k*(x*x);
+ }
+ for(U i=0;i<s.n;i++)if(s.inv[i]){
+   kinetic+=.5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt);
+   gravity+=9.81*s.p[i].y/s.inv[i];
+ }
+ double e=membrane+bending+kinetic+gravity*s.gravity/9.81;
  c.newEnergy=e;c.tension=tension;if(!isFinite(e))c.failure=1;
 }
 #endif
@@ -216,12 +231,12 @@ PER(kHistory,f,history(s,i))
 // face/hinge records and calculate per-node contributions. Only addition
 // stays serial, over hot shared memory, in precisely the reference order.
 // A tree reduction would change Armijo decisions near equilibrium.
-enum class Term { Inertia, Slope, FaceCost, HingeCost, Trial, FinalNode, Tension };
+enum class Term { Inertia, Slope, FaceCost, HingeCost, Trial, Kinetic, Gravity, Tension };
 __device__ double* energyTile(){
  __shared__ double tile[1024];
  return tile;
 }
-template<Term term> __device__ double orderedTerms(Scene s,U count,double start,double scale=1){
+template<Term term> __device__ double orderedTerms(Scene s,U count,double start){
  constexpr U tileSize=1024;
  double* tile=energyTile();
  for(U offset=0;offset<count;){
@@ -230,11 +245,12 @@ template<Term term> __device__ double orderedTerms(Scene s,U count,double start,
      U i=offset+j;double value;
      if constexpr(term==Term::Inertia)value=s.nodeEnergy[i];
      if constexpr(term==Term::Slope)value=s.nodeDiag[i];
-     if constexpr(term==Term::FaceCost)value=s.fw[i].energy*scale;
-     if constexpr(term==Term::HingeCost)value=s.hw[i].energy*scale;
+     if constexpr(term==Term::FaceCost)value=s.fw[i].energy;
+     if constexpr(term==Term::HingeCost)value=s.hw[i].energy;
      if constexpr(term==Term::Trial)value=s.inv[i]?.5*(s.p[i]-s.predicted[i]).sq()/s.inv[i]:0;
-     if constexpr(term==Term::FinalNode)value=s.inv[i]?
-       .5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt)+s.gravity*s.p[i].y/s.inv[i]:0;
+     if constexpr(term==Term::Kinetic)value=s.inv[i]?
+       .5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt):0;
+     if constexpr(term==Term::Gravity)value=s.inv[i]?9.81*s.p[i].y/s.inv[i]:0;
      if constexpr(term==Term::Tension)value=maxd(s.fw[i].e[0],s.fw[i].e[1]);
      tile[j]=value;
    }
@@ -252,11 +268,10 @@ template<Term term> __device__ double orderedTerms(Scene s,U count,double start,
  return start;
 }
 __device__ void startBlock(Scene s){
- double scale=s.dt*s.dt;
  double e=orderedTerms<Term::Inertia>(s,s.n,0);
  double slope=orderedTerms<Term::Slope>(s,s.n,0);
- e=orderedTerms<Term::FaceCost>(s,s.f,e,scale);
- e=orderedTerms<Term::HingeCost>(s,s.h,e,scale);
+ e=orderedTerms<Term::FaceCost>(s,s.f,e);
+ e=orderedTerms<Term::HingeCost>(s,s.h,e);
  if(!threadIdx.x)startSearch(*s.control,e,slope);
 }
 __device__ void acceptBlock(Scene s){
@@ -273,15 +288,16 @@ __global__ void kFinalHinges(Scene s){
  HingeWork&r=s.hw[i];r.energy=INFINITY;
  if(hingeFrame(s.hinges[i],s.p,r)){
    const double x=wrap(r.theta-s.hinges[i].rest);
-   r.energy=.5*s.hinges[i].k*x*x;
+   r.energy=.5*s.hinges[i].k*(x*x);
  }
 }
 __global__ void kFinal(Scene s){
  if(s.control->failure)return;
  double e=orderedTerms<Term::FaceCost>(s,s.f,0);
  double tension=orderedTerms<Term::Tension>(s,s.f,0);
- e=orderedTerms<Term::HingeCost>(s,s.h,e);
- e=orderedTerms<Term::FinalNode>(s,s.n,e);
+ e+=orderedTerms<Term::HingeCost>(s,s.h,0);
+ e+=orderedTerms<Term::Kinetic>(s,s.n,0);
+ e+=orderedTerms<Term::Gravity>(s,s.n,0)*s.gravity/9.81;
  if(!threadIdx.x){
    s.control->newEnergy=e;s.control->tension=tension;
    if(!isFinite(e))s.control->failure=1;
@@ -293,10 +309,18 @@ __global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x
  else if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
 }
 __global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
-__global__ void kCountPairs(ContactScene c,ContactWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<w.queries)w.counts[i]=queryPairs(c,i,nullptr);}
-__global__ void kPrefix(ContactWorkspace w){prefix(w);}
-__global__ void kEmitPairs(ContactScene c,ContactWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(!w.plan->overflow&&i<w.queries)queryPairs(c,i,w.pairs+w.offsets[i]);}
-__global__ void kLayers(ContactScene c,ContactWorkspace w){dependencyLayers(c,w);}
+__global__ void kCountPairs(ContactScene c,ContactWorkspace w){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(i>=w.queries)return;
+ bool potential=false;w.counts[i]=queryPairs(c,i,nullptr,&potential);
+ if(potential)atomicExch(&w.plan->potential,1u);
+}
+__global__ void kPrefix(ContactWorkspace w){if(w.plan->potential)prefix(w);}
+__global__ void kEmitPairs(ContactScene c,ContactWorkspace w){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(w.plan->count&&i<w.queries)queryPairs(c,i,w.pairs+w.offsets[i]);
+}
+__global__ void kLayers(ContactScene c,ContactWorkspace w){if(w.plan->count)dependencyLayers(c,w);}
 __global__ void kApplyLayers(ContactScene c,ContactWorkspace w){
  auto grid=cooperative_groups::this_grid();U rank=grid.thread_rank(),size=grid.size();
  if(w.plan->overflow){if(!rank)orderedSelf(c);return;}
@@ -614,6 +638,7 @@ struct Worker {
    kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
    for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    if(capacity&&cooperativeBlocks>0){
+     check(cudaMemsetAsync(w.plan,0,sizeof(ContactPlan),stream));
      kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kPrefix<<<1,1,0,stream>>>(w);kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kLayers<<<1,1,0,stream>>>(c,w);
      void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
    }else kOrderedSelf<<<1,1,0,stream>>>(c);
@@ -624,7 +649,10 @@ struct Worker {
    for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
    for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
    if(capacity){
-     for(U i=0;i<w.queries;i++)w.counts[i]=queryPairs(c,i,nullptr);prefix(w);
+     bool potential=false;
+     for(U i=0;i<w.queries;i++)w.counts[i]=queryPairs(c,i,nullptr,&potential);
+     if(!potential)return;
+     prefix(w);
      if(w.plan->overflow)orderedSelf(c);else{
        for(U i=0;i<w.queries;i++)queryPairs(c,i,w.pairs+w.offsets[i]);dependencyLayers(c,w);
        for(U level=1;level<=w.plan->levels;level++)for(U i=w.levelOffsets[level];i<w.levelOffsets[level+1];i++)applyOneContact(c,w,w.levelOrder[i]);

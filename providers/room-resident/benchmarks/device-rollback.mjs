@@ -26,7 +26,9 @@ function sample(n){
  return m;
 }
 const dev=await variationalDevice();
-assert.equal(dev?.stats.device,'portable','Run with the inherited descriptor portable helper');
+const native=process.env.TEXTILE_GPU_DEVICE;
+assert.ok(['portable','cuda'].includes(native));assert.equal(dev?.stats.device,native);
+const counter=native==='cuda'?'deviceIntervals':'portableIntervals';
 function state(m){
  const shell=constraints(m);
  return {p:m.p.map(p=>p.toArray()),prev:m.prev.map(p=>p.toArray()),step:m.stepSeconds,
@@ -57,8 +59,8 @@ function run(backend){
  }
  const release=step(),released=state(m);
  if(backend){
-   const {uploads,attempts,rollbacks,portableIntervals,fallbacks}=backend.stats;
-   assert.deepEqual({uploads,attempts,rollbacks,portableIntervals},{uploads:1,attempts:4,rollbacks:2,portableIntervals:2});
+   const {uploads,attempts,rollbacks,fallbacks}=backend.stats;
+   assert.deepEqual({uploads,attempts,rollbacks,count:backend.stats[counter]},{uploads:1,attempts:4,rollbacks:2,count:2});
    assert.ok(fallbacks>0,'failed interval did not exercise the CPU retries');
  }
  // Keep the same shell and input geometry while replacing mass or
@@ -85,7 +87,7 @@ function check(a,b,k=''){
 }
 check(cpu,portable);
 const {stats}=dev;
-assert.equal(stats.faults,0);assert.equal(stats.deviceIntervals,0);
-assert.equal(stats.uploads,3);assert.equal(stats.portableIntervals,4);
+assert.equal(stats.faults,0);assert.equal(stats[native==='cuda'?'portableIntervals':'deviceIntervals'],0);
+assert.equal(stats.uploads,3);assert.equal(stats[counter],4);
 console.log(JSON.stringify({scope:'two rejected stiff grips, release, changed inverse mass and ordered contact restore',
   unresolvedJ:portable.failures.map(e=>e.unresolvedJ),acceptedSeconds:4*dt,forceN:portable.forceN,slipM:portable.slipM,stats}));

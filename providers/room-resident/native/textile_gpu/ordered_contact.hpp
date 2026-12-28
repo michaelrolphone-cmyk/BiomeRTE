@@ -122,12 +122,25 @@ HD static void orderedSelf(ContactScene c){
 // complete ordered candidates exceed the admitted memory, run the exact
 // ordered device traversal instead; never truncate contacts.
 struct ContactPair {U ids[4],split,level;};
-struct ContactPlan {U count,levels,overflow,reserved;};
+struct ContactPlan {U count,levels,overflow,potential;};
 struct ContactWorkspace {
  U queries,capacity;U* counts;U* offsets;ContactPair* pairs;ContactStats* rows;
  U *last,*levelOffsets,*levelOrder,*levelCursor;ContactPlan* plan;
 };
-HD static U queryPairs(ContactScene c,U query,ContactPair* out){
+// A sweep can be elided only if every conservative candidate fails
+// the full continuous test on the unchanged geometry. By induction the
+// first mutating contact would have this same input. A single possible
+// hit (including uncertainty) therefore schedules ALL pairs, since a
+// neighbor may become active after that hit.
+HD static bool possibleImpact(ContactScene c,const ContactPair& pair){
+ Vec previous[4],travel[4],normal{};double w[4],toi=0;
+ for(U i=0;i<4;i++){
+   U id=pair.ids[i];previous[i]=c.prev[id];travel[i]=c.p[id]-previous[i];
+ }
+ return swept(previous,travel,pair.split,pair.ids[0],pair.ids[pair.split],
+              2*c.radius,normal,w,toi);
+}
+HD static U queryPairs(ContactScene c,U query,ContactPair* out,bool* potential=nullptr){
  bool edge=query>=c.n;U a=query,b=0,minOrder=0,count=0;
  const ContactNode* tree=c.triTree;const Bounds* boxes=c.triangles;U size=c.triNodes;Bounds q{};
  if(edge){U k=query-c.n;EdgeIds e=c.edge[k];a=e.a;b=e.b;minOrder=c.edgeOrder[k];q=joinBounds(c.points[a],c.points[b]);tree=c.edgeTree;boxes=c.edgeBounds;size=c.edgeNodes;}
@@ -138,7 +151,10 @@ HD static U queryPairs(ContactScene c,U query,ContactPair* out){
      if(!n.leaf){i++;continue;}
      U x=n.ids[0],y=n.ids[1],z=n.ids[2];
      if(a!=x&&a!=y&&(!edge?a!=z:b!=x&&b!=y)){
-       if(out)out[count]=edge?ContactPair{{a,b,x,y},2,0}:ContactPair{{a,x,y,z},1,0};count++;
+       const ContactPair pair=edge?ContactPair{{a,b,x,y},2,0}:ContactPair{{a,x,y,z},1,0};
+       if(out)out[count]=pair;
+       if(potential&&!*potential)*potential=possibleImpact(c,pair);
+       count++;
      }
    }
    i=n.next;
