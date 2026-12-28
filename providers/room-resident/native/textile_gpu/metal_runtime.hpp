@@ -329,6 +329,12 @@ struct MetalRuntime {
      [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
    });
  }
- void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}
+ void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){
+   launch(enc,"shellHistory",s.f);launch(enc,"shellFinalHinge",s.h);
+   auto p=pipeline("shellFinalGroup");[enc setComputePipelineState:p];bindGate(enc);
+   NSUInteger lanes=p.threadExecutionWidth,work=std::max(s.n,std::max(s.f,s.h));
+   NSUInteger group=std::min(p.maxTotalThreadsPerThreadgroup,std::max(lanes,((work+lanes-1)/lanes)*lanes));
+   [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+ });}
 };
 static MetalRuntime& metalRuntime(){static MetalRuntime runtime;return runtime;}

@@ -281,16 +281,56 @@ kernel void shellPropose(constant Scene& s [[buffer(0)]],uint i [[thread_positio
 kernel void shellTrialFace(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f&&!s.control->failure&&s.control->active)evaluateFace(s,i,false);}
 kernel void shellTrialHinge(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.h&&!s.control->failure&&s.control->active)evaluateHinge(s,i,false);}
 kernel void shellAccept(constant Scene& s [[buffer(0)]]){if(!s.control->failure&&s.control->active)acceptLine(s);}
+enum MetalTerm {InertiaTerm,SlopeTerm,FaceTerm,HingeTerm,TrialTerm,KineticTerm,GravityTerm,TensionTerm};
+static Real orderedMetalTerms(Scene s,U count,Real start,U term,U lane,U lanes,threadgroup ulong* tile,threadgroup U* present){
+ for(U offset=0;offset<count;){
+   U n=min(count-offset,U(1024));
+   for(U j=lane;j<n;j+=lanes){
+     U i=offset+j;Real value=0;bool valid=true;
+     if(term==InertiaTerm)value=s.nodeEnergy[i];
+     else if(term==SlopeTerm)value=s.nodeDiag[i];
+     else if(term==FaceTerm)value=s.fw[i].energy;
+     else if(term==HingeTerm)value=s.hw[i].energy;
+     else if(term==TensionTerm)value=maxd(s.fw[i].e[0],s.fw[i].e[1]);
+     else {
+       valid=bool(s.inv[i]);
+       if(valid&&term==TrialTerm)value=Soft64::raw(0x3fe0000000000000ul)*(s.p[i]-s.predicted[i]).sq()/s.inv[i];
+       else if(valid&&term==KineticTerm)value=Soft64::raw(0x3fe0000000000000ul)*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt);
+       else if(valid&&term==GravityTerm)value=Soft64::raw(0x40239eb851eb851ful)*s.p[i].y/s.inv[i];
+     }
+     tile[j]=value.bits;present[j]=U(valid);
+   }
+   threadgroup_barrier(mem_flags::mem_threadgroup);
+   if(!lane)for(U j=0;j<n;j++)if(present[j]){
+     Real value=Soft64::raw(tile[j]);if(term==TensionTerm)start=maxd(start,value);else start+=value;
+   }
+   threadgroup_barrier(mem_flags::mem_threadgroup);offset+=n;
+ }
+ return start;
+}
+static void metalStartBlock(Scene s,U lane,U lanes,threadgroup ulong* tile,threadgroup U* present){
+ Real e=orderedMetalTerms(s,s.n,0,InertiaTerm,lane,lanes,tile,present);
+ Real slope=orderedMetalTerms(s,s.n,0,SlopeTerm,lane,lanes,tile,present);
+ e=orderedMetalTerms(s,s.f,e,FaceTerm,lane,lanes,tile,present);
+ e=orderedMetalTerms(s,s.h,e,HingeTerm,lane,lanes,tile,present);
+ if(!lane)startSearch(*s.control,e,slope);
+}
+static void metalAcceptBlock(Scene s,U lane,U lanes,threadgroup ulong* tile,threadgroup U* present){
+ Real e=orderedMetalTerms(s,s.f,0,FaceTerm,lane,lanes,tile,present);
+ e=orderedMetalTerms(s,s.h,e,HingeTerm,lane,lanes,tile,present);
+ e=orderedMetalTerms(s,s.n,e*(s.dt*s.dt),TrialTerm,lane,lanes,tile,present);
+ if(!lane)decideSearch(s,e);
+}
 // A whole-group exact line search keeps accepted early exits on GPU
 // instead of submitting all remaining inactive search stages.
 kernel void shellDescentGroup(constant Scene& s [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],uint3 threads [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
- uint count=threads.x;if(s.control->failure)return;
+ uint count=threads.x;if(s.control->failure)return;threadgroup ulong tile[1024];threadgroup U present[1024];
  for(U i=lane;i<s.f;i+=count)evaluateFace(s,i,true);
  for(U i=lane;i<s.h;i+=count)evaluateHinge(s,i,true);
  threadgroup_barrier(mem_flags::mem_device);
  for(U i=lane;i<s.n;i+=count)gather(s,i);
  threadgroup_barrier(mem_flags::mem_device);
- if(!lane)beginLine(s);
+ metalStartBlock(s,lane,count,tile,present);
  threadgroup_barrier(mem_flags::mem_device);
  while(s.control->active){
    for(U i=lane;i<s.n;i+=count)propose(s,i);
@@ -298,12 +338,24 @@ kernel void shellDescentGroup(constant Scene& s [[buffer(0)]],uint lane [[thread
    for(U i=lane;i<s.f;i+=count)evaluateFace(s,i,false);
    for(U i=lane;i<s.h;i+=count)evaluateHinge(s,i,false);
    threadgroup_barrier(mem_flags::mem_device);
-   if(!lane)acceptLine(s);
+   metalAcceptBlock(s,lane,count,tile,present);
    threadgroup_barrier(mem_flags::mem_device);
  }
 }
 kernel void shellHistory(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f&&!s.control->failure)history(s,i);}
-kernel void shellFinal(constant Scene& s [[buffer(0)]]){if(!s.control->failure)finalEnergy(s);}
+kernel void shellFinalHinge(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){
+ if(i>=s.h||s.control->failure)return;device HingeWork& r=s.hw[i];r.energy=Soft64::inf(false);
+ if(hingeFrame(s.hinges[i],s.p,r)){Real x=wrap(r.theta-s.hinges[i].rest);r.energy=Soft64::raw(0x3fe0000000000000ul)*s.hinges[i].k*(x*x);}
+}
+kernel void shellFinalGroup(constant Scene& s [[buffer(0)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]]){
+ if(s.control->failure)return;threadgroup ulong tile[1024];threadgroup U present[1024];U lanes=group.x;
+ Real membrane=orderedMetalTerms(s,s.f,0,FaceTerm,lane,lanes,tile,present);
+ Real tension=orderedMetalTerms(s,s.f,0,TensionTerm,lane,lanes,tile,present);
+ Real bending=orderedMetalTerms(s,s.h,0,HingeTerm,lane,lanes,tile,present);
+ Real kinetic=orderedMetalTerms(s,s.n,0,KineticTerm,lane,lanes,tile,present);
+ Real gravity=orderedMetalTerms(s,s.n,0,GravityTerm,lane,lanes,tile,present);
+ if(!lane){Real e=membrane+bending+kinetic+gravity*s.gravity/Soft64::raw(0x40239eb851eb851ful);s.control->newEnergy=e;s.control->tension=tension;if(!isFinite(e))s.control->failure=1;}
+}
 kernel void contactPoints(constant ContactScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)pointBounds(c,i);}
 kernel void contactRefit(constant ContactScene& c [[buffer(0)]],constant U& depth [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;
  if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
