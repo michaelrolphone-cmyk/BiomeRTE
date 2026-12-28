@@ -150,7 +150,11 @@ def main():
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--count', type=int, default=4)
     parser.add_argument('--spacing', nargs='+', type=float, default=[.06,.035,.018,0])
+    parser.add_argument('--continue-on-rejection', action='store_true',
+                        help='Proceed to other policies after a failed numerical start')
     args = parser.parse_args()
+    if args.count<2 or any(not (0<=s<float('inf')) for s in args.spacing):
+        parser.error('Use two or more intervals and finite nonnegative spacing')
     saved, states, model = freeze(args.data,args.count)
     old = json.loads((args.data/CATALOG/'release.json').read_text())
     os.environ['TEXTILE_NATIVE_HOST_PROFILE']='1'
@@ -162,10 +166,13 @@ def main():
             '--format=esm','--external:three','--external:three/*','--outfile='+str(bundle)],cwd=ROOT,check=True)
         for spacing in args.spacing:
             policy = dict(mode='adaptive',spacingM=spacing) if spacing else dict(mode='full')
+            print(json.dumps(dict(startingPolicy=policy,availableIntervals=len(states)-1)), flush=True)
             row = measure(folder,bundle,saved,states,model,policy)
             print(json.dumps(dict(checkpoint=saved['sha256'],policy=policy,**row)),flush=True)
             if row.get('error'):
                 raise RuntimeError(row['error'])
+            if not args.continue_on_rejection and not all(r['accepted'] for r in row['rows']):
+                raise RuntimeError('Unaccepted physical interval. Remaining policies were not run.')
 
 
 if __name__=='__main__':
