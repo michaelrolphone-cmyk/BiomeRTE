@@ -13,11 +13,13 @@ import pathlib
 import platform
 import re
 import subprocess
+import struct
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'native/textile_gpu/solver.cpp'
 PRESETS = ROOT / 'web/textile_presets.js'
+SOFT64 = ROOT / 'native/textile_gpu/metal_binary64.hpp'
 
 # A float pair carries roughly 48 significand bits. Use explicit product and
 # sum residuals. Compare binary32 transcendentals to paired evaluation too.
@@ -131,7 +133,17 @@ def functions(src, mode):
     code = re.sub(r'\b(const )?(Vec|U|double|Face|Hinge|Material|Incident|FaceWork|HingeWork|Control) *([*&])',
                   r'LOC \1\2\3', code)
     code = code.replace('double', 'Real')
-    if mode != 'double':
+    if mode == 'Soft64':
+        # Metal has no double literals. Preserve the exact original binary64
+        # constant bits, not a float-converted version.
+        def bits(match):
+            value=struct.unpack('>Q',struct.pack('>d',float(match[0])))[0]
+            return f'Soft64::raw(0x{value:016x}ul)'
+        code=re.sub(r'(?<![\w.])(?:\d+\.\d*|\.\d+|\d+[eE][+-]?\d+)(?:[eE][+-]?\d+)?(?![\w.])',bits,code)
+        code=code.replace('INFINITY','Soft64::inf(false)').replace('NAN','Soft64::nan()')
+        for fn,pretty in [('sqrt','Sqrt'),('atan2','Atan2'),('exp','Exp'),('expm1','Expm1'),('floor','Floor'),('isfinite','Finite'),('fabs','Abs')]:
+            code=re.sub(r'\b'+fn+r'\(', 'soft'+pretty+'(',code)
+    elif mode != 'double':
         # Keep literal precision identical in the C++ and Metal arithmetic probes.
         code = re.sub(r'(?<![\w.])(\d*\.\d+|\d+e-\d+)(?![\w.])', r'\1f', code)
     if mode == 'float':
@@ -214,7 +226,9 @@ def kernel(src, mode, metal):
     pre = '#include <metal_stdlib>\nusing namespace metal;\n#define LOC thread\n' if metal else '#define LOC\n'
     original=mode
     pre += 'using U=unsigned int;\n'
-    if mode != 'double':
+    if mode == 'Soft64':
+        pre += SOFT64.read_text()
+    elif mode != 'double':
         pre += EXPM1
     if mode in ('Pair','Compensated'):
         pre += PAIR + (FAST if mode == 'Pair' else COMPENSATED)
@@ -222,12 +236,35 @@ def kernel(src, mode, metal):
     pre += 'using Real='+mode+';\n'
     if mode == 'double':
         pre += '#define PI 3.1415926535897932384626433832795\n'
+    elif mode == 'Soft64':
+        pre += '#define PI Soft64::raw(0x400921fb54442d18ul)\n'
     elif mode == 'Pair':
         pre += '#define PI Pair(3.1415927410125732f,-8.742277657347586e-8f)\n'
     else:
         pre += '#define PI 3.1415927410125732f\n'
-    pre += '#define EPS 2.220446049250313e-16f\n'
+    pre += '#define EPS Soft64::raw(0x3cb0000000000000ul)\n' if mode=='Soft64' else '#define EPS 2.220446049250313e-16f\n'
     pre += functions(src,original) + SCENE
+    if mode == 'Soft64':
+        if metal:
+            return pre+f"""
+kernel void runPatch(device const ulong* input [[buffer(0)]],device ulong* output [[buffer(1)]],uint id [[thread_position_in_grid]]) {{
+    Real a[{NI}],out[{NO}]{{}};
+    for(uint i=0;i<{NI};i++)a[i]=Soft64::raw(input[id*{NI}+i]);
+    advance(a,out);
+    for(uint i=0;i<{NO};i++)output[id*{NO}+i]=out[i].bits;
+}}
+"""
+        return pre+f"""
+static void run(const double* input,double* result){{
+    Real a[{NI}],out[{NO}]{{}};
+    for(U i=0;i<{NI};i++){{Bits64 b;memcpy(&b,input+i,8);a[i]=Soft64::raw(b);}}
+    advance(a,out);
+    for(U i=0;i<{NO};i++)memcpy(result+i,&out[i].bits,8);
+}}
+#undef LOC
+#undef PI
+#undef EPS
+"""
     if metal:
         init = 'input[i].x' if mode == 'float' else 'Pair(input[i].x,input[i].y)'
         emit = 'float2(out[i],0)' if mode == 'float' else 'float2(out[i].a,out[i].b)'
@@ -264,12 +301,14 @@ DRIVER = r"""
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 using namespace std;
 #ifdef RUN_METAL
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-static void metalRun(const char* src,const vector<double>& data,unsigned count) {
+static void metalRun(const char* src,const vector<double>& data,unsigned count,bool raw=false) {
     @autoreleasepool {
         id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
         if(!gpu) {fprintf(stderr,"No Metal device");exit(2);}
@@ -283,7 +322,7 @@ static void metalRun(const char* src,const vector<double>& data,unsigned count) 
         if(!pipeline){fprintf(stderr,"%s\n",err.localizedDescription.UTF8String);exit(4);}
         vector<float> input;
         for(double d:data){float a=float(d);input.push_back(a);input.push_back(float(d-double(a)));}
-        id<MTLBuffer> in=[gpu newBufferWithBytes:input.data() length:input.size()*sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> in=raw?[gpu newBufferWithBytes:data.data() length:data.size()*sizeof(double) options:MTLResourceStorageModeShared]:[gpu newBufferWithBytes:input.data() length:input.size()*sizeof(float) options:MTLResourceStorageModeShared];
         id<MTLBuffer> out=[gpu newBufferWithLength:2*count*NO_OUT*sizeof(float) options:MTLResourceStorageModeShared];
         id<MTLCommandQueue> queue=[gpu newCommandQueue];
         id<MTLCommandBuffer> buf=[queue commandBuffer];
@@ -300,13 +339,13 @@ static void metalRun(const char* src,const vector<double>& data,unsigned count) 
         fprintf(stderr,"%s\n",gpu.name.UTF8String);
         auto p=static_cast<const float*>(out.contents);
         for(unsigned i=0;i<count*NO_OUT;i++){
-            double d=double(p[2*i])+p[2*i+1];fwrite(&d,sizeof(d),1,stdout);
+            double d;if(raw)memcpy(&d,p+2*i,8);else d=double(p[2*i])+p[2*i+1];fwrite(&d,sizeof(d),1,stdout);
         }
     }
 }
 #endif
 """
-MODES = ['double', 'float', 'Pair', 'Compensated']
+MODES = ['double', 'float', 'Pair', 'Compensated', 'Soft64']
 
 
 def harness(src, metal):
@@ -317,7 +356,7 @@ def harness(src, metal):
 int main(int argc,char** argv) {{
     const unsigned count=atoi(argv[1]);vector<double> data(count*{NI});
     if(fread(data.data(),sizeof(double),data.size(),stdin)!=data.size())return 1;
-    for(auto run: {{armdouble::run,armfloat::run,armPair::run,armCompensated::run}}){{
+    for(auto run: {{armdouble::run,armfloat::run,armPair::run,armCompensated::run,armSoft64::run}}){{
         for(unsigned i=0;i<count;i++){{
             double values[{NO}];run(data.data()+i*{NI},values);
             fwrite(values,sizeof(double),{NO},stdout);
@@ -326,7 +365,7 @@ int main(int argc,char** argv) {{
 """
     if metal:
         for mode in MODES[1:]:
-            code += 'metalRun(R"METAL('+kernel(src,mode,True)+')METAL", data, count);\n'
+            code += 'metalRun(R"METAL('+kernel(src,mode,True)+')METAL", data, count, '+('true' if mode=='Soft64' else 'false')+');\n'
     return code+'return 0;}\n'
 
 
@@ -391,7 +430,7 @@ def main():
             raise RuntimeError(proc.stderr.decode())
     result = array.array('d',proc.stdout)
     count = len(rows)*NO
-    names = ['cpuFloat32','cpuFloatPair','cpuCompensated'] + (['metalFloat32','metalFloatPair','metalCompensated'] if metal else [])
+    names = ['cpuFloat32','cpuFloatPair','cpuCompensated','cpuSoft64'] + (['metalFloat32','metalFloatPair','metalCompensated','metalSoft64'] if metal else [])
     if len(result)!=count*(len(names)+1):
         raise ValueError('Incomplete precision comparison')
     info = dict(scope='Synthetic variational patches only, two intervals per patch. No contact, enrolled or timing claim.',
