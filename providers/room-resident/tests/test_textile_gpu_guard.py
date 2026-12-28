@@ -57,6 +57,18 @@ class Eligibility(unittest.TestCase):
             with self.subTest(section=section, key=key):
                 self.assertIsNone(guard.cuda_release(case, MEM))
 
+    def test_virtual_driver_mapping_does_not_expand_physical_reservation(self):
+        m=release()
+        spec=m["cuda"]; q=spec["qualification"]
+        spec.update(address_limit_bytes=8*1024**3,host_reserve_bytes=256*MIB)
+        q.update(virtual_bytes=6*1024**3,rss_bytes=128*MIB,vram_bytes=160*MIB)
+        self.assertEqual(guard.cuda_release(m,MEM),spec)
+        for key,value in (("rss_bytes",257*MIB),("vram_bytes",513*MIB),("virtual_bytes",9*1024**3)):
+            bad=copy.deepcopy(m);bad["cuda"]["qualification"][key]=value
+            self.assertIsNone(guard.cuda_release(bad,MEM))
+        bad=copy.deepcopy(m);bad["cuda"]["host_reserve_bytes"]=MEM+1
+        self.assertIsNone(guard.cuda_release(bad,MEM))
+
     def test_fails_closed_on_primary_demand_or_unknown_hardware(self):
         spec = release()["cuda"]
 

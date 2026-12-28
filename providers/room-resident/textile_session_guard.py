@@ -48,11 +48,22 @@ def cuda_release(manifest,mem):
         for field in ("accepted_seconds","cpu_wall_ms","cuda_wall_ms"):
             value=q[field]
             check(type(value) in (float,int) and math.isfinite(value) and value>0,"Invalid measurement")
-        # CUDA can reserve gigabytes of address space even for a small
-        # resident working set. The measured peak must fit the existing
-        # address-space ceiling. Never raise the lease limit to admit it.
-        check(type(q["virtual_bytes"]) is int and 0<q["virtual_bytes"]<=mem,
-              "GPU helper exceeds reserved virtual address space")
+        # Virtual CUDA mappings are not committed host memory. Legacy
+        # catalogs retain their original address-space ceiling. A separately
+        # qualified helper declares a bounded virtual limit and a measured
+        # host RSS reservation; the session's combined physical ceiling is
+        # unchanged and VRAM is guarded independently.
+        address=candidate.get("address_limit_bytes",mem)
+        resident=candidate.get("host_reserve_bytes",candidate["buffer_bytes"])
+        check(type(address) is int and type(resident) is int and
+              0<resident<=mem and type(q["virtual_bytes"]) is int and
+              0<q["virtual_bytes"]<=address and address<=2**47,
+              "GPU helper exceeds qualified address or host budget")
+        if "address_limit_bytes" in candidate or "host_reserve_bytes" in candidate:
+            check(type(q.get("rss_bytes")) is int and 0<q["rss_bytes"]<=resident and
+                  resident>=candidate["buffer_bytes"] and
+                  type(q.get("vram_bytes")) is int and 0<q["vram_bytes"]<=candidate["vram_bytes"],
+                  "GPU helper physical qualification differs")
         check(q["ordered_exact"] is True and q["cuda_wall_ms"]<q["cpu_wall_ms"],
               "No qualified same-physics wall-time benefit")
         check(re.fullmatch(r"GPU-[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",candidate["gpu_uuid"]) and
@@ -118,7 +129,7 @@ class CudaChild:
                      "CUDA_CACHE_DISABLE":"1","TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"])})
         state=fence.proc_state(self.proc.pid)
         check(state is not None,"Cannot fence CUDA helper")
-        self.row=dict(pid=self.proc.pid,start=state["start"],memory=spec["buffer_bytes"],gpu=spec["gpu_uuid"])
+        self.row=dict(pid=self.proc.pid,start=state["start"],memory=spec.get("host_reserve_bytes",spec["buffer_bytes"]),gpu=spec["gpu_uuid"])
         tmp=self.receipt.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.row))
         os.replace(tmp,self.receipt)
@@ -158,12 +169,14 @@ def run(cfg):
     proc=None;row=None;done=threading.Event();gpu=None
     spec=cuda_release(manifest,mem)
     if spec and not gpu_idle(spec):spec=None
-    def enter():
+    def enter_with_address(address):
         os.nice(19)
         fence.write("/proc/self/oom_score_adj",1000)
-        resource.setrlimit(resource.RLIMIT_AS,(mem,mem))
+        resource.setrlimit(resource.RLIMIT_AS,(address,address))
         resource.setrlimit(resource.RLIMIT_NPROC,(pids,pids))
         resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    def enter():enter_with_address(mem)
+    def enter_cuda():enter_with_address(spec.get("address_limit_bytes",mem))
     def valid():
         return (not done.is_set() and fence.epoch(marker)==generation and not (marker/"preempt").exists() and
                 time.time()<float(cfg["deadline"]) and proc.poll() is None)
@@ -184,7 +197,7 @@ def run(cfg):
                 state=fence.proc_state(proc.pid)
                 if gpu and state and gpu.proc.poll() is None:
                     helper=fence.proc_state(gpu.proc.pid)
-                    if not helper or helper["start"]!=gpu.row["start"]:evict();return
+                    if not helper or helper["start"]!=gpu.row["start"] or ("host_reserve_bytes" in gpu.spec and helper["rss"]>gpu.row["memory"]):evict();return
                     # Retain the original total session limits, not one
                     # memory and PID allocation per subprocess.
                     for name in ("threads","rss"):state[name]+=helper[name]
@@ -211,10 +224,10 @@ def run(cfg):
             env={"PATH":"/usr/bin:/bin","UV_THREADPOOL_SIZE":"1","HOME":str(root)}
             fds=()
             if (spec and not any(x[1].get("gpu")==spec["gpu_uuid"] for x in active)
-                    and mem+spec["buffer_bytes"]+sum(x[1]["memory"] for x in active)<=limits["memory"]):
+                    and mem+spec.get("host_reserve_bytes",spec["buffer_bytes"])+sum(x[1]["memory"] for x in active)<=limits["memory"]):
                 gpu=CudaChild(spec,marker,op)
                 try:
-                    extra,fds=gpu.start(enter,root)
+                    extra,fds=gpu.start(enter_cuda,root)
                     env.update(extra)
                 except CUDA_FAILURES:
                     gpu.close()
