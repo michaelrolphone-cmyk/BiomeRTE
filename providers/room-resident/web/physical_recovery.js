@@ -1,0 +1,38 @@
+// A cold renderer owns no accepted fitted material. Reconstruct only the
+// admitted physical trajectory, on the same room interval, not a posed
+// re-cut or a jump to the wall-clock endpoint.
+import {H} from './room_fabric.js';
+export const recoveryOwner=s=>JSON.stringify([s.roomRevision,s.physicalEpoch,s.actionId||'',s.outfit,s.wardrobeFitScales]);
+export class PhysicalRecovery {
+ constructor(){this.reset();}
+ reset(){this.key=null;this.elapsed=null;this.clock=null;this.requested=null;}
+ async sample(current,cold,request){
+   const key=recoveryOwner(current);
+   if(this.key!==key)this.reset();
+   if(!current.actionId||!Number.isFinite(current.physicalElapsed)||current.physicalElapsed<=0||current.paused)return current;
+   if(!this.key){
+     if(!cold||!current.outfitPatternVersion)return current;
+     this.key=key;
+   }
+   const requested=this.elapsed===null?0:Math.min(current.physicalElapsed,this.elapsed+H);
+   const result=await request({roomRevision:current.roomRevision,physicalEpoch:current.physicalEpoch,actionId:current.actionId,physicalElapsed:requested,initial:this.elapsed===null});
+   if(result.mode==='unavailable'&&this.elapsed===null){this.reset();return current;}
+   if(result.mode!=='sample'||!result.state||recoveryOwner(result.state)!==key)throw new DOMException('Physical recovery owner superseded','AbortError');
+   const sampled=result.state;
+   if(!Number.isFinite(sampled.physicalElapsed)||Math.abs(sampled.physicalElapsed-requested)>1e-6)throw Error('Physical recovery sample clock differs');
+   this.clock??=sampled.clock-sampled.physicalElapsed;
+   this.requested=sampled.physicalElapsed;
+   const pending=sampled.physicalElapsed+1e-6<current.physicalElapsed;
+   // Preserve real observation demands but don't consume a still/video
+   // shutter on a prior recovered pose. The owner request remains queued.
+   return {...current,...sampled,clock:this.clock+sampled.physicalElapsed,
+     observer:current.observer,observerVideo:current.observerVideo,viewCapture:pending?null:current.viewCapture,
+     shutter:pending?null:sampled.shutter,physicalRecoveryPending:pending};
+ }
+ accepted(state){
+   if(this.key&&recoveryOwner(state)===this.key&&state.physicalElapsed===this.requested){
+     this.elapsed=state.physicalElapsed;
+     if(!state.physicalRecoveryPending)this.reset();
+   }
+ }
+}

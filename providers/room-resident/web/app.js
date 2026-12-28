@@ -2,6 +2,7 @@ import {executionRuntime} from './host_runtime.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
+import {PhysicalRecovery} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
@@ -2177,6 +2178,7 @@ async function mount(){
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
   };
   let drawn,clothUntil=0,acceptedPoseAt=0,acceptedPoseClock=0;
+  const physicalRecovery=new PhysicalRecovery();
   function fabric(command){
     const which=source?command.lens:lens;
     const camera=which==='follow'?close:cam;
@@ -2210,17 +2212,21 @@ async function mount(){
     // instead of tearing down that context for a different contact set.
     const roomPhysicalDriver=macNativeCPU?null:physicalDriver;
     body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)invalidateLocalPhysical();
-    if(!body.fabricHeld){
-      for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
+    const retainedRecoveryBody=s.physicalRecoveryPending&&drawn?.actionId===s.actionId&&
+      drawn.physicalEpoch===s.physicalEpoch&&drawn.physicalElapsed===s.physicalElapsed&&acceptedPoseClock===s.clock;
+    if(!retainedRecoveryBody){
+      if(!body.fabricHeld){
+        for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
+      }
+      await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
     }
-    await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
     // Only this loop owns the journals. During a sweep the render buffers
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;
+    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;
+      if(hosted)await sensePassiveBody(s);else void sensePassiveBody(s);}
     metrics.bodyMs=performance.now()-begin;
-    if(hosted)await sensePassiveBody(s);else void sensePassiveBody(s);
     const materialStart=performance.now();
     const owner=s;let valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq),durableShopSeq=s.textiles?.seq??-1;
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
@@ -2742,7 +2748,9 @@ async function mount(){
   while(true){
     const start=performance.now();
     try{
-      await nextState();if(await dress()===false)return;
+      await nextState();
+      if(source&&!presentation&&!hosted)s=await physicalRecovery.sample(s,!drawn,owner=>api('/api/physical-recovery-sample',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(owner)}).then(r=>r.json()));
+      if(await dress()===false)return;
       if(execution){
         if(s.execution.parked){await wait(100);continue}
         if(s.execution.restore){await execution.prepare(room,body,s);drawn=s;continue}
@@ -2753,6 +2761,7 @@ async function mount(){
          s.toolContact||s.fabricOperation||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
          s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await solve()){drawn=null;continue;}}
       else drawn=s;
+      if(source&&!presentation&&!hosted)physicalRecovery.accepted(s);
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;

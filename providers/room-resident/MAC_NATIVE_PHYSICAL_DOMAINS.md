@@ -216,3 +216,11 @@ live wardrobe accepted1/240s, physical20,114/dense42,096, full6.976s,
 setup3.283s, proposal1.834s, no fallback/fault. The subsequent live
 full-resolution interval remains slow independently of transport
 improvements; no real-time claim.
+
+### Unaccepted active-motion cold renderer recovery
+
+Actual retained grasp action at elapsed 4.226211s was repeatedly failing before any native proposal: `tapeSection` could not construct a horizontal closed cross-section at 1.142781972885m on the transient posed torso. The neutral enrolled cuts were valid; the second current-pose initial dressing layout was not defined. An isolated nearest-triangle anatomical transfer was physically rejected (1267 body, 37 self, 1045 thickness witnesses) and was **not** deployed.
+
+A read-only renderer-owned sample of the original admitted action at elapsed 0 produced the same enrolled garment construction and a real accepted native origin. At actual trajectory elapsed 0, .0041666, .0083334s the exact Mac native route accepted all three intervals with zero native faults/fallbacks; wall 69.08, 12.37, 31.16s. An independent origin plus existing shared Room interval 1/45s accepted both intervals, wall 52.29 and 24.97s; second actually refined from 20,080 to 42,096 physical triangles (visual count unchanged), accepted physical interval .022222222s. This is body/wardrobe numerical evidence, not completed grasp or full room performance.
+
+The cold renderer now samples the same owner trajectory from its unaccepted origin with an accepted-time cursor at the existing Room interval and preserves shutter requests until the sampled trajectory reaches the actual target. No invented physical frame, altered pose request, garment cut or owner goal. A newly superseded owner cannot use the old cursor. A cold renderer with an already accepted physical boundary still requires exact fitted material checkpoint custody for lossless reconstruction; this recovery deliberately does not claim it. A real lost HTTP acknowledgement followed by owner change preserved exact Float64 quilt/workshop state and durable digest; the stale request was refused.

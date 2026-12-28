@@ -45,6 +45,41 @@ class MaterialCheckpointTest(unittest.TestCase):
                 # Original final packet still advances the same accepted journal.
                 self.assertTrue(room_fabric.receive(self.w,final))
             finally:server.shutdown();thread.join()
+    def test_lost_ack_then_superseded_owner_retains_exact_float64_boundary(self):
+        packet,_=self.fixture(shop=True)
+        svc=SimpleNamespace(data=Path(self.temp.name),world=self.w,keys={'renderer':'renderer-neutral','owner':'owner-neutral','coach':'coach-neutral'},renderer_progress=SimpleNamespace(request=contextlib.nullcontext))
+        with Server(svc,0) as server:
+            thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+            try:
+                def send(read=True):
+                    c=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=10)
+                    c.request('PUT','/api/room-material-checkpoint',json.dumps(packet),{'Authorization':'Bearer renderer-neutral'})
+                    try:
+                        if read:return json.loads(c.getresponse().read())
+                    finally:c.close()
+                send(False) # actual acknowledgement deliberately lost
+                deadline=time.monotonic()+10
+                while not self.w.s.get('_materialCheckpoint') and time.monotonic()<deadline:time.sleep(.01)
+                mark=deepcopy(self.w.s['_materialCheckpoint']);quilt=deepcopy(self.w.s['quiltSurface']);shop=deepcopy(self.w.s['textiles'])
+                self.assertEqual(quilt['dynamics'],packet['quilt']['dynamics'])
+                self.assertEqual(shop['pieces'],packet['workshop']['state']['pieces'])
+                self.assertTrue(send()['accepted'])
+                with self.w.lock,self.w.db:
+                    self.w.s['activity']=dict(id='different-owner')
+                    self.w.persist()
+                self.assertFalse(send()['accepted'])
+                self.assertEqual(self.w.s['_materialCheckpoint'],mark)
+                self.assertEqual(self.w.s['quiltSurface'],quilt)
+                self.assertEqual(self.w.s['textiles'],shop)
+                self.assertEqual(self.w.s['activity'],{'id':'different-owner'})
+                # Verify raw SQL durable custody without starting a new
+                # action recovery routine for the intentionally minimal fixture.
+                row=json.loads(self.w.db.execute('select data from state').fetchone()[0])
+                self.assertEqual(row['_materialCheckpoint'],mark)
+                self.assertEqual(row['quiltSurface']['dynamics'],quilt['dynamics'])
+                self.assertEqual(row['textiles'],shop)
+            finally:server.shutdown();thread.join()
+
     def test_joint_atomic_rollback_and_acceptance(self):
         quilt,_=self.fixture()
         textiles.supply(self.w.s,dict(kind='kit',material='satin',pattern='dots'))

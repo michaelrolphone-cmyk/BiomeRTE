@@ -66,6 +66,29 @@ def numerical_owner_mismatches(current,owner,activity,*,elapsed_required):
     return mismatches
 
 
+def recovery_sample(world, request, now, sample):
+    """Read-only exact sample of the current admitted trajectory.
+    Cold origin is safe only before any durable physical frame has advanced.
+    Later requests remain at or ahead of the actual accepted boundary.
+    """
+    if type(request) is not dict or set(request)!={'roomRevision','physicalEpoch','actionId','physicalElapsed','initial'} or type(request['initial']) is not bool:
+        return {'mode':'superseded'}
+    a=world.s.get('activity') or {}
+    current=world.snapshot(now)
+    if request['initial'] and a.get('physicalFrame'):
+        return {'mode':'unavailable','reason':'Exact fitted checkpoint is needed after accepted body motion'}
+    if numerical_owner_mismatches(current,request,a,elapsed_required=True) or world.s.get('paused'):
+        return {'mode':'superseded'}
+    if not a.get('physicalOrigin') or a.get('learnedMotion') or a.get('articulationPlan') or a.get('facePlan'):
+        return {'mode':'unavailable' if request['initial'] else 'superseded'}
+    t=request['physicalElapsed']
+    if request['initial'] and t!=0:return {'mode':'superseded'}
+    p=sample(world.s,a['start']+t)
+    # The historical trajectory's material time, not a new wall timestamp.
+    p['clock']=current['clock']-current['physicalElapsed']+t
+    return {'mode':'sample','state':p}
+
+
 def capture(s,a,packet,*,record=None):
     """Accept solved geometry only for this operation and monotone clock.
 

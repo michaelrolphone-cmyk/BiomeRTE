@@ -1119,6 +1119,12 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/physical-recovery-sample':
+            if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            from physical_state import recovery_sample
+            from world import sample as sample_physical
+            with w.lock:return self.reply(200,recovery_sample(w,self.data(),now,sample_physical))
         if p=='/api/presentation-status':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
