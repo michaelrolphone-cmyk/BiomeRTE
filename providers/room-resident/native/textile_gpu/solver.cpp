@@ -408,6 +408,13 @@ static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cuda
 static size_t usedBytes=0,budget=SIZE_MAX;
 #ifdef __CUDACC__
 static cudaStream_t stream;
+// Diagnostic only: localize asynchronous native failures at the actual launch.
+static void traceLaunch(const char* kernel){
+ if(!std::getenv("TEXTILE_GPU_TRACE"))return;
+ auto e=cudaGetLastError();if(e==cudaSuccess)e=cudaStreamSynchronize(stream);
+ if(e!=cudaSuccess)throw std::runtime_error(std::string(kernel)+": "+cudaGetErrorString(e));
+}
+
 struct BackgroundStream {
  BackgroundStream(){
    int low,high;check(cudaDeviceGetStreamPriorityRange(&low,&high));
@@ -828,7 +835,7 @@ struct Worker {
  void updateOuterCapsules(double from,double to){
    if(!capsuleProtocol||!capsules.n)return;
 #ifdef __CUDACC__
-   kCapsuleInterval<<<(capsules.n+127)/128,128,0,stream>>>(outerCapsules.data,capsules.data,U(capsules.n),from,to);
+   {kCapsuleInterval<<<(capsules.n+127)/128,128,0,stream>>>(outerCapsules.data,capsules.data,U(capsules.n),from,to);traceLaunch("kCapsuleInterval");}
 #elif defined(BIOME_METAL)
    metalRuntime().capsuleEndpoints(outerCapsules.data,capsules.data,U(capsules.n),from,to);
 #else
@@ -839,7 +846,7 @@ struct Worker {
    if(!capsuleProtocol||!capsules.n)return;
    CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt,outerAdmission?admittedCapsules.data:nullptr};
 #ifdef __CUDACC__
-   kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);kCapsules<<<1,1,0,stream>>>(s);
+   {kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);traceLaunch("kCapsulePoints");}{kCapsules<<<1,1,0,stream>>>(s);traceLaunch("kCapsules");}
 #elif defined(BIOME_METAL)
    metalRuntime().capsules(s);
 #else
@@ -857,7 +864,7 @@ struct Worker {
    auto& g=*skinGeometry;auto& t=*g.topology;U n=U(g.p.n);
    if(outerSkinP.n!=n){outerSkinP.allocate(n);outerSkinPrev.allocate(n);outerSkinPoints.allocate(n);}
 #ifdef __CUDACC__
-   kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
+   {kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);traceLaunch("kSkinEndpoints");}
 #elif defined(BIOME_METAL)
    metalRuntime().skinEndpoints(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
 #else
@@ -966,12 +973,12 @@ Buffer<KinematicStats> skinStats;
    SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
    auto refit=[&](ContactScene c,U maxDepth){
-     kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
-     for(int d=int(maxDepth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
+     {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
+     for(int d=int(maxDepth);d>=0;d--){{kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);traceLaunch("kContactBounds");}{kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);traceLaunch("kContactBounds");}}
    };
    refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;
-   if(skinCapacity){auto w=skinWorkspace();kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);kSkinPrefix<<<1,1,0,stream>>>(w);kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);kSkinLayers<<<1,1,0,stream>>>(s,w);kSkinApply<<<1,128,0,stream>>>(s,w);}
-   else kSkin<<<1,1,0,stream>>>(s);
+   if(skinCapacity){auto w=skinWorkspace();{kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinCount");}{kSkinPrefix<<<1,1,0,stream>>>(w);traceLaunch("kSkinPrefix");}{kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinEmit");}{kSkinLayers<<<1,1,0,stream>>>(s,w);traceLaunch("kSkinLayers");}{kSkinApply<<<1,128,0,stream>>>(s,w);traceLaunch("kSkinApply");}}
+   else {kSkin<<<1,1,0,stream>>>(s);traceLaunch("kSkin");}
 #elif defined(BIOME_METAL)
    metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;if(skinCapacity)metalRuntime().skinLayers(s,skinWorkspace());else metalRuntime().skin(s);
 #else
@@ -1165,7 +1172,7 @@ Buffer<KinematicStats> skinStats;
    Scene s{};s.p=points?points:acceptedP.data;s.inv=inv.data;
    if(!drivenResult.n)drivenResult.allocate(1);
 #ifdef __CUDACC__
-   kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
+   {kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);traceLaunch("kDriven");}
 #elif defined(BIOME_METAL)
    metalRuntime().driven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
 #else
@@ -1178,7 +1185,7 @@ Buffer<KinematicStats> skinStats;
    Scene s{};s.p=points?points:p.data;s.inv=inv.data;s.dt=dt;
    if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
 #ifdef __CUDACC__
-   kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
+   {kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);traceLaunch("kLinkPotential");}
 #elif defined(BIOME_METAL)
    metalRuntime().potential(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
 #else
@@ -1281,7 +1288,7 @@ Buffer<KinematicStats> skinStats;
    Control state{};ctl.download(&state);if(state.failure)return false;
    DeferredOrderScene s{triBox.data,edgeBox.data,deferredTriLeaves.data,deferredEdgeLeaves.data,deferredMetadata.data,U(deferredTriLeaves.n),U(deferredEdgeLeaves.n)};
 #ifdef __CUDACC__
-   kDeferredBounds<<<(s.nf+s.ne+127)/128,128,0,stream>>>(s);
+   {kDeferredBounds<<<(s.nf+s.ne+127)/128,128,0,stream>>>(s);traceLaunch("kDeferredBounds");}
 #elif defined(BIOME_METAL)
    metalRuntime().deferredOrder(s);
 #else
@@ -1307,8 +1314,8 @@ Buffer<KinematicStats> skinStats;
  void refitContact(double dt){
    ContactScene c=contactScene(dt);
 #ifdef __CUDACC__
-   kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
-   for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
+   {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
+   for(int d=int(depth);d>=0;d--){{kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);traceLaunch("kContactBounds");}{kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);traceLaunch("kContactBounds");}}
 #elif defined(BIOME_METAL)
    metalRuntime().refit(c,depth);
 #else
@@ -1326,9 +1333,9 @@ Buffer<KinematicStats> skinStats;
 #ifdef __CUDACC__
    if(capacity&&cooperativeBlocks>0){
      check(cudaMemsetAsync(w.plan,0,sizeof(ContactPlan),stream));
-     kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kPrefix<<<1,1,0,stream>>>(w);kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kLayers<<<1,1,0,stream>>>(c,w);
-     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
-   }else kOrderedSelf<<<1,1,0,stream>>>(c);
+     {kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCountPairs");}{kPrefix<<<1,1,0,stream>>>(w);traceLaunch("kPrefix");}{kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kEmitPairs");}{kLayers<<<1,1,0,stream>>>(c,w);traceLaunch("kLayers");}
+     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));traceLaunch("kApplyLayers");
+   }else {kOrderedSelf<<<1,1,0,stream>>>(c);traceLaunch("kOrderedSelf");}
 #elif defined(BIOME_METAL)
    metalRuntime().self(c,w);
 #else
@@ -1396,14 +1403,14 @@ Buffer<KinematicStats> skinStats;
      s.occupancyTrial=occupancyTrial.data;s.occupancyAccepted=occupancyAccepted.data;
      s.occupancyReactions=reactions.data;s.occupancyRanks=occupancyRanks.data;s.occupancySequence=occupancySequence.data;s.occupancyTouched=occupancyTouched.data;s.occupancyProjected=!legacy;
 #ifdef __CUDACC__
-     kOccupancyInit<<<(s.n+127)/128,128,0,stream>>>(s);
+     {kOccupancyInit<<<(s.n+127)/128,128,0,stream>>>(s);traceLaunch("kOccupancyInit");}
 #else
      for(U i=0;i<s.n;i++)occupancyInit(s,i);
 #endif
    }
 
 #ifdef __CUDACC__
-#define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128,0,stream>>>(s)
+#define LAUNCH(K,N) if(N){K<<<((N)+127)/128,128,0,stream>>>(s);traceLaunch(#K);}
    LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
 #elif defined(BIOME_METAL)
    metalRuntime().predict(s);
@@ -1424,7 +1431,7 @@ Buffer<KinematicStats> skinStats;
  bool onContinuousFloor(){
    if(!floorProof.n)floorProof.allocate(1);
 #ifdef __CUDACC__
-   kContinuousFloor<<<1,1,0,stream>>>(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);
+   {kContinuousFloor<<<1,1,0,stream>>>(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);traceLaunch("kContinuousFloor");}
    U result=0;floorProof.download(&result);return result!=0;
 #elif defined(BIOME_METAL)
    metalRuntime().floorProof(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);U result=0;floorProof.download(&result);return result!=0;
@@ -1439,11 +1446,11 @@ Buffer<KinematicStats> skinStats;
    if(admittedRigids.n!=rigidRoots.n)admittedRigids.allocate(rigidRoots.n);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
-   kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);
-   kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);
-   if(boxes.n)kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);
-   if(capsules.n)kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);
-   if(rigid.count)kMaskRigids<<<(rigid.count+127)/128,128,0,stream>>>(rigid,admissionEnvelope.data,admittedRigids.data);
+   {kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);traceLaunch("kObserveBounds");}
+   {kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);traceLaunch("kExpandAdmission");}
+   if(boxes.n){kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);traceLaunch("kMaskBoxes");}
+   if(capsules.n){kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);traceLaunch("kMaskCapsules");}
+   if(rigid.count){kMaskRigids<<<(rigid.count+127)/128,128,0,stream>>>(rigid,admissionEnvelope.data,admittedRigids.data);traceLaunch("kMaskRigids");}
 #elif defined(BIOME_METAL)
    metalRuntime().observe(s,admissionEnvelope.data,true);
    metalRuntime().envelope(admissionEnvelope.data,nullptr,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr,true);
@@ -1466,7 +1473,7 @@ Buffer<KinematicStats> skinStats;
    const Attachment* rows=sharedAdmissionLinks?sharedAdmissionLinks:links.data;
    U n=U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n);const U* ids=sharedAdmissionLinks?outerAdmissionIndices.data:nullptr;
 #ifdef __CUDACC__
-   kOuterEnvelope<<<1,1,0,stream>>>(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);
+   {kOuterEnvelope<<<1,1,0,stream>>>(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);traceLaunch("kOuterEnvelope");}
 #elif defined(BIOME_METAL)
    metalRuntime().envelope(outerEnvelope.data,sweptEnvelope.data,rows,n,ids,false);
 #else
@@ -1477,7 +1484,7 @@ Buffer<KinematicStats> skinStats;
  void observeEnvelope(Scene s,bool initial=false){
    if(!trackEnvelope)return;
 #ifdef __CUDACC__
-   kObserveBounds<<<1,128,0,stream>>>(s,sweptEnvelope.data,initial);
+   {kObserveBounds<<<1,128,0,stream>>>(s,sweptEnvelope.data,initial);traceLaunch("kObserveBounds");}
 #elif defined(BIOME_METAL)
    metalRuntime().observe(s,sweptEnvelope.data,initial);
 #else
@@ -1492,7 +1499,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    if(s.occupancyCount){
 #ifdef __CUDACC__
-     kOccupancySweep<<<(s.n+127)/128,128,0,stream>>>(s);
+     {kOccupancySweep<<<(s.n+127)/128,128,0,stream>>>(s);traceLaunch("kOccupancySweep");}
 #elif defined(BIOME_METAL)
      metalRuntime().command(s,[&](id<MTLComputeCommandEncoder> enc){metalRuntime().launch(enc,"shellOccupancySweep",s.n);});
 #else
@@ -1501,8 +1508,8 @@ Buffer<KinematicStats> skinStats;
    }
    if(legacy){
 #ifdef __CUDACC__
-     if(legacyPlan.ready)kLegacyLayerSweep<<<1,128,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,legacyPlan.schedule(bool(pass&1)));
-     else kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));
+     if(legacyPlan.ready){kLegacyLayerSweep<<<1,128,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,legacyPlan.schedule(bool(pass&1)));traceLaunch("kLegacyLayerSweep");}
+     else {kLegacySweep<<<1,1,0,stream>>>(s,legacyFaceLambda.data,legacyHingeLambda.data,bool(pass&1));traceLaunch("kLegacySweep");}
 #elif defined(BIOME_METAL)
      if(legacyPlan.ready){
        auto plan=legacyPlan.schedule(bool(pass&1));metalRuntime().legacyLayers(s,legacyFaceLambda.data,legacyHingeLambda.data,plan.faceOrder,plan.faceOffsets,plan.hingeOrder,plan.hingeOffsets,plan.faceLevels,plan.hingeLevels,legacyPlan.directions[pass&1].width);
@@ -1514,10 +1521,10 @@ Buffer<KinematicStats> skinStats;
    }
 #ifdef __CUDACC__
    if(descentBlocks){
-     void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
+     void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));traceLaunch("kDescent");
    }else{
-     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,128,0,stream>>>(s);
-     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,128,0,stream>>>(s);}
+     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);{kBegin<<<1,128,0,stream>>>(s);traceLaunch("kBegin");}
+     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);{kAccept<<<1,128,0,stream>>>(s);traceLaunch("kAccept");}}
    }
 #else
    for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
@@ -1526,7 +1533,7 @@ Buffer<KinematicStats> skinStats;
  }
  void projectAttachments(Scene s){
 #ifdef __CUDACC__
-   if(links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
+   if(links.n){kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());traceLaunch("kLinks");}
 #elif defined(BIOME_METAL)
    metalRuntime().links(s,links.data,U(links.n),sampleTable());
 #else
@@ -1537,9 +1544,9 @@ Buffer<KinematicStats> skinStats;
    if(capsuleProtocol)solveCapsules(h.dt);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
-   if(rigidProtocol){if(rigid.count)kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
-   else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
-   kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
+   if(rigidProtocol){if(rigid.count){kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);traceLaunch("kRigidNodes");}}
+   else if(boxes.n){kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);traceLaunch("kBoxes");}
+   {kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);traceLaunch("kSupport");}
 #elif defined(BIOME_METAL)
    if(rigidProtocol){
      if(metalRigidReady)metalRuntime().rigid(s,rigid,metalRigidFrames.data,metalRigidDepth,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);
@@ -1554,7 +1561,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    if(s.occupancyCount){
 #ifdef __CUDACC__
-     kOccupancyFinish<<<1,1,0,stream>>>(s);
+     {kOccupancyFinish<<<1,1,0,stream>>>(s);traceLaunch("kOccupancyFinish");}
 #elif defined(BIOME_METAL)
      metalRuntime().occupancyFinish(s);
 #else
@@ -1567,8 +1574,8 @@ Buffer<KinematicStats> skinStats;
  void finishInterval(Scene s,bool integrated){
 #ifdef __CUDACC__
    if(integrated)fine.evolve(s);
-   if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
-   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);kFinal<<<1,128,0,stream>>>(s);
+   if(integrated){kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);traceLaunch("kVelocity");}
+   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);{kFinal<<<1,128,0,stream>>>(s);traceLaunch("kFinal");}
 #undef LAUNCH
 #else
    if(integrated)fine.evolve(s);

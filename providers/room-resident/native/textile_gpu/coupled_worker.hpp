@@ -151,8 +151,8 @@ struct CoupledWorker {
 #ifdef __CUDACC__
        if(crossCapacity){
          CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
-         kCrossCount<<<(w.queries+127)/128,128,0,stream>>>(c,w);kCrossPrefix<<<1,1,0,stream>>>(w);kCrossEmit<<<(w.queries+127)/128,128,0,stream>>>(c,w);kCrossLayers<<<1,1,0,stream>>>(c,w);kCrossApply<<<1,128,0,stream>>>(c,w,i<=j);
-       }else kCross<<<1,1,0,stream>>>(c,i<=j);
+         {kCrossCount<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCrossCount");}{kCrossPrefix<<<1,1,0,stream>>>(w);traceLaunch("kCrossPrefix");}{kCrossEmit<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCrossEmit");}{kCrossLayers<<<1,1,0,stream>>>(c,w);traceLaunch("kCrossLayers");}{kCrossApply<<<1,128,0,stream>>>(c,w,i<=j);traceLaunch("kCrossApply");}
+       }else {kCross<<<1,1,0,stream>>>(c,i<=j);traceLaunch("kCross");}
 #elif defined(BIOME_METAL)
        if(crossCapacity){
          CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
@@ -224,7 +224,7 @@ struct CoupledWorker {
        c.a.report=pass.data;
        // Exact serial order is required for the diagnostic impulse sum.
 #ifdef __CUDACC__
-       kCross<<<1,1,0,stream>>>(c,i<=j);
+       {kCross<<<1,1,0,stream>>>(c,i<=j);traceLaunch("kCross");}
 #elif defined(BIOME_METAL)
        metalRuntime().cross(c,i<=j);
 #else
@@ -232,7 +232,7 @@ struct CoupledWorker {
 #endif
      }
 #ifdef __CUDACC__
-     kCrossClockAdvance<<<1,1,0,stream>>>(summary);
+     {kCrossClockAdvance<<<1,1,0,stream>>>(summary);traceLaunch("kCrossClockAdvance");}
 #elif defined(BIOME_METAL)
      metalRuntime().crossClockAdvance(summary);
 #else

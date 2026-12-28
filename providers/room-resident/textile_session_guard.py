@@ -194,7 +194,7 @@ class CudaChild:
                 stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=diagnostic_stderr if diagnostic_stderr is not None else subprocess.DEVNULL,
                 start_new_session=True,preexec_fn=enter,bufsize=0,
                 env={"PATH":"/usr/bin:/bin","CUDA_VISIBLE_DEVICES":spec["gpu_uuid"],
-                     "CUDA_CACHE_DISABLE":"1","TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"]),
+                     "CUDA_CACHE_DISABLE":"1",**({"TEXTILE_GPU_TRACE":"1","CUDA_LAUNCH_BLOCKING":"1"} if diagnostic_stderr is not None else {}),"TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"]),
                      **({"TEXTILE_GPU_PROFILE":"1"} if spec.get("profile") is True else {})})
         state=fence.proc_state(self.proc.pid)
         check(state is not None,"Cannot fence CUDA helper")

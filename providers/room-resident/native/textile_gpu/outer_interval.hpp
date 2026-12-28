@@ -57,7 +57,7 @@ struct NativeOuter {
    for(U i=0;i<count();i++){
      auto& p=item(i);OuterWorkOwner row{p.ctl.data,p.capsuleProtocol?p.capsuleStats.data:nullptr,p.skinProtocol?p.skinStats.data:nullptr,trialWork.data};
 #ifdef __CUDACC__
-     kOuterWorkOwner<<<1,1,0,stream>>>(row);
+     {kOuterWorkOwner<<<1,1,0,stream>>>(row);traceLaunch("kOuterWorkOwner");}
 #elif defined(BIOME_METAL)
      metalRuntime().outerWorkOwner(row);
 #else
@@ -69,7 +69,7 @@ struct NativeOuter {
    else potential=w.queueLinkPotential(seconds);
    OuterWorkFinish finish{d,potential,start,trialWork.data};
 #ifdef __CUDACC__
-   kOuterWorkFinish<<<1,1,0,stream>>>(finish);
+   {kOuterWorkFinish<<<1,1,0,stream>>>(finish);traceLaunch("kOuterWorkFinish");}
 #elif defined(BIOME_METAL)
    metalRuntime().outerWorkFinish(finish);batch.finish();
 #else
@@ -139,7 +139,7 @@ struct NativeOuter {
      compactHits.data,U(compactHits.n),compactReceipt.data};
    auto collect=[&](){
 #ifdef __CUDACC__
-     kOuterContacts<<<1,1,0,stream>>>(scene);
+     {kOuterContacts<<<1,1,0,stream>>>(scene);traceLaunch("kOuterContacts");}
 #elif defined(BIOME_METAL)
      metalRuntime().collectOuter(scene);
 #else
