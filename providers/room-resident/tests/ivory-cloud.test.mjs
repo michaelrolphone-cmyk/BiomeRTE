@@ -104,3 +104,28 @@ test('joint material descent respects fixed cut coordinates, the implicit object
   assert.deepEqual([...m.faceCharts.values()].map(c=>c.uv),charts);
   assert.throws(()=>prepareAssembly(s,.001,4),/at rest/);
 });
+
+import {handContact} from '../web/wardrobe_textiles.js';
+test('a sewn patch only acquires native handles with two opposed touching fingertips',()=>{
+  const m=assemblePattern(sample(),'wear',PRESETS.cotton),unit=.0024;
+  const group={id:m.id,lookup:m.p.map((_,i)=>({i,m}))};
+  // The pinch is inside the face, not at a mesh vertex.
+  const center=new Vector3(.03,1.04,0).divideScalar(unit);
+  const r=.004/unit;
+  function engage(gap,x=0){
+    const tip=z=>({r,tip:true,p:center.clone().add(new Vector3(x/unit,0,z/unit))});
+    const probes=[tip(-gap/2),tip(gap/2)];
+    const contact={hands:{R:{thumb:probes[0].p,index:probes[1].p,probes}},
+      holds:{R:{id:m.id,probe:0,patch:[{i:0,weight:1,offset:new Vector3()}]}}};
+    const handles=[],shapes=[];
+    handContact(contact,[group],shapes,handles,true);
+    assert.equal(shapes.length,2);
+    if(!handles.length)assert.equal(contact.holds.R,null);
+    return handles;
+  }
+  const grip=engage(.0081);
+  assert.equal(grip.length,1);
+  assert.ok(grip[0].capacityN>0);
+  assert.equal(engage(.012).length,0);
+  assert.equal(engage(.0081,.13).length,0);
+});

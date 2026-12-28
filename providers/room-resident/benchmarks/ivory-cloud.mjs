@@ -15,12 +15,12 @@ const key=outfitIdentities(outfitKey);
 const axes=fitDimensions(saved.wardrobeFitScales??{},outfitKey,key);
 const cases={
   saved:{},fine:{},original:{top:{length:1}},graded:{top:{width:1.02,depth:1.01},bottom:{width:1.015,depth:.99,length:1.02}},
-  walk:{},sit:{}
+  walk:{},sit:{},adjust:{}
 };
 const names=process.argv.slice(2);
 emit({modelSHA256:createHash('sha256').update(pack).digest('hex'),outfit:outfitKey,axes,
   posture:saved.posture,bodyPose:Array.isArray(saved.nativeBodyPose),visualFramesPerSecond:null});
-for(const name of names.length?names:['saved','original','graded','walk','sit']){
+for(const name of names.length?names:['saved','original','graded','walk','sit','adjust']){
   if(!Object.hasOwn(cases,name))throw RangeError('Unknown case');
   const {gltf,physics,kit}=await loadRig(pack);
   const body=buildBody(new Scene());
@@ -35,15 +35,19 @@ for(const name of names.length?names:['saved','original','graded','walk','sit'])
     const map=fit[slot+'Axes']??={};
     map[key[slot]]={...map[key[slot]],...change};
   }
-  const steps=name==='walk'||name==='sit'?32:name==='fine'?6:3;
-  const seconds=name==='fine'?1/240:1/30;
+  const motion=['walk','sit','adjust'].includes(name);
+  const seconds=name==='fine'||motion?1/240:1/30;
+  const steps=motion?1+Math.round(1/seconds):name==='fine'?6:3;
+  let initialJoints;
   let accepted=0,firstValidMs=null;
   const start=performance.now();
   for(let i=0;i<steps;i++){
-    const progress=Math.max(0,i-1)/30;
-    if(i>1&&name==='walk')Object.assign(state,{action:'walk',moving:true,
+    const progress=motion?i*seconds:0;
+    if(i>0&&name==='walk')Object.assign(state,{action:'walk',moving:true,
       z:(saved.z??0)+.6*progress,distance:.6*progress,progress,walkSegment:{length:.6,travel:.6*progress}});
-    if(i>1&&name==='sit')Object.assign(state,{action:'sit',progress});
+    if(i>0&&name==='sit')Object.assign(state,{action:'sit',progress});
+    if(i>0&&name==='adjust')Object.assign(state,{action:'adjust',actionId:'offline-strap',
+      target:'left_strap',fitDelta:[6,-8],progress});
     const at=performance.now();
     let failure;
     try{await body.update(state,1+i*seconds);}
@@ -57,7 +61,10 @@ for(const name of names.length?names:['saved','original','graded','walk','sit'])
       if(!complete)failure={message:'Incomplete display geometry'};
     }
     if(!failure){accepted++;firstValidMs??=performance.now()-start;}
-    emit({name,i,elapsedMs:performance.now()-at,firstValidMs,accepted,subsequent:Math.max(0,accepted-1),
+    const joints=['ThighL','ThighR','ShinL','ShinR','UpperArmR','ForearmR'].map(k=>sim.joints[k].quaternion);
+    initialJoints??=joints.map(q=>q.clone());
+    const jointDeltaRad=Math.max(...joints.map((q,k)=>q.angleTo(initialJoints[k])));
+    emit({name,i,progress,jointDeltaRad,handNodes:sim.contact15.hitCount,elapsedMs:performance.now()-at,firstValidMs,accepted,subsequent:Math.max(0,accepted-1),
       failure,report});
     if(failure){process.exitCode=1;break;}
   }
