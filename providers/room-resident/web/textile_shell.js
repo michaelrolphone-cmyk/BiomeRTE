@@ -1,5 +1,5 @@
 // Triangular shell in SI units. No renderer, body or action dependencies.
-import {V,edgesOf} from './textile_mesh.js';
+import {V,edgesOf,edge} from './textile_mesh.js';
 import {resolveMaterial} from './textile_presets.js';
 const zeros=()=>[0,0,0], triple=()=>[V(),V(),V()];
 const wrap=x=>x-2*Math.PI*Math.round(x/(2*Math.PI));
@@ -65,7 +65,11 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  const uv=m.uv.map(([u,v])=>[u*sx,v*sy]);
  const coords=new Map(),area=new Map(),edges=edgesOf(m.faces),bends=[];
  const tris=m.faces.map((face,index)=>{
-   const [a,b,c]=face.map(i=>uv[i]);
+   // A sewn boundary has one spatial vertex and a different flat
+   // coordinate on each cut. Preserve both warp directions.
+   const chart=m.faceCharts?.get(face);
+   const [a,b,c]=chart?chart.uv.map(([u,v])=>[u*sx,v*sy]):face.map(i=>uv[i]);
+   if(chart)coords.set(face,[a,b,c]);
    let x=b[0]-a[0],y=b[1]-a[1],z=c[0]-a[0],w=c[1]-a[1];
    if(m.periodU){
      const period=m.periodU*sx;
@@ -102,8 +106,8 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    const det=x*w-y*z,A=Math.abs(det)*.5;
    if(!(A>0))throw RangeError('Degenerate material face');
    area.set(face,A);
-   for(const i of face)nodes[i]+=A*mat.density/(3*sx*sy);
-   return {face,A,u:[(y-w)/det,w/det,-y/det],v:[(z-x)/det,-z/det,x/det],
+   for(const i of face)nodes[i]+=A*(chart?.material??mat).density/(3*sx*sy);
+   return {face,A,response:chart?.material.response??r,u:[(y-w)/det,w/det,-y/det],v:[(z-x)/det,-z/det,x/det],
      U:V(),W:V(),lambda:zeros(),start:zeros(),e:zeros(),q:m.relaxedStrain?.slice(index*3,index*3+3)??zeros()};
  });
  for(const {a,b,opposite,faces} of edges.values()){
@@ -112,12 +116,20 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    const f=faces[0],chart=coords.get(f);
    const A=chart?chart[f.indexOf(a)]:uv[a],B=chart?chart[f.indexOf(b)]:uv[b];
    const x=B[0]-A[0],y=B[1]-A[1],L=Math.hypot(x,y);
-   const D=directionalBending(r.bending,-y/L,x/L);
+   const rigidity=(face,dx,dy)=>directionalBending(
+     m.faceCharts?.get(face)?.material.response.bending??r.bending,-dy,dx);
+   let D=rigidity(f,x/L,y/L);
+   if(m.faceCharts){
+     const other=faces[1],coords2=coords.get(other);
+     const [u,v]=coords2[other.indexOf(a)],[s,t]=coords2[other.indexOf(b)];
+     const len=Math.hypot(s-u,t-v);
+     D=(D+rigidity(other,(s-u)/len,(t-v)/len))/2;
+   }
    // Hinge energy = D/2 * (theta / width)^2 * width * edgeLength.
    const width=(area.get(faces[0])+area.get(faces[1]))/L;
    bends.push({a,b,c:opposite[0],d:opposite[1],k:D*L/width,lambda:0});
  }
- if((r.relaxationFraction||r.tensileSoftening)&&!m.relaxedStrain)m.relaxedStrain=Array(tris.length*3).fill(0);
+ if(!m.relaxedStrain&&tris.some(t=>t.response.relaxationFraction||t.response.tensileSoftening))m.relaxedStrain=Array(tris.length*3).fill(0);
  // Every Newton correction moves shared vertices. Its material-space
  // trust region must hold on every incident element, including a thin
  // adjacent seam triangle, not only the currently solved element.
@@ -141,7 +153,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:triple(),stress:zeros(),diagonal:zeros(),rhs:zeros(),
    hingeGrad:[V(),V(),V(),V()],side:V(),side2:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
- for(const h of bends)h.rest=m.referenceP?(angle(h,m.referenceP)??0):0;
+ for(const h of bends)h.rest=m.creases?.get(edge(h.a,h.b))??(m.referenceP?(angle(h,m.referenceP)??0):0);
  return shell;
 }
 
@@ -150,10 +162,11 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
 // term and inertial mass as the XPBD update. Neighboring triangles sharing
 // a vertex must not receive an unbounded increase merely because the
 // local Newton system decreased the selected element.
-export function localImplicitObjective(s,t,nodes,dt){
- const {r,m,inv,predicted}=s,e=s.trustE,C=r.membrane;
+function localImplicitObjective(s,t,nodes,dt){
+ const {r,m,inv,predicted}=s,e=s.trustE;
  let energy=0;
  for(const q of t.energyFaces){
+   const {response:r}=q,C=r.membrane;
    frame(q,m.p,e);
    let viscous=0;
    for(let i=0;i<3;i++)for(let j=0;j<3;j++)
@@ -166,7 +179,7 @@ export function localImplicitObjective(s,t,nodes,dt){
  return energy;
 }
 function membrane(s,t,dt){
- const {r,inv,grad,rhs}=s,{face,e,start,lambda,u,v,U,W}=t,p=s.m.p;
+ const {inv,grad,rhs}=s,{response:r,face,e,start,lambda,u,v,U,W}=t,p=s.m.p;
  if(!frame(t,p,e))return;
  const C=r.membrane,rate=r.viscosity/dt,scale=t.A*dt*dt;
  // Sweeps need stress and tangent only. Energy is evaluated separately
@@ -431,10 +444,10 @@ export function predictBending(s,dt,links,stiffness){
 // Gauss-Newton metric retains all material modes, their spatial
 // coupling, calibrated anisotropy and physical mass. It is a numerical
 // contact metric, not a new constitutive law or a penalty spring in cloth.
-export function implicitContactMetric(s,dt,{gradient=false,quasistatic=false}={}){
- const {m,r,inv}=s,C=r.membrane,rate=quasistatic?0:r.viscosity/dt,dt2=dt*dt,
+export function implicitContactMetric(s,dt,{gradient=false}={}){
+ const {m,r,inv}=s,rate=r.viscosity/dt,dt2=dt*dt,
    mass=new Float64Array(m.p.length*3),diag=new Float64Array(mass.length),G0=gradient?new Float64Array(mass.length):null,terms=[],e=zeros(),rho={stress:zeros(),diagonal:zeros()};
- for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=quasistatic?(a===1?9.81*dt2/inv[i]:0):(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
+ for(let i=0;i<inv.length;i++)for(let a=0;a<3;a++){mass[3*i+a]=diag[3*i+a]=inv[i]?1/inv[i]:Infinity;if(G0&&inv[i])G0[3*i+a]=(m.p[i].getComponent(a)-s.predicted[i].getComponent(a))/inv[i];}
  // Each emitted term owns its numeric rows. Reuse the source vectors
  // immediately after copying them, even across a suspended native solve.
  const basis=[triple(),triple(),triple()],hinge=s.hingeGrad.map(g=>[g]);
@@ -454,6 +467,7 @@ export function implicitContactMetric(s,dt,{gradient=false,quasistatic=false}={}
    terms.push({idx,G,tangent});
  }
  for(const t of s.tris){
+   const r=t.response,C=r.membrane,rate=r.viscosity/dt;
    if(!frame(t,m.p,e))continue;
    responseAt(r,e,t.q,rho,'derivatives');
    for(let j=0;j<3;j++){
@@ -498,29 +512,29 @@ export function solveShell(s,dt,profile){
  s.profile=null;
 }
 export function endShell(s,dt){
- const {m,r}=s;
+ const {m}=s;
  let i=0,maxStrain=0;
- const alpha=r.relaxationFraction?-Math.expm1(-dt/r.relaxationTime):0;
  for(const t of s.tris){
+   const r=t.response,alpha=r.relaxationFraction?-Math.expm1(-dt/r.relaxationTime):0;
    frame(t,m.p,t.e);
    maxStrain=Math.max(maxStrain,t.e[0],t.e[1]);
-   if(alpha)for(let j=0;j<3;j++)m.relaxedStrain[i++]=t.q[j]+=alpha*(t.e[j]-t.q[j]);
+   if(alpha)for(let j=0;j<3;j++)m.relaxedStrain[i+j]=t.q[j]+=alpha*(t.e[j]-t.q[j]);
    if(r.tensileSoftening){
      // Internal variables are committed once, never during trial sweeps.
      // Reset only at zero (allow accumulated floating-point roundoff).
      for(let j=0;j<2;j++){
        const e=t.e[j];
-       m.relaxedStrain[i++]=t.q[j]=e<=1e-12?0:Math.max(t.q[j],e);
+       m.relaxedStrain[i+j]=t.q[j]=e<=1e-12?0:Math.max(t.q[j],e);
      }
-     i++;
    }
+   i+=3;
  }
  m.tension=maxStrain;
 }
 export function shellEnergy(s,dt){
  let membraneJ=0,bendingJ=0,kineticJ=0,gravityJ=0;
  for(const t of s.tris){
-   frame(t,s.m.p,t.e);membraneJ+=t.A*responseAt(s.r,t.e,t.q,s,'energy').energy;
+   frame(t,s.m.p,t.e);membraneJ+=t.A*responseAt(t.response,t.e,t.q,s,'energy').energy;
  }
  for(const h of s.bends)bendingJ+=.5*h.k*wrap((angle(h,s.m.p)??0)-h.rest)**2;
  for(let i=0;i<s.inv.length;i++)if(s.inv[i]){

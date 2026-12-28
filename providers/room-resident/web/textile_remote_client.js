@@ -1,9 +1,19 @@
 // Authoritative renderer adapter. Nothing is applied until the complete
 // contact-set result, body frame, and local ownership are all still valid.
 import {V,pack} from './textile_mesh.js';
-import {constraints,sweptBounds,sweepStart} from './textile_physics.js';
-import {describeCollider} from './room_fabric.js';
+import {constraints,sweptBounds} from './textile_physics.js';
+import {H,describeCollider} from './room_fabric.js';
 import {exportContactOrder,importContactOrder} from './textile_contact.js';
+// The renderer and worker must agree on every moving collider, constraint
+// and solver option, even when the controls change during an observer yield.
+function frameInput(meshes,row){
+ const options=row.options??{},colliders=row.shapes.map(describeCollider),h=(row.handles??[]).map(link);
+ if(options.physicalContact||options.physicalContactEachSweep||options.trace||options.profile||
+    meshes.some(m=>m.worldStart||m.kinematicSurface)||colliders.some(x=>!x)||!safe(h)||!safe(colliders))
+   throw Error('Unserializable complete contact plan');
+ const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
+ return {settings,colliders,h,stamp:JSON.stringify([settings,colliders,h,options.sweepBreak])};
+}
 const decoder=new TextDecoder();
 function bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
 function encode(a){const b=new Uint8Array(new Float64Array(a).buffer);let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s);}
@@ -40,10 +50,15 @@ function matches(m,row){
  if(m.id!==row.id||m.revision!==row.revision)return false;
  const p=f64(row.p,m.p.length*3),prev=f64(row.prev,m.p.length*3);
  for(let i=0;i<m.p.length;i++){
-  const j=3*i;if(m.p[i].x!==p[j]||m.p[i].y!==p[j+1]||m.p[i].z!==p[j+2]||m.prev[i].x!==prev[j]||m.prev[i].y!==prev[j+1]||m.prev[i].z!==prev[j+2])return false;
+  const j=3*i;
+  if(!Object.is(m.p[i].x,p[j])||!Object.is(m.p[i].y,p[j+1])||!Object.is(m.p[i].z,p[j+2])||
+     !Object.is(m.prev[i].x,prev[j])||!Object.is(m.prev[i].y,prev[j+1])||!Object.is(m.prev[i].z,prev[j+2]))return false;
  }
  const q=row.strain===null?null:f64(row.strain,m.faces.length*3);
- if(!!m.relaxedStrain!==!!q||q&&q.some((v,i)=>v!==m.relaxedStrain[i]))return false;
+ if(!!m.relaxedStrain!==!!q||q&&q.some((v,i)=>!Object.is(v,m.relaxedStrain[i])))return false;
+ const order=exportContactOrder(m);
+ if(!!order!==!!row.contactOrder||order&&(JSON.stringify(order.edges)!==JSON.stringify(row.contactOrder.edges)||
+    JSON.stringify(order.triangles)!==JSON.stringify(row.contactOrder.triangles)))return false;
  return (m.stepSeconds??null)===row.stepSeconds&&(m.refinement??null)===row.refinement&&(m.refinementPhase??null)===row.refinementPhase;
 }
 function decoded(meshes,rows){
@@ -124,20 +139,20 @@ export class AdaptiveTextilePlacement {
  }
  get prepare(){return this.expensive&&this.credit>=this.prepareCost&&(!this.remote||this.benefit>0);}
  get useRemote(){return this.mode==='remote'||(this.ready&&this.prepare);}
- remoteSample(metrics,ownerMs,wallMs){
+ remoteSample(metrics,ownerMs,wallMs,intervals=1){
   if(!metrics||!Number.isFinite(metrics.computeMs)||!Number.isFinite(metrics.wallMs))return;
   if(Number.isFinite(metrics.ownerLoad))this.load=Math.max(0,metrics.ownerLoad);
   if(Number.isFinite(metrics.handoffMs))this.handoffMs=metrics.handoffMs;
   // The first matching local/remote sample estimates relative solver speed;
   // subsequent remote compute changes estimate corresponding local work.
-  const previous=this.remote,l=this.local;
-  const ratio=previous?.ratio??(l?l.cpuMs/Math.max(metrics.computeMs,Number.EPSILON):1);
-  const estimated=metrics.computeMs*ratio;
+  const previous=this.remote,l=this.local,computeMs=metrics.computeMs/intervals;
+  const ratio=previous?.ratio??(l?l.cpuMs/Math.max(computeMs,Number.EPSILON):1);
+  const estimated=computeMs*ratio;
   this.local={cpuMs:estimated,wallMs:estimated*(l?.wallMs/Math.max(l?.cpuMs,Number.EPSILON)||1)};
-  this.remote={ratio,cpuMs:(metrics.ownerCpuMs??0)+ownerMs,wallMs:Math.max(metrics.computeMs,wallMs-(metrics.handoffMs??0)),computeMs:metrics.computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
+  this.remote={ratio,cpuMs:((metrics.ownerCpuMs??0)+ownerMs)/intervals,wallMs:Math.max(computeMs,(wallMs-(metrics.handoffMs??0))/intervals),computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
   this.mode='remote';this.ready=false;
   const loss=this.expensive?Math.max(0,-this.benefit):Math.max(0,this.remote.wallMs-this.local.wallMs,this.budget-estimated);
-  this.stayCredit=loss?this.stayCredit+loss:0;
+  this.stayCredit=loss?this.stayCredit+loss*intervals:0;
   if(this.stayCredit>=this.cost||!this.expensive){
    this.mode='local';this.credit=0;this.stayCredit=0;
   }
@@ -182,51 +197,80 @@ export class RemoteTextileDriver {
  invalidate(preserveWarm=false){
   if(!preserveWarm&&this.policy&&(this.warmRequested||this.preparing||this.policy.ready)&&this.lastOwner){this.preparationGeneration++;this.policy.ready=false;this.primeSent=false;this.warmRequested=false;void this.request({kind:'cancel-prepare',session:'adaptive-placement',owner:this.lastOwner}).catch(()=>{});}
   if(!preserveWarm&&this.policy?.mode==='remote')this.policy.failed();
-  const key=this.session;this.session=null;this.last=null;this.shapes=null;this.handles=null;this.sig=null;this.hash=null;
+  const key=this.session;this.session=null;this.unread=false;this.seq=0;this.last=null;this.shapes=null;this.handles=null;this.sig=null;this.hash=null;
   if(key)void this.request({kind:'close',session:key}).catch(()=>{});
  }
- async propose(meshes,shapes,seams,handles,options,owner){
-  if(performance.now()<this.retryAt)return null;
-  const started=performance.now();
-  if(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||options?.profile||meshes.some(m=>m.worldStart||m.kinematicSurface)){
-   this.invalidate();this.observe?.({mode:'local',reason:'Complete contact set has local numerical callbacks'});return null;
-  }
-  const colliders=shapes.map(describeCollider);
-  if(colliders.some(x=>!x)){this.invalidate();this.observe?.({mode:'local',reason:'Unserializable collider'});return null;}
-  const h=handles.map(link);if(!safe(h)||!safe(colliders)){this.invalidate();return null;}
+ async proposeBatch(meshes,plan,seams,owner){
+  if(plan.length<2||performance.now()<this.retryAt)return null;
+  const start=performance.now();
   let sig;
   try{sig=signature(meshes,seams);}catch{this.invalidate();return null;}
-  if(this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i]))))this.invalidate(true);
-  const base=this.session?this.bodyFrame:JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,'origin']);
-  const bodyFrame=JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,owner.physicalElapsed,++this.counter]);
-  const input={bodyFrame,...Object.fromEntries(['dt','passes','gravity','adaptive','preferIterations'].filter(k=>options?.[k]!==undefined).map(k=>[k,options[k]]))};
-  if(!this.shapes||this.shapes.length!==colliders.length)input.shapes=colliders;
-  else{
-   const changes=colliders.flatMap((v,i)=>JSON.stringify(v)===JSON.stringify(this.shapes[i])?[]:[{index:i,value:v}]);
-   if(changes.length)input.shapeUpdates=changes;
-  }
-  if(JSON.stringify(h)!==JSON.stringify(this.handles))input.handles=h;
-  let initial;
-  if(!this.session){try{initial=asset(meshes,seams);}catch(e){this.observe?.({mode:'local',reason:e.message});return null;}this.session=crypto.randomUUID();}
-  const key=this.session;
+  if(this.unread||this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i]))))this.invalidate(true);
+  let initial;const base=this.session?this.bodyFrame:JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,'origin']);
+  if(!this.session){try{initial=asset(meshes,seams);}catch{this.invalidate();return null;}this.session=crypto.randomUUID();}
+  // Starting another plan with unconsumed rows must re-open from the
+  // renderer's last adopted prefix. The host may have computed farther.
+  this.unread=true;
+  const ownerStamp=JSON.stringify(owner),startSeq=this.seq??0;
+  const parent=this.last??initial.meshes.map((m,i)=>({id:m.id,revision:m.revision,...initial.numeric[i],
+    contactOrder:initial.contactOrders[i],stepSeconds:m.stepSeconds??null,
+    refinement:m.refinement??null,refinementPhase:m.refinementPhase??null}));
+  const key=this.session,plans=[],inputs=[];let oldShapes=this.shapes,oldHandles=this.handles;
   try{
-   const encodeMs=performance.now()-started;
-   const pending=this.request({kind:'step',session:key,owner,previousBodyFrame:base,previousHash:this.hash??null,input,...(initial?{asset:initial}:{}),...(this.policy?{adaptive:true}:{})});
-   const requestCpuMs=performance.now()-started-encodeMs,result=await pending;
-   const received=performance.now();
-   if(this.session!==key||!result.checkpoint||result.session!==key||result.bodyFrame!==bodyFrame){
-    this.invalidate();this.policy?.failed();this.retryAt=performance.now()+1000*(result.retryAfter??0);this.observe?.({mode:'local',reason:result.reason??'Superseded numerical session'});return null;
+   for(const row of plan){
+    const {colliders,h,stamp,settings}=frameInput(meshes,row);
+    const bodyFrame=JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,owner.physicalElapsed,++this.counter]);
+    const input={bodyFrame,...settings};
+    if(!oldShapes||oldShapes.length!==colliders.length)input.shapes=colliders;
+    else{const changes=colliders.flatMap((v,i)=>JSON.stringify(v)===JSON.stringify(oldShapes[i])?[]:[{index:i,value:v}]);if(changes.length)input.shapeUpdates=changes;}
+    if(JSON.stringify(h)!==JSON.stringify(oldHandles))input.handles=h;
+    inputs.push(input);plans.push({colliders,h,stamp,bodyFrame});oldShapes=colliders;oldHandles=h;
    }
-   const state=JSON.parse(decoder.decode(bytes(result.checkpoint.stateBytes)));
-   const d=decoded(meshes,state.meshes);
-   return {result,state,d,sig,colliders,h,key,bodyFrame,adopt:(body)=>{
-    if(this.session!==key||overlap(d,body)){this.invalidate();this.observe?.({mode:'local',reason:'Room and wardrobe share swept contact; solve together locally'});return null;}
-    try{adopt(d,handles,seams,result);}catch(e){this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}
-    this.last=state.meshes;this.sig=sig;this.shapes=colliders;this.handles=h;this.hash=result.stateHash;this.bodyFrame=bodyFrame;
-    this.primeSent=false;this.warmRequested=false;this.policy?.remoteSample(result.metrics,encodeMs+requestCpuMs+performance.now()-received,performance.now()-started);
-    this.observe?.({mode:result.mode,session:key,seq:result.seq,stateHash:result.stateHash,acceptedSeconds:result.acceptedSeconds,metrics:result.metrics,placement:this.policy&&{mode:this.policy.mode,estimatedLocalMs:this.policy.local?.cpuMs,estimatedBenefitMs:this.policy.benefit,warmMs:this.policy.warmMs,handoffMs:this.policy.handoffMs}});
-    return result.report;
-   }};
-  }catch(e){this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason:e.message});return null;}
+   const encoded=performance.now()-start;
+   const pending=this.request({kind:'batch',session:key,owner,previousBodyFrame:base,previousHash:this.hash??null,inputs,...(initial?{asset:initial}:{}),...(this.policy?{adaptive:true}:{})});
+   const requestCpu=performance.now()-start-encoded,result=await pending,received=performance.now();
+   if(this.session!==key)return null;
+   if(result.session!==key||!Array.isArray(result.frames)||result.frames.length>plan.length||
+      (result.frames.length<plan.length)!==!!result.rejected||result.seq!==startSeq+result.frames.length)
+     throw Error(result.reason??'Superseded numerical batch');
+   const rows=result.frames.map((frame,i)=>{
+    if(frame.bodyFrame!==plans[i].bodyFrame||frame.seq!==startSeq+i+1||!frame.checkpoint||
+       frame.report?.accepted===false||!frame.report?.checked||frame.report?.rejected||
+       frame.acceptedSeconds!==inputs[i].dt||frame.handles?.length!==plans[i].h.length||
+       frame.seams?.length!==seams.length)throw Error('Physical plan receipt differs');
+    const state=JSON.parse(decoder.decode(bytes(frame.checkpoint.stateBytes)));
+    return {frame,state,d:decoded(meshes,state.meshes),...plans[i]};
+   });
+   if(rows.length&&(result.stateHash!==rows.at(-1).frame.stateHash||result.bodyFrame!==rows.at(-1).frame.bodyFrame))throw Error('Batch state identity differs');
+   if(result.rejected&&(result.rejected.report?.accepted!==false||result.rejected.seq!==result.seq+1||result.rejected.bodyFrame!==plans[rows.length]?.bodyFrame))throw Error('Rejected plan identity differs');
+   let next=0,cpu=performance.now()-received;
+   const reject=reason=>{if(this.session!==key)return null;this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason});return null;};
+   return {length:rows.length+Number(!!result.rejected),accepted:rows.length,
+    validate:(body)=>this.session===key&&!rows.some(x=>overlap(x.d,body)),
+    apply:(i,live,body)=>{
+     if(this.session!==key||i!==next||!plans[i])return reject('Superseded numerical batch adoption');
+     const t=performance.now(),row=rows[i],prior=i?rows[i-1].state.meshes:parent;
+     const current=live??{...plan[i],meshes,seams};
+     try{
+      if(JSON.stringify(owner)!==ownerStamp||current.meshes.length!==meshes.length||
+         current.meshes.some((m,j)=>m!==meshes[j]||!matches(m,prior[j]))||
+         signature(current.meshes,current.seams)!==sig||frameInput(meshes,current).stamp!==plans[i].stamp)
+        return reject('Physical input changed before adoption');
+      if(i===rows.length&&result.rejected){next++;const report=result.rejected.report;reject('Physical interval rejected');return report;}
+      if(!row||overlap(row.d,body))return reject('Complete contact set changed before adoption');
+      adopt(row.d,current.handles??[],current.seams,row.frame);
+     }catch(e){return reject(e.message);}
+     cpu+=performance.now()-t;next++;
+     this.seq=row.frame.seq;this.last=row.state.meshes;this.sig=sig;this.shapes=row.colliders;this.handles=row.h;this.hash=row.frame.stateHash;this.bodyFrame=row.bodyFrame;
+     if(next===rows.length){
+      this.unread=!!result.rejected;this.primeSent=false;this.warmRequested=false;this.policy?.remoteSample(result.metrics,encoded+requestCpu+cpu,performance.now()-start,Math.max(1,rows.length));
+      this.observe?.({mode:result.mode,session:key,seq:result.seq,stateHash:result.stateHash,acceptedSeconds:result.acceptedSeconds,metrics:result.metrics,
+        placement:this.policy&&{mode:this.policy.mode,estimatedLocalMs:this.policy.local?.cpuMs,estimatedBenefitMs:this.policy.benefit,warmMs:this.policy.warmMs,handoffMs:this.policy.handoffMs}});
+     }
+     return row.frame.report;
+    },
+    reject:()=>reject('Room and wardrobe share swept contact; solve together locally')
+   };
+  }catch(e){if(this.session===key){this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason:e.message});}return null;}
  }
 }

@@ -102,25 +102,23 @@ function release(o){
 // one transaction with the same collision shapes, grips and thread links.
 // A sleeping or absent consumer never advances the other one twice.
 export function sceneSolver(pose,shouldYield,transport){
+ let batchMeasured=false,singleInvalidated=false;
  function* solve(meshes,shapes,seams,handles,options){
    let report,body;
-   if(transport&&shouldYield&&(transport.driver.select?.(meshes,seams,handles,options,transport.owner)??true)){
-     const candidate=yield {kind:'textile-session',promise:transport.driver.propose(meshes,shapes,seams,handles,options,transport.owner)};
-     if(candidate){body=pose?.textileSurfaces?.();report=candidate.adopt(body);}
+   // A solve with no coherent input sequence always stays here, including
+   // non-adaptive clients. Do not reopen a per-frame network protocol.
+   if(transport&&!batchMeasured&&!singleInvalidated){transport.driver.invalidate();singleInvalidated=true;}
+   // Measure only active solver slices, excluding presentation/event loop
+   // yields. Wall separately captures the actual frame duration.
+   const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield}),start=performance.now();
+   let active=0,method='next',value;
+   while(true){
+     const t=performance.now(),r=steps[method](value);active+=performance.now()-t;
+     if(r.done){report=r.value;break;}
+     try{value=yield r.value;method='next';}catch(e){method='throw';value=e;}
    }
-   if(!report){
-     // Measure only active solver slices, excluding presentation/event loop
-     // yields. Wall separately captures the actual frame duration.
-     const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield}),start=performance.now();
-     let active=0,method='next',value;
-     while(true){
-       const t=performance.now(),r=steps[method](value);active+=performance.now()-t;
-       if(r.done){report=r.value;break;}
-       try{value=yield r.value;method='next';}catch(e){method='throw';value=e;}
-     }
-     transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
-     body=pose?.textileSurfaces?.();
-   }
+   if(batchMeasured||!transport?.driver.policy)transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
+   body=pose?.textileSurfaces?.();
    if(body?.meshes.some(m=>m.rejection)){
      // The rig rolled back. Exchanging an impulse here would move the
      // room side while its equal and opposite reaction cannot commit.
@@ -136,6 +134,24 @@ export function sceneSolver(pose,shouldYield,transport){
    }
    return report;
  }
+ // A complete coherent plan has no future local feedback dependency.
+ // Remote intervals share one guarded operation, never a WAN call per tick.
+ solve.batch=function*(meshes,plan,seams){
+   if(!transport||!shouldYield||plan.length<2||typeof transport.driver.proposeBatch!=='function')return null;
+   batchMeasured=true;
+   if(!(transport.driver.select?.(meshes,seams,plan[0].handles??[],plan[0].options,transport.owner)??true))return null;
+   const batch=yield {kind:'textile-session',promise:transport.driver.proposeBatch(meshes,plan,seams,transport.owner)};
+   if(!batch)return null;
+   const body=pose?.textileSurfaces?.();
+   if(!batch.validate(body)){batch.reject();return null;}
+   return {...batch,apply(i,live){
+     const current=pose?.textileSurfaces?.();
+     const report=batch.apply(i,live,current);if(!report)return null;
+     if(current?.meshes.some(m=>m.rejection))report.rigContact={accepted:false,reason:'Wardrobe trial rejected'};
+     else if(plan[i].options?.sweepBreak&&current?.meshes.length)for(const m of current.meshes)m.worldStart?.forEach((p,j)=>p.copy(m.p[j]));
+     return report;
+   }};
+ };
  return shouldYield?solve:(...args)=>immediate(solve(...args));
 }
 
@@ -257,6 +273,36 @@ export function textileController(root,catalog,items){
      const solve=sceneSolver(pose,shouldYield,transport);
      let failed=false;
      const startPads=shop.lastPads;
+     const currentPose=i=>({...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,i/count),pads:interpolatePose(startPads,pose.pads,i/count)});
+     const environment=i=>interpolateCapsules(shapes,(i-1)/count,i/count);
+     let prepared=null,cursor=0;
+     // The quilt and workroom clocks need not have the same backlog. Only
+     // plan the shared prefix. A gripped cloth, advancing feed or clipped
+     // tool needs the previous geometry before it can supply its next input.
+     function* prepare(sheet=[],limit=count-steps,sheetReset){
+       const n=Math.min(limit,count-steps);
+       if(n<2||!transport||!shouldYield||failed||cmd||shop.viewer||shop.profile||shop.trace||
+          Object.keys(shop.holds).length||shop.meshes.some(m=>m.anchor)||
+          shop.tools.some(t=>t.feedLeft>0)||shop.seams.some(s=>s.kind==='clip'))return;
+       const meshes=shop.meshes.concat(sheet);
+       if(!meshes.length)return;
+       // Reuse the actual gravity, supports, moving tool shafts, and pad
+       // interpolation. Only this disposable tool journal advances. Stop
+       // every preview before the first solver call or acceptance logic.
+       const preview=new Workshop({seq:shop.seq,tools:shop.tools,pieces:[],seams:[],holds:{},events:[]});
+       preview.lastPads=shop.lastPads;
+       function* capture(_,colliders,seams,handles){
+         yield {shapes:colliders,handles,options:{dt:H,sweepBreak:reset||sheetReset}};
+       }
+       const plan=[];
+       for(let i=steps+1;i<=steps+n;i++){
+         const input=preview.advanceSteps(currentPose(i),environment(i),null,0,'',capture);
+         const row=input.next();input.return();
+         if(row.done||row.value.handles.length)return;
+         plan.push(row.value);
+       }
+       prepared=yield* solve.batch(meshes,plan,shop.seams);cursor=0;
+     }
      // Sample targets and their moving colliders at the same physical time.
      // A complete render-frame jump in the first catch-up step otherwise
      // concentrates all of the motion at one end of the sweep.
@@ -264,11 +310,15 @@ export function textileController(root,catalog,items){
        steps++;
        let result;
        function* together(panels,colliders,seams,handles,options){
-         result=yield* resultOf(solve(panels.concat(sheet),colliders,seams,handles.concat(extra),{...options,sweepBreak:reset||sheetReset}));
+         const live={meshes:panels.concat(sheet),shapes:colliders,seams,handles:handles.concat(extra),options:{...options,sweepBreak:reset||sheetReset}};
+         if(prepared){
+           result=prepared.apply(cursor++,live);
+           if(!result||cursor>=prepared.length)prepared=null;
+         }
+         if(!result)result=yield* resultOf(solve(live.meshes,colliders,seams,live.handles,live.options));
          return result;
        };
-       const current={...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,steps/count),pads:interpolatePose(startPads,pose.pads,steps/count)};
-       const ok=yield* shop.stepSteps(current,interpolateCapsules(shapes,(steps-1)/count,steps/count),cmd,state.textileProgress??state.progress,state.actionId||'',together);
+       const ok=yield* shop.stepSteps(currentPose(steps),environment(steps),cmd,state.textileProgress??state.progress,state.actionId||'',together);
        carry-=H;
        if(stats){
          for(const [k,v] of Object.entries(shop.profile))stats[k]=(stats[k]||0)+v;
@@ -293,8 +343,12 @@ export function textileController(root,catalog,items){
          const box=sweptBounds(mesh,H);
          return shop.meshes.some(m=>box.intersectsBox(sweptBounds(m,H)));
        };
+       // Consume results through the ordinary tick, so both owners retain
+       // their own per-frame journals, rejection and publication boundaries.
+       combine.batch=(sheet,plan)=>prepare(sheet,plan.length,plan[0].options.sweepBreak);
        yield* resultOf(withSheet(combine));
      }
+     if(!prepared&&steps<count)yield* prepare();
      while(steps<count&&!failed){
        yield* tick();
        if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material'};

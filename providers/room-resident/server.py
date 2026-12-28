@@ -1089,7 +1089,9 @@ class Handler(BaseHTTPRequestHandler):
                 owner=q.get('owner') or {}
                 with w.lock:
                     current=w.snapshot(time.time())
-                    return all(current.get(k)==owner.get(k) for k in ('roomRevision','physicalEpoch','actionId'))
+                    keys=('roomRevision','physicalEpoch','actionId')
+                    if q.get('kind')=='batch' and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
+                    return all(current.get(k)==owner.get(k) for k in keys)
             packet=self.data(32*1024*1024,renderer_gzip=True)
             return self.reply(200,service.textile_sessions.call(packet,valid))
         if p=='/api/textiles':

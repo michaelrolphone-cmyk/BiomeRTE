@@ -655,7 +655,9 @@ export function worldSurfaces(articles,matrix,version,commit,reset=false){
    let world=article.world;
    if(!world||world.metric!==m.referenceP||world.scale!==scale){
      const mesh={...m,p:m.p.map(()=>V()),prev:m.prev.map(()=>V()),
-       referenceP:m.referenceP.map(q=>q.clone().multiplyScalar(scale))};
+       referenceP:m.referenceP?.map(q=>q.clone().multiplyScalar(scale)),
+       ...(m.faceCharts?{uv:m.uv.map(q=>q.map(x=>x*scale)),
+         faceCharts:new Map(Array.from(m.faceCharts,([face,c])=>[face,{...c,uv:c.uv.map(q=>q.map(x=>x*scale))}]))}:{})};
      world=article.world={mesh,metric:m.referenceP,scale};
      constraints(mesh).inv=article.inv.map(v=>v/(scale*scale));
    }
@@ -1324,6 +1326,10 @@ export function wardrobeSolver(sim,barrier){
  let groups=[],articles=[],signature,inventory,version=0,stamp,reset;
  const skin=skinObstacle(barrier),originals=new WeakMap(),patterns=new WeakMap(),retained=new WeakMap();
  w.step=body=>{
+   if(api.pattern){
+     for(const a of api.pattern.articles)c.live.set(a.group.id,{p:a.group.p,seen:c.clock});
+     return;
+   }
    const key=body.list.filter(it=>it.cloth&&it.o.visible).map(it=>it.id).join('|');
    if(signature!==key){
      enrollPatterns(body,w,c,originals,patterns);signature=key;inventory=null;
@@ -1340,8 +1346,11 @@ export function wardrobeSolver(sim,barrier){
    }
  }
  const api={
-   get articles(){return articles;},
+   pattern:null,
+   resetInventory(){signature=inventory=null;c.live.clear();version++;},
+   get articles(){return api.pattern?.articles??articles;},
    surfaces(matrix){
+     if(api.pattern)return api.pattern.surfaces(matrix);
      return worldSurfaces(articles,matrix,version,(generation,apply)=>{
        if(generation!==version||api.report?.rejected)return false;
        apply();output();

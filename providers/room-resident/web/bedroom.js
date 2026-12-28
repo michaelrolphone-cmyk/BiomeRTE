@@ -1335,7 +1335,12 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance,shouldYield);
     }
     yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield,transport);
-    if(!advanced)yield* withSheet((...args)=>sceneSolver(pose,shouldYield,transport)(...args));
+    if(!advanced){
+      let solver;
+      const get=()=>solver??=sceneSolver(pose,shouldYield,transport),advance=(...args)=>get()(...args);
+      advance.batch=(...args)=>get().batch?.(...args);
+      yield* withSheet(advance);
+    }
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);

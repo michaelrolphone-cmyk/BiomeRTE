@@ -6,7 +6,13 @@ const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
 import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
-import {exportContactOrder,importContactOrder} from './web/textile_contact.js';
+import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
+let accelerator;
+if(process.env.TEXTILE_GPU_DEVICE){
+ const {candidateDevice}=await import('./textile_gpu.mjs');
+ accelerator=candidateDevice();
+ if(accelerator)setContactCandidates(accelerator);
+}
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const stable=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const fail=m=>{throw Error(m);};
@@ -112,6 +118,34 @@ function init(q){
  accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput};acceptedHash=hash(stable(accepted));
  return {kind:'ready',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,checkpoint:checkpoint()};
 }
+let batchPending=null;
+function batch(q){
+ identity(q);
+ if(candidate||batchPending||q.seq!==seq+1||q.previousHash!==acceptedHash||typeof q.inputs!=='string'||hash(q.inputs)!==q.inputsHash)fail('Stale batch');
+ const inputs=JSON.parse(q.inputs);
+ if(!Array.isArray(inputs)||inputs.length<2||!inputs.every(x=>typeof x==='string'))fail('Invalid coherent interval plan');
+ const initialHash=acceptedHash,fromSeq=seq+1,frames=[];let rejected=null;
+ for(const text of inputs){
+  const input=JSON.parse(text),inputHash=hash(text);
+  try{
+   const r=proposal({protocol:PROTOCOL,epoch,kernel,assetHash,seq:seq+1,previousHash:acceptedHash,input:text,inputHash});
+   commit({protocol:PROTOCOL,epoch,kernel,assetHash,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash});frames.push(r);
+  }catch(e){
+   if(!(e instanceof RangeError&&e.detail))throw e;
+   // No failed trial affects the accepted prefix. Restore retained numerical
+   // and input state before returning the exact first rejected event.
+   restore(meshes,accepted.meshes);shapeState=accepted.shapes;handleState=accepted.handles;seedInput=accepted.seedInput;candidate=null;
+   rejected={seq:seq+1,inputHash,bodyFrame:input.bodyFrame,report:{...e.detail,accepted:false}};break;
+  }
+ }
+ batchPending={inputsHash:q.inputsHash,fromSeq,initialHash,seq,stateHash:acceptedHash,bodyFrame};
+ return {kind:'batch-candidate',protocol:PROTOCOL,epoch,kernel,assetHash,...batchPending,frames,rejected,...(accelerator?{accelerator:accelerator.stats}:{})};
+}
+function batchCommit(q){
+ identity(q);
+ if(!batchPending||Object.entries(batchPending).some(([k,v])=>q[k]!==v))fail('Stale batch commit');
+ const r={kind:'batch-committed',protocol:PROTOCOL,epoch,kernel,assetHash,...batchPending};batchPending=null;return r;
+}
 const checkpoint=()=>({protocol:PROTOCOL,kernel,assetHash,seq,bodyFrame,stateHash:acceptedHash,stateBytes:Buffer.from(stable(accepted)).toString('base64')});
 function losslessDelta(state){
  const a=Buffer.from(stable(accepted)),b=Buffer.from(stable(state)),xor=Buffer.alloc(b.length);
@@ -165,7 +199,8 @@ const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false}
 for await(const line of io){
  try{
   const q=JSON.parse(line);let r;
-  switch(q.kind){case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
+  if(batchPending&&q.kind!=='batchCommit')fail('Unaccepted batch');
+  switch(q.kind){case 'batch':r=batch(q);break;case 'batchCommit':r=batchCommit(q);break;case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
   process.stdout.write(JSON.stringify(r)+'\n');
  }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
 }
