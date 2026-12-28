@@ -13,7 +13,7 @@ export function setVariationalDevice(device){
 }
 // The shared solver retains authority over elastic work, rollback, retry
 // depth, tactile readings and geometric validation for both backends.
-function intervalBoxes(m,shapes,links,dt,gravity){
+function intervalBoxes(m,shapes,links,dt,gravity,all=false){
  if(!shapes.length)return {boxes:[],capsules:[]};
  // Use exactly the same velocity prediction, handle sweep and contact
  // margin as advance(). A nearby unsupported shape requires the CPU path.
@@ -28,7 +28,7 @@ function intervalBoxes(m,shapes,links,dt,gravity){
  bounds.expandByScalar(.10);
  const boxes=[],capsules=[];
  for(const o of shapes){
-   if(o.bounds&&!o.bounds.intersectsBox(bounds))continue;
+   if(!all&&o.bounds&&!o.bounds.intersectsBox(bounds))continue;
    if(o.segment){const c=deviceCapsule(o);if(!c)return {unsupported:(describeCollider(o)?.type??'modified-capsule')+':'+(o.id??'anonymous')};capsules.push(c);continue;}
    const b=deviceBox(o)??deviceRigid(o);
    if(!b)return {unsupported:(describeCollider(o)?.type??'custom-projector')+':'+(o.id??'anonymous')};
@@ -1038,8 +1038,35 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    if(captured.length)history.push({seconds:h,from,to,rows:captured.map(m=>({id:m.id,p:m.p.map(q=>q.clone()),fineToken:best.fineTokens?.[meshes.indexOf(m)]??0}))});
    energy=best.end;return true;
  }
+ // The native worker now owns the complete adaptive work tree for
+ // a single article with stationary declarative contacts/fixed goals.
+ // No tentative geometry crosses the worker boundary. Moving bodies,
+ // dense reconstruction and independent component tracing retain the
+ // original per-trial path until their native outer custody is qualified.
+ let nativeOuter=false;
+ if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!track&&!reconstruct&&!captured.length&&!driven.length&&!meshes[0].requireClearance){
+   const m=meshes[0],skin=physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null;
+   const colliders=intervalBoxes(m,shapes,elastic,dt,gravity,true);
+   const stationary=(!physicalContact||skin&&skin.body.p.every((v,i)=>v.equals(skin.body.prev[i])))&&
+     colliders&&!colliders.unsupported&&colliders.capsules.every(c=>c.row.slice(0,6).every((v,i)=>v===c.row[6+i]));
+   if(stationary){
+     const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
+     const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy);
+     if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
+     if(candidate){
+       applyDeviceInterval(m,elastic,candidate.finalDt,candidate.candidate);
+       const actual=total(),gain=actual-initialEnergy,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)));
+       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance){
+         m.contacts=candidate.contacts;if(m.contactNodes)m.contactNodes=candidate.nodes;
+         m.contactEstimate.forceN=candidate.force;energy=actual;nativeOuter=true;
+         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps'])report[k]=candidate.report[k];
+         Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
+       }else{restore(shells[0],'outer');variationalDevice.settle(false);energy=initialEnergy;}
+     }
+   }
+ }
  const count=2**depth;
- for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){
+ if(!nativeOuter)for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){
    const error=new RangeError('Nonfinite cloth state');
    error.detail={ids:meshes.map(m=>m.id),from:i/count,to:(i+1)/count,depth,retries:report.retries};
    throw error;

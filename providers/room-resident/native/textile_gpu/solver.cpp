@@ -460,6 +460,18 @@ HD static void projectLinks(Scene s,Attachment* links,U count,SampleTable t){
    link.lambda=next;
  }
 }
+HD static double linkPotential(Scene s,const Attachment* links,U count,SampleTable t){
+ double total=0;
+ for(U i=0;i<count;i++){
+   const auto& link=links[i];double distance=sqrt((endpoint(s,link,0,t)-endpoint(s,link,1,t)).sq());
+   double x=maxd(0,distance-link.slack),elastic=mind(x,link.capacity/link.stiffness);
+   total+=link.stiffness*elastic*(x-.5*elastic);
+ }
+ return total;
+}
+#ifdef __CUDACC__
+__global__ void kLinkPotential(Scene s,const Attachment* links,U n,SampleTable t,double* out){*out=linkPotential(s,links,n,t);}
+#endif
 // Exact box() local coordinates, first entry face and projection order
 // from room_fabric.js. Projection occurs after self-contact, before floor.
 // Rotations are encoded using the same Math.sin/cos as the authored box.
@@ -496,11 +508,12 @@ HD static bool projectBox(Vec& p,Vec prev,const RigidBox& b){
  p={b.center.x+q[0]*cs+q[2]*sn,b.center.y+q[1],b.center.z+q[2]*cs-q[0]*sn};
  return true;
 }
-HD static void projectBoxes(Scene s,U i,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first){
+HD static void projectBoxes(Scene s,U i,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first,const U* admitted=nullptr){
  Vec& p=s.p[i];const Vec old=s.prev[i];
  for(U j=0;j<count;j++){
    double& normalForce=reactions[size_t(j)*s.n+i];
    if(first)normalForce=-1; // Distinguish no contact from a zero reaction.
+   if(admitted&&!admitted[j])continue;
    Vec before=p;
    if(!projectBox(p,old,boxes[j]))continue;
    Vec n=p-before;double depth=sqrt(n.sq());
@@ -516,12 +529,26 @@ HD static void projectBoxes(Scene s,U i,const RigidBox* boxes,U count,double* re
  }
 }
 #ifdef __CUDACC__
-__global__ void kBoxes(Scene s,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first){
+__global__ void kBoxes(Scene s,const RigidBox* boxes,U count,double* reactions,double ms,double mk,bool first,const U* admitted=nullptr){
  U i=blockIdx.x*blockDim.x+threadIdx.x;
- if(i<s.n)projectBoxes(s,i,boxes,count,reactions,ms,mk,first);
+ if(i<s.n)projectBoxes(s,i,boxes,count,reactions,ms,mk,first,admitted);
 }
 #endif
 #include "rigid_scene.hpp"
+HD static void expandAdmission(Bounds* box,const Attachment* links,U n){
+ for(U i=0;i<n;i++)if(!links[i].second)*box=joinBounds(*box,pointEnvelope(links[i].goal));
+ box->lo+=Vec{-.10,-.10,-.10};box->hi+=Vec{.10,.10,.10};
+}
+HD static bool continuousFloor(const Vec* p,const Vec* prev,U n,double r){
+ for(U i=0;i<n;i++)if(fabs(p[i].y-r)>EPS||fabs(prev[i].y-r)>EPS)return false;return true;
+}
+#ifdef __CUDACC__
+__global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n){expandAdmission(box,links,n);}
+__global__ void kMaskBoxes(const RigidBox* boxes,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,{boxes[i].lo,boxes[i].hi});}
+__global__ void kMaskCapsules(const CapsuleInput* caps,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,caps[i].bounds);}
+__global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=overlap(*b,s.nodes[s.roots[i]].bounds);}
+__global__ void kContinuousFloor(const Vec* p,const Vec* prev,U n,double r,U* out){*out=continuousFloor(p,prev,n,r);}
+#endif
 struct Support {double force,offsetX,offsetZ;};
 HD static void floorContact(Scene s,U i,Support* out,double radius,double ms,double mk,bool continuous){
  Vec& p=s.p[i];Vec old=s.prev[i];double depth=radius-p.y;
@@ -629,6 +656,18 @@ template<class T> static std::vector<T> readArray(size_t n){
 template<class T> static void emit(const T*p,size_t n){if(n)require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");}
 #include "fine_history.hpp"
 #include "legacy_shell.hpp"
+struct SkinTopology {
+ Buffer<EdgeIds> edges;Buffer<ContactNode> triTree,edgeTree;
+ Buffer<U> faces,offsets,incident;U depth=0;
+};
+struct SkinGeometry {
+ std::shared_ptr<SkinTopology> topology;Buffer<Vec> p,prev;
+ Buffer<Bounds> points,triBounds,edgeBounds;U identity=0;bool boundsReady=false;
+ bool matches(U n,U nf,U ne,U nt,U nb)const{
+   return p.n==n&&topology&&topology->faces.n==size_t(nf)*3&&topology->edges.n==ne&&topology->triTree.n==nt&&topology->edgeTree.n==nb;
+ }
+};
+static std::unordered_map<U,std::weak_ptr<SkinGeometry>> sharedSkinGeometry;
 struct Worker {
  Buffer<Face> faces;Buffer<Hinge> hinges;Buffer<Material> mat;Buffer<U> offsets;Buffer<Incident> incident;
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
@@ -644,11 +683,13 @@ struct Worker {
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
- Buffer<Bounds> sweptEnvelope;bool trackEnvelope=false;
+ Buffer<Bounds> sweptEnvelope,admissionEnvelope;bool trackEnvelope=false,outerAdmission=false;
+ Buffer<U> admittedBoxes,admittedCapsules,admittedRigids,floorProof;
  FineHistory fine;
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
- Buffer<Attachment> links;Buffer<Support> support;
+ Buffer<Attachment> links,initialLinks;Buffer<Support> support;
+ Buffer<double> linkPotentialValue;
  Buffer<CapsuleInput> capsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
  U capsuleGroups=0;bool capsuleProtocol=false;
  void prepareCapsules(){
@@ -671,40 +712,43 @@ struct Worker {
  }
  void solveCapsules(double dt){
    if(!capsuleProtocol||!capsules.n)return;
-   CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt};
+   CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt,outerAdmission?admittedCapsules.data:nullptr};
 #ifdef __CUDACC__
    kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);kCapsules<<<1,1,0,stream>>>(s);
 #else
    for(U i=0;i<s.n;i++)capsulePointBounds(s,i);projectKinematicCapsules(s);
 #endif
  }
- Buffer<Vec> skinP,skinPrev;
- Buffer<EdgeIds> skinEdges;
- Buffer<ContactNode> skinTriTree,skinEdgeTree;
- Buffer<Bounds> skinPoints,skinTriangleBounds,skinEdgeBounds;
- Buffer<U> skinFaces,skinOffsets,skinIncident,skinRanks;
- Buffer<KinematicStats> skinStats;
- U skinDepth=0;bool skinProtocol=false,skinSigned=false,skinPositive=false,skinEvery=false,skinBoundsReady=false;
+ std::shared_ptr<SkinGeometry> skinGeometry;Buffer<U> skinRanks;Buffer<KinematicStats> skinStats;
+ bool skinProtocol=false,skinSigned=false,skinPositive=false,skinEvery=false;
  void prepareSkin(){
-   // Full topology receipt, followed by binary64 endpoints. This is an
-   // initial correctness path; unchanged topology may subsequently use a
-   // numeric-only rebase without rebuilding the exact persistent trees.
-   auto z=readArray<U>(9);
-   U n=z[0],nf=z[1],ne=z[2],nt=z[3],nb=z[4];
-   require(n&&nf&&ne&&nt&&nb&&z[5]<=1&&z[6]<=1&&z[7]<=1&&
+   auto z=readArray<U>(10);
+   U n=z[0],nf=z[1],ne=z[2],nt=z[3],nb=z[4],mode=z[8],identity=z[9];
+   require(n&&nf&&ne&&nt&&nb&&z[5]<=1&&z[6]<=1&&z[7]<=1&&mode<=3&&identity&&
      size_t(n)<=budget/sizeof(Vec)&&nf<=UINT32_MAX/3&&size_t(nf)<=budget/(3*sizeof(U))&&
      size_t(ne)<=budget/sizeof(EdgeIds)&&size_t(nt)<=budget/sizeof(ContactNode)&&size_t(nb)<=budget/sizeof(ContactNode),"Invalid skin topology");
-   skinSigned=z[5];skinPositive=z[6];skinEvery=z[7];U mode=z[8];
-   require(mode<=2,"Invalid skin transport mode");
-   if(mode)require(skinP.n==n&&skinFaces.n==size_t(nf)*3&&skinEdges.n==ne&&skinTriTree.n==nt&&skinEdgeTree.n==nb,"Skin resident topology changed");
+   skinSigned=z[5];skinPositive=z[6];skinEvery=z[7];
    auto put=[](auto& b,const auto& v){if(b.n!=v.size())b.allocate(v.size());b.upload(v.data());};
-   if(mode!=2){
+   if(mode==2)require(skinGeometry&&skinGeometry->identity==identity&&skinGeometry->matches(n,nf,ne,nt,nb),"Skin resident geometry changed");
+   else if(mode==3){
+     auto it=sharedSkinGeometry.find(identity);
+     require(it!=sharedSkinGeometry.end(),"Unknown shared skin sweep");
+     auto shared=it->second.lock();require(shared&&shared->matches(n,nf,ne,nt,nb),"Shared skin sweep expired");
+     skinGeometry=std::move(shared);
+   }else{
+     // Every posed sweep is immutable, even while more than one physical
+     // component uses it. A numerical update shares only exact topology,
+     // never overwrites another context's body endpoints or bounds.
+     auto next=std::make_shared<SkinGeometry>();next->identity=identity;
+     if(mode==1){
+       require(skinGeometry&&skinGeometry->matches(n,nf,ne,nt,nb),"Skin numeric topology changed");
+       next->topology=skinGeometry->topology;
+     }else next->topology=std::make_shared<SkinTopology>();
+     auto& topology=*next->topology;
      auto xs=readArray<Vec>(n),old=readArray<Vec>(n);
      for(const auto& rows:{&xs,&old})for(Vec v:*rows)require(isFinite(v.x)&&isFinite(v.y)&&isFinite(v.z),"Nonfinite skin");
-     put(skinP,xs);put(skinPrev,old);skinBoundsReady=false;
-   }
-   if(mode==0){
-   skinDepth=0;
+     put(next->p,xs);put(next->prev,old);
+     if(mode==0){
    auto authored=readArray<U>(size_t(nf)*3);auto edges=readArray<EdgeIds>(ne);
    auto triangles=readArray<ContactNode>(nt),edgeNodes=readArray<ContactNode>(nb);
    for(U id:authored)require(id<n,"Invalid skin face");
@@ -713,7 +757,7 @@ struct Worker {
      require(nodes.front().next==nodes.size()&&nodes.front().depth==0,"Invalid skin tree root");
      std::vector<bool> leaves(count,false);
      for(U i=0;i<nodes.size();i++){
-       auto a=nodes[i];require(a.next>i&&a.next<=nodes.size()&&a.order<count,"Invalid skin tree node");skinDepth=std::max(skinDepth,a.depth);
+       auto a=nodes[i];require(a.next>i&&a.next<=nodes.size()&&a.order<count,"Invalid skin tree node");topology.depth=std::max(topology.depth,a.depth);
        if(a.leaf){require(a.next==i+1&&a.size==size&&!leaves[a.order],"Invalid skin tree leaf");leaves[a.order]=true;
          for(U j=0;j<size;j++)require(a.ids[j]<n,"Invalid skin tree address");
        }else require(i+1<nodes.size()&&nodes[i+1].next<a.next&&nodes[nodes[i+1].next].next==a.next&&nodes[i+1].depth==a.depth+1&&nodes[nodes[i+1].next].depth==a.depth+1&&nodes[nodes[i+1].next].order==a.order,"Invalid skin tree children");
@@ -726,9 +770,13 @@ struct Worker {
    for(U i=0;i<n;i++)off[i+1]+=off[i];
    auto cursor=off;
    for(U f=0;f<nf;f++)for(U j=0;j<3;j++){U id=authored[3*f+j];inc[cursor[id]++]=f;}
-   put(skinFaces,authored);put(skinEdges,edges);put(skinTriTree,triangles);put(skinEdgeTree,edgeNodes);
-   put(skinOffsets,off);put(skinIncident,inc);
-   if(skinPoints.n!=n)skinPoints.allocate(n);if(skinTriangleBounds.n!=nt)skinTriangleBounds.allocate(nt);if(skinEdgeBounds.n!=nb)skinEdgeBounds.allocate(nb);
+       put(topology.faces,authored);put(topology.edges,edges);put(topology.triTree,triangles);put(topology.edgeTree,edgeNodes);
+       put(topology.offsets,off);put(topology.incident,inc);
+     }
+     next->points.allocate(n);next->triBounds.allocate(nt);next->edgeBounds.allocate(nb);
+     for(auto it=sharedSkinGeometry.begin();it!=sharedSkinGeometry.end();){if(it->second.expired())it=sharedSkinGeometry.erase(it);else ++it;}
+     require(!sharedSkinGeometry.count(identity),"Duplicate immutable skin identity");
+     sharedSkinGeometry[identity]=next;skinGeometry=std::move(next);
    }
    if(skinRanks.n!=init.n)skinRanks.allocate(init.n);if(!skinStats.n)skinStats.allocate(1);
 #ifdef __CUDACC__
@@ -739,21 +787,22 @@ struct Worker {
  }
  void solveSkin(double dt){
    ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
-   ContactScene b{skinP.data,skinPrev.data,nullptr,U(skinP.n),U(skinEdges.n),U(skinTriTree.n),U(skinEdgeTree.n),skinEdges.data,nullptr,skinTriTree.data,skinEdgeTree.data,skinPoints.data,skinTriangleBounds.data,skinEdgeBounds.data,0,muS,muK,dt,nullptr};
-   SkinContactScene s{a,b,skinOffsets.data,skinIncident.data,skinFaces.data,U(skinFaces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
+   auto& g=*skinGeometry;auto& t=*g.topology;
+   ContactScene b{g.p.data,g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,t.triTree.data,t.edgeTree.data,g.points.data,g.triBounds.data,g.edgeBounds.data,0,muS,muK,dt,nullptr};
+   SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
    auto refit=[&](ContactScene c,U maxDepth){
      kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
      for(int d=int(maxDepth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    };
-   refit(a,depth);if(!skinBoundsReady)refit(b,skinDepth);skinBoundsReady=true;kSkin<<<1,1,0,stream>>>(s);
+   refit(a,depth);if(!g.boundsReady)refit(b,t.depth);g.boundsReady=true;kSkin<<<1,1,0,stream>>>(s);
 #else
    auto refit=[](ContactScene c){
      for(U i=0;i<c.n;i++)pointBounds(c,i);
      for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
      for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
    };
-   refit(a);if(!skinBoundsReady)refit(b);skinBoundsReady=true;orderedSkin(s);
+   refit(a);if(!g.boundsReady)refit(b);g.boundsReady=true;orderedSkin(s);
 #endif
  }
  U capacity=0;
@@ -800,6 +849,7 @@ struct Worker {
    sampleRows.upload(samples.data());sampleNodes.upload(nodes.data());
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
+   if(initialLinks.n!=links.n)initialLinks.allocate(links.n);initialLinks.copy(links);
  }
  void prepareRigid(Header h){
    auto z=readArray<U>(4);
@@ -861,6 +911,29 @@ struct Worker {
    check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
 #else
    std::fill_n(support.data,init.n,Support{});
+#endif
+ }
+ void resetIntervalConstraints(){
+   links.copy(initialLinks);
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(support.data,0,sizeof(Support)*init.n,stream));
+   if(capsuleProtocol){if(capsuleRanks.n)check(cudaMemsetAsync(capsuleRanks.data,255,capsuleRanks.n*sizeof(U),stream));check(cudaMemsetAsync(capsuleStats.data,0,sizeof(KinematicStats),stream));}
+   if(skinProtocol){check(cudaMemsetAsync(skinRanks.data,255,skinRanks.n*sizeof(U),stream));check(cudaMemsetAsync(skinStats.data,0,sizeof(KinematicStats),stream));}
+#else
+   std::fill_n(support.data,init.n,Support{});
+   if(capsuleProtocol){std::fill_n(capsuleRanks.data,capsuleRanks.n,UINT32_MAX);*capsuleStats.data=KinematicStats{};}
+   if(skinProtocol){std::fill_n(skinRanks.data,skinRanks.n,UINT32_MAX);*skinStats.data=KinematicStats{};}
+#endif
+ }
+ double storedLinkPotential(double dt){
+   if(!links.n)return 0;
+   Scene s{};s.p=p.data;s.inv=inv.data;s.dt=dt;
+#ifdef __CUDACC__
+   if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
+   kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
+   double v=0;linkPotentialValue.download(&v);return v;
+#else
+   return linkPotential(s,links.data,U(links.n),sampleTable());
 #endif
  }
  void emitConstraints(){
@@ -1026,8 +1099,37 @@ struct Worker {
      std::fill_n(legacyFaceLambda.data,legacyFaceLambda.n,Vec{});std::fill_n(legacyHingeLambda.data,legacyHingeLambda.n,0.);
 #endif
    }
-   if(isIntegrated(h))observeEnvelope(s,true);
+   if(isIntegrated(h)){observeEnvelope(s,true);if(outerAdmission)buildAdmission(s);}
    return s;
+ }
+ bool onContinuousFloor(){
+   if(!floorProof.n)floorProof.allocate(1);
+#ifdef __CUDACC__
+   kContinuousFloor<<<1,1,0,stream>>>(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);
+   U result=0;floorProof.download(&result);return result!=0;
+#else
+   return continuousFloor(acceptedP.data,acceptedPrev.data,init.n,radius);
+#endif
+ }
+ void buildAdmission(Scene s){
+   if(!admissionEnvelope.n)admissionEnvelope.allocate(1);
+   if(admittedBoxes.n!=boxes.n)admittedBoxes.allocate(boxes.n);
+   if(admittedCapsules.n!=capsules.n)admittedCapsules.allocate(capsules.n);
+   if(admittedRigids.n!=rigidRoots.n)admittedRigids.allocate(rigidRoots.n);
+   RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
+#ifdef __CUDACC__
+   kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);
+   kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,links.data,U(links.n));
+   if(boxes.n)kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);
+   if(capsules.n)kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);
+   if(rigid.count)kMaskRigids<<<(rigid.count+127)/128,128,0,stream>>>(rigid,admissionEnvelope.data,admittedRigids.data);
+#else
+   Bounds b=emptyBounds();for(U i=0;i<s.n;i++){b=joinBounds(b,pointEnvelope(s.p[i]));b=joinBounds(b,pointEnvelope(s.prev[i]));}
+   expandAdmission(&b,links.data,U(links.n));*admissionEnvelope.data=b;
+   for(U i=0;i<boxes.n;i++)admittedBoxes.data[i]=overlap(b,{boxes.data[i].lo,boxes.data[i].hi});
+   for(U i=0;i<capsules.n;i++)admittedCapsules.data[i]=overlap(b,capsules.data[i].bounds);
+   for(U i=0;i<rigid.count;i++)admittedRigids.data[i]=overlap(b,rigid.nodes[rigid.roots[i]].bounds);
+#endif
  }
  void observeEnvelope(Scene s,bool initial=false){
    if(!trackEnvelope)return;
@@ -1071,12 +1173,12 @@ struct Worker {
    if(capsuleProtocol)solveCapsules(h.dt);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
-   if(rigidProtocol){if(rigid.count)kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0);}
-   else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   if(rigidProtocol){if(rigid.count)kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
+   else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #else
-   if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0);}
-   else if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
+   else if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #endif
    observeEnvelope(s);
@@ -1106,7 +1208,10 @@ struct Worker {
  init.n,init.f,c.accepted,c.tries,0,c.newEnergy,c.tension,wall,kernel};
  }
  Reply step(Header h){
-   const bool integrated=isIntegrated(h);if(integrated)prepareConstraints(h);
+   if(isIntegrated(h))prepareConstraints(h);return stepPrepared(h);
+ }
+ Reply stepPrepared(Header h){
+   const bool integrated=isIntegrated(h);
    auto started=std::chrono::steady_clock::now();
 #ifdef __CUDACC__
    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
@@ -1166,6 +1271,7 @@ struct Worker {
  void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;fine.commit();pending=false;}
 };
 #include "coupled_worker.hpp"
+#include "outer_interval.hpp"
 struct PhysicalContext {
  std::unique_ptr<Worker> owner=std::make_unique<Worker>();
  std::unique_ptr<CoupledWorker> coupled;
@@ -1221,6 +1327,7 @@ int main(){
       continue;
     }
     Worker& w=*owner;
+    if(h.op==286){NativeOuter outer(w);outer.run(h);continue;}
     if(h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,
 #ifdef __CUDACC__

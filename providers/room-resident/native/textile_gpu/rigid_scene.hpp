@@ -60,10 +60,10 @@ HD static bool projectRigid(RigidScene s,U index,Vec& p,Vec old){
  for(U j=r.start,k=0;k<r.count;k++){if(projectRigid(s,j,a,b))hit=true;j=s.nodes[j].next;}
  if(hit)p=transform(a,r.matrix);return hit;
 }
-HD static void projectRigidNode(Scene s,U i,RigidScene shapes,double* reactions,double ms,double mk,bool first){
+HD static void projectRigidNode(Scene s,U i,RigidScene shapes,double* reactions,double ms,double mk,bool first,const U* admitted=nullptr){
  Vec& p=s.p[i];const Vec old=s.prev[i];
  for(U j=0;j<shapes.count;j++){
-   double& force=reactions[size_t(j)*s.n+i];if(first)force=-1;
+   double& force=reactions[size_t(j)*s.n+i];if(first)force=-1;if(admitted&&!admitted[j])continue;
    Vec before=p;if(!projectRigid(shapes,shapes.roots[j],p,old))continue;
    Vec n=p-before;double depth=sqrt(n.sq());if(force<0)force=0;
    if(depth>=1e-12){force+=depth/(s.inv[i]*s.dt*s.dt);if(n.sq()>1e-24){
@@ -73,7 +73,7 @@ HD static void projectRigidNode(Scene s,U i,RigidScene shapes,double* reactions,
  }
 }
 #ifdef __CUDACC__
-__global__ void kRigidNodes(Scene s,RigidScene shapes,double* reactions,double ms,double mk,bool first){
- U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)projectRigidNode(s,i,shapes,reactions,ms,mk,first);
+__global__ void kRigidNodes(Scene s,RigidScene shapes,double* reactions,double ms,double mk,bool first,const U* admitted=nullptr){
+ U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)projectRigidNode(s,i,shapes,reactions,ms,mk,first,admitted);
 }
 #endif

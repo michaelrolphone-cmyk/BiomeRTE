@@ -158,10 +158,10 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    }
  }
  if(skin){
-   const {body,order,signed,positive,every,mode=0}=skin;
+   const {body,order,signed,positive,every,mode=0,geometryID}=skin;
    const edges=order.topology.edges.length,tri=2*order.triangles.length-1,edgeNodes=2*edges-1;
-   rows.push(words([body.p.length,body.faces.length,edges,tri,edgeNodes,+signed,+positive,+every,mode]));
-   if(mode!==2)rows.push(doubles(body.p.flatMap(v=>v.toArray())),doubles(body.prev.flatMap(v=>v.toArray())));
+   rows.push(words([body.p.length,body.faces.length,edges,tri,edgeNodes,+signed,+positive,+every,mode,geometryID]));
+   if(mode===0||mode===1)rows.push(doubles(body.p.flatMap(v=>v.toArray())),doubles(body.prev.flatMap(v=>v.toArray())));
    if(mode===0){
      const {edges,tri,tree}=packedTrees(order);
      rows.push(words(body.faces.flat()),words(edges.flat()),words(tri.flat()),words(tree.flat()));

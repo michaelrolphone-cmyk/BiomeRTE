@@ -6,7 +6,7 @@ static_assert(sizeof(CapsuleInput)==160);
 struct CapsuleScene {
  Vec*p;const Vec*prev;const double*inv;U n,faces,edges,groups,count;
  const Face* materialFaces;const EdgeIds* materialEdges;const CapsuleInput* bodies;
- Bounds* points;U* ranks;KinematicStats* result;double radius,muS,muK,dt;
+ Bounds* points;U* ranks;KinematicStats* result;double radius,muS,muK,dt;const U* admitted=nullptr;
 };
 HD static bool exactly(Vec a,Vec b){return a.x==b.x&&a.y==b.y&&a.z==b.z;}
 HD static Bounds sweptBox(Vec a,Vec b,double r){
@@ -54,6 +54,7 @@ HD static void capsulePointBounds(CapsuleScene s,U i){s.points[i]=sweptBox(s.p[i
 HD static void projectKinematicCapsules(CapsuleScene s){
  ContactStats report{};
  for(U j=0;j<s.count;j++){
+   if(s.admitted&&!s.admitted[j])continue;
    const CapsuleInput& shape=s.bodies[j];double before=report.normalImpulseNs;
    const bool sphere=exactly(shape.a,shape.b)&&exactly(shape.oldA,shape.oldB);
    for(U k=0;k<s.faces;k++){
