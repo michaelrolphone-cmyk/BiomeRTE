@@ -1,7 +1,6 @@
 // A separate Chromium browsing context draws completed poses without running
 // physics. Only the authoritative renderer writes to the simulation.
-import {mountSolvedGeometry} from './solved_geometry.js';
-import {Quaternion,BufferGeometry,BufferAttribute,Matrix4,Vector3,Material} from 'three';
+import {Quaternion,BufferAttribute,Matrix4,Vector3,Material} from 'three';
 export function observerDimensions(ratio){
   const aspect=Math.min(2.5,Math.max(.45,Number(ratio)||1));
   const even=n=>Math.max(2,2*Math.round(n/2));
@@ -130,18 +129,18 @@ export function readPose(nodes){
     let visible=true;
     for(let a=o.parent;a;a=a.parent)if(!a.visible){visible=false;break}
     if(!visible)continue;
-    const attrs={},formats={},solved=!!g.userData.solvedGarment;
+    const attrs={},formats={};
     for(const key of ['position','normal','color','uv']){
       const attr=g.attributes[key];
-      if(attr&&!attr.isInterleavedBufferAttribute&&(solved||attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
+      if(attr&&!attr.isInterleavedBufferAttribute&&(attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
         attrs[key]=attr.array;
         formats[key]=[attr.itemSize,attr.normalized];
       }
     }
-    const index=g.index&&(solved||g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
+    const index=g.index&&(g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
     const m=o.material;
     const uniforms=snapshotUniforms(m);
-    shapes.push({i,attrs,formats,uniforms,solved,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
+    shapes.push({i,attrs,formats,uniforms,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
@@ -150,7 +149,7 @@ export function readPose(nodes){
 const lerp=(a,b,t)=>a+t*(b-a);
 export function posePlayer(root,afterPose){
   const nodes=modelNodes(root),a=new Quaternion(),b=new Quaternion();
-  const originals=new WeakMap(),solvedSurfaces=new WeakMap();
+  const originals=new WeakMap();
   const ma=new Matrix4(),mb=new Matrix4(),check=new Matrix4();
   const ap=new Vector3(),bp=new Vector3(),as=new Vector3(),bs=new Vector3();
   function decomposeExact(m,p,q,s){
@@ -198,26 +197,11 @@ export function posePlayer(root,afterPose){
       }
     }
     for(const item of next.shapes){
-      const o=nodes[item.i],prev=last?.byIndex.get(item.i);
-      if(fresh&&!!item.solved!==solvedSurfaces.has(o)){
-        if(item.solved){
-          const geometry=new BufferGeometry(),material=o.material;
-          const unmount=mountSolvedGeometry(o,geometry);
-          o.material=material.clone();
-          o.material.vertexColors=!!item.attrs.color;
-          if(item.dyed)o.material.map=null;
-          solvedSurfaces.set(o,()=>{
-            geometry.dispose();o.material.dispose();o.material=material;unmount();
-          });
-        }else{
-          solvedSurfaces.get(o)();solvedSurfaces.delete(o);
-        }
-      }
-      const g=o.geometry;
+      const o=nodes[item.i],g=o.geometry,prev=last?.byIndex.get(item.i);
       if(!g)throw Error('Presentation mesh missing');
       if(fresh){
         o.isSkinnedMesh=item.skin;
-        if(item.solved){o.boundingSphere=o.boundingBox=null;}else if(item.dyed&&!originals.has(o)){
+        if(item.dyed&&!originals.has(o)){
           originals.set(o,{material:o.material,color:g.attributes.color});
           o.material=o.material.clone();
           o.material.vertexColors=true;o.material.map=null;
@@ -271,15 +255,17 @@ export function posePlayer(root,afterPose){
 export function publisher({resident=false,localSession=null}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
-  let queued;
+  let queued,sequence=0,waitingSequence=0,acknowledged=0;
+  const poseWaiters=new Set();
+  const signalPose=()=>{for(const check of [...poseWaiters])check()};
   function flush(){
     if(!queued||waiting||!ready||!channel)return;
-    channel.postMessage(queued);waiting=true;queued=undefined;
+    waitingSequence=queued.publication;channel.postMessage(queued);waiting=true;queued=undefined;
   }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
   const stop=()=>{
     channel?.postMessage({stop:true});channel?.close();
-    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;
+    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;signalPose();
   };
   function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
@@ -300,9 +286,9 @@ export function publisher({resident=false,localSession=null}={}){
         if(data?.error){console.warn('Independent observer failed:',data.error);stop();return}
         beat=performance.now();
         if(data?.ready){ready=true;waiting=false}
-        if(data?.ack)waiting=false;
+        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;}
         if(data?.painted)painted=true;
-        flush();
+        flush();signalPose();
       };
       // No opener allows an independent renderer process. The random
       // fragment never travels to the HTTP server or to an owner browser.
@@ -322,20 +308,39 @@ export function publisher({resident=false,localSession=null}={}){
         snapshot.textiles=workshop.snapshot();
       if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
-      const packet={...readPose(nodes),state:snapshot,identity,immediate:resident||immediate,
+      const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
         acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending}};
       if(!ready||waiting)queued=structuredClone(packet);
-      else{channel.postMessage(packet);waiting=true;}
+      else{waitingSequence=packet.publication;channel.postMessage(packet);waiting=true;}
     }
     return painted;
   }
+  // The next long local solve must not starve the ready/ack callback for
+  // an actually accepted pose. A healthy child may take as long as needed;
+  // its existing 50s startup heartbeat lease supplies failure/fallback.
+  function waitForPose(){
+    if(!localSession||!channel||!sequence)return Promise.resolve(false);
+    const target=sequence,owner=channel;
+    return new Promise(resolve=>{
+      let timer;
+      const check=()=>{
+        clearTimeout(timer);
+        if(channel!==owner||acknowledged>=target){
+          poseWaiters.delete(check);resolve(channel===owner&&acknowledged>=target);return;
+        }
+        const remaining=50000-(performance.now()-beat);
+        if(remaining<=0){stop();return}
+        timer=setTimeout(check,remaining);
+      };
+      poseWaiters.add(check);check();
+    });
+  }
   window.addEventListener('pagehide',stop,{once:true});
-  return {publish,stop};
+  return {publish,stop,waitForPose};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
-// Complete the real JPEG uploads before re-entering a potentially long solve.
-// Owner feedback leads; lens and eye publication remain their own receipts.
+// Complete actual JPEG uploads before re-entering a potentially long local solve.
 export async function publishAcceptedFrames({observer,phone,eyes}){
   for(const publish of [observer,phone,eyes])if(publish)await publish();
 }
