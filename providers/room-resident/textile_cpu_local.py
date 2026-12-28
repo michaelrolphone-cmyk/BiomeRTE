@@ -69,12 +69,19 @@ class PortableCatalog:
         return True
     def _outstanding(self):
         # Actual resident bytes are already reflected by memory_pressure.
-        # Reserve the remainder of every live domain's measured envelope.
+        # Only executing requests reserve possible growth. The authoritative
+        # dispatcher serializes physical work; idle contexts consume their
+        # measured resident bytes (already charged by system pressure).
         self.channels[:]=[c for c in self.channels if c.current()]
-        return sum(max(0,self.memory-c.rss()) for c in self.channels)
+        return sum(max(0,self.memory-c.sample_rss()) for c in self.channels if c.active.is_set())
     def _admit(self):
         if available_memory()<self.memory+self._outstanding():
             raise SessionUnavailable("Mac memory pressure cannot admit native CPU session")
+    def begin(self,channel):
+        with self.reservations:
+            if available_memory()<max(0,self.memory-channel.sample_rss())+self._outstanding():
+                raise SessionUnavailable("Mac memory pressure cannot admit active CPU interval")
+            channel.active.set()
     def _open_channel(self,asset_sha256):
         with self.reservations:
             self._admit()
@@ -91,6 +98,7 @@ class PortableCatalog:
 class PortableChannel(Channel):
     def __init__(self,catalog,*,asset_sha256):
         self.catalog=catalog;self.stopped=threading.Event();self.device=None;self.stop_lock=threading.Lock()
+        self.active=threading.Event();self.peak_rss=0
         if available_memory()<catalog.memory:raise SessionUnavailable("Mac memory pressure before native CPU launch")
         self.device=subprocess.Popen([str(catalog.binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             env={"PATH":"/usr/bin:/bin","TEXTILE_GPU_BUFFER_BYTES":str(catalog.spec["buffer_bytes"])})
@@ -121,27 +129,34 @@ class PortableChannel(Channel):
             raw=subprocess.check_output(["/bin/ps","-o","rss=","-p",f"{self.device.pid},{self.proc.pid}"],text=True,timeout=1)
             return sum(int(v) for v in raw.split())*1024
         except (OSError,ValueError,subprocess.SubprocessError):return 0
+    def sample_rss(self):
+        value=self.rss()
+        self.peak_rss=max(self.peak_rss,value)
+        return value
     def _watch(self):
         while not self.stopped.wait(1) and self.current():
             try:
-                rss=self.rss()
+                rss=self.sample_rss()
                 # The remaining reservation is what still needs to fit;
                 # the already resident working set is not counted twice.
                 if rss<=0 or rss>self.catalog.memory:break
                 with self.catalog.reservations:
                     required=self.catalog._outstanding()
-                    # Retire newest auxiliary context first when actual
-                    # pressure rises, preserving previously admitted state.
-                    if available_memory()<required and self.catalog.channels and self.catalog.channels[-1] is self:break
+                    if self.active.is_set() and available_memory()<required:break
             except (OSError,ValueError,SessionUnavailable,subprocess.SubprocessError):break
         if not self.stopped.is_set():
             self._stop_device()
             if self.proc.poll() is None:self.proc.terminate()
     def call(self,q):
         if not self.current():raise SessionUnavailable("Native CPU reservation unavailable")
-        r=super().call(q)
-        if not self.current():raise SessionUnavailable("Native CPU reservation changed before acceptance")
-        return r
+        self.catalog.begin(self)
+        try:
+            r=super().call(q)
+            rss=self.sample_rss()
+            if not self.current() or rss<=0 or rss>self.catalog.memory:
+                raise SessionUnavailable("Native CPU reservation changed before acceptance")
+            return r
+        finally:self.active.clear()
     def close(self):
         self.stopped.set()
         super().close()

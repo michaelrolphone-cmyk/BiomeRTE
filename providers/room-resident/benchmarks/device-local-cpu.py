@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as td:
             q=RoomHandler.data(self,service.payload_limit(),renderer_gzip=True)
             result=service.call(q,lambda v:all(v["owner"].get(k)==value for k,value in expected.items()))
             receipt=result.get("receipt") or {}
-            histories.append(dict(kind=q["kind"],mode=result.get("mode"),accepted=result.get("accepted"),reason=result.get("reason"),acceptedSeconds=receipt.get("acceptedSeconds"),numerical=receipt.get("localNumerical"),session=q.get("session"),asset=q.get("asset") is not None))
+            histories.append(dict(kind=q["kind"],mode=result.get("mode"),accepted=result.get("accepted"),reason=result.get("reason"),acceptedSeconds=receipt.get("acceptedSeconds"),numerical=receipt.get("localNumerical"),session=q.get("session"),asset=q.get("asset") is not None,domain=q.get("domain"),timing=(service.latest or {}).get("timing")))
             raw=json.dumps(result,separators=(",",":")).encode()
             self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
         def log_message(self,*args):pass

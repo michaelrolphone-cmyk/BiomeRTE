@@ -60,10 +60,12 @@ class PortableCatalogTests(unittest.TestCase):
         self.assertTrue(all(c.session is None for c in service.domains.values()))
     def test_aggregate_remaining_reservation(self):
         c=PortableCatalog.__new__(PortableCatalog);c.memory=4<<30
-        x=Mock();x.current.return_value=True;x.rss.return_value=2<<30;c.channels=[x]
+        x=Mock();x.current.return_value=True;x.sample_rss.return_value=2<<30;x.active.is_set.return_value=True;c.channels=[x]
         with patch('textile_cpu_local.available_memory',return_value=5<<30):
             with self.assertRaisesRegex(SessionUnavailable,'memory pressure'):c._admit()
         with patch('textile_cpu_local.available_memory',return_value=6<<30):c._admit()
+        x.active.is_set.return_value=False
+        with patch('textile_cpu_local.available_memory',return_value=4<<30):c._admit()
         x.current.return_value=False
         with patch('textile_cpu_local.available_memory',return_value=4<<30):c._admit()
         self.assertEqual(c.channels,[])

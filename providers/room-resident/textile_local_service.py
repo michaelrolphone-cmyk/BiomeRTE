@@ -90,7 +90,9 @@ class LocalPhysicalSessions:
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","portableIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
+                    channel=getattr(self.session,"channel",None)
                     self.pending_timing=dict(started=started,setupMs=setup_ms,proposalMs=proposal_ms,warm=not fresh,
+                                             nativePeakRssBytes=getattr(channel,"peak_rss",None) if type(getattr(channel,"peak_rss",None)) is int else None,
                                              acceptedSeconds=r.get("acceptedSeconds"),device=proof.get("device"),
                                              diagnostic={k:v for k,v in (q.get("diagnostic") or {}).items() if k in ("initialReason","physicalFaces","fineFaces")})
                     self.observed("candidate",numerical=proof,timing={k:v for k,v in self.pending_timing.items() if k!="started"})
@@ -104,7 +106,8 @@ class LocalPhysicalSessions:
                     if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff"+(" ("+",".join(q["_ownerMismatch"])+")" if q.get("_ownerMismatch") else ""))
                     timing=self.pending_timing;self.pending_timing=None
                     if timing:
-                        timing=dict(timing);timing["rendererEndpointAndCommitWallMs"]=(time.perf_counter()-timing.pop("started"))*1000
+                        timing=dict(timing);
+                        channel=getattr(self.session,"channel",None);timing["nativePeakRssBytes"]=getattr(channel,"peak_rss",None) if type(getattr(channel,"peak_rss",None)) is int else None;timing["rendererEndpointAndCommitWallMs"]=(time.perf_counter()-timing.pop("started"))*1000
                         # Rejected candidates advance no accepted time.
                         if not result["accepted"]:
                             timing["acceptedSeconds"]=0

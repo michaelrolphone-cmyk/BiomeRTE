@@ -34,3 +34,23 @@ Source diagnostics now separate exact material topology/reference,
 skin topology/material, adaptive fine binding, accepted parent state and
 owner mismatch reasons; actual endpoint error is retained separately.
 The new domain/diagnostic source is not yet operationally activated.
+
+## Active reservation correction
+The authoritative dispatcher serializes all numerical proposals and commits.
+An idle retained context has no concurrent growth demand; its measured
+resident process memory is already charged by the system memory-pressure
+probe. Reserve the existing per-interval envelope's remaining capacity
+only while that context executes. Preserve its exact payload and numerical
+memory limits, guard the sampled actual RSS throughout compute, and retain
+the existing original solver fallback if current pressure cannot admit it.
+
+Actual retained distinct-domain HTTP fixture now passes with no test
+serialization or eviction. Four room and two cross-clock candidates accepted,
+two rejected cross-clock transactions preserved exact prior state. Maximum
+coordinate/history discrepancy 1.3234889800848443e-23. Peak combined native
+and worker RSS per neutral domain 70.0–71.3 MB. Warm room accepted update
+0.128 s versus 0.278–0.472 s cold. Accepted real cross-clock impulses
+altered the other exact parent state, correctly requiring fresh context
+(accepted-parent-state diagnostic); rejected cross-clock did not alter
+room parent and next room interval was actually warm. These neutral
+cut fragments are not a live enrolled full-scene cadence claim.
