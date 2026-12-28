@@ -291,19 +291,24 @@ function chartTriangle(uv,face,period){
  const x=chartDelta(b[0],a[0],period),y=b[1]-a[1],u=chartDelta(c[0],a[0],period),v=c[1]-a[1];
  return {a,x,y,u,v,det:x*v-y*u};
 }
-export function coarsenSewnChart(panel,reference,target,thickness=0){
+export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSource=[]}={}){
  const source=panel.pattern.faces,faces=source.map(f=>f.slice()),n=reference.length;
  const incident=Array.from({length:n},()=>new Set()),used=new Set(),parent=Int32Array.from({length:n},(_,i)=>i),version=new Uint32Array(n);
  for(let i=0;i<faces.length;i++)for(const v of faces[i]){incident[v].add(i);used.add(v);}
  const edgeFaces=(a,b)=>[...incident[a]].filter(i=>faces[i]?.includes(b));
  const neighbors=a=>{const out=new Set();for(const i of incident[a])for(const b of faces[i]??[])if(b!==a)out.add(b);return out;};
- const protectedSites=new Set();
+ // A seam or a contact witness names an exact material point. Even
+ // sub-thickness collinear edges must retain that point as a physical DOF.
+ const required=new Set(protectedSource);
+ for(const i of required)if(!used.has(i))throw RangeError('Invalid protected material address');
+ const protectedSites=new Set(required);
  for(const a of used)for(const b of neighbors(a))if(edgeFaces(a,b).length===1){protectedSites.add(a);protectedSites.add(b);}
  // A boundary edge shorter than the physical thickness can be
  // condensed only when the authored material boundary is unchanged
  // in its own chart. Preserve the dense point as an interpolated
  // address; no visible material or distinct corner is discarded.
  function redundantBoundary(a,b){
+   if(required.has(b))return false;
    if(!(thickness>0)||!protectedSites.has(a)||!protectedSites.has(b)||reference[a].distanceTo(reference[b])>=thickness||edgeFaces(a,b).length!==1)return false;
    const other=[...neighbors(b)].find(v=>v!==a&&edgeFaces(b,v).length===1);
    if(other==null)return false;

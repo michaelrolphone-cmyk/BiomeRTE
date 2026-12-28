@@ -148,3 +148,29 @@ test('posed crotch placement follows the measured body without changing the sewn
  assert.equal(JSON.stringify(draft.panels.map(p=>[p.uv,p.faces])),old);
  validateJoins(draft);
 });
+
+import {reduceDraft,denseBinding} from '../web/adaptive_garment.js';
+test('adaptive shorts reduction retains every registered seam and protected interior address',()=>{
+ const draft=cloudShorts({body:block(),source,axes:[1,1,1]});
+ const protectedSites=new Map(draft.panels.map(p=>[p.id,new Set()]));
+ for(const seam of draft.seams)for(const [id,path] of [seam.a,seam.b])
+   for(const i of path)protectedSites.get(id).add(i);
+ const contacts=new Map();
+ for(const panel of draft.panels){
+   const marks=protectedSites.get(panel.id);
+   const extra=panel.faces.flat().filter(i=>!marks.has(i)&&i%13===1);
+   for(const i of extra)marks.add(i);
+   contacts.set(panel.id,new Set(extra));
+ }
+ const reduced=reduceDraft(draft,PRESETS.cotton,.5,contacts);
+ for(const [id,marks] of protectedSites){
+   const {coarse}=reduced.charts.get(id);
+   for(const i of marks)assert.equal(coarse.sites[coarse.sourceMap[i]],i);
+ }
+ const shell=assemblePattern(reduced.draft,'shorts',PRESETS.cotton);
+ const binding=denseBinding(draft,reduced,shell,PRESETS.cotton);
+ assert.ok(shell.faces.length<binding.dense.faces.length);
+ assert.ok(binding.evidence.massErrorKg<1e-12);
+ assert.equal(binding.evidence.seamDelta,0);
+ assert.ok(binding.update().sharedJoinErrorM<1e-12);
+});
