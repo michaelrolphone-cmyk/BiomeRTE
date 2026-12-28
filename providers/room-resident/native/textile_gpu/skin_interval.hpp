@@ -14,29 +14,15 @@ HD static void skinTreeFault(U* out){
  *out=1;
 #endif
 }
-// The JS comparator is (a.lo+a.hi)-b.lo-b.hi, not a subtraction
-// of two rounded sums. Prove the sorted keys have exactly the same
-// ordering, including ties: for every b, the original expression is
-// monotone in a's key. Testing nearest distinct neighbours and equal
-// keys therefore certifies every possible comparison, not just the
-// comparisons encountered by this merge. Ambiguity keeps the original
-// caller's topology construction; it cannot publish altered ordering.
+// The common CPU and device use the same finite rounded centre keys.
+// Verify each sorted branch is nondecreasing; stable merge ranks
+// preserve the preceding branch order of every equal key.
 HD static void skinProveOrder(const SkinBranch* branches,U branchCount,const Bounds* bounds,const U* order,U n,U i,U* fault){
  if(i>=n)return;
  U lo=0,hi=branchCount;
  while(lo+1<hi){U mid=(lo+hi)/2;if(branches[mid].start<=i)lo=mid;else hi=mid;}
- const auto g=branches[lo];const U b=order[i];const double centre=skinCentre(bounds,b,g.axis);
- const double low=skinAxisMin(bounds[b],g.axis),high=skinAxisMax(bounds[b],g.axis);
- if(!isFinite(centre)){skinTreeFault(fault);return;}
- if(g.end-g.start==1)return;
- const bool tied=(i>g.start&&skinCentre(bounds,order[i-1],g.axis)==centre)||(i+1<g.end&&skinCentre(bounds,order[i+1],g.axis)==centre);
- if(tied&&centre-low-high!=0){skinTreeFault(fault);return;}
- U a=g.start,z=i;
- while(a<z){U m=a+(z-a)/2;if(skinCentre(bounds,order[m],g.axis)<centre)a=m+1;else z=m;}
- if(a>g.start&&!(skinCentre(bounds,order[a-1],g.axis)-low-high<0))skinTreeFault(fault);
- a=i+1;z=g.end;
- while(a<z){U m=a+(z-a)/2;if(skinCentre(bounds,order[m],g.axis)<=centre)a=m+1;else z=m;}
- if(a<g.end&&!(skinCentre(bounds,order[a],g.axis)-low-high>0))skinTreeFault(fault);
+ const auto g=branches[lo];const double centre=skinCentre(bounds,order[i],g.axis);
+ if(!isFinite(centre)||(i>g.start&&skinCentre(bounds,order[i-1],g.axis)>centre))skinTreeFault(fault);
 }
 HD static void skinBranchAxis(SkinBranch& g,const U* order,const Bounds* b){
  Bounds box=b[order[g.start]];

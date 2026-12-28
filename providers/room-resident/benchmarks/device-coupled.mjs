@@ -67,9 +67,9 @@ if(native)for(const [i,x] of cpu.entries()){
 if(!subdivided)assert.ok(cpu[0].seam.force>0,'actual loaded seam required');
 assert.ok(cpu[0].articles[0].nodes.upper?.length||cpu[0].articles[1].nodes.lower?.length,JSON.stringify(cpu[0]));
 if(loaded)assert.ok(cpu[0].articles.some(a=>a.nodes.skin?.length)&&cpu[0].articles.some(a=>a.nodes.handR?.length),'Combined physical skin and hand contact not established');
- if(native&&cpu[0].r.unresolvedJ===0&&(!subdivided||dyadic))assert.equal(native[0].dispatch.outer,1,JSON.stringify({loaded,subdivided,cpu:cpu[0].r,native:native[0].r,dispatch:native[0].dispatch,stats:backend.stats}));
+ if(native&&cpu[0].r.unresolvedJ===0)assert.equal(native[0].dispatch.outer,1,JSON.stringify({loaded,subdivided,cpu:cpu[0].r,native:native[0].r,dispatch:native[0].dispatch,stats:backend.stats}));
  if(subdivided)assert.ok(cpu[0].r.substeps>=4);
- if(native&&subdivided&&!dyadic)assert.ok(backend.stats.nativeOuterOrderingFallbacks>0,"Ambiguous original ordering was not diagnosed");
+
  results.push({loaded,subdivided,dyadic,errors,control:cpu.map(x=>({r:x.r,seam:x.seam,grip:x.grip,articles:x.articles.map(a=>({nodes:a.nodes,force:a.force,energy:a.energy}))})),dispatch:native?.map(x=>x.dispatch)});
 }
 // Two initially disjoint components receive a real rigid support

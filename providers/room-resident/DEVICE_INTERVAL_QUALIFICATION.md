@@ -386,3 +386,28 @@ zero helper faults or unsupported solver fallbacks, four complete
 coupled outer proposals, one tiny positive reference residual retained
 in original per-trial compatibility. Actual adjacent coupled/quilt
 native tests passed. No hardware CUDA claim or operational changes.
+
+### Stable centre keys for ephemeral kinematic skin trees
+
+The original JavaScript sort computed a centre comparison with
+asymmetric floating subtraction association. It could disagree on
+reversed ties and did so on an actual loaded decimal subinterval.
+The correction is deliberately limited to ephemeral kinematic body
+hierarchies: compare the two rounded centre keys directly, with stable
+ties, on both CPU and device. Persistent material BVH construction keeps
+its original convention. A broader trial changed a neutral merge/replay
+geometry by 23.65 nm and history by 4.50e-8; that broader change was
+discarded. The scoped correction preserves the original material
+ordering and the original CPU merge/replay receipt exactly.
+
+All four original coupled control outputs (ordered contacts, force,
+work, energy, retry counts) match the previous source exactly, including
+the decimal moving-body four-substep case. That formerly ambiguous
+case now certifies the full native coupled outer transaction (four
+substeps/24 sweeps), exact CPU geometry and history. The certified
+actual enrolled standing frames still have eight native proposals,
+zero fallback/fault, zero raw intersections and byte-identical prior
+positions, previous positions, coarse and dense constitutive history.
+Four adjacent native tests and ten physical continuity/contact tests
+passed. Scope is numerical ordering correctness, not fidelity reduction
+or an arbitrary fallback gate. CUDA hardware qualification still pending.

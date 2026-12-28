@@ -363,6 +363,12 @@ const diagnostics=dt=>({dt,vertexFace:0,edgeEdge:0,uncertain:0,maxCorrectionM:0,
 // Build once per topology, then refit the bounds from unrestricted swept
 // coordinates. A fold can affect traversal cost but not cull real pairs.
 const axes=[(a,b)=>a.x0+a.x1-b.x0-b.x1,(a,b)=>a.y0+a.y1-b.y0-b.y1,(a,b)=>a.z0+a.z1-b.z0-b.z1];
+// Body sweep topology is rebuilt each temporal subinterval. Compare
+// each rounded centre key as a key rather than an asymmetric chain of
+// subtractions (which can disagree even on reversed ties). CPU and GPU
+// can then construct the same stable order locally. Preserve the
+// original persistent material hierarchy's ordering convention.
+const skinAxes=[(a,b)=>(a.x0+a.x1)-(b.x0+b.x1),(a,b)=>(a.y0+a.y1)-(b.y0+b.y1),(a,b)=>(a.z0+a.z1)-(b.z0+b.z1)];
 function build(items,start=0,end=items.length){
  if(start===end)return;
  if(end===start+1){
@@ -376,7 +382,7 @@ function build(items,start=0,end=items.length){
    z=Math.min(z,a.z0);Z=Math.max(Z,a.z1);
  }
  const axis=X-x>=Y-y&&X-x>=Z-z?0:Y-y>=Z-z?1:2;
- const sorted=items.slice(start,end).sort(axes[axis]);
+ const sorted=items.slice(start,end).sort((items[start].owner.m.kinematicSurface?skinAxes:axes)[axis]);
  for(let i=start;i<end;i++)items[i]=sorted[i-start];
  const mid=(start+end)>>1;
  node.left=build(items,start,mid);node.right=build(items,mid,end);return node;

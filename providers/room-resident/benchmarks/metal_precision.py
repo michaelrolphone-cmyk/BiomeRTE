@@ -113,11 +113,19 @@ inline Pair pairedAtan2(Pair y,Pair x){
 def functions(src, mode):
     """Use actual checked-in kernels. Adjust only address spaces and scalar type."""
     a = src.index('struct Vec {')
-    b = src.index('#ifdef __CUDACC__', src.index('HD static void finalEnergy('))
+    b = src.index('#ifdef __CUDACC__', src.index('static void finalEnergy('))
     code = src[a:b].replace('HD ', '').replace('std::isfinite','isfinite')
     code = re.sub(r'struct Header .*?struct FaceWork', 'struct FaceWork', code, flags=re.S)
     # Ordered contact is a separate path, outside this arithmetic probe.
-    code = re.sub(r'#include "(?:ordered_contact|kinematic_contact|skin_contact|coupled_contact)\.hpp"', '', code)
+    code = re.sub(r'#include "[^"]+\.hpp"', '', code)
+    # Explicitly exclude the independent contact, swept bounds and device
+    # ownership paths from this *shell arithmetic only* fixture.
+    code = re.sub(r' const OccupancyGrid\* occupancy=.*?bool occupancyProjected=false;', '', code, flags=re.S)
+    code = re.sub(r'static Bounds emptyBounds\(\).*?(?=static void initialFace\()', '', code, flags=re.S)
+    code = re.sub(r'static void occupancyTrialPoint\(.*?(?=static void propose\()', '', code, flags=re.S)
+    code=code.replace('occupancyTrialPoint(s,i);','').replace('acceptOccupancyTrials(s);','')
+    code=code.replace('#ifndef __CUDACC__','').replace('#endif','')
+
     if '#' in code:
         raise RuntimeError('Inspect new device-specific solver branches before translation')
     code = re.sub(r'\b(const )?(Vec|U|double|Face|Hinge|Material|Incident|FaceWork|HingeWork|Control) *([*&])',
