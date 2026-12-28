@@ -9,14 +9,16 @@ import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
 from textile_local_service import LocalPhysicalSessions,physical_preference
+import textile_cpu_local as cpu_local
 class TextileSessions:
     def __init__(self,data,source,*,gpu_idle=lambda:False):
         self.gpu_idle=gpu_idle
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
         self.session=None;self.key=None;self.placement=None;self.local_placement=None;self.closed=False;self.batch_receipt=None
-        self.physical=LocalPhysicalSessions(lambda asset,frame:self._local_placement().open_local_physical(asset,frame),
-                                            memory_bytes=lambda:self._local_placement().local_physical_memory(),
-                                            enabled=lambda:physical_preference(self.data)=="qualified")
+        self.cpu_catalog=None;self.cpu_release_stamp=None
+        self.physical=LocalPhysicalSessions(self._physical_open,memory_bytes=self._physical_memory,
+                                            enabled=lambda:self._cpu_enabled() or physical_preference(self.data)=="qualified",
+                                            devices=lambda:("portable",) if self._cpu_enabled() else ("cuda","metal"))
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None
@@ -41,6 +43,20 @@ class TextileSessions:
             self.placement.gpu_idle=self.gpu_idle
             self.release_mtime=(catalog/"release.json").stat().st_mtime
         return self.placement
+    def _cpu_enabled(self):
+        return physical_preference(self.data)=="automatic" and cpu_local.configured(self.data)
+    def _cpu_catalog(self):
+        catalog=self.data/cpu_local.CATALOG
+        stamp=(catalog/"release.json").stat().st_mtime_ns
+        if self.cpu_catalog is None or self.cpu_release_stamp!=stamp:
+            self.cpu_catalog=cpu_local.PortableCatalog(self.source,catalog);self.cpu_release_stamp=stamp
+        return self.cpu_catalog
+    def _physical_memory(self):
+        if self._cpu_enabled():return self._cpu_catalog().memory
+        return self._local_placement().local_physical_memory()
+    def _physical_open(self,asset,frame):
+        if self._cpu_enabled():return self._cpu_catalog().open_asset(asset,frame)
+        return self._local_placement().open_local_physical(asset,frame)
     def _local_placement(self):
         # A separately qualified local GPU bundle must not replace the
         # currently selected WAN catalog or trigger a rental.

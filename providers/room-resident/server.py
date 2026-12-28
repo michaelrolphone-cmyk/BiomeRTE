@@ -1387,7 +1387,8 @@ class Handler(BaseHTTPRequestHandler):
                     for key in ('quiltSurface','textiles','nativeBodyPose','nativeBodyPosture'):
                         state.pop(key,None)
                 from textile_local_service import physical_preference
-                state['physicsDevice']=dict(mode=physical_preference(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None))
+                from textile_cpu_local import configured as cpu_configured
+                state['physicsDevice']=dict(mode=physical_preference(service.data),portableConfigured=cpu_configured(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None))
                 if role=='renderer':
                     with w.lock:
                         demand=service.render_demand()

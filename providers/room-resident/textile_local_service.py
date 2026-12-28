@@ -26,10 +26,10 @@ def physical_preference(data, update=None):
 
 
 class LocalPhysicalSessions:
-    def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True):
+    def __init__(self, opener, *, memory_bytes=None, enabled=lambda:True, devices=lambda:("cuda","metal")):
         self.opener=opener
         self.memory_bytes=memory_bytes
-        self.enabled=enabled;self.latest=None
+        self.enabled=enabled;self.devices=devices;self.latest=None
         self.lock=threading.RLock()
         self.session=self.key=None
         self.closed=False
@@ -65,7 +65,7 @@ class LocalPhysicalSessions:
                     return {"mode":"closed"}
                 if not valid(q):raise SessionUnavailable("Physical owner superseded")
                 if kind=="local-physical-propose":
-                    if not self.enabled():raise SessionUnavailable("Explicit qualified device mode is not selected")
+                    if not self.enabled():raise SessionUnavailable("Colocated physical mode unavailable")
                     if "asset" in q:
                         if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
                             raise ValueError("Invalid colocated physical asset")
@@ -78,14 +78,14 @@ class LocalPhysicalSessions:
                     result=self.session.propose_local(q["input"])
                     r=result["receipt"];proof=r.get("localNumerical") or {}
                     cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
-                    full=proof.get("nativeCrossClockCandidates")==1 if cross else proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("deviceIntervals")
+                    full=proof.get("nativeCrossClockCandidates")==1 if cross else proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("portableIntervals") if proof.get("device")=="portable" else proof.get("deviceIntervals")
                     if cross and (r.get("acceptedSeconds")!=0 or r.get("report",{}).get("scope")!="cross-clock-contact-only"):raise SessionUnavailable("Invalid contact-only numerical receipt")
-                    if (proof.get("scope")!="worker-provisional-candidate" or proof.get("device") not in ("cuda","metal")
+                    if (proof.get("scope")!="worker-provisional-candidate" or proof.get("device") not in self.devices()
                             or not full or proof.get("fallbacks")!=0 or proof.get("faults")!=0):
                         self._close()
                         self.observed("cpu-fallback","Complete qualified device candidate unavailable")
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
-                                "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
+                                "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","portableIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
                     self.observed("candidate",numerical=proof)
                     # The coordinator verified the reconstructed checkpoint.

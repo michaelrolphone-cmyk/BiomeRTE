@@ -2201,7 +2201,12 @@ async function mount(){
   }
   async function solve(){
     const begin=performance.now(),coldRoom=!drawn;
-    const physicalDriver=localPhysical&&(hash.get('physics')==='qualified'||!hosted&&s.physicsDevice?.mode==='qualified')?localPhysical:null;
+    const macNativeCPU=!hosted&&s.physicsDevice?.mode==='automatic'&&s.physicsDevice?.portableConfigured===true;
+    const physicalDriver=localPhysical&&(macNativeCPU||hash.get('physics')==='qualified'||!hosted&&s.physicsDevice?.mode==='qualified')?localPhysical:null;
+    // The portable wardrobe keeps its accepted checkpoint between body
+    // frames. The existing room/cross-clock route remains authoritative
+    // instead of tearing down that context for a different contact set.
+    const roomPhysicalDriver=macNativeCPU?null:physicalDriver;
     body.setLocalPhysicalDriver(physicalDriver);if(!physicalDriver)localPhysical?.invalidate();
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
@@ -2278,7 +2283,7 @@ async function mount(){
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
-      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(physicalDriver||remoteTextiles)&&s.silk?{driver:physicalDriver?null:remoteTextiles,localDriver:physicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
+      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(roomPhysicalDriver||remoteTextiles)&&s.silk?{driver:roomPhysicalDriver?null:remoteTextiles,localDriver:roomPhysicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
         room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();

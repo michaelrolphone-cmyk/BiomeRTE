@@ -173,7 +173,7 @@ export async function variationalDevice(env=process.env){
  if(env.TEXTILE_GPU_PROTOCOL!=='variational-v2'||endianness()!=='LE')return null;
  const reader=Number(env.TEXTILE_GPU_READ_FD),writer=Number(env.TEXTILE_GPU_WRITE_FD);
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
- if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'&&!(device===1&&env.TEXTILE_GPU_POLICY==='qualified')||
+ if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'&&!(env.TEXTILE_GPU_POLICY==='qualified'&&(device===1||device===0&&env.TEXTILE_PHYSICAL_LOCAL==='1'&&/^[a-f0-9]{64}$/.test(env.TEXTILE_GPU_ASSET??'')))||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
  const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,coupledSeamPacket,fineHistoryPacket}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder,deferredContactTopology,initializeDeferredContactOrder}=await import('./web/textile_contact.js');
