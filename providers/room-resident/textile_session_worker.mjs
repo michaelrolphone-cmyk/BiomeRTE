@@ -9,7 +9,7 @@ import {stepCloth,textileReading,constraints,sweepStart,projectNativeCrossClock,
 import {restoreOccupancy} from './web/textile_occupancy.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
 import {contactOrderIdentity,setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
-import {kinematicSurfaceProjector,bindOrientedClosedSkin} from './web/textile_kinematic_surface.js';
+import {stageKinematicOrder,kinematicSurfaceProjector,bindOrientedClosedSkin} from './web/textile_kinematic_surface.js';
 let accelerator,installDevice;
 if(process.env.TEXTILE_GPU_PROTOCOL==='variational-v2'){
  const {variationalDevice}=await import('./textile_gpu.mjs');
@@ -258,19 +258,20 @@ function localOptions(input){
    }
    if(typeof skin.p!=='string'||typeof skin.prev!=='string'||!skin.order)fail('Invalid physical skin reference');
    const order=skin.order,prior=preparedSkin;
-   const sameOrder=prior&&prior.identity&&prior.identity===contactOrderIdentity(localSkin)&&
+   const sameOrder=prior&&prior.identity&&
      equalOrder(order.triangles,prior.order.triangles)&&equalOrder(order.edges,prior.order.edges);
    if(!sameOrder||prior.p!==skin.p||prior.prev!==skin.prev){
      preparedSkin=null;
      const n=localSkin.p.length,a=decode(skin.p,n*3),b=skin.p===skin.prev?a:decode(skin.prev,n*3);
      for(let i=0;i<n;i++){localSkin.p[i].fromArray(a,i*3);localSkin.prev[i].fromArray(b,i*3);}
      localSkin.sweepRevision={};
+     let identity=prior?.identity;
      if(!sameOrder){
-       measure('skinOrder',()=>importContactOrder(localSkin,{inv:localSkin.zeroInv??=localSkin.p.map(()=>0)},
+       identity=measure('skinOrder',()=>stageKinematicOrder(localSkin,
          {version:1,topology:localSkin.orderTopology,triangles:order.triangles,edges:order.edges}));
      }else add('counts','skinOrderReuses');
      if(localSkin.signed)measure('orientation',()=>bindOrientedClosedSkin(localSkin));
-     preparedSkin={p:skin.p,prev:skin.prev,order,identity:contactOrderIdentity(localSkin)};
+     preparedSkin={p:skin.p,prev:skin.prev,order,identity};
    }else add('counts','skinSweepReuses');
    contact=kinematicSurfaceProjector(localSkin,constraints);
  }

@@ -80,3 +80,31 @@ test('local references follow committed pose across rejection, replay and negoti
  assert.equal(parent.seq,4);
  driver.invalidate();
 });
+
+test('staged body order is checked once and materialized exactly on CPU consumption',async()=>{
+ const {stageKinematicOrder,deviceSurfaceFor}=await import('../web/textile_kinematic_surface.js');
+ const {kinematicTriangleQuery,exportContactOrder}=await import('../web/textile_contact.js');
+ const p=[V(0,.7,0),V(.04,.7,0),V(.04,.7,.04),V(0,.7,.04)];
+ const body={p,prev:p.map(v=>v.clone()),faces:[[0,1,2],[0,2,3]],id:'surface',material:PRESETS.cotton,
+    kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{}};
+ const original={...body};
+ kinematicTriangleQuery(original);
+ const order=exportContactOrder(original);
+ for(const corrupt of [
+   q=>q.edges[0]=q.edges[1],q=>q.topology.edges[0].reverse(),q=>q.topology.edges.pop(),
+   q=>q.triangles.reverse().pop(),q=>q.topology.faces[1][0]=1,q=>q.edges[0]=.5
+ ]){
+   const q=structuredClone(order);corrupt(q);
+   assert.throws(()=>stageKinematicOrder(body,q));
+ }
+ const token=stageKinematicOrder(body,order);
+ const project=kinematicSurfaceProjector(body,constraints);
+ const cloth=panel({id:'cloth',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
+ const desc=deviceSurfaceFor(project,0,1,cloth,true);
+ assert.equal(desc.identity,token);
+ assert.deepEqual(desc.order,order);
+ assert.equal(exportContactOrder(body),null);
+ cloth.contactEstimate={forceN:0};
+ assert.equal(project([cloth],1/240,0,1),0);
+ assert.deepEqual(exportContactOrder(body),order);
+});

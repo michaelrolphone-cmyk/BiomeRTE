@@ -2,7 +2,8 @@
 // existing continuous shell contact kernel.  Spatial admission clips only
 // the exact swept broad-phase bounds; no material sample is hidden.
 import {Box3,Vector3} from 'three';
-import {kinematicTriangleQuery,kinematicSurfaceContacts,exportContactOrder,contactOrderIdentity} from './textile_contact.js';
+import {resolveMaterial} from './textile_presets.js';
+import {importContactOrder,kinematicTriangleQuery,kinematicSurfaceContacts,exportContactOrder,contactOrderIdentity} from './textile_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 
 export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=null){
@@ -151,6 +152,52 @@ export function bindOrientedClosedSkin(body){
  bindExteriorContact(body,(_,n)=>n,(q,t)=>posedSkinWinding(body,q,t)>.5);
  signedSkin.add(body);return body;
 }
+// A complete colocated packet already carries the immutable primitive
+// order. Verify it before native packing without building a second,
+// unused object BVH. A CPU projection still needs the actual CPU tree.
+const stagedSkinOrders=new WeakMap();
+export function stageKinematicOrder(body,order){
+ const {faces,p}=body,top=order?.topology;
+ if(!body.fixedSweptGeometry||!body.kinematicSurface||order?.version!==1||
+    !Array.isArray(top?.faces)||top.faces.length!==faces.length||!Array.isArray(top.edges))
+   throw TypeError('Invalid kinematic topology');
+ resolveMaterial(body.material);
+ const seen=new Set(),stride=p.length,small=Number.isSafeInteger(stride*stride);
+ for(let i=0;i<faces.length;i++){
+   const face=faces[i],check=top.faces[i];
+   if(!Array.isArray(check)||check.length!==3||face.length!==3)throw TypeError('Invalid kinematic face');
+   for(let j=0;j<3;j++){
+     const a=face[j],b=face[(j+1)%3];
+     if(check[j]!==a||!Number.isInteger(a)||a<0||a>=stride)throw TypeError('Kinematic face mismatch');
+     // Same first-directed occurrence of each undirected edge as edgesOf.
+     const lo=Math.min(a,b),hi=Math.max(a,b),key=small?lo*stride+hi:lo+':'+hi;
+     if(seen.has(key))continue;
+     const row=top.edges[seen.size];
+     if(!Array.isArray(row)||row.length!==2||row[0]!==a||row[1]!==b)throw TypeError('Kinematic edge mismatch');
+     seen.add(key);
+   }
+ }
+ if(seen.size!==top.edges.length)throw TypeError('Unexpected kinematic edge');
+ for(const [values,n] of [[order.triangles,faces.length],[order.edges,seen.size]]){
+   if(!Array.isArray(values)||!n||values.length!==n)throw TypeError('Missing kinematic order');
+   const used=new Uint8Array(n);
+   for(const id of values){
+     if(!Number.isSafeInteger(id)||id<0||id>=n||used[id])throw TypeError('Invalid kinematic order');
+     used[id]=1;
+   }
+ }
+ const entry={order,identity:Symbol(),imported:false};
+ stagedSkinOrders.set(body,entry);
+ return entry.identity;
+}
+function ensureContactTree(body){
+ const staged=stagedSkinOrders.get(body);
+ if(staged&&!staged.imported){
+   importContactOrder(body,{inv:body.zeroInv??=body.p.map(()=>0)},staged.order);
+   staged.imported=true;
+ }
+}
+
 export function kinematicSurfaceProjector(skin,constraints){
  let last,revision;
  const start=skin.prev,end=skin.p;
@@ -169,6 +216,7 @@ export function kinematicSurfaceProjector(skin,constraints){
  }
  const project=(meshes,dt,from,to)=>{
    const body=at(from,to);let workBoundJ=0;
+   ensureContactTree(body);
    for(const m of meshes){
      const result=kinematicSurfaceContacts([m],constraints,body,dt);
      m.contactEstimate.forceN+=result.normalImpulseNs/dt;workBoundJ+=result.workBoundJ;
@@ -182,11 +230,14 @@ export function deviceSurfaceFor(project,from,to,m,every){
  const body=at(from,to);
  if(!body.faces.length||!body.kinematicSurface||
    (body.exteriorContactNormal||body.insideContactPoint)&&!signedSkin.has(body))return null;
- kinematicTriangleQuery(body);
- const identity=contactOrderIdentity(body);
- let entry=preparedOrders.get(body);
- if(!entry||entry.identity!==identity){entry={identity,order:exportContactOrder(body)};preparedOrders.set(body,entry);}
- const {order}=entry;
+ let entry=stagedSkinOrders.get(body);
+ if(!entry){
+   kinematicTriangleQuery(body);
+   const identity=contactOrderIdentity(body);
+   entry=preparedOrders.get(body);
+   if(!entry||entry.identity!==identity){entry={identity,order:exportContactOrder(body)};preparedOrders.set(body,entry);}
+ }
+ const {order,identity}=entry;
  if(!identity||!order?.triangles||!order.edges)return null;
  return {body,order,identity,revision:body.sweepRevision,signed:signedSkin.has(body),positive:m.id>body.id,every};
 }
