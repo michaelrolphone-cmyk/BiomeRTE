@@ -321,13 +321,7 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-// A viewer subscribes to a projection, never to the resident's camera
-// feedback loop. Motor control and captures remain consumers on their own.
-export function captureDemand(state) {
-  return {eyes:!!(state.execution?.eyeDemand||state.motor||state.fitMotion),
-    phone:!!(state.shutter||state.recording||state.execution?.phoneDemand)};
-}
-export function publisher({resident=false,onDemand=false,localSession=null,report=()=>{}}={}){
+export function publisher({resident=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
   let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null;
@@ -346,11 +340,8 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
   function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
-    if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
+    if(!state.observer&&!resident){
+      if(channel&&now-lastDemand>30000)stop();
       return false;
     }
     lastDemand=now;
@@ -395,7 +386,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return painted;
   }
-  // A long solve on either execution host must not starve the ready/ack callback for
+  // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
