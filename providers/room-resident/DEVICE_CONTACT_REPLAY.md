@@ -136,3 +136,36 @@ python3 -B -m unittest test_textile_host_buffers
 node --test tests/textile-local-references.test.mjs
 python3 -B benchmarks/device-cross-clock.py
 ```
+
+## Actual retained RTX 2080 Ti qualification, later December 28
+
+The six exact physical-only inputs were staged on the same already-serving GPU, with no new rental. Candidate native source and common host/fixture source are pinned to cedb7b711c8fa4b8a282903e2ddde0567adacd58. The baseline uses native source 946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8 over the same host and benchmark code. Exact SM75 binaries: baseline be4b5997…, candidate a4c7b71d…; driver 595.91.07. The guarded runs monitored the existing primary PID, measured reserve and actual inference demand, using benchmark guard b1b431a8. No operational GPU selection or Mac default change occurred.
+
+All five independent enrolled candidate and baseline cases completed the full 1/240 s physical interval, with the comparison utility confirming exact complete state and sensory hashes across both CUDA arms, plus independent CPU parity and no native fault/fallback. Concurrent primary allocation was retained in the valid runs. Quantities below are measured milliseconds; the cold independent proposal includes first device topology setup, unlike the warm persistent table later.
+
+| Case | Device old → new | Skin old → new | Self old → new | Full independent update old → new |
+|---|---:|---:|---:|---:|
+| Standing 0 | 671.9 → 502.8 | 602.7 → 471.0 | 9.6 → 10.7 | 4331.8 → 4583.1 |
+| Standing 1 | 1456.8 → 1432.4 | 594.6 → 351.0 | 777.4 → 1050.3 | 5189.3 → 4474.0 |
+| Pull 2 | 1494.5 → 1596.1 | 635.9 → 419.3 | 785.8 → 1157.4 | 5263.6 → 5286.5 |
+| Pull 3 | 1609.1 → 1566.9 | 738.3 → 470.6 | 797.8 → 1076.2 | 5438.9 → 6283.7 |
+| Release 4 | 1700.3 → 1634.0 | 823.8 → 565.5 | 804.9 → 1046.9 | 4722.4 → 7750.5 |
+
+Skin contact improved in every measured case. The candidate processed 395,082–559,025 actual skin rows (12 workspace sweeps/windows), and in cases 1–4 609,416–613,314 actual self rows (6 nonempty windows), with no serial sweeps. Self projection regressed materially despite complete parallel scheduling. The common host implementation already improved staging relative to historical runs, so those older numbers are not a controlled native speed attribution.
+
+### Warm accepted physical iteration, no one-time setup
+
+The exact accepted loaded trajectory 2→3→4 ran in a single persistent helper/session using the actual parent checkpoints. The two subsequent frames 3 and 4 reused material order, body/skin state references and native topology. Initial session initialization was separate: CPU 1.015 s, candidate CUDA 2.205 s. Candidate warm updates had **zero native topology uploads, zero setupMs, zero checkpoint rebases**, 2,022/1,501 byte inputs, about 217 KB local native calls and no checkpoint wire copy. The independent parity validator is included in full update wall time; production endpoint validation is not assumed to have precisely that same cost. All three persistent state and sensory hashes were exact across Mac CPU, baseline CUDA and candidate CUDA, with independent physical tolerances, actual handle/slip/force/work custody and no fallback/fault.
+
+| Accepted physical interval | Mac CPU update (s) | Old RTX update (s) | Candidate RTX update (s) | Old RTX kernel (s) | Candidate RTX kernel (s) |
+|---|---:|---:|---:|---:|---:|
+| Pull 3 (warm) | 1.481 | 3.037 | 3.080 | 1.600 | 1.557 |
+| Release 4 (warm) | 1.145 | 3.239 | 2.982 | 1.658 | 1.592 |
+
+Mean warm RTX update 3.138→3.031 s (3.4% lower); mean device kernel 1.629→1.575 s (3.3% lower). These are measured accepted physical intervals of 1/240 s, not viewport FPS; the current entire GPU-host iteration is still slower than the Mac portable reference. Warm candidate worker compute 1.852/1.817 s; independent verification 0.975/0.897 s. Skin pairs 725.2→465.5 ms and 784.7→529.2 ms, descent 46.8→3.74 ms and 45.3→3.53 ms, but self pairs 804.3→1073.8 ms and 805.1→1046.2 ms. Almost all candidate self time is projection (1055/1030 ms), not broad phase. Further exact self-graph dependency scheduling/occupancy investigation is warranted. No claim of full renderer operation or a completed whole-host migration.
+
+### Folded replay limitation and resource custody
+
+The actual persisted seq177299 replay matched its recorded exact packet digest. The contemporary Mac CPU replay rejected unresolved energy after 18.434 s; baseline RTX replay likewise rejected after 117.024 s, restored state and accepted zero physical time. Candidate GPU replay disconnected over SSH before a receipt. Provider reported running but SSH banner timed out; the existing primary itself became transport-delayed during the same outage. Its normal controller and guardian were retained. The cause is not established as a solver or benchmark error. The candidate folded replay is **unmeasured**, no speedup credited, and no blind retry or primary restart was made. The lease owner reconciles remote process and temporary data custody.
+
+Exact numerical evidence: [ordered-contacts-rtx-20261228.json](benchmarks/results/ordered-contacts-rtx-20261228.json). The five accepted independent cases and full warm loaded chain genuinely qualify the corresponding numerical paths; cross-pair graph and folded candidate remain unverified in this run. Operational activation remains separately coordinated with whole-host integration.
