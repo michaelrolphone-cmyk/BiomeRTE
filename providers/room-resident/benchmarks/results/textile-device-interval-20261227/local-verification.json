@@ -1,9 +1,9 @@
 {
-  "source": "fb143c096919257c227a3e2b3c2976dddc82866a",
+  "source": "b01d69a0683ef73f644a77033ce3eeb70e3fe7a4",
   "scope": "Selected Linux provider suites. Private enrollment tested separately on the Mac. These are local tests and do not imply a live or CI deployment.",
   "node": {
-    "tests": 88,
-    "pass": 87,
+    "tests": 89,
+    "pass": 88,
     "fail": 0,
     "skipped": 1,
     "skipReason": "enrolled transfer needs private state and portrait pack on Mac",
@@ -23,11 +23,12 @@
       "textile-shell.test.mjs",
       "variational-session.test.mjs",
       "wardrobe-textiles.test.mjs"
-    ]
+    ],
+    "source": "b01d69a0683ef73f644a77033ce3eeb70e3fe7a4"
   },
   "python": {
-    "tests": 47,
-    "pass": 47,
+    "tests": 48,
+    "pass": 48,
     "fail": 0,
     "command": "PYTHONPATH=.:tests python -B -m unittest discover -s tests -p 'test_*.py'",
     "suites": [
@@ -57,8 +58,8 @@
     "web/textile_physics.js": "7a2420fa43386de94277e9419a59f9eed8e267882982b52f57df4363dfff1f9d",
     "web/textile_shell.js": "7857bf46627cad049b72282514645ae560b53fce6e0e8582b2804f46afcaedaf",
     "textile_session_worker.mjs": "4a79cc5133f9212fd774b940b9d8a5ad0a7a1900963e8e4757ad9c6d04901aa4",
-    "textile_session_guard.py": "e6e2bc4b2037a292bc6b5634e72a6e8f5b92a8847eaf8dbd0fb75f5b18eb59f1",
-    "web/ivory-cloud.js": "250ae6142f663b89141f3fed02b692f2e0de6d0fe41065b78a664fadc74af8a9",
+    "textile_session_guard.py": "d7955fa9a440e5e8b49b4d57ea9be43a3c9b3643df978f24e21bf3ea6367459d",
+    "web/ivory-cloud.js": "66f0a7f1d7b1e914ee7e90fe4a0fa7638d5c946a029b0feff3a223d3491405fe",
     "web/wardrobe_textiles.js": "20555701ecf42fb814ca790c4c853de4e829fc3dd438d585a4f0aa2c3334581f",
     "benchmarks/device_interval_guard.py": "9f55285aa3de0b61469d469eaab35a4703d5cd3cfbd67fda67063b9d6dbfa1eb"
   },

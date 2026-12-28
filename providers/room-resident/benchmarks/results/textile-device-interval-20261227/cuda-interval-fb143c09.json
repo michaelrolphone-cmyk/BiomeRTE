@@ -1,0 +1,509 @@
+{
+  "source": "fb143c096919257c227a3e2b3c2976dddc82866a",
+  "scope": "Guarded neutral stepCloth comparisons on the existing rental. Ordered JavaScript CPU then supervised CUDA. Excludes enrollment, moving-body contact, renderer and WAN. No concurrent primary request-latency measurement.",
+  "receipt_sha256": "645387d8864e942f480f891ecfae58e80c19dfeb228216ebe2c799927d4b08fb",
+  "gpu": "NVIDIA GeForce RTX 2080 Ti",
+  "compute_capability": "7.5",
+  "nvcc": "12.8.93",
+  "flags": "-arch=sm_75 -O3 --fmad=false -std=c++17 -x cu",
+  "total_mib": 22528,
+  "primary": "SenseNova",
+  "cleanup": true,
+  "trial_limits": {
+    "cuda_address_bytes": 8589934592,
+    "cuda_host_bytes": 536870912,
+    "cuda_device_bytes": 335544320,
+    "primary_gpu_reserve_bytes": 17179869184,
+    "node_address_bytes": 4294967296,
+    "solver_buffer_bytes": 134217728
+  },
+  "units": "Memory fields in peak, free_before, free_after, primary_after and primary_vram_bytes in bytes. util is the sampled device percentage. Short activity can fall between utilization samples. CPU times are from the Node process only.",
+  "fixtures": "Sampled grip over sewn join via benchmarks/device-samples.mjs, then 100 x 100 neutral grid, 20,000 physical faces per case via benchmarks/device-interval.mjs and grid=100.",
+  "source_guard": "benchmarks/device_interval_guard.py",
+  "primary_initial_bytes": 5502926848,
+  "free_initial_bytes": 17563648000,
+  "cleanup_details": [
+    "cleanup True unchanged True free 17563648000 primary bytes 5502926848",
+    "cleanup True unchanged True free 17563648000 primary bytes 5502926848"
+  ],
+  "trials": [
+    {
+      "fixture": "samples",
+      "fixture_sha256": "21a610cb688bd98ef8d0d7b9f7828ce9a7142d03a25eb0601196b766dcc3993c",
+      "grid": null,
+      "report": {
+        "scope": "Sampled grip across sewn join and release",
+        "nodeCount": 6,
+        "samples": 5,
+        "acceptedSeconds": 0.020833333333333332,
+        "gripN": [
+          0,
+          0.001,
+          0.001,
+          0.001,
+          0
+        ],
+        "slipM": [
+          0,
+          0.0004684736453053716,
+          0.0008822958684973388,
+          0.0014071264435181407,
+          0
+        ],
+        "handleWorkJ": [
+          0,
+          3.340736284573235e-08,
+          3.669721569895053e-08,
+          3.2073631769214374e-08,
+          0
+        ],
+        "maxError": 0,
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 1,
+          "attempts": 5,
+          "deviceIntervals": 5,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "linkCount": 3,
+          "callBytes": 20928,
+          "replyBytes": 12608,
+          "peakBufferBytes": 175696,
+          "kernelMs": 5.837023913860321,
+          "boundaryMs": 52.900137,
+          "setupMs": 41.42333499999998
+        }
+      },
+      "peak": {
+        "util": 1,
+        "vram": 167772160,
+        "node_rss": 105529344,
+        "cuda_rss": 109928448,
+        "cuda_vm": 2989907968,
+        "samples": 2
+      },
+      "free_before": 17563648000,
+      "free_after": 17563648000,
+      "primary_vram_bytes": 5502926848,
+      "node_wall_s": 0.4320830649958225,
+      "trial_wall_s": 1.1549970430060057,
+      "binary": "fb5010ab97e776f2359ec5f8e2333b72e168c26c3a48df86307fb8405c0b9bf7",
+      "driver": "595.91.07",
+      "primary_after": 5502926848
+    },
+    {
+      "n": 100,
+      "fixture": "interval",
+      "fixture_sha256": "9d89257fb63d969d021cdbca6a6c60c50d833aec6c10164514d0ef21427c5b37",
+      "grid": 100,
+      "report": {
+        "scope": "Neutral sewn intervals with bounded grip, release and sliding support",
+        "stats": {
+          "protocol": "variational-v2",
+          "device": "cuda",
+          "precision": "binary64",
+          "uploads": 2,
+          "attempts": 10,
+          "deviceIntervals": 10,
+          "portableIntervals": 0,
+          "rollbacks": 0,
+          "fallbacks": 0,
+          "faults": 0,
+          "linkCount": 3,
+          "callBytes": 19858616,
+          "replyBytes": 10513432,
+          "peakBufferBytes": 82301932,
+          "kernelMs": 464.47302436828613,
+          "boundaryMs": 1537.5987190000014,
+          "setupMs": 831.7580920000019
+        },
+        "cases": [
+          {
+            "faces": 20000,
+            "floor": false,
+            "load": true,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 0,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 0,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 0,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                708.0006149999999,
+                337.92690100000027,
+                267.12785600000007,
+                365.2333609999996,
+                224.84625099999994
+              ],
+              "cpuUs": {
+                "user": 2881978,
+                "system": 84558
+              },
+              "profile": {
+                "membraneMs": 0,
+                "bendingMs": 0.6479380000000674,
+                "contactMs": 685.5112849999973,
+                "gripSeamMs": 1.8509940000017195,
+                "orderedPairs": 10,
+                "candidatePairs": 10,
+                "capsuleMs": 0.6673909999976786,
+                "rigidMs": 13.693591000002016,
+                "selfMs": 670.5426310000012,
+                "refitMs": 210.7447360000001,
+                "energyMs": 177.72818300000063,
+                "trials": 5,
+                "sweeps": 30,
+                "rewinds": 0,
+                "assemblyMs": 861.6291480000004,
+                "predictorMs": 32.079813000002105,
+                "faceGradientMs": 256.51439299999765,
+                "hingeGradientMs": 242.79358000000093,
+                "directionMs": 7.367514000001393,
+                "lineSearchMs": 321.8231590000005,
+                "lineAccepted": 30,
+                "lineEvaluations": 30,
+                "historyMs": 30.315209999998388,
+                "endpointMs": 0.009140999999090127,
+                "deviceTrialMs": 0
+              },
+              "acceptedPerSecond": 0.01094685007026981,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439339914374e-05,
+                0.0001322797761995457,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.881554097117917e-06,
+                3.7794221771295914e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.465414707923313e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                578.0388789999997,
+                203.64577499999996,
+                104.75175899999977,
+                102.09745300000031,
+                97.37326500000017
+              ],
+              "cpuUs": {
+                "user": 968346,
+                "system": 314245
+              },
+              "profile": {
+                "membraneMs": 0,
+                "bendingMs": 0,
+                "contactMs": 0,
+                "gripSeamMs": 0,
+                "orderedPairs": 0,
+                "candidatePairs": 0,
+                "capsuleMs": 0,
+                "rigidMs": 0,
+                "selfMs": 0,
+                "refitMs": 0,
+                "energyMs": 205.24133900000106,
+                "trials": 5,
+                "sweeps": 30,
+                "rewinds": 0,
+                "assemblyMs": 0,
+                "predictorMs": 0,
+                "faceGradientMs": 0,
+                "hingeGradientMs": 0,
+                "directionMs": 0,
+                "lineSearchMs": 0,
+                "lineAccepted": 0,
+                "lineEvaluations": 0,
+                "historyMs": 0,
+                "endpointMs": 0.015661000000363856,
+                "deviceTrialMs": 761.0749029999997
+              },
+              "acceptedPerSecond": 0.019185188805370627,
+              "gripN": [
+                0,
+                0.0003578928851455369,
+                6.585439339914374e-05,
+                0.0001322797761995457,
+                0
+              ],
+              "supportN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "slipM": [
+                0,
+                1.0225511004158294e-05,
+                1.881554097117917e-06,
+                3.7794221771295914e-06,
+                0
+              ],
+              "workJ": [
+                0,
+                5.4147953591501614e-08,
+                1.6147436196986148e-07,
+                1.465414707923313e-07,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          },
+          {
+            "faces": 20000,
+            "floor": true,
+            "load": false,
+            "acceptedSeconds": 0.020833333333333332,
+            "max": {
+              "p": 0,
+              "prev": 1.3877787807814457e-17,
+              "history": 0,
+              "membraneJ": 0,
+              "bendingJ": 0,
+              "kineticJ": 9.806613902728277e-25,
+              "gravityJ": 0,
+              "totalJ": 0,
+              "grip": 0,
+              "slip": 0,
+              "force": 1.3248957486666768e-11,
+              "tension": 0,
+              "substeps": 0,
+              "iterationRetries": 0,
+              "retries": 0,
+              "maxAcceptedSweeps": 0,
+              "unresolvedJ": 0,
+              "workBoundJ": 0,
+              "handleWorkJ": 0,
+              "capsuleWorkJ": 0,
+              "netWorkResidualJ": 0,
+              "workToleranceJ": 0
+            },
+            "cpu": {
+              "wallMs": [
+                977.5872660000005,
+                341.9099900000001,
+                258.33497999999963,
+                224.3519529999994,
+                253.77316900000005
+              ],
+              "cpuUs": {
+                "user": 2989277,
+                "system": 32594
+              },
+              "profile": {
+                "membraneMs": 0,
+                "bendingMs": 0,
+                "contactMs": 518.5888149999982,
+                "gripSeamMs": 0.033143000004201895,
+                "orderedPairs": 10,
+                "candidatePairs": 10,
+                "capsuleMs": 0.18110299999807467,
+                "rigidMs": 83.67504800000734,
+                "selfMs": 434.198913000002,
+                "refitMs": 52.707759000000806,
+                "energyMs": 129.10426799999914,
+                "trials": 5,
+                "sweeps": 30,
+                "rewinds": 0,
+                "assemblyMs": 1239.4074709999986,
+                "predictorMs": 34.8179500000042,
+                "faceGradientMs": 379.3290729999935,
+                "hingeGradientMs": 235.00592300000426,
+                "directionMs": 11.204777999997532,
+                "lineSearchMs": 578.7383109999973,
+                "lineAccepted": 30,
+                "lineEvaluations": 61,
+                "historyMs": 23.75155900000027,
+                "endpointMs": 0.0032000000010157237,
+                "deviceTrialMs": 0
+              },
+              "acceptedPerSecond": 0.010133154392657075,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                6.281188817744746,
+                6.2813000894825075,
+                6.281381486592972,
+                6.281453380652262,
+                6.2814990648007
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            },
+            "backend": {
+              "wallMs": [
+                661.2701290000005,
+                108.48201899999913,
+                71.19331800000145,
+                82.76564600000165,
+                83.21943300000021
+              ],
+              "cpuUs": {
+                "user": 916693,
+                "system": 93941
+              },
+              "profile": {
+                "membraneMs": 0,
+                "bendingMs": 0,
+                "contactMs": 0,
+                "gripSeamMs": 0,
+                "orderedPairs": 0,
+                "candidatePairs": 0,
+                "capsuleMs": 0,
+                "rigidMs": 0,
+                "selfMs": 0,
+                "refitMs": 0,
+                "energyMs": 98.068382999998,
+                "trials": 5,
+                "sweeps": 30,
+                "rewinds": 0,
+                "assemblyMs": 0,
+                "predictorMs": 0,
+                "faceGradientMs": 0,
+                "hingeGradientMs": 0,
+                "directionMs": 0,
+                "lineSearchMs": 0,
+                "lineAccepted": 0,
+                "lineEvaluations": 0,
+                "historyMs": 0,
+                "endpointMs": 0.0036399999989953358,
+                "deviceTrialMs": 779.4854840000007
+              },
+              "acceptedPerSecond": 0.020689940767794738,
+              "gripN": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "supportN": [
+                6.281188817731497,
+                6.281300089470107,
+                6.281381486584006,
+                6.281453380647322,
+                6.281499064798685
+              ],
+              "slipM": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "workJ": [
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "substeps": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ]
+            }
+          }
+        ]
+      },
+      "peak": {
+        "util": 25,
+        "vram": 260046848,
+        "node_rss": 781025280,
+        "cuda_rss": 117891072,
+        "cuda_vm": 3064451072,
+        "samples": 32
+      },
+      "free_before": 17563648000,
+      "free_after": 17563648000,
+      "primary_vram_bytes": 5502926848,
+      "node_wall_s": 11.138016658005654,
+      "trial_wall_s": 11.885605351999402,
+      "binary": "fb5010ab97e776f2359ec5f8e2333b72e168c26c3a48df86307fb8405c0b9bf7",
+      "driver": "595.91.07",
+      "primary_after": 5502926848
+    }
+  ]
+}
