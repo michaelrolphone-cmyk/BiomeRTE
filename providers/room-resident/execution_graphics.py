@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -54,6 +55,72 @@ def output(argv):
         return ''
 
 
+def sandbox_helpers(chrome):
+    """Only inspect an already installed browser helper; never install or chmod it."""
+    paths = {Path('/usr/lib/chromium/chrome-sandbox'),
+             Path('/usr/lib/chromium-browser/chrome-sandbox'),
+             Path('/opt/google/chrome/chrome-sandbox')}
+    if chrome:
+        paths.add(Path(chrome).resolve().parent / 'chrome-sandbox')
+    helpers = {}
+    for path in sorted(paths):
+        try:
+            mode = path.stat()
+        except OSError:
+            continue
+        helpers[str(path)] = dict(root_owned=mode.st_uid == 0,
+                                  setuid=bool(mode.st_mode & stat.S_ISUID),
+                                  executable=os.access(path, os.X_OK))
+    return helpers
+
+
+def mesa_icd_inventory():
+    """A readable Mesa CPU driver manifest is preflight only, not WebGL proof."""
+    found = {}
+    for base in ('/etc', '/usr/share', '/usr/local/share'):
+        for path in Path(base, 'vulkan/icd.d').glob('*lvp*.json'):
+            if not os.access(path, os.R_OK):
+                continue
+            try:
+                library = json.loads(path.read_text())['ICD']['library_path']
+                if not isinstance(library, str) or not library:
+                    raise ValueError('invalid ICD')
+                ctypes.CDLL(library)
+                found[str(path)] = True
+            except (OSError, ValueError, KeyError, TypeError):
+                found[str(path)] = False
+    return found
+
+
+def software_blockers(row):
+    """CPU Mesa presentation plus CUDA numerics, never an admission override."""
+    errors = []
+    if not row.get('browser'):
+        errors.append('No usable Chromium')
+    if row.get('missing_python'):
+        errors.append('Missing Room Python modules: ' + ', '.join(row['missing_python']))
+    if row.get('missing_graphics'):
+        errors.append('Missing browser/graphics libraries: ' + ', '.join(row['missing_graphics']))
+    if not any(row.get('mesa_icd', {}).values()):
+        errors.append('No loadable Mesa lavapipe software Vulkan ICD')
+    helpers = row.get('sandbox_helpers', {})
+    if row.get('user_namespace') != 'ok' and not any(
+            h.get('root_owned') and h.get('setuid') and h.get('executable') for h in helpers.values()):
+        errors.append('No supported Chromium sandbox candidate: user namespace unavailable and no installed root-owned executable setuid helper')
+    if row.get('missing_compute'):
+        errors.append('Missing CUDA/NVML libraries: ' + ', '.join(row['missing_compute']))
+    if not row.get('nvidia_smi'):
+        errors.append('CUDA numerical device inventory unavailable as worker')
+    return errors
+
+
+def render_preflight(row):
+    """Report independent capabilities. Neither inventory proves actual rendering."""
+    return dict(hardware_nvidia=dict(blockers=blockers(row), qualified=False),
+                software_mesa_cuda=dict(blockers=software_blockers(row), qualified=False,
+                    rendering='CPU Mesa lavapipe (candidate only)', numerics='CUDA (requires separate proof)'))
+
+
 def worker_inventory():
     if os.geteuid() == 0:
         raise RuntimeError('Cannot inspect graphics as root')
@@ -85,6 +152,7 @@ def worker_inventory():
                     missing_python=[name for name in ('numpy', 'PIL') if not importlib.util.find_spec(name)],
                     nvidia_smi=gpu, nvcc=nvcc[-2:] if nvcc else [], user_namespace=namespace,
                     nvidia_icd=any(os.access(p, os.R_OK) for p in icds),
+                    mesa_icd=mesa_icd_inventory(), sandbox_helpers=sandbox_helpers(chrome),
                     render_nodes={p.name: os.access(p, os.R_OK | os.W_OK) for p in nodes},
                     missing_graphics=[n for n in GRAPHICS if n in missing],
                     missing_compute=[n for n in COMPUTE if n in missing],
@@ -98,7 +166,9 @@ def inventory():
     raw = subprocess.check_output(command, cwd='/', env=dict(PATH=WORKER_PATH, LANG='C.UTF-8'),
                                   stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   timeout=17, **worker_user())
-    return json.loads(raw)
+    row = json.loads(raw)
+    row['driver_capabilities'] = os.environ.get('NVIDIA_DRIVER_CAPABILITIES')
+    return row
 
 
 def blockers(row):
@@ -145,7 +215,7 @@ if __name__ == '__main__':
         # When this script comes from stdin it has no source file. Reexec
         # its inventory function in a fresh interpreter after dropping UID.
         row = inventory()
-        print(json.dumps(dict(row, blockers=blockers(row))))
+        print(json.dumps(dict(row, blockers=blockers(row), rendering=render_preflight(row))))
     else:
         import argparse
         parser = argparse.ArgumentParser(description=__doc__)

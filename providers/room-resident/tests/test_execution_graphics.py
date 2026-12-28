@@ -36,6 +36,22 @@ class Inventory(unittest.TestCase):
                        dict(nvidia_smi='')]:
             self.assertTrue(graphics.blockers(dict(report(), **fields)))
 
+    def test_software_candidate_does_not_require_nvidia_render_device_or_claim_qualification(self):
+        row = dict(report(), nvidia_icd=False, render_nodes={'renderD1':False},
+                   user_namespace='ok', mesa_icd={'lvp.json':True}, sandbox_helpers={})
+        self.assertTrue(graphics.blockers(row))
+        self.assertEqual(graphics.software_blockers(row), [])
+        proof = graphics.render_preflight(row)
+        self.assertFalse(proof['software_mesa_cuda']['qualified'])
+        self.assertIn('CPU Mesa', proof['software_mesa_cuda']['rendering'])
+        row['user_namespace'] = 'unshare: Operation not permitted'
+        self.assertTrue(any('sandbox' in e for e in graphics.software_blockers(row)))
+        row['sandbox_helpers'] = {'chrome-sandbox':dict(root_owned=True,setuid=True,executable=True)}
+        self.assertEqual(graphics.software_blockers(row), [])
+        self.assertFalse(graphics.render_preflight(row)['software_mesa_cuda']['qualified'])
+        row['missing_compute'] = ['libcuda.so.1']
+        self.assertTrue(any('CUDA' in e for e in graphics.software_blockers(row)))
+
     def test_no_unassigned_groups_or_root(self):
         account = SimpleNamespace(pw_uid=1005, pw_gid=993, pw_name='biome-room')
         render = SimpleNamespace(gr_gid=812, gr_mem=['other'])

@@ -50,3 +50,49 @@ docker build -f "$PRIVATE_STAGE/execution-nvidia-ubuntu.Dockerfile" \
 ```
 
 No container builder was available in the verification workspace. The recipe passed shell syntax checks. No new GPU or image was commissioned. The current lease was left intact. The Mac must retain ownership while any of the graphics, capacity, solver-release or enrolled checks is missing.
+
+
+## Software presentation on an existing CUDA numerical host
+
+The preflight now reports two independent, **unqualified** render candidates. A
+software visual driver must not be confused with GPU rendering. [Mesa
+lavapipe](https://docs.mesa3d.org/sourcetree.html) is a CPU Vulkan rasterizer;
+[private Mesa installations](https://docs.mesa3d.org/install.html) can be
+selected through its documented loader environment. This can avoid NVIDIA
+graphics mounts for presentation, while the existing CUDA solver still needs
+its own verified executable/device/primary reserve and admission guard.
+
+An approved user-space archive of a pinned browser, signed distribution
+dependencies and Mesa libraries can supply missing files without changing
+the primary environment. It **cannot** supply the Chromium sandbox when the
+provider denies user namespaces and has not installed a valid root-owned
+setuid helper. [Chromium's normal Linux sandbox
+contract](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/sandboxing.md)
+must remain intact. The earlier isolated neutral SwiftShader transport
+fixture used a disposable unsafe/no-sandbox test mode; it is not production
+qualification. [Chromium explicitly treats fallback SwiftShader WebGL as a
+lower-security opt-in](https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/swiftshader.md).
+Do not reuse those flags, chmod a helper, change host policy, or try to add
+graphics driver capabilities to an already running container.
+
+A software-only candidate needs actual normal-sandbox browser boot and
+WebGL adapter verification, real enrolled owner/eye/tactile frames, actual
+CUDA numerical receipts, unchanged full material/geometry, spare CPU/RAM and
+primary response measurements before an explicit placement profile could be
+qualified. The production hardware-only selector remains unchanged.
+
+
+Fresh read-only inspection of the existing matched lease on 28 December
+confirmed the unprivileged worker had no browser, no installed Chrome
+sandbox helper, no Mesa lavapipe ICD, no browser graphics libraries, and
+no NumPy/Pillow. Its user namespace probe was EPERM despite a host-visible
+enabled user namespace setting, nonzero namespace limit and no Ubuntu
+AppArmor restriction. The NVIDIA container capabilities remained
+compute,utility, and the assigned DRM render node was inaccessible.
+CUDA/NVML were present. The cgroup CPU quota was about 8.78 cores and
+memory limit 98.08 GB (current 4.46 GB); GPU free memory was 16,750 MiB.
+The 366 MiB residual reported earlier is relative to the configured 16 GiB
+graphics reserve, not proof of insufficient physical memory. Actual
+primary-demand receipts must determine a future qualified reserve.
+Neither visual backend is ready on this container. No packages,
+privileges, sandbox policy, rental lifecycle or primary process changed.
