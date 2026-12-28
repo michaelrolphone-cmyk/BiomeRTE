@@ -1303,7 +1303,11 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       const sheet=quiltPhysics.sheet,shop=textiles.shop;
       const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
       const quilt=sheet&&reading(sheet.mesh,sheet.integration);
-      if(quilt)Object.assign(quilt,{materialClock:quiltPhysics.materialClock,settled:!quiltPhysics.awake()});
+      if(quilt){
+        const asleep=!quiltPhysics.awake(),retained=asleep&&sheet.retainedSleep;
+        if(retained)Object.assign(quilt,{contacts:Object.keys(retained.contacts??{}),supportEstimateN:retained.mechanics?.estimatedSupportN});
+        Object.assign(quilt,{materialClock:quiltPhysics.materialClock,settled:asleep});
+      }
       return [quilt,
         ...(shop?.meshes??[]).map(m=>reading(m,shop.observation.integration))].filter(Boolean);
     }
@@ -1334,6 +1338,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       advanced=true;
       yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance,shouldYield);
     }
+    withSheet.mesh=()=>quiltPhysics.sheet?.mesh;withSheet.awake=()=>quiltPhysics.awake();
     yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield,transport);
     if(!advanced){
       let solver;

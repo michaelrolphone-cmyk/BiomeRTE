@@ -452,10 +452,14 @@ def receive(world,packet,*,checkpoint_only=False):
     try:
         q=packet['state'];obs=q['observation']
         fields=('epoch','serial','seq','pieces','seams','events','observation','holds','tools')
+        if 'sleepState' in q:
+            import room_fabric
+            if not room_fabric.valid_sleep_state(q['sleepState']) or q.get('holds') or rejected(obs) or q['sleepState']['checkpoint']!={'seq':q.get('seq')}:return False
+
         marker=s.get('_materialCheckpoint') or {}
         # A final semantic report may promote the exact same already
         # durable intermediate workshop snapshot, once only.
-        promote=not checkpoint_only and marker.get('shopSeq')==q.get('seq') and marker.get('revision')==s.get('roomRevision') and marker.get('actionId')==a.get('id','') and marker.get('physicalEpoch')==s.get('physicalEpoch') and all(q.get(k)==old.get(k) for k in fields)
+        promote=not checkpoint_only and marker.get('shopSeq')==q.get('seq') and marker.get('revision')==s.get('roomRevision') and marker.get('actionId')==a.get('id','') and marker.get('physicalEpoch')==s.get('physicalEpoch') and all(q.get(k)==old.get(k) for k in (*fields,'sleepState'))
         if obs['op']!=a.get('id','') or not (promote or validate(old,q)):return False
         if checkpoint_only and (packet.get('physicalEpoch')!=s.get('physicalEpoch') or rejected(obs)):return False
         import physical_state
@@ -486,6 +490,7 @@ def receive(world,packet,*,checkpoint_only=False):
                                       ('integration-rejected' if rejected(obs) else 'no measured effect'),
                                       contactDiagnostic=dict(reading=obs.get('reading'),events=events))
         s['textiles']={k:q[k] for k in fields}
+        if 'sleepState' in q:s['textiles']['sleepState']=q['sleepState']
         if promote:marker.pop('shopSeq',None)
         return True
     except (TypeError,KeyError,IndexError,ValueError,AttributeError,OverflowError):return False
