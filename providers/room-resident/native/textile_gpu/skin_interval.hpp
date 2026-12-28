@@ -97,12 +97,20 @@ __global__ void kSkinLeaves(ContactNode* nodes,U n,const U* order,const U* faces
 }
 #endif
 struct SkinTreeBuild {
- Buffer<Bounds> primitive;Buffer<U> first,second,fault;Buffer<SkinBranch> branches;Buffer<ContactNode> nodes;
+ Buffer<Bounds> primitive;Buffer<U> first,second,fault;
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+ Buffer<Vec> centreKeys;
+#endif
+Buffer<SkinBranch> branches;Buffer<ContactNode> nodes;
  struct Level {U offset,count,width;};std::vector<Level> levels;U depth=0;
  void configure(U n){
    if(first.n==n)return;
    require(n&&n<=UINT32_MAX/2,"Invalid native skin tree size");
    primitive.allocate(n);first.allocate(n);second.allocate(n);nodes.allocate(2*n-1);if(!fault.n)fault.allocate(1);
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+   centreKeys.allocate(n);
+#endif
+
    std::vector<ContactNode> tree;
    auto make=[&](auto&& self,U start,U end,U level)->void{
      U at=U(tree.size());tree.push_back({});depth=std::max(depth,level);
@@ -136,7 +144,16 @@ struct SkinTreeBuild {
 #ifdef __CUDACC__
    kSkinPrimitives<<<(n+127)/128,128,0,stream>>>(p,prev,faces,edges,face,primitive.data,order,n);
 #else
-   for(U i=0;i<n;i++){primitive.data[i]=skinPrimitive(p,prev,faces,edges,face,i);order[i]=i;}
+   for(U i=0;i<n;i++){
+     primitive.data[i]=skinPrimitive(p,prev,faces,edges,face,i);order[i]=i;
+     centreKeys.data[i]={skinCentre(primitive.data,i,0),skinCentre(primitive.data,i,1),skinCentre(primitive.data,i,2)};
+   }
+   // Each branch's complete stable sort matters only through its median
+   // membership and its tie ordering in descendants. Encode a total key:
+   // newest axis first, remaining distinct ancestor axes, then authored id.
+   // Three 2-bit fields with 3 as the missing-axis sentinel.
+   std::vector<unsigned char> priorities(1,63),nextPriority;
+   auto key=[&](U id,U axis){auto v=centreKeys.data[id];return axis==0?v.x:axis==1?v.y:v.z;};
 #endif
    for(auto l:levels){
      auto* g=branches.data+l.offset;
@@ -144,20 +161,40 @@ struct SkinTreeBuild {
      if(l.width>=32)kSkinWideAxes<<<l.count,128,0,stream>>>(g,order,primitive.data);
      else kSkinAxes<<<(l.count+127)/128,128,0,stream>>>(g,l.count,order,primitive.data);
 #else
-     // CPU stable sort computes the same branch order as left-first device
-     // merge ranks, without binary searching every item on every merge pass.
-     // The order entering each branch is the exact preceding level's order.
+     if(priorities.size()!=l.count)return false;
+     nextPriority.clear();nextPriority.reserve(2*l.count);
      for(U i=0;i<l.count;i++){
        auto& branch=g[i];skinBranchAxis(branch,order,primitive.data);
        const U axis=branch.axis;
-       for(U j=branch.start;j<branch.end;j++)
-         if(!isFinite(skinCentre(primitive.data,order[j],axis)))return false;
-       std::stable_sort(order+branch.start,order+branch.end,[&](U a,U b){
-         return skinLess(primitive.data,a,b,axis);
-       });
-       for(U j=branch.start+1;j<branch.end;j++)
-         if(skinLess(primitive.data,order[j],order[j-1],axis))return false;
+       for(U j=branch.start;j<branch.end;j++)if(!isFinite(key(order[j],axis)))return false;
+       unsigned char descriptor=axis;U shift=2;
+       for(U slot=0;slot<6;slot+=2){
+         U previous=(priorities[i]>>slot)&3u;
+         if(previous==3||previous==axis)continue;
+         descriptor|=previous<<shift;shift+=2;
+       }
+       while(shift<6){descriptor|=3u<<shift;shift+=2;}
+       auto less=[&](U a,U b){
+         for(U slot=0;slot<6;slot+=2){
+           U priority=(descriptor>>slot)&3u;if(priority==3)break;
+           double x=key(a,priority),y=key(b,priority);
+           if(x<y)return true;if(y<x)return false;
+         }
+         return a<b;
+       };
+       if(branch.end-branch.start>1){
+         U middle=(branch.start+branch.end)/2;
+         std::nth_element(order+branch.start,order+middle,order+branch.end,less);
+         // Exact proof of the two unique total-order halves. Membership,
+         // not an arbitrary partial order, is all descendants consume.
+         const U high=*std::max_element(order+branch.start,order+middle,less);
+         const U low=*std::min_element(order+middle,order+branch.end,less);
+         if(less(low,high))return false;
+         nextPriority.push_back(descriptor);
+       }
+       nextPriority.push_back(descriptor);
      }
+     priorities.swap(nextPriority);
 #endif
 #ifdef __CUDACC__
      for(U width=1;width<l.width;width*=2){
