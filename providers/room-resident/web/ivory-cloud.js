@@ -15,6 +15,7 @@ import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact} from './wardrobe_textiles.js';
 
+
 export const outfitKey='Custom~Ivory~CloudSweaterShorts';
 export const patternVersion='ivory-cloud/1';
 export function withOutfitPattern(state,enabled=true){
@@ -53,7 +54,38 @@ function measureSource(it){
   }
   return result;
 }
-export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}))){
+// The flat reference is immutable. This is a contact-constrained initial
+// dressing proposal only, before any simulated time or velocity exists.
+// Accept improvements against independent actual triangle and thickness
+// witnesses, then hand a feasible initial loft to the original dynamic solve.
+export function prepareClearAssembly(m,shell,skin,radius,iterations){
+  const dt=1/240,skinTriangles=surfaceTriangles(skin);
+  const copy=()=>m.p.map(q=>q.clone());
+  const set=points=>{for(let i=0;i<m.p.length;i++){m.p[i].copy(points[i]);m.prev[i].copy(points[i]);}};
+  const check=()=>{
+    const audit=auditOutfit([m],m.links,skinTriangles);
+    const body=kinematicSurfaceContacts([m],constraints,skin,dt,{collectOnly:true}).witnesses.filter(w=>w.depth>0);
+    const cloth=softContacts([m],constraints,dt,null,{},null,true).witnesses.filter(w=>w.depth>0);
+    const depth=[...body,...cloth].reduce((n,w)=>n+w.depth*w.depth,0);
+    return {audit,body,cloth,depth,valid:!audit.body&&!audit.self&&!audit.between&&!body.length&&!cloth.length};
+  };
+  const origin=copy(),before=check();
+  const reference=before,baseline=origin;
+  if(!reference.valid)throw RangeError('Initial contact placement did not establish a physically clear cut');
+  // Relax actual rest energy, but never accept an unqualified relaxed
+  // overlap. The raw cut remains a valid fallback initial loft.
+  const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
+  let fraction=1,final=check();
+  while(!final.valid&&fraction>Number.EPSILON){
+    fraction*=.5;set(baseline.map((q,i)=>q.clone().lerp(relaxed[i],fraction)));final=check();
+  }
+  if(!final.valid){fraction=0;set(baseline);final=reference;}
+  const energy=shellEnergy(shell,1);
+  return {...placement,after:energy.membraneJ+energy.bendingJ,relaxationFraction:fraction,contactPasses:0,
+    initialCrossings:before.audit.body+before.audit.self+before.audit.between,initialThicknessWitnesses:before.body.length+before.cloth.length,
+    maxDressingCorrectionM:Math.max(...m.p.map((q,i)=>q.distanceTo(origin[i])))};
+}
+export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true}))){
   const sources={},cuts={},articles=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
@@ -67,7 +99,7 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const m=assemblePattern(draft,id,material);
     if(m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
     const shell=constraints(m);
-    const placement=prepareAssembly(shell,2*m.material.thickness,36);
+    const placement=prepareClearAssembly(m,shell,skin,2*m.material.thickness,36);
     if(shell.inv.some(w=>!Number.isFinite(w)||w<=0))throw RangeError('Unsupported or pinned node');
     const group={id,p:new Float32Array(3*m.p.length),lookup:m.p.map((_,i)=>({m,i}))};
     m.fitAxes=axes[slot].slice();m.anchored=false;
@@ -252,7 +284,7 @@ export function patternWear(sim){
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
-        block??=bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}));
+        block??=bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true}));
         built=cutOutfit(sim,surface,axes,block);
         api.measurements=built.measurements;
       }

@@ -47,7 +47,7 @@ export function tapeSection(points,y){
   return {x,z,rx,rz,point,circumference,ring};
 }
 
-export function bodyMeasurements(triangles,midline=0){
+export function bodyMeasurements(triangles,midline=0,obstacles=[]){
   // Bucket by Y once. A section query typically visits only one percent
   // of the enrolled surface. Retain every straddling face in that bucket.
   const bins=new Map(),cuts=new Map(),sections=new Map();
@@ -84,15 +84,56 @@ export function bodyMeasurements(triangles,midline=0){
     }
     return sections.get(key);
   }
-  return {triangles,section};
+  // Exact posed limb cross-section segments, independent from the torso
+  // measuring tape. They constrain the initial air gap, not the flat cut.
+  const obstaclesByY=new Map(),obstacleSlices=new Map();
+  for(const f of obstacles){
+    const lo=bin(Math.min(...f.map(v=>v[1]))),hi=bin(Math.max(...f.map(v=>v[1])));
+    for(let k=lo;k<=hi;k++){if(!obstaclesByY.has(k))obstaclesByY.set(k,[]);obstaclesByY.get(k).push(f);}
+  }
+  function obstacleSlice(y){
+    if(obstacleSlices.has(y))return obstacleSlices.get(y);
+    const out=[];
+    for(const f of obstaclesByY.get(bin(y))??[]){
+      const points=[];
+      for(let j=0;j<3;j++){const a=f[j],b=f[(j+1)%3];if((a[1]>y)===(b[1]>y))continue;
+        const t=(y-a[1])/(b[1]-a[1]);points.push([a[0]+t*(b[0]-a[0]),a[2]+t*(b[2]-a[2])]);}
+      if(points.length===2)out.push(points);
+    }
+    obstacleSlices.set(y,out);return out;
+  }
+  function dressingPoint(p,thickness){
+    if(!obstacles.length)return p;
+    const sec=section(p[1],'torso'),dx=p[0]-sec.x,dz=p[2]-sec.z,r=Math.hypot(dx,dz);
+    if(!r)return p;
+    const u=dx/r,v=dz/r,theta=Math.atan2(dx/sec.rx,dz/sec.rz);
+    const core=sec.point(theta,0),lower=Math.hypot(core[0]-sec.x,core[2]-sec.z);
+    let limit=r;
+    for(const [a,b] of obstacleSlice(p[1])){
+      const x=a[0]-sec.x,z=a[1]-sec.z,e=b[0]-a[0],f=b[1]-a[1],det=u*f-v*e;
+      if(Math.abs(det)<=Number.EPSILON*Math.hypot(e,f))continue;
+      const t=(x*f-z*e)/det,s=(x*v-z*u)/det;
+      if(s<0||s>1||t<=lower)continue;
+      // One material thickness from the measured limb boundary leaves
+      // the half-thickness contact margin plus loft interpolation room.
+      const normal=Math.abs(det)/Math.hypot(e,f),safe=t-thickness/normal;
+      if(safe<limit)limit=safe;
+    }
+    if(limit===r)return p;
+    // A feasible radial gap is required; do not shrink the body's mesh,
+    // change the cut's rest metric, or conceal an impossible contact.
+    if(limit<lower+thickness/2)return p;
+    return [sec.x+limit*u,p[1],sec.z+limit*v];
+  }
+  return {triangles,section,dressingPoint};
 }
 
-export function surfaceTriangles(surface,{coreOnly=false}={}){
+export function surfaceTriangles(surface,{coreOnly=false,armsOnly=false}={}){
   const points=surface.p.map(v=>v.toArray());
-  if(!coreOnly)return surface.faces.map(f=>f.map(i=>points[i]));
+  if(!coreOnly&&!armsOnly)return surface.faces.map(f=>f.map(i=>points[i]));
   const triangles=[];
   for(const {it,ix,off} of surface.skinTopology){
-    if(/^(Arms|Hand|Finger|Head|Face|Eye|Hair)/i.test(it.k))continue;
+    if(armsOnly?!/^(Arms|Hand|Finger)/i.test(it.k):/^(Arms|Hand|Finger|Head|Face|Eye|Hair)/i.test(it.k))continue;
     for(let i=0;i<ix.length;i+=3)
       triangles.push([0,1,2].map(j=>points[surface.global.get(off+ix[i+j])]));
   }

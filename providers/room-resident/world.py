@@ -960,6 +960,18 @@ class World:
                 raise ValueError('Supply a look or a styling action')
             self.tick(now)
             current=(self.s['activity'] or {}).get('action')
+            if data.get('action')=='outfit_pattern':
+                if set(data)!={'action','enabled'} or type(data['enabled']) is not bool:
+                    raise ValueError('Choose the original or sewn construction')
+                if self.s['outfit']!='Custom~Ivory~CloudSweaterShorts' and data['enabled']:
+                    raise ValueError('This construction is available only for Ivory and CloudSweaterShorts')
+                if data['enabled']:self.s['outfitPatternVersion']='ivory-cloud/1'
+                else:self.s.pop('outfitPatternVersion',None)
+                self.fit.cancel(now)
+                self.s['roomRevision']=uuid.uuid4().hex
+                self.frame_seen=self.frame_action=None
+                self.persist()
+                return dict(ok=True,roomRevision=self.s['roomRevision'],outfitPatternVersion=self.s.get('outfitPatternVersion'))
             if data.get('action')=='fit_anchor':
                 import wardrobe_fit
                 if set(data)!={'action','enabled'}:raise ValueError('Choose whether body anchoring is enabled')
