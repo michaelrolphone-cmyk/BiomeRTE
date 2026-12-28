@@ -8,7 +8,7 @@
 // Count complete windows and exact serial paths separately so a fallback
 // cannot be misread as a successful parallel workload.
 __device__ U measureOrdered=0;
-__device__ unsigned long long orderedCounters[14]{};
+__device__ unsigned long long orderedCounters[23]{};
 __device__ static void countSchedule(U family,U rows,U capacity,bool serial){
  if(!measureOrdered)return;
  auto p=orderedCounters+4*family;
@@ -108,7 +108,12 @@ HD static U orderedLeaves(OrderedBatch w,U query,bool emit,U first=0,U stop=0,U 
        }else if(count>=first){
          U dst=base+(count-first);
          if(w.shared())w.crossPairs[dst]={{pair.ids[0],pair.ids[1],pair.ids[2],pair.ids[3]},pair.split,0,0};
-         else w.selfPairs[dst]=pair;
+         else {
+           w.selfPairs[dst]=pair;
+           // The complete frozen swept test is conservative: no hit on
+           // unchanged vertices proves no projection or receipt effect.
+           w.rows[dst].edgeEdge=possibleImpact(w.a,pair)?1:0;
+         }
        }
        count++;
        if(emit&&count==stop)break;
@@ -151,6 +156,21 @@ HD static U orderedDegree(OrderedBatch w,U i){
  for(U j=0;j<n;j++)degree+=w.last[ids[j]]!=i*4+j;
  return degree;
 }
+// Reachability in exact frozen candidate order. A no-hit row with no
+// potentially changed predecessor is a proof of no effect, not a spatial
+// approximation. Retain the original index/receipt ordering for all rows.
+HD static U selfReachability(OrderedBatch w,U count){
+ U active=0;
+ for(U i=0;i<count;i++){
+   U ids[4],n=w.keys(i,ids);auto& r=w.rows[i];
+   bool needed=r.edgeEdge!=0;
+   for(U j=0;j<n;j++)needed=needed||w.last[ids[j]]!=0;
+   r.workBoundJ=needed?1:0;r.signedWorkJ=0;
+   if(needed){active++;for(U j=0;j<n;j++)w.last[ids[j]]=1;}
+   else {r.vertexFace=0;r.edgeEdge=0;r.uncertain=0;r.normalImpulseNs=0;r.maxCorrectionM=0;}
+ }
+ return active;
+}
 HD static void orderedProject(OrderedBatch w,U i){
  auto q=w.pair(i);ContactStats r{};
  if(w.shared()){
@@ -161,7 +181,14 @@ HD static void orderedProject(OrderedBatch w,U i){
        orderedMin(w.last+v+(j<q.split?0:w.a.n),i);
    }
  }else{
-   auto c=w.a;c.report=&r;narrowContact(c,q.ids,q.split);
+   auto c=w.a;c.report=&r;
+   bool needed=w.rows[i].edgeEdge!=0;
+   for(U j=0;j<4;j++)needed=needed||w.last[q.ids[j]]!=0;
+   if(needed){
+     U changed=narrowContact(c,q.ids,q.split);
+     for(U j=0;j<4;j++)if(changed&(1u<<j))w.last[q.ids[j]]=1;
+     w.rows[i].signedWorkJ=1;
+   }
  }
  // Never overwrite the concurrently consumed queue at rows[i].reserved.
  auto& out=w.rows[i];
@@ -231,7 +258,7 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
  if(!lane)sequence=w.shared()?*w.cross.clock:0;
  bool measure=!w.shared()||w.cross.measure;
  double impulse=lane==0&&measure?w.a.report->normalImpulseNs:0,maxDepth=0;
- U vf=0,ee=0,unknown=0,any=0;
+ U vf=0,ee=0,unknown=0,any=0,actual=0;
  __syncthreads();
  for(U base=0;base<count;base+=128){
    U i=base+lane;
@@ -250,7 +277,7 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
    if(measure){
      double term=0;
      if(i<count){
-       auto& r=w.rows[i];vf+=r.vertexFace;ee+=r.edgeEdge;unknown+=r.uncertain;
+       auto& r=w.rows[i];if(!w.shared()&&measureOrdered)actual+=U(r.signedWorkJ);vf+=r.vertexFace;ee+=r.edgeEdge;unknown+=r.uncertain;
        maxDepth=maxd(maxDepth,r.maxCorrectionM);term=r.normalImpulseNs;
      }
      U pos=U(orderedScan128(term!=0));
@@ -261,17 +288,18 @@ __device__ static void orderedReceipts(OrderedBatch w,U count){
      __syncthreads();
    }
  }
- correction[lane]=maxDepth;faces[lane]=vf;edges[lane]=ee;uncertain[lane]=unknown;touched[lane]=any;
+ correction[lane]=maxDepth;faces[lane]=vf;edges[lane]=ee;uncertain[lane]=unknown;touched[lane]=w.shared()?any:actual;
  __syncthreads();
  for(U d=64;d;d/=2){
    if(lane<d){
      correction[lane]=maxd(correction[lane],correction[lane+d]);
-     faces[lane]+=faces[lane+d];edges[lane]+=edges[lane+d];uncertain[lane]+=uncertain[lane+d];touched[lane]|=touched[lane+d];
+     faces[lane]+=faces[lane+d];edges[lane]+=edges[lane+d];uncertain[lane]+=uncertain[lane+d];if(w.shared())touched[lane]|=touched[lane+d];else touched[lane]+=touched[lane+d];
    }
    __syncthreads();
  }
  if(!lane){
    if(w.shared()){*w.cross.clock=sequence;if(touched[0])*w.cross.touched=1;}
+   else if(measureOrdered)orderedCounters[16]+=touched[0];
    if(measure){
      auto& r=*w.a.report;r.normalImpulseNs=impulse;r.maxCorrectionM=maxd(r.maxCorrectionM,correction[0]);
      r.vertexFace+=faces[0];r.edgeEdge+=edges[0];r.uncertain+=uncertain[0];
@@ -298,6 +326,17 @@ __device__ static void orderedApply(Group grid,OrderedBatch w,bool edges){
      for(U i=rank;i<w.queries;i+=stride)emitWindow(w,i,start,start+count);
      grid.sync();
    }
+   unsigned long long stamp=0;
+   if(!rank&&!w.shared()&&measureOrdered)stamp=clock64();
+   if(!w.shared()){
+     for(U i=rank;i<w.vertices();i+=stride)w.last[i]=0;
+     grid.sync();
+     if(!rank){
+       U active=selfReachability(w,count);
+       if(measureOrdered){orderedCounters[14]+=active;orderedCounters[15]+=count-active;orderedCounters[19]+=clock64()-stamp;stamp=clock64();}
+     }
+     grid.sync();
+   }
    if(!rank)*w.tail=0;
    for(U i=rank;i<w.vertices();i+=stride)w.last[i]=UINT32_MAX;
    for(U i=rank;i<count;i+=stride){
@@ -306,16 +345,20 @@ __device__ static void orderedApply(Group grid,OrderedBatch w,bool edges){
    grid.sync();
    // Insert later incidences first so a sequentially scheduled run
    // prepends at the head instead of repeatedly chasing its whole list.
-   for(U i=rank;i<count;i+=stride)orderedConnect(w,count-1-i);
+   for(U i=rank;i<count;i+=stride){U row=count-1-i;if(w.shared()||w.rows[row].workBoundJ)orderedConnect(w,row);}
    grid.sync();
    for(U i=rank;i<count;i+=stride){
+     if(!w.shared()&&!w.rows[i].workBoundJ)continue;
      U degree=orderedDegree(w,i);w.rows[i].vertexFace=degree;
      if(!degree)w.rows[atomicAdd(w.tail,1u)].reserved=i;
    }
    grid.sync();
-   if(w.shared())for(U i=rank;i<w.vertices();i+=stride)w.last[i]=UINT32_MAX;
+   for(U i=rank;i<w.vertices();i+=stride)w.last[i]=w.shared()?UINT32_MAX:0;
+   grid.sync();
+   if(!rank&&!w.shared()&&measureOrdered){orderedCounters[20]+=clock64()-stamp;stamp=clock64();}
    U first=0,end=*w.tail;
    while(first<end){
+     if(!rank&&!w.shared()&&measureOrdered){orderedCounters[17]++;auto width=static_cast<unsigned long long>(end-first);if(width>orderedCounters[18])orderedCounters[18]=width;}
      grid.sync();
      for(U pos=first+rank;pos<end;pos+=stride){
        U head=w.rows[pos].reserved;
@@ -338,8 +381,10 @@ __device__ static void orderedApply(Group grid,OrderedBatch w,bool edges){
      grid.sync();
      first=end;end=*w.tail;
    }
+   if(!rank&&!w.shared()&&measureOrdered){orderedCounters[21]+=clock64()-stamp;stamp=clock64();}
    if(!blockIdx.x)orderedReceipts(w,count);
    grid.sync();
+   if(!rank&&!w.shared()&&measureOrdered)orderedCounters[22]+=clock64()-stamp;
    start+=count;
  }
 }

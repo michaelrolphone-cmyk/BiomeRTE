@@ -100,13 +100,13 @@ HD static double referenceClearance(ContactScene c,const U* ids,U split){
  for(U i=0;i<4;i++)q+=ref[i]*w[i];
  return maxd(0,q.dot(unit(n)));
 }
-HD static void narrowContact(ContactScene c,const U* ids,U split){
+HD static U narrowContact(ContactScene c,const U* ids,U split){
  Vec points[4],previous[4],travel[4],n{};double inverses[4],w[4],toi=0;
  for(U i=0;i<4;i++){points[i]=c.p[ids[i]];previous[i]=c.prev[ids[i]];travel[i]=points[i]-previous[i];inverses[i]=c.inv[ids[i]];}
  double material[8];const double* chart=nullptr;
  if(!c.faceCharts&&c.uv){for(U i=0;i<4;i++){material[2*i]=c.uv[2*ids[i]];material[2*i+1]=c.uv[2*ids[i]+1];}chart=material;}
- if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi,-1,chart))return;
- if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return;
+ if(!swept(previous,travel,split,ids[0],ids[split],2*c.radius,n,w,toi,-1,chart))return 0;
+ if(!c.faceCharts&&!c.reference&&materialDistance(c,ids,w)<=4*c.radius*c.radius&&(c.initialForm||neighboring(c,ids,split)))return 0;
  if(toi<0)c.report->uncertain++;
  Vec d{},q{};double effective=0;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inverses[i];d+=points[i]*w[i];q+=travel[i]*w[i];}
@@ -116,13 +116,14 @@ HD static void narrowContact(ContactScene c,const U* ids,U split){
  double target=2*c.radius,clearance=referenceClearance(c,ids,split);bool preloaded=clearance<target;
  if(preloaded&&clearance>1e-8&&neighboring(c,ids,split)){target=clearance;preloaded=false;}
  if(preloaded)target=mind(target,maxd(0,n.dot(d)-n.dot(q)));
- double depth=target-n.dot(d);if(depth<=0||!effective)return;
+ double depth=target-n.dot(d);if(depth<=0||!effective)return 0;
  q+=n*(-n.dot(q));double slide=sqrt(q.sq()),ms=sqrt(c.muS*c.muS),mk=sqrt(c.muK*c.muK);
  d=n*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
- for(U i=0;i<4;i++)if(inverses[i]&&w[i])c.p[ids[i]]+=d*(inverses[i]*w[i]/effective);
- if(toi<0)return;
+ U changed=0;for(U i=0;i<4;i++)if(inverses[i]&&w[i]){c.p[ids[i]]+=d*(inverses[i]*w[i]/effective);changed|=1u<<i;}
+ if(toi<0)return changed;
  if(split==1)c.report->vertexFace++;else c.report->edgeEdge++;
  c.report->maxCorrectionM=maxd(c.report->maxCorrectionM,depth);c.report->normalImpulseNs+=depth/(effective*c.dt);
+ return changed;
 }
 // Native Gauss-Seidel ordering: candidate geometry is frozen for this
 // sweep, and each subsequent narrow phase sees actual preceding changes.
