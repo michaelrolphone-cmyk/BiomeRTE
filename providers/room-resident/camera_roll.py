@@ -1,5 +1,6 @@
 """Immutable shutter records. The Android receipt and its render request commit together."""
 from copy import deepcopy
+import capture_refinement
 import json
 import os
 import re
@@ -69,6 +70,7 @@ def recording_recipe(record,interrupted=False):
 def init(db):
     import auto_media_pipeline
     auto_media_pipeline.init(db)
+    capture_refinement.init(db)
     # One pending Android command per world. Persist its exact JPEG with
     # issue so retries after a service restart see the same scene.
     db.execute("CREATE TABLE IF NOT EXISTS shutter(id TEXT PRIMARY KEY, image BLOB NOT NULL)")
@@ -84,19 +86,39 @@ def init(db):
 def enqueue(db, uid, when, recipe):
     import auto_media_pipeline
     recipe=auto_media_pipeline.prepare(db,uid,recipe)
+    if recipe.get('physicalRequest'):
+        if recipe['physicalRequest']!=uid:raise ValueError('Wrong shutter request')
+        physical=capture_refinement.manifest(db,uid,recipe.get('requestedAt',when),recipe)
+        if recipe['kind']=='video' and recipe['frames']>1:
+            indices=recipe.get('rayKeyframes')
+            if not indices:
+                from native_video_test import keyframe_indices,CONTINUITY_WINDOW_POLICY
+                from adaptive_keyframes import select_keyframes
+                indices=select_keyframes(recipe,keyframe_indices(recipe['frames'],CONTINUITY_WINDOW_POLICY))
+            physical['indices']=indices
+        recipe=dict(recipe,capturePhysical=physical)
+        if recipe['kind']=='photo' and physical['frames']:when=physical['frames'][0]['capturedAt']
     db.execute("INSERT INTO renders(id,created,recipe,status) VALUES(?,?,?,'queued')",
                (uid,when,json.dumps(recipe,allow_nan=False,separators=(',',':'))))
 
 
 def describe(row):
     plan=json.loads(row['recipe'])
-    return dict(id=row['id'],created=row['created'],status=row['status'],
+    physical={}
+    if 'capturePhysical' in plan:
+        source=plan['capturePhysical']
+        state=('unresolved' if row['status']=='failed' or source.get('status')=='unresolved'
+               else 'resolved' if plan.get('physicalReceipt',{}).get('status')=='resolved'
+               else row['status'])
+        physical=dict(physicalStatus=state,acceptedExposures=source.get('accepted',0),
+                      leadingFrames=source.get('leadingFrames',0))
+    return dict(id=row['id'],created=row['created'],status=row['status'],**physical,
                 completed=row['completed'],error=row['error'],phone=bool(row['phone']),
                 **({'controlData':plan['controlData']} if plan.get('controlData') else {}),
                  **({'renderSamples':plan['samples']} if plan.get('samples') else {}),
                  **({'subjectLightScale':plan['subjectLightScale']} if 'subjectLightScale' in plan else {}),
                  **({'hairOpticsProfile':plan['hairOpticsProfile']} if 'hairOpticsProfile' in plan else {}),
-                **{key:plan[key] for key in ('variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','actualPhotoBackend','executionBackend','remoteGPU','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified','wanWindowPolicy','rayKeyframes','wanMemoryMode','wanOomFallback') if key in plan},
+                **{key:plan[key] for key in ('physicalReceipt','inferenceMs','variant','sourceCaptureId','sourceVariant','model','lora','importedLoras','trainedAdapterWeight','adapterStack','appearanceAdapterStack','appearancePrimaryModel','appearanceCheckpointTrain','appearanceCheckpointSteps','triggerPrefix','appearanceTriggerPrefix','appearanceGenerationPrompt','checkpointTrain','checkpointSteps','generationPrompt','sceneDescription','rawOnly','depthSource','controlsUsed','faceCount','autoPipelineJob','autoPipelineQueued','autoPipelineError','pipelineFinal','rawDeleted','renderedDeleted','videoBackend','actualVideoBackend','actualPhotoBackend','executionBackend','remoteGPU','remoteFailure','remoteDurationSeconds','remoteLeaseSeconds','remoteComputeCostEstimate','remoteLeaseReleased','rayBackend','rayReceipt','raySourceJob','referenceReceipt','referenceInferenceVerified','referenceMotion','anchorInferenceVerified','productionVideo','appearanceSeedReceipt','appearanceKeyframes','keyframeReceipt','keyframeInferenceVerified','wanWindowPolicy','rayKeyframes','wanMemoryMode','wanOomFallback') if key in plan},
                 **{key:plan[key] for key in ('kind','lens','frames','fps','width','height')})
 
 
@@ -385,7 +407,8 @@ def cleanup_deleted_variants(world,data,uid=None):
                     except OSError:pass
                     # A completed lighting pass no longer depends on its
                     # original replay recipe. Keep metadata and result bytes.
-                    for field in ('timeline','state','ownerViewPacket','captureCamera','portraitDigest','models'):
+                    capture_refinement.discard(world.db,data,key)
+                    for field in ('capturePhysical','timeline','state','ownerViewPacket','captureCamera','portraitDigest','models'):
                         plan.pop(field,None)
                     world.db.execute("UPDATE renders SET recipe=? WHERE id=?",(json.dumps(plan,separators=(',',':')),key))
             if plan.get('renderedDeleted'):
@@ -433,6 +456,7 @@ def cleanup_cancelled(world,data,uid=None):
                 # the cancelled render keeps only its idempotent receipt.
                 world.db.execute('UPDATE photos SET image=NULL WHERE id=? AND image IS NOT NULL',(key,))
                 world.db.execute("UPDATE renders SET recipe='{}',completed=0,phone=0,next_copy=0 WHERE id=? AND status='cancelled' AND (recipe!='{}' OR completed!=0 OR phone!=0 OR next_copy!=0)",(key,))
+                capture_refinement.discard(world.db,data,key)
                 removable.append(key)
             if changed:world.persist()
         # Only exact capture paths under the private gallery. A failed cleanup

@@ -3,6 +3,7 @@ import base64, contextlib, io, json, os, shutil, sqlite3, subprocess, tempfile, 
 from pathlib import Path
 import camera_roll as roll
 import capture_control
+import capture_proof
 import studio
 
 def options(data,item,db):
@@ -51,9 +52,12 @@ class RawFeed(studio.FrameFeed):
                     if not 0<header<=size-4 or 4+size>=len(raw) or json.loads(raw[8:8+header])["index"]!=ordinal:
                         raise ValueError("Misaligned ray geometry")
                     dest=s.folder/"rays"/f"{ordinal}.bin"
-                    temp=dest.with_suffix(".tmp");temp.write_bytes(memoryview(raw)[4:4+size]);temp.replace(dest)
+                    temp=dest.with_suffix(".tmp");temp.write_bytes(memoryview(raw)[4:4+size])
                     raw=raw[4+size:]
                 d=json.loads(raw)
+                if s.index in indices:
+                    capture_proof.admit(s.plan,s.physical_frames,temp,ordinal,s.index,d.get("geometry"))
+                    temp.replace(dest)
                 w,h=s.plan["width"],s.plan["height"]
                 tmp=s.folder/"raster.tmp"
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
@@ -77,10 +81,12 @@ class RawFeed(studio.FrameFeed):
 def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,trace_indices=None,progress=None):
     folder.mkdir(exist_ok=True)
     replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
-    if trace_indices is not None:replay["traceIndices"]=trace_indices
+    # A raw comparison or clip extraction must not pay for the original
+    # full-resolution keyframe schedule or alter the accepted drape.
+    replay["traceIndices"]=trace_indices if trace_indices is not None else []
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
-    with studio.feed(folder,replay,models,handler=RawFeed) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
+    with studio.feed(folder,replay,models,handler=RawFeed,data=data) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:
         cmd=[chrome,"--headless=new","--enable-logging=stderr","--no-first-run","--disable-extensions","--no-default-browser-check","--disable-sync","--disable-background-networking","--disable-background-timer-throttling","--disable-renderer-backgrounding","--enable-unsafe-swiftshader","--user-data-dir="+profile,f"http://127.0.0.1:{channel.server_port}/#"+channel.key]
         with studio.child(cmd,log) as browser:
             last=0

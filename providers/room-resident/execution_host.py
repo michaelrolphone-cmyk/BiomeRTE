@@ -838,7 +838,7 @@ class Handler(server.Handler):
             return self.reply(200,response)
         if ((verb == 'GET' and path in ('/model/portrait.gz','/api/screen.jpg'))
                 or (verb == 'POST' and path == '/api/native-contact')
-                or (verb == 'PUT' and path in ('/api/room-fabric','/api/textiles','/api/lens','/api/fabric'))):
+                or (verb == 'PUT' and path in ('/api/room-fabric','/api/textiles','/api/lens','/api/capture-physical','/api/view-capture','/api/fabric'))):
             start = time.perf_counter()
             result = super().route()
             if path == '/api/native-contact':

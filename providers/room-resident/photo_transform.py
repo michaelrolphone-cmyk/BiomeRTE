@@ -1,6 +1,7 @@
 """Owner-requested MFLUX comparison captures, independent of the ray-trace pipeline."""
 from __future__ import annotations
 import contextlib
+import hashlib
 import fcntl
 import io
 import math
@@ -515,6 +516,11 @@ class PhotoJobs(Jobs):
                     raise ValueError("Automatic video requires matching saved ray keyframes and depth")
                 validate_ray_keyframes(count,policy,recording["rayKeyframes"])
                 reference_fields.update(wanWindowPolicy=policy,rayKeyframes=recording["rayKeyframes"])
+                if "capturePhysical" in recording or "physicalReceipt" in recording:
+                    from capture_proof import validate_result
+                    from native_video_test import motion_digest
+                    proof=validate_result(recording)
+                    reference_fields["physicalReceiptDigest"]=motion_digest(proof)
         if reference_job is not None:
             reference_job=check_id(reference_job)
             reference_frame=spec.get("referenceFrame",start)
@@ -654,6 +660,13 @@ class PhotoJobs(Jobs):
                 source=roll.path(self.data,item)
                 if not source.is_file() or source.is_symlink():raise ValueError("Ray-traced photo unavailable")
                 original=source.read_bytes()
+                if variant=="rendered":
+                    recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
+                    if "capturePhysical" in recording or "physicalReceipt" in recording:
+                        from capture_proof import validate_result
+                        proof=validate_result(recording)
+                        if proof["frames"][0]["sha256"]!=hashlib.sha256(original).hexdigest():
+                            raise ValueError("Rendered photograph differs from its verified physical exposure")
             with Image.open(io.BytesIO(original)) as image:
                 original_size=image.size;image.verify()
             if backend=="local":executable("mflux-generate-z-image-turbo");model_snapshot()
@@ -938,6 +951,7 @@ def publish(jobs,job):
     import inference_provenance as provenance
     recorded_job=job
     with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
+    if "inferenceMs" in recorded_job:recipe["inferenceMs"]=recorded_job["inferenceMs"]
     recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
@@ -1053,7 +1067,10 @@ def worker(data,mode="normal"):
                         else:
                             if jobs.read(key).get("stopRequested"):raise Stopped()
                             jobs.change(key,status="running",imageAdmission="shared" if shared else "consuming",stage="MFLUX converting the selected clip")
+                        started=time.monotonic()
                         render_result(jobs,jobs.read(key))
+                        if job.get("transformKind")!="video":
+                            jobs.change(key,inferenceMs=(time.monotonic()-started)*1000)
                 publish(jobs,job)
             except PhotoRentalHandoff:
                 # ModelRuntime's context has exited; its exact ticket is gone

@@ -990,6 +990,9 @@ export function quiltController(pivot,catalog,items){
  }
  return {
  get sheet(){return cloth;},
+ // Draw a verified private result through the same authored quilt binding.
+ // This never publishes a physical interval, increments seq, or ages a grip.
+ drawCapture(points){apply(points);},
  checkpoint(mesh){
    // The ordinary owner receipt is intentionally smaller. Migration also
    // needs the sub-interval accumulator, exact contact sweep, rest detector

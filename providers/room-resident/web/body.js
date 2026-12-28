@@ -314,7 +314,7 @@ export function bodyResolution(getPattern){
   };
 }
 
-export function buildBody(scene,{preview=false}={}) {
+export function buildBody(scene,{preview=false,capture=false}={}) {
   const root=group(scene,'Locomotion');
   const body=makeCharacter(root,preview), {torso,head,blink,limbs}=body;
   const {phone,grip,screen}=makePhone(root,body.skin);
@@ -749,7 +749,7 @@ export function buildBody(scene,{preview=false}={}) {
   }
   function checkpoint(ops){
     const pose=[];
-    root.traverse(o=>pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,
+    root.traverse(o=>!ops.exclude?.(o)&&pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,
       quaternion:o.quaternion,scale:o.scale,morph:o.morphTargetInfluences}));
     return {lastTime,measuredFabricHands,pose,native:rig?.checkpoint?.(ops)};
   }
@@ -757,6 +757,7 @@ export function buildBody(scene,{preview=false}={}) {
     if(!!row.native!==!!rig?.checkpoint)throw RangeError('Body rig mismatch');
     let index=0;
     root.traverse(o=>{
+      if(ops.exclude?.(o))return;
       const item=row.pose[index++];
       if(o.name!==item?.name||o.type!==item.type||!item.position?.isVector3||
         !item.quaternion?.isQuaternion||!item.scale?.isVector3||
@@ -773,6 +774,7 @@ export function buildBody(scene,{preview=false}={}) {
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
     wardrobeRecovery:()=>rig?.wardrobeRecovery?.(lastState),
     get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
+    captureSimulation(){return capture?rig?.captureSimulation?.():undefined},
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     ...bodyResolution(()=>rig?.physicalPattern),
@@ -1479,6 +1481,8 @@ async function bindPortrait(gltf,physics,kit){
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    // Called only by the isolated capture stage after restoring the accepted pose.
+    captureSimulation(){return {sim,matrix:model.parent.matrixWorld.clone(),locks:settleHair?.checkpoint()}},
     wardrobeRecovery(state){
       const report=sim.wardrobeTextiles?.pattern?.report,frame=physicalFrame(state);
       if(!state.physicalRecoveryReconstructed||!frame||!report?.accepted||!report.result?.checked||report.result.unresolvedJ!==0)return null;

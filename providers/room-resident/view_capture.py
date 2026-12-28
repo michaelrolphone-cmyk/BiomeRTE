@@ -4,6 +4,7 @@ import base64,io,json,math,re,time,struct,os,tempfile
 import numpy as np
 from PIL import Image
 import camera_roll as roll
+import capture_refinement
 import capture_control as control
 
 def init(db):
@@ -95,13 +96,26 @@ def accept(world,data,spec):
     folder=root/".view-capture-work"/key;folder.mkdir(parents=True,exist_ok=True)
     control.write_frame(folder,0,doc,depth,width,height)
     packet=packet_path(data,key);queued=packet.is_file() and not spec.get("renderError")
-    if queued:
+    physical=None
+    if spec.get('physical') and not spec.get('renderError'):
+        with world.lock:
+            physical=capture_refinement.manifest(world.db,key,row['created'],dict(
+                kind='photo',frames=1,lens=requested['lens'],state=doc,captureCamera=doc['camera'],
+                portraitDigest=spec.get('portraitDigest')))
+        if physical['status']!='queued':raise ValueError(physical['reason'])
+        queued=True
+    if queued and not physical:
         with packet.open("rb") as f:
             meta=json.loads(f.read(struct.unpack("<I",f.read(4))[0]))
         camera=meta["camera"]
         if any(camera.get(k)!=doc["camera"].get(k) for k in ("matrix","fov","near","far","lens")) or meta["pose"]!=doc["pose"]:raise ValueError("Raw and ray-trace geometry do not match")
     plan=dict(kind="photo",lens=requested["lens"],frames=1,fps=24,width=width,height=height,variant="view-capture",rawOnly=not queued,controlData=control.VERSION,depthSource="actual view depth buffer",captureCamera=doc["camera"])
-    if queued:plan.update(ownerViewPacket=key,renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,hairOpticsProfile=roll.HAIR_OPTICS_PROFILE,samples=32,state=spec.get("state",{}),depthSource="Cycles first-hit distance; raw control data retained separately")
+    if physical:
+        plan.update(capturePhysical=physical,portraitDigest=spec.get('portraitDigest'),
+                    models=(world.capture_metadata().get('models',[]) if hasattr(world,'capture_metadata') else []),
+                    state=dict(spec.get('state',{}),clock=doc['clock']))
+    elif queued:plan['ownerViewPacket']=key
+    if queued:plan.update(renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,hairOpticsProfile=roll.HAIR_OPTICS_PROFILE,samples=32,state=plan.get("state",spec.get("state",{})),depthSource="Cycles first-hit distance; raw control data retained separately")
     control.bundle(folder,plan,folder/"controls.zip")
     (folder/"master.jpg").write_bytes(jpeg)
     with Image.open(io.BytesIO(jpeg)) as im:

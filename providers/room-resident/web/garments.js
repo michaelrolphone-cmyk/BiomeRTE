@@ -11,6 +11,16 @@ import catalog from './objects.json' with {type:'json'};
 
 const looks=new Map(Object.values(catalog).filter(it=>it.look).map(it=>[it.outfit,it.look]));
 
+// Private rigs are explicitly constructed by the film renderer. A camera
+// flag in a resident state packet must never affect wardrobe integration.
+const captureRigs=new WeakSet();
+export async function bindCaptureRig(body,state){
+  const sim=body.captureSimulation?.()?.sim;
+  if(!sim||body.writing)throw RangeError('Missing private capture rig');
+  captureRigs.add(sim);
+  return body.updateAsync(state,state.clock);
+}
+
 export const motorBones=['Pelvis','Spine','Chest','Neck','Head',
   ...['L','R'].flatMap(side=>['UpperArm','Forearm','Hand','Thigh','Shin','Foot'].map(k=>k+side))];
 
@@ -705,7 +715,10 @@ export function garmentControls(kit,sim){
     restoreCheckpoint(row,installMesh,shift){
       if(row.outfit!==outfit||!!row.textiles!==!!textiles)throw RangeError('Garment selection changed');
       textiles?.restoreCheckpoint(row.textiles,installMesh);
-      barrier?.restoreCheckpoint(row.barrier);
+      // The display barrier stores trimmed indices for the old native
+      // garment. A sewn capture uses its own welded surface and skin
+      // history. Never install the hidden source indices over that view.
+      if(!captureRigs.has(sim)||!textiles?.pattern)barrier?.restoreCheckpoint(row.barrier);
       ({changing,previous,settleUntil,previousTension,settling,startingPattern,goals,feedback,stance,grip,plan}=row);
       previous+=shift*1000;
       if(settleUntil)settleUntil+=shift*1000;
@@ -865,6 +878,7 @@ export function garmentControls(kit,sim){
           tunedShorts=shorts;
         }
       }
+      if(textiles?.pattern&&captureRigs.has(sim))return complete();
       if(compute&&barrier&&!textiles?.pattern)return barrier.prepareAsync().then(complete);
       barrier?.prepare();
       return complete();
@@ -880,6 +894,8 @@ export function garmentControls(kit,sim){
           const lining=looks.get(bottom)?.leg==='skirt'
             ?[lower[0],fitScales(fit,lowerKey,outfitIdentities(lowerKey)).bottom,lower[2]]:lower;
           if(textiles.pattern){
+            if(captureRigs.has(sim))
+              return pattern.mountCapture({top:upper,bottom:lower},state.execution?.cutOrigin);
             const failed=error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;};
             const finished=()=>{textiles.report=pattern.report;regions=null;};
             if(compute){

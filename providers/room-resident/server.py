@@ -36,6 +36,7 @@ import performance
 from browser_page import owner_page
 import camera_roll as roll
 import view_capture
+import capture_refinement
 import studio
 from play_setup import Setup
 from vault import NoteError
@@ -522,7 +523,7 @@ class Resident(LiveView):
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig,motion_rig=self.portrait,native_contact=True)
         with self.world.lock,self.world.db:view_capture.init(self.world.db)
         roll.cleanup_cancelled(self.world,data)
-        self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
+        self.world.capture_metadata=lambda:dict(physicalCapture=True,portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
         from presentation_diagnostics import PresentationDiagnostics
@@ -1157,7 +1158,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,(HERE/'web'/'host_view.html').read_bytes(),'text/html; charset=utf-8')
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/adaptive_garment.js','/cloud-shorts-pattern.js','/host_checkpoint.js','/host_runtime.js',
+        if get and p in ('/adaptive_garment.js','/cloud-shorts-pattern.js','/capture_scene.js','/host_checkpoint.js','/host_runtime.js',
                          '/ivory-cloud.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js',
                          '/solved_geometry.js','/textile_attachment_geometry.js','/textile_kinematic_surface.js',
                          '/textile_occupancy.js','/app.js','/textile_remote_client.js','/textile_local_trial.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
@@ -1624,6 +1625,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,view_capture.save_packet(w,service.data,p.rsplit('/',1)[-1],self.body(studio.LIMIT)))
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
+        if role=='renderer' and verb=='PUT' and p=='/api/capture-physical':
+            return self.reply(200,capture_refinement.save(w,service.data,self.body(capture_refinement.LIMIT)))
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
             b=self.body(1500000)
             if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
@@ -1676,10 +1679,17 @@ class Handler(BaseHTTPRequestHandler):
                             and now>=a['start']+a['duration']):
                         frame=w.snapshot(now)
                         clock=float(self.headers.get('X-Shutter-Clock',frame['clock']))
-                        if abs(clock-frame['clock'])<5:
+                        physical=self.headers.get('X-Physical-Capture')=='1'
+                        if (abs(clock-frame['clock'])<5 or
+                                physical and capture_refinement.has_shutter(w.db,a['id'],clock)):
                             frame['clock']=clock
                             models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()]
-                            w.frame_recipe=(a['id'],roll.exposure(frame,a,service.portrait,models))
+                            recipe=roll.exposure(frame,a,service.portrait,models)
+                            if self.headers.get('X-Physical-Capture')=='1':
+                                recipe['physicalRequest']=a['id']
+                                # The shutter was sampled before compression and Android acknowledgement.
+                                recipe['requestedAt']=a['start']
+                            w.frame_recipe=(a['id'],recipe)
                             w.frame_jpeg=b
                             w.frame_action=a['id']
             return self.reply()

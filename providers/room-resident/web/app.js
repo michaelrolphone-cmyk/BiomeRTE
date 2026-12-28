@@ -16,7 +16,8 @@ import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining,mountModelPriority } from './training.js';
-import {projectPose,projectReflections,inventory,encode} from './film.js';
+import {freezeScene,storeScene} from './capture_scene.js';
+import {projectPose,projectReflections} from './film.js';
 import {captureViewBuffers} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
@@ -2480,7 +2481,7 @@ async function mount(){
   async function captureOwnerView(request){
     const {id,lens:which,width,height,view}=request;
     try{
-      if(drawn!==s)advance();
+      if(drawn!==s)throw Error('No completed scene for the shutter');
       scene.updateMatrixWorld(true);
       let c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
       if(view.matrix){
@@ -2498,16 +2499,21 @@ async function mount(){
       const reflectedPoses=projectReflections(points,c,mirrors,width,height);
       const draw=paint=>{const safe=()=>observerDisplay(body.screen,glass,c,width,height,screenView,paint);
         return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,safe):safe()};
-      const packet=await captureViewBuffers(renderer,scene,c,width,height,draw);
-      const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which},clock:s.clock};
-      let renderError='';
-      try{
-        let cast;draw(()=>{cast=inventory(scene,body,room)});
-        const focus=c.position.distanceTo(body.eyes.getWorldPosition(new T.Vector3()));
-        const exact=await encode(0,c,Math.max(c.near,focus),cast,which,pose,reflectedPoses);
-        await api('/api/view-capture/packet/'+id,{method:'PUT',body:exact,signal:AbortSignal.timeout?.(180000)});
-      }catch(e){renderError='Could not preserve the exact ray-trace scene: '+String(e.message||e)}
-      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
+      const exposure=s;
+      const focus=Math.max(c.near,c.position.distanceTo(body.eyes.getWorldPosition(new T.Vector3())));
+      const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which,focus},clock:s.clock};
+      const {makeup,makeupLayers,roomInventoryVersion,portrait,objects,outfit}=exposure;
+      const state=structuredClone({makeup,makeupLayers,roomInventoryVersion,portrait,objects,outfit});
+      // Both readbacks and the physical copy happen before yielding the live scene.
+      const [pixels,receipt]=await Promise.allSettled([
+        captureViewBuffers(renderer,scene,c,width,height,draw),
+        storeScene(api,freezeScene({body,room,state:exposure,camera:c,focus,requestId:id,lens:which}))
+      ]);
+      if(pixels.status==='rejected')throw pixels.reason;
+      const packet=pixels.value;
+      const renderError=receipt.status==='rejected'?'Unresolved physical exposure: '+receipt.reason:'';
+      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state,
+        physical:!renderError,portraitDigest:exposure.portraitDigest}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
   async function capture(which,materialPending=false,materialSnapshot=null){
@@ -2516,7 +2522,7 @@ async function mount(){
     draw(which);
     if(which==='eyes'&&!materialPending)vision.observe(canvas,s);
     const revision=s.roomRevision,capturedFrame=s.execution?.frame,capturedAt=Date.now()/1000;
-    const action=s.shutter?s.actionId:'';
+    const action=s.shutter&&!materialPending?s.actionId:'';
     const clock=s.clock;
     const materialFreshness={pending:!!materialPending,
       source:materialSnapshot?'durable-room-checkpoint':materialPending?'accepted-material-interval':'accepted-room-frame',
@@ -2525,8 +2531,11 @@ async function mount(){
       acceptedAt:materialSnapshot?materialSnapshot.quiltSurface?.materialClock?.acceptedAt??null:room.quiltPhysics.materialClock?.acceptedAt??null,
       bodyClock:clock};
     const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-'),'X-Material-Freshness':JSON.stringify(materialFreshness)};
+    const receipt=action&&which==='phone'?exposures.get(action)?.receipt:null;
+    if(action&&which==='phone')headers['X-Physical-Capture']='1';
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
+    if(receipt)await receipt;
     metrics[which]++;
     if(hosted){headers['X-Host-Frame']=String(capturedFrame);headers['X-Captured-At']=String(capturedAt);}
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
@@ -2796,6 +2805,26 @@ async function mount(){
     }
   }
   let saving=null;
+  const exposures=new Map();
+  function preserveExposure(requestId,frame,lens){
+    const last=exposures.get(requestId);
+    if(last?.frame===frame)return last.receipt;
+    const t=performance.now();
+    // Copy synchronously while the accepted owner is stable. Allow the
+    // camera, sensors and next recording interval to run during upload.
+    const receipt=(async()=>{
+      try{
+        const boundary=freezeScene({body,room,state:s,camera:phone,requestId,frame,lens});
+        metrics.captureCopyMs=performance.now()-t;
+        await storeScene(api,boundary);
+        metrics.captureSnapshotMs=performance.now()-t;
+      }catch(e){
+        console.warn('Unresolved accepted exposure',e.message);
+      }
+    })();
+    exposures.set(requestId,{frame,receipt});
+    return receipt;
+  }
   if(execution)try{await execution.announce()}catch(e){await execution.failure(e);return}
   while(true){
     const start=performance.now();
@@ -2828,6 +2857,10 @@ async function mount(){
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
+      for(const key of exposures.keys())
+        if(key!==s.actionId&&key!==s.recording?.id)exposures.delete(key);
+      if(s.recording)preserveExposure(s.recording.id,Math.max(0,s.recording.framesRecorded-1),s.recording.lens);
+      if(shutter||s.videoFrame!=null)preserveExposure(s.actionId,s.videoFrame??0,s.lens);
       const sensorUploads=[];
       let displayDemand=d;
       if(hosted){
@@ -2876,7 +2909,7 @@ async function mount(){
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
         saving=s.viewCapture.id;
-        await captureOwnerView(s.viewCapture);
+        void captureOwnerView(s.viewCapture);
       }else if(!s.viewCapture)saving=null;
     }catch(e){
       replay.release();clearScreen();

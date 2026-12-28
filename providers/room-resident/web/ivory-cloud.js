@@ -136,21 +136,33 @@ export function applyDressingLayout(draft,loft){
   }
   return draft;
 }
+// The immutable cut is shared by first wear and private checkpoint binding.
+// Only a new live garment needs a current-pose loft or an initial solve.
+function* enrolledCuts(sim,body,axes,shouldYield){
+  for(const [slot,k,draw,id,material] of [
+    ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
+    ['bottom','Lime',cloudShorts,'fittedLime',PRESETS.cotton]
+  ]){
+    if(shouldYield?.())yield null;
+    const items=sim.list.filter(it=>it.k===k&&it.o.visible);
+    if(items.length!==1)throw RangeError('Expected one enrolled '+k+' source');
+    const item=items[0],source=measureSource(item);
+    const draft=draw({body,source,axes:axes[slot]});
+    yield {slot,draw,id,material,item,source,draft};
+  }
+}
+function denseGroup(dense){
+  return {id:dense.id,p:new Float32Array(3*dense.p.length),lookup:dense.p.map((_,i)=>({m:dense,i}))};
+}
 export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true})),placementBody=null){
   return runPhysicalSync(cutSteps(sim,skin,axes,body,placementBody));
 }
 function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
   const sources={},cuts={},articles=[];
-  for(const [slot,k,draw,id,material] of [
-    ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
-    ['bottom','Lime',cloudShorts,'fittedLime',PRESETS.cotton]
-  ]){
-    if(shouldYield?.())yield;
-    const items=sim.list.filter(it=>it.k===k&&it.o.visible);
-    if(items.length!==1)throw RangeError('Expected one enrolled '+k+' source');
-    const item=items[0],source=measureSource(item);
+  for(const piece of enrolledCuts(sim,body,axes,shouldYield)){
+    if(!piece){yield;continue;}
+    const {slot,draw,id,material,item,source,draft}=piece;
     sources[slot]=source.parts;
-    const draft=draw({body,source,axes:axes[slot]});
     if(placementBody){
       // One stable material cut and a separate current-pose dressing proposal.
       // Position only: the rest UV charts, triangulation, seams, grain and
@@ -202,7 +214,7 @@ function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
       }
     }
     if(shell.inv.some(w=>!Number.isFinite(w)||w<=0))throw RangeError('Unsupported or pinned node');
-    const group={id,p:new Float32Array(3*dense.p.length),lookup:dense.p.map((_,i)=>({m:dense,i}))};
+    const group=denseGroup(dense);
     for(const q of [m,dense]){q.fitAxes=axes[slot].slice();q.anchored=false;}
     articles.push({m,dense,draft,extra,binding,inv:shell.inv,group,item,slot,initialAttempts:attempts,fullInitial:original});
     sim.wardrobeTextiles?.observeAdaptive?.({id,stage:'initial-ready',faces:m.faces.length,visualFaces:dense.faces.length});
@@ -410,6 +422,22 @@ export function patternWear(sim){
     inspectPhysicalLOD:()=>inspectPhysicalLOD(api),
     get articles(){return built?.articles??[];},
     checkpointAdaptive,restoreAdaptive,
+    // Studio assembly creates material addresses, never a rest-dressed
+    // alternative pose. restoreAdaptive installs the exact chart and both
+    // endpoints before restoreCheckpoint is allowed to mount its view.
+    mountCapture(axes,origin){
+      if(!origin)throw RangeError('Missing capture cut');
+      release();
+      surface=posedBodySurface(sim,[],PRESETS.wardrobe);
+      ({body:block,cut}=measurementBlock(surface,origin,true));
+      const articles=[];
+      for(const {slot,item,draft,id,material} of enrolledCuts(sim,block,axes)){
+        const dense=assemblePattern(draft,id,material);
+        articles.push({slot,item,draft,dense,m:dense,group:denseGroup(dense),extra:new Map()});
+      }
+      signature=JSON.stringify(axes);
+      built={articles};
+    },
     checkpoint(){
       // The contact acceleration structure is local. Its previous posed
       // samples, indexed by exact native skin address, are physical state.

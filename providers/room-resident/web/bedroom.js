@@ -1346,6 +1346,15 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
       advance.batch=(...args)=>get().batch?.(...args);
       yield* withSheet(advance);
     }
+    placePresentation(state);
+  }
+  // Install only the rigid scene. Studio restores textile history from its
+  // accepted checkpoint instead of solving bedding or issuing receipts here.
+  function prepareCapture(state){
+    placeObjects(state.objects);
+    placePresentation(state);
+  }
+  function placePresentation(state){
     updateRing(state.ringLight);
     for(const {shadow,pivot} of shadows){
       shadow.position.set(pivot.position.x,.010,pivot.position.z);
@@ -1408,7 +1417,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     ceilingLight.shadow.dispose();
     mirrors.forEach(m=>m.dispose());
   }
-  return {root, get writing(){return writing;}, update, updateAsync, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
+  return {root, get writing(){return writing;}, update, updateAsync, prepareCapture, dispose, mirrors, reflectionContext, usePrivateWardrobe,quiltPhysics,textiles,textileSensors,withObserverShadows,
     object:id=>items.get(id)?.pivot,
      contactShapes:state=>collisionShapes(catalog,state.objects||{}, {},items)};
 }

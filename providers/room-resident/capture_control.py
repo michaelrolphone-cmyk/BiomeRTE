@@ -176,6 +176,8 @@ def bundle(folder,plan,destination,*,ray_folder=None):
                   usage='Extract archive. Qwen Union accepts prepared RGB control images; Z-Image MFLUX CLI may preprocess inputs again. Use a prepared-hint interface for exact controls.')
     destination=Path(destination);temp=destination.with_suffix('.tmp')
     with zipfile.ZipFile(temp,'w',compression=zipfile.ZIP_STORED,allowZip64=True) as archive:
+        if 'physicalReceipt' in plan:
+            manifest['physicalReceipt']=plan['physicalReceipt']
         if 'rayKeyframes' in plan:
             rows=[]
             for ordinal,index in enumerate(plan['rayKeyframes']):

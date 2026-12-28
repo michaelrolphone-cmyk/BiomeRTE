@@ -354,6 +354,7 @@ function fair(group,world){
 
 // Rebuild the tangent of each displaced strip for anisotropic lighting.
 const steps=new WeakMap();
+export {upload as uploadCapturedGroom,relax as relaxCapturedGuide};
 function upload(group,hair){
   const {it,groom}=group,geo=it.o.geometry,{position,normal,strandLine}=geo.attributes;
   const world=groom.render(hair),p=position.array;

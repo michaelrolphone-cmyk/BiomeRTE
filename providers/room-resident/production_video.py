@@ -62,6 +62,12 @@ def ray_inputs(path,job,indices,check):
         if (job["startFrame"]!=0 or indices!=job.get("rayKeyframes") or [r["index"] for r in rows]!=indices
                 or any(meta.get(k)!=v for k,v in expected.items())):
             raise ValueError("Ray keyframes do not match the frozen recording or Wan windows")
+        if job.get("physicalReceiptDigest") or "physicalReceipt" in meta:
+            from native_video_test import motion_digest
+            proof=meta.get("physicalReceipt",{})
+            if (proof.get("status")!="resolved" or motion_digest(proof)!=job.get("physicalReceiptDigest")
+                    or [(r["frame"],r["sha256"]) for r in proof["frames"]]!=[(r["index"],r["sha256"]) for r in rows]):
+                raise ValueError("Ray keyframes differ from the accepted physical exposures")
         marker=folder/"prepared.json"
         receipt=dict(expected,rayKeyframes=rows)
         if marker.exists() and json.loads(marker.read_text())!=receipt:
@@ -209,6 +215,7 @@ def _render_keyframes(jobs,job,check,adapter,config,inputs,relative,review=None)
                     jobs.change(key,status="running",stage=f"Generating LoRA appearance keyframe {len(rows)+1}/{len(relative)} on Mac; no rental active")
                     temp=folder/f"{i:06d}.partial.png"
                     assessment=None
+                    started=time.monotonic()
                     if reuse:
                         if render is None:
                             render=session.enter_context(keyframe_session(jobs,job,adapter,check,pinned=config if review else None))
@@ -222,18 +229,20 @@ def _render_keyframes(jobs,job,check,adapter,config,inputs,relative,review=None)
                             assessment=review.generate(i,src,temp,render,job,check,before_retry)
                         else:render(src,temp)
                     else:render_rgb_image(jobs,job,src,temp,adapter)
+                    inference_ms=(time.monotonic()-started)*1000
                     check()
                     with Image.open(temp) as im:
                         if list(im.size)!=config["resolution"]:raise ValueError("Appearance keyframe output resolution differs")
                         im.verify()
                     temp.replace(dest)
-                    saved=dict(expected,sha256=digest(dest),jobId=key)
+                    saved=dict(expected,sha256=digest(dest),jobId=key,inferenceMs=inference_ms)
                     if assessment:saved["appearanceCheck"]=assessment
                     atomic_json(marker,saved)
             if i==identity:
                 reference=saved
                 if review:review.remember(src,dest,saved)
             row={k:saved[k] for k in ("index","sourceFrame","sourceImageSha256","sha256")}
+            if "inferenceMs" in saved:row["inferenceMs"]=saved["inferenceMs"]
             if review:
                 assessment=saved["appearanceCheck"]
                 choice=assessment["attempts"][assessment["selected"]]

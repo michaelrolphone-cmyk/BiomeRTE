@@ -733,6 +733,30 @@ function ringInto(pattern,first,columns,rows){
  pattern.periodU=columns;
 }
 const pair=(m,i,j,slack=0)=>({a:point(m,i),b:point(m,j),slack});
+function fasteningLinks(group,controls){
+ const {pairs}=group.g.closure,m=group.articles[0].m;
+ const links=[],closed=[];
+ for(let k=0;k<pairs.length;k++){
+   const [a,b]=pairs[k];
+   // Keep the fly stop, button and every graded zipper pair, including
+   // the open allowances. Only the engaged subset reports closure load.
+   const fraction=k===0?0:k===1?Number(controls.button!==false):
+     Math.max(0,Math.min(1,(controls.zip??1)*(pairs.length-2)-(pairs.length-1-k)));
+   const link=pair(m,a,b,unit*(1.95-1.75*fraction));
+   links.push(link);
+   if(fraction>0)closed.push(link);
+ }
+ return {links,closed};
+}
+function installLinks(links,saved){
+ if(saved.length!==links.length)throw RangeError('Wardrobe seam count changed');
+ for(const [j,link] of links.entries()){
+   const source=saved[j];
+   for(const key of ['forceEstimateN','slipM','strain']){
+     if(source[key]===undefined)delete link[key];else link[key]=source[key];
+   }
+ }
+}
 function appendLink(links,m,i,j,slack){
  if(i!==j&&m.p[i]&&m.p[j])links.push(pair(m,i,j,slack));
 }
@@ -1370,6 +1394,7 @@ export function wardrobeSolver(sim,barrier){
  if(!w?.step||!c?.live||!barrier)return;
  let groups=[],articles=[],signature,inventory,version=0,stamp,reset;
  const skin=skinObstacle(barrier),originals=new WeakMap(),patterns=new WeakMap(),retained=new WeakMap();
+ const fasteningGroup=()=>api.pattern?null:groups.find(g=>g.g.closure?.pairs);
  w.step=body=>{
    if(api.pattern){
      for(const a of api.pattern.articles)c.live.set(a.group.id,{p:a.group.p,seen:c.clock});
@@ -1394,6 +1419,30 @@ export function wardrobeSolver(sim,barrier){
    pattern:null,
    resetInventory(){signature=inventory=null;c.live.clear();version++;},
    get articles(){return api.pattern?.articles??articles;},
+   // Only the private studio calls this after independent endpoint checks.
+   // Keep each mounted pattern's original material and render bindings.
+   drawCapture(){
+     if(api.pattern)for(const a of api.articles)a.view.draw();
+     else output();
+   },
+   captureClosure(){
+     const group=fasteningGroup();
+     if(!group)return null;
+     if(!group.acceptedClosure)throw RangeError('Missing accepted fastening');
+     return group.acceptedClosure;
+   },
+   restoreCaptureClosure(row){
+     const group=fasteningGroup();
+     if(!group&&!row)return;
+     if(!group||group.id!==row?.id)throw RangeError('Wardrobe fastening changed');
+     const {id,button,zip}=row,{links,closed}=fasteningLinks(group,row);
+     installLinks(links,row.links);
+     group.fasteners=closed;
+     group.g.closure.closed=closed.length;
+     group.g.closure.load=closed.reduce((sum,h)=>sum+h.strain/unit,0);
+     group.acceptedClosure={id,button,zip,links};
+     w.button=button;w.zip=zip;
+   },
    checkpoint(mesh){
      const entries=api.articles.map(a=>{
        const {identity,slot,placed,factors,support,world}=a;
@@ -1410,15 +1459,6 @@ export function wardrobeSolver(sim,barrier){
         row.signature!==signature||row.inventory!==inventory)throw RangeError('Wardrobe inventory changed');
      ({version,stamp,reset}=row);
      api.report=row.report;
-     const installLinks=(links,saved)=>{
-       if(saved.length!==links.length)throw RangeError('Wardrobe seam count changed');
-       for(const [j,link] of links.entries()){
-         const source=saved[j];
-         for(const key of ['forceEstimateN','slipM','strain']){
-           if(source[key]===undefined)delete link[key];else link[key]=source[key];
-         }
-       }
-     };
      for(const [i,a] of api.articles.entries()){
        const entry=row.entries[i];
        if(entry.slot!==a.slot||entry.identity!==a.identity||entry.adaptive&&!api.pattern?.restoreAdaptive)
@@ -1512,21 +1552,13 @@ export function wardrobeSolver(sim,barrier){
        m.skinCorrection=savedFit.skinCorrection;m.rejection=rejection;
      }
      const shapes=[skin],handles=[],seams=groups.flatMap(g=>g.links);
-     const fastening=groups.find(g=>g.g.closure?.pairs);
+     const fastening=fasteningGroup();
+     let closure;
      if(fastening){
-       const {pairs}=fastening.g.closure,m=fastening.articles[0].m;
-       const closure=[];
-       for(let k=0;k<pairs.length;k++){
-         const [a,b]=pairs[k];
-         // The original pattern supplies a fly stop, button and graded
-         // zipper pairs. Preserve the native closed and open allowances.
-         const fraction=k===0?0:k===1?Number(w.button!==false):
-            Math.max(0,Math.min(1,(w.zip??1)*(pairs.length-2)-(pairs.length-1-k)));
-         const link=pair(m,a,b,unit*(1.95-1.75*fraction));
-         seams.push(link);
-         if(fraction>0)closure.push(link);
-       }
-       fastening.fasteners=closure;
+       const {links,closed}=fasteningLinks(fastening,w);
+       closure={id:fastening.id,button:w.button,zip:w.zip,links};
+       seams.push(...links);
+       fastening.fasteners=closed;
      }
      for(const article of articles){
        if(shouldYield?.())yield;
@@ -1580,6 +1612,7 @@ export function wardrobeSolver(sim,barrier){
        }
        for(const m of meshes)delete m.rejection;
        if(fastening){
+         fastening.acceptedClosure=closure;
          fastening.g.closure.closed=fastening.fasteners.length;
          fastening.g.closure.load=fastening.fasteners.reduce((s,h)=>s+h.strain/unit,0);
        }

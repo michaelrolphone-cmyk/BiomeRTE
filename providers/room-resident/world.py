@@ -581,6 +581,8 @@ def _sample(s,now):
     if 'fitDelta' in a:
         result.update(fitDelta=a['fitDelta'].copy(),fitHand=a['fitHand'])
     if a['action'] in roll.CAPTURES:
+        if a['action']=='video' and elapsed>=DURATION['photo']:
+            result['videoFrame']=min(a['seconds']*roll.FPS-1,int((elapsed-DURATION['photo'])*roll.FPS))
         result.update(lens=a['target'] or 'rear',captureKind=a['action'],
                       progress=min(1,elapsed/DURATION['photo']),
                       shutter=elapsed>=a['duration'])
@@ -1156,6 +1158,8 @@ class World:
         record=self.s.pop('residentRecording',None)
         if not record:return
         recipe=roll.recording_recipe(record,interrupted)
+        if recipe and record.get('physicalCapture'):
+            recipe['physicalRequest']=record['id']
         if not recipe:return
         uid=record['id']
         # A preview is stored only if the live lens actually delivered one.
