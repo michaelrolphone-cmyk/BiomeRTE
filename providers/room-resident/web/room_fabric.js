@@ -1094,7 +1094,14 @@ export function quiltController(pivot,catalog,items){
    const shapes=collisionShapes(catalog,poses,{},items).concat(body);
    if(clothing?.samples)shapes.push(clothing);
    const count=Math.floor(carry/H),simulated=count>0;
-   let prior=read(previousPads?.[side])??fingers;
+   let prior=read(previousPads?.[side])??fingers,batch=null;
+   // Only predeclare intervals whose complete contact inputs are already
+   // known. A grip, command, placement, viewer or coupled workshop can
+   // depend on a preceding solve, so those retain the exact local path.
+   if(authority&&count>1&&!cmd&&!held&&!cloth.grip&&!cloth.viewerGrip&&!viewer&&!cloth.needsPlacement&&advance.batch){
+     const plan=Array.from({length:count},(_,i)=>({shapes:interpolateCapsules(shapes,i/count,(i+1)/count),handles:[],options:{dt:H,sweepBreak:reset}}));
+     batch=yield* resultOf(advance.batch([cloth.mesh],plan,[]));
+   }
    for(let step=0;step<count;step++){
      // Each grip advances on the same interval as its fingers. Never
      // pull an entire render frame on the first fixed substep.
@@ -1117,7 +1124,11 @@ export function quiltController(pivot,catalog,items){
      }
      if(!resting)for(let i=0;i<N;i++)restOrigin[i].copy(cloth.p[i]);
      try{
-       yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});
+       if(batch){
+         const report=batch.apply(step);
+         if(report){cloth.handles=[];cloth.finish(report);}
+         else{batch=null;yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});}
+       }else yield* cloth.stepSteps(interpolateCapsules(shapes,step/count,(step+1)/count),pads?.at,advance,{sweepBreak:reset});
      }catch(error){
        // The integration transaction has restored geometry, velocity
        // and strain. Keep the renderer live and report the failure.
@@ -1157,7 +1168,7 @@ export function quiltController(pivot,catalog,items){
        }
      }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
-     if(presentBoundary&&!final){
+     if(presentBoundary&&!final&&!batch){
        apply(cloth.p);
        // Neither increment the durable receipt sequence nor expose a provisional solve.
        yield {kind:'accepted-material',quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};

@@ -102,9 +102,11 @@ function release(o){
 // one transaction with the same collision shapes, grips and thread links.
 // A sleeping or absent consumer never advances the other one twice.
 export function sceneSolver(pose,shouldYield,transport){
+ let batchMeasured=false,singleInvalidated=false;
  function* solve(meshes,shapes,seams,handles,options){
    let report,body;
-   if(transport&&shouldYield&&(transport.driver.select?.(meshes,seams,handles,options,transport.owner)??true)){
+   if(transport?.driver.policy&&!batchMeasured&&!singleInvalidated){transport.driver.invalidate();singleInvalidated=true;}
+   if(transport&&shouldYield&&!transport.driver.policy&&(transport.driver.select?.(meshes,seams,handles,options,transport.owner)??true)){
      const candidate=yield {kind:'textile-session',promise:transport.driver.propose(meshes,shapes,seams,handles,options,transport.owner)};
      if(candidate){body=pose?.textileSurfaces?.();report=candidate.adopt(body);}
    }
@@ -118,7 +120,7 @@ export function sceneSolver(pose,shouldYield,transport){
        if(r.done){report=r.value;break;}
        try{value=yield r.value;method='next';}catch(e){method='throw';value=e;}
      }
-     transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
+     if(batchMeasured||!transport?.driver.policy)transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
      body=pose?.textileSurfaces?.();
    }
    if(body?.meshes.some(m=>m.rejection)){
@@ -136,6 +138,23 @@ export function sceneSolver(pose,shouldYield,transport){
    }
    return report;
  }
+ // A complete coherent plan has no future local feedback dependency.
+ // Remote intervals share one guarded operation, never a WAN call per tick.
+ solve.batch=function*(meshes,plan,seams){
+   if(!transport||!shouldYield||plan.length<2||typeof transport.driver.proposeBatch!=='function')return null;
+   batchMeasured=true;
+   if(!(transport.driver.select?.(meshes,seams,plan[0].handles??[],plan[0].options,transport.owner)??true))return null;
+   const batch=yield {kind:'textile-session',promise:transport.driver.proposeBatch(meshes,plan,seams,transport.owner)};
+   if(!batch)return null;
+   const body=pose?.textileSurfaces?.();
+   if(!batch.validate(body)){batch.reject();return null;}
+   return {...batch,apply(i){
+     const report=batch.apply(i);if(!report)return null;
+     if(body?.meshes.some(m=>m.rejection))report.rigContact={accepted:false,reason:'Wardrobe trial rejected'};
+     else if(plan[i].options?.sweepBreak&&body?.meshes.length)for(const m of body.meshes)m.worldStart?.forEach((p,j)=>p.copy(m.p[j]));
+     return report;
+   }};
+ };
  return shouldYield?solve:(...args)=>immediate(solve(...args));
 }
 

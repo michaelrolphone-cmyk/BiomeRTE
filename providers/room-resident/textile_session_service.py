@@ -64,7 +64,7 @@ class TextileSessions:
                 if q.get("kind")=="close":
                     if key==self.key:self._close()
                     return {"mode":"closed"}
-                if q.get("kind")!="step" or not valid(q):return {"mode":"local","reason":"Superseded physical owner"}
+                if q.get("kind") not in ("step","batch") or not valid(q):return {"mode":"local","reason":"Superseded physical owner"}
                 if "asset" in q:
                     self._close()
                     p=self._placement()
@@ -78,6 +78,17 @@ class TextileSessions:
                 if not self.session or self.key!=key:return {"mode":"local","reason":"Session not current"}
                 if q.get("previousHash") not in (None,self.session.state_hash):
                     self._close();return {"mode":"local","reason":"Renderer checkpoint differs"}
+                if q["kind"]=="batch":
+                    b=self.session.advance_batch(q["inputs"],geometry=False)
+                    if not valid(q):self._close();return {"mode":"local","reason":"Physical owner superseded during remote batch"}
+                    metrics=b["metrics"]
+                    init=next((x for x in reversed(self.session.stats[:-1]) if x.get("kind")=="initialization"),None)
+                    if self.session.seq==len(b["frames"]) and init:metrics.update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])
+                    frames=[dict(checkpoint=x["checkpoint"],seq=x["receipt"]["seq"],stateHash=x["receipt"]["stateHash"],bodyFrame=x["receipt"]["bodyFrame"],
+                        report=x["receipt"]["report"],handles=x["receipt"]["handles"],seams=x["receipt"].get("seams",[]),acceptedSeconds=x["receipt"]["acceptedSeconds"],
+                        computeMs=x["receipt"]["computeMs"],sensory=x["receipt"]["sensory"]) for x in b["frames"]]
+                    return dict(mode=self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
+                        frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
                 r=self.session.advance(q["input"],geometry=False)
                 init=next((x for x in reversed(self.session.stats[:-1]) if x.get("kind")=="initialization"),None)
                 if self.session.seq==1 and init:self.session.stats[-1].update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])

@@ -124,20 +124,20 @@ export class AdaptiveTextilePlacement {
  }
  get prepare(){return this.expensive&&this.credit>=this.prepareCost&&(!this.remote||this.benefit>0);}
  get useRemote(){return this.mode==='remote'||(this.ready&&this.prepare);}
- remoteSample(metrics,ownerMs,wallMs){
+ remoteSample(metrics,ownerMs,wallMs,intervals=1){
   if(!metrics||!Number.isFinite(metrics.computeMs)||!Number.isFinite(metrics.wallMs))return;
   if(Number.isFinite(metrics.ownerLoad))this.load=Math.max(0,metrics.ownerLoad);
   if(Number.isFinite(metrics.handoffMs))this.handoffMs=metrics.handoffMs;
   // The first matching local/remote sample estimates relative solver speed;
   // subsequent remote compute changes estimate corresponding local work.
-  const previous=this.remote,l=this.local;
-  const ratio=previous?.ratio??(l?l.cpuMs/Math.max(metrics.computeMs,Number.EPSILON):1);
-  const estimated=metrics.computeMs*ratio;
+  const previous=this.remote,l=this.local,computeMs=metrics.computeMs/intervals;
+  const ratio=previous?.ratio??(l?l.cpuMs/Math.max(computeMs,Number.EPSILON):1);
+  const estimated=computeMs*ratio;
   this.local={cpuMs:estimated,wallMs:estimated*(l?.wallMs/Math.max(l?.cpuMs,Number.EPSILON)||1)};
-  this.remote={ratio,cpuMs:(metrics.ownerCpuMs??0)+ownerMs,wallMs:Math.max(metrics.computeMs,wallMs-(metrics.handoffMs??0)),computeMs:metrics.computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
+  this.remote={ratio,cpuMs:((metrics.ownerCpuMs??0)+ownerMs)/intervals,wallMs:Math.max(computeMs,(wallMs-(metrics.handoffMs??0))/intervals),computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
   this.mode='remote';this.ready=false;
   const loss=this.expensive?Math.max(0,-this.benefit):Math.max(0,this.remote.wallMs-this.local.wallMs,this.budget-estimated);
-  this.stayCredit=loss?this.stayCredit+loss:0;
+  this.stayCredit=loss?this.stayCredit+loss*intervals:0;
   if(this.stayCredit>=this.cost||!this.expensive){
    this.mode='local';this.credit=0;this.stayCredit=0;
   }
@@ -184,6 +184,59 @@ export class RemoteTextileDriver {
   if(!preserveWarm&&this.policy?.mode==='remote')this.policy.failed();
   const key=this.session;this.session=null;this.last=null;this.shapes=null;this.handles=null;this.sig=null;this.hash=null;
   if(key)void this.request({kind:'close',session:key}).catch(()=>{});
+ }
+ async proposeBatch(meshes,plan,seams,owner){
+  if(plan.length<2||performance.now()<this.retryAt)return null;
+  const start=performance.now();
+  let sig;
+  try{sig=signature(meshes,seams);}catch{this.invalidate();return null;}
+  if(this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i]))))this.invalidate(true);
+  let initial;const base=this.session?this.bodyFrame:JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,'origin']);
+  if(!this.session){try{initial=asset(meshes,seams);}catch{this.invalidate();return null;}this.session=crypto.randomUUID();}
+  const key=this.session,plans=[],inputs=[];let oldShapes=this.shapes,oldHandles=this.handles;
+  try{
+   for(const row of plan){
+    const options=row.options??{},colliders=row.shapes.map(describeCollider),h=(row.handles??[]).map(link);
+    if(options.physicalContact||options.physicalContactEachSweep||options.trace||options.profile||meshes.some(m=>m.worldStart||m.kinematicSurface)||colliders.some(x=>!x)||!safe(h)||!safe(colliders))throw Error('Unserializable complete contact plan');
+    const bodyFrame=JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,owner.physicalElapsed,++this.counter]);
+    const input={bodyFrame,...Object.fromEntries(['dt','passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
+    if(!oldShapes||oldShapes.length!==colliders.length)input.shapes=colliders;
+    else{const changes=colliders.flatMap((v,i)=>JSON.stringify(v)===JSON.stringify(oldShapes[i])?[]:[{index:i,value:v}]);if(changes.length)input.shapeUpdates=changes;}
+    if(JSON.stringify(h)!==JSON.stringify(oldHandles))input.handles=h;
+    inputs.push(input);plans.push({colliders,h,handles:row.handles??[],bodyFrame});oldShapes=colliders;oldHandles=h;
+   }
+   const encoded=performance.now()-start;
+   const pending=this.request({kind:'batch',session:key,owner,previousBodyFrame:base,previousHash:this.hash??null,inputs,...(initial?{asset:initial}:{}),...(this.policy?{adaptive:true}:{})});
+   const requestCpu=performance.now()-start-encoded,result=await pending,received=performance.now();
+   if(this.session!==key||result.session!==key||!Array.isArray(result.frames)||result.frames.length>plan.length||result.frames.length<plan.length&&!result.rejected)throw Error(result.reason??'Superseded numerical batch');
+   const rows=result.frames.map((frame,i)=>{
+    if(frame.bodyFrame!==plans[i].bodyFrame||!frame.checkpoint)throw Error('Physical plan receipt differs');
+    const state=JSON.parse(decoder.decode(bytes(frame.checkpoint.stateBytes)));
+    return {frame,state,d:decoded(meshes,state.meshes),...plans[i]};
+   });
+   if(rows.length&&result.stateHash!==rows.at(-1).frame.stateHash)throw Error('Batch state identity differs');
+   if(result.rejected&&result.rejected.bodyFrame!==plans[rows.length]?.bodyFrame)throw Error('Rejected plan identity differs');
+   let next=0,cpu=performance.now()-received;
+   const reject=reason=>{this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason});return null;};
+   return {length:rows.length+Number(!!result.rejected),accepted:rows.length,
+    validate:(body)=>this.session===key&&!rows.some(x=>overlap(x.d,body)),
+    apply:(i)=>{
+     if(this.session!==key||i!==next)return reject('Superseded numerical batch adoption');
+     if(i===rows.length&&result.rejected){next++;const report=result.rejected.report;reject('Physical interval rejected');return report;}
+     const row=rows[i];if(!row)return reject('Missing physical interval receipt');
+     const t=performance.now();try{adopt(row.d,row.handles,seams,row.frame);}catch(e){return reject(e.message);}
+     cpu+=performance.now()-t;next++;
+     this.last=row.state.meshes;this.sig=sig;this.shapes=row.colliders;this.handles=row.h;this.hash=row.frame.stateHash;this.bodyFrame=row.bodyFrame;
+     if(next===rows.length){
+      this.primeSent=false;this.warmRequested=false;this.policy?.remoteSample(result.metrics,encoded+requestCpu+cpu,performance.now()-start,Math.max(1,rows.length));
+      this.observe?.({mode:result.mode,session:key,seq:result.seq,stateHash:result.stateHash,acceptedSeconds:result.acceptedSeconds,metrics:result.metrics,
+        placement:this.policy&&{mode:this.policy.mode,estimatedLocalMs:this.policy.local?.cpuMs,estimatedBenefitMs:this.policy.benefit,warmMs:this.policy.warmMs,handoffMs:this.policy.handoffMs}});
+     }
+     return row.frame.report;
+    },
+    reject:()=>reject('Room and wardrobe share swept contact; solve together locally')
+   };
+  }catch(e){this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason:e.message});return null;}
  }
  async propose(meshes,shapes,seams,handles,options,owner){
   if(performance.now()<this.retryAt)return null;

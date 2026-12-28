@@ -194,6 +194,59 @@ class Coordinator:
                     self.stats.append(dict(kind="fallback",seq=self.seq,reason=str(exc),category=getattr(exc,"category","transport"),wallMs=(time.perf_counter()-started)*1000))
                     self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
                     self._start(self.local,"local")
+    def advance_batch(self,inputs,*,geometry=False,before_accept=None):
+        """At most two WAN request/ack pairs for a complete coherent plan.
+        No interval is owner-accepted until the entire verified prefix and
+        outer commit acknowledgement pass the existing lease fence.
+        """
+        with self.lock:
+            if not isinstance(inputs,list) or len(inputs)<2:raise ValueError("Coherent multi-interval plan required")
+            if not self.channel:raise SessionUnavailable("Session disconnected")
+            from_seq=self.seq+1;old_hash=self.state_hash;body=self.body_frame;packed=[]
+            for i,row in enumerate(inputs):
+                if not isinstance(row,dict) or not isinstance(row.get("bodyFrame"),str) or row["bodyFrame"]==body:raise ValueError("Distinct exact body-frame identity required")
+                value=dict(row,previousBodyFrame=body,geometry=geometry and i==len(inputs)-1,
+                    checkpoint=(from_seq+i)%self.interval==0)
+                packed.append(wire(value).decode());body=row["bodyFrame"]
+            plan=wire(packed).decode();plan_hash=digest(plan.encode())
+            begin=time.perf_counter();out,inc=self.channel.sent,self.channel.received;mode=self.mode
+            result=self.channel.call(dict(kind="batch",**self._id(),seq=from_seq,previousHash=old_hash,inputs=plan,inputsHash=plan_hash))
+            self._check(result,"batch-candidate",inputsHash=plan_hash,fromSeq=from_seq,initialHash=old_hash)
+            rows=result.get("frames");rejected=result.get("rejected")
+            if not isinstance(rows,list) or len(rows)>len(inputs) or len(rows)<len(inputs) and not isinstance(rejected,dict) or len(rows)==len(inputs) and rejected is not None:raise SessionUnavailable("Invalid batch prefix")
+            checkpoint=self.checkpoint;prior=old_hash;last_body=self.body_frame;verified=[]
+            for i,r in enumerate(rows):
+                delta=json.loads(packed[i]);seq=from_seq+i
+                self._check(r,"candidate",seq=seq,previousHash=prior,inputHash=digest(packed[i].encode()),bodyFrame=delta["bodyFrame"])
+                if r.get("acceptedSeconds")!=delta.get("dt",1/45) or r.get("report",{}).get("accepted") is False:raise SessionUnavailable("Unaccepted physical interval")
+                d=r.get("stateDelta",{});base=base64.b64decode(checkpoint["stateBytes"],validate=True)
+                if d.get("baseHash")!=prior or digest(base)!=prior or d.get("codec")!="xor-deflate-v1":raise SessionUnavailable("Batch delta base identity differs")
+                n=d.get("length")
+                if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Batch delta exceeds declared allocation")
+                dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
+                if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid batch state delta")
+                accepted=bytes(v^(base[j] if j<len(base) else 0) for j,v in enumerate(xor))
+                if digest(accepted)!=r["stateHash"]:raise SessionUnavailable("Batch state digest differs")
+                checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=seq,stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(accepted).decode())
+                if delta["checkpoint"] and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Batch full checkpoint disagrees")
+                verified.append({"receipt":r,"checkpoint":checkpoint})
+                prior=r["stateHash"];last_body=r["bodyFrame"]
+            final_seq=self.seq+len(rows)
+            if rejected:
+                i=len(rows);delta=json.loads(packed[i])
+                if rejected.get("seq")!=from_seq+i or rejected.get("inputHash")!=digest(packed[i].encode()) or rejected.get("bodyFrame")!=delta["bodyFrame"] or rejected.get("report",{}).get("accepted") is not False:raise SessionUnavailable("Invalid batch rejected interval receipt")
+            fields=dict(inputsHash=plan_hash,fromSeq=from_seq,initialHash=old_hash,seq=final_seq,stateHash=prior,bodyFrame=last_body)
+            self._check(result,"batch-candidate",**fields)
+            if before_accept:before_accept(result,mode)
+            ack=self.channel.call(dict(kind="batchCommit",**self._id(),**fields));self._check(ack,"batch-committed",**fields)
+            if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,checkpoint=checkpoint,journal=[],seq=final_seq,stateHash=prior,bodyFrame=last_body))
+            self.checkpoint=checkpoint;self.journal=[];self.seq=final_seq;self.state_hash=prior;self.body_frame=last_body
+            metrics=dict(kind="batch",mode=mode,seq=final_seq,intervals=len(rows),requestedIntervals=len(inputs),rejected=bool(rejected),roundTrips=2,
+                bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,computeMs=sum(r["computeMs"] for r in rows),wallMs=(time.perf_counter()-begin)*1000,
+                deltaBytes=sum(len(wire(r["stateDelta"])) for r in rows),geometryBytes=sum(len(wire(r["geometry"])) for r in rows if "geometry" in r),
+                sensoryBytes=sum(len(wire(r["sensory"])) for r in rows),stateBytes=len(base64.b64decode(checkpoint["stateBytes"])),inputBytes=len(plan.encode()))
+            self.stats.append(metrics)
+            return dict(frames=verified,rejected=rejected,metrics=metrics)
     def view(self):
         with self.lock:
             try:
