@@ -10,7 +10,7 @@ struct NativeOuterReceipt {
 static_assert(sizeof(NativeOuterReceipt)==88);
 struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
-struct OuterMemory {};
+struct OuterMemory {};struct OuterSkinOrdering {};
 struct NativeOuter {
  Worker& w;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
@@ -27,12 +27,13 @@ struct NativeOuter {
  Trial trial(double seconds,U passes,double start,double from,double to){
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(!r.h&&!w.links.n&&w.onContinuousFloor())?1:0;
-   w.resetIntervalConstraints();w.updateOuterCapsules(from,to);DrivenWork d=w.moveDriven(from,to);Reply x=w.stepPrepared(r);report.trials++;report.sweeps+=passes;report.kernelMs+=x.deviceMs;
+   w.resetIntervalConstraints();w.updateOuterCapsules(from,to);if(!w.updateOuterSkin(from,to))throw OuterSkinOrdering{};DrivenWork d=w.moveDriven(from,to);Reply x=w.stepPrepared(r);report.trials++;report.sweeps+=passes;report.kernelMs+=x.deviceMs;
    if(x.status||!w.pending)return {x,INFINITY,INFINITY,passes};
    KinematicStats c{};if(w.capsuleProtocol)w.capsuleStats.download(&c);
-   double end=x.energy+w.storedLinkPotential(seconds),gain=end-start-(d.positive+c.work);
+   KinematicStats skin{};if(w.skinProtocol)w.skinStats.download(&skin);
+   double end=x.energy+w.storedLinkPotential(seconds),gain=end-start-(d.positive+c.work+skin.work);
    if(!isFinite(end)||!isFinite(gain))return {x,INFINITY,INFINITY,passes};
-   return {x,gain,end,passes,d.positive+c.work,c.signedWork,d.signedWork};
+   return {x,gain,end,passes,d.positive+c.work+skin.work,c.signedWork,d.signedWork};
  }
  OuterObservation contacts(double from,double to){
    OuterObservation out{from,to,0,{}};U n=w.init.n;
@@ -54,7 +55,7 @@ struct NativeOuter {
      }
    }
    if(w.skinProtocol){
-     KinematicStats r{};w.skinStats.download(&r);require(isFinite(r.force)&&r.force>=0&&r.work==0&&r.signedWork==0,"Nonstationary skin in static outer interval");out.force+=r.force;
+     KinematicStats r{};w.skinStats.download(&r);require(isFinite(r.force)&&r.force>=0&&isFinite(r.work)&&r.work>=0&&isFinite(r.signedWork),"Invalid skin work in outer interval");out.force+=r.force;
      std::vector<U> rank(n);w.skinRanks.download(rank.data());
      std::vector<OuterHit> hits;for(U i=0;i<n;i++)if(rank[i]!=UINT32_MAX)hits.push_back({3,0,i,rank[i]});
      std::sort(hits.begin(),hits.end(),[](auto a,auto b){return a.rank<b.rank;});out.hits.insert(out.hits.end(),hits.begin(),hits.end());
@@ -97,18 +98,18 @@ struct NativeOuter {
    return true;
  }
  void run(Header cmd){
-   require(w.ready&&!w.pending&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
+   require(w.ready&&!w.pending&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&cmd.materials<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
    h=embedded();require(w.isIntegrated(h)&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/4,"Invalid native outer material interval");
-   // Stationary triangle skins and rigid bodies retain their original geometry;
-   // moving capsules and attachment targets are interpolated per actual trial.
-   w.prepareConstraints(h);w.beginOuterCapsules();w.prepareDriven();w.fine.active=false;w.outerAdmission=true;
+   // Rigid bodies retain original geometry; moving triangle skins, capsules
+   // and attachment targets are interpolated per actual trial.
+   w.prepareConstraints(h);w.beginOuterCapsules();w.beginOuterSkin(cmd.materials!=0);w.prepareDriven();w.fine.active=false;w.outerAdmission=true;
    fullDt=h.dt;initial=energy=cmd.previousDt;maxDepth=cmd.f;prefer=cmd.h!=0;
-   bool saved=w.saveOuter(original),valid=saved,memory=!saved;
+   bool saved=w.saveOuter(original),valid=saved,memory=!saved,ordering=false;
    try{
      if(saved){U count=U(1)<<cmd.n;
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
      }
-   }catch(const OuterMemory&){valid=false;memory=true;}
+   }catch(const OuterMemory&){valid=false;memory=true;}catch(const OuterSkinOrdering&){valid=false;ordering=true;}
    report.end=energy;report.netResidual=energy-initial-report.workBound;
    report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)+fabs(report.workBound)));
    // The caller's established compatibility path handles any positive
@@ -128,8 +129,8 @@ struct NativeOuter {
      }
    }else{
      if(saved)restore(original);
-     report.accepted=memory?2:0;emit(&report,1);
+     report.accepted=memory?2:ordering?3:0;emit(&report,1);
    }
-   w.outerAdmission=false;fflush(stdout);
+   w.outerAdmission=false;w.outerSkinActive=false;fflush(stdout);
  }
 };

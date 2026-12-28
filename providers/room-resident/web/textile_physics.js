@@ -1040,16 +1040,16 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  }
  // The native worker now owns the complete adaptive work tree for
  // a single article with declarative contacts and driven handles.
- // No tentative geometry crosses the worker boundary. Moving triangle skins,
- // dense reconstruction and independent component tracing retain the
+ // No tentative geometry crosses the worker boundary. Dense reconstruction
+ // and independent component tracing retain the
  // original per-trial path until their native outer custody is qualified.
  let nativeOuter=false;
  if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!track&&!reconstruct&&!captured.length&&!meshes[0].requireClearance){
    const m=meshes[0],skin=physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null;
    const colliders=intervalBoxes(m,shapes,elastic,dt,gravity,true);
-   const stationary=(!physicalContact||skin&&skin.body.p.every((v,i)=>v.equals(skin.body.prev[i])))&&
+   const supported=(!physicalContact||skin)&&
      colliders&&!colliders.unsupported;
-   if(stationary){
+   if(supported){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
      const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}

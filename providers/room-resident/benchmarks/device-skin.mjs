@@ -29,15 +29,16 @@ function body(y,oldY,signed,aligned=false){
  const m={p,prev,faces,id:'moving-native-skin',material:PRESETS.cotton,kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{}};
  return signed?bindOrientedClosedSkin(m):m;
 }
-function run(device,signed,aligned){
+function run(device,signed,aligned,subdivided=false){
  setVariationalDevice(device);const m=sample(),out=[];
- for(const [y,oldY] of (aligned?[[.5001,.5005]]:[[.5001,.5005],[.50015,.5001],[.5007,.50015]])){
+ if(subdivided){m.refinement=2;m.refinementPhase=1;}
+ for(const [y,oldY] of (aligned||subdivided?[[.5001,.5005]]:[[.5001,.5005],[.50015,.5001],[.5007,.50015]])){
    const surface=body(y,oldY,signed,aligned),before={...device?.stats};
    const r=stepCloth([m],[],m.links,[],{dt,passes:6,gravity:0,preferIterations:true,physicalContact:kinematicSurfaceProjector(surface,constraints),physicalContactEachSweep:true});
    const row={r,force:m.contactEstimate.forceN,nodes:Object.fromEntries(Object.entries(m.contactNodes).map(([k,v])=>[k,[...v]])),contacts:m.contacts,p:m.p.flatMap(p=>p.toArray()),prev:m.prev.flatMap(p=>p.toArray()),history:[...m.relaxedStrain],energy:shellEnergy(constraints(m),dt)};
    if(device){
      const key=device.stats.device==='cuda'?'deviceIntervals':'portableIntervals';
-     row.dispatch={native:device.stats[key]-before[key],attempts:device.stats.attempts-before.attempts,fallback:device.stats.fallbacks-before.fallbacks,faults:device.stats.faults-before.faults};
+     row.dispatch={native:device.stats[key]-before[key],attempts:device.stats.attempts-before.attempts,fallback:device.stats.fallbacks-before.fallbacks,outer:r.nativeOuter??null,faults:device.stats.faults-before.faults};
    }
    out.push(row);
  }
@@ -47,8 +48,8 @@ function run(device,signed,aligned){
 const backend=process.argv.includes('--reference')?null:await variationalDevice();
 if(!process.argv.includes('--reference'))assert.ok(backend);
 const results=[];
-for(const aligned of [false,true])for(const signed of [false,true]){
- const cpu=run(null,signed,aligned),native=backend&&run(backend,signed,aligned),error={};
+for(const [aligned,subdivided] of [[false,false],[true,false],[true,true]])for(const signed of [false,true]){
+ const cpu=run(null,signed,aligned,subdivided),native=backend&&run(backend,signed,aligned,subdivided),error={};
  if(native)for(const [i,x] of cpu.entries()){
    const y=native[i];
    assert.equal(y.dispatch.faults,0,JSON.stringify(y.dispatch));assert.equal(y.dispatch.fallback,0,JSON.stringify(y.dispatch));
@@ -59,6 +60,7 @@ for(const aligned of [false,true])for(const signed of [false,true]){
    for(const k of ['workBoundJ','capsuleWorkJ','unresolvedJ','substeps'])compare(k,x.r[k],y.r[k]);
    for(const k of Object.keys(x.energy))compare(k,x.energy[k],y.energy[k]);
  }
- results.push({signed,aligned,error,dispatch:native?.map(x=>x.dispatch),control:cpu.map(x=>({work:x.r.workBoundJ,force:x.force,nodes:x.nodes,substeps:x.r.substeps,unresolvedJ:x.r.unresolvedJ}))});
+ if(native&&subdivided)assert.ok(native[0].r.nativeOuter?.acceptedSubsteps>=4,"Moving triangle subinterval tree not certified");
+ results.push({signed,aligned,subdivided,error,dispatch:native?.map(x=>x.dispatch),control:cpu.map(x=>({work:x.r.workBoundJ,force:x.force,nodes:x.nodes,substeps:x.r.substeps,unresolvedJ:x.r.unresolvedJ}))});
 }
 setVariationalDevice(null);console.log(JSON.stringify({scope:'Actual bidirectional moving skin contact, signed closed body and unsigned equivalent, through stepCloth',device:backend?.stats,results}));

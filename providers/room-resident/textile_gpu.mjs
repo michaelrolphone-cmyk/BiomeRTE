@@ -476,7 +476,7 @@ export async function variationalDevice(env=process.env){
      }
      const revision=skin?.revision;
      skin=prepareSkin(skin,active);prepareFine(null,active,0);
-     send(command(286,{n:depth,f:maxDepth,h:+prefer,dt,previousDt:initialEnergy}));
+     send(command(286,{n:depth,f:maxDepth,h:+prefer,materials:+!!(skin&&skin.body.p.some((v,i)=>!v.equals(skin.body.prev[i]))),dt,previousDt:initialEnergy}));
      send(intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin));
      const driven=links.flatMap((link,i)=>link.source?[{i,source:link.source}]:[]);
      const targets=Buffer.alloc(4+56*driven.length);targets.writeUInt32LE(driven.length);
@@ -486,7 +486,7 @@ export async function variationalDevice(env=process.env){
      }
      send(targets);
      const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
-     if(word(0)!==0x32534654||word(1)>2)throw Error('Native outer receipt identity');
+     if(word(0)!==0x32534654||word(1)>3)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
@@ -494,7 +494,8 @@ export async function variationalDevice(env=process.env){
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;stats.linkCount+=report.trials*links.length;
-       if(word(1)===0&&report.trials)active.outerRejected={signature,revision,state:active.last};
+       if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
+       if((word(1)===0&&report.trials)||word(1)===3)active.outerRejected={signature,revision,state:active.last};
        return null;
      }
      active.outerRejected=null;

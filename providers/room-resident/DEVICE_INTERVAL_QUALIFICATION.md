@@ -225,3 +225,30 @@ change certified 15 uJ work, 1.480893 mN force and 0.493631 um slip;
 two deliberate stiff-grip rejections preserved exact full accepted state
 and reused deterministic rejection without repeating native outer work.
 GPU hardware execution of these new bytes is not yet qualified.
+
+### Native outer moving signed/unsigned triangle skin
+
+A device-local balanced BVH constructor recreates the exact authored
+face and edge order for each actual interpolated skin subinterval. The
+same binary64 kernels compute endpoints, primitive bounds, longest-axis
+partition, stable segmented merge and leaf topology. The native CUDA
+path never transfers tentative skin vertices or candidate lists out.
+The original JavaScript comparison has distinct floating-point
+association; a monotone-neighbour proof independently certifies all
+comparisons within each actual sorted branch. Ambiguity rejects the
+native outer proposal (explicit diagnostic), retaining the original
+caller ordering and physical fallback rather than changing contact
+order. Full original body geometry remains immutable and shared.
+
+Portable actual entry comparison certified all six initial frames,
+including two (oriented signed/unsigned) that physically advance four
+subintervals with 24 sweeps and newly constructed skin orders each.
+Both subdivided probes match CPU positions, history, forces, work and
+ordered contact nodes exactly: force 0.831931546 mN, work 0.332772808 uJ.
+Two later positive CPU-local-residual cases per orientation used
+existing native per-trial compatibility; the maximum position error of
+all trials is 4.09e-14 m. No false certification or speed claim.
+Four actual adjacent physical suites passed; 18 guard tests passed or
+skipped according to host capability (7 passed,11 Linux-only skipped).
+No CUDA execution of these new bytes or real enrolled moving dense
+multi-article outer route is yet verified.

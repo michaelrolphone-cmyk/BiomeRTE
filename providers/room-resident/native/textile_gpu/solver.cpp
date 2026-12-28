@@ -675,6 +675,7 @@ template<class T> static std::vector<T> readArray(size_t n){
 template<class T> static void emit(const T*p,size_t n){if(n)require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");}
 #include "fine_history.hpp"
 #include "legacy_shell.hpp"
+#include "skin_interval.hpp"
 struct SkinTopology {
  Buffer<EdgeIds> edges;Buffer<ContactNode> triTree,edgeTree;
  Buffer<U> faces,offsets,incident;U depth=0;
@@ -747,7 +748,32 @@ struct Worker {
    for(U i=0;i<s.n;i++)capsulePointBounds(s,i);projectKinematicCapsules(s);
 #endif
  }
- std::shared_ptr<SkinGeometry> skinGeometry;Buffer<U> skinRanks;Buffer<KinematicStats> skinStats;
+ std::shared_ptr<SkinGeometry> skinGeometry;Buffer<U> skinRanks;
+ Buffer<Vec> outerSkinP,outerSkinPrev;Buffer<Bounds> outerSkinPoints,outerSkinTriBounds,outerSkinEdgeBounds;
+ SkinTreeBuild outerSkinTri,outerSkinEdge;
+ bool outerSkinActive=false,outerSkinBoundsReady=false,outerSkinMoving=false;
+ void beginOuterSkin(bool moving){outerSkinMoving=moving&&skinProtocol;outerSkinActive=false;}
+ bool updateOuterSkin(double from,double to){
+   outerSkinActive=outerSkinMoving&&!(from==0&&to==1);outerSkinBoundsReady=false;
+   if(!outerSkinActive)return true;
+   auto& g=*skinGeometry;auto& t=*g.topology;U n=U(g.p.n);
+   if(outerSkinP.n!=n){outerSkinP.allocate(n);outerSkinPrev.allocate(n);outerSkinPoints.allocate(n);}
+#ifdef __CUDACC__
+   kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
+#else
+   for(U i=0;i<n;i++){
+     Vec a=g.prev.data[i],b=g.p.data[i];
+     outerSkinP.data[i]=to==1?b:a+(b-a)*to;
+     outerSkinPrev.data[i]=from==0?a:a+(b-a)*from;
+   }
+#endif
+   if(!outerSkinTri.build(outerSkinP.data,outerSkinPrev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3))||
+      !outerSkinEdge.build(outerSkinP.data,outerSkinPrev.data,t.faces.data,t.edges.data,false,U(t.edges.n)))return false;
+   if(outerSkinTriBounds.n!=t.triTree.n)outerSkinTriBounds.allocate(t.triTree.n);
+   if(outerSkinEdgeBounds.n!=t.edgeTree.n)outerSkinEdgeBounds.allocate(t.edgeTree.n);
+   return true;
+ }
+Buffer<KinematicStats> skinStats;
  bool skinProtocol=false,skinSigned=false,skinPositive=false,skinEvery=false;
  void prepareSkin(){
    auto z=readArray<U>(10);
@@ -816,21 +842,24 @@ struct Worker {
  void solveSkin(double dt){
    ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
    auto& g=*skinGeometry;auto& t=*g.topology;
-   ContactScene b{g.p.data,g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,t.triTree.data,t.edgeTree.data,g.points.data,g.triBounds.data,g.edgeBounds.data,0,muS,muK,dt,nullptr};
+   ContactScene b{outerSkinActive?outerSkinP.data:g.p.data,outerSkinActive?outerSkinPrev.data:g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,
+     outerSkinActive?outerSkinTri.nodes.data:t.triTree.data,outerSkinActive?outerSkinEdge.nodes.data:t.edgeTree.data,
+     outerSkinActive?outerSkinPoints.data:g.points.data,outerSkinActive?outerSkinTriBounds.data:g.triBounds.data,outerSkinActive?outerSkinEdgeBounds.data:g.edgeBounds.data,0,muS,muK,dt,nullptr};
+   bool& boundsReady=outerSkinActive?outerSkinBoundsReady:g.boundsReady;
    SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
    auto refit=[&](ContactScene c,U maxDepth){
      kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
      for(int d=int(maxDepth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    };
-   refit(a,depth);if(!g.boundsReady)refit(b,t.depth);g.boundsReady=true;kSkin<<<1,1,0,stream>>>(s);
+   refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;kSkin<<<1,1,0,stream>>>(s);
 #else
    auto refit=[](ContactScene c){
      for(U i=0;i<c.n;i++)pointBounds(c,i);
      for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
      for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
    };
-   refit(a);if(!g.boundsReady)refit(b);g.boundsReady=true;orderedSkin(s);
+   refit(a);if(!boundsReady)refit(b);boundsReady=true;orderedSkin(s);
 #endif
  }
  U capacity=0;
