@@ -27,7 +27,7 @@ test('unexplained finite work cannot accumulate against stored energy',()=>{
    return true;
  });
  assert.ok(trials>0);
- assert.deepEqual(pack(m),saved,'rejection changes no accepted geometry, velocity, or history');
+ assert.equal(JSON.stringify(pack(m)),JSON.stringify(saved),'rejection changes no accepted geometry, velocity, or history');
  const recovered=stepCloth([m],[],[],[]);
  assert.ok(recovered.checked&&recovered.netWorkResidualJ<=recovered.workToleranceJ);
  assert.ok(shellEnergy(constraints(m),m.stepSeconds).totalJ<=before+recovered.workToleranceJ);
