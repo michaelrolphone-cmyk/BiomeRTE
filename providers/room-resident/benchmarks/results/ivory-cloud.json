@@ -308,5 +308,2779 @@
     "firstValidMs": null,
     "subsequent": 0,
     "visualFPS": null
+  },
+  "modelVersion": "ivory-cloud/1",
+  "constructionRevision": "c2c437388e4511537c65e75143abb0bc581578e8",
+  "motionHarness": "af7c2ba877ef9ce714e0076cdfa31b73bf9d5503",
+  "active": false,
+  "legacyCountProvenance": "Owner reference. Outside-transition counts use a different classifier than the all-triangle intersection audit.",
+  "armholeControlMac": {
+    "length": 0.5,
+    "reference": "lowest tape attachment, before vertical balance and fairing",
+    "dropM": [
+      0,
+      0.015,
+      0.025,
+      0.035,
+      0.045,
+      0.055,
+      0.065,
+      0.075,
+      0.085,
+      0.095,
+      0.1
+    ],
+    "body": [
+      198,
+      107,
+      12,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "self": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "projectedMac": {
+    "inputRevision": "689b78d721dca0214c579d0b94fd31c5ea93454a",
+    "clockSeconds": 0.03333333333333333,
+    "budgetSeconds": 220,
+    "outcome": "timed out during next update",
+    "accepted": 1,
+    "firstValidMs": 141749.728875,
+    "subsequent": 0,
+    "visualFPS": null,
+    "initialClearanceWitnesses": [
+      0,
+      0
+    ],
+    "initialBodySelfBetween": [
+      0,
+      0,
+      0
+    ],
+    "firstBodySelfBetween": [
+      0,
+      0,
+      0
+    ],
+    "unresolvedJ": 0,
+    "initialMembraneJ": [
+      0.030083653190593373,
+      5.81859510909866
+    ],
+    "initialPeakExtension": [
+      0.17534227332113406,
+      0.4906791295000139
+    ],
+    "peakExtension": [
+      0.6081963974609899,
+      1.149352852500006
+    ],
+    "skinNodes": [
+      409,
+      1943
+    ],
+    "excessSeamGapM": [
+      0,
+      0.0001342890434989409
+    ]
+  },
+  "draft": {
+    "tapesM": {
+      "waist": {
+        "y": 0.9426419138908386,
+        "width": 0.21944874048292512,
+        "depth": 0.1585827747019088,
+        "circumference": 0.607541644807921
+      },
+      "hip": {
+        "y": 0.8055954873561859,
+        "width": 0.2704617835540016,
+        "depth": 0.20816588465334945,
+        "circumference": 0.7854919702308827
+      },
+      "thighA": {
+        "y": 0.6685490608215332,
+        "width": 0.13054946962578046,
+        "depth": 0.1639198458182368,
+        "circumference": 0.4571100268503124
+      },
+      "thighB": {
+        "y": 0.6685490608215332,
+        "width": 0.13078510339595575,
+        "depth": 0.16384524715344742,
+        "circumference": 0.4568688734237108
+      },
+      "chest": {
+        "y": 1.166001096367836,
+        "width": 0.22110743766021634,
+        "depth": 0.19521551302258983,
+        "circumference": 0.7221646637090041
+      }
+    },
+    "cuts": {
+      "top": {
+        "placement": {
+          "before": 0.03016506073977158,
+          "after": 0.018860447808454327,
+          "passes": 36
+        },
+        "measurements": {
+          "block": {
+            "lengthDatum": 1.254665493965149,
+            "side": 1.166001096367836,
+            "neck": [
+              1.2529150247573853,
+              1.206276535987854
+            ],
+            "join": [
+              1.2720797061920166,
+              1.2080764770507812
+            ],
+            "hem": 1.0068472623825073,
+            "shoulder": 0.07656563073396683,
+            "shoulderY": 1.330664038658142,
+            "tapeWidth": 0.01752256602048874,
+            "binding": 0.013076186180114746,
+            "sourceFaces": 6240,
+            "tapeFaces": 480,
+            "trimFaces": 640
+          },
+          "axes": [
+            1,
+            0.5,
+            1
+          ],
+          "hemY": 1.1307563781738281,
+          "side": 1.166001096367836,
+          "stations": [
+            {
+              "y": 1.1438325643539429,
+              "bodyGirth": 0.7273185110345117,
+              "graded": [
+                0.3561094309734316,
+                0.37120908006108017
+              ],
+              "circumference": 0.7273185110345117,
+              "ease": 0
+            },
+            {
+              "y": 1.1475273196895917,
+              "bodyGirth": 0.7274864000436796,
+              "graded": [
+                0.35582521223330044,
+                0.37166118781037916
+              ],
+              "circumference": 0.7274864000436796,
+              "ease": -0.0005429093581467148
+            },
+            {
+              "y": 1.1512220750252407,
+              "bodyGirth": 0.72700848853349,
+              "graded": [
+                0.35511308174394235,
+                0.37189540678954763
+              ],
+              "circumference": 0.72700848853349,
+              "ease": -0.000440018196935843
+            },
+            {
+              "y": 1.1549168303608894,
+              "bodyGirth": 0.7261934499875753,
+              "graded": [
+                0.3541982292911229,
+                0.37199522069645247
+              ],
+              "circumference": 0.7261934499875753,
+              "ease": 0
+            },
+            {
+              "y": 1.1586115856965382,
+              "bodyGirth": 0.7249141172903378,
+              "graded": [
+                0.3532264769177853,
+                0.37168764037255253
+              ],
+              "circumference": 0.7249141172903378,
+              "ease": 0.0012793326972374564
+            },
+            {
+              "y": 1.1623063410321872,
+              "bodyGirth": 0.7234452033230817,
+              "graded": [
+                0.352346099711063,
+                0.3710991036120187
+              ],
+              "circumference": 0.7234452033230817,
+              "ease": 0.002748246664493581
+            },
+            {
+              "y": 1.166001096367836,
+              "bodyGirth": 0.7218196100227132,
+              "graded": [
+                0.35152889861326375,
+                0.3702907114094495
+              ],
+              "circumference": 0.7218196100227132,
+              "ease": 0.00437383996486207
+            }
+          ],
+          "bust": [
+            0.3541982292911229,
+            0.37199522069645247
+          ],
+          "straps": [
+            {
+              "label": "R",
+              "width": 0.01752256602048874,
+              "stripLength": 0.22673202866396974,
+              "overShoulder": 0.2334018872879749
+            },
+            {
+              "label": "L",
+              "width": 0.01752256602048874,
+              "stripLength": 0.2285651860892714,
+              "overShoulder": 0.24091349358343336
+            }
+          ],
+          "binding": 0.013076186180114746,
+          "clearance": 0.0045
+        },
+        "joins": [
+          {
+            "name": "side-R",
+            "lengths": [
+              0.02217210001815946,
+              0.02217210001815946
+            ],
+            "marks": 27,
+            "slack": 0
+          },
+          {
+            "name": "side-L",
+            "lengths": [
+              0.02217210001815946,
+              0.02217210001815946
+            ],
+            "marks": 27,
+            "slack": 0
+          },
+          {
+            "name": "front-strap-R",
+            "lengths": [
+              0.017522566020488753,
+              0.01752256602048874
+            ],
+            "marks": 4,
+            "slack": 0
+          },
+          {
+            "name": "back-strap-R",
+            "lengths": [
+              0.017522566020488725,
+              0.01752256602048874
+            ],
+            "marks": 4,
+            "slack": 0
+          },
+          {
+            "name": "front-strap-L",
+            "lengths": [
+              0.017522566020488767,
+              0.01752256602048874
+            ],
+            "marks": 4,
+            "slack": 0
+          },
+          {
+            "name": "back-strap-L",
+            "lengths": [
+              0.01752256602048874,
+              0.01752256602048874
+            ],
+            "marks": 4,
+            "slack": 0
+          },
+          {
+            "name": "bind-0-0",
+            "lengths": [
+              0.09452149748973009,
+              0.09452149748973009
+            ],
+            "marks": 16,
+            "slack": 0
+          },
+          {
+            "name": "bind-0-1",
+            "lengths": [
+              0.3547607598145912,
+              0.35476075981459115
+            ],
+            "marks": 63,
+            "slack": 0
+          },
+          {
+            "name": "bind-0-2",
+            "lengths": [
+              0.09452149748972999,
+              0.09452149748973006
+            ],
+            "marks": 16,
+            "slack": 0
+          },
+          {
+            "name": "bind-1-0",
+            "lengths": [
+              0.18351475624046049,
+              0.18351475624046049
+            ],
+            "marks": 33,
+            "slack": 0
+          },
+          {
+            "name": "binding-join-0",
+            "lengths": [
+              0.013076186180114746,
+              0.013076186180114746
+            ],
+            "marks": 4,
+            "slack": 0
+          },
+          {
+            "name": "binding-join-1",
+            "lengths": [
+              0.013076186180114746,
+              0.013076186180114746
+            ],
+            "marks": 4,
+            "slack": 0
+          }
+        ],
+        "panels": [
+          {
+            "panel": "ivory-front",
+            "start": 0,
+            "count": 3224
+          },
+          {
+            "panel": "ivory-back",
+            "start": 3224,
+            "count": 3224
+          },
+          {
+            "panel": "ivory-strap-R",
+            "start": 6448,
+            "count": 240
+          },
+          {
+            "panel": "ivory-strap-L",
+            "start": 6688,
+            "count": 240
+          },
+          {
+            "panel": "ivory-binding-0",
+            "start": 6928,
+            "count": 552
+          },
+          {
+            "panel": "ivory-binding-1",
+            "start": 7480,
+            "count": 192
+          }
+        ]
+      },
+      "bottom": {
+        "placement": {
+          "before": 5.8208091879259225,
+          "after": 3.114174398252761,
+          "passes": 36
+        },
+        "measurements": [
+          {
+            "hipWidth": 0.21864621254583286,
+            "legWidth": 0.2679284688646804,
+            "waistWidth": 0.1880289299488518,
+            "rise": 0.16752478688231354,
+            "inseam": 0.04961868912705536,
+            "reach": 0.08439237390579901,
+            "extension": 0.049282256318847556,
+            "extra": 0.0390361580586015
+          },
+          {
+            "hipWidth": 0.18978903951767867,
+            "legWidth": 0.25812025786851306,
+            "waistWidth": 0.18583772779901214,
+            "rise": 0.16752478688231354,
+            "inseam": 0.04961868912705536,
+            "reach": 0.11685066676288047,
+            "extension": 0.06833121835083439,
+            "extra": 0.06251956348823272
+          },
+          {
+            "hipWidth": 0.21883235710392074,
+            "legWidth": 0.2683702991784893,
+            "waistWidth": 0.18803785662120892,
+            "rise": 0.16752478688231354,
+            "inseam": 0.04961868912705536,
+            "reach": 0.08439237390579901,
+            "extension": 0.049537942074568575,
+            "extra": 0.03887735422820046
+          },
+          {
+            "hipWidth": 0.18955856280770547,
+            "legWidth": 0.2585613205725885,
+            "waistWidth": 0.18590799255979587,
+            "rise": 0.16752478688231354,
+            "inseam": 0.04961868912705536,
+            "reach": 0.11685066676288047,
+            "extension": 0.06900275776488304,
+            "extra": 0.06207140110632167
+          }
+        ],
+        "joins": [
+          {
+            "name": "left-front waistband",
+            "lengths": [
+              0.1880289299488517,
+              0.1880289299488517
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "left-front hem fold",
+            "lengths": [
+              0.272979037749396,
+              0.2729790377493961
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "left-front hem stitch",
+            "lengths": [
+              0.272979037749396,
+              0.2729790377493961
+            ],
+            "marks": 49,
+            "slack": 0.001
+          },
+          {
+            "name": "left-back waistband",
+            "lengths": [
+              0.1858377277990121,
+              0.1858377277990121
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "left-back hem fold",
+            "lengths": [
+              0.2710971725036347,
+              0.27109717250363463
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "left-back hem stitch",
+            "lengths": [
+              0.2710971725036347,
+              0.27109717250363463
+            ],
+            "marks": 49,
+            "slack": 0.001
+          },
+          {
+            "name": "right-front waistband",
+            "lengths": [
+              0.18803785662120884,
+              0.18803785662120884
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "right-front hem fold",
+            "lengths": [
+              0.2733728342650662,
+              0.27337283426506614
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "right-front hem stitch",
+            "lengths": [
+              0.2733728342650662,
+              0.27337283426506614
+            ],
+            "marks": 49,
+            "slack": 0.001
+          },
+          {
+            "name": "right-back waistband",
+            "lengths": [
+              0.1859079925597959,
+              0.1859079925597959
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "right-back hem fold",
+            "lengths": [
+              0.2713429056254438,
+              0.2713429056254437
+            ],
+            "marks": 49,
+            "slack": 0
+          },
+          {
+            "name": "right-back hem stitch",
+            "lengths": [
+              0.2713429056254438,
+              0.2713429056254437
+            ],
+            "marks": 49,
+            "slack": 0.001
+          },
+          {
+            "name": "left outseam",
+            "lengths": [
+              0.2171434760093689,
+              0.2171434760093689
+            ],
+            "marks": 66,
+            "slack": 0
+          },
+          {
+            "name": "left inseam",
+            "lengths": [
+              0.04961868912705536,
+              0.04961868912705536
+            ],
+            "marks": 13,
+            "slack": 0
+          },
+          {
+            "name": "left side waist",
+            "lengths": [
+              0.06549178361892699,
+              0.06549178361892699
+            ],
+            "marks": 18,
+            "slack": 0
+          },
+          {
+            "name": "left outer turnback",
+            "lengths": [
+              0.00966320989535871,
+              0.00966320989535871
+            ],
+            "marks": 5,
+            "slack": 0
+          },
+          {
+            "name": "left inner turnback",
+            "lengths": [
+              0.00966320989535871,
+              0.00966320989535871
+            ],
+            "marks": 5,
+            "slack": 0
+          },
+          {
+            "name": "rear centre rise",
+            "lengths": [
+              0.25276664906642266,
+              0.2526763658066063
+            ],
+            "marks": 54,
+            "slack": 0
+          },
+          {
+            "name": "rear centre waist",
+            "lengths": [
+              0.07500477864676963,
+              0.07493670733119256
+            ],
+            "marks": 18,
+            "slack": 0
+          },
+          {
+            "name": "right outseam",
+            "lengths": [
+              0.2171434760093689,
+              0.2171434760093689
+            ],
+            "marks": 66,
+            "slack": 0
+          },
+          {
+            "name": "right inseam",
+            "lengths": [
+              0.04961868912705539,
+              0.04961868912705539
+            ],
+            "marks": 13,
+            "slack": 0
+          },
+          {
+            "name": "right side waist",
+            "lengths": [
+              0.06549178361892699,
+              0.06549178361892699
+            ],
+            "marks": 18,
+            "slack": 0
+          },
+          {
+            "name": "right outer turnback",
+            "lengths": [
+              0.00966320989535871,
+              0.00966320989535871
+            ],
+            "marks": 5,
+            "slack": 0
+          },
+          {
+            "name": "right inner turnback",
+            "lengths": [
+              0.00966320989535871,
+              0.00966320989535871
+            ],
+            "marks": 5,
+            "slack": 0
+          },
+          {
+            "name": "front centre rise",
+            "lengths": [
+              0.22562062499592583,
+              0.22564061066126023
+            ],
+            "marks": 54,
+            "slack": 0
+          },
+          {
+            "name": "front centre waist",
+            "lengths": [
+              0.07961343875215243,
+              0.07957746105257471
+            ],
+            "marks": 18,
+            "slack": 0
+          }
+        ],
+        "panels": [
+          {
+            "panel": "cloud-left-front",
+            "start": 0,
+            "count": 6240
+          },
+          {
+            "panel": "cloud-waist-left-front",
+            "start": 6240,
+            "count": 1632
+          },
+          {
+            "panel": "cloud-turnback-left-front",
+            "start": 7872,
+            "count": 384
+          },
+          {
+            "panel": "cloud-left-back",
+            "start": 8256,
+            "count": 6240
+          },
+          {
+            "panel": "cloud-waist-left-back",
+            "start": 14496,
+            "count": 1632
+          },
+          {
+            "panel": "cloud-turnback-left-back",
+            "start": 16128,
+            "count": 384
+          },
+          {
+            "panel": "cloud-right-front",
+            "start": 16512,
+            "count": 6240
+          },
+          {
+            "panel": "cloud-waist-right-front",
+            "start": 22752,
+            "count": 1632
+          },
+          {
+            "panel": "cloud-turnback-right-front",
+            "start": 24384,
+            "count": 384
+          },
+          {
+            "panel": "cloud-right-back",
+            "start": 24768,
+            "count": 6240
+          },
+          {
+            "panel": "cloud-waist-right-back",
+            "start": 31008,
+            "count": 1632
+          },
+          {
+            "panel": "cloud-turnback-right-back",
+            "start": 32640,
+            "count": 384
+          }
+        ]
+      }
+    },
+    "topology": [
+      {
+        "slot": "top",
+        "vertices": 4032,
+        "edges": 11706,
+        "faces": 7672,
+        "euler": -2,
+        "openingPerimetersPlacedM": [
+          0.7755746714478906,
+          0.7469210746417895,
+          0.48608518078049406,
+          0.48507685322757493
+        ],
+        "freeNodes": 4032,
+        "permanentJoins": 12,
+        "nonBoundaryThreadLinks": 0,
+        "maxRestSeamDifferenceM": 6.938893903907228e-17
+      },
+      {
+        "slot": "bottom",
+        "vertices": 16703,
+        "edges": 49728,
+        "faces": 33024,
+        "euler": -1,
+        "openingPerimetersPlacedM": [
+          0.6260000985575728,
+          0.4869156980953339,
+          0.4864897139311493
+        ],
+        "freeNodes": 16703,
+        "permanentJoins": 22,
+        "nonBoundaryThreadLinks": 192,
+        "maxRestSeamDifferenceM": 9.028325981635943e-05
+      }
+    ]
+  },
+  "localReplay": {
+    "scope": "Fixed enrolled posed skin. Includes all triangles intersecting the full garment height envelope (0.56 to 1.36 metres). Shared article solver and geometry publication with no native motor, hands or new observation. Wall timings include concurrent CPU load.",
+    "saved": {
+      "axes": {
+        "top": [
+          1,
+          0.5,
+          1
+        ],
+        "bottom": [
+          1,
+          1,
+          1
+        ]
+      },
+      "intervalS": 0.004166666666666667,
+      "initial": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maximumM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maximumM": 0
+        }
+      },
+      "initialReadings": [
+        {
+          "id": "tops",
+          "nodes": 4032,
+          "faces": 7672,
+          "massKg": 0.01334758007433269,
+          "membraneJ": 0.018789770529280592,
+          "bendingJ": 7.067727917380304e-05,
+          "kineticJ": 0,
+          "gravityJ": 0.15641658030526578,
+          "totalJ": 0.17527702811372017,
+          "peakExtension": 0.08411312829877482,
+          "peakPanel": "ivory-strap-R",
+          "peakShear": 0.3807058820905456,
+          "extensions": {
+            "ivory-front": 0.08070471133388435,
+            "ivory-back": 0.045932056038346714,
+            "ivory-strap-R": 0.08411312829877482,
+            "ivory-strap-L": 0.08082716537510048,
+            "ivory-binding-0": 0.045535008571733426,
+            "ivory-binding-1": 0.034050263525502666
+          },
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16703,
+          "faces": 33024,
+          "massKg": 0.04254471495199166,
+          "membraneJ": 3.1114615351301653,
+          "bendingJ": 0.002712863122609951,
+          "kineticJ": 0,
+          "gravityJ": 0.3321531406239209,
+          "totalJ": 3.4463275388766963,
+          "peakExtension": 0.3785702831133644,
+          "peakPanel": "cloud-waist-left-front",
+          "peakShear": 0.8376712073320368,
+          "extensions": {
+            "cloud-left-front": 0.18475096440932615,
+            "cloud-waist-left-front": 0.3785702831133644,
+            "cloud-turnback-left-front": 0.04964958268088937,
+            "cloud-left-back": 0.23401933581894618,
+            "cloud-waist-left-back": 0.29683220777451624,
+            "cloud-turnback-left-back": 0.12992168668876625,
+            "cloud-right-front": 0.1880549559997997,
+            "cloud-waist-right-front": 0.3772592772033927,
+            "cloud-turnback-right-front": 0.044663254404812225,
+            "cloud-right-back": 0.23252918555775692,
+            "cloud-waist-right-back": 0.2964847253787104,
+            "cloud-turnback-right-back": 0.13034282606671543
+          },
+          "excessSeamGapM": 7.047314121155779e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        }
+      ],
+      "accepted": 6,
+      "firstValidMs": 17710.264458999998,
+      "subsequent": 5,
+      "visualFPS": null,
+      "steps": [
+        {
+          "step": 0,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 17710.264458999998,
+          "solveMs": 4259.467859000002,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.00036476253052936114,
+            -0.18164003576695542
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.018436454335595397,
+              "bendingJ": 7.03521940567385e-05,
+              "kineticJ": 1.1163134391661914e-05,
+              "gravityJ": 0.15639429591914702,
+              "totalJ": 0.1749122655831908,
+              "peakExtension": 0.08396417084227714,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.37839569751977176,
+              "extensions": {
+                "ivory-front": 0.07938368899823467,
+                "ivory-back": 0.04618874154965491,
+                "ivory-strap-R": 0.08396417084227714,
+                "ivory-strap-L": 0.07993459032651362,
+                "ivory-binding-0": 0.04545187128709194,
+                "ivory-binding-1": 0.03403098936996729
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.929663053726283,
+              "bendingJ": 0.002905309615446469,
+              "kineticJ": 3.6220315781223567e-05,
+              "gravityJ": 0.33208291945037655,
+              "totalJ": 3.2646875031078872,
+              "peakExtension": 0.39881382210751326,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7951662261455491,
+              "extensions": {
+                "cloud-left-front": 0.17432898342283343,
+                "cloud-waist-left-front": 0.39881382210751326,
+                "cloud-turnback-left-front": 0.039117206051436426,
+                "cloud-left-back": 0.23101018167985576,
+                "cloud-waist-left-back": 0.3362027406145598,
+                "cloud-turnback-left-back": 0.11388345763532293,
+                "cloud-right-front": 0.17667976474130098,
+                "cloud-waist-right-front": 0.39731830071047325,
+                "cloud-turnback-right-front": 0.034636278569783796,
+                "cloud-right-back": 0.22963639856347595,
+                "cloud-waist-right-back": 0.33624278296596755,
+                "cloud-turnback-right-back": 0.11383800958422174
+              },
+              "excessSeamGapM": 1.2555873166262416e-08,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        },
+        {
+          "step": 1,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 11569.756515000001,
+          "solveMs": 11511.133273000003,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0005528588349954788,
+            -0.2503542338545226
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.017895485348413617,
+              "bendingJ": 6.975738470165508e-05,
+              "kineticJ": 4.4232598113281206e-05,
+              "gravityJ": 0.1563499314169668,
+              "totalJ": 0.17435940674819533,
+              "peakExtension": 0.08367450800438747,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3740150895766881,
+              "extensions": {
+                "ivory-front": 0.07704396012952008,
+                "ivory-back": 0.04658312203640591,
+                "ivory-strap-R": 0.08367450800438747,
+                "ivory-strap-L": 0.0789032129619589,
+                "ivory-binding-0": 0.04543733033323427,
+                "ivory-binding-1": 0.03399389258006935
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.6788631289538234,
+              "bendingJ": 0.003384602294594473,
+              "kineticJ": 0.00014274168345552622,
+              "gravityJ": 0.33194276163052466,
+              "totalJ": 3.0143332345623977,
+              "peakExtension": 0.4344209758196218,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7833345545533998,
+              "extensions": {
+                "cloud-left-front": 0.1623276006463341,
+                "cloud-waist-left-front": 0.4344209758196218,
+                "cloud-turnback-left-front": 0.03423849115885291,
+                "cloud-left-back": 0.224849270005967,
+                "cloud-waist-left-back": 0.38503195697879633,
+                "cloud-turnback-left-back": 0.12942971876980303,
+                "cloud-right-front": 0.1639075776304446,
+                "cloud-waist-right-front": 0.43311408276981656,
+                "cloud-turnback-right-front": 0.029961547276650347,
+                "cloud-right-back": 0.2237849233297513,
+                "cloud-waist-right-back": 0.38518135017501587,
+                "cloud-turnback-right-back": 0.12886992629797556
+              },
+              "excessSeamGapM": 2.186962603420526e-06,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        },
+        {
+          "step": 2,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 10167.646004000002,
+          "solveMs": 10029.035114999999,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0006902596454251841,
+            -0.2735328588797552
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.017217906905689872,
+              "bendingJ": 6.896074766892333e-05,
+              "kineticJ": 9.85900515267956e-05,
+              "gravityJ": 0.15628368939788456,
+              "totalJ": 0.17366914710277015,
+              "peakExtension": 0.08324206586444594,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3679357310966552,
+              "extensions": {
+                "ivory-front": 0.0738746706098603,
+                "ivory-back": 0.04701376117053013,
+                "ivory-strap-R": 0.08324206586444594,
+                "ivory-strap-L": 0.07790460868637017,
+                "ivory-binding-0": 0.04554139520181555,
+                "ivory-binding-1": 0.033940912701476034
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.4045542703152845,
+              "bendingJ": 0.0041953071582492,
+              "kineticJ": 0.00031766674335990025,
+              "gravityJ": 0.331733031592761,
+              "totalJ": 2.740800275809655,
+              "peakExtension": 0.472981025440959,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8082254723958415,
+              "extensions": {
+                "cloud-left-front": 0.1503505263303131,
+                "cloud-waist-left-front": 0.472981025440959,
+                "cloud-turnback-left-front": 0.02903808926028706,
+                "cloud-left-back": 0.21487709167285973,
+                "cloud-waist-left-back": 0.4276625931881324,
+                "cloud-turnback-left-back": 0.15402535632788505,
+                "cloud-right-front": 0.15156626545567597,
+                "cloud-waist-right-front": 0.47197691361307537,
+                "cloud-turnback-right-front": 0.024882712358778036,
+                "cloud-right-back": 0.21422203527087258,
+                "cloud-waist-right-back": 0.42786140497743497,
+                "cloud-turnback-right-back": 0.15398376303098327
+              },
+              "excessSeamGapM": 4.582506871957754e-06,
+              "skinNodes": 17,
+              "forceEstimateN": 0.00013279454311539816
+            }
+          ]
+        },
+        {
+          "step": 3,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 9841.08842,
+          "solveMs": 9738.287821999998,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0007786850035729209,
+            -0.27126408750939257
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.016453023792537092,
+              "bendingJ": 6.803474173599408e-05,
+              "kineticJ": 0.00017363297910577777,
+              "gravityJ": 0.15619577058581835,
+              "totalJ": 0.17289046209919723,
+              "peakExtension": 0.08265690903681167,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.36041104310289196,
+              "extensions": {
+                "ivory-front": 0.0700718365896893,
+                "ivory-back": 0.047400337404186255,
+                "ivory-strap-R": 0.08265690903681167,
+                "ivory-strap-L": 0.07697597875703632,
+                "ivory-binding-0": 0.04562156488934743,
+                "ivory-binding-1": 0.033878578711943996
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.1322286687260004,
+              "bendingJ": 0.005294971818850232,
+              "kineticJ": 0.0005577673119556371,
+              "gravityJ": 0.33145472331071957,
+              "totalJ": 2.469536131167526,
+              "peakExtension": 0.5084605265127846,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8305166089120053,
+              "extensions": {
+                "cloud-left-front": 0.1405996864908814,
+                "cloud-waist-left-front": 0.5084605265127846,
+                "cloud-turnback-left-front": 0.023141135186988127,
+                "cloud-left-back": 0.20098282526589806,
+                "cloud-waist-left-back": 0.460362742465356,
+                "cloud-turnback-left-back": 0.16042031275674873,
+                "cloud-right-front": 0.14045416619356654,
+                "cloud-waist-right-front": 0.5077701464921063,
+                "cloud-turnback-right-front": 0.01902109646206651,
+                "cloud-right-back": 0.20085833998209246,
+                "cloud-waist-right-back": 0.4606194853869747,
+                "cloud-turnback-right-back": 0.16110866250665135
+              },
+              "excessSeamGapM": 5.325482896369627e-06,
+              "skinNodes": 123,
+              "forceEstimateN": 0.003962029350492001
+            }
+          ]
+        },
+        {
+          "step": 4,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 33462.26643499999,
+          "solveMs": 33166.976427999994,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.000822632788439942,
+            -0.2505133944763309
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.0156456373403657,
+              "bendingJ": 6.704503821310898e-05,
+              "kineticJ": 0.0002687728121327325,
+              "gravityJ": 0.15608637412004575,
+              "totalJ": 0.1720678293107573,
+              "peakExtension": 0.08190821170535934,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.35431486498046494,
+              "extensions": {
+                "ivory-front": 0.06565905576563291,
+                "ivory-back": 0.04768555021549692,
+                "ivory-strap-R": 0.08190821170535934,
+                "ivory-strap-L": 0.07608992565593553,
+                "ivory-binding-0": 0.04566445612739867,
+                "ivory-binding-1": 0.0338056794399233
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.88050841793003,
+              "bendingJ": 0.006546358683176628,
+              "kineticJ": 0.0008582071122923379,
+              "gravityJ": 0.3311096816012184,
+              "totalJ": 2.219022665326717,
+              "peakExtension": 0.5384905524026871,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.854256575473653,
+              "extensions": {
+                "cloud-left-front": 0.1314905633748107,
+                "cloud-waist-left-front": 0.5384905524026871,
+                "cloud-turnback-left-front": 0.021547672201241985,
+                "cloud-left-back": 0.1873073515058019,
+                "cloud-waist-left-back": 0.48471803115988377,
+                "cloud-turnback-left-back": 0.15962499441781453,
+                "cloud-right-front": 0.13072699952553024,
+                "cloud-waist-right-front": 0.5381263233808886,
+                "cloud-turnback-right-front": 0.013658806042410543,
+                "cloud-right-back": 0.18701975863749376,
+                "cloud-waist-right-back": 0.4850293184296719,
+                "cloud-turnback-right-back": 0.16095390509880403
+              },
+              "excessSeamGapM": 6.945824625996999e-06,
+              "skinNodes": 292,
+              "forceEstimateN": 0.012918877881848326
+            }
+          ]
+        },
+        {
+          "step": 5,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 25591.582263000004,
+          "solveMs": 25347.162511999995,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0006988923754135123,
+            -0.22000404733284373
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.014963254117978326,
+              "bendingJ": 6.784800159948676e-05,
+              "kineticJ": 0.00038181761460279217,
+              "gravityJ": 0.15595601720116317,
+              "totalJ": 0.17136893693534377,
+              "peakExtension": 0.09527828751123724,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.34761054248089013,
+              "extensions": {
+                "ivory-front": 0.06083727310938092,
+                "ivory-back": 0.0478341764516339,
+                "ivory-strap-R": 0.09527828751123724,
+                "ivory-strap-L": 0.09044371691780806,
+                "ivory-binding-0": 0.04585874286314895,
+                "ivory-binding-1": 0.033725307146130756
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 28,
+              "forceEstimateN": 0.001651284599028709
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.6593295643198038,
+              "bendingJ": 0.007774426848917152,
+              "kineticJ": 0.0012149682329006572,
+              "gravityJ": 0.3306995788202453,
+              "totalJ": 1.9990185382218668,
+              "peakExtension": 0.5631124119809237,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8546348854309435,
+              "extensions": {
+                "cloud-left-front": 0.12233145159331182,
+                "cloud-waist-left-front": 0.5631124119809237,
+                "cloud-turnback-left-front": 0.0407199404730072,
+                "cloud-left-back": 0.17271168196472764,
+                "cloud-waist-left-back": 0.5024836568505462,
+                "cloud-turnback-left-back": 0.15472726335426912,
+                "cloud-right-front": 0.1252177379660382,
+                "cloud-waist-right-front": 0.5629148880877806,
+                "cloud-turnback-right-front": 0.032109212203481396,
+                "cloud-right-back": 0.17329400359519775,
+                "cloud-waist-right-back": 0.5028313423078257,
+                "cloud-turnback-right-back": 0.15590905560713786
+              },
+              "excessSeamGapM": 7.518026564595553e-06,
+              "skinNodes": 480,
+              "forceEstimateN": 0.021044296377884228
+            }
+          ]
+        }
+      ]
+    },
+    "originalLength": {
+      "axes": {
+        "top": [
+          1,
+          1,
+          1
+        ],
+        "bottom": [
+          1,
+          1,
+          1
+        ]
+      },
+      "intervalS": 0.004166666666666667,
+      "initial": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maximumM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maximumM": 0
+        }
+      },
+      "initialReadings": [
+        {
+          "id": "tops",
+          "nodes": 4032,
+          "faces": 7672,
+          "massKg": 0.028419996433674592,
+          "membraneJ": 0.047586427839409265,
+          "bendingJ": 5.735495221889919e-05,
+          "kineticJ": 0,
+          "gravityJ": 0.31490433082743374,
+          "totalJ": 0.3625481136190619,
+          "peakExtension": 0.09559631688244652,
+          "peakPanel": "ivory-binding-0",
+          "peakShear": 0.3995891109113481,
+          "extensions": {
+            "ivory-front": 0.09559631688244052,
+            "ivory-back": 0.09129603678120235,
+            "ivory-strap-R": 0.0850852045456365,
+            "ivory-strap-L": 0.08370553065060826,
+            "ivory-binding-0": 0.09559631688244652,
+            "ivory-binding-1": 0.03716231194731345
+          },
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16703,
+          "faces": 33024,
+          "massKg": 0.04254471495199166,
+          "membraneJ": 3.1114615351301653,
+          "bendingJ": 0.002712863122609951,
+          "kineticJ": 0,
+          "gravityJ": 0.3321531406239209,
+          "totalJ": 3.4463275388766963,
+          "peakExtension": 0.3785702831133644,
+          "peakPanel": "cloud-waist-left-front",
+          "peakShear": 0.8376712073320368,
+          "extensions": {
+            "cloud-left-front": 0.18475096440932615,
+            "cloud-waist-left-front": 0.3785702831133644,
+            "cloud-turnback-left-front": 0.04964958268088937,
+            "cloud-left-back": 0.23401933581894618,
+            "cloud-waist-left-back": 0.29683220777451624,
+            "cloud-turnback-left-back": 0.12992168668876625,
+            "cloud-right-front": 0.1880549559997997,
+            "cloud-waist-right-front": 0.3772592772033927,
+            "cloud-turnback-right-front": 0.044663254404812225,
+            "cloud-right-back": 0.23252918555775692,
+            "cloud-waist-right-back": 0.2964847253787104,
+            "cloud-turnback-right-back": 0.13034282606671543
+          },
+          "excessSeamGapM": 7.047314121155779e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        }
+      ],
+      "accepted": 1,
+      "firstValidMs": 31836.674169,
+      "subsequent": 0,
+      "visualFPS": null,
+      "steps": [
+        {
+          "step": 0,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 31836.674169,
+          "solveMs": 9972.851047,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0008820821519996969,
+            -0.18164003576695542
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.028419996433674592,
+              "membraneJ": 0.04672810359880867,
+              "bendingJ": 5.7200329702762414e-05,
+              "kineticJ": 2.3994509618432646e-05,
+              "gravityJ": 0.31485673302893236,
+              "totalJ": 0.3616660314670622,
+              "peakExtension": 0.096538463225182,
+              "peakPanel": "ivory-binding-0",
+              "peakShear": 0.39709840273918284,
+              "extensions": {
+                "ivory-front": 0.09653846322517423,
+                "ivory-back": 0.09239652089881356,
+                "ivory-strap-R": 0.08493659612516158,
+                "ivory-strap-L": 0.08253330155356586,
+                "ivory-binding-0": 0.096538463225182,
+                "ivory-binding-1": 0.037022304100527315
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.929663053726283,
+              "bendingJ": 0.002905309615446469,
+              "kineticJ": 3.6220315781223567e-05,
+              "gravityJ": 0.33208291945037655,
+              "totalJ": 3.2646875031078872,
+              "peakExtension": 0.39881382210751326,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7951662261455491,
+              "extensions": {
+                "cloud-left-front": 0.17432898342283343,
+                "cloud-waist-left-front": 0.39881382210751326,
+                "cloud-turnback-left-front": 0.039117206051436426,
+                "cloud-left-back": 0.23101018167985576,
+                "cloud-waist-left-back": 0.3362027406145598,
+                "cloud-turnback-left-back": 0.11388345763532293,
+                "cloud-right-front": 0.17667976474130098,
+                "cloud-waist-right-front": 0.39731830071047325,
+                "cloud-turnback-right-front": 0.034636278569783796,
+                "cloud-right-back": 0.22963639856347595,
+                "cloud-waist-right-back": 0.33624278296596755,
+                "cloud-turnback-right-back": 0.11383800958422174
+              },
+              "excessSeamGapM": 1.2555873166262416e-08,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        }
+      ]
+    },
+    "graded": {
+      "axes": {
+        "top": [
+          1.02,
+          0.5,
+          1.01
+        ],
+        "bottom": [
+          1.015,
+          1.02,
+          0.99
+        ]
+      },
+      "intervalS": 0.004166666666666667,
+      "initial": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maximumM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maximumM": 0
+        }
+      },
+      "initialReadings": [
+        {
+          "id": "tops",
+          "nodes": 4152,
+          "faces": 7904,
+          "massKg": 0.01356240679744576,
+          "membraneJ": 0.0160199416516537,
+          "bendingJ": 6.764697999112454e-05,
+          "kineticJ": 0,
+          "gravityJ": 0.15893843063340804,
+          "totalJ": 0.17502601926505287,
+          "peakExtension": 0.0841072715915705,
+          "peakPanel": "ivory-strap-R",
+          "peakShear": 0.37449615712083556,
+          "extensions": {
+            "ivory-front": 0.07677900116587888,
+            "ivory-back": 0.030055045834537664,
+            "ivory-strap-R": 0.0841072715915705,
+            "ivory-strap-L": 0.07858079716777011,
+            "ivory-binding-0": 0.0297875669207599,
+            "ivory-binding-1": 0.018654324947694034
+          },
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16895,
+          "faces": 33408,
+          "massKg": 0.043452674461133246,
+          "membraneJ": 2.9728703462622805,
+          "bendingJ": 0.002559397249672278,
+          "kineticJ": 0,
+          "gravityJ": 0.33813108148461996,
+          "totalJ": 3.313560824996573,
+          "peakExtension": 0.3719673058392887,
+          "peakPanel": "cloud-waist-left-front",
+          "peakShear": 0.8011276764743258,
+          "extensions": {
+            "cloud-left-front": 0.20383073911751848,
+            "cloud-waist-left-front": 0.3719673058392887,
+            "cloud-turnback-left-front": 0.03704688032214465,
+            "cloud-left-back": 0.22632312390633724,
+            "cloud-waist-left-back": 0.28958078716505,
+            "cloud-turnback-left-back": 0.11690358280660229,
+            "cloud-right-front": 0.1843524135739114,
+            "cloud-waist-right-front": 0.3705726609155997,
+            "cloud-turnback-right-front": 0.033574008542964995,
+            "cloud-right-back": 0.22746304227617986,
+            "cloud-waist-right-back": 0.2892139886962757,
+            "cloud-turnback-right-back": 0.11672612444742603
+          },
+          "excessSeamGapM": 1.3227266504323154e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        }
+      ],
+      "accepted": 1,
+      "firstValidMs": 36476.982034,
+      "subsequent": 0,
+      "visualFPS": null,
+      "steps": [
+        {
+          "step": 0,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 36476.982034,
+          "solveMs": 14448.606905999997,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.00033688866846179333,
+            -0.15518806111369132
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4152,
+              "faces": 7904,
+              "massKg": 0.01356240679744576,
+              "membraneJ": 0.01569464995152999,
+              "bendingJ": 6.735152603709028e-05,
+              "kineticJ": 1.1347515111421332e-05,
+              "gravityJ": 0.15891578160391256,
+              "totalJ": 0.17468913059659108,
+              "peakExtension": 0.0839564448295349,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3722402736542792,
+              "extensions": {
+                "ivory-front": 0.07496315903837125,
+                "ivory-back": 0.030161356314124088,
+                "ivory-strap-R": 0.0839564448295349,
+                "ivory-strap-L": 0.07820257337420466,
+                "ivory-binding-0": 0.029891094497733528,
+                "ivory-binding-1": 0.018614463891689192
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16895,
+              "faces": 33408,
+              "massKg": 0.043452674461133246,
+              "membraneJ": 2.817580393708202,
+              "bendingJ": 0.0026962065079044343,
+              "kineticJ": 3.69516486893135e-05,
+              "gravityJ": 0.33805921201669337,
+              "totalJ": 3.158372763881489,
+              "peakExtension": 0.3920266395156604,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7832548495657319,
+              "extensions": {
+                "cloud-left-front": 0.1628247293381082,
+                "cloud-waist-left-front": 0.3920266395156604,
+                "cloud-turnback-left-front": 0.029434284767501318,
+                "cloud-left-back": 0.2222320756054974,
+                "cloud-waist-left-back": 0.3288194388385779,
+                "cloud-turnback-left-back": 0.0982725363313135,
+                "cloud-right-front": 0.16617163695615478,
+                "cloud-waist-right-front": 0.39044075605280626,
+                "cloud-turnback-right-front": 0.026049801684418616,
+                "cloud-right-back": 0.22335226348539394,
+                "cloud-waist-right-back": 0.3288372854409043,
+                "cloud-turnback-right-back": 0.0979397173836114
+              },
+              "excessSeamGapM": 1.1097703284763602e-08,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        }
+      ]
+    },
+    "coarseColdControl": {
+      "axes": {
+        "top": [
+          1,
+          0.5,
+          1
+        ],
+        "bottom": [
+          1,
+          1,
+          1
+        ]
+      },
+      "intervalS": 0.03333333333333333,
+      "initial": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maximumM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maximumM": 0
+        }
+      },
+      "initialReadings": [
+        {
+          "id": "tops",
+          "nodes": 4032,
+          "faces": 7672,
+          "massKg": 0.01334758007433269,
+          "membraneJ": 0.018789770529280592,
+          "bendingJ": 7.067727917380304e-05,
+          "kineticJ": 0,
+          "gravityJ": 0.15641658030526578,
+          "totalJ": 0.17527702811372017,
+          "peakExtension": 0.08411312829877482,
+          "peakPanel": "ivory-strap-R",
+          "peakShear": 0.3807058820905456,
+          "extensions": {
+            "ivory-front": 0.08070471133388435,
+            "ivory-back": 0.045932056038346714,
+            "ivory-strap-R": 0.08411312829877482,
+            "ivory-strap-L": 0.08082716537510048,
+            "ivory-binding-0": 0.045535008571733426,
+            "ivory-binding-1": 0.034050263525502666
+          },
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16703,
+          "faces": 33024,
+          "massKg": 0.04254471495199166,
+          "membraneJ": 3.1114615351301653,
+          "bendingJ": 0.002712863122609951,
+          "kineticJ": 0,
+          "gravityJ": 0.3321531406239209,
+          "totalJ": 3.4463275388766963,
+          "peakExtension": 0.3785702831133644,
+          "peakPanel": "cloud-waist-left-front",
+          "peakShear": 0.8376712073320368,
+          "extensions": {
+            "cloud-left-front": 0.18475096440932615,
+            "cloud-waist-left-front": 0.3785702831133644,
+            "cloud-turnback-left-front": 0.04964958268088937,
+            "cloud-left-back": 0.23401933581894618,
+            "cloud-waist-left-back": 0.29683220777451624,
+            "cloud-turnback-left-back": 0.12992168668876625,
+            "cloud-right-front": 0.1880549559997997,
+            "cloud-waist-right-front": 0.3772592772033927,
+            "cloud-turnback-right-front": 0.044663254404812225,
+            "cloud-right-back": 0.23252918555775692,
+            "cloud-waist-right-back": 0.2964847253787104,
+            "cloud-turnback-right-back": 0.13034282606671543
+          },
+          "excessSeamGapM": 7.047314121155779e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        }
+      ],
+      "accepted": 0,
+      "firstValidMs": null,
+      "subsequent": 0,
+      "visualFPS": null,
+      "steps": [
+        {
+          "step": null,
+          "accepted": false,
+          "error": "Unqualified physical interval",
+          "elapsedMs": null,
+          "solveMs": 122539.799126,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 5.5264797442444724e-05,
+          "netResidualJ": [
+            -0.0012162017843278528,
+            -0.07667861398228748
+          ],
+          "substeps": 14,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.017878815165408395,
+              "bendingJ": 9.45763623128049e-05,
+              "kineticJ": 0.0005705769007791401,
+              "gravityJ": 0.15551685790089198,
+              "totalJ": 0.17406082632939232,
+              "peakExtension": 0.1430614902617735,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.33427178305222793,
+              "extensions": {
+                "ivory-front": 0.0565486141901792,
+                "ivory-back": 0.04572398444931891,
+                "ivory-strap-R": 0.1430614902617735,
+                "ivory-strap-L": 0.13670165839412252,
+                "ivory-binding-0": 0.045341230949705436,
+                "ivory-binding-1": 0.03361192668381485
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 393,
+              "forceEstimateN": 0.015270488430771669
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 3.0360639858180147,
+              "bendingJ": 0.0036520500482769237,
+              "kineticJ": 0.0020887252012379794,
+              "gravityJ": 0.3278441435528421,
+              "totalJ": 3.3696489046203713,
+              "peakExtension": 0.6229636918233068,
+              "peakPanel": "cloud-waist-left-back",
+              "peakShear": 1.015607549204519,
+              "extensions": {
+                "cloud-left-front": 0.3259392123441538,
+                "cloud-waist-left-front": 0.4275040707162081,
+                "cloud-turnback-left-front": 0.031867614216830153,
+                "cloud-left-back": 0.3394586550332255,
+                "cloud-waist-left-back": 0.6229636918233068,
+                "cloud-turnback-left-back": 0.12123899502865187,
+                "cloud-right-front": 0.3426332264072385,
+                "cloud-waist-right-front": 0.4261347389628354,
+                "cloud-turnback-right-front": 0.027628061004258964,
+                "cloud-right-back": 0.23170910678905599,
+                "cloud-waist-right-back": 0.4851796003932276,
+                "cloud-turnback-right-back": 0.12119594640157327
+              },
+              "excessSeamGapM": 2.4410436948760043e-06,
+              "skinNodes": 2993,
+              "forceEstimateN": 0.021312498856154504
+            }
+          ]
+        }
+      ]
+    },
+    "cachedSaved": {
+      "axes": {
+        "top": [
+          1,
+          0.5,
+          1
+        ],
+        "bottom": [
+          1,
+          1,
+          1
+        ]
+      },
+      "intervalS": 0.004166666666666667,
+      "initial": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "thickness": {
+        "body": {
+          "count": 0,
+          "maximumM": 0
+        },
+        "cloth": {
+          "count": 0,
+          "maximumM": 0
+        }
+      },
+      "initialReadings": [
+        {
+          "id": "tops",
+          "nodes": 4032,
+          "faces": 7672,
+          "massKg": 0.01334758007433269,
+          "membraneJ": 0.018789770529280592,
+          "bendingJ": 7.067727917380304e-05,
+          "kineticJ": 0,
+          "gravityJ": 0.15641658030526578,
+          "totalJ": 0.17527702811372017,
+          "peakExtension": 0.08411312829877482,
+          "peakPanel": "ivory-strap-R",
+          "peakShear": 0.3807058820905456,
+          "extensions": {
+            "ivory-front": 0.08070471133388435,
+            "ivory-back": 0.045932056038346714,
+            "ivory-strap-R": 0.08411312829877482,
+            "ivory-strap-L": 0.08082716537510048,
+            "ivory-binding-0": 0.045535008571733426,
+            "ivory-binding-1": 0.034050263525502666
+          },
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16703,
+          "faces": 33024,
+          "massKg": 0.04254471495199166,
+          "membraneJ": 3.1114615351301653,
+          "bendingJ": 0.002712863122609951,
+          "kineticJ": 0,
+          "gravityJ": 0.3321531406239209,
+          "totalJ": 3.4463275388766963,
+          "peakExtension": 0.3785702831133644,
+          "peakPanel": "cloud-waist-left-front",
+          "peakShear": 0.8376712073320368,
+          "extensions": {
+            "cloud-left-front": 0.18475096440932615,
+            "cloud-waist-left-front": 0.3785702831133644,
+            "cloud-turnback-left-front": 0.04964958268088937,
+            "cloud-left-back": 0.23401933581894618,
+            "cloud-waist-left-back": 0.29683220777451624,
+            "cloud-turnback-left-back": 0.12992168668876625,
+            "cloud-right-front": 0.1880549559997997,
+            "cloud-waist-right-front": 0.3772592772033927,
+            "cloud-turnback-right-front": 0.044663254404812225,
+            "cloud-right-back": 0.23252918555775692,
+            "cloud-waist-right-back": 0.2964847253787104,
+            "cloud-turnback-right-back": 0.13034282606671543
+          },
+          "excessSeamGapM": 7.047314121155779e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0
+        }
+      ],
+      "accepted": 8,
+      "firstValidMs": 10327.871689000001,
+      "subsequent": 7,
+      "visualFPS": null,
+      "steps": [
+        {
+          "step": 0,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 10327.871689000001,
+          "solveMs": 2656.1595070000003,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.00036476253052936114,
+            -0.18164003576695542
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.018436454335595397,
+              "bendingJ": 7.03521940567385e-05,
+              "kineticJ": 1.1163134391661914e-05,
+              "gravityJ": 0.15639429591914702,
+              "totalJ": 0.1749122655831908,
+              "peakExtension": 0.08396417084227714,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.37839569751977176,
+              "extensions": {
+                "ivory-front": 0.07938368899823467,
+                "ivory-back": 0.04618874154965491,
+                "ivory-strap-R": 0.08396417084227714,
+                "ivory-strap-L": 0.07993459032651362,
+                "ivory-binding-0": 0.04545187128709194,
+                "ivory-binding-1": 0.03403098936996729
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.929663053726283,
+              "bendingJ": 0.002905309615446469,
+              "kineticJ": 3.6220315781223567e-05,
+              "gravityJ": 0.33208291945037655,
+              "totalJ": 3.2646875031078872,
+              "peakExtension": 0.39881382210751326,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7951662261455491,
+              "extensions": {
+                "cloud-left-front": 0.17432898342283343,
+                "cloud-waist-left-front": 0.39881382210751326,
+                "cloud-turnback-left-front": 0.039117206051436426,
+                "cloud-left-back": 0.23101018167985576,
+                "cloud-waist-left-back": 0.3362027406145598,
+                "cloud-turnback-left-back": 0.11388345763532293,
+                "cloud-right-front": 0.17667976474130098,
+                "cloud-waist-right-front": 0.39731830071047325,
+                "cloud-turnback-right-front": 0.034636278569783796,
+                "cloud-right-back": 0.22963639856347595,
+                "cloud-waist-right-back": 0.33624278296596755,
+                "cloud-turnback-right-back": 0.11383800958422174
+              },
+              "excessSeamGapM": 1.2555873166262416e-08,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        },
+        {
+          "step": 1,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 2725.533781,
+          "solveMs": 2656.275979,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0005528588349954788,
+            -0.2503542338545226
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.017895485348413617,
+              "bendingJ": 6.975738470165508e-05,
+              "kineticJ": 4.4232598113281206e-05,
+              "gravityJ": 0.1563499314169668,
+              "totalJ": 0.17435940674819533,
+              "peakExtension": 0.08367450800438747,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3740150895766881,
+              "extensions": {
+                "ivory-front": 0.07704396012952008,
+                "ivory-back": 0.04658312203640591,
+                "ivory-strap-R": 0.08367450800438747,
+                "ivory-strap-L": 0.0789032129619589,
+                "ivory-binding-0": 0.04543733033323427,
+                "ivory-binding-1": 0.03399389258006935
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.6788631289538234,
+              "bendingJ": 0.003384602294594473,
+              "kineticJ": 0.00014274168345552622,
+              "gravityJ": 0.33194276163052466,
+              "totalJ": 3.0143332345623977,
+              "peakExtension": 0.4344209758196218,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.7833345545533998,
+              "extensions": {
+                "cloud-left-front": 0.1623276006463341,
+                "cloud-waist-left-front": 0.4344209758196218,
+                "cloud-turnback-left-front": 0.03423849115885291,
+                "cloud-left-back": 0.224849270005967,
+                "cloud-waist-left-back": 0.38503195697879633,
+                "cloud-turnback-left-back": 0.12942971876980303,
+                "cloud-right-front": 0.1639075776304446,
+                "cloud-waist-right-front": 0.43311408276981656,
+                "cloud-turnback-right-front": 0.029961547276650347,
+                "cloud-right-back": 0.2237849233297513,
+                "cloud-waist-right-back": 0.38518135017501587,
+                "cloud-turnback-right-back": 0.12886992629797556
+              },
+              "excessSeamGapM": 2.186962603420526e-06,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            }
+          ]
+        },
+        {
+          "step": 2,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 2695.0970930000003,
+          "solveMs": 2649.853181999999,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0006902596454251841,
+            -0.2735328588797552
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.017217906905689872,
+              "bendingJ": 6.896074766892333e-05,
+              "kineticJ": 9.85900515267956e-05,
+              "gravityJ": 0.15628368939788456,
+              "totalJ": 0.17366914710277015,
+              "peakExtension": 0.08324206586444594,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3679357310966552,
+              "extensions": {
+                "ivory-front": 0.0738746706098603,
+                "ivory-back": 0.04701376117053013,
+                "ivory-strap-R": 0.08324206586444594,
+                "ivory-strap-L": 0.07790460868637017,
+                "ivory-binding-0": 0.04554139520181555,
+                "ivory-binding-1": 0.033940912701476034
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.4045542703152845,
+              "bendingJ": 0.0041953071582492,
+              "kineticJ": 0.00031766674335990025,
+              "gravityJ": 0.331733031592761,
+              "totalJ": 2.740800275809655,
+              "peakExtension": 0.472981025440959,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8082254723958415,
+              "extensions": {
+                "cloud-left-front": 0.1503505263303131,
+                "cloud-waist-left-front": 0.472981025440959,
+                "cloud-turnback-left-front": 0.02903808926028706,
+                "cloud-left-back": 0.21487709167285973,
+                "cloud-waist-left-back": 0.4276625931881324,
+                "cloud-turnback-left-back": 0.15402535632788505,
+                "cloud-right-front": 0.15156626545567597,
+                "cloud-waist-right-front": 0.47197691361307537,
+                "cloud-turnback-right-front": 0.024882712358778036,
+                "cloud-right-back": 0.21422203527087258,
+                "cloud-waist-right-back": 0.42786140497743497,
+                "cloud-turnback-right-back": 0.15398376303098327
+              },
+              "excessSeamGapM": 4.582506871957754e-06,
+              "skinNodes": 17,
+              "forceEstimateN": 0.00013279454311539816
+            }
+          ]
+        },
+        {
+          "step": 3,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 3398.4224459999987,
+          "solveMs": 3350.492033999999,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0007786850035729209,
+            -0.27126408750939257
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.016453023792537092,
+              "bendingJ": 6.803474173599408e-05,
+              "kineticJ": 0.00017363297910577777,
+              "gravityJ": 0.15619577058581835,
+              "totalJ": 0.17289046209919723,
+              "peakExtension": 0.08265690903681167,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.36041104310289196,
+              "extensions": {
+                "ivory-front": 0.0700718365896893,
+                "ivory-back": 0.047400337404186255,
+                "ivory-strap-R": 0.08265690903681167,
+                "ivory-strap-L": 0.07697597875703632,
+                "ivory-binding-0": 0.04562156488934743,
+                "ivory-binding-1": 0.033878578711943996
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 2.1322286687260004,
+              "bendingJ": 0.005294971818850232,
+              "kineticJ": 0.0005577673119556371,
+              "gravityJ": 0.33145472331071957,
+              "totalJ": 2.469536131167526,
+              "peakExtension": 0.5084605265127846,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8305166089120053,
+              "extensions": {
+                "cloud-left-front": 0.1405996864908814,
+                "cloud-waist-left-front": 0.5084605265127846,
+                "cloud-turnback-left-front": 0.023141135186988127,
+                "cloud-left-back": 0.20098282526589806,
+                "cloud-waist-left-back": 0.460362742465356,
+                "cloud-turnback-left-back": 0.16042031275674873,
+                "cloud-right-front": 0.14045416619356654,
+                "cloud-waist-right-front": 0.5077701464921063,
+                "cloud-turnback-right-front": 0.01902109646206651,
+                "cloud-right-back": 0.20085833998209246,
+                "cloud-waist-right-back": 0.4606194853869747,
+                "cloud-turnback-right-back": 0.16110866250665135
+              },
+              "excessSeamGapM": 5.325482896369627e-06,
+              "skinNodes": 123,
+              "forceEstimateN": 0.003962029350492001
+            }
+          ]
+        },
+        {
+          "step": 4,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 3100.610826,
+          "solveMs": 3061.428581,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.000822632788439942,
+            -0.2505133944763309
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.0156456373403657,
+              "bendingJ": 6.704503821310898e-05,
+              "kineticJ": 0.0002687728121327325,
+              "gravityJ": 0.15608637412004575,
+              "totalJ": 0.1720678293107573,
+              "peakExtension": 0.08190821170535934,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.35431486498046494,
+              "extensions": {
+                "ivory-front": 0.06565905576563291,
+                "ivory-back": 0.04768555021549692,
+                "ivory-strap-R": 0.08190821170535934,
+                "ivory-strap-L": 0.07608992565593553,
+                "ivory-binding-0": 0.04566445612739867,
+                "ivory-binding-1": 0.0338056794399233
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 0,
+              "forceEstimateN": 0
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.88050841793003,
+              "bendingJ": 0.006546358683176628,
+              "kineticJ": 0.0008582071122923379,
+              "gravityJ": 0.3311096816012184,
+              "totalJ": 2.219022665326717,
+              "peakExtension": 0.5384905524026871,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.854256575473653,
+              "extensions": {
+                "cloud-left-front": 0.1314905633748107,
+                "cloud-waist-left-front": 0.5384905524026871,
+                "cloud-turnback-left-front": 0.021547672201241985,
+                "cloud-left-back": 0.1873073515058019,
+                "cloud-waist-left-back": 0.48471803115988377,
+                "cloud-turnback-left-back": 0.15962499441781453,
+                "cloud-right-front": 0.13072699952553024,
+                "cloud-waist-right-front": 0.5381263233808886,
+                "cloud-turnback-right-front": 0.013658806042410543,
+                "cloud-right-back": 0.18701975863749376,
+                "cloud-waist-right-back": 0.4850293184296719,
+                "cloud-turnback-right-back": 0.16095390509880403
+              },
+              "excessSeamGapM": 6.945824625996999e-06,
+              "skinNodes": 292,
+              "forceEstimateN": 0.012918877881848326
+            }
+          ]
+        },
+        {
+          "step": 5,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 3940.160541000001,
+          "solveMs": 3711.5223229999974,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.0006988923754135123,
+            -0.22000404733284373
+          ],
+          "substeps": 2,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.014963254117978326,
+              "bendingJ": 6.784800159948676e-05,
+              "kineticJ": 0.00038181761460279217,
+              "gravityJ": 0.15595601720116317,
+              "totalJ": 0.17136893693534377,
+              "peakExtension": 0.09527828751123724,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.34761054248089013,
+              "extensions": {
+                "ivory-front": 0.06083727310938092,
+                "ivory-back": 0.0478341764516339,
+                "ivory-strap-R": 0.09527828751123724,
+                "ivory-strap-L": 0.09044371691780806,
+                "ivory-binding-0": 0.04585874286314895,
+                "ivory-binding-1": 0.033725307146130756
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 28,
+              "forceEstimateN": 0.001651284599028709
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.6593295643198038,
+              "bendingJ": 0.007774426848917152,
+              "kineticJ": 0.0012149682329006572,
+              "gravityJ": 0.3306995788202453,
+              "totalJ": 1.9990185382218668,
+              "peakExtension": 0.5631124119809237,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8546348854309435,
+              "extensions": {
+                "cloud-left-front": 0.12233145159331182,
+                "cloud-waist-left-front": 0.5631124119809237,
+                "cloud-turnback-left-front": 0.0407199404730072,
+                "cloud-left-back": 0.17271168196472764,
+                "cloud-waist-left-back": 0.5024836568505462,
+                "cloud-turnback-left-back": 0.15472726335426912,
+                "cloud-right-front": 0.1252177379660382,
+                "cloud-waist-right-front": 0.5629148880877806,
+                "cloud-turnback-right-front": 0.032109212203481396,
+                "cloud-right-back": 0.17329400359519775,
+                "cloud-waist-right-back": 0.5028313423078257,
+                "cloud-turnback-right-back": 0.15590905560713786
+              },
+              "excessSeamGapM": 7.518026564595553e-06,
+              "skinNodes": 480,
+              "forceEstimateN": 0.021044296377884228
+            }
+          ]
+        },
+        {
+          "step": 6,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 10199.992243,
+          "solveMs": 10137.229479999998,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -0.00015593085673668017,
+            -0.18651177303360722
+          ],
+          "substeps": 4,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.014829316207739576,
+              "bendingJ": 7.542334677627004e-05,
+              "kineticJ": 0.0004944048110111637,
+              "gravityJ": 0.1558138617130801,
+              "totalJ": 0.1712130060786071,
+              "peakExtension": 0.12045053043975029,
+              "peakPanel": "ivory-strap-L",
+              "peakShear": 0.339100401139543,
+              "extensions": {
+                "ivory-front": 0.0553642487371111,
+                "ivory-back": 0.0475235467533901,
+                "ivory-strap-R": 0.11682956530521982,
+                "ivory-strap-L": 0.12045053043975029,
+                "ivory-binding-0": 0.045961999768259876,
+                "ivory-binding-1": 0.0336314806173732
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 120,
+              "forceEstimateN": 0.024644161203495378
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.4718118982462336,
+              "bendingJ": 0.008846028929632243,
+              "kineticJ": 0.001622391384373733,
+              "gravityJ": 0.33022640546989973,
+              "totalJ": 1.8125067240301393,
+              "peakExtension": 0.5830628183425584,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8343208061010357,
+              "extensions": {
+                "cloud-left-front": 0.11543328366126016,
+                "cloud-waist-left-front": 0.5830628183425584,
+                "cloud-turnback-left-front": 0.05564095612386066,
+                "cloud-left-back": 0.15712101670158907,
+                "cloud-waist-left-back": 0.5150755147035551,
+                "cloud-turnback-left-back": 0.14462901946552398,
+                "cloud-right-front": 0.11518338376198112,
+                "cloud-waist-right-front": 0.5829158465702804,
+                "cloud-turnback-right-front": 0.04872303031752678,
+                "cloud-right-back": 0.1593078154134353,
+                "cloud-waist-right-back": 0.515440097976279,
+                "cloud-turnback-right-back": 0.1459324408922551
+              },
+              "excessSeamGapM": 8.55424798857805e-06,
+              "skinNodes": 710,
+              "forceEstimateN": 0.031154027604473195
+            }
+          ]
+        },
+        {
+          "step": 7,
+          "accepted": true,
+          "error": null,
+          "elapsedMs": 12669.797235999999,
+          "solveMs": 12621.272047000006,
+          "audit": {
+            "body": 0,
+            "self": 0,
+            "between": 0,
+            "examples": {
+              "body": [],
+              "self": [],
+              "between": []
+            },
+            "degenerateSkin": 0
+          },
+          "unresolvedJ": 0,
+          "netResidualJ": [
+            -7.537619447509081e-05,
+            -0.15352826941580267
+          ],
+          "substeps": 9,
+          "readings": [
+            {
+              "id": "tops",
+              "nodes": 4032,
+              "faces": 7672,
+              "massKg": 0.01334758007433269,
+              "membraneJ": 0.014806831571696082,
+              "bendingJ": 8.468744711558339e-05,
+              "kineticJ": 0.0005834056228844335,
+              "gravityJ": 0.1556627052424359,
+              "totalJ": 0.171137629884132,
+              "peakExtension": 0.12919841161655787,
+              "peakPanel": "ivory-strap-R",
+              "peakShear": 0.3234939966156894,
+              "extensions": {
+                "ivory-front": 0.04902479219204037,
+                "ivory-back": 0.045935942165932,
+                "ivory-strap-R": 0.12919841161655787,
+                "ivory-strap-L": 0.12398178304252405,
+                "ivory-binding-0": 0.045479087835072596,
+                "ivory-binding-1": 0.033497165000011764
+              },
+              "excessSeamGapM": 0,
+              "skinNodes": 283,
+              "forceEstimateN": 0.06842657947515893
+            },
+            {
+              "id": "fittedLime",
+              "nodes": 16703,
+              "faces": 33024,
+              "massKg": 0.04254471495199166,
+              "membraneJ": 1.3175139477837783,
+              "bendingJ": 0.009697508439387563,
+              "kineticJ": 0.002074757663048976,
+              "gravityJ": 0.3296922630789455,
+              "totalJ": 1.65897847696516,
+              "peakExtension": 0.5992895339743238,
+              "peakPanel": "cloud-waist-left-front",
+              "peakShear": 0.8037956146993278,
+              "extensions": {
+                "cloud-left-front": 0.10513734508800066,
+                "cloud-waist-left-front": 0.5992895339743238,
+                "cloud-turnback-left-front": 0.06725991873616843,
+                "cloud-left-back": 0.14144436655139603,
+                "cloud-waist-left-back": 0.5227441255157017,
+                "cloud-turnback-left-back": 0.1300096415330314,
+                "cloud-right-front": 0.10130375206114972,
+                "cloud-waist-right-front": 0.5991158004236861,
+                "cloud-turnback-right-front": 0.060003169429352354,
+                "cloud-right-back": 0.1456674432234102,
+                "cloud-waist-right-back": 0.5230912881565886,
+                "cloud-turnback-right-back": 0.13171151638323164
+              },
+              "excessSeamGapM": 8.858041497677082e-06,
+              "skinNodes": 1117,
+              "forceEstimateN": 0.04407740012720079
+            }
+          ]
+        }
+      ]
+    },
+    "stationaryReuseCheck": {
+      "revision": "c3d40f7e32a071e34d56e7ae16cf49ce13f637bf",
+      "control": "same code with fresh interval hierarchy for partial stationary retries",
+      "matchedAcceptedSteps": 8,
+      "equalFields": [
+        "readings",
+        "accepted",
+        "audit",
+        "unresolvedJ",
+        "netResidualJ",
+        "substeps"
+      ],
+      "priorWallMs": [
+        11234.20789,
+        4109.086824,
+        3381.578797,
+        2697.909025000001,
+        2819.7397579999997,
+        2911.8782089999986,
+        15295.708413999997,
+        40516.553092999995
+      ],
+      "reusedWallMs": [
+        10327.871689000001,
+        2725.533781,
+        2695.0970930000003,
+        3398.4224459999987,
+        3100.610826,
+        3940.160541000001,
+        10199.992243,
+        12669.797235999999
+      ],
+      "timingScope": "Single local runs under varying contention, not a controlled speed estimate. Reference continued into a ninth accepted interval before the 190 s cap interrupted the tenth. Cached comparison stopped at eight by design."
+    }
+  },
+  "checks": {
+    "localTests": 89,
+    "passed": 72,
+    "skippedWithoutPack": 14,
+    "failed": 3,
+    "reproducedWithSharedParentEnergyCheckAndWithoutSimultaneousUpdate": [
+      "recorded narrow-face impact",
+      "stale refinement and plane overlap",
+      "0.5 mm stitched stack successive cuts"
+    ],
+    "workflowRuns": [],
+    "focusedPass": 20,
+    "focusedFail": 0
+  },
+  "nativeClockRevision": "4217c4b368a1774ac1ca5c495859ca0c5681f718",
+  "cacheRevision": "c3d40f7e32a071e34d56e7ae16cf49ce13f637bf",
+  "awakeClockControlMac": {
+    "inputRevision": "c2c437388e4511537c65e75143abb0bc581578e8",
+    "requestedIntervalS": 0.004166666666666667,
+    "actualInitialIntervalS": 0.03333333333333333,
+    "firstValidMs": null,
+    "accepted": 0,
+    "subsequent": 0,
+    "rejectedAfterMs": 177999.694541,
+    "unresolvedJ": 5.5216199829094537e-05,
+    "bodySelfBetween": [
+      0,
+      0,
+      0
+    ],
+    "visualFPS": null,
+    "preFixMotion": {
+      "inputRevision": "af7c2ba877ef9ce714e0076cdfa31b73bf9d5503",
+      "timeoutPerCaseSeconds": 90,
+      "accepted": {
+        "walk": 0,
+        "sit": 0,
+        "adjust": 0
+      },
+      "observation": "All timed out in first dressing update before the action began."
+    }
+  },
+  "enrollmentRevision": "e9ca20a89e2a77d07fa83abde5d4516d49bd8453",
+  "preloadClockControlMac": {
+    "inputRevision": "4217c4b368a1774ac1ca5c495859ca0c5681f718",
+    "requestedIntervalS": 0.004166666666666667,
+    "actualInitialIntervalS": 0.03333333333333333,
+    "initialBodySelfBetween": [
+      0,
+      0,
+      0
+    ],
+    "initialClearanceWitnesses": [
+      0,
+      0
+    ],
+    "firstValidMs": null,
+    "timeoutSeconds": 105,
+    "trials": 31,
+    "accepted": 0,
+    "notes": "Portrait preload had already advanced the previous look. Elapsed time was finite."
   }
 }
