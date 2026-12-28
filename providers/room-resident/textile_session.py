@@ -180,7 +180,8 @@ class Coordinator:
             value=dict(delta,previousBodyFrame=self.body_frame,geometry=False,checkpoint=True)
             text=wire(value).decode()
             r=self._candidate(text,self.seq+1,self.state_hash)
-            if (r.get("acceptedSeconds")!=value.get("dt",1/45) or not isinstance(r.get("localMaterial"),list)
+            expected_seconds=0 if value.get("localPhysical",{}).get("crossClock") is not None else value.get("dt",1/45)
+            if (r.get("acceptedSeconds")!=expected_seconds or not isinstance(r.get("localMaterial"),list)
                     or r.get("report",{}).get("accepted") is False or not r.get("report",{}).get("checked")
                     or r["report"].get("rejected")):
                 raise SessionUnavailable("Invalid local physical candidate")

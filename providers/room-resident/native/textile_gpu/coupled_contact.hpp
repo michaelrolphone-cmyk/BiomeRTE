@@ -7,6 +7,7 @@ struct CrossContact {
  const BoundaryJoin* joins; U joinCount;
  U* rankA,*rankB,*clock,*touched;
  bool positive,sameRoot,sameChart;
+ bool measure=false;
 };
 HD static bool includes(const U* feature,U count,U node){for(U i=0;i<count;i++)if(feature[i]==node)return true;return false;}
 HD static bool joined(CrossContact c,const U* ids,U split){
@@ -31,6 +32,7 @@ HD static double crossUV(const double* material,const double* weights){
  return x*x+y*y;
 }
 HD static U crossProjection(CrossContact c,const U* ids,U split){
+ if(c.measure&&c.a.report->reserved)return 0;
  if(joined(c,ids,split))return 0;
  Vec p[4],old[4],travel[4],normal{};double inv[4],w[4],toi=0,skin=c.a.radius+c.b.radius;
  for(U i=0;i<4;i++){
@@ -42,6 +44,7 @@ HD static U crossProjection(CrossContact c,const U* ids,U split){
    chart=material;
  }
  if(!swept(old,travel,split,0,0,skin,normal,w,toi,int(c.positive),chart))return 0;
+ if(c.measure&&toi<0)c.a.report->uncertain++;
  Vec d{},q{};double effective=0;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
  double target=skin,clearance=crossReference(c,ids,split);
@@ -54,6 +57,11 @@ HD static U crossProjection(CrossContact c,const U* ids,U split){
    ContactScene& owner=i<split?c.a:c.b;
    owner.p[ids[i]]+=d*(inv[i]*w[i]/effective);
    if(toi>=0)mask|=1u<<i;
+ }
+ if(c.measure&&toi>=0){
+   if(split==1)c.a.report->vertexFace++;else c.a.report->edgeEdge++;
+   c.a.report->maxCorrectionM=maxd(c.a.report->maxCorrectionM,depth);
+   c.a.report->normalImpulseNs+=depth/(effective*c.a.dt);
  }
  return mask;
 }
@@ -79,6 +87,17 @@ HD static void orderedCross(CrossContact c,bool edges){
  auto a=c.a,b=c.b;
  for(U i=0;i<a.n;i++)crossScan(c,b.triTree,b.triangles,b.triNodes,a.points[i],i,0,false);
  if(edges)for(U i=0;i<a.edges;i++){EdgeIds e=a.edge[i];crossScan(c,b.edgeTree,b.edgeBounds,b.edgeNodes,joinBounds(a.points[e.a],a.points[e.b]),e.a,e.b,true);}
+}
+
+HD static void crossClockAdvance(CrossContact c){
+ if(c.a.report->reserved)return;
+ auto pass=*c.a.report;
+ c.b.report->vertexFace+=pass.vertexFace;c.b.report->edgeEdge+=pass.edgeEdge;
+ c.b.report->uncertain+=pass.uncertain;c.b.report->normalImpulseNs+=pass.normalImpulseNs;
+ c.b.report->maxCorrectionM=maxd(c.b.report->maxCorrectionM,pass.maxCorrectionM);
+ c.b.report->reserved++;
+ *c.a.report={};
+ c.a.report->reserved=pass.maxCorrectionM<1e-8&&!pass.uncertain;
 }
 
 // The exact frozen cross-owner candidate traversal can also be layered.

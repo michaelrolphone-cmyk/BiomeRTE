@@ -2222,20 +2222,20 @@ async function mount(){
         if(hosted)s.execution.durableView=true;
         check();if(checking)await checking;
         if(changed||s!==owner){
-          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();return false;
+          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();return false;
         }
         // Snapshot and transmit before any synchronous first Room solve.
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
-      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
+      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,(localPhysical||remoteTextiles)&&s.silk?{driver:localPhysical?null:remoteTextiles,localDriver:localPhysical,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
-        room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();
+        room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();localPhysical?.invalidate();
         return false;
       }
     }catch(e){
-      remoteTextiles?.invalidate();if(changed||s!==owner)return false;
+      remoteTextiles?.invalidate();localPhysical?.invalidate();if(changed||s!==owner)return false;
       throw e;
     }
     metrics.materialMs=performance.now()-materialStart;

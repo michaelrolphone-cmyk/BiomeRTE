@@ -3,6 +3,7 @@
 // numerical host; the caller's independent endpoint callback is NOT
 // delegated or replaced. It still owns acceptance of the trial.
 import {textileSessionAsset} from './textile_remote_client.js';
+import {deviceOccupancy,encodeOccupancy} from './textile_occupancy.js';
 import {deviceSurfaceFor} from './textile_kinematic_surface.js';
 import {describeCollider,H} from './room_fabric.js';
 const vec=v=>v?.toArray?v.toArray():v,signed=v=>vec(v)?.map(x=>Object.is(x,-0)?'-0':x);
@@ -39,13 +40,13 @@ export function localPhysicalAsset(meshes,seams,options){
 }
 export function localPhysicalInput(meshes,shapes,handles,options,bodyFrame){
  if(options.reconstruct||options.globalPhysicalQuery)throw Error('Distinct undelegated contact metric');
- const s=skin(meshes,options),f=fine(meshes,options),colliders=shapes.map(describeCollider);
+ const s=skin(meshes,options),f=fine(meshes,options),colliders=shapes.map(shape=>{const d=deviceOccupancy(shape);return d?encodeOccupancy(d):describeCollider(shape);});
  if(colliders.some(x=>!x))throw Error('Nondeclarative local physical collider');
  const h=handles.map(({owner,goal,origin,forceEstimateN,slipM,strain,...rest})=>({...rest,...(goal?{goal:signed(goal)}:{}),...(origin?{origin:signed(origin)}:{})}));
  const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
  return {bodyFrame,...settings,shapes:colliders,handles:h,localPhysical:{version:1,
    skin:s?{p:physicalBytes(s.body.p.flatMap(vec)),prev:physicalBytes(s.body.prev.flatMap(vec)),order:{triangles:s.order.triangles,edges:s.order.edges}}:null,
-   physicalContactEachSweep:!!options.physicalContactEachSweep,compact:!!options.compactDeviceFineHistory,
+   crossClock:options.crossClock??null,physicalContactEachSweep:!!options.physicalContactEachSweep,compact:!!options.compactDeviceFineHistory,
    fine:f.map(d=>d?physicalBytes(d.initial):null)}};
 }
 
@@ -81,6 +82,28 @@ function localReport(receipt,meshes){
  }
  return r;
 }
+// The wardrobe world adapter shares these dictionaries with its actual
+// native article. Contact-only adoption must not replace their objects
+// or touch accepted velocity, shell strain, force estimates or clock.
+function adoptCrossClock(decoded){
+ for(const d of decoded){
+   const {mesh:m,row:r,prev,strain}=d,sh=constraints(m);
+   if(r.stepSeconds!==(m.stepSeconds??null)||prev.some((x,k)=>!Object.is(x,m.prev[Math.floor(k/3)].getComponent(k%3)))||
+       strain&&strain.some((x,k)=>!Object.is(x,sh.tris[Math.floor(k/3)].q[k%3]))||
+       !r.contacts||typeof r.contacts!=='object')throw Error('Contact-only candidate changed material memory or time');
+ }
+ for(const d of decoded)importContactOrder(d.mesh,constraints,d.row.contactOrder);
+ for(const {mesh:m,row:r,p} of decoded){
+   for(let i=0;i<m.p.length;i++)m.p[i].fromArray(p,3*i);
+   const contacts=m.contacts??={};
+   for(const k of Object.keys(contacts))delete contacts[k];
+   Object.assign(contacts,r.contacts);
+   if(m.contactNodes){
+     for(const k of Object.keys(m.contactNodes))delete m.contactNodes[k];
+     for(const [k,v] of Object.entries(r.contactNodes??{}))m.contactNodes[k]=new Set(v);
+   }
+ }
+}
 export class LocalPhysicalDriver {
  constructor(request,observe){this.request=request;this.observe=observe;this.counter=0;}
  invalidate(notify=true){
@@ -103,24 +126,24 @@ export class LocalPhysicalDriver {
      this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=JSON.stringify(s?.body.material);this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
      const result=await this.request(packet);
      if(this.session!==key)return null;
-     if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason});return null;}
+     if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
-        r.acceptedSeconds!==input.dt||r.report?.accepted===false||r.report?.rejected||!r.report?.checked)throw Error('Invalid colocated candidate');
+        r.acceptedSeconds!==(input.localPhysical.crossClock==null?input.dt:0)||r.report?.accepted===false||r.report?.rejected||!r.report?.checked)throw Error('Invalid colocated candidate');
      const prior=meshes.map(exportContactOrder),decoded=JSON.parse(new TextDecoder().decode(unbytes(c.stateBytes))),d=decodeTextileSession(meshes,decoded.meshes);
      const report=localReport(r,meshes);
      // Caller must run original validateEndpoint after provisional
      // numerical adoption and before requesting actual host acceptance.
      let adopted=false,settled=false;
      return {
-       adopt(){adopted=true;adoptTextileSession(d,handles,seams,r);return report;},
+       adopt(){adopted=true;if(input.localPhysical.crossClock!=null)adoptCrossClock(d);else adoptTextileSession(d,handles,seams,r);return report;},
        rollback(){if(adopted)for(const [i,m] of meshes.entries())importContactOrder(m,constraints,prior[i]);adopted=false;},
        finish:async accept=>{
          if(settled||this.session!==key)return false;settled=true;
          try{
            const ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept});
            if(ack.mode!=='local-physical-finished'||ack.session!==key||ack.accepted!==accept||accept&&(ack.seq!==r.seq||ack.stateHash!==r.stateHash))throw Error('Colocated endpoint commit unavailable');
-           if(accept){this.last=decoded.meshes;this.frame=r.bodyFrame;this.hash=r.stateHash;this.observe?.({mode:'local-device',numerical:r.localNumerical,seq:r.seq});}
+           if(accept){this.last=decoded.meshes;this.frame=r.bodyFrame;this.hash=r.stateHash;this.observe?.({mode:input.localPhysical.crossClock==null?'local-device':'local-device-cross-clock',numerical:r.localNumerical,seq:r.seq});}
            else if(initial)this.invalidate();
            return true;
          }catch(e){this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}

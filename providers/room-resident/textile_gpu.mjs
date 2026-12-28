@@ -175,7 +175,7 @@ export async function variationalDevice(env=process.env){
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
  if(![0,1,2].includes(device)||device!==2&&env.TEXTILE_GPU_POLICY!=='benchmark'&&!(device===1&&env.TEXTILE_GPU_POLICY==='qualified')||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
- const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,fineHistoryPacket}=await import('./web/textile_device_solver.js');
+ const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,coupledSeamPacket,fineHistoryPacket}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder,deferredContactTopology,initializeDeferredContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
@@ -591,6 +591,40 @@ export async function variationalDevice(env=process.env){
      }
    return true;
  }
+ function solveCrossClock(meshes,left,dt){
+   // The shared room/wardrobe correction owns no elapsed material time.
+   // Device coordinates are provisional and accepted only by the
+   // original caller's coupled writeback.
+   const shells=meshes.map(constraints),start=performance.now(),count=meshes.length,n=meshes.reduce((v,m)=>v+m.p.length,0);
+   if(disabled||left<=0||left>=count)return null;
+   try{
+     if(!alignCoupled(meshes,shells,dt,start))return null;
+     send(command(288,{n:count,f:left,dt}));send(coupledSeamPacket(meshes,[]));
+     const head=physicalHeader(64),word=i=>head.readUInt32LE(i*4),value=i=>head.readDoubleLE(32+i*8);
+     if(word(0)!==0x31434354||word(1)!==device||word(2)!==count||word(3)!==n||word(7)<1||word(7)>6)throw Error('Invalid cross-clock numerical identity');
+     const report={dt,vertexFace:word(4),edgeEdge:word(5),uncertain:word(6),passes:word(7),normalImpulseNs:value(0),maxCorrectionM:value(1),workBoundJ:value(2)};
+     if(![report.normalImpulseNs,report.maxCorrectionM,report.workBoundJ].every(x=>Number.isFinite(x)&&x>=0))throw Error('Invalid cross-clock numerical receipt');
+     const p=meshes.map(m=>{const data=receive(24*m.p.length),v=Float64Array.from({length:m.p.length*3},(_,i)=>data.readDoubleLE(i*8));if(!v.every(Number.isFinite))throw Error('Nonfinite cross-clock state');return v;});
+     const data=receive(4*(n*count+count*count)),contacts=[];let offset=0;
+     for(const [i,m] of meshes.entries()){
+       const rows=[];
+       for(const [j,other] of meshes.entries()){
+         if((i<left)===(j<left))continue;
+         const a=data.readUInt32LE(4*(n*count+i*count+j)),b=data.readUInt32LE(4*(n*count+j*count+i)),nodes=[];
+         if(a>1||b>1)throw Error('Invalid cross-clock contact identity');
+         for(let k=0;k<m.p.length;k++){const rank=data.readUInt32LE(4*(j*n+offset+k));if(rank!==0xffffffff){if(rank>=n*count)throw Error('Invalid cross-clock rank');nodes.push([k,rank]);}}
+         if(a||b){nodes.sort((a,b)=>a[1]-b[1]);rows.push({id:other.id,nodes:nodes.map(row=>row[0])});}
+       }
+       contacts.push(rows);offset+=m.p.length;
+     }
+     // No native checkpoint is committed for this correction until the
+     // actual caller's own transaction. Next numerical input aligns from
+     // the accepted owner state, not these provisional coordinates.
+     active.last=currentState();stats.nativeCrossClockCandidates=(stats.nativeCrossClockCandidates??0)+1;
+     return {report,p,contacts};
+   }catch(e){disable(e);return null;}
+   finally{stats.boundaryMs+=performance.now()-start;}
+ }
  function readCoupled(meshes,links,dt,passes,colliders,skins,track,hasFine,countTime){
    const count=meshes.length,n=meshes.reduce((v,m)=>v+m.p.length,0);
      const articles=meshes.map((m,i)=>readArticle(m,[],dt,passes,colliders[i].boxes,colliders[i].capsules,skins[i],countTime&&i===0,track,hasFine[i]));
@@ -704,5 +738,5 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
- return {solve,solveOuter,solveCoupledOuter,solveCoupled,settle,fallback,readFine,beginFrame,endFrame,stats};
+ return {solve,solveOuter,solveCoupledOuter,solveCoupled,solveCrossClock,settle,fallback,readFine,beginFrame,endFrame,stats};
 }

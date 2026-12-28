@@ -52,7 +52,7 @@ def fixture_args(cfg):
     fixture = cfg.get("fixture", "interval")
     need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin",
                      "coupled", "fine", "quilt", "rigid", "outer", "occupancy",
-                     "cut", "fresh-order"), "Unknown physical fixture")
+                     "cut", "fresh-order", "cross-clock"), "Unknown physical fixture")
     size = cfg.get("grid", 12)
     need(type(size) is int and size >= 2 and (fixture == "interval" or "grid" not in cfg),
          "Invalid grid for fixture")

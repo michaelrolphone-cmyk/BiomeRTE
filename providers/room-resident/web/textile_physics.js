@@ -1416,7 +1416,22 @@ export function sweptBounds(m,dt=0){
  }
  return box.expandByScalar(.5*m.material.thickness);
 }
-export function coupleSurfaces(room,rig,dt=H,commit){
+// The numerical operation is a contact-only projection between already
+// accepted clocks. It never integrates gravity or advances history/time.
+export function projectNativeCrossClock(meshes,left,dt){
+ const candidate=variationalDevice?.solveCrossClock?.(meshes,left,dt);
+ if(!candidate)return null;
+ for(const [i,m] of meshes.entries()){
+   for(let j=0;j<m.p.length;j++)m.p[j].fromArray(candidate.p[i],3*j);
+   for(const row of candidate.contacts[i]){
+     (m.contacts??={})[row.id]=true;
+     if(m.contactNodes)for(const n of row.nodes)(m.contactNodes[row.id]??=new Set()).add(n);
+   }
+ }
+ return {...candidate.report,checked:true,scope:'cross-clock-contact-only'};
+}
+export function coupleSurfaces(room,rig,dt=H,commit){return runPhysicalSync(coupleSurfacesSteps(room,rig,dt,commit));}
+export function* coupleSurfacesSteps(room,rig,dt=H,commit,localPhysicalCandidate){
  const a=room.map(m=>sweptBounds(m)),b=rig.map(m=>sweptBounds(m));
  const left=room.filter((_,i)=>b.some(x=>x.intersectsBox(a[i])));
  if(!left.length)return;
@@ -1435,9 +1450,25 @@ export function coupleSurfaces(room,rig,dt=H,commit){
    m.contacts??={};
    m.prev=m.p.map((_,i)=>sweepStart(m,i,V()));
  }
- let report;
+ let report,staged;
  try{
-   const trial={};
+   if(localPhysicalCandidate&&!variationalDevice){
+     staged=yield {kind:'local-physical-trial',promise:localPhysicalCandidate(meshes,[],[],[],{dt,crossClock:left.length})};
+     if(staged){
+       try{report=staged.adopt();}
+       catch(error){
+         for(const {m,p,history,contacts,nodes} of state){
+           for(let j=0;j<p.length;j++)m.p[j].copy(p[j]);
+           if(m.contacts){for(const k of Object.keys(m.contacts))delete m.contacts[k];Object.assign(m.contacts,contacts);}
+           if(m.contactNodes){for(const k of Object.keys(m.contactNodes))delete m.contactNodes[k];Object.assign(m.contactNodes,nodes);}
+         }
+         staged.rollback();yield {kind:'local-physical-trial',promise:staged.finish(false)};staged=null;
+       }
+     }
+   }
+   report??=projectNativeCrossClock(meshes,left.length,dt);
+   if(!report){
+ const trial={};
    for(let pass=0;pass<6;pass++){
      const r=softContacts(meshes,constraints,dt,undefined,trial,partition);
      if(!report)report=r;
@@ -1446,6 +1477,7 @@ export function coupleSurfaces(room,rig,dt=H,commit){
        report.maxCorrectionM=Math.max(report.maxCorrectionM,r.maxCorrectionM);
      }
      if(r.maxCorrectionM<1e-8&&!r.uncertain)break;
+   }
    }
  }finally{
    const delta=V();
@@ -1471,7 +1503,13 @@ export function coupleSurfaces(room,rig,dt=H,commit){
      }
      if(!contacts)m.contacts=undefined;
    }
+   if(staged){staged.rollback();yield {kind:'local-physical-trial',promise:staged.finish(false)};}
    return {accepted:false,reason:'Wardrobe writeback superseded',energyChangeJ:0,normalImpulseNs:0};
+ }
+ if(staged){
+   // At this point the actual owner has accepted both participants.
+   // Missing subordinate acknowledgement cannot replay this effect.
+   if(!(yield {kind:'local-physical-trial',promise:staged.finish(true)}))report.numericalCustody='owner-accepted; device acknowledgement unavailable';
  }
  return report;
 }

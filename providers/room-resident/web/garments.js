@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {relativeOccupancyStart,sampleOccupancy,limitOccupancy,occupancyParticleProjector} from './textile_occupancy.js';
 import {patternWear,selected} from './ivory-cloud.js';
 import {wardrobeSolver,authoredPiece,fitPiece,ringPattern,sewEdge,skinObstacle,projectSkin,FitGeometryError} from './wardrobe_textiles.js';
 import {PRESETS} from './textile_presets.js';
@@ -886,17 +887,23 @@ export function garmentControls(kit,sim){
             try{pattern.step({top:upper,bottom:lower},dt,state.execution?.cutOrigin);}
             catch(error){failed(error);}finally{finished();}
           }else{
-            textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
+            const config={identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
               material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
-              anchored:fit.bodyAnchoring!==false&&!m?.layer},dt,state);
+              anchored:fit.bodyAnchoring!==false&&!m?.layer};
+            if(compute&&textiles.localPhysicalCandidate)return textiles.stepAsync(config,dt,state,textiles.localPhysicalCandidate).then(()=>afterWardrobe()?afterCloth():undefined);
+            textiles.step(config,dt,state);
+            if(!afterWardrobe())return;
+            function afterWardrobe(){
             if(textiles.report?.rejected){
               measured=null;feedback=null;transit.clear();
               barrier?.(null,true,0);
-              return;
+              return false;
             }
             // Keep native readbacks (authored lengths, index and dimensions)
             // available to existing controls, without a second integration.
             if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
+            return true;
+            }
           }
         }
         return afterCloth();
@@ -1074,27 +1081,7 @@ export function garmentBarrier(sim){
   // Translate the start of the relative trajectory into this frame.
   // Use the closest overlapping section so a point near the elbow is
   // advanced once, even when several swept bounds overlap.
-  function relativeStart(from,to){
-    if(!moving)return false;
-    let best,score=Infinity;
-    for(const a of arms){
-      if(!a.active||from.x<a.x&&to.x<a.x||from.x>a.X&&to.x>a.X||
-          from.y<a.y&&to.y<a.y||from.y>a.Y&&to.y>a.Y||
-          from.z<a.z&&to.z<a.z||from.z>a.Z&&to.z>a.Z)continue;
-      // A broad swept box also includes cloth the arm is moving away
-      // from. Reject receding and tangential misses in the moving frame.
-      const x=from.x-a.cx,y=from.y-a.cy,z=from.z-a.cz;
-      const u=a.dx+from.x-to.x,v=a.dy+from.y-to.y,w=a.dz+from.z-to.z;
-      const approach=x*u+y*v+z*w;
-      if(approach<=0)continue;
-      const t=Math.min(1,approach/(u*u+v*v+w*w));
-      const d=(x-t*u)**2+(y-t*v)**2+(z-t*w)**2;
-      if(d<a.r2&&d<score){best=a;score=d}
-    }
-    if(!best)return false;
-    from.x+=best.dx;from.y+=best.dy;from.z+=best.dz;
-    return true;
-  }
+  const relativeStart=(from,to)=>relativeOccupancyStart(arms,moving,from,to);
   const raster=contactRasterizer();
   // Ordered skin topology is fixed on the enrolled rig. Repack changed
   // indices explicitly so editor mutations cannot reuse an obsolete grid.
@@ -1252,14 +1239,7 @@ export function garmentBarrier(sim){
     }
     valid=true;
   }
-  function sample(x,y,z){
-    const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
-    if(i<0||i>=nx-1||j<0||j>=ny-1||k<0||k>=nz-1)return 0;
-    const a=i+j*nx+k*slab,b=a+nx,c=a+slab,d=b+slab;
-    const u=x-i,v=y-j,w=z-k;
-    return (1-w)*((1-v)*((1-u)*field[a]+u*field[a+1])+v*((1-u)*field[b]+u*field[b+1]))+
-      w*((1-v)*((1-u)*field[c]+u*field[c+1])+v*((1-u)*field[d]+u*field[d+1]));
-  }
+  const sample=(x,y,z)=>sampleOccupancy(field,nx,ny,nz,slab,x,y,z);
   function resolve(item,transit,contactFit=false,dt=0){
     const g=item.o.geometry,ix=g.index.array,pos=g.attributes.position,ar=pos.array;
     let work=cache.get(item);
@@ -1565,7 +1545,6 @@ export function garmentBarrier(sim){
   // Apply the same posed-skin contact correction to actual material nodes
   // before rendering. A previous exterior node supplies the continuous
   // collision side; no position is attached to a body point.
-  const candidate=vec(),from=vec(),normal=vec(),original=vec(),intended=vec();
   solve.movingArms=()=>moving;
   // Actual immutable generation identity of the native sampled barrier.
   // The field is copied by the numerical encoder; no posed samples or
@@ -1576,34 +1555,7 @@ export function garmentBarrier(sim){
     arms:moving?arms.filter(a=>a.active).map(a=>[a.dx,a.dy,a.dz,a.cx,a.cy,a.cz,a.r2,a.x,a.y,a.z,a.X,a.Y,a.Z]):[]
   }:null;
 
-  solve.projectParticle=(p,i,delta,prior,relative=false,armsOnly=false)=>{
-    const s=scale*unit,depth=v=>sample(v.x*s+ox,v.y*s+oy,v.z*s+oz);
-    original.fromArray(p,i);candidate.copy(original).add(delta);intended.copy(candidate);from.fromArray(prior,i);normal.set(0,0,0);
-    let arm=false;
-    if(relative&&moving){
-      from.multiplyScalar(unit);candidate.multiplyScalar(unit);
-      arm=relativeStart(from,candidate);
-      if(armsOnly&&!arm)return null;
-      from.divideScalar(unit);candidate.copy(intended);
-    }
-    const entry=depth(from);
-    if(arm&&entry>=.24&&entry<1.5)candidate.copy(from);
-    else if(entry<.24&&from.distanceToSquared(candidate)>1e-6){
-      // Analytic occupancy sweep in the same grid as the mesh oracle.
-      solve.limit(from,candidate);
-    }
-    let touched=candidate.distanceToSquared(intended)>1e-8;
-    for(let j=0;j<16;j++){
-      const d=depth(candidate);if(d<=.20)break;
-      const x=candidate.x*s+ox,y=candidate.y*s+oy,z=candidate.z*s+oz,h=d>1?Math.min(d,3):.92;
-      normal.set(sample(x-h,y,z)-sample(x+h,y,z),sample(x,y-h,z)-sample(x,y+h,z),sample(x,y,z-h)-sample(x,y,z+h));
-      if(normal.lengthSq()<1e-8)break;
-      candidate.addScaledVector(normal.normalize(),Math.min(2,(d-.12)*1.05)/s);touched=true;
-    }
-    if(!touched)return null;
-    delta.copy(candidate.sub(original));
-    return normal.lengthSq()>.5?normal:null;
-  };
+  solve.projectParticle=occupancyParticleProjector(()=>({scale,unit,ox,oy,oz,moving}),relativeStart,sample,(a,b)=>solve.limit(a,b));
   // Initial assembly only. Interpolate the displacement of the posed
   // surface at each reference vertex. A spatial grid avoids an all-pairs
   // search. No correspondence or body attachment survives this operation.
@@ -1647,34 +1599,7 @@ export function garmentBarrier(sim){
   };
   // Reject a pointer target at first entry, before any drag, stick or
   // warp constraints get to pull the pattern through to the opposite side.
-  solve.limit=(from,to)=>{
-    const s=scale*unit;
-    if(!(s>0))return;
-    const n=Math.ceil(2*s*from.distanceTo(to));
-    if(!Number.isSafeInteger(n))throw new FitGeometryError('Skin sweep cannot resolve this displacement');
-    let first=1,last=n;
-    // Skin occupancy is identically zero outside this field. Clip long
-    // sweeps to its slabs, retaining the original sample lattice and its
-    // predecessor for first entry. A diverging trial must not scan metres
-    // of empty space before it reaches the posed body.
-    if(n>2*(nx+ny+nz)){
-      for(let axis=0;axis<3;axis++){
-        const offset=axis===0?ox:axis===1?oy:oz,extent=(axis===0?nx:axis===1?ny:nz)-1;
-        const p=from.getComponent(axis)*s+offset,d=(to.getComponent(axis)-from.getComponent(axis))*s;
-        if(!d){if(p<0||p>=extent)return;continue;}
-        const a=(-p/d)*n,b=((extent-p)/d)*n;
-        first=Math.max(first,Math.floor(Math.min(a,b))-1);
-        last=Math.min(last,Math.ceil(Math.max(a,b))+1);
-        if(first>last)return;
-      }
-    }
-    for(let i=first;i<=last;i++){
-      point.lerpVectors(from,to,i/n);
-      if(sample(point.x*s+ox,point.y*s+oy,point.z*s+oz)<=.38)continue;
-      to.lerpVectors(from,to,(i-1)/n);
-      break;
-    }
-  };
+  solve.limit=(from,to)=>limitOccupancy(scale,unit,nx,ny,nz,ox,oy,oz,sample,point,m=>new FitGeometryError(m),from,to);
   // Project a user's requested displacement along the exterior. The
   // incremental sweep uses the same occupancy field as the cloth collision
   // solver, so it cannot tunnel to the far side of a limb. Each inward

@@ -207,13 +207,16 @@ export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,t
    rows.push(intervalCommand(m,[],dt,passes,gravity,true,colliders[i].boxes,colliders[i].capsules,skins[i],null,track));
  }
  rows.push(intervalCommand(meshes[0],links,dt,passes,gravity,true,[],[],null,offsets));
+ rows.push(coupledSeamPacket(meshes,links));return concat(rows);
+}
+export function coupledSeamPacket(meshes,links){
  const adjacency=boundarySeamAdjacency(links),columns=[],seams=[];
  for(const a of meshes)for(const b of meshes){
    const joins=adjacency.get(a)?.get(b)??[];
    columns.push(+(a.id>b.id),joins.length,+!!(a.root&&a.root===b.root)+2*+(a.materialChart===b.materialChart));
    for(const [x,y] of joins)seams.push(x[0],x[1]??0,y[0],y[1]??0,x.length,y.length);
  }
- rows.push(words(columns),words(seams));return concat(rows);
+ return concat([words(columns),words(seams)]);
 }
 
 export function fineHistoryPacket(index,fine,mode,token=0,base=0,keep=[]){

@@ -188,6 +188,77 @@ struct CoupledWorker {
    if(failure)for(auto& p:pieces)p->pending=false;
    return rows;
  }
+ // Cross-clock projection has no gravity, membrane update, or history
+ // advancement. All six possible ordered passes stay device resident.
+ // Only the original scalar stopping condition is evaluated on device.
+ void crossClock(Header h){
+   const U count=U(pieces.size()),left=h.f;
+   require(!pending&&h.n==count&&left>0&&left<count&&h.dt>0&&isFinite(h.dt),"Invalid cross-clock partition");
+   prepareSeams();
+   ContactStats zero{};
+   Buffer<ContactStats> pass,total;pass.allocate(1);total.allocate(1);pass.upload(&zero);total.upload(&zero);
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
+#else
+   std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;
+#endif
+   for(auto& w:pieces){
+     w->p.copy(w->acceptedP);w->prev.copy(w->acceptedPrev);w->q.copy(w->acceptedQ);Control c{};w->ctl.upload(&c);
+     // The fresh material-order exchange precedes the device-only passes.
+     if(w->deferredFlags)w->refitContact(h.dt);
+   }
+#ifdef BIOME_METAL
+   MetalRuntime::Batch batch(metalRuntime(),true);
+#endif
+   CrossContact summary{pieces.front()->contactScene(h.dt),pieces.back()->contactScene(h.dt),nullptr,0,nullptr,nullptr,nullptr,nullptr,false,false,false,true};
+   summary.a.report=pass.data;summary.b.report=total.data;
+   for(U sweep=0;sweep<6;sweep++){
+     for(auto& w:pieces)w->refitContact(h.dt);
+     for(U i=0;i<count;i++)for(U j=0;j<count;j++){
+       if((i<left)==(j<left))continue;
+       size_t k=size_t(i)*count+j;
+       CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
+         seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],
+         ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
+         touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2),true};
+       c.a.report=pass.data;
+       // Exact serial order is required for the diagnostic impulse sum.
+#ifdef __CUDACC__
+       kCross<<<1,1,0,stream>>>(c,i<=j);
+#elif defined(BIOME_METAL)
+       metalRuntime().cross(c,i<=j);
+#else
+       orderedCross(c,i<=j);
+#endif
+     }
+#ifdef __CUDACC__
+     kCrossClockAdvance<<<1,1,0,stream>>>(summary);
+#elif defined(BIOME_METAL)
+     metalRuntime().crossClockAdvance(summary);
+#else
+     crossClockAdvance(summary);
+#endif
+   }
+#ifdef BIOME_METAL
+   batch.finish();
+#elif defined(__CUDACC__)
+   check(cudaGetLastError());check(cudaStreamSynchronize(stream));
+#endif
+   ContactStats receipt{};total.download(&receipt);
+   U head[]{0x31434354u,
+#ifdef __CUDACC__
+   2,
+#elif defined(BIOME_METAL)
+   1,
+#else
+   0,
+#endif
+   count,n};emit(head,4);emit(&receipt,1);
+   for(auto& w:pieces){std::vector<Vec> a(w->init.n);w->p.download(a.data());emit(a.data(),a.size());}
+   std::vector<U> rc(ranks.n),tc(touched.n);ranks.download(rc.data());touched.download(tc.data());emit(rc.data(),rc.size());emit(tc.data(),tc.size());fflush(stdout);
+   // Candidate lives in the real shared caller until its independent
+   // wardrobe and room writeback succeeds. No native time is advanced.
+ }
  void emitCandidate(const std::vector<Reply>& rows){
    for(U i=0;i<pieces.size();i++){pieces[i]->candidate(rows[i]);pieces[i]->emitConstraints();}
    std::vector<Attachment> a(shared.links.n);shared.links.download(a.data());

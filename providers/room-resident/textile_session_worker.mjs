@@ -4,7 +4,8 @@ import {createInterface} from 'node:readline';
 import {deflateSync,inflateSync} from 'node:zlib';
 const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
-import {stepCloth,textileReading,constraints,sweepStart,acceptedMaterialSubsteps,acceptedFineHistory} from './web/textile_physics.js';
+import {stepCloth,textileReading,constraints,sweepStart,projectNativeCrossClock,acceptedMaterialSubsteps,acceptedFineHistory} from './web/textile_physics.js';
+import {restoreOccupancy} from './web/textile_occupancy.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
 import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
 import {kinematicSurfaceProjector,bindOrientedClosedSkin} from './web/textile_kinematic_surface.js';
@@ -23,6 +24,7 @@ if(process.env.TEXTILE_GPU_PROTOCOL==='variational-v2'){
  if(accelerator)setContactCandidates(accelerator);
 }
 const hash=s=>createHash('sha256').update(s).digest('hex');
+const clone=x=>x&&typeof x==='object'?structuredClone(x):x;
 const stable=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const fail=m=>{throw Error(m);};
 const vector=x=>Array.isArray(x)&&x.length===3&&x.every(Number.isFinite);
@@ -39,8 +41,8 @@ function snapshot(meshes){
  return meshes.map(m=>({id:m.id,revision:m.revision,p:geom(m),prev:encode(m.prev.flatMap(v=>v.toArray())),
   outerStart:encode(m.p.flatMap((_,i)=>sweepStart(m,i,V()).toArray())),contactOrder:exportContactOrder(m),
   strain:m.relaxedStrain?encode(m.relaxedStrain):null,stepSeconds:m.stepSeconds??null,
-  refinement:m.refinement??null,refinementPhase:m.refinementPhase??null,tension:m.tension??null,
-  contacts:m.contacts??null,contactEstimate:m.contactEstimate??null,
+  refinement:m.refinement??null,refinementPhase:m.refinementPhase??null,tension:clone(m.tension??null),
+  contacts:clone(m.contacts??null),contactEstimate:clone(m.contactEstimate??null),
   contactNodes:m.contactNodes?Object.fromEntries(Object.entries(m.contactNodes).map(([k,v])=>[k,[...v]])):null}));
 }
 function restore(meshes,rows){
@@ -54,7 +56,7 @@ function restore(meshes,rows){
   else delete m.relaxedStrain;
   if(m.relaxedStrain){const sh=constraints(m);for(let j=0;j<sh.tris.length;j++)for(let k=0;k<3;k++)sh.tris[j].q[k]=m.relaxedStrain[j*3+k];}
   for(const k of ['stepSeconds','refinement','refinementPhase','tension','contacts','contactEstimate']){
-   if(r[k]===null)delete m[k];else m[k]=r[k];
+   if(r[k]===null)delete m[k];else m[k]=clone(r[k]);
   }
   if(r.contactNodes!==null)m.contactNodes=Object.fromEntries(Object.entries(r.contactNodes).map(([k,v])=>[k,new Set(v)]));else delete m.contactNodes;
   importContactOrder(m,constraints,r.contactOrder);
@@ -75,13 +77,13 @@ function validateAsset(a){
 }
 function shapes(v){
  if(!Array.isArray(v))fail('Complete shape set required');
- return v.map(o=>{const shape=restoreCollider(o);if(!shape)fail('Unsupported collider: use exact local solver');return shape;});
+ return v.map(o=>{const shape=localFine&&o.type==='occupancy'?restoreOccupancy(o):restoreCollider(o);if(!shape)fail('Unsupported collider: use exact local solver');return shape;});
 }
 const handles=v=>{
  if(!Array.isArray(v))fail('Complete handle set required');
  return v.map(h=>({...h,goal:toVec(h.goal),...(h.origin?{origin:toVec(h.origin)}:{})}));
 };
-let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null,primed,localFine,localSkin;
+let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,acceptedBytes,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null,primed,localFine,localSkin;
 function identity(q){
  if(q.protocol!==PROTOCOL||q.epoch!==epoch||q.kernel!==kernel||q.assetHash!==assetHash)fail('Session identity mismatch');
 }
@@ -174,9 +176,10 @@ function init(q){
    const seed=JSON.parse(seedInput);
    stepCloth(meshes,shapes(seed.shapes??[]),asset.seams,handles(seed.handles??[]),{dt:seed.dt??H});
   }
-  restore(meshes,saved.meshes);shapeState=saved.shapes;handleState=saved.handles;seq=c.seq;bodyFrame=c.bodyFrame;
+  restore(meshes,saved.meshes);restoreFine(saved);shapeState=saved.shapes;handleState=saved.handles;seq=c.seq;bodyFrame=c.bodyFrame;
  }else bodyFrame=q.bodyFrame;
- accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput,...(localFine?{fine:localFine.map(d=>d?encode(d.initial):null)}:{})};acceptedHash=hash(stable(accepted));
+ accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput,...(localFine?{fine:localFine.map(d=>d?encode(d.initial):null)}:{})};acceptedBytes=Buffer.from(stable(accepted));acceptedHash=hash(acceptedBytes);
+ if(q.checkpoint&&acceptedHash!==q.checkpoint.stateHash)fail('Restored exact checkpoint differs');
  return {kind:'ready',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,checkpoint:checkpoint()};
 }
 function restoreFine(saved){
@@ -256,9 +259,9 @@ function batchCommit(q){
  if(!batchPending||Object.entries(batchPending).some(([k,v])=>q[k]!==v))fail('Stale batch commit');
  const r={kind:'batch-committed',protocol:PROTOCOL,epoch,kernel,assetHash,...batchPending};batchPending=null;return r;
 }
-const checkpoint=()=>({protocol:PROTOCOL,kernel,assetHash,seq,bodyFrame,stateHash:acceptedHash,stateBytes:Buffer.from(stable(accepted)).toString('base64')});
+const checkpoint=()=>({protocol:PROTOCOL,kernel,assetHash,seq,bodyFrame,stateHash:acceptedHash,stateBytes:acceptedBytes.toString('base64')});
 function losslessDelta(state){
- const a=Buffer.from(stable(accepted)),b=Buffer.from(stable(state)),xor=Buffer.alloc(b.length);
+ const a=acceptedBytes,b=Buffer.from(stable(state)),xor=Buffer.alloc(b.length);
  for(let i=0;i<b.length;i++)xor[i]=b[i]^(a[i]??0);
  return {baseHash:acceptedHash,length:b.length,codec:'xor-deflate-v1',data:deflateSync(xor).toString('base64')};
 }
@@ -283,15 +286,22 @@ function proposal(q){
  if(dt<=0)fail('Invalid accepted timestep');
  const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]])),...localOptions(input)};
  const prior=localFine&&accelerator?{...accelerator.stats}:null;
- const t=performance.now(),report=stepCloth(meshes,s,asset.seams,h,options),computeMs=performance.now()-t;
+ const t=performance.now(),partition=input.localPhysical?.crossClock;
+ let report;
+ if(partition!=null){
+   if(!localFine||!Number.isSafeInteger(partition)||partition<=0||partition>=meshes.length||s.length||h.length||asset.seams.length||localFine.some(Boolean)||localSkin)fail('Invalid colocated cross-clock partition');
+   report=projectNativeCrossClock(meshes,partition,dt);
+   if(!report)fail('Complete native cross-clock correction unavailable');
+ }else report=stepCloth(meshes,s,asset.seams,h,options);
+ const computeMs=performance.now()-t;
  const numerical=prior?{scope:'worker-provisional-candidate',device:prior.device,protocol:prior.protocol,fallbackReasons:accelerator.stats.fallbackReasons,lastError:accelerator.stats.lastError,firstError:accelerator.stats.firstError,
-   ...Object.fromEntries(['attempts','metalFullIntervals','deviceIntervals','portableIntervals','fallbacks','faults','nativeOuterProposals','nativeOuterSweeps'].map(k=>[k,(accelerator.stats[k]??0)-(prior[k]??0)]))}:null;
+   ...Object.fromEntries(['attempts','metalFullIntervals','deviceIntervals','portableIntervals','fallbacks','faults','nativeOuterProposals','nativeOuterSweeps','nativeOuterRejected','nativeOuterOrderingFallbacks','metalShellIntervals','nativeCrossClockCandidates'].map(k=>[k,(accelerator.stats[k]??0)-(prior[k]??0)]))}:null;
 
  if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
  const material=localHistory(report);
  const state={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput,...(material?{fine:material.fine}:{})},stateHash=hash(stable(state));
  const receipt={kind:'candidate',protocol:PROTOCOL,epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
-  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,...(material?{localMaterial:material.components,localNumerical:numerical}:{}),stateDelta:losslessDelta(state),
+  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:partition!=null?0:dt,computeMs,report,...(material?{localMaterial:material.components,localNumerical:numerical}:{}),stateDelta:losslessDelta(state),
   sensory:meshes.map(m=>({reading:textileReading(m),contacts:Object.keys(m.contacts??{}),
    contactCounts:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,v.size]))})),
   handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain})),
@@ -303,7 +313,7 @@ function proposal(q){
 function commit(q){
  identity(q);
  if(!candidate||q.seq!==candidate.receipt.seq||q.inputHash!==candidate.receipt.inputHash||q.stateHash!==candidate.receipt.stateHash)fail('Stale commit');
- const r=candidate.receipt;accepted=candidate.state;restoreFine(accepted);acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
+ const r=candidate.receipt;accepted=candidate.state;restoreFine(accepted);acceptedBytes=Buffer.from(stable(accepted));if(hash(acceptedBytes)!==r.stateHash)fail("Committed checkpoint changed");acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
  return {kind:'committed',protocol:PROTOCOL,epoch,kernel,assetHash,seq,inputHash:r.inputHash,stateHash:acceptedHash,bodyFrame};
 }
 function view(q){

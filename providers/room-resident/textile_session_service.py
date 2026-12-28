@@ -15,7 +15,7 @@ class TextileSessions:
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
         self.session=None;self.key=None;self.placement=None;self.closed=False;self.batch_receipt=None
         self.physical=LocalPhysicalSessions(lambda asset,frame:self._placement().open_local_physical(asset,frame),
-                                            memory_bytes=lambda:self._placement().memory)
+                                            memory_bytes=lambda:self._placement().local_physical_memory())
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None

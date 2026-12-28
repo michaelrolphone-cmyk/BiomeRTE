@@ -378,6 +378,7 @@ __global__ void kCapsulePoints(CapsuleScene s){U i=blockIdx.x*blockDim.x+threadI
 __global__ void kCapsules(CapsuleScene s){projectKinematicCapsules(s);}
 __global__ void kSkin(SkinContactScene s){orderedSkin(s);}
 __global__ void kCross(CrossContact c,bool edges){orderedCross(c,edges);}
+__global__ void kCrossClockAdvance(CrossContact c){crossClockAdvance(c);}
 __global__ void kCountPairs(ContactScene c,ContactWorkspace w){
  U i=blockIdx.x*blockDim.x+threadIdx.x;
  if(i>=w.queries)return;
@@ -1743,7 +1744,8 @@ int main(){
       continue;
     }
     if(coupled){
-      if(h.op==287){NativeOuter outer(*coupled);outer.run(h);}
+      if(h.op==288)coupled->crossClock(h);
+      else if(h.op==287){NativeOuter outer(*coupled);outer.run(h);}
       else if(h.op==271)coupled->step(h);
       else if(h.op==272)coupled->reset(h);
       else if(h.op==3||h.op==4)coupled->commit(h.op==3);

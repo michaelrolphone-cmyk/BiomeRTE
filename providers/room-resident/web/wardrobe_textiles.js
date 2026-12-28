@@ -1,10 +1,11 @@
-import {bindDeviceOccupancy} from "./textile_occupancy.js";
+import {sampledSkinObstacle} from "./textile_occupancy.js";
 import {materialSample} from './textile_attachment_geometry.js';
 // Material adapters for the enrolled garment patterns. Keep the exact
 // particle count, sewing indices and dense render bindings. Metres are
 // used everywhere except when reading or writing the private rig buffers.
 import {Vector3,Box3,Matrix4,Triangle} from 'three';
-import {placementSeams,constraints,invalidate,stepCloth,sweepStart} from './textile_physics.js';
+import {placementSeams,constraints,invalidate,stepClothSteps,sweepStart} from './textile_physics.js';
+import {runPhysicalSync,runPhysicalAsync} from './textile_async.js';
 import {edgesOf,edge} from './textile_mesh.js';
 import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
@@ -1049,19 +1050,7 @@ export function buildGroup(id,p,weave,config){
 // Contact with skin is sampled in its original lattice. The native
 // occupancy sweep is an additional obstacle inside each shared iteration,
 // not a pose target. Fingers are analytic swept spheres against faces.
-export function skinObstacle(barrier){
- const p=new Float64Array(3),previous=new Float64Array(3),d=V();
- function project(q,old,relative=old!==q){
-   for(let j=0;j<3;j++){p[j]=q.getComponent(j)/unit;previous[j]=old.getComponent(j)/unit;}
-   d.set(0,0,0);
-   barrier.projectParticle(p,0,d,previous,relative);
-   if(!d.lengthSq())return false;
-   q.addScaledVector(d,unit);
-   return true;
- }
- const obstacle={id:"resident",project,projectTrial(q,old){return project(q,old,false);}};
- return bindDeviceOccupancy(obstacle,barrier);
-}
+export function skinObstacle(barrier){return sampledSkinObstacle(barrier,unit);}
 // A newly visible article, a change of pose or a resize can already
 // overlap the sampled support at the beginning of an interval. Advance the
 // occupied boundary once before adaptive retries. Repeating the entire
@@ -1431,7 +1420,9 @@ export function wardrobeSolver(sim,barrier){
        return true;
      },reset);
    },
-   step(config,dt,state){
+   step(config,dt,state){return runPhysicalSync(api.steps(config,dt,state));},
+   stepAsync(config,dt,state,localPhysicalCandidate){return runPhysicalAsync(api.steps(config,dt,state,localPhysicalCandidate));},
+   *steps(config,dt,state,localPhysicalCandidate){
      const current=poseStamp(state??{},state?.clock,true);
      reset=!!sweepBreak(stamp,current)||!!api.report?.rejected;
      stamp=current;
@@ -1542,7 +1533,7 @@ export function wardrobeSolver(sim,barrier){
        api.profile=profile;
        profile.placement=settlePlacement(meshes,skin,dt);
        try{
-         api.report=stepCloth(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true});
+         api.report=yield* stepClothSteps(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true,localPhysicalCandidate:api.trace?undefined:localPhysicalCandidate});
        }catch(error){
          if(!(error instanceof RangeError)||!error.detail||
             !['Nonfinite cloth state','Unresolved cloth energy'].includes(error.message))throw error;

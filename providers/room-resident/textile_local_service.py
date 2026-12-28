@@ -57,10 +57,14 @@ class LocalPhysicalSessions:
                         raise SessionUnavailable("Colocated accepted checkpoint differs")
                     result=self.session.propose_local(q["input"])
                     r=result["receipt"];proof=r.get("localNumerical") or {}
-                    full=proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("deviceIntervals")
+                    cross=q["input"].get("localPhysical",{}).get("crossClock") is not None
+                    full=proof.get("nativeCrossClockCandidates")==1 if cross else proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("deviceIntervals")
+                    if cross and (r.get("acceptedSeconds")!=0 or r.get("report",{}).get("scope")!="cross-clock-contact-only"):raise SessionUnavailable("Invalid contact-only numerical receipt")
                     if (proof.get("scope")!="worker-provisional-candidate" or proof.get("device") not in ("cuda","metal")
                             or not full or proof.get("fallbacks")!=0 or proof.get("faults")!=0):
-                        raise SessionUnavailable("Complete qualified device candidate unavailable; use exact local solver")
+                        self._close()
+                        return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
+                                "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
                     return {"mode":"local-physical-candidate","session":key,"receipt":r,"checkpoint":result["checkpoint"]}
                 if kind=="local-physical-finish":
@@ -109,5 +113,5 @@ def metal_opener(source,catalog,idle):
                 pids=release["pids"],timeout=release.get("transport_timeout_s"))
     p.gpu_idle=idle
     def open_asset(asset,frame):return p.open_local_physical(asset,frame)
-    open_asset.memory_bytes=p.memory
+    open_asset.memory_bytes=p.local_physical_memory()
     return open_asset

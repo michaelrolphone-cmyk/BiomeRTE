@@ -414,6 +414,7 @@ kernel void crossApplyKernel(constant CrossContact& c [[buffer(0)]],constant Cro
  for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=group.x)applyCross(c,w,w.levelOrder[i]);threadgroup_barrier(mem_flags::mem_device);}
  if(!lane)orderedCrossRanks(c,w);
 }
+kernel void crossClockAdvanceKernel(constant CrossContact& c [[buffer(0)]]){crossClockAdvance(c);}
 kernel void crossContactKernel(constant CrossContact& c [[buffer(0)]],constant U& edges [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedCross(c,bool(edges));}
 struct DrivenArguments {device Attachment* links;device const DrivenInput* rows;SampleTable samples;device DrivenWork* result;U n;Real from,to;};
 struct LinkPotentialArguments {device const Attachment* links;SampleTable samples;device Real* result;U n;};

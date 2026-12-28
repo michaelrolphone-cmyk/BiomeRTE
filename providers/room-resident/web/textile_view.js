@@ -2,7 +2,7 @@ import {localTextileOptions} from './textile_remote_client.js';
 import {immediate,resultOf} from './textile_async.js';
 import * as T from 'three';
 import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
-import {stepClothSteps,sweptBounds,coupleSurfaces} from './textile_physics.js';
+import {stepClothSteps,sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
 import {Workshop} from './textile_shop.js';
 import {V} from './textile_mesh.js';
 import {resolveMaterial} from './textile_presets.js';
@@ -108,17 +108,18 @@ export function sceneSolver(pose,shouldYield,transport){
    let report,body;
    // A solve with no coherent input sequence always stays here, including
    // non-adaptive clients. Do not reopen a per-frame network protocol.
-   if(transport&&!batchMeasured&&!singleInvalidated){transport.driver.invalidate();singleInvalidated=true;}
+   if(transport?.driver&&!batchMeasured&&!singleInvalidated){transport.driver.invalidate();singleInvalidated=true;}
    // Measure only active solver slices, excluding presentation/event loop
    // yields. Wall separately captures the actual frame duration.
-   const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield}),start=performance.now();
+   const localPhysicalCandidate=shouldYield&&transport?.localDriver?((...args)=>transport.localDriver.propose(...args,transport.owner)):undefined;
+   const steps=stepClothSteps(meshes,shapes,seams,handles,{...options,shouldYield,localPhysicalCandidate}),start=performance.now();
    let active=0,method='next',value;
    while(true){
      const t=performance.now(),r=steps[method](value);active+=performance.now()-t;
      if(r.done){report=r.value;break;}
      try{value=yield r.value;method='next';}catch(e){method='throw';value=e;}
    }
-   if(batchMeasured||!transport?.driver.policy)transport?.driver.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
+   if(batchMeasured||!transport?.driver?.policy)transport?.driver?.localSample?.(active,performance.now()-start,transport.owner,meshes,seams);
    body=pose?.textileSurfaces?.();
    if(body?.meshes.some(m=>m.rejection)){
      // The rig rolled back. Exchanging an impulse here would move the
@@ -130,7 +131,7 @@ export function sceneSolver(pose,shouldYield,transport){
      // when the wardrobe accepted its most recent trial.
      if(options?.sweepBreak)for(const m of body.meshes)
        m.worldStart?.forEach((p,i)=>p.copy(m.p[i]));
-     const r=coupleSurfaces(meshes,body.meshes,H,()=>body.commit());
+     const r=yield* coupleSurfacesSteps(meshes,body.meshes,H,()=>body.commit(),localPhysicalCandidate);
      if(r)report.rigContact=r;
    }
    return report;
@@ -138,7 +139,7 @@ export function sceneSolver(pose,shouldYield,transport){
  // A complete coherent plan has no future local feedback dependency.
  // Remote intervals share one guarded operation, never a WAN call per tick.
  solve.batch=function*(meshes,plan,seams,baseClock){
-   if(!transport||!shouldYield||plan.length<2||typeof transport.driver.proposeBatch!=='function')return null;
+   if(!transport||!shouldYield||plan.length<2||typeof transport.driver?.proposeBatch!=='function')return null;
    // A locally validated sewn endpoint or reconstruction cannot be
    // speculated across even when only a later row requires the callback.
    if(plan.some(row=>localTextileOptions(row.options)))return null;

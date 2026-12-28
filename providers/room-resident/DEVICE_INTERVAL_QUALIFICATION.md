@@ -588,3 +588,54 @@ qualified whole-host configuration only, not production auto
 selection; it does not yet cover the legacy wardrobe callback and
 room/wardrobe cross-clock outer interaction. No actual new CUDA test
 or active catalog change during scheduled sleep.
+
+### Actual sampled wardrobe and room/wardrobe cross-clock execution
+
+The original sampled skin lattice, moving arm sweep and particle
+projection now share one implementation between the enrolled renderer
+and the same-host worker. Only the exact measured occupancy bytes and
+arm sections are serialized; arbitrary callback code remains prohibited.
+The actual legacy wardrobe async body path and room sceneSolver both
+invoke the existing local candidate custody. The host's verified
+numerical allocation subtracts the device reservation; no arbitrary
+WAN transport deadline is used for colocated Metal work, but the
+existing primary-demand/resource watch still revokes it immediately.
+
+Actual neutral sampled arm fixture: M2 one rejected/one accepted,
+geometry error 5.05e-29 m, force 0.0109142059 N, no fault or fallback.
+Actual enrolled legacy Pink fixture: two full Metal intervals and
+original renderer acceptance, 230.63/55.71 s vs CPU 4.30/4.00 s.
+This older wardrobe geometry is *not* independently body-clear:
+raw body/self counts match exactly (1435/284,1389/323), body-thickness
+counts569/369 and maximum depth matches within 4.72e-11 m; cloth
+positive-witness counts differ (CPU535/544, Metal545/579), maxima
+match to about 1e-16 m. No claim of repaired legacy geometry or identical
+tiny witness distribution. Original physical callback/fallback retained.
+
+Cross-clock correction now uses the common native cross-owner contact
+law, exactly ordered VF/EE traversal and actual device-side early stop.
+It does NOT advance time, apply gravity, or change strain/elastic state.
+Only exact initial material-order metadata is exchanged; all six possible
+ordered physical passes run in one device batch, with no per-pass
+readback. The actual original CPU law's contact-only scalar receipt,
+touch ranks and independent two-owner rollback remain intact. Portable
+and M2 three neutral cases: bitwise position, previous position and
+history, exact positive contact counts 135VF+14EE and 365VF+858EE,
+identical impulse/max correction/energy, two passes, zero faults.
+Rejected writeback restores both physical participants. The existing
+renderer-owned two-phase local HTTP route now accepts cross-clock only
+with a separate truthful native receipt and elapsedSeconds=0, preserving
+the actual shared wardrobe tactile/contact dictionary identities. Actual
+sceneSolver room cut+wardrobe fixture: cross-clock 102VF+114EE with exact
+impulse and energy; full geometry difference 1.33e-23 m, actual accepted
+and rejected body writeback tested. One ordinary room interval requires
+original CPU fallback after native outer rejection; the next ordinary
+room interval and both cross-clock candidates complete on M2. No false
+claim of full device-resident room integration for that first trial.
+The underlying accepted-state delta now hashes immutable pinned bytes:
+mutable contact maps no longer corrupt checkpoint/delta bases, and
+restoration copies contact/material records, including dense history.
+49 Python tests (40 pass,9 platform skips),59 JS (51 pass,8 skips);
+reports local-browser-{occupancy,legacy-enrolled,room-cross}-metal and
+metal-cross-clock. CUDA diagnostic adds only exact pinned neutral
+cross-clock fixture; no waking the scheduled rental.

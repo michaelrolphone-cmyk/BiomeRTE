@@ -44,7 +44,7 @@ export async function runScene(makeSteps,present,now=()=>performance.now(),pause
  let next=steps.next();
  while(!next.done){
    try{
-     if(next.value?.kind==='textile-session'){
+     if(next.value?.kind==='textile-session'||next.value?.kind==='local-physical-trial'){
        // Remote candidate computation leaves the local physical journal
        // untouched. Keep observer/state polling responsive without publishing
        // a new eye/phone sample before this body/cloth frame is accepted.

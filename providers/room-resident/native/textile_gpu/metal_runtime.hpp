@@ -197,6 +197,7 @@ struct MetalRuntime {
    r.a=contact(r.a,enc);r.b=contact(r.b,enc);
    translate(r.joins,enc);translate(r.rankA,enc);translate(r.rankB,enc);translate(r.clock,enc);translate(r.touched,enc);
  },[&](id<MTLComputeCommandEncoder> enc){U row=edges;[enc setBytes:&row length:sizeof(row) atIndex:1];launch(enc,"crossContactKernel",1);});}
+ void crossClockAdvance(CrossContact c){numericalCommand(c,[&](CrossContact& r,id<MTLComputeCommandEncoder> enc){r.a=contact(r.a,enc);r.b=contact(r.b,enc);translate(r.joins,enc);translate(r.rankA,enc);translate(r.rankB,enc);translate(r.clock,enc);translate(r.touched,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"crossClockAdvanceKernel",1);});}
  void bindGate(id<MTLComputeCommandEncoder> enc){
    MetalGateArgs a{gate};translate(a.state,enc);[enc setBytes:&a length:sizeof(a) atIndex:7];
  }
