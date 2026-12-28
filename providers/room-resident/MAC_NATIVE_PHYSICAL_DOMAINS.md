@@ -70,3 +70,36 @@ velocity and history bitwise equal. Stale/future elapsed, wrong owner,
 and superseding accepted boundary rejected using actual HTTP route.
 This does not establish that a prior idle garment rejection was caused
 by elapsed, since idle does not carry such a field.
+
+## Actual operational independent-domain receipts
+Exact mixed side441c326b13082171f9ebc3b2754c63bbafde6f34,
+gold84990f5067dc514fd6a35c0c80ffa47d99f8078c, activated with a single
+resident-only reload preserving actual accepted persisted quilt, pose,
+outfit/fit, prior goal and paused state, Android/SenseNova/proxy service
+identity. No Metal or rental change. Actual owner local/LAN asset exact.
+
+First wardrobe accepted 1/240 s, 20,084 physical faces and 42,096 dense
+visual faces, 913,063,936 B peak native+peer RSS, cold setup3.445s,
+proposal1.700s, renderer commit8.118s. Second accepted 1/30 s required
+full 42,096 physical faces, actual adaptive fine binding removed;
+initial reason material-reference-topology,adaptive-fine-binding,
+80 attempts/708 sweeps, proposal178.272s, complete183.135s, setup3.065s,
+837,206,016 B peak. The geometry/refinement changed despite same
+outfit/fit: real adaptive transition, not proof of gratuitous same mesh
+initialization. No numerical fallback or fault in these accepted results.
+
+Actual persisted room quilt accepted through native portable path with
+no setup, warm renderer commit5.695s, proposal5.616s, 576 faces,
+148,111,360 B peak RSS, accepted1/45 s. Its original work-balance search
+included rejected inner proposal (0.04155J unresolved vs 4.78e−8J
+tolerance, 128 substeps/trials) and subsequent accepted interval
+13,056 sweeps/768 attempts. This is a genuine accepted physical update,
+not a claim that the entire room scene or user view updates every5.7s.
+Camera material freshness recorded a real accepted-material-interval,
+pending additional room work. No naturally occurring live cross-clock
+overlap was observed at receipt time; no artificial native action
+initiated. The separate actual Server fixture qualified cross-clock
+accept/reject/rollback with original same-domain physics. 
+
+Monotone owner exact side2c7f0ea3bff5e62a867a8db929ab0f6c3bc16c96 is
+qualified but not yet activated, pending next coordinated safe release.
