@@ -36,12 +36,18 @@ def measured(pid):
             k,v=line.split(":",1);values[k]=int(v.split()[0])*1024
     return values
 
-def run(cfg):
+def run(cfg,packet=None):
     # Diagnostic budgets describe the tiny fixed probe, not production limits.
     address,host,vram=(int(cfg[k]) for k in ("address_bytes","host_bytes","vram_bytes"))
     need(0<host<=address and 0<vram and address<=2**47,"Invalid qualification budget")
     marker=fence.marker_path(cfg["lease"]);cg=fence.cgroup_root(False);generation=fence.epoch(marker)
     path=Path(cfg["binary"]);fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    if packet is not None:
+        need(type(packet) is bytes and 0<len(packet)<=host//4 and hashlib.sha256(packet).hexdigest()==cfg["packet_sha256"],"Unverified neutral fixture")
+        import tempfile
+        input_file=tempfile.TemporaryFile();input_file.write(packet);input_file.seek(0)
+        output_file=tempfile.TemporaryFile()
+    else:input_file=output_file=None
     with os.fdopen(fd,"rb") as binary:
         need(stat.S_ISREG(os.fstat(fd).st_mode) and hashlib.sha256(binary.read()).hexdigest()==cfg["sha256"],"Fixed binary differs")
         baseline=gpu(cfg["uuid"]);need(baseline["driver"]==cfg["driver"] and baseline["util"]==0,"GPU busy or driver changed")
@@ -65,29 +71,48 @@ def run(cfg):
                 limits=fence.budget(before,after,fence.cpu_capacity(cg),cfg["primary_reserve_bytes"])
                 need(not limits["pressure"] and limits["cpu"]>0 and host+sum(x[1]["memory"] for x in active)<=limits["memory"],"Primary host headroom unavailable")
                 need(not any(x[1].get("gpu")==cfg["uuid"] for x in active),"Other auxiliary GPU reservation")
-                proc=subprocess.Popen(["/proc/self/fd/"+str(fd)],pass_fds=(fd,),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                proc=subprocess.Popen(["/proc/self/fd/"+str(fd)],pass_fds=(fd,),stdin=input_file if packet is not None else subprocess.PIPE,stdout=output_file if packet is not None else subprocess.PIPE,stderr=subprocess.PIPE,
                     start_new_session=True,preexec_fn=enter,env={"PATH":"/usr/bin:/bin","CUDA_VISIBLE_DEVICES":cfg["uuid"],"CUDA_CACHE_DISABLE":"1"})
                 own=fence.proc_state(proc.pid);need(own,"Cannot record exact process")
                 row=dict(pid=proc.pid,start=own["start"],memory=host,gpu=cfg["uuid"]);tmp=receipt.with_suffix(".tmp")
                 tmp.write_text(json.dumps(row));os.replace(tmp,receipt)
-                proc.stdin.write(b"G");proc.stdin.flush()
+                if packet is None:proc.stdin.write(b"G");proc.stdin.flush()
             # The fixed probe has only three tiny kernels. Check primary,
             # lease and resource accounting throughout context initialization.
-            start=time.monotonic();peak={};last_gpu=start
-            while valid() and proc.poll() is None and time.monotonic()-start<10:
-                if select.select([proc.stdout],[],[],.05)[0]:
+            start=time.monotonic();peak={};last_gpu=start;max_own=0;result=None
+            while valid() and proc.poll() is None:
+                if packet is not None:
+                    time.sleep(.05)
+                    if proc.poll() is not None:break
+                    need(time.monotonic()-start<cfg["fixture_deadline_seconds"],"Neutral fixture deadline")
+                elif time.monotonic()-start>=10:raise RuntimeError("Fixed sanity deadline")
+                if packet is None and select.select([proc.stdout],[],[],.05)[0]:
                     result=json.loads(proc.stdout.readline());break
                 now,active,current=fence.portable_sample(cg,marker)
-                own=fence.proc_state(proc.pid);need(own and own["start"]==row["start"] and own["rss"]<=host,"Host RSS exceeded")
+                own=fence.proc_state(proc.pid)
+                if own is None and proc.poll() is not None and packet is not None:break
+                need(own and own["start"]==row["start"] and own["rss"]<=host,"Host RSS exceeded")
+                try:
+                    obs=measured(proc.pid)
+                    for key,value in obs.items():peak[key]=max(value,peak.get(key,0))
+                    need(peak.get("VmHWM",0)<=host and peak.get("VmPeak",0)<=address,"Physical/virtual budget exceeded")
+                except FileNotFoundError:
+                    if proc.poll() is None:raise
                 need(not any(current.get(k,0)>events.get(k,0) for k in ("high","max","oom","oom_kill")),"Primary memory pressure")
                 if time.monotonic()-last_gpu>=.25:
                     observed=gpu(cfg["uuid"]);last_gpu=time.monotonic()
                     need(set(observed["apps"])<=set(primary)|{proc.pid} and set(primary)<=set(observed["apps"]),"Unexpected GPU process")
                     for pid,old in primary.items():
                         state=fence.proc_state(pid);need(state and state["start"]==old["start"] and observed["apps"][pid]==old["bytes"],"Primary allocation changed")
-                    need(observed["apps"].get(proc.pid,0)<=vram and observed["free"]>=cfg["primary_gpu_reserve_bytes"],"GPU reserve exhausted")
-            else:raise RuntimeError("Probe fenced or failed before result")
-            need(valid() and result["exact"] is True,"Probe identity or numerical result failed")
+                    max_own=max(max_own,observed["apps"].get(proc.pid,0))
+                    need(max_own<=vram and observed["free"]>=cfg["primary_gpu_reserve_bytes"],"GPU reserve exhausted")
+            if packet is not None:
+                need(valid() and proc.poll()==0,"Neutral device fixture fenced or failed")
+                output_file.seek(0,2);need(output_file.tell()<=host//4,"Neutral fixture output exceeds reservation")
+                output_file.seek(0);raw=output_file.read()
+                current=gpu(cfg["uuid"]);need(current["driver"]==cfg["driver"] and current["apps"]==baseline["apps"],"Primary GPU state changed")
+                return dict(host=peak,own_vram_bytes=max_own,primary_vram_bytes=sum(x["bytes"] for x in primary.values()),free_before=baseline["free"],free_after=current["free"],elapsed_s=time.monotonic()-start),raw
+            need(valid() and result and result["exact"] is True,"Probe identity or numerical result failed")
             current=gpu(cfg["uuid"]);need(current["driver"]==cfg["driver"],"Driver changed")
             need(set(current["apps"])==set(primary)|{proc.pid},"Unexpected GPU process")
             for pid,old in primary.items():
@@ -103,6 +128,8 @@ def run(cfg):
                 elif proc.poll() is None:proc.kill()
                 proc.wait(timeout=5)
             receipt.unlink(missing_ok=True)
+            if input_file:input_file.close()
+            if output_file:output_file.close()
 
 if __name__=="__main__":
     try:print(json.dumps(run(json.loads(sys.stdin.readline()))))
