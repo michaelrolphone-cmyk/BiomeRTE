@@ -70,6 +70,8 @@ def fixture_args(cfg):
 def run(cfg):
     root = Path(__file__).resolve().parents[1]
     fixture, size, case, args = fixture_args(cfg)
+    profile=cfg.get("profile",False)
+    need(type(profile) is bool and (not profile or fixture=="enrolled-packet"),"Profiling is only a fixed actual enrolled case")
     name = "benchmarks/device-" + fixture + ".mjs"
     entry = root / name
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
@@ -100,7 +102,7 @@ def run(cfg):
     receipt = marker / ("portable-" + key + ".json")
     child = CudaChild(dict(gpu_uuid=cfg["uuid"], sha256=cfg["sha256"],
                            host_reserve_bytes=cfg["host_bytes"], buffer_bytes=cfg["buffer_bytes"],
-                           protocol=SOLVER_PROTOCOL), marker, cfg["operation"])
+                           protocol=SOLVER_PROTOCOL,profile=profile), marker, cfg["operation"])
     proc = row = None
     peak = dict(util=0, vram=0, node_rss=0, cuda_rss=0, cuda_vm=0, samples=0)
     def live():
@@ -122,7 +124,7 @@ def run(cfg):
              and extra + sum(x[1]["memory"] for x in active) <= limits["memory"],
              "Primary CPU or RAM pressure")
         return after, active
-    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as native_errors:
         try:
             with fence.lock(marker / "admission.lock"):
                 live()
@@ -134,9 +136,10 @@ def run(cfg):
                 observe(cfg, primary)
                 live()
                 env, fds = child.start(lambda: enter(cfg["address_bytes"], cfg["pids"]),
-                                       root, installation=root)
+                                       root, installation=root,diagnostic_stderr=native_errors)
                 env.update(TEXTILE_GPU_POLICY="benchmark", PATH="/usr/bin:/bin", UV_THREADPOOL_SIZE="1")
                 if fixture in ("colocated-native","enrolled-packet"):env["TEXTILE_PHYSICAL_LOCAL"]="1"
+                if profile:env["TEXTILE_GPU_PROFILE"]="1"
                 proc = subprocess.Popen([str(NODE), "--permission", "--allow-fs-read=" + str(root),
                                          "--v8-pool-size=1", str(entry), *args], cwd=root, env=env,
                                         preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),
@@ -188,6 +191,13 @@ def run(cfg):
             result = json.loads(output.read(cfg["node_bytes"] // 4))
             elapsed = time.monotonic() - launched
             sample_device()
+        except Exception as exc:
+            def tail(file):
+                file.seek(0,os.SEEK_END);n=file.tell();file.seek(max(0,n-4096))
+                return file.read(4096).decode(errors="replace").strip()
+            native_status=child.proc.poll() if child.proc is not None else None
+            node_status=proc.poll() if proc is not None else None
+            raise RuntimeError(f"{exc}; CUDA exit={native_status}; Node exit={node_status}; peak={json.dumps(peak,sort_keys=True)}; CUDA native diagnostic: {tail(native_errors)}; Node diagnostic: {tail(errors)}; Node output tail: {tail(output)}") from exc
         finally:
             try:
                 if proc is not None:

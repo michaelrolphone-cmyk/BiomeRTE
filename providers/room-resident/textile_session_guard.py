@@ -175,7 +175,7 @@ class CudaChild:
         key=hashlib.sha256((operation+"/cuda").encode()).hexdigest()
         self.receipt=marker/("portable-"+key+".json")
 
-    def start(self,enter,root,*,installation=None):
+    def start(self,enter,root,*,installation=None,diagnostic_stderr=None):
         # Resolve only beneath the separate trusted installation. Hash the
         # very descriptor passed to exec, preventing a path swap after check.
         spec=self.spec
@@ -191,10 +191,11 @@ class CudaChild:
             for block in iter(lambda:f.read(1<<20),b""):digest.update(block)
             check(digest.hexdigest()==spec["sha256"],"Installed CUDA helper differs")
             self.proc=subprocess.Popen(["/proc/self/fd/"+str(fd)],pass_fds=(fd,),cwd=root,
-                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=diagnostic_stderr if diagnostic_stderr is not None else subprocess.DEVNULL,
                 start_new_session=True,preexec_fn=enter,bufsize=0,
                 env={"PATH":"/usr/bin:/bin","CUDA_VISIBLE_DEVICES":spec["gpu_uuid"],
-                     "CUDA_CACHE_DISABLE":"1","TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"])})
+                     "CUDA_CACHE_DISABLE":"1","TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"]),
+                     **({"TEXTILE_GPU_PROFILE":"1"} if spec.get("profile") is True else {})})
         state=fence.proc_state(self.proc.pid)
         check(state is not None,"Cannot fence CUDA helper")
         self.row=dict(pid=self.proc.pid,start=state["start"],memory=spec.get("host_reserve_bytes",spec["buffer_bytes"]),gpu=spec["gpu_uuid"])
