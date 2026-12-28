@@ -1,8 +1,7 @@
 // Explicit, reversible two-article selection. No catalogue, stored fit or
 // enrolled asset is rewritten. A replacement is prepared off the render
 // buffers and published only after an accepted coupled interval.
-import {BufferGeometry,BufferAttribute,Color,Vector3} from 'three';
-import {mountSolvedGeometry} from './solved_geometry.js';
+import {BufferGeometry,BufferAttribute,Color,Vector3,Mesh} from 'three';
 import {prepareAssembly} from './textile_shell.js';
 import {ivoryPattern} from './ivory-pattern.js';
 import {cloudShorts} from './cloud-shorts-pattern.js';
@@ -11,12 +10,13 @@ import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
 import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
-import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_contact.js';
+import {kinematicSurfaceContacts,softContacts,projectCapsules,exportContactOrder,importContactOrder} from './textile_contact.js';
 import {runPhysicalSync,runPhysicalAsync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact} from './wardrobe_textiles.js';
-import {transferRepresentation,updateAcceptedDense,protectContacts,useFull,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
+import {checkpointMesh,installCheckpointMesh,encodePhysicalValue,equalPhysicalValue} from './host_checkpoint.js';
+import {transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
 export const outfitKey='Custom~Ivory~CloudSweaterShorts';
@@ -73,49 +73,18 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
     return {audit,body,cloth,depth,valid:!audit.body&&!audit.self&&!audit.between&&!body.length&&!cloth.length};
   };
   const origin=copy(),before=check();
-  let reference=before,baseline=origin,contactPasses=0;
-  // Solve only an unadvanced rest loft. A true surface crossing, a
-  // self-intersection, or a saved dynamical state cannot use this path.
-  // The minimum mass-norm normal correction keeps the original flat
-  // charts, stitch addresses, cut, inverse masses and thickness intact.
-  const clean=r=>!r.audit.body&&!r.audit.self&&!r.audit.between&&!r.cloth.length;
-  const within=()=>before.valid||m.p.every((p,i)=>p.distanceTo(origin[i])<=radius);
-  if(!before.valid&&clean(before)&&!m.stepSeconds&&m.p.every((q,i)=>q.equals(m.prev[i]))){
-    for(;contactPasses<iterations&&!reference.valid;){
-      for(const w of reference.body){
-        const left=w.a===m,idx=left?w.aIds:w.bIds,offset=left?0:w.aIds.length;
-        if((left?w.b:w.a)!==skin)continue;
-        let denom=0,scale=1;
-        for(const [k,i] of idx.entries()){
-          denom+=shell.inv[i]*w.weights[offset+k]**2;
-          scale=Math.max(scale,m.p[i].length());
-        }
-        if(!(denom>0))continue;
-        // Round away from the excluded surface. The independent
-        // postcondition below still requires exactly zero violations.
-        const distance=(w.depth+32*Number.EPSILON*scale)/denom;
-        for(const [k,i] of idx.entries())
-          m.p[i].addScaledVector(w.normal,shell.inv[i]*w.weights[offset+k]*distance);
-      }
-      if(!within())break;
-      set(m.p);
-      const trial=check();
-      if(!clean(trial)||!(trial.depth<reference.depth))break;
-      reference=trial;baseline=copy();contactPasses++;
-    }
-    set(reference.valid?baseline:origin);
-  }
-  if(!reference.valid){reference=before;const error=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));error.contactWitnesses=[...reference.body,...reference.cloth];throw error;}
+  const reference=before,baseline=origin;
+  if(!reference.valid){const error=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));error.contactWitnesses=[...reference.body,...reference.cloth];throw error;}
   // Relax actual rest energy, but never accept an unqualified relaxed
   // overlap. The raw cut remains a valid fallback initial loft.
   const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
   let fraction=1,final=check();
-  while((!final.valid||!within())&&fraction>Number.EPSILON){
+  while(!final.valid&&fraction>Number.EPSILON){
     fraction*=.5;set(baseline.map((q,i)=>q.clone().lerp(relaxed[i],fraction)));final=check();
   }
-  if(!final.valid||!within()){fraction=0;set(baseline);final=reference;}
+  if(!final.valid){fraction=0;set(baseline);final=reference;}
   const energy=shellEnergy(shell,1);
-  return {...placement,after:energy.membraneJ+energy.bendingJ,relaxationFraction:fraction,contactPasses,
+  return {...placement,after:energy.membraneJ+energy.bendingJ,relaxationFraction:fraction,contactPasses:0,
     initialCrossings:before.audit.body+before.audit.self+before.audit.between,initialThicknessWitnesses:before.body.length+before.cloth.length,
     maxDressingCorrectionM:Math.max(...m.p.map((q,i)=>q.distanceTo(origin[i])))};
 }
@@ -151,30 +120,26 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const referenceShell=constraints(original),referencePlacement=prepareClearAssembly(original,referenceShell,skin,2*original.material.thickness,36);
     let m=original,dense=original,binding,shell=referenceShell,placement=referencePlacement;
     const extra=new Map(),attempts=[];
-    // A resolution decision must not dress the same body twice. Freeze
-    // the qualified dense loft and derive the reduced chart, including
-    // its residual frame and previous positions, from that exact state.
+    // Only a fresh unadvanced garment may be relaxed on a different chart.
+    // Never use this initial dressing path to recut an accepted live state.
     if(sim.wardrobeTextiles?.adaptiveResolution!==false){
       let previous=Infinity;
       for(;;){
-        let trial;
+        let candidate,trial;
         try{
-          const reduced=transferRepresentation(draft,original,.5,extra);
-          if(!reduced)break;
-          trial=reduced.binding;
-          // Check the physical and reconstructed layers independently.
-          // Never relax the reduced surface away from the source loft.
-          const dt=1/240,triangles=surfaceTriangles(skin);
-          for(const layer of [reduced.m,trial.dense]){
-            const q=auditOutfit([layer],layer.links,triangles);
-            const rows=[...kinematicSurfaceContacts([layer],constraints,skin,dt,{collectOnly:true}).witnesses,
-              ...softContacts([layer],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
-            if(q.body||q.self||q.between||rows.length){
-              const error=new RangeError(layer===reduced.m?'Reduced initial clearance':'Dense initial clearance');
-              error.contactWitnesses=rows;throw error;
-            }
-          }
-          trial.strainSites(true);m=reduced.m;binding=trial;shell=constraints(m);break;
+          const reduced=reduceDraft(draft,material,.5,extra);
+          candidate=assemblePattern(reduced.draft,id,material);
+          if(candidate.faces.length>=original.faces.length)break;
+          trial=denseBinding(draft,reduced,candidate,material);
+          const c=constraints(candidate),proposal=prepareClearAssembly(candidate,c,skin,2*candidate.material.thickness,36);
+          trial.update();const d=trial.dense,dt=1/240;
+          const q=auditOutfit([d],d.links,surfaceTriangles(skin));
+          const rows=[...kinematicSurfaceContacts([d],constraints,skin,dt,{collectOnly:true}).witnesses,
+            ...softContacts([d],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
+          if(q.body||q.self||q.between||rows.length){const error=new RangeError('Dense initial clearance');error.contactWitnesses=rows;throw error;}
+          m=candidate;dense=assemblePattern(draft,id,material);
+          for(let i=0;i<dense.p.length;i++){dense.p[i].copy(d.p[i]);dense.prev[i].copy(d.prev[i]);}
+          trial.strainSites(true);binding=trial;shell=c;placement=proposal;break;
         }catch(error){
           const rows=error.contactWitnesses??[],added=trial?.protect(rows,extra)??0;
           attempts.push({reason:error.message,witnesses:rows.length,added});
@@ -248,15 +213,25 @@ export function displayPattern(article){
       group.p[3*i]=p.x/unit;group.p[3*i+1]=p.y/unit;group.p[3*i+2]=p.z/unit;
     }
     pos.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;geo.computeVertexNormals();
-    if(originalState){item.o.boundingSphere=item.o.boundingBox=null;return;}
+    if(originalState)return;
     const o=item.o;
-    originalState={unmount:mountSolvedGeometry(o,geo),material:o.material,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
-    o.material=mat;Object.assign(item,{labels,source,freeWorld:group.p,sewn:{m,regions}});
+    // The solver already produces posed rig-local vertices. A replacement
+    // SkinnedMesh would skin those vertices again and require nonexistent
+    // skinIndex/skinWeight attributes. Render the actual accepted cloth as
+    // an ordinary Mesh in the same native frame; restore the enrolled
+    // source object before the next body update.
+    const view=new Mesh(geo,mat);view.name=o.name;view.position.copy(o.position);
+    view.quaternion.copy(o.quaternion);view.scale.copy(o.scale);view.matrix.copy(o.matrix);
+    view.matrixAutoUpdate=o.matrixAutoUpdate;view.layers.mask=o.layers.mask;
+    view.castShadow=o.castShadow;view.receiveShadow=o.receiveShadow;view.renderOrder=o.renderOrder;
+    view.userData={...o.userData};view.visible=o.visible;o.parent.add(view);
+    originalState={o,visible:o.visible,view,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
+    o.visible=false;Object.assign(item,{o:view,labels,source,freeWorld:group.p,sewn:{m,regions}});
   }
   function restore(){
     if(!originalState)return;
-    const {unmount,material,...old}=originalState;
-    unmount();item.o.material=material;Object.assign(item,old);delete item.sewn;
+    const {o,visible,view,...old}=originalState;view.removeFromParent();o.visible=visible;
+    Object.assign(item,{o,...old});delete item.sewn;
     originalState=null;
   }
   return {draw,restore,dispose(){restore();geo.dispose();mat.dispose();}};
@@ -283,86 +258,22 @@ export function physicalReadings(meshes){
       skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0};
   });
 }
-// The original tape measurements belong to the cut, even after the
-// resident changes posture. Rebind exact skin addresses to the same local
-// triangle topology without replacing the current skin used for contact.
-export function measurementBlock(surface,saved,enrolled=false){
-  const n=surface.p.length;
-  const points=saved?.points??new Float64Array(3*n);
-  const addresses=saved?.addresses??new Uint32Array(n);
-  if(!(points instanceof Float64Array)||points.length!==3*n||
-     !(addresses instanceof Uint32Array)||addresses.length!==n||surface.global.size!==n)
-    throw RangeError('Measurement topology changed');
-  const immutable=new Map();
-  if(enrolled&&!saved)for(const {it,n,off} of surface.skinTopology){
-    if(!it.source||it.source.length!==3*n)throw RangeError('No immutable enrolled body coordinates');
-    for(let j=0;j<n;j++)if(surface.global.has(off+j))immutable.set(off+j,it.source.subarray(j*3,j*3+3));
-  }
-  for(const [key,i] of surface.global){
-    if(saved){
-      if(addresses[i]!==key)throw RangeError('Measurement address changed');
-    }else{
-      addresses[i]=key;
-      if(enrolled){const q=immutable.get(key);if(!q)throw RangeError('No immutable enrolled skin address');points.set(q,3*i);}
-      else surface.p[i].toArray(points,3*i);
-    }
-  }
-  const measured=saved||enrolled?{...surface,p:surface.p.map((_,i)=>new Vector3().fromArray(points,3*i))}:surface;
-  return {cut:{points,addresses},body:bodyMeasurements(surfaceTriangles(measured,{coreOnly:true}),0,
-    surfaceTriangles(measured,{armsOnly:true}))};
-}
 // Draft the sewn material from immutable enrolled source coordinates;
 // current kinematic skin remains the independent physical contact oracle.
 export function enrolledMeasurementBlock(sim,surface){
-  return measurementBlock(surface,undefined,true).body;
-}
-function full(a,reason,report){
-  if(a.binding&&a.fullInitial&&a.dense===a.fullInitial){
-    // No interval was accepted. Reuse the original buffers byte for
-    // byte instead of re-interpolating a failed initial proposal.
-    a.m=a.fullInitial;a.binding=null;a.world=null;
-  }else if(!useFull(a))return false;
-  a.inv=constraints(a.m).inv;
-  report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length});
-  return true;
-}
-function reduced(a,report,reason){
-  const candidate=transferRepresentation(a.draft,a.dense,.5,a.extra);
-  if(!candidate)return false;
-  a.m=candidate.m;a.binding=candidate.binding;a.inv=constraints(a.m).inv;a.world=null;
-  report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length,positionError:candidate.positionError,historyError:candidate.historyError});
-  return true;
-}
-
-export function resolveContactResolution(articles,contact,first,dt,report,allowReduction){
-  const probeShapes=[];
-  handContact(contact,[],probeShapes,[],first);
-  const activeNow=new Set();
-  for(const a of articles){
-    const held=[contact.pointer?.hit,contact.holds?.L,contact.holds?.R].some(h=>h?.id===a.group.id);
-    if(held||a.refineRoom||projectCapsules(a.dense,probeShapes,constraints(a.dense).inv,dt,null,true,true).witnesses.length)activeNow.add(a);
+  const core=[],arms=[];
+  for(const {it,ix,n} of surface.skinTopology){
+    if(/^(Head|Face|Eye|Hair)/i.test(it.k))continue;
+    const source=it.source;
+    if(!source||source.length!==n*3)throw RangeError('No immutable enrolled body coordinates');
+    const target=/^(Arms|Hand|Finger)/i.test(it.k)?arms:core;
+    for(let i=0;i<ix.length;i+=3)target.push([0,1,2].map(j=>Array.from(source.subarray(3*ix[i+j],3*ix[i+j]+3))));
   }
-  for(const a of articles)if(!a.binding&&a.contactActive&&!activeNow.has(a)&&allowReduction){
-    // The actual release boundary is a fresh representation opportunity.
-    // A previous endpoint that cannot be represented exactly leaves the
-    // full mesh intact until another real contact lifecycle occurs.
-    try{
-      if(!reduced(a,report,'contact release representation'))
-        report.adaptive.push({id:a.m.id,reason:'release retained exact full state',faces:a.m.faces.length});
-    }catch(error){
-      report.adaptive.push({id:a.m.id,reason:'contact release reduction declined',error:error.message,faces:a.m.faces.length});
-    }
-  }
-  for(const a of articles)a.contactActive=activeNow.has(a);
-  for(const a of articles){
-    if(!a.binding)continue;
-    if(activeNow.has(a)){full(a,a.refineRoom?'coupled room contact':'native grip/contact',report);a.refineRoom=false;}
-  }
+  return bodyMeasurements(core,0,arms);
 }
-
 export function patternWear(sim){
   const contact=sim.contact15;
-  let built,prior,surface,signature,block,cut,version=0;
+  let built,prior,surface,signature,block,version=0,checkpointRevision=0;
   function clearHands(){
     if(contact.holds)for(const side of ['L','R'])contact.holds[side]=null;
     contact.hitCount=0;contact.reports={};
@@ -375,11 +286,25 @@ export function patternWear(sim){
     built=signature=prior=surface=null;version++;
   }
   function publish(){
+    checkpointRevision++;
     for(const a of built.articles){
       updateAcceptedDense(a);
       a.view??=displayPattern({...a,m:a.dense});a.view.draw();
       contact.live.set(a.group.id,{p:a.group.p,seen:contact.clock});
     }
+  }
+  function full(a,reason,report){
+    if(!useFull(a))return false;
+    a.inv=constraints(a.m).inv;
+    report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length});
+    return true;
+  }
+  function reduced(a,report,reason){
+    const candidate=transferRepresentation(a.draft,a.dense,.5,a.extra);
+    if(!candidate)return false;
+    a.m=candidate.m;a.binding=candidate.binding;a.inv=constraints(a.m).inv;a.world=null;
+    report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length,positionError:candidate.positionError,historyError:candidate.historyError});
+    return true;
   }
   function denseTrial(){
     // Candidate projection is separate from the committed dense material.
@@ -390,25 +315,69 @@ export function patternWear(sim){
     return [...kinematicSurfaceContacts(ms,constraints,surface,dt,{collectOnly:true,collectActive:active}).witnesses,
       ...softContacts(ms,constraints,dt,null,{},null,true,active).witnesses];
   }
-  const api={restore,release,get articles(){return built?.articles??[];},
-    checkpointAdaptive,restoreAdaptive,
-    checkpoint(){
-      // The contact acceleration structure is local. Its previous posed
-      // samples, indexed by exact native skin address, are physical state.
-      return {signature,version,report:api.report,cut,prior,positions:surface?.p,previous:surface?.prev};
-    },
-    restoreCheckpoint(row){
-      if(!built||signature!==row.signature||!surface||surface.p.length!==row.positions?.length||
-         !row.cut||!cut||!['addresses','points'].every(k=>row.cut[k]?.length===cut[k].length&&
-           cut[k].every((v,i)=>Object.is(v,row.cut[k][i]))))
-        throw RangeError('Sewn garment binding changed');
-      for(let i=0;i<surface.p.length;i++){
-        surface.p[i].copy(row.positions[i]);surface.prev[i].copy(row.previous[i]);
+  const copyLinks=(links,saved)=>{
+    if(links.length!==saved.length)throw RangeError('Wardrobe seam count changed');
+    for(const [i,link] of links.entries())for(const k of ['forceEstimateN','slipM','strain']){
+      if(saved[i][k]===undefined)delete link[k];else link[k]=saved[i][k];
+    }
+  };
+  function captureDurable(){
+    if(!built||!prior||!api.report?.accepted||!api.report.result?.checked||api.report.result.unresolvedJ!==0)return null;
+    const addresses=new Uint32Array(surface.p.length);
+    for(const [key,i] of surface.global)addresses[i]=key;
+    // Store the exact original cut, not a re-measured posed cross section.
+    const entries=built.articles.map(a=>{
+      const material=Object.keys(PRESETS).find(k=>PRESETS[k]===a.dense.material);
+      if(!material)throw RangeError('Unbound enrolled material identity');
+      const {panels,seams,layout}=a.draft;
+      return {slot:a.slot,itemId:a.item.id,itemKey:a.item.k,material,
+        draft:{panels:panels.map(({id,p,uv,faces,material})=>({id,p,uv,faces,material})),seams,layout},
+        physical:checkpointMesh(a.m),links:a.m.links,adaptive:checkpointAdaptive(a,checkpointMesh),
+        world:a.world&&{frame:a.world.frame,rejected:a.world.rejected,lastMatrix:a.world.lastMatrix,mesh:checkpointMesh(a.world.mesh)}};
+    });
+    return {format:'wardrobe-physical/1',signature,version,report:api.report,entries,addresses,
+      positions:surface.p,previous:surface.prev,prior,skinOrder:exportContactOrder(surface)};
+  }
+  function restoreDurable(row,axes){
+    if(row?.format!=='wardrobe-physical/1'||row.signature!==JSON.stringify(axes)||!row.entries?.length||
+       !(row.addresses instanceof Uint32Array)||row.addresses.length!==surface.p.length||row.positions?.length!==surface.p.length||
+       row.previous?.length!==surface.p.length||!(row.prior instanceof Map)||
+       !row.report?.accepted||!row.report.result?.checked||row.report.result.unresolvedJ!==0)
+      throw RangeError('Invalid exact durable wardrobe checkpoint');
+    for(const [key,i] of surface.global)if(row.addresses[i]!==key)throw RangeError('Durable skin address changed');
+    // A physical checkpoint restores its exact charts and histories first.
+    // Do not run initial dressing, re-cut, adaptive selection, or the solver.
+    const articles=row.entries.map(e=>{
+      const items=sim.list.filter(it=>it.o.visible&&it.id===e.itemId&&it.k===e.itemKey);
+      if(items.length!==1||!PRESETS[e.material]||!axes[e.slot])throw RangeError('Durable wardrobe identity changed');
+      const dense=assemblePattern(e.draft,e.physical.topology.id,PRESETS[e.material]);
+      const group={id:dense.id,p:new Float32Array(3*dense.p.length),lookup:dense.p.map((_,i)=>({m:dense,i}))};
+      const a={m:dense,dense,draft:e.draft,extra:new Map(),binding:null,group,item:items[0],slot:e.slot};
+      // Preserve the exact flat material fit metadata before topology check.
+      dense.fitAxes=axes[e.slot].slice();dense.anchored=false;
+      restoreAdaptive(a,e.adaptive,installCheckpointMesh,copyLinks);
+      copyLinks(a.m.links,e.links);installCheckpointMesh(a.m,e.physical);a.inv=constraints(a.m).inv;
+      if(e.world){
+        worldSurfaces([a],e.world.lastMatrix,e.world.frame,()=>false);
+        installCheckpointMesh(a.world.mesh,e.world.mesh);a.world.rejected=e.world.rejected;
       }
-      surface.sweepRevision={};surface.source=prior=row.prior;
-      version=row.version;api.report=row.report;
-      if(prior)publish();
-    },
+      return a;
+    });
+    built={articles};version=row.version;api.report=row.report;
+    for(let i=0;i<surface.p.length;i++){
+      surface.p[i].copy(row.positions[i]);surface.prev[i].copy(row.previous[i]);
+    }
+    surface.source=prior=row.prior;surface.sweepRevision={};
+    if(!row.skinOrder)throw RangeError("Durable posed-skin contact order unavailable");
+    importContactOrder(surface,{inv:surface.zeroInv??=surface.p.map(()=>0)},row.skinOrder);
+    publish();
+    // Re-read the exact working state before accepting custody; readback
+    // compares topology, previous state, contact order, fine history and
+    // adaptive binding, not just the displayed vertices.
+    if(!equalPhysicalValue(encodePhysicalValue(captureDurable()),encodePhysicalValue(row)))
+      throw RangeError('Durable wardrobe readback differs');
+  }
+  const api={restore,release,get articles(){return built?.articles??[];},get checkpointRevision(){return checkpointRevision;},captureDurable,
     reject(error){
       clearHands();
       Object.assign(api.report,{accepted:false,rejected:true,error:error.message});
@@ -443,10 +412,14 @@ export function patternWear(sim){
       const start=performance.now();
       surface=posedBodySurface(sim,[],PRESETS.wardrobe,prior,surface);
       const skin=surfaceTriangles(surface);
+      if(!built&&origin?.format==='wardrobe-physical/1'){
+        try{restoreDurable(origin,axes);}catch(error){release();throw error;}
+        return;
+      }
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
-        if(!block)({body:block,cut}=measurementBlock(surface,origin,true));
+        block??=enrolledMeasurementBlock(sim,surface);
         built=cutOutfit(sim,surface,axes,block,bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true})));
         api.measurements=built.measurements;
       }
@@ -483,11 +456,29 @@ export function patternWear(sim){
       }
       if(!prior)for(const a of built.articles){
         report.adaptive.push({id:a.m.id,reason:'initial qualified representation',faces:a.m.faces.length,attempts:a.initialAttempts});
+        delete a.fullInitial;
       }
       // Stable dense material address is the interface for grasp, pointer
       // and visual pickup. Preserve native force distribution by restoring
       // the exact involved full article before an actual hold or tool touch.
-      resolveContactResolution(built.articles,contact,!prior,dt,report,sim.wardrobeTextiles?.adaptiveResolution!==false);
+      const probeShapes=[];
+      handContact(contact,[],probeShapes,[],!prior);
+      const activeNow=new Set();
+      for(const a of built.articles){
+        const held=[contact.pointer?.hit,contact.holds?.L,contact.holds?.R].some(h=>h?.id===a.group.id);
+        if(held||a.refineRoom||projectCapsules(a.dense,probeShapes,constraints(a.dense).inv,dt,null,true,true).witnesses.length)activeNow.add(a);
+      }
+      for(const a of built.articles)if(!a.binding&&a.contactActive&&!activeNow.has(a)&&sim.wardrobeTextiles?.adaptiveResolution!==false){
+        // The actual release boundary is a fresh representation opportunity.
+        // A previous endpoint that cannot be represented exactly leaves the
+        // full mesh intact until another real contact lifecycle occurs.
+        try{reduced(a,report,'contact release representation');}catch{}
+      }
+      for(const a of built.articles)a.contactActive=activeNow.has(a);
+      for(const a of built.articles){
+        if(!a.binding)continue;
+        if(activeNow.has(a)){full(a,a.refineRoom?'coupled room contact':'native grip/contact',report);a.refineRoom=false;}
+      }
       // Preflight actual dense swept body and inter-article contacts. Their
       // original material sites, including incident support, are protected.
       const predicted=built.articles.some(a=>a.binding)?denseWitnesses(built.articles.map(a=>a.dense),dt,{active:true}):[];
@@ -523,7 +514,8 @@ export function patternWear(sim){
           validateEndpoint(result){
             Object.assign(report,{result,audit:audit(),readings:physicalReadings(meshes),handles:handles.length});
             if(!result.checked||result.unresolvedJ>0||report.audit.body||report.audit.self||report.audit.between)
-              throw RangeError('Unqualified physical interval');
+              throw RangeError('Unqualified physical interval '+JSON.stringify({checked:result.checked,unresolvedJ:result.unresolvedJ,
+                body:report.audit.body,self:report.audit.self,between:report.audit.between}));
             if(!built.articles.some(a=>a.binding))return;
             for(const a of built.articles)if(a.binding){
               const rows=(result.components??[result]).flatMap(c=>c[acceptedMaterialSubsteps]??[]).filter(r=>r.rows.some(m=>m.id===a.m.id));
@@ -565,22 +557,11 @@ export function patternWear(sim){
           if(error.name==='AbortError')throw error;
           if(error.strain){
             for(const {a,rows} of error.strain){
-              // A newly prepared chart has an exact, prequalified full
-              // solution available for retry. Local remeshing is useful
-              // during later intervals with an accepted adaptive history.
-              if(!prior&&a.fullInitial===a.dense){
-                full(a,'initial differential strain requires original chart',report);
-                continue;
-              }
               // Witness references are stable original material chart IDs.
               // Shared integrator has rolled back to accepted physical state.
               const added=a.binding.protect(rows,a.extra),previous=strainProgress.get(a)??Infinity;
               strainProgress.set(a,rows.length);
-              try{
-                if(added&&rows.length<previous&&reduced(a,report,'local differential strain'))continue;
-              }catch(error){
-                report.adaptive.push({id:a.m.id,reason:'local strain reduction declined',error:error.message,faces:a.m.faces.length});
-              }
+              try{if(added&&rows.length<previous&&reduced(a,report,'local differential strain'))continue;}catch{}
               full(a,'strain transfer requires original chart',report);
             }
             continue;
@@ -604,7 +585,6 @@ export function patternWear(sim){
         }
         contact.total+=m.p.length;
       }
-      for(const a of built.articles)delete a.fullInitial;
       prior=surface.source;
       version++;publish();
       report.elapsedMs=performance.now()-start;
