@@ -1,0 +1,133 @@
+// The common single-shell Worker provides the exact same prediction,
+// nonlinear descent, history and supports in both standalone and coupled
+// intervals. The coupled owner never moves geometry to the host between
+// sweeps: shared links and cross-contact read/write device coordinates.
+struct CoupledWorker {
+ std::vector<std::unique_ptr<Worker>> pieces;
+ std::vector<U> offsets,faceOffsets;
+ Worker shared;
+ Buffer<Vec> joinedP;
+ Buffer<double> joinedInv;
+ Buffer<U> ranks,touched,clock;
+ Buffer<BoundaryJoin> seamRows;
+ std::vector<U> seamOffsets,positive;
+ U n=0,f=0;bool pending=false;
+ static Header nextHeader(){Header h{};require(fread(&h,sizeof(h),1,stdin)==1&&h.magic==MAGIC,"Missing coupled header");return h;}
+ template<class T> static void copyPart(T*dst,const T*src,size_t n){
+#ifdef __CUDACC__
+   if(n)check(cudaMemcpyAsync(dst,src,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
+#else
+   if(n)std::copy_n(src,n,dst);
+#endif
+ }
+ void setup(Header h){
+   require(pieces.empty()&&h.n>1&&h.n<=budget/sizeof(Worker),"Invalid coupled chart count");
+   offsets={0};faceOffsets={0};
+   for(U i=0;i<h.n;i++){
+     auto p=std::make_unique<Worker>();Header x=nextHeader();
+     require(x.op==1&&x.n<=UINT32_MAX-n&&x.f<=UINT32_MAX-f,"Invalid coupled chart");
+     p->setup(x);Header t=nextHeader();require(t.op==6,"Missing coupled contact topology");p->setupContact(t);
+     n+=x.n;f+=x.f;offsets.push_back(n);faceOffsets.push_back(f);pieces.push_back(std::move(p));
+   }
+   require(size_t(h.n)<=budget/sizeof(U)/n&&size_t(h.n)<=UINT32_MAX/n&&size_t(h.n)<=budget/sizeof(U)/h.n,"Coupled receipt admission exceeded");
+   joinedP.allocate(n);joinedInv.allocate(n);ranks.allocate(size_t(n)*h.n);touched.allocate(size_t(h.n)*h.n);clock.allocate(1);
+   shared.init.n=n;
+   for(U i=0;i<h.n;i++)copyPart(joinedInv.data+offsets[i],pieces[i]->inv.data,pieces[i]->init.n);
+   require(h.n<=UINT32_MAX,"Invalid article count");
+   Reply r{MAGIC,0,
+#ifdef __CUDACC__
+     2,
+#else
+     0,
+#endif
+     n,f,0,0,h.n,0,0,0,0};emit(&r,1);fflush(stdout);
+ }
+ void prepareSeams(){
+   U count=U(pieces.size());size_t pairs=size_t(count)*count;
+   auto columns=readArray<U>(pairs*2);seamOffsets.assign(pairs+1,0);positive.resize(pairs);
+   for(size_t i=0;i<pairs;i++){
+     positive[i]=columns[i*2];require(positive[i]<=1&&columns[i*2+1]<=UINT32_MAX-seamOffsets[i],"Invalid coupled seam count");
+     seamOffsets[i+1]=seamOffsets[i]+columns[i*2+1];
+   }
+   require(seamOffsets.back()<=budget/sizeof(BoundaryJoin),"Coupled seam admission exceeded");
+   auto rows=readArray<BoundaryJoin>(seamOffsets.back());
+   for(U i=0;i<count;i++)for(U j=0;j<count;j++)for(U k=seamOffsets[size_t(i)*count+j];k<seamOffsets[size_t(i)*count+j+1];k++){
+     const auto& row=rows[k];require(i!=j&&row.firstN>=1&&row.firstN<=2&&row.secondN>=1&&row.secondN<=2,"Invalid coupled seam");
+     for(U t=0;t<row.firstN;t++)require(row.first[t]<pieces[i]->init.n,"Invalid first seam address");
+     for(U t=0;t<row.secondN;t++)require(row.second[t]<pieces[j]->init.n,"Invalid second seam address");
+   }
+   if(seamRows.n!=rows.size())seamRows.allocate(rows.size());seamRows.upload(rows.data());
+ }
+ void step(Header h){
+   require(!pending&&h.n==pieces.size()&&h.dt>0&&isFinite(h.dt)&&h.passes>0,"Invalid coupled interval");
+   auto started=std::chrono::steady_clock::now();std::vector<Header> headers;std::vector<Scene> scenes;
+   U count=U(pieces.size());
+   for(U i=0;i<count;i++){
+     Header x=nextHeader();auto& w=*pieces[i];
+     require(w.isIntegrated(x)&&!x.n&&!x.incidents&&x.dt==h.dt&&x.passes==h.passes,"Invalid coupled article interval");
+     w.prepareConstraints(x);headers.push_back(x);
+   }
+   Header sharedHeader=nextHeader();require(sharedHeader.op==257||sharedHeader.op==260,"Missing shared attachment packet");
+   shared.prepareLinks(sharedHeader);prepareSeams();
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
+   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
+#else
+   std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;
+#endif
+   for(U i=0;i<count;i++)scenes.push_back(pieces[i]->beginInterval(headers[i]));
+   Scene attachment{};attachment.n=n;attachment.p=joinedP.data;attachment.inv=joinedInv.data;attachment.dt=h.dt;
+   for(U pass=0;pass<h.passes;pass++){
+#ifndef __CUDACC__
+     if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;
+#endif
+     for(U i=0;i<count;i++)pieces[i]->descend(scenes[i]);
+     if(shared.links.n){
+       // Device-to-device gather/scatter across article allocations.
+       for(U i=0;i<count;i++)copyPart(joinedP.data+offsets[i],scenes[i].p,scenes[i].n);
+       shared.projectAttachments(attachment);
+       for(U i=0;i<count;i++)copyPart(scenes[i].p,joinedP.data+offsets[i],scenes[i].n);
+     }
+     // The coupled CPU path freezes every owner's bounds BEFORE any pair
+     // correction, then processes owner pairs in exact nested order.
+     for(auto& w:pieces)w->refitContact(h.dt);
+     for(U i=0;i<count;i++)for(U j=0;j<count;j++){
+       if(i==j){pieces[i]->solveContact(h.dt,false);continue;}
+       size_t k=size_t(i)*count+j;
+       CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
+         seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],
+         ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
+         touched.data+k,bool(positive[k])};
+#ifdef __CUDACC__
+       kCross<<<1,1,0,stream>>>(c,i<=j);
+#else
+       orderedCross(c,i<=j);
+#endif
+     }
+     for(U i=0;i<count;i++)pieces[i]->projectExternal(scenes[i],headers[i],pass,false);
+     for(U i=0;i<count;i++){auto& w=*pieces[i];if(w.skinProtocol&&(w.skinEvery||pass+1==h.passes))w.solveSkin(h.dt);}
+   }
+   for(U i=0;i<count;i++)pieces[i]->finishInterval(scenes[i],true);
+#ifdef __CUDACC__
+   check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+#else
+   double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+#endif
+   double wall=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+   std::vector<Reply> rows;bool failure=false;
+   for(U i=0;i<count;i++){auto r=pieces[i]->receipt(headers[i],wall,ms);failure|=r.status!=0;rows.push_back(r);}
+   pending=!failure;
+   if(failure)for(auto& p:pieces)p->pending=false;
+   for(U i=0;i<count;i++){pieces[i]->candidate(rows[i]);pieces[i]->emitConstraints();}
+   std::vector<Attachment> a(shared.links.n);shared.links.download(a.data());
+   std::vector<double> lambda;for(const auto& row:a)lambda.push_back(row.lambda);emit(lambda.data(),lambda.size());
+   std::vector<U> rc(ranks.n),tc(touched.n);ranks.download(rc.data());touched.download(tc.data());emit(rc.data(),rc.size());emit(tc.data(),tc.size());fflush(stdout);
+ }
+ void commit(bool accept){
+   require(pending,"No coupled candidate");for(auto& p:pieces){if(accept)p->commit();else p->pending=false;}pending=false;
+ }
+ void reset(Header h){
+   require(!pending&&h.n==pieces.size(),"Invalid coupled rewind");
+   for(auto& p:pieces){Header x=nextHeader();require(x.op==262,"Missing numeric article checkpoint");p->resetAccepted(x);}
+ }
+};

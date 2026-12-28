@@ -36,6 +36,13 @@ function intervalBoxes(m,shapes,links,dt,gravity){
  }
  return {boxes,capsules};
 }
+function applyDeviceLinks(links,dt,lambdas){
+ for(const [i,link] of links.entries()){
+   const {a,b,h}=link;link.lambda=lambdas[i];h.forceEstimateN=link.lambda/(dt*dt);
+   const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
+   if(b)h.strain=Math.max(0,length-h.slack);else h.slipM=length;
+ }
+}
 function applyDeviceInterval(m,links,dt,result){
  const s=constraints(m);
  m.contacts={};m.stepSeconds=dt;m.tension=result.tension;
@@ -57,10 +64,10 @@ function applyDeviceInterval(m,links,dt,result){
    const k=3*i+j;s.tris[i].q[j]=result.history[k];
    if(m.relaxedStrain)m.relaxedStrain[k]=result.history[k];
  }
- for(const [i,link] of links.entries()){
-   const {a,b,h}=link;link.lambda=result.lambdas[i];h.forceEstimateN=link.lambda/(dt*dt);
-   const length=materialAttachmentPoint(a).distanceTo(b?materialAttachmentPoint(b):h.goal);
-   if(b)h.strain=Math.max(0,length-h.slack);else h.slipM=length;
+ applyDeviceLinks(links,dt,result.lambdas);
+ for(const {id,nodes} of result.crossContacts??[]){
+   m.contacts[id]=true;
+   if(m.contactNodes&&nodes.length){const set=m.contactNodes[id]??=new Set();for(const i of nodes)set.add(i);}
  }
  const cap=result.capsuleContact;
  if(cap){
@@ -76,6 +83,13 @@ function applyDeviceInterval(m,links,dt,result){
    if(skin.nodes.length){m.contacts[skin.id]=true;if(m.contactNodes){const set=m.contactNodes[skin.id]??=new Set();for(const i of skin.nodes)set.add(i);}}
  }
  return {workBoundJ:(cap?.work??0)+(skin?.work??0),capsuleWorkJ:cap?.signedWork??0,contactFeasible:true};
+}
+function applyCoupledInterval(meshes,links,dt,result){
+ let workBoundJ=0,capsuleWorkJ=0;
+ for(const [i,m] of meshes.entries()){
+   const r=applyDeviceInterval(m,[],dt,result.articles[i]);workBoundJ+=r.workBoundJ;capsuleWorkJ+=r.capsuleWorkJ;
+ }
+ applyDeviceLinks(links,dt,result.lambdas);return {workBoundJ,capsuleWorkJ,contactFeasible:true};
 }
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
@@ -924,18 +938,18 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        // The exact numerical rewind/rebase preserves the same resident
        // device topology through the existing adaptive retry tree.
        // Unsupported physical callbacks still use the original solver.
-       const skin=physicalContact&&meshes.length===1?deviceSurfaceFor(physicalContact,from,to,meshes[0],physicalContactEachSweep):null;
-       if(checkWork&&meshes.length===1&&!track&&(!physicalContact||skin)&&!reconstruct){
-         const colliders=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
-         if(colliders){
+       if(checkWork&&!track&&!reconstruct){
+         const skins=meshes.map(m=>physicalContact?deviceSurfaceFor(physicalContact,from,to,m,physicalContactEachSweep):null);
+         const colliders=meshes.map(m=>intervalBoxes(m,trialShapes,elastic,h,gravity));
+         if(colliders.every(Boolean)&&(!physicalContact||skins.every(Boolean))){
            const start=profile&&performance.now();
-           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders.boxes,colliders.capsules,skin);
+           if(meshes.length===1)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders[0].boxes,colliders[0].capsules,skins[0]);
+           else if(variationalDevice.solveCoupled)deviceResult=variationalDevice.solveCoupled(meshes,elastic,h,n,gravity,colliders,skins);
            if(profile)profile.deviceTrialMs+=performance.now()-start;
-         }
-         else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
+         }else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
        }else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
      }
-     const result=deviceResult?applyDeviceInterval(meshes[0],elastic,h,deviceResult):
+     const result=deviceResult?(deviceResult.articles?applyCoupledInterval(meshes,elastic,h,deviceResult):applyDeviceInterval(meshes[0],elastic,h,deviceResult)):
        yield* run(trialShapes,h,n,from,to);
      const work=result.workBoundJ+input;
      const end=checkWork?total():0;

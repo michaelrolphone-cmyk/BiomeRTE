@@ -52,8 +52,8 @@ def cuda_release(manifest,mem,lease=None):
             check(all(name in manifest["files"] for name in (
                 "textile_session_worker.mjs","web/textile_device_solver.js",
                 "web/textile_shell.js","web/textile_physics.js",
-                "web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js",
-                "native/textile_gpu/ordered_contact.hpp")) and
+                "web/room_fabric.js","web/textile_contact.js","web/textile_attachment_geometry.js","web/textile_kinematic_surface.js",
+                "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp")) and
                 q["gpu_uuid"]==candidate["gpu_uuid"] and
                 q["driver_version"]==candidate["driver_version"] and
                 q["device"]=="cuda" and q["precision"]=="binary64" and

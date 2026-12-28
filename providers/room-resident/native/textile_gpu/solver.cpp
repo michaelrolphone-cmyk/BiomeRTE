@@ -51,6 +51,7 @@ struct Face { U idx[3],mat; double u[3],v[3],area; };
 struct Hinge { U idx[4]; double k,rest; };
 #include "kinematic_contact.hpp"
 #include "skin_contact.hpp"
+#include "coupled_contact.hpp"
 struct Incident { U kind,index,slot,reserved; };
 struct Control { double oldEnergy,slope,step,newEnergy,tension; U failure,active,accepted,tries; };
 struct Header { U magic,op,n,f,h,materials,incidents,passes; double dt,previousDt,gravity,drag,hingeViscosity; };
@@ -315,6 +316,7 @@ __global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
 __global__ void kCapsulePoints(CapsuleScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)capsulePointBounds(s,i);}
 __global__ void kCapsules(CapsuleScene s){projectKinematicCapsules(s);}
 __global__ void kSkin(SkinContactScene s){orderedSkin(s);}
+__global__ void kCross(CrossContact c,bool edges){orderedCross(c,edges);}
 __global__ void kCountPairs(ContactScene c,ContactWorkspace w){
  U i=blockIdx.x*blockDim.x+threadIdx.x;
  if(i>=w.queries)return;
@@ -667,7 +669,7 @@ struct Worker {
    auto z=readArray<U>(9);
    U n=z[0],nf=z[1],ne=z[2],nt=z[3],nb=z[4];
    require(n&&nf&&ne&&nt&&nb&&z[5]<=1&&z[6]<=1&&z[7]<=1&&
-     size_t(n)<=budget/sizeof(Vec)&&size_t(nf)<=budget/(3*sizeof(U))&&
+     size_t(n)<=budget/sizeof(Vec)&&nf<=UINT32_MAX/3&&size_t(nf)<=budget/(3*sizeof(U))&&
      size_t(ne)<=budget/sizeof(EdgeIds)&&size_t(nt)<=budget/sizeof(ContactNode)&&size_t(nb)<=budget/sizeof(ContactNode),"Invalid skin topology");
    skinSigned=z[5];skinPositive=z[6];skinEvery=z[7];U mode=z[8];
    require(mode<=2,"Invalid skin transport mode");
@@ -732,8 +734,7 @@ struct Worker {
 #endif
  }
  U capacity=0;
- void prepareConstraints(Header h){
-   require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
+ void prepareLinks(Header h){
    require((h.op==264||h.op==261||(h.op==260)==(h.incidents>0))&&h.incidents<=budget/sizeof(MaterialSample)&&
            h.incidents<=UINT32_MAX/3&&h.n<=budget/sizeof(Attachment),"Invalid sample table");
    auto rows=readArray<Attachment>(h.n);
@@ -776,6 +777,10 @@ struct Worker {
    sampleRows.upload(samples.data());sampleNodes.upload(nodes.data());
    if(links.n!=h.n)links.allocate(h.n);
    links.upload(rows.data());
+ }
+ void prepareConstraints(Header h){
+   require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
+   prepareLinks(h);
    require(h.op==260||h.op==261||h.op==264||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
    if(boxes.n!=h.materials){
      boxes.allocate(h.materials);
@@ -855,24 +860,32 @@ struct Worker {
    }
  }
  void resetContact(){if(contactReady){ContactStats c{};contactStats.upload(&c);}}
- void solveContact(double dt){
-   if(!contactReady)return;
-   ContactScene c{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
-   ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
+ ContactScene contactScene(double dt){
+   return {p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
+ }
+ void refitContact(double dt){
+   ContactScene c=contactScene(dt);
 #ifdef __CUDACC__
    kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
    for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
+#else
+   for(U i=0;i<c.n;i++)pointBounds(c,i);
+   for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
+   for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
+#endif
+ }
+ void solveContact(double dt,bool refit=true){
+   if(!contactReady)return;
+   if(refit)refitContact(dt);
+   ContactScene c=contactScene(dt);
+   ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
+#ifdef __CUDACC__
    if(capacity&&cooperativeBlocks>0){
      check(cudaMemsetAsync(w.plan,0,sizeof(ContactPlan),stream));
      kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kPrefix<<<1,1,0,stream>>>(w);kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);kLayers<<<1,1,0,stream>>>(c,w);
      void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));
    }else kOrderedSelf<<<1,1,0,stream>>>(c);
 #else
-   for(U i=0;i<c.n;i++)pointBounds(c,i);
-   // Preorder children follow their parent: a reverse traversal refits
-   // the identical leaves and full conservative subtree boxes.
-   for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
-   for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
    if(capacity){
      bool potential=false;
      for(U i=0;i<w.queries;i++)w.counts[i]=queryPairs(c,i,nullptr,&potential);
@@ -920,51 +933,62 @@ struct Worker {
    put(faces,fs);put(hinges,hs);put(mat,ms);put(offsets,off);put(incident,adj);put(inv,mass);put(acceptedP,xs);put(acceptedPrev,vs);put(acceptedQ,history);
    p.allocate(h.n);prev.allocate(h.n);predicted.allocate(h.n);old.allocate(h.n);direction.allocate(h.n);diag.allocate(h.n);nodeEnergy.allocate(h.n);q.allocate(size_t(h.f)*3);fw.allocate(h.f);hw.allocate(h.h);ctl.allocate(1);ready=true;
  }
- Reply step(Header h){
-   const bool integrated=h.op==257||h.op==259||h.op==260||h.op==261||h.op==264;if(integrated)prepareConstraints(h);
+ bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264;}
+ Scene beginInterval(Header h){
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
-   auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
+   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
 #ifdef __CUDACC__
-   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
 #define LAUNCH(K,N) if(N)K<<<((N)+127)/128,128,0,stream>>>(s)
    LAUNCH(kPredict,s.n);LAUNCH(kStartFace,s.f);LAUNCH(kStartHinge,s.h);
-   for(U pass=0;pass<h.passes;pass++){
-     if(descentBlocks){
-       void* args[]={&s};
-       check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
-     }else{
-     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,128,0,stream>>>(s);
-     // Device owns the acceptance/line state; subsequent inactive launches
-     // do nothing. The numeric termination is exactly the JS loop's EPS.
-     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,128,0,stream>>>(s);}
-     }
-     if(integrated&&links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
-     if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
-     if(integrated&&capsuleProtocol)solveCapsules(h.dt);
-     if(integrated&&boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
-     if(integrated)kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
-     if(integrated&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
-   }
-   if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
-   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);kFinal<<<1,128,0,stream>>>(s);check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
-   for(U pass=0;pass<h.passes&&!s.control->failure;pass++){
-     for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
-     while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
-     if(integrated)projectLinks(s,links.data,U(links.n),sampleTable());
-     if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
-     if(integrated&&capsuleProtocol)solveCapsules(h.dt);
-     if(integrated&&boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
-     if(integrated)for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
-     if(integrated&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
+#endif
+   return s;
+ }
+ void descend(Scene s){
+#ifdef __CUDACC__
+   if(descentBlocks){
+     void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
+   }else{
+     LAUNCH(kFace,s.f);LAUNCH(kHinge,s.h);LAUNCH(kGather,s.n);kBegin<<<1,128,0,stream>>>(s);
+     for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,128,0,stream>>>(s);}
    }
+#else
+   for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
+   while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
+#endif
+ }
+ void projectAttachments(Scene s){
+#ifdef __CUDACC__
+   if(links.n)kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());
+#else
+   projectLinks(s,links.data,U(links.n),sampleTable());
+#endif
+ }
+ void projectExternal(Scene s,Header h,U pass,bool includeSkin=true){
+   if(capsuleProtocol)solveCapsules(h.dt);
+#ifdef __CUDACC__
+   if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
+#else
+   if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
+   for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
+#endif
+   if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
+ }
+ void finishInterval(Scene s,bool integrated){
+#ifdef __CUDACC__
+   if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
+   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);kFinal<<<1,128,0,stream>>>(s);
+#undef LAUNCH
+#else
    if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
    if(!s.control->failure){for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);}
-   double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
 #endif
-   ctl.download(&c);
+ }
+ Reply receipt(Header h,double wall,double kernel){
+   Control c{};ctl.download(&c);
    if(!c.failure){pending=true;priorCandidate=h.dt;}
    return {MAGIC,c.failure,
 #ifdef __CUDACC__
@@ -972,7 +996,31 @@ struct Worker {
 #else
  0,
 #endif
- init.n,init.f,c.accepted,c.tries,0,c.newEnergy,c.tension,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),double(ms)};
+ init.n,init.f,c.accepted,c.tries,0,c.newEnergy,c.tension,wall,kernel};
+ }
+ Reply step(Header h){
+   const bool integrated=isIntegrated(h);if(integrated)prepareConstraints(h);
+   auto started=std::chrono::steady_clock::now();
+#ifdef __CUDACC__
+   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
+#endif
+   Scene s=beginInterval(h);
+   for(U pass=0;pass<h.passes;pass++){
+#ifndef __CUDACC__
+     if(s.control->failure)break;
+#endif
+     descend(s);
+     if(integrated)projectAttachments(s);
+     if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
+     if(integrated)projectExternal(s,h,pass);
+   }
+   finishInterval(s,integrated);
+#ifdef __CUDACC__
+   check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+#else
+   double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
+#endif
+   return receipt(h,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count(),double(ms));
  }
  // Rewind only the actual numerical state. The immutable rest
  // topology, device allocations and BVH order remain resident.
@@ -988,6 +1036,7 @@ struct Worker {
  void candidate(const Reply&r){std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
  void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;pending=false;}
 };
+#include "coupled_worker.hpp"
 int main(){
  try{
   if(const char* val=std::getenv("TEXTILE_GPU_BUFFER_BYTES")){
@@ -998,10 +1047,19 @@ int main(){
 #ifdef __CUDACC__
   BackgroundStream background;
 #endif
-  auto owner=std::make_unique<Worker>();Header h{};
+  auto owner=std::make_unique<Worker>();std::unique_ptr<CoupledWorker> coupled;Header h{};
   while(fread(&h,sizeof(h),1,stdin)==1){
     require(h.magic==MAGIC,"Invalid protocol");
-    if(h.op==258){owner.reset(new Worker());continue;}
+    if(h.op==258){owner.reset(new Worker());coupled.reset();continue;}
+    if(h.op==270){require(!owner->ready&&!coupled,"Existing device scene");coupled=std::make_unique<CoupledWorker>();coupled->setup(h);continue;}
+    if(coupled){
+      if(h.op==271)coupled->step(h);
+      else if(h.op==272)coupled->reset(h);
+      else if(h.op==3||h.op==4)coupled->commit(h.op==3);
+      else if(h.op==5)break;
+      else throw std::runtime_error("Unsupported coupled command");
+      continue;
+    }
     Worker& w=*owner;
     if(h.op==257||h.op==259||h.op==260||h.op==261||h.op==264){Reply r=w.step(h);w.candidate(r);w.emitConstraints();}
     else if(h.op==1){w.setup(h);Reply r{MAGIC,0,

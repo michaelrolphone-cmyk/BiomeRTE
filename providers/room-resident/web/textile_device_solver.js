@@ -1,6 +1,6 @@
 // Stable binary packet for the actual shell constitutive equations. No
 // code from a caller, no float32 geometry, no per-sweep host transfer.
-import {constraints} from './textile_physics.js';
+import {constraints,boundarySeamAdjacency} from './textile_physics.js';
 export const MAGIC=0x32534654,HEADER_BYTES=72,REPLY_BYTES=64;
 const append=(chunks,bytes)=>{chunks.push(bytes);return new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);};
 const doubles=values=>new Uint8Array(Float64Array.from(values).buffer);
@@ -80,7 +80,7 @@ function packedTrees(order){
 
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.
-export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null){
+export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,offsets=null){
  const s=constraints(m);
  const continuous=!layered&&!links.length&&m.p.every((p,i)=>
    Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
@@ -93,7 +93,8 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    const v=append(rows,new Uint8Array(160));
    for(const [side,point] of [a,b].entries()){
      if(!point)continue;
-     if(point.m!==m)throw Error('A second material requires a coupled solve');
+     const offset=offsets?offsets.get(point.m):point.m===m?0:undefined;
+     if(offset===undefined)throw Error('Attachment outside the coupled material chart');
      if(point.samples){
        // Tag 5 selects an ordered range in the sampled material table.
        // f,w remain the CPU address used to resolve the physical grip.
@@ -101,7 +102,7 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
        v.setUint32(16*side,samples.length,true);
        for(const row of point.samples){
          const sample=append(samples,new Uint8Array(80));
-         row.f.forEach((id,k)=>sample.setUint32(k*4,id,true));
+         row.f.forEach((id,k)=>sample.setUint32(k*4,id+offset,true));
          for(const [k,x] of [...row.weights,...row.detail,row.weight].entries())
            sample.setFloat64(24+8*k,x,true);
        }
@@ -112,7 +113,7 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
         new Set(point.f).size!==point.f.length)throw Error('Requires detailed attachment');
      v.setUint32(32+side*4,point.f.length,true);
      point.f.forEach((id,j)=>{
-       const k=side*4+j;v.setUint32(4*k,id,true);v.setFloat64(40+8*k,point.w[j],true);
+       const k=side*4+j;v.setUint32(4*k,id+offset,true);v.setFloat64(40+8*k,point.w[j],true);
      });
    }
    if(!b)h.goal.toArray().forEach((x,j)=>v.setFloat64(104+j*8,x,true));
@@ -151,4 +152,32 @@ export function encodeDeviceCheckpoint(m,previousDt){
  return concat([command(262,{n:m.p.length,f:shell.tris.length,previousDt}),
    doubles(m.p.flatMap(v=>v.toArray())),doubles(m.prev.flatMap(v=>v.toArray())),
    doubles(shell.tris.flatMap(t=>t.q))]);
+}
+
+export function coupledTopology(meshes,orders,dt){
+ const rows=[command(270,{n:meshes.length})];
+ for(const [i,m] of meshes.entries()){
+   rows.push(encodeVariationalShell(m,m.stepSeconds??dt));
+   rows.push(encodeSewnContactTree(m,orders[i],16*(m.p.length+orders[i].edges.length)));
+ }
+ return concat(rows);
+}
+export function coupledCheckpoint(meshes,dt){
+ return concat([command(272,{n:meshes.length}),...meshes.map(m=>encodeDeviceCheckpoint(m,m.stepSeconds??dt))]);
+}
+export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins){
+ const rows=[command(271,{n:meshes.length,dt,passes})],offsets=new Map();
+ let next=0;
+ for(const [i,m] of meshes.entries()){
+   offsets.set(m,next);next+=m.p.length;
+   rows.push(intervalCommand(m,[],dt,passes,gravity,true,colliders[i].boxes,colliders[i].capsules,skins[i]));
+ }
+ rows.push(intervalCommand(meshes[0],links,dt,passes,gravity,true,[],[],null,offsets));
+ const adjacency=boundarySeamAdjacency(links),columns=[],seams=[];
+ for(const a of meshes)for(const b of meshes){
+   const joins=adjacency.get(a)?.get(b)??[];
+   columns.push(+(a.id>b.id),joins.length);
+   for(const [x,y] of joins)seams.push(x[0],x[1]??0,y[0],y[1]??0,x.length,y.length);
+ }
+ rows.push(words(columns),words(seams));return concat(rows);
 }

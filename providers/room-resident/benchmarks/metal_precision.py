@@ -117,7 +117,7 @@ def functions(src, mode):
     code = src[a:b].replace('HD ', '').replace('std::isfinite','isfinite')
     code = re.sub(r'struct Header .*?struct FaceWork', 'struct FaceWork', code, flags=re.S)
     # Ordered contact is a separate path, outside this arithmetic probe.
-    code = code.replace('#include "ordered_contact.hpp"', '')
+    code = re.sub(r'#include "(?:ordered_contact|kinematic_contact|skin_contact|coupled_contact)\.hpp"', '', code)
     if '#' in code:
         raise RuntimeError('Inspect new device-specific solver branches before translation')
     code = re.sub(r'\b(const )?(Vec|U|double|Face|Hinge|Material|Incident|FaceWork|HingeWork|Control) *([*&])',
