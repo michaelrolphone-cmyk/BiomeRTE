@@ -2660,6 +2660,7 @@ async function mount(){
         phone:shutter||changed||start-lastPhone>=(active?240:850)?()=>camera('phone',start):null,
         eyes:changed||start-lastEye>1800?()=>camera('eyes',start):null,
       });
+      if(localSession&&!hosted)await output.waitForPose();
       if(execution){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.

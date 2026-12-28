@@ -297,3 +297,8 @@ test('sewn surface on an enrolled SkinnedMesh renders and raycasts without a sec
     assert.equal(m.isSkinnedMesh,true);
   }
 });
+
+test('local accepted pose waiter clears on explicit presentation stop instead of blocking physical work',async t=>{
+  const {channels}=browser(t),src=figure(),send=publisher({resident:true,localSession:'local'});
+  send.publish(src,{clock:1},'room');const pending=send.waitForPose();send.stop();assert.equal(await pending,false);
+});

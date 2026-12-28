@@ -271,15 +271,17 @@ export function posePlayer(root,afterPose){
 export function publisher({resident=false,localSession=null}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
-  let queued;
+  let queued,sequence=0,waitingSequence=0,acknowledged=0;
+  const poseWaiters=new Set();
+  const signalPose=()=>{for(const check of [...poseWaiters])check()};
   function flush(){
     if(!queued||waiting||!ready||!channel)return;
-    channel.postMessage(queued);waiting=true;queued=undefined;
+    waitingSequence=queued.publication;channel.postMessage(queued);waiting=true;queued=undefined;
   }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
   const stop=()=>{
     channel?.postMessage({stop:true});channel?.close();
-    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;
+    channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;signalPose();
   };
   function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
@@ -300,9 +302,9 @@ export function publisher({resident=false,localSession=null}={}){
         if(data?.error){console.warn('Independent observer failed:',data.error);stop();return}
         beat=performance.now();
         if(data?.ready){ready=true;waiting=false}
-        if(data?.ack)waiting=false;
+        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;}
         if(data?.painted)painted=true;
-        flush();
+        flush();signalPose();
       };
       // No opener allows an independent renderer process. The random
       // fragment never travels to the HTTP server or to an owner browser.
@@ -322,15 +324,35 @@ export function publisher({resident=false,localSession=null}={}){
         snapshot.textiles=workshop.snapshot();
       if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
-      const packet={...readPose(nodes),state:snapshot,identity,immediate:resident||immediate,
+      const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
         acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending}};
       if(!ready||waiting)queued=structuredClone(packet);
-      else{channel.postMessage(packet);waiting=true;}
+      else{waitingSequence=packet.publication;channel.postMessage(packet);waiting=true;}
     }
     return painted;
   }
+  // The next long local solve must not starve the ready/ack callback for
+  // an actually accepted pose. A healthy child may take as long as needed;
+  // its existing 50s startup heartbeat lease supplies failure/fallback.
+  function waitForPose(){
+    if(!localSession||!channel||!sequence)return Promise.resolve(false);
+    const target=sequence,owner=channel;
+    return new Promise(resolve=>{
+      let timer;
+      const check=()=>{
+        clearTimeout(timer);
+        if(channel!==owner||acknowledged>=target){
+          poseWaiters.delete(check);resolve(channel===owner&&acknowledged>=target);return;
+        }
+        const remaining=50000-(performance.now()-beat);
+        if(remaining<=0){stop();return}
+        timer=setTimeout(check,remaining);
+      };
+      poseWaiters.add(check);check();
+    });
+  }
   window.addEventListener('pagehide',stop,{once:true});
-  return {publish,stop};
+  return {publish,stop,waitForPose};
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
