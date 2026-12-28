@@ -153,3 +153,16 @@ test('only the newly selected construction requests a short initialization inter
   clock.layers(s,outfitKey);
   assert.equal(clock.firstInterval,undefined);
 });
+
+import {Group,SkinnedMesh,MeshStandardMaterial,BufferGeometry,BufferAttribute} from 'three';
+import {displayPattern,enrolledMeasurementBlock} from '../web/ivory-cloud.js';
+test('accepted posed garment renders as unskinned actual geometry and restores original source',()=>{
+ const m=assemblePattern(sample(),'sample',PRESETS.cotton),old=new SkinnedMesh(new BufferGeometry(),new MeshStandardMaterial());
+ old.geometry.setAttribute('position',new BufferAttribute(new Float32Array([0,1,0,.1,1,0,0,1.1,0]),3));old.position.set(.1,.2,.3);
+ const root=new Group();root.add(old);const item={o:old,source:new Float32Array([0,1,0,.1,1,0,0,1.1,0]),labels:[]};
+ const view=displayPattern({m,item,slot:'bottom',group:{p:new Float32Array(3*m.p.length)}});view.draw();
+ assert.notEqual(item.o,old);assert.equal(item.o.isSkinnedMesh,undefined);assert.equal(item.o.parent,root);
+ assert.equal(old.visible,false);assert.deepEqual(item.o.position.toArray(),old.position.toArray());
+ assert.equal(item.o.geometry.attributes.position.count,m.p.length);
+ view.restore();assert.equal(item.o,old);assert.equal(old.visible,true);assert.equal(root.children.length,1);view.dispose();
+});

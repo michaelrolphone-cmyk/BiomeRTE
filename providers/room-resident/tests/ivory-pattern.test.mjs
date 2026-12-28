@@ -136,3 +136,16 @@ test('Permanent joins retain every triangle after a free physical interval',()=>
   const audit=auditOutfit([mesh],[],[]);
   assert.equal(audit.self,0,JSON.stringify(audit.examples));
 });
+
+test('current posed dressing charts preserve immutable top rest coordinates, topology and joins',()=>{
+ const {body,source}=fixture(),axes=[1,.5,1];
+ const rest=ivoryPattern({body,source,axes});
+ const posed=bodyMeasurements(body.triangles.map(t=>t.map(([x,y,z])=>[x*1.01,y,z+.006])));
+ const loft=ivoryPattern({body:posed,source,axes,placementLayout:rest.layout});
+ assert.deepEqual(loft.panels.map(p=>[p.id,p.p.length]),rest.panels.map(p=>[p.id,p.p.length]));
+ assert.notDeepEqual(loft.panels[0].p,rest.panels[0].p);
+ const stable=rest.panels.map(p=>[p.uv,p.faces]);const seams=structuredClone(rest.seams);
+ const map=new Map(loft.panels.map(p=>[p.id,p]));for(const p of rest.panels)p.p=map.get(p.id).p;
+ assert.deepEqual(rest.panels.map(p=>[p.uv,p.faces]),stable);assert.deepEqual(rest.seams,seams);
+ assert.ok(assemblePattern(rest,'top',PRESETS.wardrobe).p.length);
+});

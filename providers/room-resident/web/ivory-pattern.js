@@ -231,7 +231,7 @@ function bindHem(panels,seams,body,binding,rows,hemY,clearance,nx) {
   }
 }
 
-export function ivoryPattern({body,axes=[1,1,1],source}) {
+export function ivoryPattern({body,axes=[1,1,1],source,placementLayout=null}) {
   requireCut(axes.length===3 && axes.every(x=>Number.isFinite(x)&&x>0),'invalid grade');
   const [width,length,depth]=axes;
   const block=garmentBlock(source);
@@ -268,11 +268,11 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
   const nTop=ceil(half/pitch);
   const nRow=ceil((side-hem-binding)/pitch);
   const refine=max(1,Math.sqrt(sourceFaces/(4*nTop*nRow)));
-  const tapeCols=max(2,ceil(crossTape*refine/pitch));
-  const nx=max(2*tapeCols+8,ceil(nTop*refine/2)*2);
-  const rows=max(3,ceil(nRow*refine),ceil(height/pitch),ceil(sourceFaces/(4*nx)));
+  const tapeCols=placementLayout?.tapeCols??max(2,ceil(crossTape*refine/pitch));
+  const nx=placementLayout?.nx??max(2*tapeCols+8,ceil(nTop*refine/2)*2);
+  const rows=placementLayout?.rows??max(3,ceil(nRow*refine),ceil(height/pitch),ceil(sourceFaces/(4*nx)));
   const freeCols=(nx-2*tapeCols)/2;
-  const sideCols=max(2,min(freeCols-2,Math.round(freeCols*(.5-shoulder*width/half)*2)));
+  const sideCols=placementLayout?.sideCols??max(2,min(freeCols-2,Math.round(freeCols*(.5-shoulder*width/half)*2)));
   const stride=nx+1, panels=[], seams=[];
   const top=max(side,...neck,...join);
   const sections=samples(ceil((top-baseY)/pitch),t=>sectionPaths(section(mix(baseY,top,t)),clearance));
@@ -340,7 +340,7 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
     const ids=samples(rows,(_,r)=>r*stride+c);
     seam(seams,'side-'+label,front,ids,back,ids);
   }
-  const straps=[];
+  const straps=[],strapRows={};
   for (const [label,start] of [['R',sideCols],['L',nx-sideCols-tapeCols]]) {
     const edge=samples(tapeCols,(_,i)=>rows*stride+start+i);
     const shoulderCuts=edge.map(i=>{
@@ -352,7 +352,7 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
     const routes=gap=>edge.map((i,k)=>shoulderPath(shoulderCuts[k],front.p[i],back.p[i],gap));
     const rails=routes(clearance), relaxed=routes(0);
     const stripLength=relaxed.reduce((s,p)=>s+p.length,0)/relaxed.length;
-    const nr=max(3,ceil(stripLength*refine/pitch),ceil(tapeFaces/(4*tapeCols)));
+    const nr=placementLayout?.strapRows?.[label]??max(3,ceil(stripLength*refine/pitch),ceil(tapeFaces/(4*tapeCols)));strapRows[label]=nr;
     const band=grid('ivory-strap-'+label,tapeCols,nr,false,(c,r)=>
       [[stripLength*r/nr,crossTape*c/tapeCols],rails[c].at(r/nr)]);
     panels.push(band);
@@ -360,7 +360,8 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
     seam(seams,'back-strap-'+label,back,edge,band,samples(tapeCols,(_,c)=>nr*(tapeCols+1)+c));
     straps.push({label,width:crossTape,stripLength,overShoulder:rails[Math.floor(tapeCols/2)].length});
   }
-  bindHem(panels,seams,body,binding,max(1,ceil(binding/pitch),ceil(trimFaces/(4*nx))),hemY,clearance,nx);
+  const bindingRows=placementLayout?.bindingRows??max(1,ceil(binding/pitch),ceil(trimFaces/(4*nx)));
+  bindHem(panels,seams,body,binding,bindingRows,hemY,clearance,nx);
   for (const station of stations) station.ease=2*halfWidth(station.y)-station.bodyGirth;
-  return {panels,seams,measurements:{block,axes,hemY,side,stations,bust,straps,binding,clearance}};
+  return {panels,seams,layout:{tapeCols,nx,rows,sideCols,bindingRows,strapRows},measurements:{block,axes,hemY,side,stations,bust,straps,binding,clearance}};
 }

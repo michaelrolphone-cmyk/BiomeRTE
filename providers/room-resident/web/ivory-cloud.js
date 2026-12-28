@@ -1,7 +1,7 @@
 // Explicit, reversible two-article selection. No catalogue, stored fit or
 // enrolled asset is rewritten. A replacement is prepared off the render
 // buffers and published only after an accepted coupled interval.
-import {BufferGeometry,BufferAttribute,Color,Vector3} from 'three';
+import {BufferGeometry,BufferAttribute,Color,Vector3,Mesh} from 'three';
 import {prepareAssembly} from './textile_shell.js';
 import {ivoryPattern} from './ivory-pattern.js';
 import {cloudShorts} from './cloud-shorts-pattern.js';
@@ -71,7 +71,7 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
   };
   const origin=copy(),before=check();
   const reference=before,baseline=origin;
-  if(!reference.valid)throw RangeError('Initial contact placement did not establish a physically clear cut');
+  if(!reference.valid)throw RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));
   // Relax actual rest energy, but never accept an unqualified relaxed
   // overlap. The raw cut remains a valid fallback initial loft.
   const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
@@ -85,7 +85,16 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
     initialCrossings:before.audit.body+before.audit.self+before.audit.between,initialThicknessWitnesses:before.body.length+before.cloth.length,
     maxDressingCorrectionM:Math.max(...m.p.map((q,i)=>q.distanceTo(origin[i])))};
 }
-export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true}))){
+export function applyDressingLayout(draft,loft){
+  const byId=new Map(loft.panels.map(p=>[p.id,p]));
+  for(const panel of draft.panels){
+    const next=byId.get(panel.id);
+    if(!next||next.p.length!==panel.p.length)throw RangeError('Incompatible dressing chart correspondence');
+    panel.p=next.p;
+  }
+  return draft;
+}
+export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true})),placementBody=null){
   const sources={},cuts={},articles=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
@@ -96,6 +105,13 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const item=items[0],source=measureSource(item);
     sources[slot]=source.parts;
     const draft=draw({body,source,axes:axes[slot]});
+    if(placementBody){
+      // One stable material cut and a separate current-pose dressing proposal.
+      // Position only: the rest UV charts, triangulation, seams, grain and
+      // dimensions of the enrolled cut remain byte-identical.
+      const loft=draw({body:placementBody,source,axes:axes[slot],placementLayout:draft.layout});
+      applyDressingLayout(draft,loft);
+    }
     const m=assemblePattern(draft,id,material);
     if(m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
     const shell=constraints(m);
@@ -117,7 +133,7 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
   return {articles,measurements:{sources,axes,cuts,tapes}};
 }
 
-function display(article){
+export function displayPattern(article){
   const {m,item,slot,group}=article,geo=new BufferGeometry(),mat=item.o.material.clone();
   const pos=new BufferAttribute(new Float32Array(3*m.p.length),3);
   geo.setAttribute('position',pos);geo.setIndex(m.faces.flat());
@@ -163,13 +179,23 @@ function display(article){
     pos.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;geo.computeVertexNormals();
     if(originalState)return;
     const o=item.o;
-    originalState={geometry:o.geometry,material:o.material,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
-    o.geometry=geo;o.material=mat;Object.assign(item,{labels,source,freeWorld:group.p,sewn:{m,regions}});
+    // The solver already produces posed rig-local vertices. A replacement
+    // SkinnedMesh would skin those vertices again and require nonexistent
+    // skinIndex/skinWeight attributes. Render the actual accepted cloth as
+    // an ordinary Mesh in the same native frame; restore the enrolled
+    // source object before the next body update.
+    const view=new Mesh(geo,mat);view.name=o.name;view.position.copy(o.position);
+    view.quaternion.copy(o.quaternion);view.scale.copy(o.scale);view.matrix.copy(o.matrix);
+    view.matrixAutoUpdate=o.matrixAutoUpdate;view.layers.mask=o.layers.mask;
+    view.castShadow=o.castShadow;view.receiveShadow=o.receiveShadow;view.renderOrder=o.renderOrder;
+    view.userData={...o.userData};view.visible=o.visible;o.parent.add(view);
+    originalState={o,visible:o.visible,view,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
+    o.visible=false;Object.assign(item,{o:view,labels,source,freeWorld:group.p,sewn:{m,regions}});
   }
   function restore(){
     if(!originalState)return;
-    const {geometry,material,...old}=originalState;
-    Object.assign(item.o,{geometry,material});Object.assign(item,old);delete item.sewn;
+    const {o,visible,view,...old}=originalState;view.removeFromParent();o.visible=visible;
+    Object.assign(item,{o,...old});delete item.sewn;
     originalState=null;
   }
   return {draw,restore,dispose(){restore();geo.dispose();mat.dispose();}};
@@ -218,6 +244,19 @@ export function physicalReadings(meshes){
       skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0};
   });
 }
+// Draft the sewn material from immutable enrolled source coordinates;
+// current kinematic skin remains the independent physical contact oracle.
+export function enrolledMeasurementBlock(sim,surface){
+  const core=[],arms=[];
+  for(const {it,ix,n} of surface.skinTopology){
+    if(/^(Head|Face|Eye|Hair)/i.test(it.k))continue;
+    const source=it.source;
+    if(!source||source.length!==n*3)throw RangeError('No immutable enrolled body coordinates');
+    const target=/^(Arms|Hand|Finger)/i.test(it.k)?arms:core;
+    for(let i=0;i<ix.length;i+=3)target.push([0,1,2].map(j=>Array.from(source.subarray(3*ix[i+j],3*ix[i+j]+3))));
+  }
+  return bodyMeasurements(core,0,arms);
+}
 export function patternWear(sim){
   const contact=sim.contact15;
   let built,prior,surface,signature,block,version=0;
@@ -234,26 +273,11 @@ export function patternWear(sim){
   }
   function publish(){
     for(const a of built.articles){
-      a.view??=display(a);a.view.draw();
+      a.view??=displayPattern(a);a.view.draw();
       contact.live.set(a.group.id,{p:a.group.p,seen:contact.clock});
     }
   }
   const api={restore,release,get articles(){return built?.articles??[];},
-    checkpoint(){
-      // The contact acceleration structure is local. Its previous posed
-      // samples, indexed by exact native skin address, are physical state.
-      return {signature,version,report:api.report,prior,positions:surface?.p,previous:surface?.prev};
-    },
-    restoreCheckpoint(row){
-      if(!built||signature!==row.signature||!surface||surface.p.length!==row.positions?.length)
-        throw RangeError('Sewn garment binding changed');
-      for(let i=0;i<surface.p.length;i++){
-        surface.p[i].copy(row.positions[i]);surface.prev[i].copy(row.previous[i]);
-      }
-      surface.sweepRevision={};surface.source=prior=row.prior;
-      version=row.version;api.report=row.report;
-      if(prior)publish();
-    },
     reject(error){
       clearHands();
       Object.assign(api.report,{accepted:false,rejected:true,error:error.message});
@@ -284,8 +308,8 @@ export function patternWear(sim){
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
-        block??=bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true}));
-        built=cutOutfit(sim,surface,axes,block);
+        block??=enrolledMeasurementBlock(sim,surface);
+        built=cutOutfit(sim,surface,axes,block,bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true})));
         api.measurements=built.measurements;
       }
       const meshes=built.articles.map(a=>a.m),links=meshes.flatMap(m=>m.links);
