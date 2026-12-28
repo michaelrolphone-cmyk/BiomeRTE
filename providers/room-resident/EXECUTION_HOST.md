@@ -18,11 +18,15 @@ The installed service is still the Mac owner. The isolated M2 run loaded Sophia 
 | Peak Python RSS, excluding browser processes | 684,425,216 bytes |
 | Planned drain | No consistent boundary within 120 s |
 
+The last completed update took 24.639 s. The body took 21.300 s and room materials 3.334 s. Capturing physical state took another 1.648 s, and packing took 2.640 s. These are measurements of the completed update. No stage timing was returned for the subsequent unfinished solve.
+
 The camera could reproject a pose during a long solve. That image did not represent new material work. The hand operation has no verified native outcome. There is no measured remote frame rate or WAN traffic in this run. The initial inventory found no eligible lease. The installed numerical release also lacked the CUDA entry.
 
 A [separate solver replay](DEVICE_CONTACT_REPLAY.md) on the persisted quilt at the same sequence found unresolved cloth energy. It made 2,308 numerical attempts, rolled back the trial and accepted zero time. This identifies a convergence failure independent of streaming. It does not identify the exact stage occupied throughout the hosted drain. No acceptance thresholds were changed.
 
 **Existing primary at bb7f3a1.** A separate M2 replay supplied one fresh enrolled eye with matching body and tactile samples. The serving SenseNova session returned one validated visual answer. Capture demand to answer took 39.125 s, including 37.354 s waiting for aligned vision and 1.739 s for the request. Provider time was 305 ms. The request contained 42,391 bytes. No accepted step completed during inference. The remote worker lacked a usable browser, NumPy, Pillow and the Vulkan, EGL, GL, GBM, X11, NSS and ATK libraries. This sample used the Mac renderer.
+
+**Enrolled two-process Mac restore at 946ca63.** A separate private run requested a drain immediately after the renderer announced its adapter. The first owner sealed a 34,573,078-byte boundary in 89.50 s from startup. A fresh process restored it in 56.56 s under epoch 2. The SHA-256, sequence 1 and physical clock 515537.8301899433 matched exactly. The renderer verified the enrolled pose, garment and material bindings. The source had quilt sequence 177299 and 5,138 accepted steps. The next drain could not seal a new boundary within 145 s. This verifies recovery of a committed snapshot on the Mac only. Continued accepted work and a cross-host handoff remain unverified.
 
 **Release control at 1610d3dc.** 232 targeted Python tests passed. JavaScript passed 28 tests and skipped one private enrollment test. An unenrolled Linux software control delivered 15 distinct images over 9.005 s. It drained at sequence 21, recovered from 25 after a disconnect, rejected stale input and reached 29 under the third epoch. It tests the transport and journal, and supplies no enrolled or NVIDIA performance claim.
 

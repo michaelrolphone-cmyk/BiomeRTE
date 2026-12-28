@@ -33,3 +33,20 @@ docker build -f deploy/execution-nvidia.Dockerfile \
 The Mac first checks the inventory, spare resources, existing lease deadline, stop marker and credit floor. The guard repeats admission at launch. On Linux the real Room uses [Chromium's headless hardware path](https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/using-gpu-hardware-in-headless-chrome.md) with ANGLE Vulkan because its private environment has no X display. The supervisor verifies a Chromium GPU process within this exact process tree, its PID start time and NVIDIA device descriptor. The director also checks the Room's actual WebGL adapter. A software renderer, lost identity or unverified driver cannot qualify a remote run. CUDA acceptance, image delivery and sensory responsiveness need separate enrolled measurements.
 
 To withdraw this target, retire the remote owner through the director and return to the Mac at a verified checkpoint. Keep the journal and its command receipts. Confirm the guard's quiescence receipt or wait for the prior grant to expire before reacquiring ownership. Do not kill the primary to reclaim an auxiliary slot. If the template was changed in a separately authorized deployment, restore the previously recorded image digest through that deployment's own normal lifecycle. The read-only check requires no rollback.
+
+## Existing Ubuntu primary, 28 December 2026
+
+The live inspection from 15:33:45–15:33:57 UTC returned Ubuntu 24.04.1, Python 3.12.3 and an RTX 2080 Ti with driver 595.91.07 and CUDA 12.8.93. The worker could load the compute libraries and read the NVIDIA ICD. The primary container had `NVIDIA_DRIVER_CAPABILITIES=compute,utility`. The [NVIDIA driver capability table](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html) specifies `graphics` for OpenGL, EGL and Vulkan. Setting an environment variable inside the already running process cannot inject the omitted driver mounts.
+
+The worker ran as UID 65534. It could not open `renderD134` for reading and writing (group 109, mode 0660). The user namespace probe returned EPERM. There was no browser, NumPy or Pillow and seven standard graphics or browser dependencies were absent. GPU utilization was 0% at the sample. Of 22,528 MiB total, 16,750 MiB was free, leaving 366 MiB above the primary reserve. The Room allowance alone is 2,048 MiB before the numerical allocation. See the [full inventory and separate enrolled receipts](benchmarks/results/execution-host-20261228.json).
+
+[The Ubuntu 24.04 layer](deploy/execution-nvidia-ubuntu.Dockerfile) is an alternative to the Debian layer for the observed base OS. Supply an authorized primary image digest and an independently verified Google Chrome stable amd64 package. Put only the Dockerfile and the package named `google-chrome-stable.deb` in a private build context. The build checks the given digest, package identity and device group. The provider must supply the assigned GPU, graphics capability, legitimate render group access and a working Chromium sandbox when the container is created. Keep the primary's hooks, inference software and SSH setup. Check the device group against that actual host. Group 109 describes the sampled system only.
+
+```sh
+docker build -f "$PRIVATE_STAGE/execution-nvidia-ubuntu.Dockerfile" \
+  --build-arg BASE="$APPROVED_PRIMARY_DIGEST" --build-arg RENDER_GID="$RENDER_GID" \
+  --build-arg CHROME_SHA256="$APPROVED_CHROME_SHA256" \
+  --iidfile "$PRIVATE_STAGE/room-image-id" "$PRIVATE_STAGE"
+```
+
+No container builder was available in the verification workspace. The recipe passed shell syntax checks. No new GPU or image was commissioned. The current lease was left intact. The Mac must retain ownership while any of the graphics, capacity, solver-release or enrolled checks is missing.

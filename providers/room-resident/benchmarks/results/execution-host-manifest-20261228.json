@@ -329,6 +329,15 @@
     },
     "trials": "execution/trials.json"
   },
+  "observed_container": {
+    "driver": "595.91.07",
+    "driver_capabilities": "compute,utility",
+    "gpu": "RTX 2080 Ti",
+    "render_device": "renderD134",
+    "render_gid": 109,
+    "ubuntu": "24.04.1",
+    "worker_has_access": false
+  },
   "parent": "26441e7c9ac0013ca936d021976caa78179103bb",
   "pr": 362,
   "qualification": {
@@ -346,5 +355,17 @@
     "remote_image_digest": null
   },
   "repository": "michaelrolphone-cmyk/BiomeRTE",
-  "tree": "392c0fa4dc1971de2975a1e49f2ff8a82e27c2f2"
+  "supplemental_files": {
+    "deploy/execution-nvidia-ubuntu.Dockerfile": "2c3f480c919e63ca409d326918bac3a21a42c837733fa3a9139257c4a785a3ca"
+  },
+  "tree": "392c0fa4dc1971de2975a1e49f2ff8a82e27c2f2",
+  "ubuntu_build": {
+    "required_inputs": [
+      "BASE (approved digest)",
+      "RENDER_GID (device group)",
+      "CHROME_SHA256 (approved stable Debian package)",
+      "google-chrome-stable.deb"
+    ],
+    "status": "Recipe shell syntax verified only. No image built or promoted."
+  }
 }

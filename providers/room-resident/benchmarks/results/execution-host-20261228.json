@@ -42,11 +42,88 @@
       "uid": 65534
     }
   },
+  "enrolled_mac_restart": {
+    "cold": {
+      "epoch": 1,
+      "loaded": {
+        "clock": 515537.8301899433,
+        "sequence": 0,
+        "sha256": "493afaad37a5e44e927f6c040a9759ddde420f1aa3d5129b11cfd6c3065fd34a"
+      },
+      "ready_s": 18.476405291003175,
+      "time_including_drain_s": 89.501178250066
+    },
+    "commit": "946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8",
+    "from_utc": "15:12:44",
+    "load_average": [
+      11.68,
+      11.13,
+      9.66
+    ],
+    "method": "Private local Director with immediate drain after initial device announcement. Reopen from the same private journal with a second Room process. Compare loaded hash, clock and sequence with the drained head and require renderer readback. Each drain limited to 145 s.",
+    "operation": "room-execution-1228cold3",
+    "primary_controller_live": true,
+    "qualified": false,
+    "remote": false,
+    "rental_inventory": 1,
+    "reopen": {
+      "attempt_s": 202.35052108298987,
+      "drain_complete": false,
+      "epoch": 2,
+      "error": "TimeoutError: no consistent handoff boundary",
+      "loaded": {
+        "clock": 515537.8301899433,
+        "sequence": 1,
+        "sha256": "45b80d3668dd27b2b6f3192052919874ddca4810b03a5a81e355e43775dbda53"
+      },
+      "ready_s": 56.55542554205749,
+      "renderer_readback": true,
+      "verified_identity": true
+    },
+    "saved": {
+      "bytes": 34573078,
+      "material": {
+        "acceptedAt": 1798422831.932,
+        "acceptedSteps": 5138,
+        "attemptedSteps": 5287
+      },
+      "outfit": "Custom~Ivory~CloudSweaterShorts",
+      "quilt_sequence": 177299,
+      "resources": {
+        "loadAverage1m": 18.73486328125,
+        "peakRss": 529661952,
+        "peakRssBytes": 529661952,
+        "processCpu": 8.002794
+      },
+      "sequence": 1,
+      "sha256": "45b80d3668dd27b2b6f3192052919874ddca4810b03a5a81e355e43775dbda53"
+    },
+    "source_sha256": "340333a13b2bba6770c09761810b41360da2b36ad13917439800c1ec6bf8235c",
+    "stop_requested": false,
+    "until_utc": "15:17:49"
+  },
   "enrolled_replay": {
     "architecture": "Mac CPU physics and Apple Metal WebGL",
     "command": "python3 -B -u -m benchmarks.execution_replay --arms remote local --workloads quilt --seconds 45 --drain-timeout 120 --progress",
     "commit": "946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8",
     "drain_timeout_s": 120,
+    "first_completed_update": {
+      "bodyMs": 21299.599999904633,
+      "captureMs": 1647.5,
+      "checkpointBytes": 34539648,
+      "checkpointMs": 2640.133458888158,
+      "drawMs": 2841.6999999284744,
+      "draws": 1,
+      "encodedMs": 177.79999995231628,
+      "eyes": 0,
+      "independent": false,
+      "jpegs": 1,
+      "materialMs": 3334.2000000476837,
+      "phone": 0,
+      "physicsYields": 1,
+      "senseMs": 544.5,
+      "updateMs": 24638.799999952316
+    },
     "first_graphics_inventory": [],
     "from_utc": "14:51:30",
     "load_average": [
@@ -105,6 +182,11 @@
     },
     "python": "3.11.7",
     "scope": "Sustained interval begins after first eligible JPEG. Bytes are local loopback. RSS is the shared Python controller and service process, excluding Chrome. No hand completion verified.",
+    "skipped": {
+      "progress_or_retained": 172,
+      "saved_material_view": 2
+    },
+    "stage_scope": "Last completed boundary before the stalled solve. The controller received no second completed boundary during the timed observation.",
     "until_utc": "14:55:02",
     "workload": {
       "action": "grasp_fabric",
@@ -114,6 +196,74 @@
         0.5
       ],
       "target": "quilt"
+    }
+  },
+  "existing_rental": {
+    "available_after_reserve_mib": 366,
+    "commit": "bb7f3a1c3b7f2906d38f4a4cd284f09c69fd3566",
+    "container": {
+      "driver_capabilities": "compute,utility",
+      "os": [
+        "PRETTY_NAME=\"Ubuntu 24.04.1 LTS\""
+      ],
+      "python": "/usr/bin/python3",
+      "render_nodes": {
+        "renderD134": [
+          109,
+          "0o660"
+        ]
+      },
+      "sandbox": [
+        "NoNewPrivs:\t0",
+        "Seccomp:\t2"
+      ]
+    },
+    "container_changed": false,
+    "installed_cuda_protocol": null,
+    "mac_solver_bundle": "3d2542f12deea015f1d167fae60784aaedbf958771839819d44a38bfbaf495ad",
+    "measured_rendering": false,
+    "minimum_graphics_mib": 2048,
+    "minimum_primary_reserve_mib": 16384,
+    "operation": "room-execution-1228devices4",
+    "probe_utc": [
+      "15:33:45",
+      "15:33:57"
+    ],
+    "unprivileged": {
+      "blockers": [
+        "No usable Chromium",
+        "Missing Room Python modules: numpy, PIL",
+        "Missing graphics libraries: libvulkan.so.1, libEGL.so.1, libGL.so.1, libgbm.so.1, libX11.so.6, libnss3.so, libatk-1.0.so.0"
+      ],
+      "browser": "",
+      "chrome": null,
+      "missing_compute": [],
+      "missing_graphics": [
+        "libvulkan.so.1",
+        "libEGL.so.1",
+        "libGL.so.1",
+        "libgbm.so.1",
+        "libX11.so.6",
+        "libnss3.so",
+        "libatk-1.0.so.0"
+      ],
+      "missing_python": [
+        "numpy",
+        "PIL"
+      ],
+      "nvcc": [
+        "Cuda compilation tools, release 12.8, V12.8.93",
+        "Build cuda_12.8.r12.8/compiler.35583870_0"
+      ],
+      "nvidia_icd": true,
+      "nvidia_smi": "NVIDIA GeForce RTX 2080 Ti, 595.91.07, 7.5, 22528 MiB, 16750 MiB, 0 %",
+      "python": "3.12.3",
+      "render_nodes": {
+        "renderD134": false
+      },
+      "shm_free_bytes": 18253611008,
+      "uid": 65534,
+      "user_namespace": "unshare: unshare failed: Operation not permitted"
     }
   },
   "isolated_linux_control": {

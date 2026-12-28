@@ -56,7 +56,12 @@ def main():
     opts=p.parse_args()
     record=manifest()
     if opts.check:
-        expected=json.loads(opts.check.read_text())['deployment']
+        pinned=json.loads(opts.check.read_text())
+        expected=pinned['deployment']
+        for name,value in pinned.get('supplemental_files',{}).items():
+            path=(ROOT/name).resolve()
+            if not path.is_relative_to(ROOT/'deploy') or digest(path)!=value:
+                raise SystemExit('Different deployment recipe: '+name)
         if expected!=record:
             changed=[k for k in sorted(set(expected)|set(record)) if record.get(k)!=expected.get(k)]
             raise SystemExit('Different deployment fields: '+', '.join(changed))
