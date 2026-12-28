@@ -392,11 +392,11 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return painted;
   }
-  // The next long local solve must not starve the ready/ack callback for
+  // A long solve on either execution host must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
-    if(!localSession||!channel||!sequence)return Promise.resolve(false);
+    if(!(localSession||resident&&onDemand)||!channel||!sequence)return Promise.resolve(false);
     const target=sequence,owner=channel;
     return new Promise(resolve=>{
       let timer;

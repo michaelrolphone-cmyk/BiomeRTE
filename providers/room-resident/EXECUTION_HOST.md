@@ -242,3 +242,28 @@ At 4bf5a300, the focused JavaScript suite passed 42 tests with two private-enrol
 Two additional Linux tests failed in this sandbox. AF_UNIX socket creation returned EPERM in the observation transport test. The existing silent AVC fallback test kept the JPEG visible but missed its expected WebRTC offer. Both tests passed on the Mac under Python 3.11.7. The Mac observed zero external bytes for local IPC and 8,652 bytes on its network route. The fallback test reported 35 JPEGs and no hidden images. A wider cloth-scene energy rejection also reproduced against the original source. It was not bypassed.
 
 The readback test intentionally corrupts a live bound value after an apparently successful installation and verifies rollback. Another test exercises a native walk and proves that its command is durable before its actual completion. A separate journal test starts an action on one epoch, rejects a wrong action ID, preserves an integration rejection on the successor and rejects a conflicting late success. A browser test keeps the same viewer and camera through two owners, including a restored physical sequence lower than a previously displayed but uncommitted state. An earlier isolated software smoke reached boundary 9, recovered from 11 and committed 12. It received an initial JPEG but no further image within its nine-second wire sample. These trials establish behavior under test. Interactive performance remains unqualified.
+
+
+### Hosted accepted-pose acknowledgment follow-up (28 December)
+
+The hosted publisher previously used no local presentation-session token and
+therefore skipped the already qualified initial pose acknowledgment wait.
+After a durable hosted checkpoint, a long next solve could starve its
+independent browser child's ready callback. The existing resident/on-demand
+channel now waits for the actual pose acknowledgment after the native
+receipts and checkpoint are complete, before the next solve. No material
+step, sensor freshness rule, rental action or authority epoch changes.
+
+The real neutral Chromium hosted child delivered the exact pose and ACK at
+0.371 s before the next solve at 0.373 s. The
+[isolated enrolled Mac replay](benchmarks/results/execution-hosted-ack-20261228.json)
+used the actual Float64 quilt177299 and current reconstructed outfit.
+Cold first JPEG took 56.49 s with Mac load elevated. The first delivered
+frame came from the independent presentation process; after an actual
+camera command a changed JPEG reached the authenticated stream in 324.47 ms
+(control receipt 12.97 ms) while the next solve remained busy. This is a
+received-payload measurement, not a measured canvas display callback.
+Physical sequence remained 1, with zero accepted or attempted material
+steps over 30.03 s. Body/tactile stayed at their last sequence and a
+consistent drain boundary was not established. This is a visual-custody
+improvement, not a whole-host migration or sustained physical qualification.

@@ -17,10 +17,10 @@ if(hash.has('presentation')){
  const mode=new URLSearchParams(location.search).get('mode');
  sessionStorage.setItem('render','neutral');
  const root=new T.Group();root.position.x=1;root.updateMatrixWorld(true);
- const send=publisher({resident:true,localSession:'neutral'});
- send.publish({root},{roomRevision:'r',clock:10},'r',true,undefined,{poseAt:123,poseClock:10});
+ const send=publisher(mode==='hosted-awaited'?{resident:true,onDemand:true}:{resident:true,localSession:'neutral'});
+ send.publish({root},{roomRevision:'r',clock:10,observer:{id:'view'}},'r',true,undefined,{poseAt:123,poseClock:10});
  await event('published');
- if(mode==='awaited'){if(!await send.waitForPose())throw Error('missing actual ack');await event('pose-ack');}
+ if(mode!=='unawaited'){if(!await send.waitForPose())throw Error('missing actual ack');await event('pose-ack');}
  else await wait(50);
  void event('solve-enter');
  const end=performance.now()+1800;while(performance.now()<end){}
@@ -34,7 +34,7 @@ class ChildHandshake(unittest.TestCase):
   with tempfile.TemporaryDirectory() as folder:
    tmp=Path(folder);bundle=tmp/'bundle.js'
    subprocess.run([str(ROOT/'node_modules/.bin/esbuild'),'--bundle','--format=esm','--target=es2022','--sourcefile=handshake.js','--outfile='+str(bundle)],input=SCRIPT,text=True,cwd=ROOT,check=True,capture_output=True)
-   for mode in ('unawaited','awaited'):
+   for mode in ('unawaited','awaited','hosted-awaited'):
     events=[];lock=threading.Lock()
     class Handler(http.server.BaseHTTPRequestHandler):
      def log_message(self,*a):pass

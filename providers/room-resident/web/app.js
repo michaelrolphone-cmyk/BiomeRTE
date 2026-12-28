@@ -2786,6 +2786,10 @@ async function mount(){
             if(demand&&revision===s.roomRevision){const first=observe(demand);if(!metrics.jpegs)await first;}
           }catch(e){console.warn(e)}
         }
+        // The hosted checkpoint is durable and all native receipts are
+        // drained. Let the independent viewer actually receive that pose
+        // before its owner's next long solve can starve the channel.
+        metrics.presentationAck=await output.waitForPose();
       }else{void sense(start);void senseQuilt();void senseTextiles();}
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
