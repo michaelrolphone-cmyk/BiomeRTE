@@ -639,3 +639,12 @@ restoration copies contact/material records, including dense history.
 reports local-browser-{occupancy,legacy-enrolled,room-cross}-metal and
 metal-cross-clock. CUDA diagnostic adds only exact pinned neutral
 cross-clock fixture; no waking the scheduled rental.
+
+The actual native wardrobe world-space adapter owns a separate
+worldStart sweep. The local contact-only codec accepts it only when
+every original measured worldStart vector is exactly the temporary
+previous endpoint already installed by coupleSurfacesSteps. It does
+not transfer or synthesize a second sweep; the ordinary WAN asset
+continues to reject externally owned sweeps. The actual sceneSolver
+fixture now exercises that same worldStart ownership, with unchanged
+cross-clock geometry/positive-contact/rejected-writeback evidence.

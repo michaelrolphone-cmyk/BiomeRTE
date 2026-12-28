@@ -16,7 +16,7 @@ async function run(local,reject=false){
  const contactAlias=rig[0].contactNodes={};const contactsAlias=rig[0].contacts={};
  const pose={textileSurfaces:()=>({meshes:rig,commit:()=>{commits++;assert.equal(rig[0].contactNodes,contactAlias);assert.equal(rig[0].contacts,contactsAlias);return !reject;}})};
  for(const m of [...room,...rig]){m.stepSeconds=dt;m.contactNodes??={};constraints(m);}
- const reports=[];
+ const reports=[];rig[0].worldStart=rig[0].p.map(v=>v.clone());
  for(let i=0;i<2;i++){
   const frame=await runScene(yieldCheck=>sceneSolver(pose,yieldCheck,local?{localDriver:driver,owner}:null)(room,[],[],[],{dt,gravity:0,preferIterations:true}),()=>{presents++;});
   assert.ok(frame.checked&&!frame.rejected);

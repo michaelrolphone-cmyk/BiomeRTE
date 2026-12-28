@@ -33,7 +33,7 @@ function fine(meshes,options){
 }
 export function localPhysicalAsset(meshes,seams,options){
  if(options.reconstruct||options.globalPhysicalQuery)throw Error('Distinct undelegated contact metric');
- const result=textileSessionAsset(meshes,seams),s=skin(meshes,options),f=fine(meshes,options);
+ const result=textileSessionAsset(meshes,seams,{localContactOnly:options.crossClock!=null}),s=skin(meshes,options),f=fine(meshes,options);
  result.localPhysical={version:1,skin:s?{id:s.body.id,vertices:s.body.p.length,faces:s.body.faces,material:s.body.material,signed:!!s.signed,orderTopology:s.order.topology}:null,
    fine:f.map((d,i)=>d?{id:meshes[i].id,dense:textileSessionAsset([d.dense],[]),initial:physicalBytes(d.initial),rows:d.rows.map(r=>({dense:r.dense,f:Array.from(r.f),weights:Array.from(r.weights,x=>Object.is(x,-0)?'-0':x),detail:Array.from(r.detail,x=>Object.is(x,-0)?'-0':x)}))}:null)};
  return result;

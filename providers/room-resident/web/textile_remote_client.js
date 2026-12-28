@@ -52,13 +52,13 @@ function chartData(m){
  });
  return {rows,layers,creases:[...(m.creases??[])]};
 }
-export function textileSessionAsset(meshes,seams){
+export function textileSessionAsset(meshes,seams,{localContactOnly=false}={}){
  const rows=meshes.map(m=>{
    const {worldStart,contactNodes,...raw}=pack(m);
    if(m.faceCharts){
      raw.sewnChart=chartData(m);delete raw.faceCharts;delete raw.creases;
    }
-   if(worldStart)throw Error('External kinematic sweep owns this mesh');
+   if(worldStart&&(!localContactOnly||worldStart.length!==m.prev.length||worldStart.some((v,i)=>!v.equals(m.prev[i]))))throw Error('External kinematic sweep owns this mesh');
    return {...raw,contactNodes:contactNodes&&Object.fromEntries(Object.entries(contactNodes).map(([k,v])=>[k,[...v]]))};
  });
  const numeric=meshes.map(m=>({p:encode(m.p.flatMap(vec)),prev:encode(m.prev.flatMap(vec)),uv:encode(m.uv.flat()),referenceP:m.referenceP?encode(m.referenceP.flatMap(vec)):null,strain:m.relaxedStrain?encode(m.relaxedStrain):null}));
