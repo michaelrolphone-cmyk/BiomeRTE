@@ -1332,7 +1332,7 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     let advanced=false;
     function* withSheet(advance){
       advanced=true;
-      yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance);
+      yield* quiltPhysics.updateSteps(state,sample,authoritative,wall,advance,shouldYield);
     }
     yield* textiles.updateSteps(state,sample,authoritative,wall,withSheet,shouldYield,transport);
     if(!advanced)yield* withSheet((...args)=>sceneSolver(pose,shouldYield,transport)(...args));
@@ -1502,7 +1502,6 @@ function buildRing(parent,{part,cylinder,box,brass,pack}){
     diffuser.emissiveIntensity=2.8*power;
   };
 }
-
 
 // Read the same accepted solve as the body report. The durable workshop
 // packet is throttled and can otherwise lag the hand by several frames.

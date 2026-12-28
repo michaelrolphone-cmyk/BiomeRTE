@@ -258,7 +258,7 @@ export function publisher(){
     channel?.postMessage({stop:true});channel?.close();
     channel=null;ready=waiting=painted=false;nodes=null;
   };
-  function publish(body,state,identity,immediate=false,workshop){
+  function publish(body,state,identity,immediate=false,workshop,materialView=null){
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
     if(!state.observer){
@@ -296,6 +296,8 @@ export function publisher(){
       // as the body pose, independently of the slower persistence cadence.
       if(workshop&&workshop.epoch===state.textiles?.epoch&&workshop.seq>state.textiles.seq)
         snapshot.textiles=workshop.snapshot();
+      if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
+      if(materialView?.textiles)snapshot.textiles=materialView.textiles;
       channel.postMessage({...readPose(nodes),state:snapshot,identity,immediate});
       waiting=true;
     }

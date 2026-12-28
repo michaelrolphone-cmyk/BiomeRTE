@@ -53,6 +53,12 @@ export async function runScene(makeSteps,present,now=()=>performance.now(),pause
        if(error)throw error;
        deadline=now()+8;next=steps.next(value);continue;
      }
+     if(next.value?.kind==='accepted-material'){
+       // This generator is suspended after a successful complete physical interval.
+       // The overall body/room frame remains pending: no tactile/action receipt here.
+       await present?.({remotePending:true,acceptedBoundary:true,quilt:next.value.quilt});
+       await pause();deadline=now()+8;next=steps.next();continue;
+     }
      if(next.value!==undefined)throw Error('Unexpected native solve in scene');
      await pause();
      await present?.();

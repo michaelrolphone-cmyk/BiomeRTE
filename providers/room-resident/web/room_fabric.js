@@ -948,6 +948,7 @@ export function quiltController(pivot,catalog,items){
  get sheet(){return cloth;},
  get materialClock(){return {...materialClock};},
  get sequence(){return seq;},
+ presentation(){return cloth&&current?{revision:current.state.roomRevision,seq,operationId:current.state.actionId||'',positions:quant(cloth.p),materialClock:{...materialClock}}:null;},
  invalidate(){
    // Never carry a journal, grip, or unsent receipt across a superseded world.
    cloth=viewer=gripHand=previousStamp=previousJoints=previousPads=current=lastPacket=null;
@@ -984,12 +985,12 @@ export function quiltController(pivot,catalog,items){
    return true;
  },
  update(...args){return immediate(this.updateSteps(...args));},
- *updateSteps(state,rig,authority,wall=performance.now()/1000,advance=stepCloth){
+ *updateSteps(state,rig,authority,wall=performance.now()/1000,advance=stepCloth,presentBoundary){
    current={state,authority};
    const saved=state.quiltSurface,cmd=state.fabricOperation,held=state.fabricHold;
    if(!authority&&!this.viewerActive()){
      previousStamp=previousJoints=previousPads=null;lastClock=null;carry=0;changed=false;
-     const mark=saved&&[saved.revision,saved.seq,saved.operationId].join(':');
+     const mark=saved&&[saved.revision,saved.seq,saved.operationId,saved.materialClock?.acceptedSteps].join(':');
      if((mark||lastMarker)&&mark!==lastMarker){lastMarker=mark;cloth=null;previousJoints=previousPads=null;resting=0;viewerOnly=false;apply(saved?vectors(saved.positions):null);}
      return;
    }
@@ -1156,6 +1157,11 @@ export function quiltController(pivot,catalog,items){
        }
      }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
+     if(presentBoundary&&!final){
+       apply(cloth.p);
+       // Neither increment the durable receipt sequence nor expose a provisional solve.
+       yield {kind:'accepted-material',quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};
+     }
    }
    carry-=count*H;
    if(simulated&&cloth.integration?.accepted!==false){
