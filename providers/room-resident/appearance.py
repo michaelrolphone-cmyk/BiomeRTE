@@ -37,6 +37,11 @@ def receive(world, data, now, source='renderer'):
     """Called with the world lock. A missing hair sample must not discard cloth."""
     s = world.s
     action = s['activity'] or {}
+    scope=data.get('sampleScope')
+    if scope is not None and (scope!='body-before-room' or source!='renderer'
+            or any(k in data for k in ('motorReport','tool','articulation','gripped'))):
+        # Passive body measurements are not a room/material/motor receipt.
+        return False
     clock = data.get('clock')
     if (not s.get('silk') or data.get('revision') != s['roomRevision']
             or data.get('actionId') != action.get('id', '')
@@ -73,6 +78,7 @@ def receive(world, data, now, source='renderer'):
         if prior and prior != source:
             world.fit.release(now)
         world.fit_source = source
+        world.fit.sample_scope=scope or ('body-standby' if source=='standby' else 'room-frame')
         world.fit_samples = getattr(world, 'fit_samples', 0) + 1
     if cloth: effects.sense(world,now,True)
     tool=data.get('tool')
@@ -109,6 +115,7 @@ def receive(world, data, now, source='renderer'):
     world.hair_revision=s['roomRevision']
     world.hair_at = now - max(0., lag)
     world.hair_sample = {k: sample[k] for k in ('style', *ZONES)}
+    world.hair_sample_scope=scope or ('body-standby' if source=='standby' else 'room-frame')
     world.hair_samples = getattr(world, 'hair_samples', 0) + 1
     effects.sense(world,now,cloth)
     return True
@@ -123,9 +130,9 @@ def hair(world, now):
         return reading
     age = now - world.hair_at
     if 0 <= age <= 2.6:
-        return dict(sample, status='measured')
+        return dict(sample,status='measured',sampleScope=getattr(world,'hair_sample_scope','unknown'))
     if age >= 0:
-        reading.update(lastMeasured=sample.copy(), ageSeconds=round(age, 1))
+        reading.update(lastMeasured=sample.copy(), ageSeconds=round(age, 1),sampleScope=getattr(world,'hair_sample_scope','unknown'))
     return reading
 
 
