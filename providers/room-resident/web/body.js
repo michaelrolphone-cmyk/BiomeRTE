@@ -1233,7 +1233,11 @@ async function bindPortrait(gltf,physics,kit){
     if(relocated)sim.contact15?.drop?.();
     const reset=relocated||(change&&!continuing)||elapsed<0||
       (!(fabric&&state.silk)&&elapsed>(fabric?1.5:.3));
-    const dt=dermis.frameTime(elapsed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
+    // An explicit initialization interval is shared by body and garment.
+    // An absent timestamp would otherwise ask awake tactile tissue to
+    // substitute wall time, which includes loading the portrait.
+    const observed=previousTime===undefined?fabric?.firstInterval??elapsed:elapsed;
+    const dt=dermis.frameTime(observed,fabric?.stepTime(elapsed,reset)??(reset?1/30:T.MathUtils.clamp(elapsed,1/240,1/15)),reset);
     previousTime=time;
     // Silk writes free vertices directly in the same frame as its joint
     // matrices. Apply the room transform just once, after all contacts,

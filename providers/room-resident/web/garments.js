@@ -686,6 +686,7 @@ export function garmentControls(kit,sim){
   }
   return {
     textileSurfaces:textiles?.surfaces,
+    get firstInterval(){return startingPattern?1/240:undefined;},
     openPanelContact:barrier?{project:barrier.projectParticle,resolve:barrier.openPanel,restore:barrier.restorePanel}:null,
     upperPanel,
     layers(state,key){
@@ -764,7 +765,7 @@ export function garmentControls(kit,sim){
         // At first enrollment no previous timestamp exists. Start on the
         // small-step end of the native clock so free fall does not span
         // the dressing gap. A later reset still uses the ordinary clock.
-        return startingPattern&&!Number.isFinite(elapsed)?1/240:1/30;
+        return !Number.isFinite(elapsed)?this.firstInterval??1/30:1/30;
       }
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
       // Long render gaps must not turn gravity into a single large impulse.
