@@ -2155,7 +2155,7 @@ async function mount(){
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
       if(acceptedBoundary){
-        if(hosted){s.execution.materialClock=room.quiltPhysics.materialClock;s.execution.solvedAt=Date.now()/1000;}
+        if(hosted){s.execution.durableView=false;s.execution.materialClock=room.quiltPhysics.materialClock;s.execution.solvedAt=Date.now()/1000;}
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
         materialSource='accepted-material-interval';
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
@@ -2187,6 +2187,7 @@ async function mount(){
         room.update(s,s.clock,null,false);
         materialView={quiltSurface:s.quiltSurface??null,textiles:s.textiles??null};
         materialSource='durable-room-checkpoint';
+        if(hosted)s.execution.durableView=true;
         check();if(checking)await checking;
         if(changed||s!==owner){
           room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();return false;
@@ -2195,7 +2196,7 @@ async function mount(){
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
-      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
+      await room.updateAsync(s,s.execution?.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
         room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();
@@ -2207,7 +2208,7 @@ async function mount(){
     }
     metrics.materialMs=performance.now()-materialStart;
     metrics.materialClock=room.quiltPhysics.materialClock;
-    if(hosted)s.execution.materialClock=metrics.materialClock;
+    if(hosted){s.execution.durableView=false;s.execution.materialClock=metrics.materialClock;}
     metrics.quiltReportSeq=room.quiltPhysics.sequence;
     metrics.updates++;metrics.updateMs=performance.now()-begin;
     return true;
@@ -2237,6 +2238,10 @@ async function mount(){
     catch(e){console.warn(e);}finally{sendingQuilt=false;}
   }
   let sensing=false,passiveSensing=false,lastSense=-Infinity,lastDermisReport=-Infinity;
+  function sensorHeaders(state){
+    return {'Content-Type':'application/json',...(hosted?{
+      'X-Captured-At':String(Date.now()/1000),'X-Host-Frame':String(state.execution.frame)}:{})};
+  }
   async function sensePassiveBody(state){
     if(!source||!state.silk||passiveSensing||drawn!==state)return;
     // Actual body clock, before the room-material transaction begins.
@@ -2249,7 +2254,7 @@ async function mount(){
     passiveSensing=true;
     try{
       const receipt=await (await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
-        headers:{'Content-Type':'application/json'},body:payload})).json();
+        headers:sensorHeaders(state),body:payload})).json();
       if(receipt.accepted)metrics.passiveBodySamples=(metrics.passiveBodySamples||0)+1;
     }catch(e){if(e.name!=='TimeoutError')console.warn(e);}
     finally{passiveSensing=false}
@@ -2275,7 +2280,7 @@ async function mount(){
         if(visual)reading.motorReport.visual=visual;
       }
       lastSense=start;
-      const headers={'Content-Type':'application/json'};
+      const headers=sensorHeaders(s);
       let payload=JSON.stringify({...reading,hair,tool,articulation,clock:s.clock,revision:s.roomRevision,
           outfit:s.outfit,actionId:s.actionId,fitMotionId:s.fitMotion?.id||''});
       if(globalThis.CompressionStream){
@@ -2418,6 +2423,7 @@ async function mount(){
     const drawStart=performance.now();
     const view=draw(demand.lens,demand);
     const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
+    const durableView=!!s.execution?.durableView;
     const renderFrame=s.execution?.frame,hostFrame=!!s.execution,solvedAt=s.execution?.solvedAt;
     const {acceptedSteps,attemptedSteps}=(presentation?s.execution?.materialClock:room.quiltPhysics.materialClock)||{};
     metrics.drawMs=drawMs;
@@ -2441,7 +2447,7 @@ async function mount(){
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
-              inputSequence:demand.inputSequence,renderFrame,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
+              inputSequence:demand.inputSequence,renderFrame,durableView,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
@@ -2474,7 +2480,7 @@ async function mount(){
           const {revision,demand}=await response.json();
           if(lastPose&&demand&&s.roomRevision===revision){
             delay=33;
-            const token=[demand.inputSequence,s.execution.frame,s.execution.materialClock?.acceptedSteps].join('/');
+            const token=[demand.inputSequence,s.execution.frame,s.execution.durableView,s.execution.materialClock?.acceptedSteps].join('/');
             if(sent.get(demand.id)!==token&&!snapshots.get(demand.id)?.busy){
               player.present(performance.now());
               renderer.shadowMap.needsUpdate=true;
@@ -2622,7 +2628,7 @@ async function mount(){
           // loopback endpoint reads camera controls only, never body state.
           try{
             const {revision,demand}=await (await api('/host/camera',{signal:AbortSignal.timeout(1500)})).json();
-            if(demand&&revision===s.roomRevision)await observe(demand);
+            if(demand&&revision===s.roomRevision){const first=observe(demand);if(!metrics.jpegs)await first;}
           }catch(e){console.warn(e)}
         }
       }else{void sense(start);void senseQuilt();void senseTextiles();}

@@ -64,6 +64,19 @@ test('a JSON round trip preserves both clocks, signed zero, contact order and su
  }
  assert.ok(shop.seq>snapshot.payload.textiles.shop.seq);
 });
+test('hosted material time survives a changed browser clock without inserting a catch-up sweep',async t=>{
+ const s=fixture(t);s.execution={simulationTime:true};
+ const a=machine(t,s,s.clock);
+ step(a,1/30);
+ const packet=wire(await capturePhysical({...a,wall:7}));
+ const b=machine(t,structuredClone(s),s.clock);
+ await restorePhysical({...b,wall:713},packet);
+ for(let i=0;i<3;i++){
+   step(a,1/30);step(b,1/30);
+   assert.deepEqual(observables(b),observables(a));
+ }
+ assert.ok(b.room.quiltPhysics.materialClock.acceptedSteps>packet.payload.quilt.materialClock.acceptedSteps);
+});
 test('reject stale identity, in-flight writes and malformed late quilt rows without leaving an earlier shop or pose change',async t=>{
  const s=fixture(t),a=machine(t,s,0);step(a,1.1*H);
  const b=machine(t,structuredClone(s),20),snapshot=wire(await capturePhysical(a));

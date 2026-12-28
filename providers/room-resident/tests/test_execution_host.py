@@ -112,6 +112,13 @@ class HostTest(unittest.TestCase):
         jpeg = b'\xff\xd8fixture\xff\xd9'
         at = time.time()
         c.request('PUT','/api/eye',jpeg,{'Authorization':'Bearer '+self.r.keys['renderer'],
+                  'X-Material-Freshness':json.dumps(dict(pending=True,bodyClock=self.r.current['clock'])),
+                  'X-Host-Frame':str(self.r.step_id),'X-Captured-At':str(at-.2),
+                  'X-Room-Revision':self.r.world.s['roomRevision']})
+        pending=c.getresponse()
+        self.assertEqual(pending.status,200,pending.read())
+        self.assertTrue(self.ch.call('measurements')['sensors']['eye']['pending'])
+        c.request('PUT','/api/eye',jpeg,{'Authorization':'Bearer '+self.r.keys['renderer'],
                   'X-Material-Freshness':json.dumps(dict(pending=False,bodyClock=self.r.current['clock'])),
                   'X-Host-Frame':str(self.r.step_id),'X-Captured-At':str(at),
                   'X-Room-Revision':self.r.world.s['roomRevision']})
@@ -138,6 +145,34 @@ class HostTest(unittest.TestCase):
         with self.assertRaises(ObservationUnavailable):
             read('test')
 
+    def test_delayed_solve_separates_body_clock_from_sensor_age(self):
+        w = self.r.world
+        w.s['silk'] = True
+        state = self.r.sample(True)
+        packet = dict(clock=state['clock'],revision=state['roomRevision'],
+                      outfit=w.s['outfit'],actionId='',articulation={'invalid':True},
+                      hair=dict(style=w.s['hair'],leftFront=30,rightFront=30,leftBack=20,rightBack=20))
+        def send(at,frame):
+            c = http.client.HTTPConnection('127.0.0.1',self.r.port,timeout=3)
+            try:
+                c.request('PUT','/api/appearance',json.dumps(packet),{'Authorization':'Bearer '+self.r.keys['renderer'],
+                          'X-Captured-At':str(at),'X-Host-Frame':str(frame),'Content-Type':'application/json'})
+                response = c.getresponse()
+                return response.status,response.read()
+            finally:
+                c.close()
+        # An authentic new body reading can arrive after a slow solve.
+        # Invalid articulation in the same payload cannot mint a touch.
+        at = time.time()+15
+        with patch.object(time,'time',return_value=at):
+            self.assertEqual(send(at-10,self.r.step_id)[0],409)
+            self.assertEqual(send(at,self.r.step_id-1)[0],409)
+            status,body = send(at,self.r.step_id)
+            self.assertEqual(status,200)
+            self.assertTrue(json.loads(body)['accepted'])
+        self.assertEqual(self.r.sensors['body']['capturedAt'],at)
+        self.assertNotIn('tactile',self.r.sensors)
+
     def test_walk_has_distinct_admission_and_native_completion(self):
         self.ch.submit('move',dict(decision=dict(action='walk',target='vanity'),actor='resident'),'actor',1)
         self.ch.sync()
@@ -150,13 +185,21 @@ class HostTest(unittest.TestCase):
         self.assertIsNone(self.a.effect('move'))
         snap = host.unpack(self.a.restore('test',1)['snapshot'])
         self.assertEqual(snap['activeInput'],'move')
-        # Advance the fixture wall clock beyond the ordinary walk duration.
-        # The World still determines both trajectory and final outcome.
+        # A long solve is not twelve seconds of unchecked motion.
         with patch.object(time,'time',return_value=time.time()+12):
-            self.r.sample(True)
+            next_state = self.r.sample(True)
+            self.assertAlmostEqual(next_state['clock']-state['clock'],1/30,places=6)
+            self.assertEqual(next_state['actionId'],state['actionId'])
             self.r.complete(self.packet())
             self.assertIsNone(self.a.effect('move'))
-            self.ch.sync()
+        # Follow the actual native trajectory through its remaining samples.
+        for _ in range(600):
+            if self.r.effects:
+                break
+            self.r.sample(True)
+            self.r.complete(self.packet())
+        self.assertIn('move',self.r.effects)
+        self.ch.sync()
         proof = self.a.effect('move')
         self.assertEqual(proof['outcome']['id'],receipt['actionId'])
         self.assertEqual(proof['outcome']['action'],'walk')

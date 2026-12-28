@@ -220,7 +220,7 @@ export function textileController(root,catalog,items){
      return {shop:record,previousStamp,previousJoints,last,carry,dirty,rest,signature,previousAuthority,
        lastSent:Number.isFinite(lastSent)?lastSent:null,pointer,packetFrame,packetRevision,packetEpoch};
    },
-   restoreCheckpoint(row,installMesh,shift){
+   restoreCheckpoint(row,installMesh,shift,reportShift=shift){
      let next=null;
      if(row.shop){
        const {pieces,shells,anchorGoals,...runtime}=row.shop;
@@ -240,7 +240,7 @@ export function textileController(root,catalog,items){
      previousAuthority=row.previousAuthority??!!previousStamp;
      if(previousStamp)previousStamp.wall+=shift;
      if(last!=null)last+=shift;
-     lastSent=row.lastSent===null?-Infinity:row.lastSent+shift*1000;
+     lastSent=row.lastSent===null?-Infinity:row.lastSent+reportShift*1000;
      if(shop){if(!layer.parent)root.add(layer);render();}
      else layer.removeFromParent();
    },

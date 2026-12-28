@@ -90,6 +90,7 @@ class Trial(unittest.TestCase):
         self.assertEqual(row['clock_delta_s'], 1)
         self.assertEqual(row['distinct_frames'], 1)
         self.assertEqual(row['displayed_frames'], 1)
+        self.assertEqual((row['first_draw_ms'],row['first_encode_ms'],row['first_jpeg_bytes']),(5,1,7))
         self.assertEqual(row['primary_samples'], 1)
         self.assertGreater(row['input_to_display_ms'], 0)
         self.assertEqual(row['skipped'], {'wrong_epoch':1, 'progress_or_retained':1, 'out_of_order':2})

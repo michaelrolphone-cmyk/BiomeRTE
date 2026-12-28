@@ -130,7 +130,7 @@ function update(){
   $('#readout').hidden=!shown&&!counts;
   $('#age').textContent=shown?
     (age>=0?'Frame age ≈ '+(age/1000).toFixed(1)+' s':'Capture clock ahead')+
-    ' · State '+shown.physicalSequence+(solved>=0&&solved!==null?' · Pose ≈ '+solved.toFixed(1)+' s old':''):'';
+    (shown.durableView?' · Saved cloth · Updating':' · State '+shown.physicalSequence)+(solved>=0&&solved!==null?' · Pose ≈ '+solved.toFixed(1)+' s old':''):'';
   $('#progress').textContent=counts?metrics.acceptedSteps+' accepted · '+metrics.attemptedSteps+' attempted':'';
 }
 setInterval(()=>{
@@ -178,10 +178,10 @@ async function paint(){
         metrics.presentedFrames++;
         if(changed)metrics.distinctFrames++;
         if(m.physicalSequence!==metrics.physicalSequence)metrics.physicalFrames++;
-        if(positive(m.acceptedSteps)&&m.acceptedSteps>lastAcceptedSteps){
+        if(!m.durableView&&positive(m.acceptedSteps)&&m.acceptedSteps>lastAcceptedSteps){
           lastAcceptedSteps=m.acceptedSteps;metrics.acceptedFrames++;
         }
-        const sample={frameSequence:m.frameSequence,physicalSequence:m.physicalSequence,
+        const sample={durableView:!!m.durableView,frameSequence:m.frameSequence,physicalSequence:m.physicalSequence,
           inputSequence:m.inputSequence,capturedAt:m.capturedAt,solvedAt:m.solvedAt??null,encodedMs:m.encodedMs??null,
           captureAgeMs:Date.now()-1000*m.capturedAt,acceptedSteps:m.acceptedSteps,
           attemptedSteps:m.attemptedSteps,busy:m.busy,receivedMs:received,

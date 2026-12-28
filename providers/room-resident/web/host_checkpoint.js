@@ -165,8 +165,11 @@ export async function capturePhysical(ctx){
 function apply({room,body,state},data,wall,undo){
   const shift=finite(wall-data.wall);
   body.restoreCheckpoint(data.body,state,{installMesh,installNative:(sim,row)=>installNative(sim,row,undo)},shift);
-  room.textiles.restoreCheckpoint(data.textiles,installMesh,shift);
-  room.quiltPhysics.restoreCheckpoint(data.quilt,state,installMesh,shift);
+  // Only monotonic UI and rig timers move to the destination timebase.
+  // Hosted material integrators retain their exact simulation-time origin.
+  const materialShift=state.execution?.simulationTime?0:shift;
+  room.textiles.restoreCheckpoint(data.textiles,installMesh,materialShift,shift);
+  room.quiltPhysics.restoreCheckpoint(data.quilt,state,installMesh,materialShift);
 }
 // Read back actual solver bindings, including the sources of velocity and
 // contact history. Exclude destination monotonic times and profile counters.

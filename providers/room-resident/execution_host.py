@@ -273,23 +273,17 @@ class Room(server.Resident):
             if self.parked or self.error:
                 return dict(execution=dict(parked=True))
             if self.restore_packet is not None:
-                return dict(self.previous, execution=dict(restore=True, frame=self.step_id))
+                return dict(self.previous, execution=dict(restore=True, frame=self.step_id, simulationTime=True))
             if begin:
                 if self.busy:
                     raise ValueError('second simulation writer')
-                now = time.time()
-                # Suspend the clock across travel and browser cold start.
-                if not self.started:
-                    self.started = True
-                    dt = now-w.s['time']
-                    for key in ('time','pauseTime'):
-                        if w.s.get(key) is not None:
-                            w.s[key] += dt
-                    if w.fit.motion:
-                        w.fit.motion['start'] += dt
-                    a = w.s.get('activity')
-                    if a:
-                        a['start'] += dt
+                # One native body sample per solve. Keep the original World
+                # timestamps, including action and fit origins. A slow solve
+                # or offline handoff must never skip an anatomical sweep.
+                now = w.s['time']
+                if self.started or self.sequence:
+                    now += 1/30
+                self.started = True
                 old = w.s.get('activity') or {}
                 w.tick(now)
                 if old and (w.s.get('activity') or {}).get('id')!=old['id']:
@@ -318,7 +312,7 @@ class Room(server.Resident):
             if demand:
                 demand = dict(demand, inputSequence=self.camera_for(demand['id']).input_sequence)
             return dict(self.current, observer=demand, fabric=list(self.fabric) or None,
-                        execution=dict(frame=self.step_id, save=self.saving or self.draining, restore=False))
+                        execution=dict(frame=self.step_id, save=self.saving or self.draining, restore=False, simulationTime=True))
 
     def bind_device(self, device):
         if not isinstance(device,str) or not device or len(device)>1024:
@@ -373,7 +367,9 @@ class Room(server.Resident):
                     device=self.device, materialClock=self.material, error=self.error,
                     busy=self.busy, parked=self.parked, frames=self.frame_id,
                     queued=[dict(id=q['id'],order=q['order']) for q in self.commands] if self.parked else [],
-                    resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss),
+                    resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss,
+                                   peakRssBytes=ru.ru_maxrss*(1 if sys.platform=='darwin' else 1024),
+                                   loadAverage1m=os.getloadavg()[0]),
                     contact=self.telemetry, batch=self.batch, lastEvent=self.event_id)
 
     def close(self):
@@ -548,7 +544,8 @@ class Handler(server.Handler):
                         or meta['renderFrame'] < getattr(c,'render_frame',0)):
                     return self.reply(409)
                 previous = getattr(c,'metadata',None)
-                if previous and (meta['capturedAt']<previous['capturedAt'] or
+                if previous and (meta.get('durableView') and not previous.get('durableView') or
+                        meta['capturedAt']<previous['capturedAt'] or
                         meta['renderFrame']<previous['renderFrame']):
                     return self.reply(409)
                 c.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
@@ -564,14 +561,24 @@ class Handler(server.Handler):
             import appearance
             d = self.data(12<<20,renderer_gzip=True)
             with w.lock:
-                ok = appearance.receive(w,d,time.time())
+                captured = float(self.headers['X-Captured-At'])
+                if (not r.busy or int(self.headers['X-Host-Frame'])!=r.step_id
+                        or d.get('clock')!=r.current['clock'] or not 0<=time.time()-captured<=5):
+                    return self.reply(409)
+                previous = getattr(w,'articulation_observation',None)
+                ok = appearance.receive(w,d,w.s['time'])
                 if ok:
-                    for name in (['body','tactile'] if d.get('articulation') else ['body']):
-                        r.sensors[name] = dict(sequence=r.step_id, bodyClock=d['clock'],
-                            capturedAt=time.time(), pending=d.get('sampleScope')=='body-before-room',
+                    measured = getattr(w,'articulation_observation',None)
+                    tactile = (measured is not previous and measured is not None
+                               and measured['clock']==d['clock']
+                               and measured.get('tactile',{}).get('status')=='measured')
+                    r.sensors['body'] = dict(sequence=r.step_id, bodyClock=d['clock'],
+                            capturedAt=captured, pending=d.get('sampleScope')=='body-before-room',
                             actionId=d.get('actionId'),revision=d.get('revision'))
+                    if tactile:
+                        r.sensors['tactile'] = dict(r.sensors['body'])
                     import articulation
-                    sample = w.appearance(time.time())
+                    sample = w.appearance(w.s['time'])
                     sample['articulation'] = articulation.model_view(sample.get('articulation'))
                     r.event('body',sample=r.sensors['body'],appearance=sample)
             return self.reply(200,dict(accepted=ok))
@@ -584,8 +591,15 @@ class Handler(server.Handler):
                 raise ValueError('invalid image')
             with w.lock:
                 if (seq != r.step_id or self.headers['X-Room-Revision'] != w.s['roomRevision']
-                        or seq <= r.sensors.get('eye',{}).get('sequence',-1)
+                        or type(material.get('pending')) is not bool
+                        or not r.current or material.get('bodyClock')!=r.current['clock']
                         or not 0 <= time.time()-at <= 5):
+                    return self.reply(409)
+                prior = r.sensors.get('eye')
+                # A pending image is ineligible for inference. A newly
+                # captured final image can supersede it at the same pose.
+                if prior and (seq < prior['sequence'] or at < prior['capturedAt']
+                        or seq == prior['sequence'] and (not prior['pending'] or material['pending'])):
                     return self.reply(409)
                 r.eye, r.eye_at, r.eye_material = data,at,material
                 r.eye_revision = w.s['roomRevision']

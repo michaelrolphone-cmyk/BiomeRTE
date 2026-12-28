@@ -125,6 +125,9 @@ class Stream:
                 if m.get('epoch') != client.epoch:
                     self.skipped['wrong_epoch'] += 1
                     continue
+                if m.get('durableView'):
+                    self.skipped['saved_material_view'] += 1
+                    continue
                 if not jpeg or m.get('waiting') or m.get('retained'):
                     self.skipped['progress_or_retained'] += 1
                     continue
@@ -300,6 +303,11 @@ def record(url, key, epoch, seconds, *, endpoint=None, flow=None, primary=None, 
         accepted_sim_s_per_wall_min=60*simulated/elapsed if simulated is not None else None,
         accepted_sim_s_per_wall_s=simulated/elapsed if simulated is not None else None,
         first_presentation_process=first['display_process'],
+        first_draw_ms=first['draw'] if _number(first['draw']) else None,
+        first_encode_ms=first['encode'] if _number(first['encode']) else None,
+        first_jpeg_bytes=first['size'],
+        first_pose_age_ms=1000*(first['at']+offset-first['solved'])
+                          if offset is not None and _number(first['solved']) else None,
         presentation_process_frames=sum(e['display_process'] for e in events),
         pose_age_ms=stats(1000*(e['at']+offset-e['solved']) for e in events
                           if offset is not None and _number(e['solved'])),

@@ -18,7 +18,7 @@ export function executionRuntime(api,renderer,metrics){
       // measurement or presentation is published, even if binding fails.
       const packet=await (await api('/host/restore',{signal:AbortSignal.timeout(90000)})).json();
       await body.updateAsync(s,s.clock);
-      await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,()=>{});
+      await room.updateAsync(s,s.execution.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,()=>{});
       const receipt=await restorePhysical({room,body,state:s},packet);
       await send('restored',{receipt,device});
       restored=true;
