@@ -671,6 +671,7 @@ __global__ void kDescent(Scene s){
  }
 }
 #endif
+#include "outer_contact.hpp"
 #ifdef BIOME_METAL
 #include "metal_runtime.hpp"
 #endif

@@ -270,6 +270,11 @@ struct MetalRuntime {
      translate(a.coarse,enc);translate(a.draw,enc);translate(a.p,enc);translate(a.bindings,enc);translate(a.first,enc);translate(a.faces,enc);translate(a.laws,enc);translate(a.q,enc);translate(a.invalid,enc);
    },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"fineInit",1);launch(enc,"fineDraw",s.bindingsN);launch(enc,"fineGather",s.n);launch(enc,"fineCheck",1);launch(enc,"fineRelax",s.f);});
  }
+ void collectOuter(OuterContactScene s){
+   numericalCommand(s,[&](OuterContactScene& a,id<MTLComputeCommandEncoder> enc){
+     translate(a.rigid,enc);translate(a.support,enc);translate(a.occupancyRoots,enc);translate(a.occupancyRanks,enc);translate(a.capsuleRanks,enc);translate(a.capsule,enc);translate(a.skinRanks,enc);translate(a.skin,enc);translate(a.crossRanks,enc);translate(a.touched,enc);translate(a.hits,enc);translate(a.receipt,enc);
+   },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"outerContactKernel",1);});
+ }
  void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}
 };
 static MetalRuntime& metalRuntime(){static MetalRuntime runtime;return runtime;}

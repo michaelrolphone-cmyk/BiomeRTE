@@ -102,6 +102,12 @@ def support_source():
 
 
 
+def outer_contact_source():
+    code=scalar((probe.ROOT/'native/textile_gpu/outer_contact.hpp').read_text().split('#ifdef __CUDACC__')[0])
+    code=re.sub(r'\b(const )?(Real|Support|U|KinematicStats|OuterHit|ContactReceipt)\s*\*',r'device \1\2*',code)
+    code=code.replace('ContactReceipt& r','thread ContactReceipt& r')
+    return code
+
 def envelope_source():
     cpp=probe.SOURCE.read_text()
     code=scalar(cpp[cpp.index('HD static Bounds emptyBounds'):cpp.index('#ifdef __CUDACC__',cpp.index('HD static Bounds emptyBounds'))]+cpp[cpp.index('HD static void expandAdmission'):cpp.index('#ifdef __CUDACC__',cpp.index('HD static void expandAdmission'))])
@@ -237,7 +243,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+outer_contact_source()+r'''
 kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
 kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
 kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
@@ -292,6 +298,7 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+kernel void outerContactKernel(constant OuterContactScene& s [[buffer(0)]]){gatherOuterContacts(s);}
 struct CapsuleEndpoints {device const CapsuleInput* originals;device CapsuleInput* current;U n;Real from,to;};
 kernel void capsuleEndpoints(constant CapsuleEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n)a.current[i]=capsuleInterval(a.originals[i],a.from,a.to);}
 struct EnvelopeArgs {device Bounds* bounds;device const Bounds* step;device const Attachment* links;device const U* ids;U n,initial;};

@@ -513,6 +513,7 @@ export async function variationalDevice(env=process.env){
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
+     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+summary.readUInt32LE(92);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){
@@ -624,6 +625,7 @@ export async function variationalDevice(env=process.env){
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
+     stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+summary.readUInt32LE(92);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      stats.coupledAttempts=(stats.coupledAttempts??0)+report.trials;
      active.checkpoints?.clear();stats.linkCount+=report.trials*links.length;

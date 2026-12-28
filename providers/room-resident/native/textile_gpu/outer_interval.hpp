@@ -8,13 +8,13 @@ struct NativeOuterReceipt {
  double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;U metalDescents,reserved;
 };
 static_assert(sizeof(NativeOuterReceipt)==96);
-struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
 struct OuterMemory {};struct OuterSkinOrdering {};struct OuterFineHistory {};
 struct NativeOuter {
  Worker& w;CoupledWorker* coupled=nullptr;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
  std::vector<OuterObservation> observations;
+ Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;
  double energy=0,initial=0,unresolved=0,fullDt=0;
  U maxDepth=7;bool prefer=false;
  std::vector<Reply> last;
@@ -54,7 +54,7 @@ struct NativeOuter {
    if(!isFinite(end)||!isFinite(gain))return {x,INFINITY,INFINITY,passes};
    return {x,gain,end,passes,work,capWork,d.signedWork};
  }
- OuterObservation contacts(U owner,double from,double to){
+ OuterObservation contactsReference(U owner,double from,double to){
    auto& w=item(owner);OuterObservation out{from,to,0,{}};U n=w.init.n;
    std::vector<double> rigid(w.reactions.n);w.reactions.download(rigid.data());
    std::vector<Support> support(n);w.support.download(support.data());
@@ -103,6 +103,65 @@ struct NativeOuter {
    }
    require(isFinite(out.force),"Nonfinite native outer contact force");
    return out;
+ }
+ bool contactsCompact(U owner,double from,double to,OuterObservation& out){
+   auto& w=item(owner);U n=w.init.n,roots=n?U(w.reactions.n/n):0;
+   if(!compactReceipt.n){if(sizeof(ContactReceipt)>budget-usedBytes)return false;try{compactReceipt.allocate(1);}catch(const std::exception&){compactReceipt.release();return false;}}
+   OuterContactScene scene{n,roots,w.occupancyCount,w.capsuleGroups,U(w.skinProtocol),owner,coupled?count():0,coupled?coupled->offsets[owner]:0,coupled?coupled->n:0,
+     w.reactions.data,w.support.data,w.occupancyRoots.data,w.occupancyRanks.data,
+     w.capsuleRanks.data,w.capsuleProtocol?w.capsuleStats.data:nullptr,w.skinRanks.data,w.skinProtocol?w.skinStats.data:nullptr,
+     coupled?coupled->ranks.data:nullptr,coupled?coupled->touched.data:nullptr,
+     compactHits.data,U(compactHits.n),compactReceipt.data};
+   auto collect=[&](){
+#ifdef __CUDACC__
+     kOuterContacts<<<1,1,0,stream>>>(scene);
+#elif defined(BIOME_METAL)
+     metalRuntime().collectOuter(scene);
+#else
+     gatherOuterContacts(scene);
+#endif
+     ContactReceipt result{};compactReceipt.download(&result);
+     require(!result.invalid,"Nonfinite native outer contact observation");
+     return result;
+   };
+   ContactReceipt result=collect();
+   if(result.count>compactHits.n){
+     if(size_t(result.count)>(budget-usedBytes)/sizeof(OuterHit)+compactHits.n)return false;
+     try{compactHits.allocate(result.count);}catch(const std::exception&){compactHits.release();return false;}
+     scene.hits=compactHits.data;scene.capacity=U(compactHits.n);auto second=collect();
+     require(second.count==result.count&&second.force==result.force,"Outer contact observation changed without physics");result=second;
+   }
+   out={from,to,result.force,{}};out.hits.resize(result.count);
+   if(result.count){
+     // Read only the actual prefix, not the retained capacity.
+#ifdef __CUDACC__
+     check(cudaMemcpyAsync(out.hits.data(),compactHits.data,size_t(result.count)*sizeof(OuterHit),cudaMemcpyDeviceToHost,stream));check(cudaStreamSynchronize(stream));
+#else
+     std::copy_n(compactHits.data,result.count,out.hits.data());
+#endif
+     // The original rigid/floor sequence is already exact. Each ranked
+     // group is contiguous and sorted by its genuine contact-order key.
+     for(size_t a=0;a<out.hits.size();){
+       auto first=out.hits[a];if(first.type<2){a++;continue;}
+       size_t b=a+1;while(b<out.hits.size()&&out.hits[b].type==first.type&&out.hits[b].group==first.group)b++;
+       std::sort(out.hits.begin()+a,out.hits.begin()+b,[](auto x,auto y){return x.rank<y.rank;});a=b;
+     }
+   }
+   return true;
+ }
+ OuterObservation contacts(U owner,double from,double to){
+   OuterObservation out{};
+   if(contactsCompact(owner,from,to,out)){
+#ifndef __CUDACC__
+#ifndef BIOME_METAL
+     // Portable qualification checks the old independent gather exactly.
+     const auto ref=contactsReference(owner,from,to);
+     require(ref.force==out.force&&ref.hits.size()==out.hits.size()&&(!out.hits.size()||!memcmp(ref.hits.data(),out.hits.data(),out.hits.size()*sizeof(OuterHit))),"Compact observation differs from reference");
+#endif
+#endif
+     report.reserved++;return out;
+   }
+   return contactsReference(owner,from,to);
  }
  bool interval(double from,double to,U level){
    double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
