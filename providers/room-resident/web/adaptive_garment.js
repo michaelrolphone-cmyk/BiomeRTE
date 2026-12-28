@@ -1,0 +1,274 @@
+// Adaptive sewn material discretization. Original material charts and dense
+// presentation remain authoritative addresses; only physical DOFs change.
+import {Vector3} from 'three';
+import {coarsenSewnChart,bindSewnChart} from './wardrobe_textiles.js';
+import {PRESETS} from './textile_presets.js';
+import {assemblePattern} from './sewn-pattern.js';
+import {mass} from './textile_mesh.js';
+import {constraints} from './textile_physics.js';
+import {endShell} from './textile_shell.js';
+export function reduceDraft(draft,material,ratio,extraProtected=new Map()){
+ if(!(ratio>0&&ratio<=1))throw RangeError('Invalid experiment ratio');
+ const protectedByPanel=new Map();
+ for(const s of draft.seams)for(const [id,indices] of [s.a,s.b]){
+   const set=protectedByPanel.get(id)??new Set();indices.forEach(i=>set.add(i));protectedByPanel.set(id,set);
+ }
+ const charts=new Map(),start=performance.now();
+ const panels=draft.panels.map(p=>{
+   const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
+   const ref=p.uv.map(([x,y])=>new Vector3(x,y,0)),assembled=p.p.map(q=>new Vector3(...q));
+   const layer=PRESETS[p.material]??material,protectedSource=[...new Set([...(protectedByPanel.get(p.id)??[]),...(extraProtected.get(p.id)??[])])];
+   const coarse=coarsenSewnChart(panel,ref,Math.ceil(panel.used.size*ratio),layer.thickness,{assembled,protectedSource});
+   for(const i of protectedSource)if(coarse.sites[coarse.sourceMap[i]]!==i)throw RangeError('Physical seam address removed');
+   const binding=bindSewnChart(panel,assembled,coarse);
+   charts.set(p.id,{p,coarse,binding});
+   return {...p,p:coarse.sites.map(i=>p.p[i]),uv:coarse.uv,faces:coarse.faces};
+ });
+ const seams=draft.seams.map(s=>({...s,a:[s.a[0],s.a[1].map(i=>charts.get(s.a[0]).coarse.sourceMap[i])],b:[s.b[0],s.b[1].map(i=>charts.get(s.b[0]).coarse.sourceMap[i])]}));
+ return {draft:{...draft,panels,seams},charts,prepareMs:performance.now()-start};
+}
+export function chartNodes(mesh,panels){
+ const maps=new Map(),uvs=new Map(panels.map(p=>[p.id,new Map(p.uv.map((q,i)=>[q,i]))]));
+ for(const face of mesh.faces){
+   const chart=mesh.faceCharts.get(face),panel=chart.panel,m=maps.get(panel)??new Map(),u=uvs.get(panel);
+   for(let j=0;j<3;j++){const i=u.get(chart.uv[j]);if(i==null)throw RangeError('Unbound unique chart address');m.set(i,face[j]);}
+   maps.set(panel,m);
+ }
+ return maps;
+}
+export function denseBinding(origin,reduced,mesh,material){
+ const dense=assemblePattern(origin,mesh.id,material),coarseNodes=chartNodes(mesh,reduced.draft.panels),denseNodes=chartNodes(dense,origin.panels);
+ const seamDelta=Math.max(...mesh.joins.flatMap((j,i)=>j.lengths.map((v,k)=>Math.abs(v-dense.joins[i].lengths[k]))));
+ if(seamDelta>1e-12)throw RangeError('Sewn metric altered');
+ const mass0=mass(dense),mass1=mass(mesh),initial=dense.p.map(q=>q.clone());
+ function drawField(points,target){
+   let disagreement=0;const touched=new Set();
+   for(const [id,{binding,coarse}] of reduced.charts){
+     const a=coarseNodes.get(id),b=denseNodes.get(id),source=coarse.sites.map((_,i)=>points[a.get(i)]);
+     binding.draw(source,(i,q)=>{
+       const k=b.get(i);
+       if(touched.has(k))disagreement=Math.max(disagreement,q.distanceTo(target[k]));
+       else target[k].copy(q);
+       touched.add(k);
+     });
+   }
+   if(touched.size!==dense.p.length||disagreement>1e-10)throw RangeError('Dense sewn binding lost exact welded continuity');
+   return disagreement;
+ }
+ const update=()=>{
+   const disagreement=Math.max(drawField(mesh.p,dense.p),drawField(mesh.prev,dense.prev));
+   return {maxInitialDisplacementM:Math.max(...dense.p.map((q,i)=>q.distanceTo(initial[i]))),sharedJoinErrorM:disagreement};
+ };
+ // Apply the original native constitutive law, once for each accepted
+ // physical substep, to the original material faces at reconstructed
+ // geometry. A trial never mutates the committed dense history.
+ function advanceHistory(target,rows){
+   if(!rows.length)throw RangeError('Missing accepted material substeps');
+   // Reuse the disposable dense trial mesh and seed it from the exact
+   // accepted history. Nothing in the actual dense article is changed
+   // until the shared solver's complete endpoint validation succeeds.
+   installConstitutiveHistory(dense,target.relaxedStrain);
+   const shell=constraints(dense);
+   for(const {seconds,p} of rows){
+     drawField(p,dense.p);endShell(shell,seconds);
+   }
+   return dense.relaxedStrain?.slice();
+ }
+ function protect(witnesses,extra){
+   const affected=new Set();
+   for(const w of witnesses){
+     if(w.a===mesh)for(const i of w.aIds)affected.add(i);
+     if(w.b===mesh)for(const i of w.bIds)affected.add(i);
+     for(const [owner,ids] of [[w.a,w.aIds],[w.b,w.bIds]])if(owner===dense){
+       const support=new Set(ids);
+       for(const [id,{binding}] of reduced.charts){
+         const a=coarseNodes.get(id),b=denseNodes.get(id);
+         for(const [i,record] of binding.bindings)if(support.has(b.get(i)))for(const v of record.f)affected.add(a.get(v));
+       }
+     }
+   }
+   // Mark all original material addresses represented by any touched
+   // coarse interpolation support. Refine contact itself, not the entire
+   // garment, with exact source addresses. Do not weaken contact margin.
+   let added=0;
+   for(const [id,{binding}] of reduced.charts){
+     const map=coarseNodes.get(id),set=extra.get(id)??new Set();
+     for(const [i,record] of binding.bindings){
+       if(record.f.some(v=>affected.has(map.get(v)))&&!set.has(i)){set.add(i);added++;}
+     }
+     if(set.size)extra.set(id,set);
+   }
+   return added;
+ }
+ // Compare the extension of the *same original material edge*
+ // against the affine coarse interpolant at its actual two addresses.
+ // The initial woven curvature/detail is a measured baseline, not a
+ // strain error. Adjacent triangles' strain components are not comparable
+ // material samples and falsely flag perfectly valid standing folds.
+ const referenceEdges=[];
+ for(const [id,{p,binding,coarse}] of reduced.charts){
+   const a=coarseNodes.get(id),b=denseNodes.get(id),seen=new Set();
+   const base=coarse.sites.map(i=>new Vector3(...p.p[i]));
+   const at=(r,positions)=>r.f.reduce((q,k,i)=>q.addScaledVector(positions[k],r.weights[i]),new Vector3());
+   const points=new Map([...binding.bindings].map(([i,r])=>[i,at(r,base)]));
+   for(const face of p.faces)for(let k=0;k<3;k++){
+     const i=face[k],j=face[(k+1)%3],key=i<j?i+':'+j:j+':'+i;
+     if(seen.has(key))continue;seen.add(key);
+     const exact=new Vector3(...p.p[i]).distanceTo(new Vector3(...p.p[j]));
+     referenceEdges.push({id,i,j,x:b.get(i),y:b.get(j),a,
+       u:binding.bindings.get(i),v:binding.bindings.get(j),
+       base:exact-points.get(i).distanceTo(points.get(j)),
+       thickness:(PRESETS[p.material]??material).thickness});
+   }
+ }
+ function strainSites(reset=false){
+   const out=[],mapped=new Map();
+   const at=(id,i,r,a)=>{
+     let m=mapped.get(id);if(!m){m=new Map();mapped.set(id,m);}
+     if(!m.has(i))m.set(i,r.f.reduce((q,k,h)=>q.addScaledVector(mesh.p[a.get(k)],r.weights[h]),new Vector3()));
+     return m.get(i);
+   };
+   for(const e of referenceEdges){
+     const fine=dense.p[e.x].distanceTo(dense.p[e.y]);
+     const coarse=at(e.id,e.i,e.u,e.a).distanceTo(at(e.id,e.j,e.v,e.a));
+     if(reset)e.base=fine-coarse;
+     else if(Math.abs(fine-coarse-e.base)>e.thickness*.5)out.push({a:dense,aIds:[e.x,e.y],b:null,bIds:[]});
+   }
+   return out;
+ }
+ function supportAt(id){
+   for(const [panel,{binding}] of reduced.charts){
+     const d=denseNodes.get(panel),a=coarseNodes.get(panel);
+     for(const [i,r] of binding.bindings)if(d.get(i)===id)return r.f.map((v,k)=>[a.get(v),r.weights[k]]);
+   }
+   throw RangeError('No native material address for dense vertex');
+ }
+ const exact=update();
+ return {dense,update,protect,supportAt,strainSites,advanceHistory,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+}
+
+// Reconstruct the cut from accepted material addresses, not from the
+// current body pose. The exact welded dense topology is immutable.
+export function acceptedDraft(origin,dense){
+ const nodes=chartNodes(dense,origin.panels);
+ return {...origin,panels:origin.panels.map(p=>({...p,p:p.uv.map((_,i)=>dense.p[nodes.get(p.id).get(i)].toArray())}))};
+}
+export function transferRepresentation(origin,dense,ratio,extra=new Map()){
+ const draft=acceptedDraft(origin,dense),reduced=reduceDraft(draft,dense.material,ratio,extra);
+ const m=assemblePattern(reduced.draft,dense.id,dense.material),nodes=chartNodes(dense,origin.panels),dst=chartNodes(m,reduced.draft.panels);
+ for(const [id,{coarse}] of reduced.charts)for(const [i,source] of coarse.sites.entries()){
+   const a=nodes.get(id).get(source),b=dst.get(id).get(i);
+   m.prev[b].copy(dense.prev[a]);
+ }
+ m.stepSeconds=dense.stepSeconds;m.fitAxes=dense.fitAxes;m.anchored=dense.anchored;m.requireClearance=dense.requireClearance;m.refinement=dense.refinement;m.refinementPhase=dense.refinementPhase;
+ const binding=denseBinding(draft,reduced,m,dense.material);
+ // The fine constitutive state is always retained, not replaced by
+ // interpolated strain. On reduction project only the native coarse
+ // sufficient statistic by material-area overlap, preserving its integral.
+ if(dense.relaxedStrain?.some(v=>v!==0))projectConstitutiveHistory(dense,m);
+ let positionError=0,historyError=0;
+ for(let i=0;i<dense.p.length;i++){
+   positionError=Math.max(positionError,dense.p[i].distanceTo(binding.dense.p[i]));
+   historyError=Math.max(historyError,dense.prev[i].distanceTo(binding.dense.prev[i]));
+ }
+ // A topology transition must preserve physical state. If representation
+ // cannot express the previous endpoint, keep the existing representation.
+ // The bound is Float64 roundoff, not a geometric or strain allowance.
+ const scale=Math.max(1,...dense.p.map(q=>q.length()));
+ const precision=128*Number.EPSILON*scale;
+ if(positionError>precision||historyError>precision)return null;
+ if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0))return null;
+ return {m,binding,extra,positionError,historyError};
+}
+export function updateAcceptedDense(a){
+ if(!a.binding)return a.dense;
+ a.binding.update();
+ const d=a.binding.dense;d.stepSeconds=a.m.stepSeconds;
+ for(let i=0;i<a.dense.p.length;i++){
+   a.dense.p[i].copy(d.p[i]);a.dense.prev[i].copy(d.prev[i]);
+ }
+ a.dense.stepSeconds=a.m.stepSeconds;
+ return a.dense;
+}
+// Refine source material addresses from exact dense swept contact.
+// No spatial nearest-neighbor weld and no changed rest dimensions.
+export function protectContacts(a,witnesses){
+ if(!a.binding)return 0;
+ const rows=witnesses.map(w=>({...w,a:w.a===a.dense?a.binding.dense:w.a,b:w.b===a.dense?a.binding.dense:w.b}));
+ return a.binding.protect(rows,a.extra);
+}
+export function useFull(a){
+ if(!a.binding)return false;
+ updateAcceptedDense(a);
+ a.m=a.dense;a.binding=null;a.world=null;
+ return true;
+}
+
+// L2 projection of the piecewise-constant internal strain field in
+// immutable material coordinates. No nearest-point lookup, reset or
+// transfer between different panels/materials. Fine history stays intact.
+export function projectConstitutiveHistory(source,target){
+ const area=t=>Math.abs(t.slice(1,-1).reduce((n,p,i)=>{const a=t[0],q=t[i+2];return n+(p[0]-a[0])*(q[1]-a[1])-(p[1]-a[1])*(q[0]-a[0]);},0))*.5;
+ const cross=(a,b,p)=>(b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0]);
+ function intersection(a,b){
+   const orientation=Math.sign(cross(...b));if(!orientation)return 0;
+   let poly=a;
+   for(let i=0;i<3&&poly.length;i++){
+     const u=b[i],v=b[(i+1)%3],next=[];
+     for(let j=0;j<poly.length;j++){
+       const p=poly[j],q=poly[(j+1)%poly.length],x=orientation*cross(u,v,p),y=orientation*cross(u,v,q);
+       if(x>=0)next.push(p);
+       if((x<0)!==(y<0)){
+         const h=x/(x-y);next.push([p[0]+h*(q[0]-p[0]),p[1]+h*(q[1]-p[1])]);
+       }
+     }
+     poly=next;
+   }
+   return poly.length>=3?area(poly):0;
+ }
+ const bounds=uv=>[Math.min(...uv.map(p=>p[0])),Math.min(...uv.map(p=>p[1])),Math.max(...uv.map(p=>p[0])),Math.max(...uv.map(p=>p[1]))];
+ const panels=new Map();
+ for(const [i,f] of source.faces.entries()){
+   const chart=source.faceCharts.get(f),rows=panels.get(chart.panel)??[];
+   rows.push({i,uv:chart.uv,material:chart.material,box:bounds(chart.uv)});panels.set(chart.panel,rows);
+ }
+ const grids=new Map();
+ for(const [id,rows] of panels){
+   const lo=[Math.min(...rows.map(r=>r.box[0])),Math.min(...rows.map(r=>r.box[1]))],hi=[Math.max(...rows.map(r=>r.box[2])),Math.max(...rows.map(r=>r.box[3]))];
+   const n=Math.max(1,Math.ceil(Math.sqrt(rows.length))),scale=hi.map((v,i)=>n/Math.max(v-lo[i],Number.MIN_VALUE)),bins=new Map();
+   const cells=box=>{
+     const a=[0,1].map(i=>Math.min(n-1,Math.max(0,Math.floor((box[i]-lo[i])*scale[i]))));
+     const b=[0,1].map(i=>Math.min(n-1,Math.max(0,Math.floor((box[i+2]-lo[i])*scale[i]))));
+     const out=[];for(let y=a[1];y<=b[1];y++)for(let x=a[0];x<=b[0];x++)out.push(y*n+x);return out;
+   };
+   for(const row of rows)for(const k of cells(row.box)){const v=bins.get(k)??[];v.push(row);bins.set(k,v);}
+   grids.set(id,{cells,bins});
+ }
+ const history=new Array(3*target.faces.length).fill(0),integral=[0,0,0],reference=[0,0,0];
+ for(const [i,f] of source.faces.entries()){const A=area(source.faceCharts.get(f).uv);for(let j=0;j<3;j++)reference[j]+=A*source.relaxedStrain[3*i+j];}
+ for(const [i,f] of target.faces.entries()){
+   const chart=target.faceCharts.get(f),g=grids.get(chart.panel),A=area(chart.uv);
+   if(!g||!(A>0))throw RangeError('Material history chart mismatch');
+   const q=[0,0,0];let covered=0;
+   for(const r of new Set(g.cells(bounds(chart.uv)).flatMap(k=>g.bins.get(k)??[]))){
+     const a=intersection(chart.uv,r.uv);if(!a)continue;
+     if(r.material!==chart.material)throw RangeError('Material history identity mismatch');
+     covered+=a;for(let j=0;j<3;j++)q[j]+=a*source.relaxedStrain[3*r.i+j];
+   }
+   // Account for cancellation in the absolute authored UV coordinates.
+   const coordinate=Math.max(...chart.uv.flat().map(Math.abs)),precision=128*Number.EPSILON*Math.max(A,coordinate*coordinate);
+   if(Math.abs(covered-A)>precision)throw RangeError('Material history chart area not preserved');
+   for(let j=0;j<3;j++){history[3*i+j]=q[j]/covered;integral[j]+=A*history[3*i+j];}
+ }
+ if(integral.some((v,i)=>Math.abs(v-reference[i])>Math.sqrt(Number.EPSILON)*Math.max(Math.abs(v),Math.abs(reference[i]),Number.MIN_VALUE)))throw RangeError('Material history integral changed');
+ target.relaxedStrain=history;
+ return {sourceIntegral:reference,targetIntegral:integral};
+}
+
+export function installConstitutiveHistory(m,history){
+ const s=constraints(m);
+ if(!s.tris.some(t=>t.response.relaxationFraction||t.response.tensileSoftening))return;
+ if(history&&history.length!==3*s.tris.length)throw RangeError('Constitutive history shape changed');
+ m.relaxedStrain=history?.slice()??new Array(3*s.tris.length).fill(0);
+ for(const [i,t] of s.tris.entries())for(let j=0;j<3;j++)t.q[j]=m.relaxedStrain[3*i+j];
+}

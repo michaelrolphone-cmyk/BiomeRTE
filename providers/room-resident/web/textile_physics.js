@@ -758,7 +758,9 @@ function* closeEndpoint(shell,shapes,dt,shouldYield){
  }
 }
 
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false},track,restart=false){
+// Optional accepted material endpoint receipts; unchanged integration.
+export const acceptedMaterialSubsteps=Symbol("acceptedMaterialSubsteps");
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,captureMaterialSubsteps},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -797,6 +799,8 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    return sum;
  }
  const report={substeps:0,iterationRetries:0,retries:0,maxAcceptedSweeps:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0};
+ const captured=meshes.filter(m=>captureMaterialSubsteps?.has(m.id)),history=[];
+ if(captured.length)report[acceptedMaterialSubsteps]=history;
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
@@ -828,7 +832,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  }
  function* interval(from,to,level){
    const h=(to-from)*dt,tolerance=1e-8*(to-from);
-   const start=energy;
+   const start=energy,historyStart=history.length;
    for(const shell of shells)checkpoint(shell,level);
    const trialShapes=interpolateCapsules(shapes,from,to);
    function* trial(n){
@@ -853,7 +857,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    function rewind(){
      if(profile)profile.rewinds++;
      for(const shell of shells)restore(shell,level);
-     energy=start;
+     energy=start;history.length=historyStart;
    }
    let best=yield* trial(passes);
    // A contact already inside the support can be iteration-limited.
@@ -910,6 +914,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      if(prior.estimate)m.contactEstimate.forceN=(prior.estimate.forceN*from+
        m.contactEstimate.forceN*(to-from))/to;
    }
+   if(captured.length)history.push({seconds:h,from,to,rows:captured.map(m=>({id:m.id,p:m.p.map(q=>q.clone())}))});
    energy=best.end;return true;
  }
  const count=2**depth;
@@ -931,7 +936,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -970,7 +975,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
        if(revised<=1e-8&&next.unresolvedJ<=1e-8){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
@@ -1009,7 +1014,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct},
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps},
            track,factor===1?true:{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
