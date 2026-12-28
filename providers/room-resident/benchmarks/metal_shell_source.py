@@ -101,6 +101,13 @@ def support_source():
 
 
 
+
+def envelope_source():
+    cpp=probe.SOURCE.read_text()
+    code=scalar(cpp[cpp.index('HD static Bounds emptyBounds'):cpp.index('#ifdef __CUDACC__',cpp.index('HD static Bounds emptyBounds'))]+cpp[cpp.index('HD static void expandAdmission'):cpp.index('#ifdef __CUDACC__',cpp.index('HD static void expandAdmission'))])
+    code=re.sub(r'\b(const )?(Bounds|Attachment|U|Vec)\s*([*&])',r'device \1\2\3',code)
+    code=code.replace('const auto& link=links','device const auto& link=links')
+    return code
 def skin_interval_source():
     code=scalar((probe.ROOT/'native/textile_gpu/skin_interval.hpp').read_text().split('struct SkinTreeBuild')[0])
     code=re.sub(r'#ifdef __CUDA_ARCH__.*?#else\s*\*out=1;\s*#endif','atomic_store_explicit((device atomic_uint*)out,1u,memory_order_relaxed);',code,flags=re.S)
@@ -230,7 +237,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+envelope_source()+r'''
 kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
 kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
 kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
@@ -285,6 +292,28 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+struct CapsuleEndpoints {device const CapsuleInput* originals;device CapsuleInput* current;U n;Real from,to;};
+kernel void capsuleEndpoints(constant CapsuleEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n)a.current[i]=capsuleInterval(a.originals[i],a.from,a.to);}
+struct EnvelopeArgs {device Bounds* bounds;device const Bounds* step;device const Attachment* links;device const U* ids;U n,initial;};
+static void storeEnvelope(threadgroup ulong* raw,U i,Bounds b){U k=6*i;raw[k]=b.lo.x.bits;raw[k+1]=b.lo.y.bits;raw[k+2]=b.lo.z.bits;raw[k+3]=b.hi.x.bits;raw[k+4]=b.hi.y.bits;raw[k+5]=b.hi.z.bits;}
+static Bounds loadEnvelope(threadgroup const ulong* raw,U i){U k=6*i;return {{Soft64::raw(raw[k]),Soft64::raw(raw[k+1]),Soft64::raw(raw[k+2])},{Soft64::raw(raw[k+3]),Soft64::raw(raw[k+4]),Soft64::raw(raw[k+5])}};}
+kernel void observeEnvelope(constant Scene& s [[buffer(0)]],constant EnvelopeArgs& a [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]]){
+ threadgroup ulong parts[128*6];Bounds b=emptyBounds();
+ for(U i=lane;i<s.n;i+=group.x){b=joinBounds(b,pointEnvelope(s.p[i]));if(a.initial)b=joinBounds(b,pointEnvelope(s.prev[i]));}
+ storeEnvelope(parts,lane,b);threadgroup_barrier(mem_flags::mem_threadgroup);
+ for(U width=group.x/2;width;width/=2){if(lane<width)storeEnvelope(parts,lane,joinBounds(loadEnvelope(parts,lane),loadEnvelope(parts,lane+width)));threadgroup_barrier(mem_flags::mem_threadgroup);}
+ if(!lane)*a.bounds=a.initial?loadEnvelope(parts,0):joinBounds(*a.bounds,loadEnvelope(parts,0));
+}
+kernel void expandEnvelope(constant EnvelopeArgs& a [[buffer(0)]]){expandAdmission(a.bounds,a.links,a.n,a.ids);}
+kernel void accumulateEnvelope(constant EnvelopeArgs& a [[buffer(0)]]){accumulateOuterEnvelope(a.bounds,a.step,a.links,a.n,a.ids);}
+struct AdmissionArgs {device const Bounds* bounds;device const RigidBox* boxes;device const CapsuleInput* caps;device const RigidNode* nodes;device const U* roots;device U* boxMask;device U* capsuleMask;device U* rigidMask;U boxesN,capsulesN,rigidN;};
+kernel void admissionMask(constant AdmissionArgs& a [[buffer(0)]],uint i [[thread_position_in_grid]]){
+ Bounds b=*a.bounds;if(i<a.boxesN)a.boxMask[i]=overlap(b,{a.boxes[i].lo,a.boxes[i].hi});
+ if(i<a.capsulesN)a.capsuleMask[i]=overlap(b,a.caps[i].bounds);
+ if(i<a.rigidN)a.rigidMask[i]=a.nodes[a.roots[i]].type==4||overlap(b,a.nodes[a.roots[i]].bounds);
+}
+struct FloorProofArgs {device const Vec* p;device const Vec* prev;device U* result;U n;Real radius;};
+kernel void floorProofKernel(constant FloorProofArgs& a [[buffer(0)]]){*a.result=continuousFloor(a.p,a.prev,a.n,a.radius);}
 struct SkinEndpoints {device const Vec* start;device const Vec* end;device Vec* p;device Vec* prev;U n;Real from,to;};
 kernel void skinEndpoints(constant SkinEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n){a.p[i]=a.to==1?a.end[i]:a.start[i]+(a.end[i]-a.start[i])*a.to;a.prev[i]=a.from==0?a.start[i]:a.start[i]+(a.end[i]-a.start[i])*a.from;}}
 struct SkinTreeArgs {device const Vec* p;device const Vec* prev;device const U* faces;device const EdgeIds* edges;device Bounds* bounds;device U* order;device U* scratch;device SkinBranch* groups;device ContactNode* nodes;device U* fault;U n,face,nodeCount;};

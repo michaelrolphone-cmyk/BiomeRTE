@@ -16,6 +16,8 @@ struct CoupledWorker {
  template<class T> static void copyPart(T*dst,const T*src,size_t n){
 #ifdef __CUDACC__
    if(n)check(cudaMemcpyAsync(dst,src,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
+#elif defined(BIOME_METAL)
+   if(n)metalRuntime().copy(dst,src,n*sizeof(T));
 #else
    if(n)std::copy_n(src,n,dst);
 #endif
@@ -95,6 +97,9 @@ struct CoupledWorker {
 #ifndef __CUDACC__
      if(std::any_of(scenes.begin(),scenes.end(),[](auto s){return s.control->failure!=0;}))break;
 #endif
+#ifdef BIOME_METAL
+     MetalRuntime::Batch batch(metalRuntime());
+#endif
      for(U i=0;i<count;i++)pieces[i]->descend(scenes[i],pass);
      if(shared.links.n){
        // Device-to-device gather/scatter across article allocations.
@@ -123,6 +128,9 @@ struct CoupledWorker {
      }
      for(U i=0;i<count;i++)pieces[i]->projectExternal(scenes[i],headers[i],pass,false);
      for(U i=0;i<count;i++){auto& w=*pieces[i];if(w.skinProtocol&&(w.skinEvery||pass+1==h.passes))w.solveSkin(h.dt);}
+#ifdef BIOME_METAL
+     batch.finish();
+#endif
    }
    for(U i=0;i<count;i++)pieces[i]->finishInterval(scenes[i],true);
 #ifdef __CUDACC__

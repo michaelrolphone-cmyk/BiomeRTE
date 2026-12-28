@@ -13,13 +13,20 @@ struct MetalRigidScene {const RigidNode* nodes;const U* roots;const RigidPlane* 
 struct MetalRigidArguments {MetalRigidScene shapes;double* reactions;const U* admitted;double muS,muK;U first;};
 struct MetalLegacyArguments {Vec* faces;double* hinges;U reverse;};
 struct MetalSkinEndpoints {const Vec* start;const Vec* end;Vec* p;Vec* prev;U n;double from,to;};
+struct MetalCapsuleEndpoints {const CapsuleInput* originals;CapsuleInput* current;U n;double from,to;};
+struct MetalEnvelopeArgs {Bounds* bounds;const Bounds* step;const Attachment* links;const U* ids;U n,initial;};
+struct MetalAdmissionArgs {const Bounds* bounds;const RigidBox* boxes;const CapsuleInput* caps;const RigidNode* nodes;const U* roots;U* boxMask;U* capsuleMask;U* rigidMask;U boxesN,capsulesN,rigidN;};
+struct MetalFloorProofArgs {const Vec* p;const Vec* prev;U* result;U n;double radius;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
  id<MTLLibrary> library;
  std::map<uintptr_t,id<MTLBuffer>> buffers;
  std::map<std::string,id<MTLComputePipelineState>> pipelines;
- double elapsed=0;
+ double elapsed=0;U commandBatches=0;
+ bool batching=false;
+ id<MTLCommandBuffer> batchCommand=nil;
+ id<MTLComputeCommandEncoder> batchEncoder=nil;
  std::vector<id<MTLBuffer>> descriptors;
  MetalRuntime(){
    @autoreleasepool{
@@ -50,14 +57,60 @@ struct MetalRuntime {
    if(cmd.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error(cmd.error.localizedDescription.UTF8String);
    elapsed+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
  }
+ void endEncoder(){if(batchEncoder){[batchEncoder endEncoding];batchEncoder=nil;}}
+ void flush(){
+   endEncoder();
+   if(batchCommand){auto cmd=batchCommand;batchCommand=nil;try{finish(cmd);commandBatches++;}catch(...){descriptors.clear();throw;}descriptors.clear();}
+ }
+ void beginBatch(){if(batching)throw std::runtime_error("Nested Metal work batch");batching=true;}
+ void endBatch(){batching=false;flush();}
+ struct Batch {
+   MetalRuntime& r;bool active=true;
+   explicit Batch(MetalRuntime& x):r(x){r.beginBatch();}
+   void finish(){if(!active)return;active=false;r.endBatch();}
+   ~Batch(){if(active){try{r.endBatch();}catch(...){/* primary numerical exception is already propagating */}}}
+ };
+ template<class Run> void encode(Run run){
+   @autoreleasepool{
+     if(batching){
+       if(!batchCommand)batchCommand=[queue commandBuffer];
+       if(!batchEncoder)batchEncoder=[batchCommand computeCommandEncoder];
+       if(!batchCommand||!batchEncoder)throw std::runtime_error("Metal device batch unavailable");
+       run(batchEncoder);return;
+     }
+     id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+     if(!cmd||!enc)throw std::runtime_error("Metal numerical command unavailable");
+     run(enc);[enc endEncoding];finish(cmd);descriptors.clear();
+   }
+ }
+ std::pair<id<MTLBuffer>,NSUInteger> locate(const void* p,size_t bytes){
+   uintptr_t address=reinterpret_cast<uintptr_t>(p);auto it=buffers.upper_bound(address);
+   if(it==buffers.begin())throw std::runtime_error("Unregistered Metal copy pointer");
+   --it;id<MTLBuffer> b=it->second;auto offset=address-it->first;
+   if(offset>b.length||bytes>b.length-offset)throw std::runtime_error("Metal copy outside owned resource");
+   return {b,offset};
+ }
+ void copy(void* dst,const void* src,size_t bytes){
+   if(!bytes||dst==src)return;
+   @autoreleasepool{
+     auto a=locate(src,bytes),b=locate(dst,bytes);
+     id<MTLCommandBuffer> cmd;
+     if(batching){endEncoder();if(!batchCommand)batchCommand=[queue commandBuffer];cmd=batchCommand;}
+     else cmd=[queue commandBuffer];
+     id<MTLBlitCommandEncoder> enc=[cmd blitCommandEncoder];if(!cmd||!enc)throw std::runtime_error("Metal device copy unavailable");
+     [enc copyFromBuffer:a.first sourceOffset:a.second toBuffer:b.first destinationOffset:b.second size:bytes];[enc endEncoding];
+     if(!batching)finish(cmd);
+   }
+ }
  void* allocate(size_t size){
+   flush();
    @autoreleasepool{
      id<MTLBuffer> b=[device newBufferWithLength:size options:MTLResourceStorageModeShared];
      if(!b||!b.contents)throw std::runtime_error("Metal shared buffer allocation failed");
      void* p=b.contents;buffers.emplace(reinterpret_cast<uintptr_t>(p),b);return p;
    }
  }
- void release(void* p){auto it=buffers.find(reinterpret_cast<uintptr_t>(p));if(it==buffers.end())throw std::runtime_error("Unknown Metal native buffer");buffers.erase(it);}
+ void release(void* p){flush();auto it=buffers.find(reinterpret_cast<uintptr_t>(p));if(it==buffers.end())throw std::runtime_error("Unknown Metal native buffer");buffers.erase(it);}
  template<class T> void translate(T*& p,id<MTLComputeCommandEncoder> enc){
    if(!p)return;
    uintptr_t address=reinterpret_cast<uintptr_t>(p);auto it=buffers.upper_bound(address);
@@ -94,12 +147,7 @@ struct MetalRuntime {
    return c;
  }
  template<class Run> void contactCommand(ContactScene c,Run run){
-   @autoreleasepool{
-     id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-     if(!cmd||!enc)throw std::runtime_error("Metal contact command unavailable");
-     auto gpu=contact(c,enc);[enc setBytes:&gpu length:sizeof(gpu) atIndex:0];
-     run(enc);[enc endEncoding];finish(cmd);
-   }
+   encode([&](id<MTLComputeCommandEncoder> enc){auto gpu=contact(c,enc);[enc setBytes:&gpu length:sizeof(gpu) atIndex:0];run(enc);});
  }
  void refit(ContactScene c,U depth){contactCommand(c,[&](id<MTLComputeCommandEncoder> enc){
    launch(enc,"contactPoints",c.n);
@@ -107,12 +155,7 @@ struct MetalRuntime {
  });}
  void self(ContactScene c){contactCommand(c,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"contactSelf",1);});}
  template<class Payload,class Translate,class Run> void numericalCommand(Payload value,Translate addresses,Run run){
-   @autoreleasepool{
-     id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-     if(!cmd||!enc)throw std::runtime_error("Metal numerical contact command unavailable");
-     addresses(value,enc);[enc setBytes:&value length:sizeof(value) atIndex:0];
-     run(enc);[enc endEncoding];finish(cmd);
-   }
+   encode([&](id<MTLComputeCommandEncoder> enc){addresses(value,enc);[enc setBytes:&value length:sizeof(value) atIndex:0];run(enc);});
  }
  void capsules(CapsuleScene c){numericalCommand(c,[&](CapsuleScene& r,id<MTLComputeCommandEncoder> enc){
 #define T(field) translate(r.field,enc)
@@ -133,12 +176,7 @@ struct MetalRuntime {
    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
  }
  template<class Run> void command(Scene s,Run run){
-   @autoreleasepool{
-     id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
-     if(!cmd||!enc)throw std::runtime_error("Metal command/encoder unavailable");
-     auto gpu=scene(s,enc);[enc setBytes:&gpu length:sizeof(Scene) atIndex:0];
-     run(enc);[enc endEncoding];finish(cmd);descriptors.clear();
-   }
+   encode([&](id<MTLComputeCommandEncoder> enc){auto gpu=scene(s,enc);[enc setBytes:&gpu length:sizeof(Scene) atIndex:0];run(enc);});
  }
  void predict(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellPredict",s.n);launch(enc,"shellInitialFace",s.f);launch(enc,"shellInitialHinge",s.h);if(s.occupancyCount)launch(enc,"shellOccupancyInit",s.n);});}
  void descend(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){
@@ -146,7 +184,7 @@ struct MetalRuntime {
    auto p=pipeline("shellDescentGroup");[enc setComputePipelineState:p];
    NSUInteger width=p.threadExecutionWidth,work=std::max(s.n,std::max(s.f,s.h));
    NSUInteger group=std::min(p.maxTotalThreadsPerThreadgroup,std::max(width,((work+width-1)/width)*width));
-   [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];
+   [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
  });}
  void occupancyFinish(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellOccupancyFinish",1);});}
  void links(Scene s,Attachment* links,U count,SampleTable t){
@@ -173,6 +211,30 @@ struct MetalRuntime {
      translate(a.shapes.nodes,enc);translate(a.shapes.roots,enc);translate(a.shapes.planes,enc);translate(a.shapes.cells,enc);translate(a.shapes.stack,enc);
      translate(a.reactions,enc);translate(a.admitted,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"projectRigidKernel",s.n);
    });
+ }
+ void capsuleEndpoints(const CapsuleInput* source,CapsuleInput* current,U n,double from,double to){
+   MetalCapsuleEndpoints a{source,current,n,from,to};
+   numericalCommand(a,[&](MetalCapsuleEndpoints& r,id<MTLComputeCommandEncoder> enc){translate(r.originals,enc);translate(r.current,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"capsuleEndpoints",n);});
+ }
+ void observe(Scene s,Bounds* b,bool initial){
+   command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalEnvelopeArgs a{b,nullptr,nullptr,nullptr,0,U(initial)};translate(a.bounds,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];
+     auto p=pipeline("observeEnvelope");[enc setComputePipelineState:p];
+     if(p.maxTotalThreadsPerThreadgroup<128)throw std::runtime_error("Metal envelope threadgroup unsupported");
+     [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+   });
+ }
+ void envelope(Bounds* b,const Bounds* step,const Attachment* links,U n,const U* ids,bool expand){
+   MetalEnvelopeArgs a{b,step,links,ids,n,0};
+   numericalCommand(a,[&](MetalEnvelopeArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.bounds,enc);translate(r.step,enc);translate(r.links,enc);translate(r.ids,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,expand?"expandEnvelope":"accumulateEnvelope",1);});
+ }
+ void admission(const Bounds* b,const RigidBox* boxes,U boxesN,const CapsuleInput* caps,U capsulesN,RigidScene rigid,U* boxMask,U* capsuleMask,U* rigidMask){
+   MetalAdmissionArgs a{b,boxes,caps,rigid.nodes,rigid.roots,boxMask,capsuleMask,rigidMask,boxesN,capsulesN,rigid.count};
+   numericalCommand(a,[&](MetalAdmissionArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.bounds,enc);translate(r.boxes,enc);translate(r.caps,enc);translate(r.nodes,enc);translate(r.roots,enc);translate(r.boxMask,enc);translate(r.capsuleMask,enc);translate(r.rigidMask,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"admissionMask",std::max(boxesN,std::max(capsulesN,rigid.count)));});
+ }
+ void floorProof(const Vec* p,const Vec* prev,U n,double radius,U* result){
+   MetalFloorProofArgs a{p,prev,result,n,radius};
+   numericalCommand(a,[&](MetalFloorProofArgs& r,id<MTLComputeCommandEncoder> enc){translate(r.p,enc);translate(r.prev,enc);translate(r.result,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"floorProofKernel",1);});
  }
  void skinEndpoints(const Vec* start,const Vec* end,Vec* p,Vec* prev,U n,double from,double to){
    MetalSkinEndpoints a{start,end,p,prev,n,from,to};
