@@ -2,6 +2,8 @@
 
 PR [#362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) · 28 December 2026 · binary64 · isolated trials
 
+The **matched warm update averaged 3.031 s on the RTX 2080 Ti and 1.313 s on the M2 CPU**. The [hardware comparison](#matched-hardware-evidence) includes independent verification and commit. The M2 remains the faster choice for this workload.
+
 The **full M2 coordinator trial fell from 48.551 s to 14.233 s** across two pulls and release. Its two warm updates averaged 13.275 s before and 1.798 s after the changes.
 
 In the separately timed worker, the two warm loaded M2 updates averaged **4.175 s → 1.410 s** including input preparation, the physical proposal, independent packet checks and settlement (66.2% less time). The worker’s complete three-frame run took **15.999 s → 9.435 s**. Each accepted frame advances 1/240 s. Interactive rates remain out of reach.
@@ -103,6 +105,54 @@ Values are bytes except the allocation count. JS-to-native pipe traffic is disti
 
 The [archived RTX measurements](benchmarks/results/cuda-full-enrolled-20261228.json) at 4b156808 show unprofiled proposal times of 9.689 and 13.411 s and full guarded wall times of 16.343 and 19.142 s. The later capsule implementation measured 9.608 and 10.519 s per proposal and 16.217 and 16.993 s guarded. These are historical measurements. The 4.976 and 8.745 s JS/native boundaries include the device kernels. The 2.075 and 4.484 s of kernel time cannot be added to the native-call duration or subtracted from an unrelated unprofiled trial.
 
+### Matched hardware evidence
+
+The [coordinated RTX run](benchmarks/results/ordered-contacts-rtx-20261228.json) used the complete integrated runtime at cedb7b7, the b1b431a primary-demand guard and driver 595.91.07. The [reconciliation](benchmarks/results/host-accounting-rtx-20261228.json) checks all 14 changed runtime files, seven test and benchmark files, the 23-file native manifest, independent entry point and the five enrolled packet hashes. Reproduce it from this report’s revision with `python3 -B benchmarks/device_host_accounting.py`. It needs no private inputs.
+
+The two **cold guarded standing trials fell from 16.343/19.142 s to 9.438/8.518 s**. The reductions of 42.3% and 55.5% include concurrent contact work and differences in host load and profiling. The historical standing runs had profiling off. The historical loaded and current GPU runs had profiling on. Both contemporary GPU arms already include persistent host buffers and the same JS. Their difference measures the change in native build under the observed load. These observations cannot isolate a host-only RTX speedup.
+
+| Packet | Historical guarded (s) | Prior native, current host guarded (s) | Integrated guarded (s) | Integrated proposal (s) | Peak buffers (B) | Peak helper (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| Standing 0 | 16.343 | 9.546 | 9.438 | 3.724 | 280,628,284 | 456 |
+| Standing 1 | 19.142 | 10.511 | 8.518 | 4.228 | 427,229,444 | 620 |
+| Pull 1 | 19.071 | 10.051 | 9.942 | 4.361 | 426,796,900 | 620 |
+| Pull 2 | 19.593 | 9.834 | 11.253 | 5.556 | 426,798,580 | 620 |
+| Release | 16.331 | 9.626 | 13.271 | 6.858 | 426,800,052 | 620 |
+
+The cold harness uses the original complete checkpoint and deflated delta. Its process time includes the first chart, fresh helper, packet load, all physical checks and retirement. The persistent harness negotiates the local splice. It times each update after session setup, including input encoding, independent verification and settlement. The matched warm means were **1.313 s on M2, 3.138 s with the prior native RTX build and 3.031 s with the integrated RTX build**. Both GPU builds match the M2 state and sensory digests on all three accepted frames, including the separately recorded integrated M2 trajectory. The two CUDA arms also matched each other exactly on each independent cold case. The cold CPU comparison uses physical tolerances.
+
+### RTX wall time by stage
+
+Columns sum to the guarded process time for cold cases and the verified update time for persistent cases, within rounding. Dispatch includes validation, candidate production and encoding outside the measured solver. The solver row excludes the native boundary. That boundary includes the entire native call with transfers and device execution. Independent verification reconstructs the packet and checks its physics. Guard time outside Node is the reported trial minus Node lifetime. Node residual includes startup, input encoding on the cold path and other untimed work.
+
+| Nonoverlapping stage (ms) | Cold 0 | Cold 1 | Pull 1 | Pull 2 | Release |
+|---|---:|---:|---:|---:|---:|
+| Decode and asset | 1316.5 | 1141.9 | — | — | — |
+| Session | 2054.0 | 1542.5 | — | — | — |
+| Input encoding | in residual | in residual | 79.8 | 44.8 | 64.5 |
+| Dispatch | 1739.7 | 1224.8 | 593.0 | 183.3 | 185.2 |
+| Solver outside native | 292.2 | 357.7 | 755.6 | 148.2 | 123.8 |
+| Native call | 1692.3 | 2645.1 | 2930.2 | 1703.5 | 1692.8 |
+| Verification | 809.9 | 231.9 | 831.9 | 974.7 | 897.1 |
+| Commit | 48.9 | 14.5 | 27.2 | 25.3 | 19.1 |
+| Node residual | 635.7 | 534.7 | — | — | — |
+| Guard outside Node | 848.5 | 824.9 | — | — | — |
+| **Wall time** | **9437.8** | **8518.0** | **5217.6** | **3079.7** | **2982.4** |
+
+| Nested measurement | Pull 1 | Pull 2 | Release |
+|---|---:|---:|---:|
+| Device event interval (ms) | 1564.5 | 1557.3 | 1592.0 |
+| Topology setup (ms) | 615.9 | 0 | 0 |
+| JS → native (B) | 58,904,368 | 217,380 | 216,900 |
+| Native → JS (B) | 2,414,820 | 2,416,372 | 2,418,780 |
+| Host → device (B) | 61,584,444 | 216,496 | 216,016 |
+| Device → host (B) | 2,592,332 | 2,594,012 | 2,595,964 |
+| Device copies (B) | 8,279,488 | 8,279,488 | 8,278,528 |
+
+The two warm frames needed zero topology uploads and zero rebases. Explicit upload and download events together took 3.28 and 1.67 ms. CUDA event intervals can include idle time between launches. Subtracting these from the native wall time would not give exclusive host CPU time. The coordinated RTX summary reports peak buffer bytes and omits per-allocation counts. The M2 allocation counts above apply only to that process.
+
+On the RTX host, independent verification took 936 ms of the 1,333 ms mean outside the native call. Keep the checks. The dynamic state, material history, force and tactile receipts remain subject to verification on every candidate. The next large device cost is self-contact projection at 1,055/1,030 ms. The [parallel worker’s contact report](DEVICE_CONTACT_REPLAY.md) covers this kernel. The M2 remains faster on the matched warm workload.
+
 ## Python coordinator and child processes
 
 The same two pulls and release also ran through Coordinator.propose_local, the actual CLI worker and a persistent native child. This separately includes Python wire encoding, pipe transport, candidate reconstruction, digest checking, independent verification and commit. Aggregate wall time fell by 70.7%. Mean warm update time fell from 13.275 s to 1.798 s, an 86.5% reduction. Initial session setup increased by 0.498 s. State and sensory hashes agree within this matched pair. Python and JS serialize the seed differently, so the dispatcher and coordinator controls have separate reference hashes.
@@ -144,9 +194,17 @@ The [runtime inventory](benchmarks/results/host-overhead-runtime-20261228.json) 
 2. From the provider directory, place the five authorized physical packet copies in the private qualification directory using the recorded names. Keep the source, CPU and GPU arms on the same packet hashes. Keep the portrait and room data on the owner host. With the pinned Node installation, run the following in a disposable source copy.
 
 ```sh
-export PYTHONPATH=.:tests
-python3 -B -m unittest test_textile_host_buffers test_textile_session test_textile_batch test_textile_gpu_guard test_device_interval_guard
-node --test tests/textile-local-references.test.mjs tests/variational-session.test.mjs
+export PYTHONPATH=.:benchmarks:tests
+python3 -B benchmarks/device_host_accounting.py | cmp - benchmarks/results/host-accounting-rtx-20261228.json
+python3 -B -m unittest test_textile_host_buffers test_textile_session test_textile_batch \
+  test_textile_gpu_guard test_device_interval_guard test_device_primary_demand \
+  test_textile_batch_fence test_textile_gpu_fallback test_textile_adaptive \
+  test_textile_local_envelope test_textile_session_endpoint
+node --test tests/textile-adaptive-placement.test.mjs tests/textile-batch-client.test.mjs \
+  tests/textile-batch-renderer.test.mjs tests/textile-coherence.test.mjs \
+  tests/textile-global-step.test.mjs tests/textile-kinematic-winding.test.mjs \
+  tests/textile-local-references.test.mjs tests/textile-remote-client.test.mjs \
+  tests/textile-transport-contract.test.mjs tests/variational-session.test.mjs
 python3 -B benchmarks/device-local-callback.py --device portable
 python3 -B benchmarks/device_host_profile.py
 c++ -O3 -std=c++17 -ffp-contract=off native/textile_gpu/solver.cpp -o "${TMPDIR:-/tmp}/host-portable"
@@ -158,4 +216,4 @@ python3 -B benchmarks/device_host_channel.py "${TMPDIR:-/tmp}/host-portable"
 
 ## Test coverage
 
-The exact runtime at 9a3dac6 passed the 38 Python and 36 JavaScript focused checks. Portable signed, unsigned and dense callbacks passed. NVCC 13.0.88 compiled the integrated SM75 translation unit with `-O3 --fmad=false`. The object SHA-256 is `3256d05cac16c8be8d5c52fd0f76e47045bdec6bede56965732ffa0454985512`. Nine additional demand and interval checks passed at b1b431a. The larger native suite at 0879403 passed 72 checks with the Darwin Metal hardware test skipped. The broader Node suite passed 132 of 136 tests. The same four failures were reproduced on the earlier baseline, covering stale refinement, gravity and free fall, machine feed and split grips. The separate mobile browser check could not start because the workspace has a Chromium launcher without its binary. The guard tests that failed under parallel resource pressure passed in the isolated runs.
+The expanded commands above passed 44 Python and 36 JavaScript checks on the integrated branch at 4354a94. The generated RTX accounting reproduced byte for byte. The exact runtime at 9a3dac6 passed the 38 Python and 36 JavaScript focused checks. Portable signed, unsigned and dense callbacks passed. NVCC 13.0.88 compiled the integrated SM75 translation unit with `-O3 --fmad=false`. The object SHA-256 is `3256d05cac16c8be8d5c52fd0f76e47045bdec6bede56965732ffa0454985512`. Nine additional demand and interval checks passed at b1b431a. The larger native suite at 0879403 passed 72 checks with the Darwin Metal hardware test skipped. The broader Node suite passed 132 of 136 tests. The same four failures were reproduced on the earlier baseline, covering stale refinement, gravity and free fall, machine feed and split grips. The separate mobile browser check could not start because the workspace has a Chromium launcher without its binary. The guard tests that failed under parallel resource pressure passed in the isolated runs.
