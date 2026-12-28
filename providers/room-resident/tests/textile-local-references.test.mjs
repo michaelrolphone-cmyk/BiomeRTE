@@ -24,6 +24,8 @@ test('local references follow committed pose across rejection, replay and negoti
  process.env.TEXTILE_PHYSICAL_LOCAL='1';
  t.after(()=>{if(prior===undefined)delete process.env.TEXTILE_PHYSICAL_LOCAL;else process.env.TEXTILE_PHYSICAL_LOCAL=prior;});
  const {dispatchSessionFrame:dispatch}=await import('../textile_session_worker.mjs?client-references');
+ const {dispatchSessionFrame:spliced}=await import('../textile_session_worker.mjs?client-splice');
+ let base,pending;
  const hash=s=>createHash('sha256').update(s).digest('hex');
  const m=panel({id:'cloth',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
  const p=[V(0,.7,0),V(.04,.7,0),V(.04,.7,.04)];
@@ -37,7 +39,9 @@ test('local references follow committed pose across rejection, replay and negoti
    if(q.kind==='local-physical-finish'){
      endpointTimes.push(profile.endpointMs);
      const r=dispatch({kind:q.accept?'commit':'reject-local',...id,seq:q.seq,inputHash:q.inputHash,stateHash:q.stateHash});
-     if(q.accept)parent=r;
+     const ack=spliced({kind:q.accept?'commit':'reject-local',...id,seq:q.seq,inputHash:q.inputHash,stateHash:q.stateHash});
+     assert.deepEqual(ack,r);
+     if(q.accept){parent=r;base=pending;}
      finishes.push([q.accept,r.seq,r.stateHash]);
      return {mode:'local-physical-finished',session:q.session,accepted:q.accept,seq:r.seq,stateHash:r.stateHash};
    }
@@ -45,15 +49,26 @@ test('local references follow committed pose across rejection, replay and negoti
      const asset=JSON.stringify(q.asset);
      id={protocol:'textile-session/2',epoch:q.session,kernel:'fixture',assetHash:hash(asset)};
      parent=dispatch({kind:'init',...id,asset,bodyFrame:q.previousBodyFrame});
+     assert.deepEqual(spliced({kind:'init',...id,asset,bodyFrame:q.previousBodyFrame}),parent);
+     base=Buffer.from(parent.checkpoint.stateBytes,'base64');
    }
    packets.push(q.input.localPhysical.skin);
    const input=JSON.stringify({...q.input,previousBodyFrame:q.previousBodyFrame,geometry:false,checkpoint:true});
    const r=dispatch({kind:'propose',...id,seq:parent.seq+1,previousHash:parent.stateHash,input,inputHash:hash(input)});
+   const other=spliced({kind:'propose',...id,seq:parent.seq+1,previousHash:parent.stateHash,input,inputHash:hash(input),localSplice:1});
+   const {codec,baseHash,data,offset,count,at,length}=other.stateDelta;
+   assert.equal(codec,'local-splice-v1');assert.equal(baseHash,hash(base));
+   assert.equal(other.checkpoint,undefined);assert.equal(count>0,parent.seq>0);
+   const literal=Buffer.from(data,'base64');
+   pending=Buffer.concat([literal.subarray(0,at),base.subarray(offset,offset+count),literal.subarray(at)]);
+   assert.equal(pending.length,length);assert.equal(hash(pending),r.stateHash);
+   assert.equal(other.stateHash,r.stateHash);assert.equal(pending.toString('base64'),r.checkpoint.stateBytes);
+   assert.deepEqual(other.sensory,r.sensory);
    if(!advertise)delete r.localReferences;
    return {mode:'local-physical-candidate',session:q.session,receipt:r,checkpoint:r.checkpoint};
  },r=>{if(r.mode==='local')faults.push(r.reason);});
  const run=(reject=false)=>stepClothAsync([m],[],[],[],{...opts,
-   localPhysicalCandidate:(...args)=>driver.propose(...args,{roomRevision:1,physicalEpoch:1,actionId:'trial'}),
+   localPhysicalCandidate:(...args)=>driver.propose(...args,{roomRevision:1,physicalEpoch:1,actionId:'trial 🧵'}),
    validateEndpoint(){checks++;if(reject)throw RangeError('independent endpoint rejected');}});
  const full=localPhysicalInput([m],[],[],opts,'cold').localPhysical.skin;
  await run();

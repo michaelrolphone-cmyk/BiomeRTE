@@ -28,10 +28,22 @@ const ready=now(),rows=[];
 const report={packetDecodeMs:decoded-started,assetAndHashMs:init-decoded,assetBytes:Buffer.byteLength(asset),
  sessionInitMs:ready-init,initProfile:worker.hostProfile?.(),rows};
 function verify(r,packet){
-const delta=r.stateDelta,xor=inflateSync(Buffer.from(delta.data,'base64'));
-assert.equal(delta.baseHash,parent.stateHash);assert.equal(xor.length,delta.length);
-for(let i=0;i<xor.length;i++)xor[i]^=base[i]??0;
-assert.equal(hash(xor),r.stateHash);assert.equal(xor.toString('base64'),r.checkpoint.stateBytes);
+const delta=r.stateDelta,data=Buffer.from(delta.data,'base64');
+assert.equal(delta.baseHash,parent.stateHash);assert.equal(hash(base),parent.stateHash);
+let xor;
+if(delta.codec==='local-splice-v1'){
+ const {offset,count,at}=delta;
+ assert.ok([offset,count,at].every(x=>Number.isSafeInteger(x)&&x>=0));
+ assert.ok(offset+count<=base.length&&at<=data.length);
+ assert.equal(r.checkpoint,undefined);
+ xor=Buffer.concat([data.subarray(0,at),base.subarray(offset,offset+count),data.subarray(at)]);
+}else{
+ assert.equal(delta.codec,'xor-deflate-v1');
+ xor=inflateSync(data);
+ for(let i=0;i<xor.length;i++)xor[i]^=base[i]??0;
+ assert.equal(xor.toString('base64'),r.checkpoint.stateBytes);
+}
+assert.equal(xor.length,delta.length);assert.equal(hash(xor),r.stateHash);
 const state=JSON.parse(xor.toString()),error=(x,y)=>{const a=Buffer.from(x,'base64'),b=Buffer.from(y,'base64');assert.equal(a.length,b.length);let max=0;for(let i=0;i<a.length;i+=8)max=Math.max(max,Math.abs(a.readDoubleLE(i)-b.readDoubleLE(i)));return max;};
 let positionErrorM=0,previousErrorM=0,historyError=0,fineHistoryError=0;
 const nodes=[];let forceErrorN=0,handleForceErrorN=0,handleSlipErrorM=0,workErrorJ=0;
@@ -88,7 +100,7 @@ for(const {packet,packetSha256,packetBytes} of packets){
    }
    input.localPhysical={...input.localPhysical,fine:d.fine.map((v,i)=>v&&v===previousState.fine[i]?{parent:true}:v)};
  }
- const text=JSON.stringify(input),q={...id,kind:'propose',seq:parent.seq+1,previousHash:parent.stateHash,input:text,inputHash:hash(text)};
+ const text=JSON.stringify(input),q={...id,kind:'propose',localSplice:1,seq:parent.seq+1,previousHash:parent.stateHash,input:text,inputHash:hash(text)};
  const encodeMs=now()-beforeInput;
  const repeat=process.argv.includes('--replay')?2:0;
  let prior;
@@ -111,7 +123,7 @@ for(const {packet,packetSha256,packetBytes} of packets){
    const row={frame:packet.frame,packetSha256,packetBytes,seq:r.seq,accepted:accept,replay:i,acceptedSeconds:accept?r.acceptedSeconds:0,
      stateSha256:r.stateHash,sensorySha256,parity,computeMs:r.computeMs,proposalMs:done-t,verifyMs:verified-done,settleMs:settled-verified,
      inputMs:i?0:encodeMs,fixtureCheckMs:i?0:beforeInput-entry,updateMs:settled-t+(i?0:encodeMs),inputBytes:Buffer.byteLength(text),
-     checkpointBytes:xor.length,deltaBytes:r.stateDelta.data.length,numerical:r.localNumerical,
+     checkpointBytes:xor.length,deltaBytes:r.stateDelta.data.length,deltaCodec:r.stateDelta.codec,reusedBytes:r.stateDelta.count??0,checkpointWireBytes:r.checkpoint?.stateBytes.length??0,numerical:r.localNumerical,
      host:host&&difference(host,lastHost),nativeBoundary:delta,nativeHost:profile?.nativeHost,
      kernels:profile?.kernels,rssBytes:process.memoryUsage.rss()};
    lastHost=host;lastStats=stats;rows.push(row);

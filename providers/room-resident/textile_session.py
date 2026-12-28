@@ -27,6 +27,29 @@ PROTOCOL="textile-session/2"
 class SessionUnavailable(RuntimeError):pass
 class PhysicalRejected(SessionUnavailable):category="physics_rejection"
 
+def _local_splice(delta, base, length):
+    """Rebuild one local candidate with a single allocation for its state."""
+    offset, count, at = (delta.get(k) for k in ("offset", "count", "at"))
+    if (any(type(v) is not int or v < 0 for v in (offset, count, at))
+            or offset + count > len(base) or at + count > length):
+        raise SessionUnavailable("Invalid local checkpoint splice bounds")
+    size = length - count
+    data = delta.get("data")
+    if not isinstance(data, str) or len(data) != 4 * ((size + 2) // 3):
+        raise SessionUnavailable("Invalid local checkpoint literal size")
+    try:
+        literal = memoryview(base64.b64decode(data, validate=True))
+    except ValueError as exc:
+        raise SessionUnavailable("Invalid local checkpoint literal") from exc
+    if len(literal) != size:
+        raise SessionUnavailable("Local checkpoint literal length differs")
+    # validate=True checks alphabet and padding. Verify the unused bits
+    # in the final quartet without encoding the full payload a second time.
+    tail = size % 3
+    if tail and base64.b64encode(literal[-tail:]).decode() != data[-4:]:
+        raise SessionUnavailable("Noncanonical local checkpoint literal")
+    return b"".join((literal[:at], memoryview(base)[offset:offset + count], literal[at:]))
+
 class Channel:
     def __init__(self,argv,*,memory_bytes,timeout,pass_fds=(),device_env=None):
         env={k:v for k,v in os.environ.items() if not k.startswith("TEXTILE_GPU_") and k!="TEXTILE_PHYSICAL_LOCAL"}
@@ -169,9 +192,12 @@ class Coordinator:
             self.stats.append(dict(kind="initialization",mode=mode,bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,wallMs=(time.perf_counter()-start)*1000,assetBytes=len(self.asset.encode()),assetDeltaBytes=len(wire(q.get("assetDelta"))) if "assetDelta" in q else 0))
         except BaseException:
             self.channel.close();self.channel=None;raise
-    def _candidate(self,input_string,seq,prev,*,body_frame=None):
+    def _candidate(self,input_string,seq,prev,*,body_frame=None,local_splice=False):
         input_hash=digest(input_string.encode())
-        r=self.channel.call(dict(kind="propose",**self._id(),seq=seq,previousHash=prev,input=input_string,inputHash=input_hash))
+        q=dict(kind="propose",**self._id(),seq=seq,previousHash=prev,input=input_string,inputHash=input_hash)
+        # Transport negotiation must not change the physical input or its digest.
+        if local_splice:q["localSplice"]=1
+        r=self.channel.call(q)
         if body_frame is None:body_frame=json.loads(input_string)["bodyFrame"]
         self._check(r,"candidate",seq=seq,previousHash=prev,inputHash=input_hash,bodyFrame=body_frame)
         return r
@@ -200,29 +226,41 @@ class Coordinator:
             value=dict(delta,previousBodyFrame=self.body_frame,geometry=False,checkpoint=True)
             text=wire(value).decode()
             encoded=time.perf_counter()
-            r=self._candidate(text,self.seq+1,self.state_hash,body_frame=value["bodyFrame"])
+            r=self._candidate(text,self.seq+1,self.state_hash,body_frame=value["bodyFrame"],local_splice=True)
             responded=time.perf_counter()
             expected_seconds=0 if value.get("localPhysical",{}).get("crossClock") is not None else value.get("dt",1/45)
-            if (r.get("acceptedSeconds")!=expected_seconds or not isinstance(r.get("localMaterial"),list)
+            if (type(r.get("seq")) is not int or r.get("acceptedSeconds")!=expected_seconds or not isinstance(r.get("localMaterial"),list)
                     or r.get("report",{}).get("accepted") is False or not r.get("report",{}).get("checked")
                     or r["report"].get("rejected")):
                 raise SessionUnavailable("Invalid local physical candidate")
-            # Exact lossless receipt, same existing accepted-state codec.
-            d=r.get("stateDelta",{});base=base64.b64decode(self.checkpoint["stateBytes"],validate=True)
-            if d.get("baseHash")!=self.state_hash or digest(base)!=self.state_hash or d.get("codec")!="xor-deflate-v1":
+            d=r.get("stateDelta")
+            if not isinstance(d,dict) or d.get("codec") not in ("local-splice-v1","xor-deflate-v1"):
+                raise SessionUnavailable("Unknown local checkpoint codec")
+            try:base=base64.b64decode(self.checkpoint["stateBytes"],validate=True)
+            except (KeyError,TypeError,ValueError) as exc:raise SessionUnavailable("Invalid local parent bytes") from exc
+            if d.get("baseHash")!=self.state_hash or digest(base)!=self.state_hash:
                 raise SessionUnavailable("Local candidate delta base differs")
             n=d.get("length")
             if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Local candidate allocation differs")
-            dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
-            if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid local candidate delta")
-            raw=xor_bytes(xor,base)
-            if digest(raw)!=r["stateHash"]:raise SessionUnavailable("Local candidate digest differs")
+            splice=d["codec"]=="local-splice-v1"
+            if splice:
+                if "checkpoint" in r:raise SessionUnavailable("Unexpected full checkpoint with local splice")
+                raw=_local_splice(d,base,n)
+            else:
+                # Older workers return both encodings. Require both to agree.
+                dec=zlib.decompressobj()
+                try:xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
+                except (KeyError,TypeError,ValueError,zlib.error) as exc:raise SessionUnavailable("Invalid local candidate delta") from exc
+                if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid local candidate delta")
+                raw=xor_bytes(xor,base)
+            if digest(raw)!=r.get("stateHash"):raise SessionUnavailable("Local candidate digest differs")
             checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(raw).decode())
-            if r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Local full checkpoint disagrees with delta")
+            if not splice and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Local full checkpoint disagrees with delta")
             self._local_physical_current()
             self.last_local_profile=dict(inputMs=(encoded-started)*1000,workerAndPipeMs=(responded-encoded)*1000,
                 validationMs=(time.perf_counter()-responded)*1000,bytesOut=self.channel.sent-sent,
-                bytesIn=self.channel.received-received,checkpointBytes=n)
+                bytesIn=self.channel.received-received,checkpointBytes=n,deltaCodec=d["codec"],
+                reusedCheckpointBytes=d["count"] if splice else 0)
             self.local_pending=dict(receipt=r,checkpoint=checkpoint)
             return self.local_pending
 

@@ -343,6 +343,26 @@ function losslessDelta(b){
  add('bytes','canonical',b.length);
  return {baseHash:acceptedHash,length:b.length,codec:'xor-deflate-v1',data:measure('deflate',()=>deflateSync(xor,{level:localFine?1:-1}).toString('base64'))};
 }
+// On a colocated channel the parent checkpoint is already held and
+// authenticated by both sides. Its exact quoted seed can be several MB.
+// Keep the same canonical bytes, including JSON escaping and UTF-8 offsets.
+// Only commit may change the range usable by the next proposal.
+let acceptedSeed;
+function localCheckpoint(state){
+ const reusable=acceptedSeed&&accepted.seedInput===state.seedInput?acceptedSeed:null;
+ const {seedInput,shapes,...before}=state;
+ // Sorted state keys are fine, handles, meshes, seedInput, shapes.
+ const prefix=Buffer.from(stable(before).slice(0,-1)+',"seedInput":');
+ const tail=Buffer.from(',"shapes":'+stable(shapes)+'}');
+ const seed=reusable?acceptedBytes.subarray(reusable.at,reusable.at+reusable.count):Buffer.from(stable(seedInput));
+ const bytes=Buffer.concat([prefix,seed,tail]);
+ return {bytes,seed:{at:prefix.length,count:seed.length},delta(){
+   const literal=reusable?Buffer.concat([prefix,tail]):bytes;
+   add('bytes','canonical',bytes.length);add('bytes','parentReference',bytes.length-literal.length);
+   return {codec:'local-splice-v1',baseHash:acceptedHash,length:bytes.length,
+     offset:reusable?.at??0,count:reusable?.count??0,at:reusable?prefix.length:0,data:literal.toString('base64')};
+ }};
+}
 function proposal(q){
  identity(q);
  if(candidate||q.seq!==seq+1||q.previousHash!==acceptedHash||typeof q.input!=='string'||hash(q.input)!==q.inputHash)fail('Unaccepted or stale frame');
@@ -378,24 +398,26 @@ function proposal(q){
  if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
  const material=measure('material',()=>localHistory(report));
  const state={meshes:measure('snapshot',()=>snapshot(meshes)),shapes:shapeState,handles:handleState,seedInput,...(material?{fine:material.fine}:{})};
- const bytes=measure('canonical',()=>Buffer.from(stable(state))),stateHash=hash(bytes);
+ const splice=localFine&&input.checkpoint===true&&q.localSplice===1;
+ const packed=measure('canonical',()=>splice?localCheckpoint(state):{bytes:Buffer.from(stable(state))});
+ const {bytes}=packed,stateHash=hash(bytes);
  const receipt={kind:'candidate',protocol:PROTOCOL,epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
-  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:partition!=null?0:dt,computeMs,report,...(material?{localMaterial:material.components,localNumerical:numerical,localReferences:1}:{}),stateDelta:measure('delta',()=>losslessDelta(bytes)),
+  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:partition!=null?0:dt,computeMs,report,...(material?{localMaterial:material.components,localNumerical:numerical,localReferences:1}:{}),stateDelta:measure('delta',()=>splice?packed.delta():losslessDelta(bytes)),
   sensory:meshes.map(m=>({reading:textileReading(m),contacts:Object.keys(m.contacts??{}),
    contactCounts:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,v.size]))})),
   handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain})),
   seams:asset.seams.map(x=>({forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain}))};
  if(input.geometry)receipt.geometry=meshes.map((m,i)=>({id:m.id,xyzF64LE:state.meshes[i].p}));
- if(input.checkpoint)receipt.checkpoint={protocol:PROTOCOL,kernel,assetHash,seq:q.seq,bodyFrame:input.bodyFrame,stateHash,stateBytes:measure('checkpoint',()=>bytes.toString('base64'))};
+ if(input.checkpoint&&!splice)receipt.checkpoint={protocol:PROTOCOL,kernel,assetHash,seq:q.seq,bodyFrame:input.bodyFrame,stateHash,stateBytes:measure('checkpoint',()=>bytes.toString('base64'))};
  // Neither the canonical buffer nor the pending proof is exposed by the
  // in-process dispatcher. A caller cannot mutate custody via the reply.
- candidate={state,bytes,skin:input.localPhysical?.skin,receipt:{seq:q.seq,inputHash:q.inputHash,stateHash,bodyFrame:input.bodyFrame}};return receipt;
+ candidate={state,bytes,seed:packed.seed,skin:input.localPhysical?.skin,receipt:{seq:q.seq,inputHash:q.inputHash,stateHash,bodyFrame:input.bodyFrame}};return receipt;
 }
 function commit(q){
  identity(q);
  if(!candidate||q.seq!==candidate.receipt.seq||q.inputHash!==candidate.receipt.inputHash||q.stateHash!==candidate.receipt.stateHash)fail('Stale commit');
  const r=candidate.receipt;if(hash(candidate.bytes)!==r.stateHash)fail("Committed checkpoint changed");
- restoreFine(candidate.state);accepted=candidate.state;acceptedBytes=candidate.bytes;acceptedSkin=candidate.skin;acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
+ restoreFine(candidate.state);accepted=candidate.state;acceptedBytes=candidate.bytes;acceptedSkin=candidate.skin;acceptedSeed=candidate.seed;acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
  return {kind:'committed',protocol:PROTOCOL,epoch,kernel,assetHash,seq,inputHash:r.inputHash,stateHash:acceptedHash,bodyFrame};
 }
 function view(q){
