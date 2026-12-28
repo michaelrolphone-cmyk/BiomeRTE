@@ -528,3 +528,25 @@ after the matching portable run (omit reuse when selecting). Original
 physical state/pack and raw numeric arrays remain local. Actual
 autonomous grasp/reach and operational production device selection are
 not inferred from the controlled material load. No active deployment.
+
+### Native device scalar adaptive trial acceptance receipt
+
+The original NativeOuter still owns the recursive checkpoint/rollback
+branch, while numerical energy and actual link/skin/capsule work are
+now reduced in exact owner order on the numerical device. Driven
+attachment work is enqueued before the candidate without a separate
+result download; final link potential and per-owner reaction/energy
+terms produce one scalar residual receipt after the candidate. No
+per-sweep host checks or coordinate readbacks; no change to the actual
+branch/tolerance/accepted geometry. Portable reference suite passed.
+Actual M2 coupled5, fine2, sampled occupancy8 complete numerical
+intervals passed all original physics assertions, zero faults/fallbacks.
+Whole trial commands15/20/8, scalar receipt batches14/16/8, actual
+per-sweep batches0 in all three. Scalar receipt batches are separately
+reported rather than falsely counted as sweep synchronization. The
+existing neutral CUDA guard now permits only its exact fresh-order
+fixture and existing skin/cut case selectors, with unchanged pinned
+source/primary-resource fence. No new GPU use during scheduled sleep.
+Reports metal-outer-scalar-{coupled,fine,occupancy}.json. The host
+adaptive recursion/control and physical acceptance at the existing
+JS boundary remain explicit; no assertion of fully GPU-owned scene.
