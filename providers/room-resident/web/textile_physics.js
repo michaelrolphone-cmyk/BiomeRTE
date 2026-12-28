@@ -1,7 +1,7 @@
 import * as T from 'three';
 import {V,blend,locate} from './textile_mesh.js';
 import {materialAttachmentPoint,materialAttachmentGradient} from './textile_attachment_geometry.js';
-import {H,interpolateCapsules,deviceBox,deviceCapsule} from './room_fabric.js';
+import {H,interpolateCapsules,deviceBox,deviceCapsule,describeCollider} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
 import {deviceSurfaceFor} from './textile_kinematic_surface.js';
@@ -29,9 +29,9 @@ function intervalBoxes(m,shapes,links,dt,gravity){
  const boxes=[],capsules=[];
  for(const o of shapes){
    if(o.bounds&&!o.bounds.intersectsBox(bounds))continue;
-   if(o.segment){const c=deviceCapsule(o);if(!c)return null;capsules.push(c);continue;}
+   if(o.segment){const c=deviceCapsule(o);if(!c)return {unsupported:describeCollider(o)?.type??'modified-capsule'};capsules.push(c);continue;}
    const b=deviceBox(o);
-   if(!b)return null;
+   if(!b)return {unsupported:describeCollider(o)?.type??'custom-projector'};
    boxes.push(b);
  }
  return {boxes,capsules};
@@ -847,7 +847,8 @@ function* closeEndpoint(shell,shapes,dt,shouldYield){
 
 // Optional accepted material endpoint receipts; unchanged integration.
 export const acceptedMaterialSubsteps=Symbol("acceptedMaterialSubsteps");
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,captureMaterialSubsteps},track,restart=false){
+export const acceptedFineHistory=Symbol("acceptedFineHistory");
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,captureMaterialSubsteps,deviceFineHistory},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -938,16 +939,31 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        // The exact numerical rewind/rebase preserves the same resident
        // device topology through the existing adaptive retry tree.
        // Unsupported physical callbacks still use the original solver.
-       if(checkWork&&!track&&!reconstruct){
+       if(checkWork&&!reconstruct){
          const skins=meshes.map(m=>physicalContact?deviceSurfaceFor(physicalContact,from,to,m,physicalContactEachSweep):null);
          const colliders=meshes.map(m=>intervalBoxes(m,trialShapes,elastic,h,gravity));
-         if(colliders.every(Boolean)&&(!physicalContact||skins.every(Boolean))){
+         const fines=meshes.map(m=>{
+           const source=deviceFineHistory?.get(m.id),d=typeof source==='function'?source():source;if(!d?.initial)return null;
+           const keep=[];
+           for(const r of history){
+             const row=r.rows.find(x=>x.id===m.id);
+             if(!row)continue;if(!row.fineToken)return null;keep.push(row.fineToken);
+           }
+           return {...d,base:keep.at(-1)??0,keep};
+         });
+         if(colliders.every(c=>c&&!c.unsupported)&&(!physicalContact||skins.every(Boolean))){
            const start=profile&&performance.now();
-           if(meshes.length===1)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders[0].boxes,colliders[0].capsules,skins[0]);
-           else if(variationalDevice.solveCoupled)deviceResult=variationalDevice.solveCoupled(meshes,elastic,h,n,gravity,colliders,skins);
+           if(meshes.length===1)deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders[0].boxes,colliders[0].capsules,skins[0],!!track,fines[0]);
+           else if(variationalDevice.solveCoupled)deviceResult=variationalDevice.solveCoupled(meshes,elastic,h,n,gravity,colliders,skins,!!track,fines);
            if(profile)profile.deviceTrialMs+=performance.now()-start;
-         }else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
-       }else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
+         }else{variationalDevice.settle(false);variationalDevice.fallback?.(colliders.some(c=>c?.unsupported)?'unsupported-environment-collider:'+colliders.find(c=>c?.unsupported).unsupported:'nondeclarative-skin');}
+       }else{variationalDevice.settle(false);variationalDevice.fallback?.(track?'component-swept-bound':reconstruct?'initial-placement-reconstruction':'unchecked-material-work');}
+     }
+     if(track&&deviceResult)for(const [i,m] of meshes.entries()){
+       const b=(deviceResult.articles?.[i]??deviceResult).sweptBounds;
+       if(!b)throw Error('Missing physical component sweep envelope');
+       track.get(m).expandByPoint(V(...b.slice(0,3))).expandByPoint(V(...b.slice(3)));
+       for(const {h,b} of elastic)if(!b&&h.id===m.id)track.get(m).expandByPoint(h.goal);
      }
      const result=deviceResult?(deviceResult.articles?applyCoupledInterval(meshes,elastic,h,deviceResult):applyDeviceInterval(meshes[0],elastic,h,deviceResult)):
        yield* run(trialShapes,h,n,from,to);
@@ -957,7 +973,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        &&elastic.every(({h})=>Number.isFinite(h.forceEstimateN+(h.strain??h.slipM)));
      const gain=finite?end-start-work:Infinity;
      if(trace)trace({ids:meshes.map(m=>m.id),from,to,level,passes:n,gain,work});
-     return {gain,end,work,n,handleWorkJ,capsuleWorkJ:result.capsuleWorkJ};
+     return {gain,end,work,n,handleWorkJ,capsuleWorkJ:result.capsuleWorkJ,fineTokens:deviceResult?meshes.map((m,i)=>(deviceResult.articles?.[i]??deviceResult).fineToken):null};
    }
    function rewind(){
      if(profile)profile.rewinds++;
@@ -1019,7 +1035,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      if(prior.estimate)m.contactEstimate.forceN=(prior.estimate.forceN*from+
        m.contactEstimate.forceN*(to-from))/to;
    }
-   if(captured.length)history.push({seconds:h,from,to,rows:captured.map(m=>({id:m.id,p:m.p.map(q=>q.clone())}))});
+   if(captured.length)history.push({seconds:h,from,to,rows:captured.map(m=>({id:m.id,p:m.p.map(q=>q.clone()),fineToken:best.fineTokens?.[meshes.indexOf(m)]??0}))});
    energy=best.end;return true;
  }
  const count=2**depth;
@@ -1041,7 +1057,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -1080,7 +1096,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
        if(revised<=1e-8&&next.unresolvedJ<=1e-8){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
@@ -1119,7 +1135,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps},
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps,deviceFineHistory},
            track,factor===1?true:{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
@@ -1131,6 +1147,16 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      }
    }
    throw error;
+ }
+ if(deviceFineHistory&&variationalDevice?.readFine&&history.length){
+   const fine=new Map();
+   for(const m of captured)if(deviceFineHistory.has(m.id)){
+     const rows=history.flatMap(r=>r.rows.filter(x=>x.id===m.id));
+     if(rows.length&&rows.every(x=>x.fineToken)){
+       const q=variationalDevice.readFine(m,rows.at(-1).fineToken);if(q)fine.set(m.id,q);
+     }
+   }
+   if(fine.size)report[acceptedFineHistory]=fine;
  }
  for(const {source,h} of driven){
    source.forceEstimateN=h.forceEstimateN;source.slipM=h.slipM;
@@ -1226,6 +1252,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
    assemblyMs:0,predictorMs:0,faceGradientMs:0,hingeGradientMs:0,directionMs:0,lineSearchMs:0,
    lineAccepted:0,lineEvaluations:0,historyMs:0,endpointMs:0,deviceTrialMs:0});
  const rollback=transaction(meshes,[...seams,...handles]);
+ variationalDevice?.beginFrame?.(meshes);
  try{
    // Run the assembly's geometric postcondition before discarding the
    // shared transaction. A failed endpoint restores history and contacts.
@@ -1234,6 +1261,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      try{options.validateEndpoint?.(report);}
      finally{if(profile)profile.endpointMs+=performance.now()-start;}
      variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false&&report.unresolvedJ===0);
+     variationalDevice?.endFrame?.(report);
      return report;
    };
    if(meshes.length<=1)return validated(yield* integrate(meshes,shapes,seams,handles,options));
@@ -1255,7 +1283,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      merges++;rollback();
    }
  }catch(error){
-   variationalDevice?.settle(false);rollback();throw error;
+   variationalDevice?.settle(false);rollback();variationalDevice?.endFrame?.(null);throw error;
  }
 }
 

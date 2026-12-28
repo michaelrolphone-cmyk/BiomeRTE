@@ -1,0 +1,141 @@
+{
+  "modelSHA": "33e4c4c6c97e2f47c42a3b381410e9be73246840df677d219c3c54b1bcd9d4eb",
+  "rows": [
+    {
+      "i": 0,
+      "accepted": true,
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "solveMs": 32150.025167000007,
+      "wallMs": 75896.708042,
+      "device": {
+        "protocol": "variational-v2",
+        "device": "portable",
+        "precision": "binary64",
+        "uploads": 4,
+        "attempts": 4,
+        "deviceIntervals": 0,
+        "portableIntervals": 1,
+        "rollbacks": 1,
+        "fallbacks": 2,
+        "faults": 0,
+        "checkpointRebases": 0,
+        "provisionalSubsteps": 2,
+        "linkCount": 384,
+        "callBytes": 186854000,
+        "replyBytes": 3624064,
+        "peakBufferBytes": 228411096,
+        "kernelMs": 2656.096041,
+        "boundaryMs": 21303.785916,
+        "setupMs": 3419.568333000003,
+        "fallbackReasons": {
+          "unsupported-environment-collider": 2
+        },
+        "skinTopologyUploads": 4,
+        "skinNumericUpdates": 0,
+        "skinResidentReuses": 0
+      },
+      "audit": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "triangles": [
+        {
+          "physical": 3488,
+          "dense": 7690,
+          "history": 23070
+        },
+        {
+          "physical": 33024,
+          "dense": 33024,
+          "history": 99072
+        }
+      ]
+    },
+    {
+      "i": 1,
+      "accepted": true,
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "solveMs": 10381.400708000001,
+      "wallMs": 13245.772292000009,
+      "device": {
+        "protocol": "variational-v2",
+        "device": "portable",
+        "precision": "binary64",
+        "uploads": 6,
+        "attempts": 6,
+        "deviceIntervals": 0,
+        "portableIntervals": 2,
+        "rollbacks": 1,
+        "fallbacks": 2,
+        "faults": 0,
+        "checkpointRebases": 0,
+        "provisionalSubsteps": 3,
+        "linkCount": 576,
+        "callBytes": 284364108,
+        "replyBytes": 5962944,
+        "peakBufferBytes": 228411096,
+        "kernelMs": 5379.216415999999,
+        "boundaryMs": 29073.143500000013,
+        "setupMs": 4206.137459000005,
+        "fallbackReasons": {
+          "unsupported-environment-collider": 2
+        },
+        "skinTopologyUploads": 6,
+        "skinNumericUpdates": 0,
+        "skinResidentReuses": 0
+      },
+      "audit": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "triangles": [
+        {
+          "physical": 3488,
+          "dense": 7690,
+          "history": 23070
+        },
+        {
+          "physical": 33024,
+          "dense": 33024,
+          "history": 99072
+        }
+      ]
+    }
+  ]
+}

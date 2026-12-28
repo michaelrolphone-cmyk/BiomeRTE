@@ -80,14 +80,14 @@ function packedTrees(order){
 
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.
-export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,offsets=null){
+export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,offsets=null,track=false){
  const s=constraints(m);
  const continuous=!layered&&!links.length&&m.p.every((p,i)=>
    Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
    Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
  const samples=[];
  const incidents=links.reduce((n,{a,b})=>n+(a.samples?.length??0)+(b?.samples?.length??0),0);
- const rows=[command(skin?264:capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
+ const rows=[command(skin?264:capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous+2*+track,h:+!!layered,passes,dt,
    gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
  for(const {a,b,h} of links){
    const v=append(rows,new Uint8Array(160));
@@ -165,12 +165,12 @@ export function coupledTopology(meshes,orders,dt){
 export function coupledCheckpoint(meshes,dt){
  return concat([command(272,{n:meshes.length}),...meshes.map(m=>encodeDeviceCheckpoint(m,m.stepSeconds??dt))]);
 }
-export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins){
+export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track=false){
  const rows=[command(271,{n:meshes.length,dt,passes})],offsets=new Map();
  let next=0;
  for(const [i,m] of meshes.entries()){
    offsets.set(m,next);next+=m.p.length;
-   rows.push(intervalCommand(m,[],dt,passes,gravity,true,colliders[i].boxes,colliders[i].capsules,skins[i]));
+   rows.push(intervalCommand(m,[],dt,passes,gravity,true,colliders[i].boxes,colliders[i].capsules,skins[i],null,track));
  }
  rows.push(intervalCommand(meshes[0],links,dt,passes,gravity,true,[],[],null,offsets));
  const adjacency=boundarySeamAdjacency(links),columns=[],seams=[];
@@ -180,4 +180,23 @@ export function coupledInterval(meshes,links,dt,passes,gravity,colliders,skins){
    for(const [x,y] of joins)seams.push(x[0],x[1]??0,y[0],y[1]??0,x.length,y.length);
  }
  rows.push(words(columns),words(seams));return concat(rows);
+}
+
+export function fineHistoryPacket(index,fine,mode,token=0,base=0,keep=[]){
+ if(!fine||!mode)return command(277,{n:index});
+ const shell=constraints(fine.dense),materials=[],lookup=new Map();
+ const ids=shell.tris.map(t=>{if(!lookup.has(t.response)){lookup.set(t.response,materials.length);materials.push(t.response);}return lookup.get(t.response);});
+ const chunks=[command(277,{n:index,h:fine.dense.p.length,f:shell.tris.length,materials:materials.length,incidents:fine.rows.length,passes:mode}),words([token,base,keep.length]),words(keep)];
+ if(mode===1||mode===3)chunks.push(doubles(fine.initial));
+ if(mode===1){
+   for(const r of fine.rows){
+     const v=append(chunks,new Uint8Array(64));[...r.f,r.dense].forEach((x,k)=>v.setUint32(4*k,x,true));
+     [...r.weights,...r.detail].forEach((x,k)=>v.setFloat64(16+8*k,x,true));
+   }
+   for(const [i,t] of shell.tris.entries()){
+     const v=append(chunks,new Uint8Array(72));[...t.face,ids[i]].forEach((x,k)=>v.setUint32(4*k,x,true));[...t.u,...t.v,t.A].forEach((x,k)=>v.setFloat64(16+8*k,x,true));
+   }
+   for(const r of materials)chunks.push(doubles([r.relaxationFraction,r.relaxationTime||1]),words([+!!r.tensileSoftening,0]));
+ }
+ return concat(chunks);
 }

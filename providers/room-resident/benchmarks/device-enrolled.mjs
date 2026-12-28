@@ -17,6 +17,7 @@ console.log(JSON.stringify({type:'start',modelSHA:createHash('sha256').update(pa
 let sim;const {gltf,physics,kit}=await loadRig(pack),body=buildBody(new Scene());
 class Measured extends kit.Mechanics{constructor(...args){super(...args);sim=this;}}
 await body.loadPortrait(gltf,physics,{...kit,Mechanics:Measured});
+sim.wardrobeTextiles.observeDeviceHistory=x=>console.log(JSON.stringify({type:'fineHistory',...x}));
 sim.wardrobeTextiles.observeAdaptive=x=>console.log(JSON.stringify({type:'adaptive',...x}));
 sim.wardrobeTextiles.observePattern=x=>console.log(JSON.stringify({type:'prepare',stage:x.stage??x.phase??'pattern'}));
 const state=withOutfitPattern({...saved,action:'wait',silk:true,progress:0}),dt=1/240;

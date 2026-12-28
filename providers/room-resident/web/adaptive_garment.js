@@ -66,6 +66,19 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
    const disagreement=Math.max(drawField(mesh.p,dense.p),drawField(mesh.prev,dense.prev));
    return {maxInitialDisplacementM:Math.max(...dense.p.map((q,i)=>q.distanceTo(initial[i]))),sharedJoinErrorM:disagreement};
  };
+ // Preserve every original material draw witness, in authored
+ // order including shared welded duplicates, for the device history law.
+ let deviceRows;
+ function deviceHistoryDescriptor(target){
+   if(!deviceRows){
+     deviceRows=[];
+     for(const [id,{binding}] of reduced.charts){
+       const a=coarseNodes.get(id),b=denseNodes.get(id);
+       for(const [i,r] of binding.bindings)deviceRows.push({dense:b.get(i),f:r.f.map(v=>a.get(v)),weights:r.weights,detail:r.detail});
+     }
+   }
+   return {identity:deviceRows,dense,target,rows:deviceRows,initial:target.relaxedStrain};
+ }
  // Apply the original native constitutive law, once for each accepted
  // physical substep, to the original material faces at reconstructed
  // geometry. A trial never mutates the committed dense history.
@@ -168,7 +181,7 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
    return {panels,baseline:Float64Array.from(referenceEdges,e=>e.base)};
  }
  const exact=update();
- return {dense,update,protect,supportAt,strainSites,advanceHistory,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+ return {dense,update,protect,supportAt,strainSites,advanceHistory,deviceHistoryDescriptor,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
 }
 
 // Reconstruct the cut from accepted material addresses, not from the

@@ -142,6 +142,21 @@ HD static void predict(Scene s,U i){
  Vec p=s.p[i],delta=(p-s.prev[i])*(exp(-s.drag*s.dt)*s.dt/s.previousDt);
  s.prev[i]=p;s.p[i]=p+delta;s.p[i].y-=s.gravity*s.dt*s.dt;s.predicted[i]=s.p[i];
 }
+HD static Bounds emptyBounds(){return {{INFINITY,INFINITY,INFINITY},{-INFINITY,-INFINITY,-INFINITY}};}
+HD static Bounds pointEnvelope(Vec p){return {p,p};}
+#ifdef __CUDACC__
+__global__ void kObserveBounds(Scene s,Bounds* output,bool initial){
+ __shared__ Bounds parts[128];U lane=threadIdx.x;
+ Bounds b=emptyBounds();
+ for(U i=lane;i<s.n;i+=blockDim.x){
+   b=joinBounds(b,pointEnvelope(s.p[i]));
+   if(initial)b=joinBounds(b,pointEnvelope(s.prev[i]));
+ }
+ parts[lane]=b;__syncthreads();
+ for(U width=64;width;width/=2){if(lane<width)parts[lane]=joinBounds(parts[lane],parts[lane+width]);__syncthreads();}
+ if(!lane)*output=initial?parts[0]:joinBounds(*output,parts[0]);
+}
+#endif
 HD static void initialFace(Scene s,U i){
  FaceWork&r=s.fw[i];if(!frame(s.faces[i],s.prev,r)){r.start[0]=r.start[1]=r.start[2]=NAN;return;}
  for(U j=0;j<3;j++)r.start[j]=r.e[j];
@@ -611,6 +626,7 @@ template<class T> static std::vector<T> readArray(size_t n){
  std::vector<T> v(n);if(n)require(fread(v.data(),sizeof(T),n,stdin)==n,"Short request");return v;
 }
 template<class T> static void emit(const T*p,size_t n){if(n)require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");}
+#include "fine_history.hpp"
 struct Worker {
  Buffer<Face> faces;Buffer<Hinge> hinges;Buffer<Material> mat;Buffer<U> offsets;Buffer<Incident> incident;
  Buffer<double> inv,q,acceptedQ,diag,nodeEnergy;
@@ -623,6 +639,8 @@ struct Worker {
  Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
+ Buffer<Bounds> sweptEnvelope;bool trackEnvelope=false;
+ FineHistory fine;
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
  Buffer<Attachment> links;Buffer<Support> support;
@@ -779,8 +797,9 @@ struct Worker {
    links.upload(rows.data());
  }
  void prepareConstraints(Header h){
-   require(contactReady&&ready&&!pending&&h.f<=1&&h.h<=1,"Invalid support protocol");
+   require(contactReady&&ready&&!pending&&h.f<=3&&h.h<=1,"Invalid support protocol");
    prepareLinks(h);
+   trackEnvelope=bool(h.f&2);if(trackEnvelope&&!sweptEnvelope.n)sweptEnvelope.allocate(1);
    require(h.op==260||h.op==261||h.op==264||(h.op==259)==(h.materials>0),"Inconsistent box protocol");
    if(boxes.n!=h.materials){
      boxes.allocate(h.materials);
@@ -821,6 +840,10 @@ struct Worker {
      KinematicStats k{};skinStats.download(&k);out.push_back(k.force);out.push_back(k.work);out.push_back(k.signedWork);
      std::vector<U> ranks(skinRanks.n);skinRanks.download(ranks.data());
      for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
+   }
+   if(fine.active)out.push_back(double(fine.receipt()));
+   if(trackEnvelope){
+     Bounds b{};sweptEnvelope.download(&b);out.insert(out.end(),{b.lo.x,b.lo.y,b.lo.z,b.hi.x,b.hi.y,b.hi.z});
    }
    emit(out.data(),out.size());fflush(stdout);
  }
@@ -944,7 +967,18 @@ struct Worker {
 #else
    for(U i=0;i<s.n;i++)predict(s,i);for(U i=0;i<s.f;i++)initialFace(s,i);for(U i=0;i<s.h;i++)initialHinge(s,i);
 #endif
+   if(isIntegrated(h))observeEnvelope(s,true);
    return s;
+ }
+ void observeEnvelope(Scene s,bool initial=false){
+   if(!trackEnvelope)return;
+#ifdef __CUDACC__
+   kObserveBounds<<<1,128,0,stream>>>(s,sweptEnvelope.data,initial);
+#else
+   Bounds b=initial?emptyBounds():*sweptEnvelope.data;
+   for(U i=0;i<s.n;i++){b=joinBounds(b,pointEnvelope(s.p[i]));if(initial)b=joinBounds(b,pointEnvelope(s.prev[i]));}
+   *sweptEnvelope.data=b;
+#endif
  }
  void descend(Scene s){
 #ifdef __CUDACC__
@@ -970,19 +1004,22 @@ struct Worker {
    if(capsuleProtocol)solveCapsules(h.dt);
 #ifdef __CUDACC__
    if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
-   kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,h.f&&pass==0);
+   kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #else
    if(boxes.n)for(U i=0;i<s.n;i++)projectBoxes(s,i,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0);
-   for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,h.f&&pass==0);
+   for(U i=0;i<s.n;i++)floorContact(s,i,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #endif
+   observeEnvelope(s);
    if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
  }
  void finishInterval(Scene s,bool integrated){
 #ifdef __CUDACC__
+   if(integrated)fine.evolve(s);
    if(integrated)kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);
    LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);kFinal<<<1,128,0,stream>>>(s);
 #undef LAUNCH
 #else
+   if(integrated)fine.evolve(s);
    if(integrated)for(U i=0;i<s.n;i++)finishSupport(s,i,support.data);
    if(!s.control->failure){for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);}
 #endif
@@ -1010,7 +1047,7 @@ struct Worker {
      if(s.control->failure)break;
 #endif
      descend(s);
-     if(integrated)projectAttachments(s);
+     if(integrated){projectAttachments(s);observeEnvelope(s);}
      if(contactReady&&(checkEvery||h.h||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
      if(integrated)projectExternal(s,h,pass);
    }
@@ -1034,9 +1071,14 @@ struct Worker {
  }
  double priorCandidate=0;
  void candidate(const Reply&r){std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
- void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;pending=false;}
+ void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;fine.commit();pending=false;}
 };
 #include "coupled_worker.hpp"
+struct PhysicalContext {
+ std::unique_ptr<Worker> owner=std::make_unique<Worker>();
+ std::unique_ptr<CoupledWorker> coupled;
+ bool pending()const{return coupled?coupled->pending:owner->pending;}
+};
 int main(){
  try{
   if(const char* val=std::getenv("TEXTILE_GPU_BUFFER_BYTES")){
@@ -1047,11 +1089,28 @@ int main(){
 #ifdef __CUDACC__
   BackgroundStream background;
 #endif
-  auto owner=std::make_unique<Worker>();std::unique_ptr<CoupledWorker> coupled;Header h{};
+  std::unordered_map<U,std::unique_ptr<PhysicalContext>> contexts;U selected=0;contexts[0]=std::make_unique<PhysicalContext>();Header h{};
   while(fread(&h,sizeof(h),1,stdin)==1){
     require(h.magic==MAGIC,"Invalid protocol");
-    if(h.op==258){owner.reset(new Worker());coupled.reset();continue;}
+    if(h.op==279){
+      require(!contexts.at(selected)->pending(),"Pending physical context must resolve before selection");
+      selected=h.n;if(!contexts.count(selected))contexts[selected]=std::make_unique<PhysicalContext>();continue;
+    }
+    if(h.op==280){
+      require(h.n!=selected,"Select another physical context before release");
+      auto it=contexts.find(h.n);require(it!=contexts.end()&&!it->second->pending(),"Invalid physical context release");contexts.erase(it);continue;
+    }
+    auto& context=*contexts.at(selected);auto& owner=context.owner;auto& coupled=context.coupled;
+    if(h.op==258){require(!context.pending(),"Pending physical context reset");owner.reset(new Worker());coupled.reset();continue;}
     if(h.op==270){require(!owner->ready&&!coupled,"Existing device scene");coupled=std::make_unique<CoupledWorker>();coupled->setup(h);continue;}
+    if(h.op==277||h.op==278){
+      Worker* piece=owner.get();
+      if(coupled){require(h.n<coupled->pieces.size(),"Invalid fine article");piece=coupled->pieces[h.n].get();}
+      else require(h.n==0,"Invalid fine article");
+      if(h.op==277){require(!piece->pending,"Fine preparation on pending candidate");piece->fine.prepare(h,piece->init.n);}
+      else piece->fine.read(h.f,piece->pending);
+      continue;
+    }
     if(coupled){
       if(h.op==271)coupled->step(h);
       else if(h.op==272)coupled->reset(h);

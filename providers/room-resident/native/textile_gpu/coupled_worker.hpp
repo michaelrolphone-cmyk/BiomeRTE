@@ -88,6 +88,7 @@ struct CoupledWorker {
        shared.projectAttachments(attachment);
        for(U i=0;i<count;i++)copyPart(scenes[i].p,joinedP.data+offsets[i],scenes[i].n);
      }
+     for(U i=0;i<count;i++)pieces[i]->observeEnvelope(scenes[i]);
      // The coupled CPU path freezes every owner's bounds BEFORE any pair
      // correction, then processes owner pairs in exact nested order.
      for(auto& w:pieces)w->refitContact(h.dt);

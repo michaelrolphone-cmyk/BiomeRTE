@@ -10,7 +10,7 @@ import {assemblePattern} from './sewn-pattern.js';
 import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
-import {constraints,stepCloth,acceptedMaterialSubsteps} from './textile_physics.js';
+import {constraints,stepCloth,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_contact.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
@@ -513,7 +513,8 @@ export function patternWear(sim){
         try{
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
-        const receipt=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,
+        const deviceFineHistory=new Map(built.articles.filter(a=>a.binding).map(a=>[a.m.id,()=>a.binding.deviceHistoryDescriptor(a.dense)]));
+        const receipt=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,
           trace:sim.wardrobeTextiles?.trace,
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){
@@ -542,11 +543,18 @@ export function patternWear(sim){
             }
             for(const a of built.articles)if(a.binding){
               const rows=(result.components??[result]).flatMap(c=>c[acceptedMaterialSubsteps]??[]).flatMap(r=>r.rows.filter(m=>m.id===a.m.id).map(m=>({seconds:r.seconds,p:m.p})));
-              prospectiveHistory.set(a,a.binding.advanceHistory(a.dense,rows));
+              const native=(result.components??[result]).map(c=>c[acceptedFineHistory]?.get(a.m.id)).find(Boolean);
+              const history=native??a.binding.advanceHistory(a.dense,rows);
+              if(native&&sim.wardrobeTextiles?.observeDeviceHistory){
+                const reference=a.binding.advanceHistory(a.dense,rows);
+                sim.wardrobeTextiles.observeDeviceHistory({id:a.m.id,faces:a.dense.faces.length,substeps:rows.length,
+                  maxError:history.reduce((max,v,i)=>Math.max(max,Math.abs(v-reference[i])),0)});
+              }
+              prospectiveHistory.set(a,history);
             }
           }});
           for(const [a,history] of prospectiveHistory)installConstitutiveHistory(a.dense,history);
-          for(const component of receipt.components??[receipt])delete component[acceptedMaterialSubsteps];
+          for(const component of receipt.components??[receipt]){delete component[acceptedMaterialSubsteps];delete component[acceptedFineHistory];}
           report.handleReceipts=handles.map(h=>({id:h.id,capacityN:h.capacityN,forceEstimateN:h.forceEstimateN,slipM:h.slipM}));
           break;
         }catch(error){

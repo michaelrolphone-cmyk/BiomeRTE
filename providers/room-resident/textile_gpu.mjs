@@ -175,17 +175,49 @@ export async function variationalDevice(env=process.env){
  const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
  if(![0,2].includes(device)||device===0&&env.TEXTILE_GPU_POLICY!=='benchmark'||
    ![reader,writer].every(n=>Number.isInteger(n)&&n>2)||reader===writer)return null;
- const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval}=await import('./web/textile_device_solver.js');
+ const {command,encodeVariationalShell,encodeSewnContactTree,intervalCommand,readDeviceReply,encodeDeviceCheckpoint,coupledTopology,coupledCheckpoint,coupledInterval,fineHistoryPacket}=await import('./web/textile_device_solver.js');
  const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
    uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,
    faults:0,checkpointRebases:0,provisionalSubsteps:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
  let active=null,pending=null,disabled=false;
+ const contexts=new Map();let selected=null,nextContext=1,frameMeshes=null;
+ const sceneKey=meshes=>JSON.stringify(meshes.map(m=>m.id));
+ function selectContext(meshes){
+   const key=sceneKey(meshes);if(selected?.key===key)return;
+   resolvePending();
+   if(selected)selected.active=active;
+   let slot=contexts.get(key);
+   if(!slot){
+     if(nextContext>=0xffffffff)throw Error('Device context identity exhausted');
+     slot={id:nextContext++,key,active:null};contexts.set(key,slot);
+   }
+   selected=slot;active=slot.active;send(command(279,{n:slot.id}));
+   stats.contextSwitches=(stats.contextSwitches??0)+1;
+ }
+ function beginFrame(meshes){frameMeshes=meshes;}
+ function endFrame(report){
+   if(!frameMeshes)return;
+   const meshes=frameMeshes;frameMeshes=null;
+   if(disabled)return;
+   try{
+     if(selected)selected.active=active;
+     const retain=new Set(report?.components?.map(c=>JSON.stringify(c.ids))??[sceneKey(meshes)]);
+     for(const [key,slot] of contexts)if(!retain.has(key)){
+       if(selected===slot){resolvePending();send(command(279,{n:0}));selected=null;active=null;}
+       send(command(280,{n:slot.id}));contexts.delete(key);
+       stats.contextReleases=(stats.contextReleases??0)+1;
+     }
+     stats.residentContexts=contexts.size;
+   }catch(e){disable(e);}
+ }
+
  function send(data){transfer(writer,data,true);stats.callBytes+=data.length;}
  function receive(length){
    const data=Buffer.allocUnsafe(length);transfer(reader,data,false);stats.replyBytes+=length;return data;
  }
+ function fallback(reason){stats.fallbacks++;const rows=stats.fallbackReasons??={};rows[reason]=(rows[reason]??0)+1;}
  function disable(e){disabled=true;active=pending=null;stats.faults++;stats.lastError=e.message;}
  function settle(commit){
    if(!pending)return;
@@ -245,19 +277,56 @@ export async function variationalDevice(env=process.env){
      }
    return skin;
  }
- function eligible(shells,links,dt){
-   const unsupported=point=>point.samples?point.samples.some(row=>new Set(row.f).size!==3):point.f.length>4||new Set(point.f).size!==point.f.length;
-   return !disabled&&shells.every(s=>s.simultaneous&&s.m.faceCharts&&!s.m.referenceP&&s.inv.every(x=>!!x))&&
-     !links.some(({a,b,h})=>unsupported(a)||b&&unsupported(b)||!b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&
-       shells.some(s=>s.m===a.m&&s.bends.length&&dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1));
+ function prepareFine(fine,piece,index){
+   const prior=piece.fine;
+   if(!fine||fine.base&&!prior){
+     if(prior)send(fineHistoryPacket(index,null,0));piece.fine=null;return false;
+   }
+   let mode=1;
+   if(prior?.identity===fine.identity){
+     mode=prior.initial===fine.initial?2:3;
+   }
+   if(mode!==2&&fine.base){
+     send(fineHistoryPacket(index,null,0));piece.fine=null;return false;
+   }
+   const token=mode===2?prior.next+1:1;
+   if(!Number.isSafeInteger(token)||token>=0xffffffff)throw Error('Fine checkpoint identity exhausted');
+   send(fineHistoryPacket(index,fine,mode,token,fine.base,fine.keep));
+   piece.fine={identity:fine.identity,initial:fine.initial,next:token,dense:fine.dense};
+   stats.fineTrials=(stats.fineTrials??0)+1;stats.fineTopologyUploads=(stats.fineTopologyUploads??0)+ +(mode===1);
+   return true;
  }
- function readArticle(m,links,dt,passes,boxes,capsules,skin,countTime=true){
+ function readFine(m,token){
+   if(!token||disabled)return null;
+   const rows=active?.pieces??(active?[active]:[]),index=rows.findIndex(x=>x.shell.m===m);
+   if(index<0||!rows[index].fine)return null;
+   try{
+     send(command(278,{n:index,f:token}));
+     const n=receive(4).readUInt32LE(0);
+     if(!n)return null;
+     if(n!==rows[index].fine.dense.faces.length*3)throw Error('Fine history receipt size changed');
+     const data=receive(n*8),q=Array.from({length:n},(_,i)=>data.readDoubleLE(i*8));
+     if(!q.every(Number.isFinite))throw Error('Nonfinite fine history receipt');
+     stats.fineReadbacks=(stats.fineReadbacks??0)+1;return q;
+   }catch(e){disable(e);return null;}
+ }
+ function unsupportedReason(shells,links,dt){
+   const unsupported=point=>point.samples?point.samples.some(row=>new Set(row.f).size!==3):point.f.length>4||new Set(point.f).size!==point.f.length;
+   if(disabled)return 'device-fault';
+   if(shells.some(s=>!s.simultaneous))return 'nonvariational-shell';
+   if(shells.some(s=>!s.m.faceCharts||s.m.referenceP))return 'different-rest-contact-metric';
+   if(shells.some(s=>s.inv.some(x=>!x)))return 'fixed-material-DOF';
+   if(links.some(({a,b})=>unsupported(a)||b&&unsupported(b)))return 'different-attachment-metric';
+   if(links.some(({a,b,h})=>!b&&h.capacityN==null&&!h.slack&&a.w.includes(1)&&shells.some(s=>s.m===a.m&&s.bends.length&&dt*dt*(1+s.r.viscosity/dt)*s.bendingRateSquared>=1)))return 'implicit-stiff-grip-predictor';
+   return null;
+ }
+ function readArticle(m,links,dt,passes,boxes,capsules,skin,countTime=true,track=false,fine=false){
    const n=m.p.length,f=m.faces.length;
      const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
      const groups=[...new Set(capsules.map(c=>c.id))];
-     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)));
+     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)+(track?6:0)+(fine?1:0)));
      const {result:r}=readDeviceReply(Buffer.concat([header,data]));
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
@@ -301,23 +370,31 @@ export async function variationalDevice(env=process.env){
        for(let i=0;i<n;i++){const rank=take();if(!Number.isSafeInteger(rank)||rank< -1||rank>=n)throw Error('Invalid skin touch order');if(rank>=0)nodes.push([i,rank]);}
        nodes.sort((a,b)=>a[1]-b[1]);skinContact={id:skin.body.id,force,work,signedWork,nodes:nodes.map(r=>r[0])};
      }
-     return {...r,dt,boxes:boxForces,capsuleContact,skinContact,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
+     let fineToken=0;
+     if(fine){fineToken=data.readDoubleLE(data.length-(track?48:0)-8);if(!Number.isSafeInteger(fineToken)||fineToken<0||fineToken>=0xffffffff)throw Error('Invalid fine history checkpoint');}
+     let sweptBounds;
+     if(track){
+       const at=data.length-48;const bounds=Array.from({length:6},(_,i)=>data.readDoubleLE(at+i*8));
+       if(!bounds.every(Number.isFinite)||bounds.slice(0,3).some((x,i)=>x>bounds[i+3]))throw Error('Invalid observed component envelope');
+       sweptBounds=bounds;
+     }
+     return {...r,dt,boxes:boxForces,capsuleContact,skinContact,sweptBounds,fineToken,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
  }
- function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null){
+ function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null,track=false,fine=null){
    const s=constraints(m);
-   if(!eligible([s],links,dt)){settle(false);stats.fallbacks++;return null;}
+   const reason=unsupportedReason([s],links,dt);if(reason){settle(false);fallback(reason);return null;}
    const start=performance.now(),n=m.p.length,f=m.faces.length;
    try{
      // The host transaction may have accepted a left child, retried it
      // from an ancestor, or discarded a candidate. Align the device to
      // its exact host state, never count a provisional child as an outer
      // accepted physical interval.
-     resolvePending();
+     selectContext([m]);resolvePending();
      if(!sameTopology(s)){
        const order=exportContactOrder(m);
        // Establish the traversal at its normal CPU point on a new chart.
        // Pre-sorting at t=0 would change contact order after prediction.
-       if(!order?.triangles||!order.edges){stats.fallbacks++;return null;}
+       if(!order?.triangles||!order.edges){fallback('contact-order-not-instantiated');return null;}
        const topology=encodeVariationalShell(m,m.stepSeconds??dt);
        const tree=encodeSewnContactTree(m,order,16*(n+order.edges.length));
        if(active)send(command(258));
@@ -329,23 +406,24 @@ export async function variationalDevice(env=process.env){
        send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;
      }
      skin=prepareSkin(skin,active);
-     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin);
+     const hasFine=prepareFine(fine,active,0);
+     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin,null,track);
      stats.attempts++;
      send(input);
-     pending=readArticle(m,links,dt,passes,boxes,capsules,skin);return pending;
+     pending=readArticle(m,links,dt,passes,boxes,capsules,skin,true,track,hasFine);return pending;
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
- function solveCoupled(meshes,links,dt,passes,gravity,colliders,skins){
+ function solveCoupled(meshes,links,dt,passes,gravity,colliders,skins,track=false,fines=[]){
    const shells=meshes.map(constraints);
-   if(!eligible(shells,links,dt)){settle(false);stats.fallbacks++;return null;}
+   const reason=unsupportedReason(shells,links,dt);if(reason){settle(false);fallback(reason);return null;}
    const start=performance.now(),n=meshes.reduce((v,m)=>v+m.p.length,0),f=meshes.reduce((v,m)=>v+m.faces.length,0);
    const count=meshes.length;
    try{
-     resolvePending();
+     selectContext(meshes);resolvePending();
      if(active?.pieces?.length!==count||!shells.every((s,i)=>sameTopology(s,active.pieces[i]))){
        const orders=meshes.map(exportContactOrder);
-       if(orders.some(o=>!o?.triangles||!o.edges)){stats.fallbacks++;return null;}
+       if(orders.some(o=>!o?.triangles||!o.edges)){fallback('contact-order-not-instantiated');return null;}
        if(active)send(command(258));
        send(coupledTopology(meshes,orders,dt));
        const hello=readDeviceReply(receive(64),0,{state:false}).result;
@@ -356,8 +434,9 @@ export async function variationalDevice(env=process.env){
        send(coupledCheckpoint(meshes,dt));stats.checkpointRebases++;
      }
      skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));
-     send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins));stats.attempts++;
-     const articles=meshes.map((m,i)=>readArticle(m,[],dt,passes,colliders[i].boxes,colliders[i].capsules,skins[i],i===0));
+     const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));
+     send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track));stats.attempts++;
+     const articles=meshes.map((m,i)=>readArticle(m,[],dt,passes,colliders[i].boxes,colliders[i].capsules,skins[i],i===0,track,hasFine[i]));
      const data=receive(8*links.length+4*(n*count+count*count)),lambdas=links.map((link,i)=>{
        const v=data.readDoubleLE(i*8);if(!Number.isFinite(v)||v<0||v>(link.h.capacityN??Infinity)*dt*dt)throw Error('Invalid coupled grip reaction');return v;
      });
@@ -383,5 +462,5 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
- return {solve,solveCoupled,settle,stats};
+ return {solve,solveCoupled,settle,fallback,readFine,beginFrame,endFrame,stats};
 }

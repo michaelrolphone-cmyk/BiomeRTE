@@ -37,7 +37,7 @@ console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
 """
         files={}
         for name in ("benchmarks/device-interval.mjs","native/textile_gpu/solver.cpp",
-                     "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","web/textile_device_solver.js",
+                     "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","web/textile_device_solver.js",
                      "textile_gpu.mjs","web/textile_physics.js","web/textile_shell.js","web/textile_kinematic_surface.js",
                      "node_modules/three/build/three.module.js"):
             path=self.root/name

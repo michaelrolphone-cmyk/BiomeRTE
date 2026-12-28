@@ -4,7 +4,7 @@ import {assemblePattern} from '../web/sewn-pattern.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,stepCloth,setVariationalDevice} from '../web/textile_physics.js';
 import {softContacts} from '../web/textile_contact.js';
-import {capsule} from '../web/room_fabric.js';
+import {box,capsule} from '../web/room_fabric.js';
 import {kinematicSurfaceProjector,bindOrientedClosedSkin} from '../web/textile_kinematic_surface.js';
 import {shellEnergy} from '../web/textile_shell.js';
 import {variationalDevice} from '../textile_gpu.mjs';
@@ -68,5 +68,25 @@ assert.ok(cpu[0].articles[0].nodes.upper?.length||cpu[0].articles[1].nodes.lower
 if(loaded)assert.ok(cpu[0].articles.some(a=>a.nodes.skin?.length)&&cpu[0].articles.some(a=>a.nodes.handR?.length),'Combined physical skin and hand contact not established');
  results.push({loaded,errors,control:cpu.map(x=>({r:x.r,seam:x.seam,grip:x.grip,articles:x.articles.map(a=>({nodes:a.nodes,force:a.force,energy:a.energy}))})),dispatch:native?.map(x=>x.dispatch)});
 }
+// Two initially disjoint components receive a real rigid support
+// projection. The solver must merge and replay the whole interval if
+// the actual correction reaches the neighboring component.
+function partitionRun(device){
+ setVariationalDevice(device);
+ const a=sample('low',.5,0,'cotton'),b=sample('high',.5+(PRESETS.cotton.thickness+PRESETS.jersey.thickness)*.5+.000015,0,'jersey');
+ const m=[a,b];for(const x of m)softContacts([x],constraints,dt,null,{},null,true);
+ const support=capsule('hand-actuator',V(0,.49680,0),V(0,.49680,0),.003,V(0,.49660,0),V(0,.49660,0));
+ let r,error;
+ try{r=stepCloth(m,[support],[],[],{dt,passes:6,gravity:0,preferIterations:true});}
+ catch(e){error=e.message;}
+ return {r,error,state:m.map(x=>({p:x.p.flatMap(v=>v.toArray()),prev:x.prev.flatMap(v=>v.toArray()),history:[...x.relaxedStrain]}))};
+}
+const partitionCPU=partitionRun(null),partitionDevice=backend&&partitionRun(backend);
+if(partitionDevice){
+ assert.equal(partitionDevice.error,partitionCPU.error);
+ if(partitionCPU.r)assert.equal(partitionDevice.r.merges,partitionCPU.r.merges);
+ for(const [i,x] of partitionCPU.state.entries())for(const k of ['p','prev','history'])assert.ok(x[k].every((v,j)=>Math.abs(v-partitionDevice.state[i][k][j])<1e-12));
+}
+assert.equal(partitionCPU.r?.merges,1,JSON.stringify(partitionCPU.r??partitionCPU.error));
 setVariationalDevice(null);
-console.log(JSON.stringify({scope:'Two real separate constitutive articles with coupled CCD, loaded seam, bounded grip, signed skin and actual moving hand capsule',device:backend?.stats,results}));
+console.log(JSON.stringify({scope:'Two real separate constitutive articles with coupled CCD, loaded seam, bounded grip, signed skin and actual moving hand capsule',device:backend?.stats,results,partition:{cpu:partitionCPU.r??partitionCPU.error,native:partitionDevice?.r??partitionDevice?.error}}));
