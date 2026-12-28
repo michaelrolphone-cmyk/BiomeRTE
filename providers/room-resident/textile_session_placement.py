@@ -6,6 +6,7 @@ the source of current lease identity and dynamically measured capacity.
 """
 import hashlib,json,pathlib,shlex,shutil,subprocess,threading,time
 import rental_cpu as cpu
+import textile_gpu_local as metal
 import vast_compute as vast
 from textile_session import Channel,RemoteChannel,Coordinator,SessionUnavailable,wire
 from textile_session_install import NODE_ARCHIVE,NODE_BINARY
@@ -13,6 +14,7 @@ from textile_session_install import NODE_ARCHIVE,NODE_BINARY
 def sha(b):return hashlib.sha256(b).hexdigest()
 class Placement:
     def __init__(self,settings,source,catalog,*,memory_bytes,pids,timeout):
+        self.gpu_idle=lambda:False
         self.settings=settings;self.source=pathlib.Path(source);self.catalog=pathlib.Path(catalog)
         self.memory=memory_bytes;self.pids=pids;self.timeout=timeout;self.lock=threading.Lock();self.prepared=set();self.pending=set()
         self.warm=None;self.warming=False;self.generation=0;self.warm_report={};self.warm_asset=None
@@ -26,7 +28,7 @@ class Placement:
         # stale kernel bytes after a solver deployment.
         self.exact=self._matches()
     def _matches(self):
-        try:return all(sha((self.source/n).read_bytes())==h for n,h in self.manifest["files"].items() if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py"))
+        try:return all(sha((self.source/n).read_bytes())==h for n,h in self.manifest["files"].items() if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_gpu.mjs","native/textile_gpu/candidates.cpp","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py"))
         except OSError:return False
     def local(self,epoch):
         node=shutil.which("node") or ("/usr/local/bin/node" if pathlib.Path("/usr/local/bin/node").is_file() else None)
@@ -72,12 +74,28 @@ class Placement:
                 if host.key not in self.pending:
                     self.pending.add(host.key);threading.Thread(target=self._stage,args=(host,),daemon=True).start()
         raise SessionUnavailable("Existing rental locality being prepared; local computation continues")
+    def _current(self,channel):
+        if isinstance(channel,metal.MetalChannel):return channel.current()
+        return channel.proc.poll() is None and cpu.current(self.settings,channel.host)
+
+    def _accelerated(self,epoch):
+        # Absence of device-specific approval keeps the ordinary CPU path.
+        if getattr(self,"manifest",{}).get("metal") and self._matches():
+            try:
+                spec=metal.eligible(self.manifest,self.memory,metal.machine_name())
+                if metal.local_preferred(spec,self.release.get("rental_measurement")):
+                    return metal.MetalChannel(self.source,self.catalog,spec,self.gpu_idle,
+                                              memory_bytes=self.memory,timeout=self.timeout)
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                pass
+        return self.remote(epoch)
+
     def prepare(self,asset=None):
         """One guarded import-warm worker; never wait on the renderer thread."""
         with self.lock:
             if asset is not None:self.warm_asset=wire(asset).decode()
             if self.warm:
-                if self.warm.proc.poll() is None and cpu.current(self.settings,self.warm.host):
+                if self._current(self.warm):
                     return dict(self.warm_report,ready=True)
                 self.warm.close();self.warm=None
             if self.warming:return dict(self.warm_report,ready=False,pending=True)
@@ -88,7 +106,7 @@ class Placement:
         import uuid
         start=time.perf_counter();channel=None;report={}
         try:
-            channel=self.remote(uuid.uuid4().hex)
+            channel=self._accelerated(uuid.uuid4().hex)
             selected=time.perf_counter();nonce=uuid.uuid4().hex
             with self.lock:prime=getattr(self,"warm_asset",None)
             packet=dict(kind="warm",nonce=nonce,kernel=self.kernel)
@@ -101,7 +119,7 @@ class Placement:
             channel.primed_asset=prime
             report=dict(warmMs=(time.perf_counter()-start)*1000,selectionMs=(selected-start)*1000,primeMs=(time.perf_counter()-selected)*1000,bytesOut=channel.sent,bytesIn=channel.received,spare=getattr(channel,"placement_limits",{}))
             with self.lock:
-                if generation==self.generation and cpu.current(self.settings,channel.host):
+                if generation==self.generation and self._current(channel):
                     self.warm=channel;channel=None;self.warm_report=report
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
             report=dict(reason=str(e)[:200],retryAfterMs=1000*vast.VAST_STATUS_INTERVAL)
@@ -119,7 +137,7 @@ class Placement:
         with self.lock:
             warm=self.warm;self.warm=None;self.warm_asset=None
         if not warm:raise SessionUnavailable("No guarded warm worker")
-        if warm.proc.poll() is not None or not cpu.current(self.settings,warm.host):
+        if not self._current(warm):
             warm.close();raise SessionUnavailable("Warm worker evicted")
         return warm
     def open(self,asset,*,body_frame,checkpoint_frames,state_path=None,adaptive=False):
@@ -127,7 +145,7 @@ class Placement:
         # restore a previous remote checkpoint beneath changed solver bytes.
         kernel=self.kernel
         if not self._matches():
-            files={n:sha((self.source/n).read_bytes()) for n in self.manifest["files"] if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py")}
+            files={n:sha((self.source/n).read_bytes()) for n in self.manifest["files"] if n.startswith(("web/","node_modules/")) or n in ("package.json","textile_gpu.mjs","native/textile_gpu/candidates.cpp","textile_session_worker.mjs","textile_session_guard.py","rental_cpu_sandbox.py")}
             kernel=sha(json.dumps(files,sort_keys=True,separators=(",",":")).encode())
         remote=(self.claim_warm if adaptive else self.remote) if kernel==self.kernel else None
         return Coordinator(asset,kernel,self.local,remote,

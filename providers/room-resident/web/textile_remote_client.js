@@ -135,6 +135,9 @@ export class AdaptiveTextilePlacement {
   if(!this.local||!this.remote)return 0;
   const r=this.remote,l=this.local;
   const predicted=r.wallMs-r.computeMs+l.cpuMs/Math.max(r.ratio,Number.EPSILON);
+  // Batched numerical workers (including a local Metal peer) must win
+  // on delivered physical time. Spare CPU alone cannot offset a WAN loss.
+  if(r.batch)return l.wallMs-predicted;
   return l.cpuMs-r.cpuMs-Math.max(0,predicted-l.wallMs)/(1+this.load);
  }
  get prepare(){return this.expensive&&this.credit>=this.prepareCost&&(!this.remote||this.benefit>0);}
@@ -149,7 +152,7 @@ export class AdaptiveTextilePlacement {
   const ratio=previous?.ratio??(l?l.cpuMs/Math.max(computeMs,Number.EPSILON):1);
   const estimated=computeMs*ratio;
   this.local={cpuMs:estimated,wallMs:estimated*(l?.wallMs/Math.max(l?.cpuMs,Number.EPSILON)||1)};
-  this.remote={ratio,cpuMs:((metrics.ownerCpuMs??0)+ownerMs)/intervals,wallMs:Math.max(computeMs,(wallMs-(metrics.handoffMs??0))/intervals),computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
+  this.remote={ratio,batch:metrics.kind==='batch',cpuMs:((metrics.ownerCpuMs??0)+ownerMs)/intervals,wallMs:Math.max(computeMs,(wallMs-(metrics.handoffMs??0))/intervals),computeMs,bytesIn:metrics.bytesIn,bytesOut:metrics.bytesOut};
   this.mode='remote';this.ready=false;
   const loss=this.expensive?Math.max(0,-this.benefit):Math.max(0,this.remote.wallMs-this.local.wallMs,this.budget-estimated);
   this.stayCredit=loss?this.stayCredit+loss*intervals:0;

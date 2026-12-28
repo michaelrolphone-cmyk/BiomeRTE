@@ -15,8 +15,10 @@ class SessionUnavailable(RuntimeError):pass
 class PhysicalRejected(SessionUnavailable):category="physics_rejection"
 
 class Channel:
-    def __init__(self,argv,*,memory_bytes,timeout):
-        self.proc=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
+    def __init__(self,argv,*,memory_bytes,timeout,pass_fds=(),device_env=None):
+        env={k:v for k,v in os.environ.items() if not k.startswith("TEXTILE_GPU_")}
+        if device_env:env.update(device_env)
+        self.proc=subprocess.Popen(argv,env=env,pass_fds=pass_fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
         os.set_blocking(self.proc.stdin.fileno(),False);os.set_blocking(self.proc.stdout.fileno(),False)
         self.limit=memory_bytes//4;self.timeout=timeout;self.buf=bytearray();self.sent=0;self.received=0
     def call(self,q):

@@ -1084,7 +1084,13 @@ class Handler(BaseHTTPRequestHandler):
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             from textile_session_service import TextileSessions
             with w.lock:
-                if not getattr(service,'textile_sessions',None):service.textile_sessions=TextileSessions(service.data,HERE)
+                if not getattr(service,'textile_sessions',None):
+                    def gpu_idle():
+                        from mflux_jobs import local_image_work_pending
+                        with service.model_priority.lock:
+                            if service.model_priority.active or service.model_priority.tickets:return False
+                        return not (local_image_work_pending(service.data) or service.training.caption_pending())
+                    service.textile_sessions=TextileSessions(service.data,HERE,gpu_idle=gpu_idle)
             def valid(q):
                 owner=q.get('owner') or {}
                 with w.lock:

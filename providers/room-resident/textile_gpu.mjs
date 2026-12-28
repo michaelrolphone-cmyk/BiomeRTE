@@ -41,6 +41,26 @@ function exact(nodes,root,box,min) {
   }
   return hits;
 }
+// Prove that every gap before, between and after the returned leaves is
+// excluded. Skip a whole subtree only on the same Float64 separation or
+// order test as scanPacked. A missing warm result must never delete contact.
+function certifyGaps(nodes,root,box,min,hits) {
+  let i=root;
+  for(let j=0;j<=hits.length;j++){
+    const end=j<hits.length?hits[j]:nodes[root].next;
+    while(i<end){
+      const p=nodes[i];
+      if(p.node.order<=min||!overlaps(box,p.box)){
+        if(p.next>end)throw Error('Inconsistent candidate subtree');
+        i=p.next;
+      }else{
+        if(!p.node.left)throw Error('Incomplete ordered candidates');
+        i++;
+      }
+    }
+    i=end+1;
+  }
+}
 export function candidateDevice(env=process.env) {
   if(!env.TEXTILE_GPU_DEVICE||endianness()!=='LE')return null;
   const device=devices.indexOf(env.TEXTILE_GPU_DEVICE);
@@ -94,6 +114,10 @@ export function candidateDevice(env=process.env) {
       transfer(reader,header,false);
       if(header.readUInt32LE()!==MAGIC||header.readUInt32LE(4)||header.readUInt32LE(8)!==device||header.readUInt32LE(12)!==Q)
         throw Error('Device or response identity differs');
+      for(const offset of [16,24]){
+        const t=header.readDoubleLE(offset);
+        if(!Number.isFinite(t)||t<0)throw Error('Invalid accelerator duration');
+      }
       transfer(reader,output.subarray(0,resultSize),false);
       const rows=new Uint32Array(output.buffer,output.byteOffset,Q*STRIDE);
       const hits=new Array(Q);
@@ -102,7 +126,8 @@ export function candidateDevice(env=process.env) {
       for(let i=0;i<Q;i++){
         const q=obj(i),box=cover?q.cover:q,root=i<pointCount?0:split,min=root&&a===b?q.order:-1;
         const pos=i*STRIDE,n=rows[pos];
-        if(n>=STRIDE){
+        if(n>STRIDE)throw Error('Invalid overflow count');
+        if(n===STRIDE){
           hits[i]=exact(nodes,root,box,min);stats.overflow++;continue;
         }
         const out=hits[i]=[];
@@ -114,9 +139,10 @@ export function candidateDevice(env=process.env) {
           prev=x;
           if(overlaps(box,nodes[x].box))out.push(x);else stats.conservativeExtras++;
         }
+        certifyGaps(nodes,root,box,min,out);
       }
       const ms=performance.now()-start;
-      stats.calls++;stats.queries+=Q;stats.boundaryMs+=ms;
+      stats.calls++;stats.queries+=Q;stats.verifiedQueries+=Q;stats.boundaryMs+=ms;
       stats.kernelMs+=header.readDoubleLE(16);stats.nativeMs+=header.readDoubleLE(24);
       if(!rate||!force&&(rate.cpu||rate.n%32===0)){
         const refStart=performance.now();
@@ -126,7 +152,6 @@ export function candidateDevice(env=process.env) {
           if(expected.length!==hits[i].length||expected.some((v,j)=>v!==hits[i][j]))
             throw Error('CPU candidate order mismatch');
         }
-        stats.verifiedQueries+=Q;
         const cpuMs=performance.now()-refStart;
         rate={cpu:!force&&ms>=cpuMs,n:0,reference:cpuMs,deferred:0,
               retry:rate?.cpu?Math.min(512,rate.retry*4):4};
