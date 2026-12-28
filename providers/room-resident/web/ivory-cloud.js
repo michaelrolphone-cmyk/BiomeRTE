@@ -9,7 +9,7 @@ import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface} from './textile_kinematic_surface.js';
 import {constraints,stepCloth} from './textile_physics.js';
-import {kinematicSurfaceContacts} from './textile_contact.js';
+import {kinematicSurfaceContacts,softContacts} from './textile_contact.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact} from './wardrobe_textiles.js';
@@ -52,8 +52,7 @@ function measureSource(it){
   }
   return result;
 }
-export function cutOutfit(sim,skin,axes){
-  const body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}));
+export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}))){
   const sources={},cuts={},articles=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
@@ -174,10 +173,15 @@ export function physicalReadings(meshes){
 }
 export function patternWear(sim){
   const contact=sim.contact15;
-  let built,prior,surface,signature,version=0;
+  let built,prior,surface,signature,block,version=0;
+  function clearHands(){
+    if(contact.holds)for(const side of ['L','R'])contact.holds[side]=null;
+    contact.hitCount=0;contact.reports={};
+  }
   const groups=()=>built.articles.map(a=>a.group);
   function restore(){for(const a of built?.articles??[])a.view?.restore();}
   function release(){
+    if(built){clearHands();contact.pointer=null;}
     for(const a of built?.articles??[]){a.view?.dispose();contact.live.delete(a.group.id);}
     built=signature=prior=surface=null;version++;
   }
@@ -188,39 +192,87 @@ export function patternWear(sim){
     }
   }
   const api={restore,release,get articles(){return built?.articles??[];},
+    reject(error){
+      clearHands();
+      Object.assign(api.report,{accepted:false,rejected:true,error:error.message});
+      if(prior)publish();
+    },
     surfaces(matrix){return worldSurfaces(api.articles,matrix,version,(generation,apply)=>{
       if(generation!==version||!built||api.report?.rejected)return false;
-      apply();publish();return true;
+      const ms=api.articles.map(a=>a.m);
+      const old=ms.map(m=>[m.p.map(q=>q.clone()),m.prev.map(q=>q.clone())]);
+      apply();
+      const check=auditOutfit(ms,ms.flatMap(m=>m.links),surfaceTriangles(surface));
+      if(check.body||check.self||check.between){
+        for(const [j,m] of ms.entries())for(let i=0;i<m.p.length;i++){
+          m.p[i].copy(old[j][0][i]);m.prev[i].copy(old[j][1][i]);
+        }
+        api.report.roomRejection=check;
+        return false;
+      }
+      publish();return true;
     });},
     step(axes,dt){
+      const report=api.report={accepted:false,rejected:true,dt};
       const key=JSON.stringify(axes);
       if(key!==signature){release();signature=key;}
       const start=performance.now();
       surface=posedBodySurface(sim,[],PRESETS.wardrobe,prior,surface);
       const skin=surfaceTriangles(surface);
       if(!built){
-        built=cutOutfit(sim,surface,axes);
+        // Retain the enrolled measurement block across posture changes,
+        // opt-out and grading. Always validate against the current pose.
+        block??=bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}));
+        built=cutOutfit(sim,surface,axes,block);
         api.measurements=built.measurements;
       }
       const meshes=built.articles.map(a=>a.m),links=meshes.flatMap(m=>m.links);
       const audit=()=>auditOutfit(meshes,links,skin);
-      const report=api.report={accepted:false,rejected:true,dt};
       if(!prior){
         report.initial=audit();report.initialReadings=physicalReadings(meshes);
+        // Collect only. This independent thickness check never corrects a
+        // position or changes the work of a future gravity/contact trial.
+        const clearance=rows=>rows.reduce((r,w)=>{
+          if(w.depth>0){r.count++;r.maximumM=Math.max(r.maximumM,w.depth);}
+          return r;
+        },{count:0,maximumM:0});
+        report.clearance={
+          body:clearance(kinematicSurfaceContacts(meshes,constraints,surface,dt,{collectOnly:true}).witnesses),
+          cloth:clearance(softContacts(meshes,constraints,dt,null,{},null,true).witnesses)
+        };
         report.prepareMs=performance.now()-start;
-        api.observe?.({stage:'initial',...report});
-        if(report.initial.body||report.initial.self||report.initial.between)
-          throw RangeError('Initial pattern intersections');
+        sim.wardrobeTextiles?.observePattern?.({stage:'initial',...report});
+        if(report.initial.body||report.initial.self||report.initial.between||
+           report.clearance.body.count||report.clearance.cloth.count)
+          throw RangeError('Initial pattern clearance failure');
       }
       const shapes=[],handles=[];
       handContact(contact,groups(),shapes,handles,!prior);
       const solve=performance.now(),profile={};
-      const result=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,
-        physicalContactEachSweep:true,physicalContact:collisionStep(surface)});
+      try{
+        stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,
+          trace:sim.wardrobeTextiles?.trace,
+          physicalContactEachSweep:true,physicalContact:collisionStep(surface),
+          validateEndpoint(result){
+            Object.assign(report,{result,audit:audit(),readings:physicalReadings(meshes),handles:handles.length});
+            if(!result.checked||result.unresolvedJ>0||report.audit.body||report.audit.self||report.audit.between)
+              throw RangeError('Unqualified physical interval');
+          }});
+      }catch(error){
+        Object.assign(report,{profile,solveMs:performance.now()-solve,error:error.message});
+        throw error;
+      }
       report.solveMs=performance.now()-solve;
-      Object.assign(report,{result,profile,audit:audit(),readings:physicalReadings(meshes),handles:handles.length});
-      if(!result.checked||result.unresolvedJ>0||report.audit.body||report.audit.self||report.audit.between){
-        release();throw RangeError('Unqualified physical interval');
+      report.profile=profile;
+      for(const {m,group} of built.articles){
+        for(const side of ['L','R']){
+          const n=m.contactNodes['hand'+side]?.size??0;
+          if(n){
+            contact.hitCount+=n;
+            contact.reports[group.id]=(contact.reports[group.id]??0)+n;
+          }
+        }
+        contact.total+=m.p.length;
       }
       prior=surface.source;
       version++;publish();

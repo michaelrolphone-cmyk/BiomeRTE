@@ -71,6 +71,25 @@ function grid(id, curves, widths, drops, sign, material){
   }
   return {id,p,uv,faces,material};
 }
+// A warp tape spans local hollows. Fair the dressing loft a bounded
+// distance within the opening clearance. End rows stay fixed during
+// drafting only. This changes neither the cut metric nor runtime forces.
+function fair(rows,first,last,budget=.0025) {
+ const raw=rows.map(line=>line.map(p=>p.slice()));
+ const n=rows[0].length-1;
+ for(let k=0;k<20;k++)for(let i=first+1;i<last;i++) {
+   const a=rows[i-1],b=rows[i],c=rows[i+1], t=(a[0][1]-b[0][1])/(a[0][1]-c[0][1]);
+   for(let j=0;j<=n;j++){
+     const q=b[j],r=raw[i][j];
+     let x=lerp(a[j][0],c[j][0],t)-r[0], z=lerp(a[j][2],c[j][2],t)-r[2];
+     // Longer rows span more of a convex body section. Leave room for
+     // that chord even when the row endpoints both clear the section.
+     const limit=Math.min(budget,.000010/(a[j][1]-c[j][1]));
+     const w=limit/Math.max(limit,Math.hypot(x,z));
+     q[0]=r[0]+w*x;q[2]=r[2]+w*z;
+   }
+ }
+}
 export function cloudShorts({body,axes=[1,1,1],source}) {
   const {waistY,hemY,bandHeight,columns,rows}=source;
   if(![waistY,hemY,bandHeight,columns,rows].every(Number.isFinite)||
@@ -80,7 +99,7 @@ export function cloudShorts({body,axes=[1,1,1],source}) {
   const [width,length,depth]=axes;
   const top=waistY-bandHeight, bottom=waistY-length*(waistY-hemY);
   const split=splitHeight(body,bottom,Math.min(top,body.crotchY??top));
-  const rise=split-Math.min(.038,(split-bottom)*.42);
+  const rise=split-Math.min(.07,(split-bottom)*.45);
   if(top<=split||rise-bottom<.014)
     throw RangeError('Requested length cannot enclose the measured rise and turnback');
   const n=Math.max(12,Math.ceil(columns/2)), cols=n+1;
@@ -116,8 +135,12 @@ export function cloudShorts({body,axes=[1,1,1],source}) {
       belt.push(resample(hip(y,.003),n));
       // Separate elastic waistband, with a shorter free length at the top.
       beltW.push(arcLength(hip(y,0),width,depth)*lerp(.962,1.02,k/bandRows));
-      beltD.push(waistY-y);
+      beltD.push(1.15*(waistY-y));
     }
+    fair(belt,0,bandRows);
+    // Taper the elastic between the two measured openings. Cut extra
+    // axial length to pass over the high hip without overstraining it.
+    for(let k=1;k<bandRows;k++)beltW[k]=lerp(beltW[0],beltW.at(-1),k/bandRows);
     const band=grid('cloud-waist-'+key,belt,beltW,beltD,sign,'elastane');
     const curves=[],widths=[],drops=[];
     for(let k=0;k<=upperRows;k++){
@@ -136,7 +159,7 @@ export function cloudShorts({body,axes=[1,1,1],source}) {
     const extension=legWidth-hipWidth, height=split-rise;
     const extra=Math.hypot(height,Math.sqrt(Math.max(0,reach**2-extension**2)))-height;
     // Taper the fork allowance to zero slope and curvature at the side.
-    const allowance=j=>extra*(1-j/n)**3;
+    const allowance=j=>extra*(1-j/n)**5*(1+5*j/n);
     const forkFraction=t=>t===1?1:1-Math.cos(t*PI/2);
     for(let k=1;k<=saddleRows;k++){
       const t=k/saddleRows, y=lerp(split,rise,t);
@@ -156,6 +179,8 @@ export function cloudShorts({body,axes=[1,1,1],source}) {
       widths.push(legWidth);
       drops.push(top-y);
     }
+    fair(curves,0,crotch);
+    fair(curves,crotch,hemRow);
     const panel=grid('cloud-'+key,curves,widths,drops,sign,'cotton');
     for(let i=upperRows+1;i<=last;i++){
       const fraction=forkFraction(Math.min(1,(i-upperRows)/saddleRows));

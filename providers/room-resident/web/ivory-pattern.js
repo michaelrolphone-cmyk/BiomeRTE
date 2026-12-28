@@ -151,13 +151,16 @@ function garmentBlock(source) {
     return extent(points,1)[1];
   };
   const hem=source.hemY;
-  const side=top((d,v)=>d>radius*.55 && abs(v)<.15*radius);
+  // Preserve the owner's original length datum independently of the
+  // armhole cut. Leave two strap widths below the shoulder tape join.
+  const lengthDatum=top((d,v)=>d>radius*.55 && abs(v)<.15*radius);
+  const side=min(lengthDatum,extent(tapes,1)[0] - 2*tapeWidth);
   const neck=[1,-1].map(sign=>top((d,v)=>d<radius*.12 && v*sign>0));
   const join=[1,-1].map(sign=>top((d,v)=>abs(d-shoulder)<tapeWidth && v*sign>0));
   const hemTrim=parts.filter(q=>isTrim.test(q.name) && mid(extent(q.p,1))<mid(extent(cloth,1)));
   const binding=hemTrim.length?span(extent(hemTrim.flatMap(q=>q.p),1)):.009;
   const count=filter=>parts.filter(filter).reduce((n,p)=>n+p.faces,0);
-  return {side,neck,join,hem,shoulder,shoulderY,tapeWidth,binding,
+  return {lengthDatum,side,neck,join,hem,shoulder,shoulderY,tapeWidth,binding,
     sourceFaces:count(()=>true),tapeFaces:count(p=>isTape.test(p.name)),trimFaces:count(p=>hemTrim.includes(p))};
 }
 
@@ -232,11 +235,11 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
   const [width,length,depth]=axes;
   const block=garmentBlock(source);
   const {side,hem,neck,join,shoulder,tapeWidth,binding,sourceFaces,tapeFaces,trimFaces}=block;
-  const hemY=side-(side-hem)*length;
+  const hemY=block.lengthDatum-(block.lengthDatum-hem)*length;
   const baseY=hemY+binding;
   const height=side-baseY;
   requireCut(binding>0 && height>0 && min(...neck,...join)>baseY,'length leaves no room above hem binding');
-  const clearance=.004;
+  const clearance=.0045;
   const memo=new Map();
   function section(y) {
     if (!memo.has(y)) memo.set(y,body.section(y,'torso'));
@@ -272,6 +275,15 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
   const stride=nx+1, panels=[], seams=[];
   const top=max(side,...neck,...join);
   const sections=samples(ceil((top-baseY)/pitch),t=>sectionPaths(section(mix(baseY,top,t)),clearance));
+  // A loose knit bridges short changes of curvature. Fair the dressing
+  // rails over neighbouring tape stations, keeping both endpoints fixed.
+  for(let pass=0;pass<2;pass++){
+    const last=sections.slice();
+    for(let j=1;j<last.length-1;j++){
+      sections[j]=last[j].map((a,f)=>path(a.points.map((p,i)=>
+        interpolate(p,interpolate(last[j-1][f].points[i],last[j+1][f].points[i],.5),.5))));
+    }
+  }
   function at(y,face,t) {
     const h=(y-baseY)/(top-baseY)*(sections.length-1);
     const a=max(0,min(sections.length-2,Math.floor(h)));
@@ -301,11 +313,22 @@ export function ivoryPattern({body,axes=[1,1,1],source}) {
         join[f]:curve(join[f],neck[f],(j-sideCols-tapeCols)/(nx/2-sideCols-tapeCols));
       return {t:c<=nx/2 ? fromEdge/across : 1-fromEdge/across,y};
     });
+    // Measure vertical balance under the strap. Spread the extra front
+    // length across the bust, tapering to zero at both sewn side edges.
+    // The front and rear side lengths and all strap notches still match.
+    const marks=sections.map(r=>r[f].at(.5-shoulderCenter/across)),excess=[0];
+    for(let i=1;i<marks.length;i++)
+      excess.push(excess.at(-1)+distance(marks[i-1],marks[i])-(marks[i][1]-marks[i-1][1]));
+    function balance(u,t){
+      if(back)return 0;
+      const h=u/(top-baseY)*(marks.length-1),i=min(Math.floor(h),marks.length-2);
+      return mix(excess[i],excess[i+1],h-i)*min(1,min(t,1-t)*across/outer);
+    }
     const piece=grid('ivory-'+(back?'back':'front'),nx,rows,back,(c,r)=>{
       const {t,y}=cuts[c];
       const u=(y-baseY)*r/rows;
       const span=halfWidth(baseY+u)+across-half;
-      return [[u,(t-.5)*span],at(baseY+u,f,t)];
+      return [[u+balance(u,t),(t-.5)*span],at(baseY+u,f,t)];
     });
     panels.push(piece);
     return piece;

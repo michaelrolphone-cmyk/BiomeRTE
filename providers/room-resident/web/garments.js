@@ -334,10 +334,20 @@ function seamMap(sim,outfit,pieces){
       for(let k=0;k<(marked?.length??count);k++){
         const i=marked?marked[k]:first+k;
         const h=source[i*3+1]/unit;
-        if(x&&h<545||target==='hem'&&h>(label==='Studio jersey'?380:470))continue;
+        if(x&&h<545||!marked&&target==='hem'&&h>(label==='Studio jersey'?380:470))continue;
         ids.push(i*3);
       }
       if(ids.length){
+        // Multiple pattern pieces can share a sensing line. Keep each
+        // material address once, including the joined edge.
+        if(marked){
+          const prior=regions.find(r=>r.it===it&&r.target===target&&r.joint===joint);
+          if(prior){
+            prior.samples=[...new Set(prior.samples.concat(ids))];
+            prior.points=prior.samples.map(()=>vec());
+          }else regions.push({it,target,joint,y,x,side,samples:ids,points:ids.map(()=>vec())});
+          continue;
+        }
         const n=Math.min(96,ids.length);
         const samples=Array.from({length:n},(_,i)=>ids[Math.floor((i+.5)*ids.length/n)]);
         regions.push({it,target,joint,y,x,side,samples,points:samples.map(()=>vec())});
@@ -758,7 +768,7 @@ export function garmentControls(kit,sim){
         textiles.pattern?.restore();
         if(next!==textiles.pattern){
           if(textiles.pattern){textiles.pattern.release();textiles.resetInventory();}
-          if(next)barrier.restore();
+          if(next){textiles.resetInventory();barrier.restore();}
           textiles.pattern=next;
           measured=regions=plan=null;
         }
@@ -826,21 +836,24 @@ export function garmentControls(kit,sim){
           const lining=looks.get(bottom)?.leg==='skirt'
             ?[lower[0],fitScales(fit,lowerKey,outfitIdentities(lowerKey)).bottom,lower[2]]:lower;
           if(textiles.pattern){
-            pattern.step({top:upper,bottom:lower},dt);
-            textiles.report=pattern.report;
-            regions=null;
+            try{pattern.step({top:upper,bottom:lower},dt);}
+            catch(error){
+              pattern.reject(error);
+              measured=null;feedback=null;transit.clear();
+              throw error;
+            }finally{ textiles.report=pattern.report;regions=null; }
           }else{
-          textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
-            material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
-            anchored:fit.bodyAnchoring!==false&&!m?.layer},dt,state);
-          if(textiles.report?.rejected){
-            measured=null;feedback=null;transit.clear();
-            barrier?.(null,true,0);
-            return;
-          }
-          // Keep native readbacks (authored lengths, index and dimensions)
-          // available to existing controls, without a second integration.
-          if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
+            textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
+              material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
+              anchored:fit.bodyAnchoring!==false&&!m?.layer},dt,state);
+            if(textiles.report?.rejected){
+              measured=null;feedback=null;transit.clear();
+              barrier?.(null,true,0);
+              return;
+            }
+            // Keep native readbacks (authored lengths, index and dimensions)
+            // available to existing controls, without a second integration.
+            if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
           }
         }
         // A reach alone does not establish contact. Retain the solver's

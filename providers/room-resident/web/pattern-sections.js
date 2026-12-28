@@ -92,7 +92,7 @@ export function surfaceTriangles(surface,{coreOnly=false}={}){
   if(!coreOnly)return surface.faces.map(f=>f.map(i=>points[i]));
   const triangles=[];
   for(const {it,ix,off} of surface.skinTopology){
-    if(/arm|hand|finger|head|face|eye|hair/i.test(it.k))continue;
+    if(/^(Arms|Hand|Finger|Head|Face|Eye|Hair)/i.test(it.k))continue;
     for(let i=0;i<ix.length;i+=3)
       triangles.push([0,1,2].map(j=>points[surface.global.get(off+ix[i+j])]));
   }

@@ -1115,7 +1115,10 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
    capsuleMs:0,rigidMs:0,selfMs:0,refitMs:0,energyMs:0,trials:0,sweeps:0,rewinds:0});
  const rollback=transaction(meshes,[...seams,...handles]);
  try{
-   if(meshes.length<=1)return yield* integrate(meshes,shapes,seams,handles,options);
+   // Run the assembly's geometric postcondition before discarding the
+   // shared transaction. A failed endpoint restores history and contacts.
+   const validated=report=>{options.validateEndpoint?.(report);return report;};
+   if(meshes.length<=1)return validated(yield* integrate(meshes,shapes,seams,handles,options));
    const partition=components(meshes,seams,handles,dt,gravity);
    let merges=0;
    for(;;){
@@ -1130,7 +1133,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      // A tool, collision or stored strain can push cloth outside its
      // predicted sweep. Rewind before accepting any cross-contact.
      // Every replay strictly decreases the number of components.
-     if(groups.length===1||!partition.merge())return report;
+     if(groups.length===1||!partition.merge())return validated(report);
      merges++;rollback();
    }
  }catch(error){
@@ -1255,3 +1258,4 @@ export function textileReading(m,rejection=m.rejection){
      workBoundJ:rejection.workBoundJ,retries:rejection.retries},contacts:[]}:
      {accepted:true,supportEstimateN:m.contactEstimate?.forceN,contacts:Object.keys(m.contacts||{})})};
 }
+

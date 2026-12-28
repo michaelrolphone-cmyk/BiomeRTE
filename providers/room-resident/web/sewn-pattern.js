@@ -86,5 +86,5 @@ export function assemblePattern({panels,seams},id,material){
     }
   }
   return {id,root:id,form:'garment',revision:0,material,p,prev:p.map(q=>q.clone()),
-    uv,faces,faceCharts,creases,ranges,joins,links,contactNodes:{},integration:{shell:'coupled-implicit'}};
+    uv,faces,faceCharts,creases,ranges,joins,links,contactNodes:{},integration:{shell:'projected-native'}};
 }

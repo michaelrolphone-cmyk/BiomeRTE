@@ -174,7 +174,7 @@ function sweep(A,B,trial,witness){
    else {
      // A new slit has two coincident lips and no established side yet.
      // Never tear them apart with an arbitrary normal on the first step.
-     if((aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
+     if(!aa.m.faceCharts&&!bb.m.faceCharts&&(aa===bb||aa.m.root&&aa.m.root===bb.m.root)&&materialSeparationSquared(A,B)<=tol*tol)return;
      if(split===1)tri.getNormal(n);else n.crossVectors(u.subVectors(now[1],now[0]),v.subVectors(now[3],now[2])).normalize();
      const body=aa.m.kinematicSurface?aa:bb.m.kinematicSurface?bb:null;
      if(body?.m.exteriorContactNormal){
@@ -311,7 +311,7 @@ function contact(A,B,report,touch,witness){
  if(preloaded&&clearance>tol&&a===b&&a.neighbors&&A.ids.some(i=>B.ids.some(j=>a.neighbors[i].has(j)))){
    target=clearance;preloaded=false;
  }
- if(preloaded||a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
+ if(preloaded||!a.m.faceCharts&&!b.m.faceCharts&&a.m.root&&a.m.root===b.m.root&&materialSeparationSquared(A,B)<=target*target){
    target=Math.min(target,Math.max(0,n.dot(d)-n.dot(q)));
  }
  const depth=target-n.dot(d);

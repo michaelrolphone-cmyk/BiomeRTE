@@ -103,7 +103,7 @@ test('Ivory has a full free jersey shell, four openings and matched seams across
     const {panels,seams,measurements:m}=ivoryPattern({body,source,axes});
     assert.equal(panels.length,6);
     assert.ok(panels.reduce((n,p)=>n+p.faces.length,0)>=m.block.sourceFaces);
-    assert.ok(Math.abs((m.side-m.hemY)/(m.side-source.hemY)-axes[1])<1e-12);
+    assert.ok(Math.abs((m.block.lengthDatum-m.hemY)/(m.block.lengthDatum-source.hemY)-axes[1])<1e-12);
     checkSewing(panels,seams);
     const result=auditOutfit(panels,[],body.triangles);
     assert.equal(result.body+result.between+result.self,0,JSON.stringify(result));

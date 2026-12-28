@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Vector3} from 'three';
+import {surfaceTriangles} from '../web/pattern-sections.js';
+import {withOutfitPattern,selected,outfitKey} from '../web/ivory-cloud.js';
+import {fitDimensions,outfitIdentities} from '../web/garments.js';
+
+test('saved half-length, unrelated keys and anchoring survive an opt-in round trip',()=>{
+  const state=Object.freeze({outfit:outfitKey,posture:'standing',
+    wardrobeFitScales:{topAxes:{Ivory:{length:.5}},wholeAxes:{unrelated:{depth:.5}},bodyAnchoring:false}});
+  const next=withOutfitPattern(state);
+  assert.ok(selected(next,outfitKey));
+  assert.equal(selected(state,outfitKey),false);
+  assert.deepEqual(fitDimensions(next.wardrobeFitScales,next.outfit,outfitIdentities(outfitKey)),
+    {top:[1,.5,1],bottom:[1,1,1]});
+  assert.equal(selected(next,'Ivory'),false);
+  assert.equal(selected({...next,action:'change'},outfitKey),false);
+  assert.throws(()=>withOutfitPattern({...state,outfit:'Ivory'}));
+  assert.deepEqual(withOutfitPattern(next,false),state);
+  assert.equal(next.wardrobeFitScales,state.wardrobeFitScales);
+});
+
+test('native Surface torso participates in tailoring and all arm faces remain in collision',()=>{
+  const p=Array.from({length:6},(_,i)=>new Vector3(i,i%3,0));
+  const s={p,faces:[[0,1,2],[3,4,5]],global:new Map(p.map((_,i)=>[i,i])),
+    skinTopology:['Surface','Arms'].map((k,i)=>({it:{k},ix:[0,1,2],off:3*i}))};
+  const skin=surfaceTriangles(s);
+  assert.equal(skin.length,2);
+  assert.deepEqual(surfaceTriangles(s,{coreOnly:true}),[skin[0]]);
+});
+
+import {assemblePattern} from '../web/sewn-pattern.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {mass} from '../web/textile_mesh.js';
+import {constraints} from '../web/textile_physics.js';
+import {shellEnergy} from '../web/textile_shell.js';
+import {worldSurfaces} from '../web/wardrobe_textiles.js';
+import {Matrix4} from 'three';
+
+function sample(){
+  // Intentionally unrelated material origins. Two triangles with one
+  // shared seam must not acquire an arbitrary rest extension or extra mass.
+  const a={id:'front',uv:[[0,0],[.1,0],[0,.1]],
+    p:[[0,1,0],[.1,1,0],[0,1.1,0]],faces:[[0,1,2]],material:'cotton'};
+  const b={id:'back',uv:[[4.1,2],[4,2],[4.1,1.9]],
+    p:[[.1,1,0],[0,1,0],[.1,.9,0]],faces:[[0,1,2]],material:'elastane'};
+  return {panels:[a,b],seams:[{name:'straight',a:['front',[0,1]],b:['back',[1,0]]}]};
+}
+test('shared nodes keep independent material charts, scaled mass and crease-free rest',()=>{
+  const m=assemblePattern(sample(),'sample',PRESETS.cotton);
+  const s=constraints(m);
+  assert.equal(m.p.length,4);
+  assert.equal(s.bends.length,1);
+  assert.ok(shellEnergy(s,1/45).membraneJ<1e-20);
+  assert.ok(Math.abs(mass(m)-.005*(PRESETS.cotton.density+PRESETS.elastane.density))<1e-10);
+  const world=worldSurfaces([{m,inv:s.inv}],new Matrix4().makeScale(1.1,1.1,1.1),1,()=>false);
+  assert.ok(Math.abs(mass(world.meshes[0])-mass(m)*1.21)<1e-10);
+  assert.ok(shellEnergy(constraints(world.meshes[0]),1/45).membraneJ<1e-20);
+});
+test('an invalid join fails before the source cut is changed',()=>{
+  const draft=sample();
+  draft.panels[0].p[0][0]=.001;
+  const before=structuredClone(draft);
+  assert.throws(()=>assemblePattern(draft,'sample',PRESETS.cotton),/Disjoint seam/);
+  assert.deepEqual(draft,before);
+});
+
+import {stepCloth} from '../web/textile_physics.js';
+test('failed geometric postcondition rolls back both articles, history and seam state',()=>{
+  const a=assemblePattern(sample(),'upper',PRESETS.cotton);
+  const b=assemblePattern(sample(),'lower',PRESETS.cotton);
+  for(const q of [...b.p,...b.prev])q.y-=.4;
+  const ms=[a,b],snap=()=>ms.map(m=>[m.p,m.prev].map(arr=>arr.map(p=>p.toArray())));
+  const before=snap();
+  assert.throws(()=>stepCloth(ms,[],[],[],{dt:1/240,validateEndpoint(r){
+    assert.equal(r.checked,true);
+    assert.notDeepEqual(snap(),before);
+    throw RangeError('endpoint probe');
+  }}),/endpoint probe/);
+  assert.deepEqual(snap(),before);
+});

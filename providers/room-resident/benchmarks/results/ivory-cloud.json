@@ -1,0 +1,312 @@
+{
+  "pr": 362,
+  "qualification": "incomplete",
+  "enrolledPackSha256": "33e4c4c6c97e2f47c42a3b381410e9be73246840df677d219c3c54b1bcd9d4eb",
+  "saved": {
+    "outfit": "Custom~Ivory~CloudSweaterShorts",
+    "posture": "standing",
+    "topAxes": {
+      "Ivory": {
+        "length": 0.5
+      }
+    },
+    "effectiveAxes": {
+      "top": [
+        1,
+        0.5,
+        1
+      ],
+      "bottom": [
+        1,
+        1,
+        1
+      ]
+    }
+  },
+  "legacyOwnerCounts": [
+    {
+      "length": 0.5,
+      "body": 3215,
+      "outsideTransition": 2761
+    },
+    {
+      "length": 1,
+      "body": 3419,
+      "outsideTransition": 3004
+    }
+  ],
+  "sourceParts": [
+    {
+      "label": "Canvas shorts.L",
+      "triangles": 12096,
+      "vertices": 6144,
+      "boundsM": [
+        [
+          -0.01484,
+          0.15566
+        ],
+        [
+          0.66855,
+          0.94335
+        ],
+        [
+          -0.12868,
+          0.10373
+        ]
+      ]
+    },
+    {
+      "label": "Hem.L",
+      "triangles": 192,
+      "vertices": 192,
+      "boundsM": [
+        [
+          -0.00933,
+          0.15268
+        ],
+        [
+          0.66859,
+          0.6998
+        ],
+        [
+          -0.0913,
+          0.09728
+        ]
+      ]
+    },
+    {
+      "label": "Canvas shorts.R",
+      "triangles": 12096,
+      "vertices": 6144,
+      "boundsM": [
+        [
+          -0.15455,
+          0.01419
+        ],
+        [
+          0.66921,
+          0.9441
+        ],
+        [
+          -0.13069,
+          0.10311
+        ]
+      ]
+    },
+    {
+      "label": "Hem.R",
+      "triangles": 192,
+      "vertices": 192,
+      "boundsM": [
+        [
+          -0.14963,
+          0.00863
+        ],
+        [
+          0.66921,
+          0.69936
+        ],
+        [
+          -0.09485,
+          0.09973
+        ]
+      ]
+    },
+    {
+      "label": "Band",
+      "triangles": 4896,
+      "vertices": 2592,
+      "boundsM": [
+        [
+          -0.14862,
+          0.14873
+        ],
+        [
+          0.88569,
+          0.94264
+        ],
+        [
+          -0.12267,
+          0.10044
+        ]
+      ]
+    },
+    {
+      "label": "Ivory tank",
+      "triangles": 4480,
+      "vertices": 2337,
+      "boundsM": [
+        [
+          -0.12279,
+          0.12288
+        ],
+        [
+          1.00906,
+          1.27395
+        ],
+        [
+          -0.0969,
+          0.12506
+        ]
+      ]
+    },
+    {
+      "label": "Bound edge",
+      "triangles": 640,
+      "vertices": 405,
+      "boundsM": [
+        [
+          -0.1167,
+          0.11728
+        ],
+        [
+          1.00685,
+          1.01992
+        ],
+        [
+          -0.08946,
+          0.09549
+        ]
+      ]
+    },
+    {
+      "label": "Bound edge",
+      "triangles": 640,
+      "vertices": 405,
+      "boundsM": [
+        [
+          -0.1236,
+          0.12422
+        ],
+        [
+          1.19778,
+          1.2761
+        ],
+        [
+          -0.09802,
+          0.08463
+        ]
+      ]
+    },
+    {
+      "label": "Strap",
+      "triangles": 240,
+      "vertices": 147,
+      "boundsM": [
+        [
+          -0.09087,
+          -0.06684
+        ],
+        [
+          1.20107,
+          1.33066
+        ],
+        [
+          -0.09329,
+          0.06091
+        ]
+      ]
+    },
+    {
+      "label": "Strap",
+      "triangles": 240,
+      "vertices": 147,
+      "boundsM": [
+        [
+          0.06877,
+          0.09116
+        ],
+        [
+          1.20105,
+          1.33025
+        ],
+        [
+          -0.09344,
+          0.06052
+        ]
+      ]
+    }
+  ],
+  "macProbe": {
+    "inputRevision": "1c55ab70029806692c6de6045c82439f2d578d8e",
+    "diagnosticEdits": [
+      "Anchor the head/arm component filter at the beginning of the name so Surface is measured.",
+      "Log each newly sewn piece separately before assembly checks."
+    ],
+    "tapesM": {
+      "waist": {
+        "y": 0.9426419138908386,
+        "width": 0.21944874048292512,
+        "depth": 0.1585827747019088,
+        "circumference": 0.607541644807921
+      },
+      "hip": {
+        "y": 0.8055954873561859,
+        "width": 0.2704617835540016,
+        "depth": 0.20816588465334945,
+        "circumference": 0.7854919702308827
+      },
+      "thighA": {
+        "y": 0.6685490608215332,
+        "width": 0.13054946962578046,
+        "depth": 0.1639198458182368,
+        "circumference": 0.4571100268503124
+      },
+      "thighB": {
+        "y": 0.6685490608215332,
+        "width": 0.13078510339595575,
+        "depth": 0.16384524715344742,
+        "circumference": 0.4568688734237108
+      },
+      "chest": {
+        "y": 1.254665493965149,
+        "width": 0.2451593247099465,
+        "depth": 0.14338159729616912,
+        "circumference": 0.6818074098979893
+      }
+    },
+    "initial": {
+      "body": 403,
+      "self": 0,
+      "between": 0,
+      "perArticle": [
+        {
+          "id": "tops",
+          "nodes": 5768,
+          "faces": 11144,
+          "massKg": 0.015883162013727848,
+          "membraneJ": 0.19379953718710932,
+          "bendingJ": 0.00018955082467396876,
+          "kineticJ": 0,
+          "gravityJ": 0.1866509118260553,
+          "totalJ": 0.3806399998378386,
+          "peakExtension": 0.4725458655897561,
+          "excessSeamGapM": 0,
+          "skinNodes": 0,
+          "forceEstimateN": 0,
+          "crossings": 403
+        },
+        {
+          "id": "fittedLime",
+          "nodes": 16895,
+          "faces": 33408,
+          "massKg": 0.04122557178725024,
+          "membraneJ": 28.798457271200064,
+          "bendingJ": 0.0029393178925150114,
+          "kineticJ": 0,
+          "gravityJ": 0.32060778518056715,
+          "totalJ": 29.122004374273146,
+          "peakExtension": 1.5208434919758709,
+          "excessSeamGapM": 1.235990476633475e-17,
+          "skinNodes": 0,
+          "forceEstimateN": 0,
+          "crossings": 0
+        }
+      ]
+    },
+    "accepted": 0,
+    "firstValidMs": null,
+    "subsequent": 0,
+    "visualFPS": null
+  }
+}

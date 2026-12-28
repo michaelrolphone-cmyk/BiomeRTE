@@ -116,14 +116,12 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
    const f=faces[0],chart=coords.get(f);
    const A=chart?chart[f.indexOf(a)]:uv[a],B=chart?chart[f.indexOf(b)]:uv[b];
    const x=B[0]-A[0],y=B[1]-A[1],L=Math.hypot(x,y);
-   const rigidity=(face,dx,dy)=>directionalBending(
-     m.faceCharts?.get(face)?.material.response.bending??r.bending,-dy,dx);
-   let D=rigidity(f,x/L,y/L);
+   let D=directionalBending(m.faceCharts?.get(f)?.material.response.bending??r.bending,-y/L,x/L);
    if(m.faceCharts){
      const other=faces[1],coords2=coords.get(other);
      const [u,v]=coords2[other.indexOf(a)],[s,t]=coords2[other.indexOf(b)];
      const len=Math.hypot(s-u,t-v);
-     D=(D+rigidity(other,(s-u)/len,(t-v)/len))/2;
+     D=(D+directionalBending(m.faceCharts.get(other).material.response.bending,(v-t)/len,(s-u)/len))/2;
    }
    // Hinge energy = D/2 * (theta / width)^2 * width * edgeLength.
    const width=(area.get(faces[0])+area.get(faces[1]))/L;
@@ -513,9 +511,13 @@ export function solveShell(s,dt,profile){
 }
 export function endShell(s,dt){
  const {m}=s;
- let i=0,maxStrain=0;
+ let i=0,maxStrain=0,last,alpha;
  for(const t of s.tris){
-   const r=t.response,alpha=r.relaxationFraction?-Math.expm1(-dt/r.relaxationTime):0;
+   const r=t.response;
+   if(last!==r){
+     alpha=r.relaxationFraction?-Math.expm1(-dt/r.relaxationTime):0;
+     last=r;
+   }
    frame(t,m.p,t.e);
    maxStrain=Math.max(maxStrain,t.e[0],t.e[1]);
    if(alpha)for(let j=0;j<3;j++)m.relaxedStrain[i+j]=t.q[j]+=alpha*(t.e[j]-t.q[j]);
