@@ -567,7 +567,28 @@ function scanPacked(a,tree,minOrder,report){
    p=next;
  }
 }
+// Installed only in an attested worker. A browser or a failed accelerator
+// takes the original CPU traversal, without changing the solver clock.
+let candidateDevice=null;
+export function setContactCandidates(device){candidateDevice=device;}
 function collect(a,b,edges,list,report){
+ const batch=candidateDevice?.scan(a,b,edges,!!list);
+ if(batch){
+   for(let k=0;k<batch.hits.length;k++){
+     const q=k<a.points.length?a.points[k]:a.edges[k-a.points.length];
+     const i=q.ids[0],j=q.ids[1];
+     for(const index of batch.hits[k]){
+       const n=batch.nodes[index].node,f=n.ids;
+       if(q.owner===n.owner&&(i===f[0]||i===f[1]||i===f[2]||j!==undefined&&(j===f[0]||j===f[1])))continue;
+       if(!list){contact(q,n,report);continue;}
+       if(list.count>=list.budget)return false;
+       const pos=list.count++;
+       const slot=list.pairs[pos]??={n:null,w:null,gap:0,skip:false};
+       slot.a=q;slot.b=n;slot.trial=null;
+     }
+   }
+   return true;
+ }
  if(!list&&b.triPack){
    for(const p of a.points)scanPacked(p,b.triPack,-1,report);
  }else for(const p of a.points)if(!scan(p,b.triTree,-1,list,report))return false;

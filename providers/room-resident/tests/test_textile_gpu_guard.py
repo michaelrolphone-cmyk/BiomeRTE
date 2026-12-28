@@ -1,0 +1,192 @@
+"""CUDA admission and inherited pipes, without a GPU or a rental."""
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import types
+import unittest
+from unittest.mock import patch
+
+import textile_session_guard as guard
+
+
+UUID = "GPU-12345678-1234-4567-8910-111213141516"
+MEM = 4 * 1024**3
+MIB = 1024**2
+
+
+def release(binary="b"*64):
+    files = {"textile_gpu.mjs": "d"*64, guard.CUDA_SOURCE: "c"*64}
+    kernel = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    q = dict(sha256=binary, kernel=kernel, ordered_exact=True, cpu_wall_ms=2,
+             cuda_wall_ms=1, accepted_seconds=0.25, virtual_bytes=2*1024**3)
+    spec = dict(sha256=binary, kernel=q["kernel"], source_sha256="c"*64,
+                gpu_uuid=UUID, driver_version="123.45", buffer_bytes=64*MIB,
+                vram_bytes=512*MIB, reserve_bytes=256*MIB, qualification=q)
+    return dict(files=files, kernel=q["kernel"], cuda=spec)
+
+
+class Eligibility(unittest.TestCase):
+    def test_exact_source_binary_and_measured_benefit(self):
+        m = release()
+        self.assertEqual(guard.cuda_release(m, MEM), m["cuda"])
+        self.assertIsNone(guard.cuda_release({}, MEM))
+        for section, key, value in [
+                ("files", guard.CUDA_SOURCE, "d"*64),
+                ("cuda", "sha256", "../unapproved"),
+                ("cuda", "kernel", "c"*64),
+                ("cuda", "gpu_uuid", "GPU-partial"),
+                ("cuda", "buffer_bytes", MEM),
+                ("cuda", "reserve_bytes", -1),
+                ("qualification", "sha256", "a"*64),
+                ("qualification", "kernel", "c"*64),
+                ("qualification", "ordered_exact", 1),
+                ("qualification", "virtual_bytes", MEM+1),
+                ("qualification", "accepted_seconds", 0),
+                ("qualification", "cpu_wall_ms", float("inf")),
+                ("qualification", "cuda_wall_ms", 2)]:
+            case = copy.deepcopy(m)
+            (case["cuda"] if section == "qualification" else case)[section][key] = value
+            with self.subTest(section=section, key=key):
+                self.assertIsNone(guard.cuda_release(case, MEM))
+
+    def test_fails_closed_on_primary_demand_or_unknown_hardware(self):
+        spec = release()["cuda"]
+
+        def idle(apps="", pid=None, free=1024, util=0, driver="123.45", uuid=UUID):
+            with patch.object(subprocess, "check_output", side_effect=[
+                    f"{uuid}, {driver}, {free}, {util}\n", apps]):
+                return guard.gpu_idle(spec, pid)
+
+        self.assertTrue(idle())
+        self.assertTrue(idle("18, 410", 18, 400, 100))
+        self.assertFalse(idle("18, 410", 18, 300))
+        self.assertFalse(idle("18, 550", 18))
+        self.assertFalse(idle("18, 10\n19, 12", 18))
+        self.assertFalse(idle("19, 10", 18))
+        self.assertFalse(idle("18, 0"))
+        self.assertFalse(idle(util=1))
+        self.assertFalse(idle(free=767))
+        self.assertFalse(idle(uuid="GPU-other"))
+        self.assertFalse(idle(driver="111.10"))
+        self.assertFalse(idle(free="[N/A]"))
+        with patch.object(subprocess, "check_output", side_effect=FileNotFoundError()):
+            self.assertFalse(guard.gpu_idle(spec))
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("node"), "Linux guard")
+class GuardedPipe(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        # A test-only byte echo executable exercises descriptor lifetime.
+        # The solver's native v1 identity rejection is covered separately.
+        binary = Path(shutil.which("cat")).read_bytes()
+        sha = hashlib.sha256(binary).hexdigest()
+        self.manifest = release(sha)
+        self.path = self.root/"gpu"/sha
+        self.path.parent.mkdir()
+        self.path.write_bytes(binary)
+        self.path.chmod(0o700)
+        self.marker = self.root/"receipts"
+        self.marker.mkdir()
+        root = patch.object(guard, "ROOT", self.root)
+        self.addCleanup(root.stop)
+        root.start()
+
+    def test_symlink_or_different_bytes_never_executed(self):
+        child = guard.CudaChild(self.manifest["cuda"], self.marker, "test")
+        self.path.write_bytes(b"unapproved")
+        with self.assertRaisesRegex(RuntimeError, "helper differs"):
+            child.start(None, self.root)
+        self.path.unlink()
+        self.path.symlink_to(shutil.which("cat"))
+        with self.assertRaises(OSError):
+            child.start(None, self.root)
+        self.assertIsNone(child.proc)
+
+    def run_guard(self, ready):
+        # Simulate only the admission telemetry and the pinned JS program.
+        # Actual subprocesses, blocking pipes, PID receipts and Node permission
+        # restrictions exercise the same Linux process boundary as production.
+        (self.root/"textile_session_worker.mjs").write_text("""
+import {readSync,writeSync} from 'node:fs';
+import {createInterface} from 'node:readline';
+for await (const line of createInterface({input:process.stdin})) {
+    const r={child:process.permission.has('child'),gpu:process.env.TEXTILE_GPU_DEVICE};
+    if (r.gpu) {
+        const buf=Buffer.alloc(3);
+        writeSync(Number(process.env.TEXTILE_GPU_WRITE_FD), Buffer.from('abc'));
+        readSync(Number(process.env.TEXTILE_GPU_READ_FD), buf, 0, 3, null);
+        r.echo=buf.toString();
+        r.policy=process.env.TEXTILE_GPU_POLICY;
+    }
+    console.log(JSON.stringify(r));
+}
+""")
+        cfg = dict(lease="example", operation="neutral", deadline=time.time()+20,
+                   memory_bytes=MEM, pids=16, kernel=self.manifest["kernel"])
+        incoming = json.dumps(dict(kind="warm", kernel=cfg["kernel"],
+                                   TEXTILE_GPU_POLICY="benchmark", cuda={"binary": "ignored"}))
+        inp, out = io.BytesIO((incoming+"\n").encode()), io.BytesIO()
+        fence = guard.fence
+
+        def sample(cg, marker):
+            value = fence.Sample(0, 0, time.monotonic(), 0, 0, 2*MEM)
+            return value, list(fence.portable_receipts(marker)), {}
+
+        with (patch.object(guard, "bundle", return_value=(self.root, self.manifest)),
+              patch.object(guard, "gpu_idle", return_value=ready),
+              patch.object(guard, "NODE", Path(shutil.which("node"))),
+              patch.object(fence, "marker_path", return_value=self.marker),
+              patch.object(fence, "cgroup_root", return_value=self.root),
+              patch.object(fence, "cpu_capacity", return_value=4),
+              patch.object(fence, "portable_sample", side_effect=sample),
+              patch.object(fence, "write"), patch.object(sys, "stdin", types.SimpleNamespace(buffer=inp)),
+              patch.object(sys, "stdout", types.SimpleNamespace(buffer=out))):
+            guard.run(cfg)
+        self.assertEqual(list(self.marker.glob("portable-*.json")), [])
+        return json.loads(out.getvalue())
+
+    def test_preempt_and_unexpected_primary_are_fenced(self):
+        for cause in ("unexpected demand", "preempt"):
+            with self.subTest(cause=cause):
+                gpu = guard.CudaChild(self.manifest["cuda"], self.marker, cause)
+                try:
+                    gpu.start(None, self.root)
+                    self.assertEqual(json.loads(gpu.receipt.read_text())["pid"], gpu.proc.pid)
+                    if cause == "preempt":
+                        with (patch.object(guard.fence, "marker_path", return_value=self.marker),
+                              patch.object(guard.fence, "cgroup_root", return_value=self.root)):
+                            r = guard.fence.control(dict(mode="preempt", lease="test"))
+                        self.assertTrue(r["quiescent"])
+                        self.assertEqual(r["terminated"], 1)
+                        self.assertTrue((self.marker/"preempt").exists())
+                    else:
+                        with patch.object(guard, "gpu_idle", return_value=False):
+                            gpu.monitor(types.SimpleNamespace(wait=lambda _: False))
+                    self.assertLess(gpu.proc.wait(timeout=2), 0)
+                finally:
+                    gpu.close()
+                self.assertFalse(gpu.receipt.exists())
+
+    def test_only_autoselected_fds_reach_permission_restricted_worker(self):
+        self.assertEqual(self.run_guard(True),
+                         dict(child=False, gpu="cuda", policy="auto", echo="abc"))
+
+    def test_unavailable_helper_does_not_change_cpu_execution(self):
+        self.assertEqual(self.run_guard(False), dict(child=False))
+        self.path.unlink()
+        self.assertEqual(self.run_guard(True), dict(child=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,7 +6,13 @@ const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
 import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
-import {exportContactOrder,importContactOrder} from './web/textile_contact.js';
+import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
+let accelerator;
+if(process.env.TEXTILE_GPU_DEVICE){
+ const {candidateDevice}=await import('./textile_gpu.mjs');
+ accelerator=candidateDevice();
+ if(accelerator)setContactCandidates(accelerator);
+}
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const stable=x=>JSON.stringify(x,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
 const fail=m=>{throw Error(m);};
@@ -133,7 +139,7 @@ function batch(q){
   }
  }
  batchPending={inputsHash:q.inputsHash,fromSeq,initialHash,seq,stateHash:acceptedHash,bodyFrame};
- return {kind:'batch-candidate',protocol:PROTOCOL,epoch,kernel,assetHash,...batchPending,frames,rejected};
+ return {kind:'batch-candidate',protocol:PROTOCOL,epoch,kernel,assetHash,...batchPending,frames,rejected,...(accelerator?{accelerator:accelerator.stats}:{})};
 }
 function batchCommit(q){
  identity(q);

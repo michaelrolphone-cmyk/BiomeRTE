@@ -254,6 +254,7 @@ class Coordinator:
                 bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,computeMs=sum(r["computeMs"] for r in rows),wallMs=(time.perf_counter()-begin)*1000,
                 deltaBytes=sum(len(wire(r["stateDelta"])) for r in rows),geometryBytes=sum(len(wire(r["geometry"])) for r in rows if "geometry" in r),
                 sensoryBytes=sum(len(wire(r["sensory"])) for r in rows),stateBytes=len(base64.b64decode(checkpoint["stateBytes"])),inputBytes=len(plan.encode()))
+            if "accelerator" in result:metrics["accelerator"]=result["accelerator"]
             self.stats.append(metrics)
             return dict(frames=verified,rejected=rejected,metrics=metrics)
     def view(self):
