@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import * as T from 'three';
 import {
-  modelNodes, observerDimensions, observerOrbitDrag, posePlayer, presentationChannel, publisher, readPose, prepareObserverMaterials
+  modelNodes, observerDimensions, observerOrbitDrag, posePlayer, presentationChannel, publisher, readPose, prepareObserverMaterials,captureDemand
 } from '../web/observer_scene.js';
 
 function figure(){
@@ -248,6 +248,28 @@ test('five CSS pixels move smoothly and both poles reverse without accumulated d
    assert.deepEqual(observerOrbitDrag(a.yaw,a.pitch,5,5,0,0,lens,aspect),a);
   }
  }
+});
+
+test('hosted camera activation follows independent demand and releases an idle display',t=>{
+  const {channels,opened,advance}=browser(t),src=figure();
+  const send=publisher({resident:true,onDemand:true});
+  const idle={execution:{frame:1}},active={...idle,observer:{id:'active'}};
+  assert.deepEqual(captureDemand(active),{eyes:false,phone:false});
+  assert.deepEqual(captureDemand({execution:{eyeDemand:true}}),{eyes:true,phone:false});
+  assert.deepEqual(captureDemand({motor:{},recording:{}}),{eyes:true,phone:true});
+  assert.deepEqual(captureDemand({shutter:true}),{eyes:false,phone:true});
+  assert.equal(send.publish(null,idle,'room'),false);
+  assert.equal(opened.length,0);
+  assert.equal(send.publish(src,active,'room'),false);
+  channels[0].receive({ready:true});
+  assert.equal(channels[0].sent.length,1);
+  send.publish(null,idle,'room');
+  assert.equal(channels[0].sent.length,1);
+  advance(8100);send.publish(null,idle,'room');
+  assert.equal(channels[0].closed,true);
+  send.publish(src,active,'room');
+  assert.equal(channels.length,2);
+  send.stop();
 });
 
 test('resident presentation retains exactly the latest completed pose during cold start and backpressure',t=>{

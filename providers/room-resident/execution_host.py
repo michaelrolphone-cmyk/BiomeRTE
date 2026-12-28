@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import resource
@@ -104,10 +105,15 @@ class Room(server.Resident):
         self.view_key = config.get('view_key') or secrets.token_urlsafe(32)
         self.sense_key = config.get('sense_key') or secrets.token_urlsafe(32)
         self.mode = config.get('mode', 'local')
-        self.local_physical=None
-        if config.get("colocated_physical") and self.mode=="remote":
-            from textile_local_service import LocalPhysicalSessions,cuda_opener
-            self.local_physical=LocalPhysicalSessions(cuda_opener(config["colocated_physical"]))
+        self.local_physical = None
+        self.solver = dict(mode='cpu', calls=0, proposals=0, accepted=0, contacts=0, declined=0,
+                           cpuFallbacks=0, deviceIntervals=0, acceptSeconds=0, requestBytes=0, wallMs=0)
+        self.pending_numerical = None
+        if config.get('colocated_physical') and self.mode == 'remote':
+            from execution_cuda import opener
+            from textile_local_service import LocalPhysicalSessions
+            self.local_physical = LocalPhysicalSessions(opener(config['colocated_physical'], self.active))
+            self.solver.update(mode='cuda-available', kernel=config['colocated_physical']['kernel'])
         self.source = config.get('source')
         self.stop = threading.Event()
         self.lock = threading.RLock()
@@ -123,6 +129,8 @@ class Room(server.Resident):
         self.viewers = {}
         self.inputs = {}
         self.frame = self.eye = self.eye_revision = None
+        self.eye_requested = False
+        self.eye_until = 0.
         self.fabric = []
         self.fabric_seq = self.fabric_until = 0
         self.fabric_hit = self.fabric_look = None
@@ -139,6 +147,7 @@ class Room(server.Resident):
         self.event_id = self.frame_id = self.step_id = 0
         self.next_save = 0
         self.started = False
+        self.packing = False
         self.saving = self.busy = False
         self.previous = None
         self.device = None
@@ -213,7 +222,8 @@ class Room(server.Resident):
                 '--disable-sync', '--disable-extensions', '--disable-popup-blocking', '--disable-background-networking',
                 '--user-data-dir='+str(self.data/'browser')]
         if sys.platform == 'linux' and self.mode == 'remote':
-            args += ['--use-gl=angle', '--use-angle=gl', '--disable-software-rasterizer']
+            from execution_graphics import CHROME_GPU_ARGS
+            args += CHROME_GPU_ARGS
         self.child = subprocess.Popen((command or args)+[address], stdin=subprocess.DEVNULL,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -262,7 +272,17 @@ class Room(server.Resident):
                 d = payload['decision']
                 if not sensenova_manual.is_room_action(d.get('action')):
                     raise ValueError('not a physical action')
-                w.begin(d, now, resident=payload.get('actor') == 'resident')
+                manual = payload.get('manual')
+                if manual is not None:
+                    if row.get('source')!='manual':
+                        raise ValueError('unauthorized manual dispatch')
+                    # The Mac has already validated its private dispatch row.
+                    # Send the exact selected physical operation only.
+                    sensenova_manual.write(w,dict(id=manual['id'],selected=manual['selected'],
+                        status='dispatching',command='Owner movement'))
+                    w.begin(d,now,manual_room_command=manual['id'])
+                else:
+                    w.begin(d, now, resident=payload.get('actor') == 'resident')
             receipt.update(status='admitted', actionId=(w.s.get('activity') or {}).get('id'))
             if receipt['actionId']:
                 self.active_input = row['id']
@@ -317,7 +337,22 @@ class Room(server.Resident):
             if demand:
                 demand = dict(demand, inputSequence=self.camera_for(demand['id']).input_sequence)
             return dict(self.current, observer=demand, fabric=list(self.fabric) or None,
-                        execution=dict(frame=self.step_id, save=self.saving or self.draining, restore=False, simulationTime=True))
+                        execution=dict(frame=self.step_id, eyeDemand=self.eye_demand(),
+                                       save=self.saving or self.draining, restore=False, simulationTime=True))
+
+    def eye_demand(self):
+        # A request survives a long solve. Repeated reads keep vision live
+        # for the consumer without tying the physical clock to its network.
+        return self.eye_requested or time.monotonic() < self.eye_until
+
+    def presentation_demand(self):
+        # Physical picking stays pinned by render_demand(). Independent
+        # presentation still serves all viewers while a grip is active.
+        active = [c for c in self.cameras() if c.observer]
+        if active:
+            c = min(active, key=lambda v: getattr(v,'last_display',0))
+            c.last_display = time.monotonic()
+            return dict(c.render_request(),inputSequence=c.input_sequence)
 
     def bind_device(self, device):
         if not isinstance(device,str) or not device or len(device)>1024:
@@ -329,7 +364,7 @@ class Room(server.Resident):
     def complete(self, packet):
         w = self.world
         with w.lock:
-            if (not self.busy or not self.active() or packet['frame'] != self.step_id
+            if (not self.busy or self.packing or not self.active() or packet['frame'] != self.step_id
                     or packet['revision'] != w.s['roomRevision']
                     or packet.get('actionId') != self.current.get('actionId')
                     or packet['clock'] != self.current['clock']):
@@ -350,18 +385,93 @@ class Room(server.Resident):
                     accepted = (w.s.get('quiltSurface') or {}).get('materialClock')
                     if self.material != accepted:
                         raise ValueError('unacknowledged quilt')
-                snapshot = dict(format=FORMAT, state=w.s, physical=phys, sample=self.current, controls=controls(w),
+                # Only the renderer holds the write token (busy). Copy the
+                # mutable control records and freeze the smaller World fields
+                # before dropping the lock. The physical payload belongs to
+                # this request and is never shared with a camera or another
+                # author. Leave camera, input and lease service running while
+                # compressing the large numerical record.
+                snapshot = dict(format=FORMAT, state=w.s, sample=self.current, controls=controls(w),
                                 portrait=self.portrait, source=self.source, sequence=self.step_id,
                                 lastOrder=self.last_applied, outcomes=self.outcomes,
                                 activeInput=self.active_input,effects=self.effects)
-                self.latest = pack(snapshot)
+                frozen = json.dumps(snapshot,allow_nan=False,separators=(',',':')).encode()
+                self.packing = True
+            else:
+                self.busy = False
+                return
+        try:
+            import io
+            buffer = io.BytesIO()
+            with gzip.GzipFile(fileobj=buffer,mode='wb',compresslevel=1,mtime=0) as output:
+                output.write(frozen[:-1])
+                output.write(b',"physical":')
+                output.write(json.dumps(phys,allow_nan=False,separators=(',',':')).encode())
+                output.write(b'}')
+                if output.tell()>LIMIT:
+                    raise ValueError('oversize checkpoint')
+            blob = buffer.getvalue()
+            with w.lock:
+                if not self.active() or self.step_id != snapshot['sequence'] or self.error:
+                    raise ValueError('retired while saving physical history')
+                self.latest = blob
                 self.metrics['checkpointMs'] = elapsed_ms(start)
-                self.metrics['checkpointBytes'] = len(self.latest)
+                self.metrics['checkpointBytes'] = len(blob)
                 self.sequence = self.step_id
                 self.next_save = time.monotonic()+5
                 if self.draining:
                     self.parked = True
-            self.busy = False
+                self.busy = False
+        finally:
+            with w.lock:
+                self.packing = False
+
+    def numerical(self, q, request_bytes):
+        # All dependent traffic is loopback. Preserve the exact endpoint
+        # validation in the renderer and report actual finish receipts only.
+        def valid(message):
+            owner = message.get('owner', {})
+            keys = ['roomRevision', 'physicalEpoch', 'actionId']
+            if 'physicalElapsed' in owner:
+                keys.append('physicalElapsed')
+            with self.world.lock:
+                return (self.active() and self.busy and not self.error and self.current is not None
+                        and all(self.current.get(k) == owner.get(k) for k in keys))
+
+        start = time.perf_counter()
+        with self.local_physical.lock:
+            result = self.local_physical.call(q, valid)
+            row = dict(self.solver)
+            row['calls'] += 1
+            row['requestBytes'] += request_bytes
+            row['wallMs'] += elapsed_ms(start)
+            mode = result['mode']
+            if mode == 'local-physical-candidate':
+                receipt = result['receipt']
+                self.pending_numerical = (result['session'], receipt['seq'], receipt['acceptedSeconds'])
+                row['proposals'] += 1
+                row['mode'] = 'provisional'
+            elif mode == 'local-physical-finished' and result['accepted']:
+                session, seq, seconds = self.pending_numerical
+                if (session, seq) != (result['session'], result['seq']):
+                    raise ValueError('Unmatched numerical endpoint')
+                proof = result['numerical']
+                row.update(mode='device-accepted', device=proof['device'])
+                row['deviceIntervals'] += proof.get('deviceIntervals', 0)
+                row['acceptSeconds'] += seconds  # per contact set, not integrated Room time
+                row['accepted'] += int(seconds > 0)
+                row['contacts'] += int(seconds == 0)
+                self.pending_numerical = None
+            elif mode == 'local-physical-finished':
+                row['declined'] += 1
+                row['mode'] = 'candidate-rejected'
+                self.pending_numerical = None
+            elif mode == 'local':
+                row['cpuFallbacks'] += 1
+                row.update(mode='cpu-fallback', lastReason=result.get('reason', '')[:240])
+                self.pending_numerical = None
+            self.solver = row
+            return result
 
     def status(self):
         ru = resource.getrusage(resource.RUSAGE_SELF)
@@ -375,7 +485,7 @@ class Room(server.Resident):
                     resources=dict(processCpu=ru.ru_utime+ru.ru_stime, peakRss=ru.ru_maxrss,
                                    peakRssBytes=ru.ru_maxrss*(1 if sys.platform=='darwin' else 1024),
                                    loadAverage1m=os.getloadavg()[0]),
-                    contact=self.telemetry, batch=self.batch, lastEvent=self.event_id)
+                    contact=self.telemetry, batch=self.batch, solver=self.solver, lastEvent=self.event_id)
 
     def close(self):
         self.stop.set()
@@ -431,12 +541,18 @@ class Handler(server.Handler):
         if (admin or has(r.sense_key)) and r.ready:
             if path == '/host/events' and verb == 'POST':
                 after = self.data()['after']
+                if type(after) is not int or after < 0:
+                    raise ValueError('invalid event cursor')
                 with r.world.lock:
                     rows = [e for e in r.events if e['sequence']>after]
-                return self.reply(200,dict(epoch=r.epoch,events=rows,
-                                  gap=bool(rows and rows[0]['sequence']>after+1)))
+                    head = r.event_id
+                return self.reply(200,dict(host=r.host,epoch=r.epoch,events=rows,
+                                  lastSequence=head,gap=head!=after+len(rows)))
             if path == '/host/measurements' and verb == 'GET':
                 with r.world.lock:
+                    r.eye_until = time.monotonic()+8
+                    if not r.eye:
+                        r.eye_requested = True
                     samples = dict(r.sensors)
                 return self.reply(200,dict(host=r.host,epoch=r.epoch,sensors=samples))
             if path == '/host/eye' and verb == 'POST':
@@ -470,6 +586,8 @@ class Handler(server.Handler):
         if path == '/host/drain' and verb == 'POST':
             with r.world.lock:
                 r.draining = True
+                if not r.busy and r.sequence == r.step_id and r.sequence:
+                    r.parked = True
             return self.reply(202)
         if path == '/host/checkpoint' and verb == 'GET':
             data = r.latest
@@ -485,13 +603,19 @@ class Handler(server.Handler):
         return self.reply(404)
 
     def eye(self,r,q):
+        if (type(q['after']) is not int or q['after'] < -1
+                or any(type(q[k]) not in (float,int) or not math.isfinite(q[k]) for k in ('maxAge','notBefore'))
+                or q['maxAge'] <= 0):
+            raise ValueError('invalid eye cursor')
         with r.world.lock:
+            r.eye_until = time.monotonic()+8
             sample = r.sensors.get('eye')
             if (not sample or sample['pending'] or sample['sequence'] <= q['after']
                     or sample['capturedAt'] < q['notBefore']
                     or sample['revision'] != r.world.s['roomRevision']
                     or sample['actionId'] != (r.world.s.get('activity') or {}).get('id')
-                    or time.time()-sample['capturedAt'] > q['maxAge']):
+                    or not 0 <= time.time()-sample['capturedAt'] <= q['maxAge']):
+                r.eye_requested = True
                 return self.reply(204,b'')
             image = r.eye
             head = json.dumps(dict(sample,epoch=r.epoch,host=r.host,sha256=digest(image))).encode()
@@ -501,6 +625,17 @@ class Handler(server.Handler):
         w = r.world
         if path in ('/api/state','/host/next') and verb == 'GET':
             return self.reply(200,r.sample(path == '/host/next'))
+        if path == '/host/progress' and verb == 'GET':
+            # The material sweep checks sceneVersion and camera/stop demand.
+            # It already owns the mesh and Float64 histories on this host.
+            state = r.sample(False)
+            fields = ('roomRevision','physicalEpoch','actionId','portraitDigest','silk','outfit',
+                      'wardrobeFitScales','objects','physicalElapsed','observer','execution','handset')
+            current = {k:state[k] for k in fields if k in state}
+            for k,fields in (('textiles',('seq','epoch')),('quiltSurface',('seq',))):
+                if state.get(k) is not None:
+                    current[k] = {f:state[k][f] for f in fields if f in state[k]}
+            return self.reply(200,current)
         if path == '/host/device' and verb == 'POST':
             row = self.data()
             with w.lock:
@@ -510,11 +645,10 @@ class Handler(server.Handler):
             # Only the local display renderer can query live camera demand.
             # Never re-read a mesh or manufacture an extra physical sample.
             with w.lock:
-                demand = r.render_demand()
-                if demand:
-                    demand = dict(demand,inputSequence=r.camera_for(demand['id']).input_sequence)
+                demand = r.presentation_demand()
                 revision = w.s['roomRevision']
-            return self.reply(200,dict(revision=revision,demand=demand))
+                eye = r.eye_demand()
+            return self.reply(200,dict(revision=revision,demand=demand,eyeDemand=eye))
         if path == '/host/restore' and verb == 'GET':
             return self.reply(200,r.restore_packet)
         if path == '/host/restored' and verb == 'POST':
@@ -533,7 +667,15 @@ class Handler(server.Handler):
             return self.reply()
         if path == '/host/complete' and verb == 'POST':
             try:
-                r.complete(self.data(LIMIT))
+                packet = self.data(LIMIT)
+                with w.lock:
+                    # An in-flight solve can predate the drain request.
+                    # Request its exact history before starting another step.
+                    if (r.draining and r.busy and not packet.get('physical')
+                            and packet.get('frame') == r.step_id):
+                        r.saving = True
+                        return self.reply(200,dict(capture=True))
+                r.complete(packet)
             except ValueError as exc:
                 r.error = dict(message=str(exc))
                 raise
@@ -608,6 +750,8 @@ class Handler(server.Handler):
                         or seq == prior['sequence'] and (not prior['pending'] or material['pending'])):
                     return self.reply(409)
                 r.eye, r.eye_at, r.eye_material = data,at,material
+                if not material['pending']:
+                    r.eye_requested = False
                 r.eye_revision = w.s['roomRevision']
                 r.sensors['eye'] = execution_observations.header(r,dict(sequence=seq,capturedAt=at,revision=r.eye_revision,
                     bodyClock=material['bodyClock'],pending=material['pending'],
@@ -618,12 +762,7 @@ class Handler(server.Handler):
             q=self.data(r.local_physical.payload_limit(),renderer_gzip=True)
             if not isinstance(q.get("kind"),str) or not q["kind"].startswith("local-physical-"):
                 return self.reply(200,dict(mode='local',reason='Dependent remote batch is not colocated physical input'))
-            def valid(message):
-                owner=message.get("owner",{})
-                keys=["roomRevision","physicalEpoch","actionId"]
-                if "physicalElapsed" in owner:keys.append("physicalElapsed")
-                with w.lock:return r.active() and r.current is not None and all(r.current.get(k)==owner.get(k) for k in keys)
-            return self.reply(200,r.local_physical.call(q,valid))
+            return self.reply(200, r.numerical(q, int(self.headers['Content-Length'])))
         if path == '/api/textile-session' and verb == 'POST' and r.mode == 'batch':
             # Reuse the actual verified catalog from the Mac. No session is
             # opened on any unverified kernel or on a colocated worker.
@@ -661,7 +800,8 @@ class Handler(server.Handler):
         window = q.pop('window',240)
         stream = q.pop('stream',False)
         control = q.pop('control',False)
-        if (not key or type(seq) is not int or type(window) is not int or not 0 < window <= 240
+        if (not isinstance(key,str) or not key or type(seq) is not int or seq < 1
+                or type(window) is not int or not 0 < window <= 240
                 or (stream,control) not in ((True,False),(False,True)) or not q.pop('waitForFrame')):
             raise ValueError('invalid control')
         with r.world.lock:
@@ -679,6 +819,24 @@ class Handler(server.Handler):
             camera.observer_ready = threading.Event()
         if control:
             return self.reply()
+        try:
+            self.camera_stream(r,camera,seq,window)
+        finally:
+            with r.world.lock:
+                if camera.stream_token == seq:
+                    camera.stream_token = None
+                    if not camera.owns_grip():
+                        camera.observer_until = 0
+                        camera.observer_ready.set()
+                        r.cameras()
+                    # Bound the stale input ledger for disconnected pages.
+                    if len(r.inputs)>256:
+                        for old in list(r.inputs):
+                            if old not in r.viewers:
+                                del r.inputs[old]
+                                break
+
+    def camera_stream(self,r,camera,seq,window):
         self.stream_headers(5)
         sent = -1
         end = time.monotonic()+window

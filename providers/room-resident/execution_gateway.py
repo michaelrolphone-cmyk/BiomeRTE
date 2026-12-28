@@ -37,6 +37,62 @@ class ViewGateway:
         if ch and not ch.done.is_set() and ch.current():
             return ch
 
+    def forward(self,handler,data,authorized):
+        """Forward camera-only messages after the enclosing service authenticates.
+
+        Signed relays preserve the request body, but may discard custom
+        headers. Require the current epoch and agreement of both if present.
+        Never propagate the incoming owner credential to the execution host.
+        """
+        ch = self.active()
+        requested = data.pop('executionEpoch',None)
+        epochs = handler.headers.get_all('X-Room-Epoch',[])
+        if (not ch or not authorized() or not epochs and requested is None
+                or epochs and epochs!=[str(ch.epoch)]
+                or requested is not None and (type(requested) is not int or requested!=ch.epoch)):
+            return handler.reply(409)
+        if (type(data.get('inputSequence')) is not int or data['inputSequence']<1
+                or (data.get('stream',False),data.get('control',False)) not in ((True,False),(False,True))):
+            return handler.reply(400)
+        body = json.dumps(data,allow_nan=False,separators=(',',':')).encode()
+        if len(body)>16384:
+            return handler.reply(400)
+        dest = urlsplit(ch.url)
+        conn = http.client.HTTPConnection(dest.hostname,dest.port,timeout=6)
+        started = False
+        try:
+            conn.request('POST','/api/observer',body,{'X-Room-Epoch':str(ch.epoch),
+                         'Authorization':'Bearer '+ch.config['view_key']})
+            response = conn.getresponse()
+            if response.status!=200 or self.active() is not ch or not authorized():
+                return handler.reply(response.status if response.status!=200 else 409)
+            if data.get('control'):
+                return handler.reply(200)
+            if response.getheader('Content-Type')!='application/x-room-stream':
+                return handler.reply(502)
+            handler.stream_headers(6)
+            started = True
+            while True:
+                prefix = response.read(8)
+                if len(prefix)!=8:
+                    return
+                length,n = struct.unpack('!II',prefix)
+                if not 2<=n<=min(4096,length-4) or length>1504100:
+                    return
+                packet = response.read(length-4)
+                if len(packet)!=length-4:
+                    return
+                meta = json.loads(packet[:n])
+                if (not isinstance(meta,dict) or meta.get('epoch')!=ch.epoch or self.active() is not ch or not authorized()
+                        or meta.get('inputSequence',-1)<data.get('inputSequence',0)):
+                    return
+                handler.wfile.write(prefix+packet)
+        except (OSError,TypeError,ValueError,http.client.HTTPException):
+            if not started:
+                handler.reply(502)
+        finally:
+            conn.close()
+
     @contextlib.contextmanager
     def listen(self,port=0):
         with ThreadingHTTPServer(('127.0.0.1',port),ViewHandler) as srv:
@@ -86,9 +142,6 @@ class ViewHandler(BaseHTTPRequestHandler):
         if self.path!='/api/observer' or not self.authorized():
             return self.reply(403)
         gateway = self.server.gateway
-        ch = gateway.active()
-        if not ch or self.headers.get('X-Room-Epoch')!=str(ch.epoch):
-            return self.reply(409)
         try:
             n = int(self.headers['Content-Length'])
             if not 0<n<=16384:
@@ -99,38 +152,8 @@ class ViewHandler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (ValueError,TypeError):
             return self.reply(400)
-        dest = urlsplit(ch.url)
-        conn = http.client.HTTPConnection(dest.hostname,dest.port,timeout=6)
-        started = False
-        try:
-            conn.request('POST','/api/observer',body,{'X-Room-Epoch':str(ch.epoch),
-                         'Authorization':'Bearer '+ch.config['view_key']})
-            response = conn.getresponse()
-            if response.status!=200 or gateway.active() is not ch:
-                return self.reply(response.status if response.status!=200 else 409)
-            if data.get('control'):
-                return self.reply(200)
-            if response.getheader('Content-Type')!='application/x-room-stream':
-                return self.reply(502)
-            self.reply(200,None,'application/x-room-stream')
-            started = True
-            while True:
-                prefix = response.read(8)
-                if len(prefix)!=8:
-                    return
-                length,n = struct.unpack('!II',prefix)
-                if not 2<=n<=min(4096,length-4) or length>1504100:
-                    return
-                packet = response.read(length-4)
-                if len(packet)!=length-4:
-                    return
-                meta = json.loads(packet[:n])
-                if (meta.get('epoch')!=ch.epoch or gateway.active() is not ch
-                        or meta.get('inputSequence',-1)<data.get('inputSequence',0)):
-                    return
-                self.wfile.write(prefix+packet)
-        except (OSError,ValueError,http.client.HTTPException):
-            if not started:
-                self.reply(502)
-        finally:
-            conn.close()
+        return gateway.forward(self,data,self.authorized)
+
+    def stream_headers(self,timeout):
+        self.connection.settimeout(timeout)
+        self.reply(200,None,'application/x-room-stream')

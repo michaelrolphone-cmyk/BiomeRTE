@@ -214,9 +214,14 @@ def record(url, key, epoch, seconds, *, endpoint=None, flow=None, primary=None, 
     stream = Stream(client, present, max(1, seconds, timeout))
     reader = threading.Thread(target=stream.read, daemon=True)
     rows, results, workers = [], {}, []
+    renew = 0
     def sample():
+        nonlocal renew
         if endpoint is not None and not endpoint.current():
             raise RuntimeError('Execution host retired')
+        if time.monotonic()>=renew:
+            client.request('/host/measurements')
+            renew = time.monotonic()+4
         snap = client.request('/host/status')
         if endpoint is not None:
             snap['guard'] = endpoint.telemetry()
@@ -312,6 +317,7 @@ def record(url, key, epoch, seconds, *, endpoint=None, flow=None, primary=None, 
         pose_age_ms=stats(1000*(e['at']+offset-e['solved']) for e in events
                           if offset is not None and _number(e['solved'])),
         first_frame_ms=1000*(first['time']-stream.started), distinct_frames=len(accepted_frames),
+        accepted_updates_per_second=accepted/elapsed if accepted is not None else None,
         accepted_fps=len(accepted_frames)/elapsed, delivered_frames=len(events),
         distinct_payloads=len({e['digest'] for e in events}), busy_frames=sum(e['busy'] for e in events),
         displayed_frames=len(shown) if present else None,

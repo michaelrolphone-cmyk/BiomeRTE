@@ -10,6 +10,7 @@ import time
 
 from room_style import appearance_schema, ROOM_SCHEMA
 import performance
+import inference_observations
 import movement
 import phone_tasks as tasks
 import tiktok
@@ -2194,7 +2195,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
             if label=='Room view' and observation.get('eyeMaterialFreshness'):
                 label+='; material state '+json.dumps(observation['eyeMaterialFreshness'],separators=(',',':'))
-            if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(frame).decode()))])
+            if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(inference_observations.pixels(frame)).decode()))])
         if screen and ('phone' in actions or routing['mode']=='sensenova'):
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
     wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
@@ -3055,8 +3056,17 @@ def loop(service):
                 if device and 'android' not in obs:
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
-                eyes=service.eye if service.eye_revision==world.s['roomRevision'] and now-service.eye_at<8 else None
-                if eyes:obs["eyeMaterialFreshness"]=getattr(service,"eye_material",None)
+                eye,revision,captured,material=inference_observations.eye(service,now)
+                eyes=eye if eye and revision==world.s['roomRevision'] and now-captured<8 else None
+                if eyes:
+                    obs["eyeMaterialFreshness"]=material
+                    appearance=inference_observations.appearance(eyes)
+                    if appearance:
+                        # Room events already contain articulation.model_view.
+                        # Keep it on the exact completed eye boundary.
+                        obs.pop('articulation',None)
+                        if 'articulation' in appearance:obs['bodySense']=appearance.pop('articulation')
+                        obs.update(appearance)
                 obs.update(metadata,resourceBudget=service.thought_budget.snapshot(),
                            _novaStatus=service.brain.get('physicalWorker','available on an existing ready SenseNova session'))
                 resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])

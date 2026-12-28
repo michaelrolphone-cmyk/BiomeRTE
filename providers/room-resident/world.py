@@ -1240,6 +1240,13 @@ class World:
             resident_sleep.require_awake(self,now)
             if hasattr(self,'sleep_service'):resident_sleep.sync(self,now)
             s=self.s
+            if hasattr(self,'execution'):
+                import sensenova_manual
+                if sensenova_manual.is_room_action(d.get('action')):
+                    if manual_room_command is not None:
+                        if resident:raise ValueError('Owner manual dispatch required')
+                        sensenova_manual.validate_dispatch(self,manual_room_command,d)
+                    return self.execution.begin(self,d,now,resident,nova_origin,manual_room_command)
             if manual_room_command is not None:
                 import sensenova_manual
                 if resident or not sensenova_manual.is_room_action(d.get('action')):raise ValueError('Owner manual command requires a physical room action')
@@ -1817,6 +1824,10 @@ class World:
 
     def tick(self,now):
         with self.lock,self.db:
+            if hasattr(self,'execution') and not self.s.get('activity'):
+                # A call from local observation or sleep must never integrate
+                # the read replica against the Mac wall clock.
+                return
             s=self.s
             if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
                 elapsed=max(0,now-s['time'])
@@ -2354,6 +2365,8 @@ class World:
     def snapshot(self,now,*,room_only=False):
         with self.lock:
             s=self.s
+            if hasattr(self,'execution') and not s.get('activity'):
+                now=s['time']
             manual=(s.get('activity') or {}).get('manualRoomCommand')
             p=sample(s,s['pauseTime'] if s['paused'] and not manual else now)
             if s['portrait']:

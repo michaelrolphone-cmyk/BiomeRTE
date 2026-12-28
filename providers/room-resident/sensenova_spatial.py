@@ -11,6 +11,7 @@ from io import BytesIO
 import hashlib,math
 from PIL import Image,ImageDraw,ImageFont
 import grasp
+from inference_observations import pixels
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ def _picture(eye,title):
     # Raster size is a presentation detail, not a placement lattice.
     image=Image.new("RGB",(928,640),"#121820");draw=ImageDraw.Draw(image)
     draw.text((16,10),title,fill="white",font=_font(20))
-    original=Image.open(BytesIO(eye));original.load()
+    original=Image.open(BytesIO(pixels(eye)));original.load()
     original=original.convert("RGB");original.thumbnail((250,500),Image.Resampling.LANCZOS)
     image.paste(original,(654+(252-original.width)//2,64+(500-original.height)//2))
     draw.text((654,43),"Resident first-person eyes",fill="white",font=_font(15))
@@ -115,6 +116,7 @@ def _encode(image):
 
 
 def make_plan(state,target,plane,eye,yaw,names):
+    eye=pixels(eye)
     image,draw=_picture(eye,"Metric room placement plan")
     # Preserve metric aspect ratio independently of selected support size.
     width,depth=plane.x_max-plane.x_min,plane.z_max-plane.z_min
@@ -159,6 +161,7 @@ def make_plan(state,target,plane,eye,yaw,names):
 
 
 def make_heading(state,target,eye):
+    eye=pixels(eye)
     image,draw=_picture(eye,"Native object heading selection")
     cx,cy=314.,310.;radius=215.
     draw.ellipse((cx-radius,cy-radius,cx+radius,cy+radius),fill="#dae4e7",outline="#ffde78",width=3)

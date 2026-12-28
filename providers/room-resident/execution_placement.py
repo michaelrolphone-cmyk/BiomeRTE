@@ -133,8 +133,12 @@ def _command():
     # imports or installation into the primary's Python site-packages.
     sandbox = rental.SOURCE.read_text()
     guard = (ROOT / 'execution_guard.py').read_text()
+    graphics = (ROOT / 'execution_graphics.py').read_text()
     prefix = ('import sys,types\nfence=types.ModuleType("rental_cpu_sandbox")\n'
               'sys.modules[fence.__name__]=fence\nexec(' + repr(sandbox) + ',fence.__dict__)\n')
+    prefix += ('gfx=types.ModuleType("execution_graphics")\n'
+               'sys.modules[gfx.__name__]=gfx\ngfx._source=' + repr(graphics) + '\n'
+               'exec(gfx._source,gfx.__dict__)\n')
     return 'python3 -I -u -B -c ' + shlex.quote(prefix + guard)
 
 
@@ -215,6 +219,9 @@ class Endpoint:
 
     def telemetry(self):
         return dict(self.report)
+
+    def hardware_ready(self, renderer):
+        return self.current() and hardware_verified(renderer, self.telemetry(), self.candidate.device)
 
     def _live(self):
         try:

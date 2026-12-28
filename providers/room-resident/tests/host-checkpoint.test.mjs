@@ -8,6 +8,7 @@ import {PRESETS} from '../web/textile_presets.js';
 import {constraints,sweepStart} from '../web/textile_physics.js';
 import {exportContactOrder} from '../web/textile_contact.js';
 import {capturePhysical,restorePhysical,cutOrigin} from '../web/host_checkpoint.js';
+import {executionRuntime} from '../web/host_runtime.js';
 
 function fixture(t){
  const context=new Proxy({},{get:()=>()=>({addColorStop(){}})});
@@ -44,6 +45,25 @@ function observables(ctx){
      q:constraints(m).tris.map(t=>t.q),contacts:m.contactNodes,order:exportContactOrder(m)})),
    workshop:shop.seq,held:shop.holds};
 }
+test('drain requested mid-solve captures the completed boundary without a second physical update',async t=>{
+ const s=fixture(t),a=machine(t,s,0);
+ step(a,1.23*H);
+ s.execution={frame:7,save:false};
+ const requests=[],before=observables(a);
+ const api=async(path,init)=>{
+   requests.push({path,body:JSON.parse(init.body)});
+   return {json:async()=>({capture:requests.length===1})};
+ };
+ const runtime=executionRuntime(api,{getContext:()=>({getExtension:()=>null})},{eyes:1,phone:0});
+ await runtime.complete(a.room,a.body,s);
+ assert.deepEqual(requests.map(x=>x.path),['/host/complete','/host/complete']);
+ assert.equal(requests[0].body.physical,null);
+ assert.equal(requests[0].body.metrics.eyes,1);
+ assert.equal(requests[1].body.physical.format,'room-physical/1');
+ assert.equal(requests[1].body.frame,requests[0].body.frame);
+ assert.equal(requests[1].body.clock,requests[0].body.clock);
+ assert.deepEqual(observables(a),before);
+});
 test('a JSON round trip preserves both clocks, signed zero, contact order and subsequent CPU trajectory',async t=>{
  const s=fixture(t),a=machine(t,s,0);
  step(a,1.23*H);

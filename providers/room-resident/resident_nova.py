@@ -458,7 +458,7 @@ def step(service, provider=None):
             return "asleep"
         if g.get("state") != "active" or service.stop.is_set() or w.s["paused"]:
             return "idle"
-        if w.s.get("activity"):
+        if w.s.get("activity") or w.s.get("executionPending"):
             return "body busy"
         if not motor.readiness(service)["eyeMatchesRoom"] and not hybrid.readiness(service)["canEvaluate"]:
             return "awaiting matching eye"

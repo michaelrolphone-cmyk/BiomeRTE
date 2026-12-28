@@ -28,6 +28,8 @@ class Channel:
         self.wake = threading.Event()
         self.lock = threading.RLock()
         self.after = 0
+        self.hardware_bound = False
+        self.on_commit = self.on_status = None
 
     def current(self):
         head = self.authority.status()
@@ -100,6 +102,9 @@ class Channel:
                       data,outcomes=outcomes,effects=row.get('effects'),parent_sha256=previous['sha256'])
         self.transfers.append(dict(sequence=row['sequence'],bytes=len(data),wireMs=wire,
                                    totalMs=host.elapsed_ms(t),sha256=sha))
+        callback = self.on_commit
+        if callback:
+            callback(row)
         if row['outcomes'] or row.get('effects'):
             self.call('ack',dict(ids=list(row['outcomes']),effects=list(row.get('effects',{}))))
 
@@ -108,10 +113,17 @@ class Channel:
             if not self.current():
                 raise Fenced('host retired')
             status = self.call('status')
+            if (status['epoch'],status['host_id']) != (self.epoch,self.host_id):
+                raise Fenced('status from different Room owner')
+            if self.hardware_bound and not self.endpoint.hardware_ready(status['device']):
+                raise Fenced('graphics device lost')
             if status['error']:
                 raise RuntimeError(str(status['error']))
             if not status['ready']:
                 return status
+            callback = self.on_status
+            if callback:
+                callback(status)
             if status['sequence']>self.authority.status()['sequence']:
                 self.replicate()
             if status['lastEvent']>self.after:
@@ -212,14 +224,8 @@ class Director:
         if physical_catalog:
             if batch:raise ValueError("Dependent colocated physics is not WAN batch")
             if candidate:
-                # Use the already staged exact solver bundle on this same
-                # measured existing host. Never provision or wake a lease.
-                catalog=Path(physical_catalog);release=json.loads((catalog/"release.json").read_text())
-                config["colocated_physical"]=dict(bundle=release["bundle"],kernel=release["kernel"],
-                    lease=candidate.host.key,operation="room-colocated-"+name,
-                    deadline=float(candidate.host.row["deadline"]),memory_bytes=release["memory_bytes"],
-                    pids=release["pids"],primary_reserve_bytes=placement.rental.primary_reserve(candidate.host),
-                    checkpoint_frames=release["checkpoint_frames"],timeout=release.get("transport_timeout_s"))
+                from execution_cuda import configuration
+                config['colocated_physical'] = configuration(self.root,physical_catalog,candidate)
             else:
                 if not callable(gpu_idle):raise ValueError("Trusted local primary-work check required")
                 from textile_local_service import metal_opener
@@ -272,13 +278,15 @@ class Director:
                         if channel.failure:
                             raise channel.failure
                         state = channel.sync(True)
-                        if state['ready'] and state['device']:
+                        if (state['ready'] and state['device'] and
+                                (not candidate or endpoint.hardware_ready(state['device']))):
                             break
                         time.sleep(.2)
                     else:
                         raise TimeoutError('no renderer proof')
                     if candidate and not placement.hardware_verified(state['device'],endpoint.telemetry(),candidate.device):
                         raise Fenced('unverified graphics path')
+                    channel.hardware_bound = bool(candidate)
                     sync = threading.Thread(target=channel.loop,daemon=True)
                     threads.append(sync)
                     sync.start()
@@ -302,7 +310,7 @@ class Director:
                 with contextlib.suppress(Fenced):
                     a.release(name,epoch)
 
-    def monitor(self,bind,stop,*,local_trial=None,trials=(),horizon_s=0,drain_margin_s=90):
+    def monitor(self,bind,stop,*,local_trial=None,trials=(),horizon_s=0,drain_margin_s=90,physical_catalog=None):
         """Bind consumers once per epoch. The caller owns a durable input queue.
 
         bind installs read handles and returns immediately. The host continues
@@ -320,17 +328,17 @@ class Director:
                     if left <= drain_margin_s:
                         channel.drain(timeout=max(1,left-1))
                         raise Fenced('scheduled return')
-        return self.serve(watch,local_trial=local_trial,trials=trials,horizon_s=horizon_s)
+        return self.serve(watch,local_trial=local_trial,trials=trials,horizon_s=horizon_s,physical_catalog=physical_catalog)
 
-    def serve(self,consume,*,local_trial=None,trials=(),horizon_s=0):
+    def serve(self,consume,*,local_trial=None,trials=(),horizon_s=0,physical_catalog=None):
         """Run until consume returns. Recover on loss or scheduled preemption."""
         target = (placement.choose(local_trial,trials,horizon_s=horizon_s)
                   if local_trial and local_trial.source_sha256 == self.source else None)
         if target:
             try:
-                with self.run(target) as channel:
+                with self.run(target,physical_catalog=physical_catalog) as channel:
                     return consume(channel)
-            except (Fenced,TimeoutError,RuntimeError,OSError,http.client.HTTPException):
+            except (Fenced,TimeoutError,RuntimeError,OSError,ValueError,KeyError,http.client.HTTPException):
                 pass
         while self.authority.status()['active']:
             time.sleep(.25)

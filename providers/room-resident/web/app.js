@@ -3,7 +3,7 @@ import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames} from './observer_scene.js';
+import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames,captureDemand} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -138,6 +138,7 @@ async function start(){
     watchOwner();
   }
   screen();
+  if(!source&&s.executionView)return executionView();
   // Use the Mac's existing live renderer on Android. This path needs neither
   // WebGL nor the private model, decompressor or Web Crypto on the handset.
   if(!source && (key==='signed-in-site' || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
@@ -1378,6 +1379,35 @@ function sceneStatus(message){
   $('#world-status').textContent=message;
 }
 let observing=false;
+function executionView(){
+  observing=true;
+  rig='Execution host';
+  const world=$('#world'),frame=document.createElement('iframe');
+  frame.title='Room camera';
+  frame.referrerPolicy='no-referrer';
+  frame.style.cssText='position:absolute;inset:0;width:100%;height:100%;border:0';
+  // Same-origin session storage carries the credential. Neither DOM
+  // attributes nor an HTTP request URL receive an owner or host secret.
+  for(const node of world.children)node.hidden=true;
+  for(const id of ['#silk-tools','#pause','#workshop'])$(id).hidden=true;
+  const device=$('#physics-device-mode');
+  if(device){
+    device.disabled=true;
+    $('#physics-device-status').textContent='Managed by the execution host';
+  }
+  const full=document.createElement('button');
+  full.type='button';full.textContent='Open camera';
+  full.onclick=()=>location.assign('/view#dashboard=1');
+  $('#pause').after(full);
+  function visible(){
+    if(world.hidden){frame.remove();return}
+    if(!frame.isConnected){
+      frame.src='/view#dashboard=1';
+      world.append(frame);
+    }
+  }
+  world.addEventListener('roomvisibility',visible);visible();
+}
 // A binary record survives arbitrary HTTP chunk boundaries and maps 1:1 to WS.
 function livePacket(data){
   const wire=new DataView(data),n=wire.getUint32(4);
@@ -1965,7 +1995,7 @@ async function watchOwner(){
     const start=performance.now();
     try{
       await nextState();
-      fit.refresh();refreshTextiles();
+      if(!s.executionView){fit.refresh();refreshTextiles();}
       refreshRig?.();
       refreshPhone();
       if(start-lastUI>(observing?1500:650)){
@@ -2191,7 +2221,7 @@ async function mount(){
     const check=()=>{
       if(checking)return;
       lastCheck=performance.now();
-      checking=api('/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
+      checking=api(hosted?'/host/progress':'/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
         if(!valid(fresh)){changed=true;return;}
         // This poll only reaches loopback. A drain requested during a
         // lengthy material transaction can use its next complete boundary.
@@ -2221,7 +2251,9 @@ async function mount(){
         }catch(e){output.stop();console.warn(e)}
         if(!independent||durableSnapshot)uploads.push(observe(view));
       }
-      if(!s.shutter&&!s.viewCapture){
+      // Pending cloth views cannot satisfy the execution host's eye or
+      // shutter contracts. Keep the observer path independent of sensors.
+      if(!hosted&&!s.shutter&&!s.viewCapture){
         if(now-lastPhone>=850)uploads.push(camera('phone',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
         if(now-lastEye>=1800)uploads.push(camera('eyes',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
       }
@@ -2466,6 +2498,7 @@ async function mount(){
   }
   function observe(demand,retained=null,diagnosticPose=null){
     if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
+    if((hosted||residentDisplay)&&snapshots.get(demand.id)?.busy)return;
     if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
     const revision=s.roomRevision,garment=renderedOutfit(s);
     const [w,h]=observerDimensions(demand.aspect);
@@ -2506,10 +2539,10 @@ async function mount(){
             ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
               inputSequence:demand.inputSequence,renderFrame,durableView,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
-        metrics.jpegs++;
+        metrics.jpegs++;pending.accepted=true;
         if(localDisplay)presentationReport('upload-accepted',{...trace,frameBytes:frame.size,httpStatus:receipt.status});
       }catch(e){if(localDisplay)presentationReport('upload-error',{...trace,error:presentationError(e)});if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
-      finally{pending.busy=false;resolve()}
+      finally{pending.busy=false;resolve(!!pending.accepted)}
     },'image/jpeg',.90));
     pending.promise=complete;
     return first??complete;
@@ -2575,13 +2608,17 @@ async function mount(){
           const {revision,demand}=await response.json();
           if(lastPose&&demand&&s.roomRevision===revision){
             delay=33;
-            const token=[demand.inputSequence,s.execution.frame,s.execution.durableView,s.execution.materialClock?.acceptedSteps].join('/');
+            const token=[demand.inputSequence,s.execution.frame,s.execution.durableView,lastPublication].join('/');
             if(sent.get(demand.id)!==token&&!snapshots.get(demand.id)?.busy){
               player.present(performance.now());
               renderer.shadowMap.needsUpdate=true;
-              observe(demand);finish.painted();
-              if(sent.size>=8)sent.clear();
-              sent.set(demand.id,token);
+              // A superseded control or failed upload must not suppress
+              // retries of the last pose throughout a lengthy solve.
+              if(await observe(demand)){
+                finish.painted();
+                if(sent.size>=8&&!sent.has(demand.id))sent.clear();
+                sent.set(demand.id,token);
+              }
             }
           }
         }catch(e){if(/^HTTP 40[39]/.test(e.message)){finish();return}}
@@ -2663,7 +2700,7 @@ async function mount(){
   }
   if(presentation){displaySolved();return}
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
-  const output=publisher({resident:!!hosted||!!localSession,localSession:hosted?null:localSession,report:presentationReport});
+  const output=publisher({resident:!!hosted||!!localSession,onDemand:hosted,localSession:hosted?null:localSession,report:presentationReport});
   const activeCameras=new Map();
   function camera(name,now,materialPending=false,materialSnapshot=null){
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
@@ -2709,9 +2746,21 @@ async function mount(){
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
+      const sensorUploads=[];
+      let displayDemand=d;
       if(hosted){
-        if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
-        if(changed||start-lastEye>1800)camera('eyes',start);
+        // A request may have arrived during a long solve. Only the local
+        // renderer checks demand. Never post geometry to a consumer.
+        try{
+          const current=await (await api('/host/camera',{signal:AbortSignal.timeout(1500)})).json();
+          if(current.revision===s.roomRevision){
+            s.execution.eyeDemand=current.eyeDemand;
+            displayDemand=current.demand;
+          }
+        }catch(e){console.warn(e)}
+        const need=captureDemand(s),now=performance.now();
+        if(shutter||need.phone&&(changed||now-lastPhone>=(active?240:850)))sensorUploads.push(camera('phone',now));
+        if(need.eyes&&(changed||now-lastEye>1800))sensorUploads.push(camera('eyes',now));
       }else await publishAcceptedFrames({
         observer:!independent&&d?()=>observe(d):null,
         phone:shutter||changed||start-lastPhone>=(active?240:850)?()=>camera('phone',start):null,
@@ -2721,12 +2770,13 @@ async function mount(){
       if(execution){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.
-        await Promise.all([sense(start),senseQuilt(),senseTextiles()]);
+        await Promise.all([sense(start),senseQuilt(),senseTextiles(),...sensorUploads]);
         s.execution.solvedAt=Date.now()/1000;
         await execution.complete(room,body,s);
         if(s.portraitDigest)try{
-          independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
-            true,room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
+          independent=output.publish(body,{...s,observer:displayDemand},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
+            true,room.textiles.shop,displayDemand?{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false}:null);
+          metrics.independent=independent;
         }catch(e){output.stop();console.warn(e)}
         if(!independent){
           // A viewer may have connected or moved during the solve. This

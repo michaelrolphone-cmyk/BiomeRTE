@@ -13,6 +13,7 @@ from benchmarks.execution_replay import enrolled, physical_seed, stage
 from execution_authority import ExecutionAuthority, Fenced
 from execution_director import Director
 from execution_gateway import ViewGateway
+from execution_service import discover
 import execution_host as host
 import execution_placement as placement
 import server
@@ -42,7 +43,7 @@ def advance(ch,timeout):
     raise TimeoutError('no new durable accepted interval')
 
 
-def qualify(d,candidate,timeout,emit=print):
+def qualify(d,candidate,timeout,emit=print,*,catalog=None):
     a = d.authority
     gateway = ViewGateway(a)
     previous = None
@@ -53,7 +54,7 @@ def qualify(d,candidate,timeout,emit=print):
             before = a.status()
             failure = channel = None
             try:
-                with d.run(target,timeout=timeout) as channel:
+                with d.run(target,timeout=timeout,physical_catalog=catalog if target else None) as channel:
                     gateway.bind(channel)
                     require(all(channel.loaded[k]==before[k] for k in channel.loaded),'wrong recovery point')
                     if previous:
@@ -68,6 +69,8 @@ def qualify(d,candidate,timeout,emit=print):
                             raise RuntimeError('late input admitted')
                     loaded_ms = (time.monotonic()-start)*1000
                     delta = advance(channel,timeout)
+                    if target and catalog:
+                        require(channel.call('status')['solver']['deviceIntervals']>0,'No CUDA interval')
                     if leg=='loss':
                         # Terminate only the dedicated, nonce-scoped auxiliary
                         # command. No drain or final sync. Guard reaps its tree.
@@ -97,8 +100,8 @@ def main():
     opts = parser.parse_args()
     settings = vast_compute.Settings(opts.data)
     errors = []
-    candidates = placement.available(settings,memory_bytes=4<<30,cpu=2,
-                  primary_reserve_gpu_bytes=2<<30,gpu_bytes=2<<30,errors=errors)
+    catalog = opts.data/'vast-compute'/'textile-session-runtime'
+    candidates = discover(settings,catalog,errors)
     require(candidates,'No suitable existing primary. '+str(errors))
     view,model = enrolled(opts.data)
     with stage() as (root,files,source), tempfile.TemporaryDirectory() as tmp, \
@@ -106,7 +109,7 @@ def main():
         origin = physical_seed(view,source,Path(tmp))
         a.seed(origin,clock=host.unpack(origin)['state']['clock'])
         d = Director(a,source,model=model,settings=settings,files=files,root=root)
-        qualify(d,candidates[0],opts.timeout)
+        qualify(d,candidates[0],opts.timeout,catalog=catalog)
 
 
 if __name__=='__main__':

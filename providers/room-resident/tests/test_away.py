@@ -87,3 +87,19 @@ class RoomAwayTests(unittest.TestCase):
         for packet in (self.packet(body=b'x'),self.packet('POST','/api/thread',b'x'*16385)):
             with self.assertRaises(ValueError):
                 away.unpack(packet,self.key,self.now)
+
+    def test_host_view_and_journal_keep_owner_auth_on_both_signed_relays(self):
+        for src in ('lan.py','mac-away-support/lan.py'):
+            spec=importlib.util.spec_from_file_location('candidate_lan',Path(__file__).resolve().parents[1]/src)
+            relay=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(relay)
+            with self.subTest(src=src),patch.object(away,'lan',relay):
+                for method,path,body,role in (
+                    ('GET','/view',b'','static'),('GET','/view/epoch',b'','owner'),
+                    ('GET','/api/execution',b'','owner'),('POST','/api/execution',b'{}','owner'),
+                    ('POST','/api/observer',b'{"executionEpoch":2}','owner')):
+                    self.assertEqual(away.unpack(self.packet(method,path,body),self.key,self.now),
+                                     (path,method,role,body))
+                for path in ('/host/status','/host/eye','/host/events','/host/checkpoint','/view/epoch?key=x'):
+                    with self.assertRaises(PermissionError):
+                        away.unpack(self.packet('GET',path),self.key,self.now)

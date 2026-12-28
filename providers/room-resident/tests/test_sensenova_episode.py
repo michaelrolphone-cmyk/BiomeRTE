@@ -117,7 +117,7 @@ class ActualOwnerEpisode(unittest.TestCase):
                 if row["status"] in android.TERMINAL:self.fail(row)
                 time.sleep(.01)
             self.fail("neutral native action did not reach "+status)
-        with patch("sensenova_android.remote.RemoteDecisionProvider",MockProvider):
+        with patch("sensenova_android.remote.RemoteDecisionProvider",MockProvider), patch("resident_sleep.asleep",return_value=False):
             for i,key in enumerate(ids):
                 body={"sessionId":"a"*32,"commandId":key}
                 if i==0:body["command"]="Find the green tile"

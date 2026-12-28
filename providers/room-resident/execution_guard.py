@@ -10,9 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
-import pwd
 import select
-import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +18,8 @@ import tempfile
 import time
 from xml.etree import ElementTree
 
+import execution_graphics as graphics
+from execution_graphics import worker_user
 import rental_cpu_sandbox as fence
 
 
@@ -51,14 +51,17 @@ def gpu():
 
 
 def runtime():
-    chrome = shutil.which('chromium') or shutil.which('google-chrome')
-    check(chrome, 'Chromium not installed on existing rental')
+    # Root's PATH, render-node access and libraries do not establish worker
+    # compatibility. Inspect the exact child identity with its isolated env.
+    report = graphics.inventory()
+    errors = graphics.blockers(report)
+    check(not errors, '; '.join(errors))
     check(hasattr(os, 'pidfd_open') and hasattr(signal, 'pidfd_send_signal'),
           'Exact process fence unavailable')
     device, free, usage = gpu()
-    browser = subprocess.check_output([chrome, '--version'], timeout=4, stderr=subprocess.DEVNULL)
-    device.update(browser=browser.decode().strip(), python=sys.version.split()[0])
-    return chrome, device, free, usage
+    device.update(browser=report['browser'], python=report['python'],
+                  renderer_args=graphics.CHROME_GPU_ARGS, worker=report['uid'])
+    return report['chrome'], device, free, usage
 
 
 def room_tree():
@@ -87,7 +90,9 @@ def graphics_pid(tree, device):
     for pid in tree:
         proc = Path('/proc') / str(pid)
         try:
-            if b'--type=gpu-process' not in (proc / 'cmdline').read_bytes().split(b'\0'):
+            args = (proc / 'cmdline').read_bytes().split(b'\0')
+            if b'--type=gpu-process' not in args or any(
+                    arg.split(b'=', 1)[0] in (b'--no-sandbox', b'--disable-gpu-sandbox') for arg in args):
                 continue
             if owns_fd(pid, {node}) and (fence.proc_state(pid) or {}).get('start') == tree[pid]['start']:
                 return pid
@@ -141,14 +146,6 @@ def listening(pid, port):
     addresses = {line.split()[9] for line in Path('/proc/self/net/tcp').read_text().splitlines()[1:]
                  if line.split()[1] == '0100007F:%04X' % port and line.split()[3] == '0A'}
     return bool(addresses) and owns_fd(pid, {'socket:[' + inode + ']' for inode in addresses})
-
-
-def worker_user():
-    if os.geteuid() != 0:
-        return {}
-    low = pwd.getpwnam('nobody')
-    check(low.pw_uid != 0 and low.pw_gid != 0, 'No unprivileged browser account')
-    return dict(user=low.pw_uid, group=low.pw_gid, extra_groups=[])
 
 
 def owns_fd(pid, expected):
@@ -244,23 +241,92 @@ def supervise(cfg, marker, cg, proc, generation, initial_free, before, events, s
                   flush=True)
 
 
+SOLVER_INSTALLATION = Path('/workspace/biome-rental-cpu-runtime')
+
+
+def stage_solver(cfg, root, bootstrap):
+    """Copy only pinned numerical code into this tree before dropping UID.
+
+    The installation and root-owned admission marker remain private. No code
+    from the staged host or catalog is imported by this SSH supervisor.
+    """
+    physical = json.loads(bootstrap).get('colocated_physical')
+    if physical is None:
+        return set()
+    import re
+    check(all(re.fullmatch('[a-f0-9]{64}', physical[key])
+              for key in ('bundle', 'binary', 'node', 'kernel')), 'Invalid numerical digests')
+    check(physical['lease'] == cfg['lease'] and physical['deadline'] == cfg['deadline']
+          and 0 < physical['memory_bytes'] < cfg['memory_bytes']
+          and 0 < physical['pids'] < cfg['pids'], 'Numerical allocation outside Room lease')
+    install = SOLVER_INSTALLATION
+    source = install/'textile'/physical['bundle']
+    dest = root/'solver'
+    dest.mkdir()
+    remaining = cfg['memory_bytes']
+
+    def copy(path, target, expected, executable=False):
+        nonlocal remaining
+        check(path == path.resolve() and path.is_relative_to(install)
+              and path.is_file() and not path.stat().st_mode & 0o022
+              and target == target.resolve() and target.is_relative_to(dest),
+              'Unsafe staged numerical source')
+        target.parent.mkdir(exist_ok=True, parents=True)
+        h = hashlib.sha256()
+        with path.open('rb') as src, target.open('xb') as dst:
+            for block in iter(lambda: src.read(1<<20), b''):
+                remaining -= len(block)
+                check(remaining >= 0, 'Numerical staging exceeds Room allocation')
+                h.update(block)
+                dst.write(block)
+        check(h.hexdigest() == expected, 'Staged numerical digest mismatch')
+        target.chmod(0o500 if executable else 0o400)
+
+    copy(source/'manifest.json', dest/'manifest.json', physical['bundle'])
+    manifest = json.loads((dest/'manifest.json').read_bytes())
+    spec = manifest['cuda']
+    check(spec['protocol'] == 'variational-v2' and physical['kernel'] == manifest['kernel']
+          and physical['node'] == manifest['node_sha256'] and spec['sha256'] == physical['binary']
+          and spec['gpu_uuid'] == cfg['device']['uuid']
+          and spec['driver_version'] == cfg['device']['driver']
+          and 0 < spec['vram_bytes'] < cfg['gpu_bytes']
+          and 0 < spec['reserve_bytes'] <= cfg['primary_reserve_gpu_bytes'],
+          'Solver release outside device reservation')
+    for name, expected in manifest['files'].items():
+        check(not Path(name).is_absolute() and '..' not in Path(name).parts,
+              'Invalid numerical bundle path')
+        copy(source/name, dest/name, expected)
+    node = dest/'node'
+    binary = dest/'gpu'/physical['binary']
+    copy(install/'node-v24.22.2-linux-x64'/'node', node, physical['node'], True)
+    copy(install/'gpu'/physical['binary'], binary, physical['binary'], True)
+    return {node, binary}
+
+
 def start(cfg, root, chrome, bootstrap):
     # No shell, owner environment, SSH descriptors or root browser. A hosted
     # browser must support its normal sandbox. Missing support fails closed.
+    binaries = stage_solver(cfg, root, bootstrap)
     user = worker_user()
     if user:
         # The SSH guard owns all code. Give the worker group read/traverse
         # access only, even when SSH or the parent directory imposed 0077.
         for path in (root, *root.rglob('*')):
             os.chown(path, -1, user['group'])
-            path.chmod(0o750 if path.is_dir() else 0o640)
+            path.chmod(0o750 if path.is_dir() or path in binaries else 0o640)
     home = root / 'home'
     home.mkdir(mode=0o700)
     if user:
         os.chown(home, user['user'], user['group'])
     env = dict(HOME=str(home), TMPDIR=str(home), XDG_RUNTIME_DIR=str(home),
                CHROME=chrome, OMP_NUM_THREADS='1',
-               PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8')
+               PATH=graphics.WORKER_PATH, LANG='C.UTF-8')
+    if 'device' in cfg:
+        # Bootstrap is a request. Bind trust to the independently observed
+        # supervisor identity and deadline, never values selected in the page.
+        env.update(ROOM_EXECUTION_LEASE=cfg['lease'], ROOM_EXECUTION_UUID=cfg['device']['uuid'],
+                   ROOM_EXECUTION_DRIVER=cfg['device']['driver'],
+                   ROOM_EXECUTION_DEADLINE=str(cfg['deadline']))
     # After setuid, /proc/self files can remain root-owned until exec.
     # Apply limits *after* the privilege drop and first exec, before any
     # staged code runs. The actual host inherits this same PID and stdin.
@@ -290,7 +356,8 @@ def run(cfg):
     marker = fence.marker_path(cfg['lease'])
     cg = fence.cgroup_root(False)
     generation = fence.epoch(marker)
-    chrome, device, free, _ = runtime()
+    chrome, device, free, usage = runtime()
+    check(usage == 0, 'GPU currently busy with primary workload')
     check(free >= cfg['gpu_bytes'] + cfg['primary_reserve_gpu_bytes'], 'Insufficient spare GPU RAM')
     admit(cfg, marker, cg)
     if cfg['mode'] == 'probe':
@@ -330,8 +397,16 @@ def run(cfg):
             os.replace(tmp, receipt)
         try:
             reason = 'Room worker retired'
+            # Upload and verification can outlive the idle window. Recheck
+            # outside the admission lock so primary preemption never waits
+            # on a driver query. No Room process is running yet.
+            info, free, usage = gpu()
+            check(all(device.get(k) == v for k, v in info.items()) and usage == 0 and
+                  free >= cfg['gpu_bytes'] + cfg['primary_reserve_gpu_bytes'],
+                  'Graphics allocation changed during staging')
             before, _, events = fence.portable_sample(cg, marker)
             check(not requested and generation == fence.epoch(marker)
+                  and time.time() < cfg['deadline']
                   and not (marker / 'preempt').exists(), 'Retired before launch')
             proc = start(cfg, root, chrome, line)
             supervise(cfg, marker, cg, proc, generation, free, before, events, lambda: requested)

@@ -114,7 +114,12 @@ class RemoteSenseNovaOwnerBoundary(unittest.TestCase):
             for role in ("phone","renderer"):
                 self.assertEqual(self.local_request(verb,route,role,body)[0],403)
         with patch("remote_sensenova.shadow_from_service",return_value={"executed":False}) as shadow:
-            self.assertEqual(self.call("/api/sensenova/shadow",body='{}')[0],200)
+            # Exercise both sides independent of the Boise test run time.
+            with patch("resident_sleep.asleep",return_value=True):
+                self.assertEqual(self.call("/api/sensenova/shadow",body='{}')[0],409)
+                shadow.assert_not_called()
+            with patch("resident_sleep.asleep",return_value=False):
+                self.assertEqual(self.call("/api/sensenova/shadow",body='{}')[0],200)
             shadow.assert_called_once()
         self.assertEqual(self.call("/api/sensenova/rented")[0],200)
         self.assertEqual(self.call("/api/sensenova/shadow",body='{}',Origin="https://foreign.invalid")[0],403)

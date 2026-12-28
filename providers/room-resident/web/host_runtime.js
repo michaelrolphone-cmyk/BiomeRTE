@@ -28,10 +28,20 @@ export function executionRuntime(api,renderer,metrics){
       const now=performance.now(),save=s.execution.save;
       const physical=save?await capturePhysical({room,body,state:s}):null;
       const captureMs=performance.now()-now;
-      const {updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields}=metrics;
-      await send('complete',{frame:s.execution.frame,actionId:s.actionId,revision:s.roomRevision,
+      const {updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields,eyes,phone,draws,jpegs,independent}=metrics;
+      const packet={frame:s.execution.frame,actionId:s.actionId,revision:s.roomRevision,
         clock:s.clock,materialClock:room.quiltPhysics.materialClock,device,
-        metrics:{updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields,captureMs},physical});
+        metrics:{updateMs,senseMs,bodyMs,materialMs,drawMs,encodedMs,physicsYields,captureMs,
+          eyes,phone,draws,jpegs,independent},physical};
+      const result=await send('complete',packet);
+      // Drain may arrive during the solve. The host has not committed
+      // this boundary yet. Capture this exact state before advancing.
+      if(!physical&&(await result.json()).capture){
+        const started=performance.now();
+        packet.physical=await capturePhysical({room,body,state:s});
+        packet.metrics.captureMs=performance.now()-started;
+        await send('complete',packet);
+      }
       boundary=s.execution.frame;
     },
     async failure(error){

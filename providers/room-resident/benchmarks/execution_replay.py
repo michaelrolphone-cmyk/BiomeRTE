@@ -23,16 +23,10 @@ import server
 import vast_compute
 from benchmarks.execution_trial import record
 from execution_authority import ExecutionAuthority
-from world import World
+from execution_service import discover
 
 ROOT = Path(__file__).resolve().parents[1]
-PHYSICAL = set('''x z yaw distance posture phoneHeld closetOpen outfit makeup lamp energy room
-roomRevision clock portrait silk lipRig hair objects ringLight hairSet faceChannels expression
-expressionStrength makeupStrokes makeupLayers outfitPatternVersion wardrobeFitScales quiltSurface
-textiles physicalEpoch physicalStop nativeBodyPose nativeBodyPosture jointAngles jointOffsets joints
-pose releasedObjects fabricHold platform heldObject heldObjects objectHolds grip directArticulation
-directExpression toolContact fabricOperation textileOperation'''.split())
-
+from execution_sources import PHYSICAL, physical_seed, stage
 
 def enrolled(data):
     client = http.client.HTTPConnection('127.0.0.1',18765,timeout=20)
@@ -56,37 +50,6 @@ def enrolled(data):
     raise RuntimeError('Enrolled pack differs')
 
 
-def physical_seed(view,source,tmp):
-    # A static comparison origin, never a replacement for a live handoff.
-    # Do not send model logs, credentials, conversation, media or app state.
-    w = World(tmp/'origin.sqlite',portrait=bool(view),silk=bool(view),
-              lip_rig=bool(view.get('lipRig')),native_contact=True)
-    try:
-        s = dict(w.s)
-        s.update({k:view[k] for k in PHYSICAL if k in view})
-        if view:
-            s['motionRig'] = view['portraitDigest']
-        return host.seed(s,view.get('portraitDigest'),source)
-    finally:
-        w.db.close()
-
-
-@contextlib.contextmanager
-def stage():
-    # Package only shipped sources and the exact prebuilt page. No node
-    # downloader or host-specific esbuild executable on the destination.
-    with tempfile.TemporaryDirectory(prefix='room-sources-') as tmp:
-        root = Path(tmp)
-        for path in [*ROOT.glob('*.py'),*ROOT.glob('*.cc'),ROOT/'movement.json',
-                     ROOT/'quinn-default.json',ROOT/'android/text_input.py',ROOT/'android/interaction_proof.py',*ROOT.glob('web/*.json'),ROOT/'web/host_view.html']:
-            dest = root/path.relative_to(ROOT)
-            dest.parent.mkdir(exist_ok=True,parents=True)
-            shutil.copyfile(path,dest)
-        (root/'host_bundle.html').write_bytes(server.owner_page())
-        files = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.is_file())
-        yield root,files,placement.source_digest(root,files)
-
-
 def scenarios(view):
     targets = performance.adjustments(view.get('outfit','rose'))
     return dict(idle=None,movement=dict(action='walk',target='vanity'),
@@ -95,13 +58,14 @@ def scenarios(view):
 
 
 def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
-           *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None):
+           *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None,physical_catalog=None):
     start = time.perf_counter()
     result = dict(architecture=arm,scene_sha256=host.digest(origin),source_sha256=source)
     with tempfile.TemporaryDirectory() as tmp, ExecutionAuthority(Path(tmp)/'mac.db') as a:
         a.seed(origin,clock=host.unpack(origin)['state']['clock'])
         move = director.Director(a,source,model=model,settings=settings,files=files,root=root)
-        with move.run(candidate,batch=arm=='batch',browser_command=browser) as channel:
+        with move.run(candidate,batch=arm=='batch',browser_command=browser,
+                      physical_catalog=physical_catalog if candidate else None,timeout=600) as channel:
             result['startup_ms'] = host.elapsed_ms(start)
             def submit():
                 channel.submit('qualification',dict(decision=decision,actor='resident'),'qualification',1)
@@ -109,7 +73,7 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
                           flow=submit if decision else None,endpoint=channel.endpoint,primary=primary,
                           present=present,first_timeout=max(45,seconds)))
             status = channel.call('status')
-            result.update(batch=status['batch'],transfers=channel.transfers,renderer=status['device'],
+            result.update(solver=status.get('solver'),batch=status['batch'],transfers=channel.transfers,renderer=status['device'],
                           last_metrics=status['metrics'],last_sequence=status['sequence'],
                           handoff=False,material_clock=status['materialClock'],busy=status['busy'])
             result['time_to_first_ms'] = (result['startup_ms']+result['first_frame_ms']
@@ -124,7 +88,8 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
                 channel.done.set()
                 result.update(ready=False,limitation=str(error))
                 return result
-            result.update(handoff=True,handoff_clock=status['clock'],batch=status['batch'])
+            result.update(checkpoint_bytes=sum(t['bytes'] for t in channel.transfers),
+                          solver=status.get('solver'),handoff=True,handoff_clock=status['clock'],batch=status['batch'])
             snap = host.unpack(a.restore(channel.host_id,channel.epoch)['snapshot'])
             s = snap['state']
             result['position_digest'] = host.digest(host.pack([s[k] for k in ('x','z','yaw','distance')]))
@@ -136,6 +101,8 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
                 command = a.command('qualification')
                 result['command'] = (command.get('receipt') or {}).get('status') if command else None
                 result['action_outcomes'] = sum(e['kind']=='outcome' for e in channel.events)
+            if arm=='remote' and not (status.get('solver') or {}).get('deviceIntervals'):
+                result.update(ready=False,limitation='No measured CUDA interval')
             if arm=='batch' and not status['batch'].get('remote'):
                 result.update(ready=False,limitation='No verified remote batch. Local fallback excluded.')
     return result
@@ -159,8 +126,8 @@ def main():
     with stage() as (root,files,source), tempfile.TemporaryDirectory() as tmp:
         origin = physical_seed(view,source,Path(tmp))
         errors = []
-        candidates = placement.available(settings,memory_bytes=4<<30,cpu=2,
-                        primary_reserve_gpu_bytes=2<<30,gpu_bytes=2<<30,errors=errors) if 'remote' in opts.arms else []
+        catalog = opts.data/'vast-compute'/'textile-session-runtime'
+        candidates = discover(settings,catalog,errors) if 'remote' in opts.arms else []
         print(json.dumps(dict(source=source,origin=host.digest(origin),quilt=(view.get('quiltSurface') or {}).get('seq'),
                          preview=opts.preview,outfit=view.get('outfit'),eligible=len(candidates),errors=errors)),flush=True)
         for name in opts.workloads:
@@ -180,13 +147,13 @@ def main():
                 try:
                     row = replay(view,model,settings,source,files,root,origin,scenarios(view)[name],
                                  arm,opts.seconds,candidate=candidates[0] if arm=='remote' else None,
-                                 drain_timeout=opts.drain_timeout,progress=report if opts.progress else None)
+                                 physical_catalog=catalog,drain_timeout=opts.drain_timeout,progress=report if opts.progress else None)
                 except Exception as exc:
                     row = dict(error=type(exc).__name__,reason=str(exc)[:220],ready=False)
                 if opts.compact:
                     row = {k:v for k,v in row.items() if k in ('error','reason','ready','renderer','time_to_first_ms',
                            'wall_s','handoff','startup_ms','accepted_steps','attempted_steps','accepted_fps','accepted_sim_s_per_wall_min',
-                           'input_ms','command','action_outcomes','material_accepted','stream_mbps','distinct_payloads',
+                           'input_ms','solver','checkpoint_bytes','command','action_outcomes','material_accepted','stream_mbps','distinct_payloads',
                            'sensory_ms','last_metrics','limitation','frame_encode_ms','status_rtt_ms')}
                 print(json.dumps(dict(arm=arm,workload=name,result=row),allow_nan=False),flush=True)
 

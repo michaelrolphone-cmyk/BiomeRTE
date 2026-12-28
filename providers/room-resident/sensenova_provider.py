@@ -2,6 +2,7 @@
 from copy import deepcopy
 import base64
 import hashlib
+import inference_observations
 import json
 import math
 from pathlib import Path
@@ -51,6 +52,7 @@ def action_candidates(observation):
     return candidates
 
 def _image(value):
+    if isinstance(value,inference_observations.PinnedImage):return inference_observations.ImageAsset(value)
     if isinstance(value,(bytes,bytearray)):
         fmt="png" if bytes(value).startswith(b"\x89PNG\r\n\x1a\n") else "jpeg" if bytes(value).startswith(b"\xff\xd8") else None
         if fmt is None:raise ValueError("Expected an observed PNG or JPEG image")
@@ -88,7 +90,8 @@ def build_request(observation,question,kind="choice",images=None):
         if value is None:continue
         if name=="android" and (ui.get("sensitive") or ui.get("blocked")):continue
         asset=_image(value)
-        key="view_"+hashlib.sha256((str(name)+asset["data_base64"]).encode()).hexdigest()[:24]
+        identity=asset["observation"] if isinstance(asset,inference_observations.ImageAsset) else asset["data_base64"]
+        key="view_"+hashlib.sha256((str(name)+identity).encode()).hexdigest()[:24]
         assets[key]=asset;views[name]=key
     if views:state["observedViews"]=views
     candidates={}
@@ -175,14 +178,14 @@ def capture_shadow_snapshot(service,now=None):
         else:
             android_view["status"]="matching cached observation"
             images["android"]=screen
-        eye=getattr(service,"eye",None);eye_revision=getattr(service,"eye_revision",None)
-        room_view=metadata(getattr(service,"eye_at",None),cachedRevision=eye_revision,currentRevision=world.s.get("roomRevision"))
+        eye,eye_revision,stamp,material=inference_observations.eye(service,now)
+        room_view=metadata(stamp,cachedRevision=eye_revision,currentRevision=world.s.get("roomRevision"))
         if not eye:room_view["status"]="no cached image"
         elif eye_revision is None or eye_revision!=world.s.get("roomRevision"):room_view["status"]="cached revision mismatch"
         else:
             room_view["status"]="matching cached room revision"
             room_view["meaning"]="A historical image may differ from current body motion despite the matching room revision."
-            room_view["materialState"]=getattr(service,"eye_material",None)
+            room_view["materialState"]=material
             images["room"]=eye
         observed["shadowViews"]={"room":room_view,"android":android_view}
         return observed,images
@@ -205,12 +208,15 @@ class LocalDecisionProvider:
         self.endpoint=endpoint.rstrip("/")
     def predict(self,payload):
         if not self.enabled:raise RuntimeError("SenseNova local decision provider is disabled")
+        payload,_,images=inference_observations.prepare(payload)
         raw=_encoded(payload).encode()
         if self.mode=="http":
             headers={"Content-Type":"application/json"}
             if payload.get("assets"):headers["SenseNova-Danger-Zone-Images"]="true"
             request=Request(self.endpoint+"/v1/decisions",data=raw,headers=headers,method="POST")
-            with build_opener(ProxyHandler({}),_NoRedirect()).open(request,timeout=self.timeout) as reply:return json.load(reply)
+            with build_opener(ProxyHandler({}),_NoRedirect()).open(request,timeout=self.timeout) as reply:result=json.load(reply)
+            inference_observations.verify(images)
+            return result
         if self.mode!="cli":raise ValueError("Unsupported local decision transport")
         import os
         binary=self.root/"source/build/metal/bin/sensenova-decision-infer"
@@ -218,6 +224,7 @@ class LocalDecisionProvider:
         if not all(x.is_file() for x in (binary,model,vision)):raise RuntimeError("SenseNova installation incomplete")
         env=dict(os.environ,SENSENOVA_DECISION_MAX_CTX=str(self.context))
         result=subprocess.run([str(binary),str(model),str(vision)],input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,timeout=self.timeout,check=True)
+        inference_observations.verify(images)
         return json.loads(result.stdout)
 
 def assess(provider,observation,question,kind="choice",images=None):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 from execution_authority import ExecutionAuthority, Fenced
 from execution_director import Channel, local
 import execution_host as host
-from execution_observations import read_eye, ObservationUnavailable
+from execution_observations import observe, read_eye, read_events, ObservationUnavailable
 
 
 class HostTest(unittest.TestCase):
@@ -135,6 +135,19 @@ class HostTest(unittest.TestCase):
             header,payload,counts = read(name)
             self.assertEqual((payload,counts['route']),(jpeg,route))
             self.assertEqual(counts['externalBytes']==0,route=='local')
+            latest=observe(grant,dict(host=name),lambda *args: True,lambda h,e:self.ch.current())
+            self.assertEqual(latest[:2],(header,payload))
+            self.assertEqual(latest[2]['route'],route)
+        self.r.eye_until = 0
+        self.assertFalse(self.r.eye_demand())
+        with self.assertRaises(ObservationUnavailable):
+            observe(grant,dict(host='test'),lambda *args: True,lambda h,e:self.ch.current(),after=1)
+        self.r.eye_until = 0
+        self.assertTrue(self.r.eye_demand())
+        self.r.sensors['eye']['bodyClock']+=1
+        with self.assertRaises(ObservationUnavailable):
+            read('test')
+        self.r.sensors['eye']['bodyClock']-=1
         for bad in (dict(stateHash='bad'),dict(epoch=2),dict(minSequence=2),dict(notBefore=at+1)):
             with self.assertRaises(ObservationUnavailable):
                 read('mac',dict(req,**bad))
@@ -144,6 +157,70 @@ class HostTest(unittest.TestCase):
         self.a.release('test',1)
         with self.assertRaises(ObservationUnavailable):
             read('test')
+
+    def test_registered_consumers_are_fenced_and_camera_activation_is_local(self):
+        grant = self.ch.observation_grant()
+        self.assertFalse(self.r.eye_demand())
+        allow = lambda stream,consumer,query: consumer['id']=='agent'
+        current = lambda h,e: (h,e)==('test',1) and self.ch.current()
+        with self.assertRaises(PermissionError):
+            observe(grant,dict(id='invalid',host='test'),allow,current)
+        self.assertFalse(self.r.eye_demand())
+        self.r.event('message',text='visible')
+        self.r.event('outcome',actionId='a',durable=False)
+        for name,route in [('test','local'),('mac','network')]:
+            args = grant,dict(id='agent',host=name),allow,current
+            rows,counts = read_events(*args)
+            self.assertEqual([r['sequence'] for r in rows],[1,2])
+            self.assertFalse(rows[-1]['durable'])
+            self.assertEqual(counts['route'],route)
+            self.assertEqual(counts['externalBytes']==0,route=='local')
+            self.assertEqual(read_events(*args,after=2)[0],[])
+            with self.assertRaises(ObservationUnavailable):
+                read_events(*args,after=3)
+        self.assertFalse(self.r.eye_demand())
+        for _ in range(256):
+            self.r.event('message',text='roll')
+        with self.assertRaises(ObservationUnavailable):
+            read_events(*args)
+        self.assertEqual(len(read_events(*args,after=2)[0]),256)
+        self.a.release('test',1)
+        with self.assertRaises(ObservationUnavailable):
+            read_events(*args,after=258)
+
+    def test_camera_progress_keeps_identity_without_resending_material(self):
+        state = self.r.sample(True)
+        self.r.current.update(quiltSurface=dict(seq=7,dynamics='oversize'),
+                              textiles=dict(epoch='initial',seq=8,pieces=['mesh']))
+        camera = self.r.viewer('a'*32)
+        camera.observe(dict(lens='room',zoom=1,yaw=0,pitch=0,aspect=1))
+        camera.input_sequence = 1
+        other = self.r.viewer('b'*32)
+        other.observe(dict(lens='follow',zoom=1,yaw=0,pitch=0,aspect=1))
+        other.input_sequence = 2
+        def request(path):
+            c = http.client.HTTPConnection('127.0.0.1',self.r.port,timeout=5)
+            try:
+                c.request('GET',path,headers={'Authorization':'Bearer '+self.r.keys['renderer']})
+                response=c.getresponse()
+                self.assertEqual(response.status,200)
+                return json.loads(response.read())
+            finally:
+                c.close()
+        self.assertEqual([request('/host/camera')['demand']['inputSequence'] for _ in range(4)],[1,2,1,2])
+        self.assertFalse(request('/host/camera')['eyeDemand'])
+        self.ch.call('measurements')
+        self.assertTrue(request('/host/camera')['eyeDemand'])
+        self.r.draining=True
+        progress=request('/host/progress')
+        self.assertTrue(progress['execution']['save'])
+        self.assertEqual(progress['execution']['frame'],state['execution']['frame'])
+        self.assertEqual(progress['quiltSurface'],dict(seq=7))
+        self.assertEqual(progress['textiles'],dict(epoch='initial',seq=8))
+        for key in ('roomRevision','physicalEpoch','actionId','portraitDigest','silk','outfit',
+                    'wardrobeFitScales','objects','physicalElapsed'):
+            self.assertEqual(progress.get(key),state.get(key))
+        self.assertTrue(self.r.busy)
 
     def test_delayed_solve_separates_body_clock_from_sensor_age(self):
         w = self.r.world

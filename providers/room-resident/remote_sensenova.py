@@ -3,6 +3,7 @@ import tempfile
 import argparse,contextlib,fcntl,hashlib,io,json,os,shlex,signal,subprocess,tarfile,time,uuid
 from pathlib import Path
 import vast_compute as vast
+import inference_observations
 import vast_watchdog as watchdog
 from mflux_jobs import atomic_json,check_id
 import sensenova_repair as repair
@@ -1052,8 +1053,11 @@ class RemoteDecisionProvider:
         ssh=local_ssh(state["connection"],settings)
         # The payload enters curl on stdin and never appears in a command line,
         # environment, remote file or public HTTP route.
-        data=json.dumps(payload,ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()
         rid=uuid.uuid4().hex;did=self.decision_trace_id
+        target=(self.path/"vast-lease.json",lease,state["connection"])
+        payload,pins,images=inference_observations.prepare(payload,target)
+        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' -H 'X-Biome-SenseNova-Request-ID: "+rid+"' -H 'X-Biome-SenseNova-Decision-ID: "+did+"' --data-binary @- http://127.0.0.1:18777/v1/decisions"
+        cmd,data=inference_observations.transport(cmd,payload,pins)
         directory=self.path/"inference-receipts"
         row=dict(schema=1,stage="controller-transport",status="submitted",sessionId=self.id,
             instanceId=lease.get("id"),attempt=state.get("currentAttempt"),
@@ -1061,10 +1065,11 @@ class RemoteDecisionProvider:
             model=dict(modelRevision=state.get("modelRevision",MODEL_REV),runtimeRevision=state.get("runtimeRevision",RUNTIME_REV),
                 quantization="Q8_0",projector="F16",contextLimit=state.get("contextTokens")))
         persist_receipt(directory,row)
-        cmd="curl -fsS -H 'Content-Type: application/json' -H 'SenseNova-Danger-Zone-Images: true' -H 'TypeSafe-Danger-Zone-Images: true' -H 'X-Biome-SenseNova-Request-ID: "+rid+"' -H 'X-Biome-SenseNova-Decision-ID: "+did+"' --data-binary @- http://127.0.0.1:18777/v1/decisions"
         start=time.monotonic()
         try:
+            inference_observations.verify(images)
             result=json.loads(send(ssh,cmd,data,timeout=max(1,lease["deadline"]-time.time())))
+            inference_observations.verify(images)
             result.setdefault("transportMetrics",{}).update(wallSeconds=time.monotonic()-start,
                 requestId=rid,decisionTraceId=did)
             if "answers" not in result:raise ValueError("Unexpected SenseNova structured result")
