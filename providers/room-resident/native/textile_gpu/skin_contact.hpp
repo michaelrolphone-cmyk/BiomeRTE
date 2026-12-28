@@ -1,0 +1,108 @@
+// Cross-owner CCD for an immutable, moving triangle surface. The exact
+// original ordered hierarchy is supplied by the owning contact topology.
+// Neither skin vertex translates in response to cloth, nor does this
+// create a surrogate capsule, occupancy raster or visual-only collider.
+struct SkinContactScene {
+ ContactScene cloth,skin;
+ const U* faceOffset; const U* incidentFaces; const U* authoredFaces; U faceCount;
+ bool signedSurface,positive;
+ U* ranks; KinematicStats* result;
+};
+HD static Vec at(const ContactScene& c,U i,double t){return c.prev[i]+(c.p[i]-c.prev[i])*t;}
+HD static Vec skinNormal(SkinContactScene s,const U* ids,U count,double time){
+ Vec sum{};
+ if(count==3)return unit((at(s.skin,ids[1],time)-at(s.skin,ids[0],time)).cross(at(s.skin,ids[2],time)-at(s.skin,ids[0],time)));
+ // Ordered incident list must follow the authored triangle list.
+ for(U k=s.faceOffset[ids[0]];k<s.faceOffset[ids[0]+1];k++){
+   const U* face=s.authoredFaces+3*s.incidentFaces[k];
+   bool includes=true;
+   for(U j=1;j<count;j++)if(ids[j]!=face[0]&&ids[j]!=face[1]&&ids[j]!=face[2])includes=false;
+   if(includes)sum+=unit((at(s.skin,face[1],time)-at(s.skin,face[0],time)).cross(at(s.skin,face[2],time)-at(s.skin,face[0],time)));
+ }
+ return unit(sum);
+}
+// Identical oriented winding number to posedSkinWinding. Use only for a
+// signed surface whose authored orientation is explicitly qualified.
+HD static bool insideSkin(SkinContactScene s,Vec point,double time){
+ double sum=0;
+ for(U f=0;f<s.faceCount;f++){
+   const U* face=s.authoredFaces+3*f;
+   Vec a=at(s.skin,face[0],time)-point,b=at(s.skin,face[1],time)-point,c=at(s.skin,face[2],time)-point;
+   double A=sqrt(a.sq()),B=sqrt(b.sq()),C=sqrt(c.sq());
+   if(!A||!B||!C)continue;
+   sum+=2*atan2(a.dot(b.cross(c)),A*B*C+a.dot(b)*C+b.dot(c)*A+c.dot(a)*B);
+ }
+ return sum/(4*3.14159265358979323846)>.5;
+}
+HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,const Vec* old,const Vec* travel,Vec& normal,double* w,double& toi){
+ if(!s.signedSurface)return swept(old,travel,split,0,0,s.cloth.radius,normal,w,toi,int(bodyFirst?!s.positive:s.positive));
+ constexpr double tol=1e-8;double t=0;
+ for(U iteration=0;;iteration++){
+   Vec now[4];for(U i=0;i<4;i++)now[i]=old[i]+travel[i]*t;
+   normal=split==1?closestFace(now,w):closestEdges(now,w);
+   double gap=sqrt(normal.sq()),side=bodyFirst?-1:1;
+   const U* body=ids+(bodyFirst?0:split);U count=bodyFirst?split:4-split;
+   if(gap>1e-12)normal=normal*(1/gap);
+   else {
+     Vec outward=skinNormal(s,body,count,t);
+     if(!outward.sq())return false;
+     normal=outward*side;
+   }
+   if(gap<=s.cloth.radius+tol){
+     Vec outward=skinNormal(s,body,count,t);
+     if(outward.sq()&&normal.dot(outward)*side<0){
+       Vec cloth{};for(U i=0;i<4;i++)if((i<split)!=bodyFirst)cloth+=now[i]*fabs(w[i]);
+       if(insideSkin(s,cloth,t))normal=outward*side;
+     }
+     toi=t;return true;
+   }
+   double rate=closingRate(normal,travel,split);
+   if(rate<=0||gap-s.cloth.radius>(1-t)*rate)return false;
+   if(iteration>=47){toi=-1;return true;}
+   t+=(gap-s.cloth.radius)/rate;
+ }
+}
+HD static void crossSkinPair(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){
+ Vec p[4],old[4],travel[4],normal{};double inv[4]={},w[4],toi=0;
+ for(U i=0;i<4;i++){
+   bool skin=(i<split)==bodyFirst;const ContactScene& c=skin?s.skin:s.cloth;
+   p[i]=c.p[ids[i]];old[i]=c.prev[ids[i]];travel[i]=p[i]-old[i];if(!skin)inv[i]=c.inv[ids[i]];
+ }
+ if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi))return;
+ if(toi<0)report.uncertain++;
+ Vec d{},q{};double effective=0,target=s.cloth.radius;
+ for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
+ if(toi==0&&s.signedSurface){double initial=normal.dot(d)-normal.dot(q);if(initial>=0&&initial<target)target=initial;}
+ double depth=target-normal.dot(d);if(depth<=0||!effective)return;
+ q+=normal*(-normal.dot(q));double slide=sqrt(q.sq()),ms=sqrt(s.cloth.muS*s.cloth.muS),mk=sqrt(s.cloth.muK*s.cloth.muK);
+ d=normal*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
+ double work=0,dt=s.cloth.dt;
+ for(U i=0;i<4;i++)if((i<split)==bodyFirst)work-=w[i]*d.dot(travel[i])/(effective*dt*dt);
+ report.signedWorkJ+=work;report.workBoundJ+=maxd(0,work);
+ for(U i=0;i<4;i++)if(inv[i]&&w[i]){
+   s.cloth.p[ids[i]]+=d*(inv[i]*w[i]/effective);
+   if(toi>=0&&s.ranks[ids[i]]==UINT32_MAX)s.ranks[ids[i]]=s.result->sequence++;
+ }
+ if(toi<0)return;
+ if(split==1)report.vertexFace++;else report.edgeEdge++;
+ report.maxCorrectionM=maxd(report.maxCorrectionM,depth);report.normalImpulseNs+=depth/(effective*dt);
+}
+HD static void skinScan(SkinContactScene s,const ContactNode* nodes,const Bounds* bounds,U count,Bounds box,U a,U b,bool edge,bool bodyFirst,ContactStats& report){
+ for(U i=0;i<count;){
+   ContactNode node=nodes[i];
+   if(overlap(box,bounds[i])){
+     if(!node.leaf){i++;continue;}
+     U ids[4];if(edge){ids[0]=a;ids[1]=b;ids[2]=node.ids[0];ids[3]=node.ids[1];}
+     else{ids[0]=a;ids[1]=node.ids[0];ids[2]=node.ids[1];ids[3]=node.ids[2];}
+     crossSkinPair(s,ids,edge?2:1,bodyFirst,report);
+   }
+   i=node.next;
+ }
+}
+HD static void orderedSkin(SkinContactScene s){
+ ContactStats report{};auto a=s.cloth,b=s.skin;
+ for(U i=0;i<a.n;i++)skinScan(s,b.triTree,b.triangles,b.triNodes,a.points[i],i,0,false,false,report);
+ for(U i=0;i<a.edges;i++){EdgeIds e=a.edge[i];skinScan(s,b.edgeTree,b.edgeBounds,b.edgeNodes,joinBounds(a.points[e.a],a.points[e.b]),e.a,e.b,true,false,report);}
+ for(U i=0;i<b.n;i++)skinScan(s,a.triTree,a.triangles,a.triNodes,b.points[i],i,0,false,true,report);
+ s.result->force+=report.normalImpulseNs/a.dt;s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
+}

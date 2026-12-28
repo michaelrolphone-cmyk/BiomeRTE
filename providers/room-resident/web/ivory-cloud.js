@@ -9,7 +9,7 @@ import {cloudShorts} from './cloud-shorts-pattern.js';
 import {assemblePattern} from './sewn-pattern.js';
 import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
-import {posedBodySurface} from './textile_kinematic_surface.js';
+import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
 import {constraints,stepCloth,acceptedMaterialSubsteps} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_contact.js';
 import {shellEnergy} from './textile_shell.js';
@@ -261,29 +261,7 @@ export function displayPattern(article){
   return {draw,restore,dispose(){restore();geo.dispose();mat.dispose();}};
 }
 
-function collisionStep(skin){
-  let last,revision;
-  const start=skin.prev,end=skin.p;
-  const stationary=start.every((p,i)=>p.equals(end[i]));
-  return (meshes,dt,from,to)=>{
-    if(!last||last.from!==from||last.to!==to){
-      const interpolate=t=>t===0?start:t===1?end:end.map((q,i)=>new Vector3().lerpVectors(start[i],q,t));
-      // The complete interval has precisely the posed surface's sweep.
-      // Reuse its prepared topology for both articles and for stationary
-      // retries. Moving subintervals still get independent endpoints.
-      revision=stationary||from===0&&to===1?skin:
-        {...skin,p:interpolate(to),prev:interpolate(from),sweepRevision:{}};
-      last={from,to};
-    }
-    let workBoundJ=0;
-    for(const m of meshes){
-      const result=kinematicSurfaceContacts([m],constraints,revision,dt);
-      m.contactEstimate.forceN+=result.normalImpulseNs/dt;
-      workBoundJ+=result.workBoundJ;
-    }
-    return workBoundJ;
-  };
-}
+function collisionStep(skin){return kinematicSurfaceProjector(skin,constraints);}
 export function physicalReadings(meshes){
   return meshes.map(m=>{
     const s=constraints(m),energy=shellEnergy(s,m.stepSeconds??1/45);

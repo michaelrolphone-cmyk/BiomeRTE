@@ -212,7 +212,7 @@ export async function variationalDevice(env=process.env){
      if(!Object.is(s.tris[i].q[j],last.history[3*i+j]))return false;
    return true;
  }
- function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[]){
+ function solve(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null){
    const s=constraints(m);
    const unsupported=point=>point.samples
      ?point.samples.some(row=>new Set(row.f).size!==3)
@@ -236,7 +236,6 @@ export async function variationalDevice(env=process.env){
        else stats.rollbacks++;
        pending=null;
      }
-     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules);
      if(!sameTopology(s)){
        const order=exportContactOrder(m);
        // Establish the traversal at its normal CPU point on a new chart.
@@ -252,13 +251,33 @@ export async function variationalDevice(env=process.env){
      }else if(!identical(s,active.last)){
        send(encodeDeviceCheckpoint(m,m.stepSeconds??dt));stats.checkpointRebases++;
      }
+     if(skin){
+       const prior=active.skin;
+       let mode=0;
+       // Newly interpolated body subintervals get their exact CPU BVH
+       // ordering. Reuse the native chart if the actual permutation of
+       // the same authored faces/edges matches, not just its dimensions.
+       const sameOrder=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+       const sameTopology=prior&&prior.body.faces===skin.body.faces&&
+         prior.body.p.length===skin.body.p.length&&
+         sameOrder(prior.order.triangles,skin.order.triangles)&&sameOrder(prior.order.edges,skin.order.edges);
+       if(prior?.identity===skin.identity||sameTopology){
+         mode=1;
+         if(prior.body===skin.body&&skin.body.fixedSweptGeometry&&skin.revision&&prior.revision===skin.revision)mode=2;
+       }
+       skin={...skin,mode};active.skin=skin;
+       stats.skinTopologyUploads=(stats.skinTopologyUploads??0)+ +(mode===0);
+       stats.skinNumericUpdates=(stats.skinNumericUpdates??0)+ +(mode===1);
+       stats.skinResidentReuses=(stats.skinResidentReuses??0)+ +(mode===2);
+     }
+     const input=intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin);
      stats.attempts++;
      send(input);
      const header=receive(64),id=readDeviceReply(header,0,{state:false}).result;
      if(id.n!==n||id.f!==f||id.device!==device||id.accepted>passes||id.tries<id.accepted)
        throw Error('Invalid interval receipt');
      const groups=[...new Set(capsules.map(c=>c.id))];
-     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length?3+n*groups.length:0)));
+     const data=receive(24*(2*n+f)+8*(1+n+links.length+n*boxes.length+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)));
      const {result:r}=readDeviceReply(Buffer.concat([header,data]));
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
@@ -293,7 +312,16 @@ export async function variationalDevice(env=process.env){
        });
        capsuleContact={force,work,signedWork,contacts};
      }
-     pending={...r,dt,boxes:boxForces,capsuleContact,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
+     let skinContact;
+     if(skin){
+       let at=extra+8*(values.length+n*boxes.length+3+n*groups.length);
+       const take=()=>{const v=data.readDoubleLE(at);at+=8;return v;};
+       const force=take(),work=take(),signedWork=take(),nodes=[];
+       if(![force,work,signedWork].every(Number.isFinite)||force<0||work<0)throw Error('Invalid signed skin work receipt');
+       for(let i=0;i<n;i++){const rank=take();if(!Number.isSafeInteger(rank)||rank< -1||rank>=n)throw Error('Invalid skin touch order');if(rank>=0)nodes.push([i,rank]);}
+       nodes.sort((a,b)=>a[1]-b[1]);skinContact={id:skin.body.id,force,work,signedWork,nodes:nodes.map(r=>r[0])};
+     }
+     pending={...r,dt,boxes:boxForces,capsuleContact,skinContact,lambdas:values.slice(1,1+links.length),floor:values.slice(1+links.length)};
      return pending;
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}

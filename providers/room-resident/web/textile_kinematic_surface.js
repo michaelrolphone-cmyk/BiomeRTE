@@ -2,7 +2,7 @@
 // existing continuous shell contact kernel.  Spatial admission clips only
 // the exact swept broad-phase bounds; no material sample is hidden.
 import {Box3,Vector3} from 'three';
-import {kinematicTriangleQuery} from './textile_contact.js';
+import {kinematicTriangleQuery,kinematicSurfaceContacts,exportContactOrder,contactOrderIdentity} from './textile_contact.js';
 const unit=.0024,V=(...x)=>new Vector3(...x);
 
 export function posedBodySurface(sim,meshes,material,prior=null,previousSurface=null){
@@ -131,4 +131,62 @@ export function posedSkinWinding(body,q,t=1){
    sum+=2*Math.atan2(numerator,denominator);
  }
  return sum/(4*Math.PI);
+}
+
+// Declarative equivalent of the native moving surface callback. Only
+// callbacks constructed here have an exact device representation.
+const deviceProjectors=new WeakMap(),signedSkin=new WeakSet(),preparedOrders=new WeakMap();
+export function bindOrientedClosedSkin(body){
+ // The orientation and closure are the caller's physical evidence,
+ // not inferred from an arbitrary callback or single surface normal.
+ // Verify closed consistently oriented authored boundary.
+ const edges=new Map();
+ for(const face of body.faces)for(let j=0;j<3;j++){
+   const a=face[j],b=face[(j+1)%3],key=a<b?a+','+b:b+','+a;
+   const row=edges.get(key)??[0,0];row[a<b?0:1]++;edges.set(key,row);
+ }
+ if([...edges.values()].some(([a,b])=>a!==1||b!==1))throw Error('Signed skin is not a consistently oriented closed surface');
+ const volume=body.faces.reduce((v,[a,b,c])=>v+body.p[a].dot(V().crossVectors(body.p[b],body.p[c])),0);
+ if(!(volume>0))throw Error('Signed skin has no measured outward orientation');
+ bindExteriorContact(body,(_,n)=>n,(q,t)=>posedSkinWinding(body,q,t)>.5);
+ signedSkin.add(body);return body;
+}
+export function kinematicSurfaceProjector(skin,constraints){
+ let last,revision;
+ const start=skin.prev,end=skin.p;
+ const stationary=start.every((p,i)=>p.equals(end[i]));
+ function at(from,to){
+   if(!last||last.from!==from||last.to!==to){
+     const interpolate=t=>t===0?start:t===1?end:end.map((q,i)=>new Vector3().lerpVectors(start[i],q,t));
+     revision=stationary||from===0&&to===1?skin:
+       {...skin,p:interpolate(to),prev:interpolate(from),sweepRevision:{}};
+     // Existing arbitrary callbacks retain their CPU semantics. A
+     // declaratively signed body gets the exact subinterval winding.
+     if(revision!==skin&&signedSkin.has(skin))bindOrientedClosedSkin(revision);
+     last={from,to};
+   }
+   return revision;
+ }
+ const project=(meshes,dt,from,to)=>{
+   const body=at(from,to);let workBoundJ=0;
+   for(const m of meshes){
+     const result=kinematicSurfaceContacts([m],constraints,body,dt);
+     m.contactEstimate.forceN+=result.normalImpulseNs/dt;workBoundJ+=result.workBoundJ;
+   }
+   return workBoundJ;
+ };
+ deviceProjectors.set(project,at);return project;
+}
+export function deviceSurfaceFor(project,from,to,m,every){
+ const at=deviceProjectors.get(project);if(!at)return null;
+ const body=at(from,to);
+ if(!body.faces.length||!body.kinematicSurface||
+   (body.exteriorContactNormal||body.insideContactPoint)&&!signedSkin.has(body))return null;
+ kinematicTriangleQuery(body);
+ const identity=contactOrderIdentity(body);
+ let entry=preparedOrders.get(body);
+ if(!entry||entry.identity!==identity){entry={identity,order:exportContactOrder(body)};preparedOrders.set(body,entry);}
+ const {order}=entry;
+ if(!identity||!order?.triangles||!order.edges)return null;
+ return {body,order,identity,revision:body.sweepRevision,signed:signedSkin.has(body),positive:m.id>body.id,every};
 }

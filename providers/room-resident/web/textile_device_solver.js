@@ -54,6 +54,10 @@ export function devicePacket(parts){return concat(parts);}
 // bounds are recomputed from current device-owned endpoints each sweep.
 export function encodeSewnContactTree(m,order,workspacePairs=0){
  if(!m.faceCharts||m.referenceP||!order?.triangles||!order?.edges)throw Error('Sewn contact qualification requires exact source topology');
+ const {edges,edgeOrder,tri,tree}=packedTrees(order),s=constraints(m);
+ return concat([command(6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())]);
+}
+function packedTrees(order){
  const edges=order.topology.edges,edgeOrder=Array(edges.length);
  order.edges.forEach((id,i)=>edgeOrder[id]=i);
  function nodes(ids,permutation){
@@ -70,20 +74,20 @@ export function encodeSewnContactTree(m,order,workspacePairs=0){
    }
    build(0,permutation.length,0);return out;
  }
- const tri=nodes(order.topology.faces,order.triangles),tree=nodes(edges,order.edges),s=constraints(m);
- return concat([command(6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())]);
+ const tri=nodes(order.topology.faces,order.triangles),tree=nodes(edges,order.edges);
+ return {edges,edgeOrder,tri,tree};
 }
 
 // An interval has two independent decisions. Armijo selects each internal
 // descent step. Only the caller's work and endpoint transaction can adopt it.
-export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[]){
+export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsules=[],skin=null){
  const s=constraints(m);
  const continuous=!layered&&!links.length&&m.p.every((p,i)=>
    Math.abs(p.y-.5*m.material.thickness)<=Number.EPSILON&&
    Math.abs(m.prev[i].y-.5*m.material.thickness)<=Number.EPSILON);
  const samples=[];
  const incidents=links.reduce((n,{a,b})=>n+(a.samples?.length??0)+(b?.samples?.length??0),0);
- const rows=[command(capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
+ const rows=[command(skin?264:capsules.length?261:incidents?260:boxes.length?259:257,{n:links.length,incidents,materials:boxes.length,f:+continuous,h:+!!layered,passes,dt,
    gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity})];
  for(const {a,b,h} of links){
    const v=append(rows,new Uint8Array(160));
@@ -120,12 +124,22 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    if(b.row.length!==14||!b.row.every(Number.isFinite))throw Error('Invalid box descriptor');
    rows.push(doubles(b.row));
  }
- if(capsules.length){
+ if(capsules.length||skin){
    const groups=new Map();for(const c of capsules)if(!groups.has(c.id))groups.set(c.id,groups.size);
    rows.push(words([capsules.length,groups.size]));
    for(const c of capsules){
      if(c.row.length!==19||!c.row.every(Number.isFinite))throw Error('Invalid capsule descriptor');
      rows.push(doubles(c.row),words([groups.get(c.id),+(c.id>m.id)]));
+   }
+ }
+ if(skin){
+   const {body,order,signed,positive,every,mode=0}=skin;
+   const edges=order.topology.edges.length,tri=2*order.triangles.length-1,edgeNodes=2*edges-1;
+   rows.push(words([body.p.length,body.faces.length,edges,tri,edgeNodes,+signed,+positive,+every,mode]));
+   if(mode!==2)rows.push(doubles(body.p.flatMap(v=>v.toArray())),doubles(body.prev.flatMap(v=>v.toArray())));
+   if(mode===0){
+     const {edges,tri,tree}=packedTrees(order);
+     rows.push(words(body.faces.flat()),words(edges.flat()),words(tri.flat()),words(tree.flat()));
    }
  }
  return concat(rows);

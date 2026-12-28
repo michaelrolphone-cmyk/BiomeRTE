@@ -4,6 +4,7 @@ import {materialAttachmentPoint,materialAttachmentGradient} from './textile_atta
 import {H,interpolateCapsules,deviceBox,deviceCapsule} from './room_fabric.js';
 import {makeShell,responseAt,predictBending,beginShell,solveShell,endShell,shellEnergy,implicitContactMetric} from './textile_shell.js';
 import {softContacts,projectCapsules,kinematicTriangleQuery} from './textile_contact.js';
+import {deviceSurfaceFor} from './textile_kinematic_surface.js';
 import {runPhysicalAsync,runPhysicalSync} from './textile_async.js';
 const cache=new WeakMap();
 let variationalDevice;
@@ -69,7 +70,12 @@ function applyDeviceInterval(m,links,dt,result){
      if(m.contactNodes){const set=m.contactNodes[id]??=new Set();for(const i of nodes)set.add(i);}
    }
  }
- return {workBoundJ:cap?.work??0,capsuleWorkJ:cap?.signedWork??0,contactFeasible:true};
+ const skin=result.skinContact;
+ if(skin){
+   m.contactEstimate.forceN+=skin.force;
+   if(skin.nodes.length){m.contacts[skin.id]=true;if(m.contactNodes){const set=m.contactNodes[skin.id]??=new Set();for(const i of skin.nodes)set.add(i);}}
+ }
+ return {workBoundJ:(cap?.work??0)+(skin?.work??0),capsuleWorkJ:cap?.signedWork??0,contactFeasible:true};
 }
 export function constraints(m){
  if(!cache.has(m))cache.set(m,makeShell(m));
@@ -918,11 +924,12 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        // The exact numerical rewind/rebase preserves the same resident
        // device topology through the existing adaptive retry tree.
        // Unsupported physical callbacks still use the original solver.
-       if(checkWork&&meshes.length===1&&!track&&!physicalContact&&!reconstruct){
+       const skin=physicalContact&&meshes.length===1?deviceSurfaceFor(physicalContact,from,to,meshes[0],physicalContactEachSweep):null;
+       if(checkWork&&meshes.length===1&&!track&&(!physicalContact||skin)&&!reconstruct){
          const colliders=intervalBoxes(meshes[0],trialShapes,elastic,h,gravity);
          if(colliders){
            const start=profile&&performance.now();
-           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders.boxes,colliders.capsules);
+           deviceResult=variationalDevice.solve(meshes[0],elastic,h,n,gravity,layered,colliders.boxes,colliders.capsules,skin);
            if(profile)profile.deviceTrialMs+=performance.now()-start;
          }
          else{variationalDevice.settle(false);variationalDevice.stats.fallbacks++;}
