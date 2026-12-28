@@ -4,7 +4,7 @@ No caller program or shell text is executed. A verified deployment bundle
 contains this adapter and the exact solver. The JS runtime is separately
 pinned. Arbitrary capability jobs continue using the existing WASM sandbox.
 """
-import hashlib,json,math,os,pathlib,re,resource,signal,stat,subprocess,sys,threading,time
+import hashlib,json,os,pathlib,resource,signal,subprocess,sys,threading,time
 import rental_cpu_sandbox as fence
 
 ROOT=pathlib.Path("/workspace/biome-rental-cpu-runtime")
@@ -25,139 +25,13 @@ def bundle(cfg):
     for name,digest in manifest["files"].items():
         p=(root/name).resolve();p.relative_to(root);check(sha(p)==digest,"Bundle source bytes differ")
     check(sha(NODE)==manifest["node_sha256"],"Pinned Node image differs")
-    return root,manifest
-
-# The optional CUDA helper is a second trusted process, never a Node child.
-# No helper, driver setting, executable path or resource limit is supplied
-# in renderer packets. A CPU-only catalog never opens a GPU or probes it.
-CUDA_SOURCE="native/textile_gpu/candidates.cpp"
-CUDA_FAILURES=(OSError,ValueError,RuntimeError,KeyError,TypeError,OverflowError,subprocess.SubprocessError)
-
-def cuda_release(manifest,mem):
-    candidate=manifest.get("cuda")
-    if not isinstance(candidate,dict):return None
-    try:
-        q=candidate["qualification"]
-        for field in ("sha256","kernel","source_sha256"):
-            check(re.fullmatch(r"[0-9a-f]{64}",candidate[field]),"Invalid CUDA digest")
-        kernel=hashlib.sha256(json.dumps(manifest["files"],sort_keys=True,separators=(",",":")).encode()).hexdigest()
-        check(candidate["kernel"]==manifest["kernel"]==q["kernel"]==kernel and
-              candidate["sha256"]==q["sha256"] and
-              candidate["source_sha256"]==manifest["files"][CUDA_SOURCE] and
-              "textile_gpu.mjs" in manifest["files"],"CUDA qualification identity differs")
-        for field in ("accepted_seconds","cpu_wall_ms","cuda_wall_ms"):
-            value=q[field]
-            check(type(value) in (float,int) and math.isfinite(value) and value>0,"Invalid measurement")
-        # CUDA can reserve gigabytes of address space even for a small
-        # resident working set. The measured peak must fit the existing
-        # address-space ceiling. Never raise the lease limit to admit it.
-        check(type(q["virtual_bytes"]) is int and 0<q["virtual_bytes"]<=mem,
-              "GPU helper exceeds reserved virtual address space")
-        check(q["ordered_exact"] is True and q["cuda_wall_ms"]<q["cpu_wall_ms"],
-              "No qualified same-physics wall-time benefit")
-        check(re.fullmatch(r"GPU-[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",candidate["gpu_uuid"]) and
-              re.fullmatch(r"[0-9]+(?:\.[0-9]+)+",candidate["driver_version"]),"Invalid CUDA device identity")
-        check(all(type(candidate[f]) is int and candidate[f]>0 for f in ("vram_bytes","reserve_bytes","buffer_bytes"))
-              and candidate["buffer_bytes"]<=min(mem,candidate["vram_bytes"],64*1024**2),
-              "Invalid CUDA budget")
-        return candidate
-    except CUDA_FAILURES:return None
-
-def gpu_idle(spec,pid=None):
-    """Fail closed on unidentifiable or occupied devices, even on a warm lease."""
-    def read(fields):
-        raw=subprocess.check_output(["/usr/bin/nvidia-smi","--id="+spec["gpu_uuid"],
-            "--query-"+fields,"--format=csv,noheader,nounits"],timeout=.75,stderr=subprocess.DEVNULL,
-            env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},text=True)
-        return [line.strip() for line in raw.splitlines() if line.strip()]
-    try:
-        info,=read("gpu=uuid,driver_version,memory.free,utilization.gpu")
-        uuid,driver,free,util=(s.strip() for s in info.split(","))
-        if uuid!=spec["gpu_uuid"] or driver!=spec["driver_version"] or not 0<=int(util)<=100:return False
-        # Any other compute process has priority, even if it is currently
-        # sleeping. A host/container PID mismatch also disqualifies CUDA.
-        apps=read("compute-apps=pid,used_memory")
-        own=0
-        if apps:
-            app,=apps
-            owner,used=(int(x) for x in app.split(","))
-            if owner!=pid or used<0:return False
-            own=used*1024**2
-        elif int(util)!=0:return False
-        return (own<=spec["vram_bytes"] and
-                int(free)*1024**2>=spec["reserve_bytes"]+spec["vram_bytes"]-own)
-    except CUDA_FAILURES:return False
-
-class CudaChild:
-    def __init__(self,spec,marker,operation):
-        self.spec=spec
-        self.proc=self.row=None
-        self.closed=False
-        self.lock=threading.Lock()
-        key=hashlib.sha256((operation+"/cuda").encode()).hexdigest()
-        self.receipt=marker/("portable-"+key+".json")
-
-    def start(self,enter,root):
-        # Resolve only beneath the separate trusted installation. Hash the
-        # very descriptor passed to exec, preventing a path swap after check.
-        spec=self.spec
-        check(not self.receipt.exists(),"Prior accelerator is unreconciled")
-        directory=os.open(ROOT/"gpu",os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY)
-        try:fd=os.open(spec["sha256"],os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=directory)
-        finally:os.close(directory)
-        with os.fdopen(fd,"rb") as f:
-            mode=os.fstat(fd).st_mode
-            check(stat.S_ISREG(mode) and mode&0o111 and not mode&0o022,"Unsafe installed CUDA artifact")
-            digest=hashlib.sha256()
-            for block in iter(lambda:f.read(1<<20),b""):digest.update(block)
-            check(digest.hexdigest()==spec["sha256"],"Installed CUDA helper differs")
-            self.proc=subprocess.Popen(["/proc/self/fd/"+str(fd)],pass_fds=(fd,),cwd=root,
-                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                start_new_session=True,preexec_fn=enter,bufsize=0,
-                env={"PATH":"/usr/bin:/bin","CUDA_VISIBLE_DEVICES":spec["gpu_uuid"],
-                     "CUDA_CACHE_DISABLE":"1","TEXTILE_GPU_BUFFER_BYTES":str(spec["buffer_bytes"])})
-        state=fence.proc_state(self.proc.pid)
-        check(state is not None,"Cannot fence CUDA helper")
-        self.row=dict(pid=self.proc.pid,start=state["start"],memory=spec["buffer_bytes"],gpu=spec["gpu_uuid"])
-        tmp=self.receipt.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.row))
-        os.replace(tmp,self.receipt)
-        read,write=self.proc.stdout.fileno(),self.proc.stdin.fileno()
-        return {"TEXTILE_GPU_DEVICE":"cuda","TEXTILE_GPU_POLICY":"auto",
-                "TEXTILE_GPU_READ_FD":str(read),"TEXTILE_GPU_WRITE_FD":str(write)},(read,write)
-
-    def detach(self):
-        # Leave only Node's descriptors open. EOF on eviction must reach
-        # the live solver even if the guard is waiting for a batch result.
-        if self.proc:
-            self.proc.stdin.close()
-            self.proc.stdout.close()
-
-    def close(self):
-        with self.lock:
-            if not self.proc or self.closed:return
-            self.detach()
-            if self.row is not None:
-                check(fence.portable_kill(self.row),"Unresolved accelerator process")
-            elif self.proc.poll() is None:self.proc.kill()
-            self.proc.wait(timeout=5)
-            self.receipt.unlink(missing_ok=True)
-            self.closed=True
-
-    def monitor(self,done):
-        while not done.wait(.25) and self.proc.poll() is None:
-            if not gpu_idle(self.spec,self.proc.pid):
-                self.close()
-                return
-
+    return root
 def run(cfg):
-    root,manifest=bundle(cfg);mem=int(cfg["memory_bytes"]);pids=int(cfg["pids"]);limit=mem//4
+    root=bundle(cfg);mem=int(cfg["memory_bytes"]);pids=int(cfg["pids"]);limit=mem//4
     check(mem>0 and pids>0 and time.time()<float(cfg["deadline"]),"Expired or invalid placement")
     marker=fence.marker_path(cfg["lease"]);cg=fence.cgroup_root(False)
     op=cfg["operation"];receipt=marker/("portable-"+hashlib.sha256(op.encode()).hexdigest()+".json")
-    proc=None;row=None;done=threading.Event();gpu=None
-    spec=cuda_release(manifest,mem)
-    if spec and not gpu_idle(spec):spec=None
+    proc=None;row=None;done=threading.Event()
     def enter():
         os.nice(19)
         fence.write("/proc/self/oom_score_adj",1000)
@@ -167,30 +41,17 @@ def run(cfg):
     def valid():
         return (not done.is_set() and fence.epoch(marker)==generation and not (marker/"preempt").exists() and
                 time.time()<float(cfg["deadline"]) and proc.poll() is None)
-    def evict():
-        done.set()
-        try:
-            if gpu:gpu.close()
-        finally:fence.portable_kill(row)
     def monitor():
-        try:before,_,events=fence.portable_sample(cg,marker)
-        except (OSError,ValueError,RuntimeError):
-            evict();return
+        before,_,events=fence.portable_sample(cg,marker)
         while not done.wait(.25):
             try:
                 after,active,latest=fence.portable_sample(cg,marker)
                 limits=fence.budget(before,after,fence.cpu_capacity(cg),int(cfg.get("primary_reserve_bytes",0)))
                 pressure=any(latest.get(k,0)>events.get(k,0) for k in ("high","max","oom","oom_kill"))
                 state=fence.proc_state(proc.pid)
-                if gpu and state and gpu.proc.poll() is None:
-                    helper=fence.proc_state(gpu.proc.pid)
-                    if not helper or helper["start"]!=gpu.row["start"]:evict();return
-                    # Retain the original total session limits, not one
-                    # memory and PID allocation per subprocess.
-                    for name in ("threads","rss"):state[name]+=helper[name]
                 commitments=sum(x[1]["memory"] for x in active)
                 if not valid() or pressure or limits["cpu"]<=0 or commitments>limits["memory"] or not state or state["threads"]>pids or state["rss"]>mem:
-                    evict();return
+                    done.set();fence.portable_kill(row);return
                 # Trusted JS solver uses one main thread. Account for its
                 # measured process CPU rate too, including runtime threads.
                 share=min(1.,limits["cpu"]/max(1,len(active)))
@@ -200,7 +61,7 @@ def run(cfg):
                     if valid():os.killpg(proc.pid,signal.SIGCONT)
                 before,events=after,latest
             except (OSError,ValueError,RuntimeError):
-                evict();return
+                done.set();fence.portable_kill(row);return
     try:
         with fence.lock(marker/"admission.lock"):
             check(not (marker/"preempt").exists() and not receipt.exists(),"Auxiliary admission fenced")
@@ -208,30 +69,16 @@ def run(cfg):
             before,_,_=fence.portable_sample(cg,marker);time.sleep(.25);after,active,_=fence.portable_sample(cg,marker)
             limits=fence.budget(before,after,fence.cpu_capacity(cg),int(cfg.get("primary_reserve_bytes",0)))
             check(limits["cpu"]>0 and not limits["pressure"] and mem+sum(x[1]["memory"] for x in active)<=limits["memory"],"Measured primary headroom unavailable")
-            env={"PATH":"/usr/bin:/bin","UV_THREADPOOL_SIZE":"1","HOME":str(root)}
-            fds=()
-            if (spec and not any(x[1].get("gpu")==spec["gpu_uuid"] for x in active)
-                    and mem+spec["buffer_bytes"]+sum(x[1]["memory"] for x in active)<=limits["memory"]):
-                gpu=CudaChild(spec,marker,op)
-                try:
-                    extra,fds=gpu.start(enter,root)
-                    env.update(extra)
-                except CUDA_FAILURES:
-                    gpu.close()
-                    gpu=None
-            check(time.time()<float(cfg["deadline"]),"Rental expired during placement")
             # The permission model is a seat belt for this fixed audited
             # source, not a sandbox for untrusted JS. No caller code is accepted.
             proc=subprocess.Popen([str(NODE),"--permission","--allow-fs-read="+str(root),
                 "--v8-pool-size=1","--max-old-space-size="+str(max(1,mem//(4*1024*1024))),
                 str(root/"textile_session_worker.mjs")],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                cwd=root,env=env,pass_fds=fds,start_new_session=True,preexec_fn=enter)
-            if gpu:gpu.detach()
+                cwd=root,env={"PATH":"/usr/bin:/bin","UV_THREADPOOL_SIZE":"1","HOME":str(root)},start_new_session=True,preexec_fn=enter)
             state=fence.proc_state(proc.pid);check(state is not None,"Cannot fence textile child")
             row=dict(pid=proc.pid,start=state["start"],memory=mem)
             tmp=receipt.with_suffix(".tmp");tmp.write_text(json.dumps(row));os.replace(tmp,receipt)
         thread=threading.Thread(target=monitor,daemon=True);thread.start()
-        if gpu:threading.Thread(target=gpu.monitor,args=(done,),daemon=True).start()
         while valid():
             line=sys.stdin.buffer.readline(limit+1)
             if not line:break
@@ -250,17 +97,11 @@ def run(cfg):
             sys.stdout.buffer.write(out);sys.stdout.buffer.flush()
     finally:
         done.set()
-        try:
-            if gpu:gpu.close()
-        finally:
-            if proc is not None:
-                if row is not None:check(fence.portable_kill(row),"Unresolved textile child")
-                elif proc.poll() is None:proc.kill()
-                proc.wait(timeout=5)
-                for pipe in (proc.stdin,proc.stdout):
-                    try:pipe.close()
-                    except BrokenPipeError:pass
-                receipt.unlink(missing_ok=True)
+        if proc is not None:
+            if row is not None:check(fence.portable_kill(row),"Unresolved textile child")
+            elif proc.poll() is None:proc.kill()
+            proc.wait(timeout=5)
+        receipt.unlink(missing_ok=True)
 if __name__=="__main__":
     try:run(json.loads(sys.argv[1]))
     except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:

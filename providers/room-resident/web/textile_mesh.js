@@ -8,14 +8,13 @@ const eps=1e-8, cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
 // Integrate area in the authored reference surface, never in a posed mesh.
 const ab=V(),ac=V();
 export function area(m,f){
- if(m.faceCharts)return Math.abs(cross(...m.faceCharts.get(f).uv))/2;
  if(!m.referenceP)return Math.abs(cross(...f.map(i=>m.uv[i])))/2;
  const p=m.referenceP,a=p[f[0]];
  return .5*ab.subVectors(p[f[1]],a).cross(ac.subVectors(p[f[2]],a)).length();
 }
-export const mass=m=>m.faceCharts?m.faces.reduce((sum,f)=>sum+area(m,f)*m.faceCharts.get(f).material.density,0):m.faces.reduce((sum,f)=>sum+area(m,f),0)*m.material.density;
+export const mass=m=>m.faces.reduce((sum,f)=>sum+area(m,f),0)*m.material.density;
 export function weights(m,f,q){
- const [a,b,c]=m.faceCharts?.get(f)?.uv??f.map(i=>m.uv[i]),d=cross(a,b,c);
+ const [a,b,c]=f.map(i=>m.uv[i]),d=cross(a,b,c);
  if(Math.abs(d)<1e-15)return null;
  const w=[cross(q,b,c)/d,cross(a,q,c)/d,cross(a,b,q)/d];
  return Math.min(...w)>=-eps?w:null;

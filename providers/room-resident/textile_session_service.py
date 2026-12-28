@@ -9,8 +9,7 @@ import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
 class TextileSessions:
-    def __init__(self,data,source,*,gpu_idle=lambda:False):
-        self.gpu_idle=gpu_idle
+    def __init__(self,data,source):
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
         self.session=None;self.key=None;self.placement=None;self.closed=False;self.batch_receipt=None
     def _close(self):
@@ -33,7 +32,6 @@ class TextileSessions:
             if self.placement:self.placement.cancel_warm()
             self.placement=Placement(vast.Settings(self.data),self.source,catalog,memory_bytes=release["memory_bytes"],
               pids=release["pids"],timeout=release.get("transport_timeout_s"))
-            self.placement.gpu_idle=self.gpu_idle
             self.release_mtime=(catalog/"release.json").stat().st_mtime
         return self.placement
     def call(self,q,valid):
@@ -102,8 +100,6 @@ class TextileSessions:
                 b=self.session.advance_batch(q["inputs"],geometry=False)
                 if not valid(q):self._close();return {"mode":"local","reason":"Physical owner superseded during remote batch"}
                 metrics=b["metrics"]
-                device=metrics.get("accelerator",{}).get("device")
-                metrics["backend"]=device or "cpu"
                 init=next((x for x in reversed(self.session.stats[:-1]) if x.get("kind")=="initialization"),None)
                 if self.session.seq==len(b["frames"]) and init:metrics.update(handoffMs=init["wallMs"],handoffBytesOut=init["bytesOut"],handoffBytesIn=init["bytesIn"],assetBytes=init["assetBytes"],assetDeltaBytes=init["assetDeltaBytes"])
                 frames=[dict(checkpoint=x["checkpoint"],seq=x["receipt"]["seq"],stateHash=x["receipt"]["stateHash"],bodyFrame=x["receipt"]["bodyFrame"],
@@ -113,7 +109,7 @@ class TextileSessions:
                     {k:x["receipt"][k] for k in ("seq","stateHash","previousHash","inputHash","bodyFrame","acceptedSeconds","report","sensory","handles","seams")} for x in b["frames"]],
                     rejected=b["rejected"],metrics=metrics,verifiedAt=time.time())
                 vast.atomic_json(self.data/"vast-compute"/"textile-session-batch-candidate.json",self.batch_receipt)
-                return dict(mode="metal" if device=="metal" else self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
+                return dict(mode=self.session.mode,session=key,seq=self.session.seq,stateHash=self.session.state_hash,bodyFrame=self.session.body_frame,
                     initial=start_checkpoint,frames=frames,rejected=b["rejected"],acceptedSeconds=sum(x["acceptedSeconds"] for x in frames),metrics=metrics)
             except (OSError,ValueError,SessionUnavailable,KeyError,TypeError,zlib.error) as exc:
                 self._close();return {"mode":"local","category":getattr(exc,"category","transport"),"reason":str(exc)[:240],"retryAfter":vast.VAST_STATUS_INTERVAL}
