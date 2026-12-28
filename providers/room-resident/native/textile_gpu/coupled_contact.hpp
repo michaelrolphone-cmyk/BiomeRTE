@@ -150,14 +150,3 @@ HD static void applyCross(CrossContact c,CrossWorkspace w,U i){
 HD static void orderedCrossRanks(CrossContact c,CrossWorkspace w){
  for(U i=0;i<w.plan->count;i++){auto q=w.pairs[i];publishCross(c,q.ids,q.split,q.mask);}
 }
-#ifdef __CUDACC__
-__global__ void kCrossCount(CrossContact c,CrossWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<w.queries)w.counts[i]=crossQuery(c,i,nullptr);}
-__global__ void kCrossPrefix(CrossWorkspace w){crossPrefix(w);}
-__global__ void kCrossEmit(CrossContact c,CrossWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(w.plan->count&&i<w.queries)crossQuery(c,i,w.pairs+w.offsets[i]);}
-__global__ void kCrossLayers(CrossContact c,CrossWorkspace w){if(w.plan->count)crossLayers(c,w);}
-__global__ void kCrossApply(CrossContact c,CrossWorkspace w,bool edges){
- U lane=threadIdx.x;if(w.plan->overflow){if(!lane)orderedCross(c,edges);return;}
- for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=blockDim.x)applyCross(c,w,w.levelOrder[i]);__syncthreads();}
- if(!lane)orderedCrossRanks(c,w);
-}
-#endif

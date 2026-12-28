@@ -14,9 +14,30 @@ struct CoupledWorker {
  Buffer<CrossPair> crossPairs;Buffer<CrossPlan> crossPlan;
  Buffer<U> crossCounts,crossOffsets,crossLast,crossLevelOffsets,crossLevelOrder,crossLevelCursor;
  U crossCapacity=0;
+#ifdef __CUDACC__
+ int crossBlocks=0;
+ ContactStats* crossRows=nullptr;
+ void projectCross(CrossContact c,bool edges){
+   if(crossCapacity){
+     CrossWorkspace w{c.a.n+(edges?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
+     runOrderedBatch(crossBatch(c,w,crossRows),crossBlocks,edges);
+   }else {kCross<<<1,1,0,stream>>>(c,edges);traceLaunch("kCross");}
+ }
+#endif
  void prepareCrossWorkspace(){
    U cap=0,queries=0;for(auto& w:pieces){cap=std::max(cap,w->capacity);size_t sum=size_t(w->init.n)+w->contactEdges.n;if(sum>UINT32_MAX)return;queries=std::max(queries,U(sum));}
    if(!cap)return;
+#ifdef __CUDACC__
+   if(cap>UINT32_MAX/4)return;
+   for(auto& w:pieces)if(w->capacity==cap){crossRows=w->contactRows.data;break;}
+   int device=0,support=0,sm=0,blocks=0;
+   check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
+   if(support){
+     check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));
+     check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyCrossGraph,128,0));
+     crossBlocks=sm*blocks;
+   }
+#endif
    size_t bytes=size_t(cap)*sizeof(CrossPair)+(size_t(queries)*2+1+n+size_t(cap)*3+3)*sizeof(U)+sizeof(CrossPlan);
    if(bytes>budget-usedBytes)return;
    try{crossPairs.allocate(cap);crossPlan.allocate(1);crossCounts.allocate(queries);crossOffsets.allocate(size_t(queries)+1);crossLast.allocate(n);crossLevelOffsets.allocate(size_t(cap)+2);crossLevelOrder.allocate(cap);crossLevelCursor.allocate(size_t(cap)+1);crossCapacity=cap;}
@@ -152,10 +173,7 @@ struct CoupledWorker {
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2)};
 #ifdef __CUDACC__
-       if(crossCapacity){
-         CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
-         {kCrossCount<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCrossCount");}{kCrossPrefix<<<1,1,0,stream>>>(w);traceLaunch("kCrossPrefix");}{kCrossEmit<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCrossEmit");}{kCrossLayers<<<1,1,0,stream>>>(c,w);traceLaunch("kCrossLayers");}{kCrossApply<<<1,128,0,stream>>>(c,w,i<=j);traceLaunch("kCrossApply");}
-       }else {kCross<<<1,1,0,stream>>>(c,i<=j);traceLaunch("kCross");}
+       projectCross(c,i<=j);
 #elif defined(BIOME_METAL)
        if(crossCapacity){
          CrossWorkspace w{c.a.n+(i<=j?c.a.edges:0),crossCapacity,crossCounts.data,crossOffsets.data,crossPairs.data,crossLast.data,crossLevelOffsets.data,crossLevelOrder.data,crossLevelCursor.data,crossPlan.data};
@@ -224,9 +242,9 @@ struct CoupledWorker {
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2),true};
        c.a.report=pass.data;
-       // Exact serial order is required for the diagnostic impulse sum.
+       // Only the diagnostic impulse fold needs the original left-to-right order.
 #ifdef __CUDACC__
-       {kCross<<<1,1,0,stream>>>(c,i<=j);traceLaunch("kCross");}
+       projectCross(c,i<=j);
 #elif defined(BIOME_METAL)
        metalRuntime().cross(c,i<=j);
 #else

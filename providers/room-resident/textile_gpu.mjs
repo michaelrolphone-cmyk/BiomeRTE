@@ -617,6 +617,8 @@ export async function variationalDevice(env=process.env){
    if(device!==2||env.TEXTILE_GPU_PROFILE!=='1')return timing?{stats:{...stats},nativeHost}:null;
    const names=['setup','prepare','upload','download','deviceCopy','predictAdmission','constitutiveDescent','bvhRefit','selfPairs','crossPairs','skinBVH','skinPairs','capsules','attachments','rigidFloor','fineHistory','historyVelocity','finalEnergy','outerWork','acceptedReadback','capsuleBroadPhase','capsuleSchedule','capsuleApply','capsuleReduction'];
    send(command(289));const h=receive(16);
+   // The pinned 9105fe9 capsule baseline emits 24 phases.
+   if(h.readUInt32LE(4)===32)names.push('skinBroadPhase','skinSchedule','skinApply','skinReduction','selfBroadPhase','selfProjection','crossBroadPhase','crossProjection');
    if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||h.readUInt32LE(12)!==10)throw Error('Invalid CUDA profiling receipt');
    const rows=receive(names.length*28),sub=receive(80),kernels=names.map((phase,i)=>({phase,calls:rows.readUInt32LE(28*i),bytes:Number(rows.readBigUInt64LE(28*i+4)),deviceMs:rows.readDoubleLE(28*i+12),hostInclusiveMs:rows.readDoubleLE(28*i+20)}));
    if(h.readUInt32LE(8)||kernels.some(x=>![x.deviceMs,x.hostInclusiveMs].every(v=>Number.isFinite(v)&&v>=0)))throw Error('CUDA timing measurement incomplete');

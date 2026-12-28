@@ -77,5 +77,86 @@ HD static void finishOuterWork(OuterWorkFinish a){
 #ifdef __CUDACC__
 __global__ void kOuterWorkOwner(OuterWorkOwner a){addOuterWork(a);}
 __global__ void kOuterWorkFinish(OuterWorkFinish a){finishOuterWork(a);}
-__global__ void kOuterContacts(OuterContactScene s){gatherOuterContacts(s);}
+#endif
+
+// Flatten node-major rigid and support entries, then compact each ranked
+// stream in the same group-major order used by gatherOuterContacts. A zero
+// rigid reaction is a contact even though it adds no force. Occupancy
+// reactions contribute force here, but hits only in the later ranked pass.
+struct OuterEntry {OuterHit hit;double force;U present,invalid;};
+HD static OuterEntry outerReaction(OuterContactScene s,size_t index){
+ const size_t columns=size_t(s.roots)+1;U i=U(index/columns),j=U(index%columns);
+ if(i>=s.n)return {};
+ if(j==s.roots){
+   double f=s.support[i].force;if(!f)return {};
+   if(!isFinite(f)||f<=0)return {{},0,0,1};
+   return {{1,0,i,0},f,1,0};
+ }
+ double f=s.rigid[size_t(j)*s.n+i];
+ if(!(f>=0))return {};
+ if(!isFinite(f))return {{},0,0,1};
+ for(U k=0;k<s.occupancyCount;k++)if(s.occupancyRoots[k]==j)return {{},f,0,0};
+ return {{0,j,i,0},f,1,0};
+}
+HD static OuterEntry outerRank(const U* ranks,U type,U group,U i){
+ U rank=ranks[i];
+ return {{type,group,i,rank},0,U(rank!=UINT32_MAX),0};
+}
+#ifdef __CUDACC__
+// A packed scan needs one byte per count (at most 128 in either
+// column). Preserve addition order for nonzero binary64 terms; the
+// floating-point recurrence is the only dependent force operation.
+template<bool reaction>
+__device__ static void compactOuterTile(OuterContactScene s,OuterEntry e,ContactReceipt& r){
+ __shared__ U total;
+ __shared__ double terms[128];
+ U lane=threadIdx.x,live=U(reaction&&e.force!=0);
+ U offset=U(orderedScan128((live<<8)+e.present));
+ if(lane==127)total=offset;
+ if(live)terms[(offset>>8)-1]=e.force;
+ if(e.present){
+   uint64_t pos=uint64_t(r.count)+(offset&255)-1;
+   if(pos<s.capacity)s.hits[pos]=e.hit;
+ }
+ if(__syncthreads_or(e.invalid))r.invalid=1;
+ U n=total&255;
+ if(n>UINT32_MAX-r.count){r.count=UINT32_MAX;r.invalid=1;}
+ else r.count+=n;
+ if(reaction&&!lane)for(U i=0;i<(total>>8);i++)r.force+=terms[i];
+ __syncthreads();
+}
+__device__ static void compactOuterRanks(OuterContactScene s,ContactReceipt& r,const U* ranks,U type,U group){
+ for(size_t start=0;start<s.n;start+=128){
+   size_t i=start+threadIdx.x;
+   compactOuterTile<false>(s,i<s.n?outerRank(ranks,type,group,U(i)):OuterEntry{},r);
+ }
+}
+__global__ void kOuterContacts(OuterContactScene s){
+ ContactReceipt r{};U lane=threadIdx.x;
+ const size_t entries=size_t(s.n)*(size_t(s.roots)+1);
+ for(size_t start=0;start<entries;start+=128){
+   size_t index=start+lane;
+   compactOuterTile<true>(s,index<entries?outerReaction(s,index):OuterEntry{},r);
+ }
+ for(U j=0;j<s.occupancyCount;j++)compactOuterRanks(s,r,s.occupancyRanks+size_t(j)*s.n,5,s.occupancyRoots[j]);
+ if(s.capsule){
+   if(!lane){auto k=*s.capsule;if(!validKinematic(k))r.invalid=1;r.force+=k.force;}
+   for(U j=0;j<s.capsuleGroups;j++)compactOuterRanks(s,r,s.capsuleRanks+size_t(j)*s.n,2,j);
+ }
+ if(s.skinActive){
+   if(!lane){auto k=*s.skin;if(!validKinematic(k))r.invalid=1;r.force+=k.force;}
+   compactOuterRanks(s,r,s.skinRanks,3,0);
+ }
+ for(U j=0;j<s.owners;j++)if(j!=s.owner){
+   if(!s.touched[size_t(s.owner)*s.owners+j]&&!s.touched[size_t(j)*s.owners+s.owner])continue;
+   U before=r.count;
+   compactOuterRanks(s,r,s.crossRanks+size_t(j)*s.allN+s.ownerOffset,4,j);
+   if(before==r.count){
+     // A real cross contact can have no movable vertex on this owner.
+     if(!lane)appendOuter(s,r,{4,j,UINT32_MAX,0});
+     else if(r.count!=UINT32_MAX)r.count++;
+   }
+ }
+ if(!lane){if(!isFinite(r.force))r.invalid=1;*s.receipt=r;}
+}
 #endif

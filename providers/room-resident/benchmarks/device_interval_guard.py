@@ -2,8 +2,8 @@
 
 Run from an isolated copy of the provider using PYTHONPATH=. and -B.
 The owner supplies the source manifest, budget and current primary PID
-receipts via stdin. No resident data, executable paths, runtime switches,
-caller programs or renderer API are accepted by this diagnostic.
+receipts via stdin. Physical replays use only fixed, digest-pinned packets.
+No executable paths, caller programs or renderer API are accepted.
 """
 import hashlib
 import json
@@ -57,11 +57,12 @@ def fixture_args(cfg):
     need(type(size) is int and size >= 2 and (fixture == "interval" or "grid" not in cfg),
          "Invalid grid for fixture")
     args = [str(size)] if fixture == "interval" else []
-    # Only the existing immutable six-case skin/cut fixtures expose
-    # this exact selector. Never accept caller commands or program paths.
+    # A plain quilt run is the authored control. Case 0 is a different
+    # workload and must have the pinned, full-precision stored state.
     case = cfg.get("case")
     if "case" in cfg:
-        need(type(case) is int and ((fixture in ("skin", "cut") and 0 <= case < 6) or (fixture=="colocated-native" and 0<=case<3) or (fixture=="enrolled-packet" and 0<=case<5)),
+        cases = {"skin": 6, "cut": 6, "colocated-native": 3, "enrolled-packet": 5, "quilt": 1}
+        need(type(case) is int and 0 <= case < cases.get(fixture, 0),
              "Invalid exact physical fixture case")
         args += ["--case", str(case)]
     return fixture, size, case, args
@@ -73,7 +74,9 @@ def run(cfg):
     profile=cfg.get("profile",False)
     trace=cfg.get("trace",False)
     need(type(trace) is bool and not (trace and profile),"Diagnostic launch synchronization and profiling cannot be combined")
-    need(type(profile) is bool and (not profile or fixture=="enrolled-packet"),"Profiling is only a fixed actual enrolled case")
+    folded = fixture == "quilt" and case == 0
+    need(type(profile) is bool and (not profile or fixture=="enrolled-packet" or folded),
+         "Profiling requires a fixed physical replay")
     name = "benchmarks/device-" + fixture + ".mjs"
     host_trial=cfg.get("host_trial",False)
     need(type(host_trial) is bool and (not host_trial or fixture=="enrolled-packet" and type(case) is int),
@@ -88,10 +91,14 @@ def run(cfg):
     entry = root / name
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
+    if folded:
+        need({"benchmarks/qualified-private/folded-quilt.json", "web/room_fabric.js",
+              "web/objects.json", "web/textile_contact.js"} <= files.keys(),
+             "Incomplete persisted quilt packet")
     if fixture=="enrolled-packet":need(type(case) is int and {"textile_session_worker.mjs","benchmarks/qualified-private/physical-frame-"+str(case)+".json"} <= files.keys(),"Incomplete exact enrolled physical packet")
     if fixture=="colocated-native":need({"textile_session_worker.mjs","benchmarks/device-local-callback.mjs","benchmarks/device-local-fine.mjs","web/textile_local_trial.js"} <= files.keys(),"Incomplete native callback fixture")
     need({name, "native/textile_gpu/solver.cpp",
-          "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp","native/textile_gpu/capsule_parallel.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js", "web/textile_device_solver.js",
+          "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp","native/textile_gpu/capsule_parallel.hpp","native/textile_gpu/ordered_parallel.hpp","native/textile_gpu/skin_parallel.hpp","native/textile_gpu/energy_parallel.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js", "web/textile_device_solver.js",
           "textile_gpu.mjs", "web/textile_physics.js", "web/textile_shell.js", "web/textile_kinematic_surface.js",
           "node_modules/three/build/three.module.js"} <= files.keys(), "Incomplete trial")
     for name, digest in files.items():
@@ -231,7 +238,11 @@ def run(cfg):
                         grid=size if fixture == "interval" else None, case=case, report=result, peak=peak, free_before=baseline["free"], free_after=sample["free"],
                         primary_vram_bytes=sum(x["bytes"] for x in primary.values()),
                         node_wall_s=elapsed, trial_wall_s=time.monotonic()-start,
-                        binary=cfg["sha256"], driver=cfg["driver"])
+                        binary=cfg["sha256"], driver=cfg["driver"],
+                        gpu_sha256=hashlib.sha256(cfg["uuid"].encode()).hexdigest(),
+                        native_source_sha256=hashlib.sha256(json.dumps(
+                            {k: v for k, v in files.items() if k.startswith("native/textile_gpu/")},
+                            sort_keys=True, separators=(",", ":")).encode()).hexdigest())
 
 
 if __name__ == "__main__":

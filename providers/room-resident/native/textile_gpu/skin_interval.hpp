@@ -68,6 +68,24 @@ __global__ void kSkinPrimitives(const Vec* p,const Vec* prev,const U* faces,cons
 __global__ void kSkinAxes(SkinBranch* rows,U n,const U* order,const Bounds* bounds){
  U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)skinBranchAxis(rows[i],order,bounds);
 }
+// Upper branches span the entire authored surface. Use one CTA per
+// branch for extrema; ties still select X, Y, Z in source order. Small
+// branches use the per-branch thread to avoid mostly empty blocks.
+__global__ void kSkinWideAxes(SkinBranch* rows,const U* order,const Bounds* bounds){
+ __shared__ Bounds boxes[128];U lane=threadIdx.x;
+ auto g=rows[blockIdx.x];
+ Bounds local=bounds[order[g.start]];
+ for(U j=g.start+1+lane;j<g.end;j+=128)local=joinBounds(local,bounds[order[j]]);
+ boxes[lane]=local;__syncthreads();
+ for(U d=64;d;d/=2){
+   if(lane<d)boxes[lane]=joinBounds(boxes[lane],boxes[lane+d]);
+   __syncthreads();
+ }
+ if(!lane){
+   Vec e=boxes[0].hi-boxes[0].lo;
+   rows[blockIdx.x].axis=e.x>=e.y&&e.x>=e.z?0:e.y>=e.z?1:2;
+ }
+}
 __global__ void kSkinMerge(const SkinBranch* branches,U count,const Bounds* b,const U* src,U* dst,U n,U width){
  skinMergeRank(branches,count,b,src,dst,n,width,blockIdx.x*blockDim.x+threadIdx.x);
 }
@@ -105,7 +123,12 @@ struct SkinTreeBuild {
    branches.allocate(all.size());branches.upload(all.data());
  }
  bool build(const Vec* p,const Vec* prev,const U* faces,const EdgeIds* edges,bool face,U n){
-   configure(n);U* order=first.data,*scratch=second.data;U result=0;fault.upload(&result);
+   configure(n);U* order=first.data,*scratch=second.data;U result=0;
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(fault.data,0,sizeof(U),stream));
+#else
+   fault.upload(&result);
+#endif
 #ifdef BIOME_METAL
    metalRuntime().skinTree(p,prev,faces,edges,face,n,primitive.data,order,scratch,branches.data,nodes.data,U(nodes.n),fault.data,levels);
    fault.download(&result);return !result;
@@ -118,7 +141,8 @@ struct SkinTreeBuild {
    for(auto l:levels){
      auto* g=branches.data+l.offset;
 #ifdef __CUDACC__
-     kSkinAxes<<<(l.count+127)/128,128,0,stream>>>(g,l.count,order,primitive.data);
+     if(l.width>=32)kSkinWideAxes<<<l.count,128,0,stream>>>(g,order,primitive.data);
+     else kSkinAxes<<<(l.count+127)/128,128,0,stream>>>(g,l.count,order,primitive.data);
 #else
      for(U i=0;i<l.count;i++)skinBranchAxis(g[i],order,primitive.data);
 #endif

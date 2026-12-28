@@ -20,7 +20,7 @@ function sample(){
  softContacts([m],constraints,dt,null,{},null,true);
  return m;
 }
-function run(device,kind){
+function run(device,kind,handoff=false){
  setVariationalDevice(device);const m=sample(),snap=[],dispatch=[];
  // A 3 mm native spherical fingertip and a 2.5 mm swept segment,
  // moving through the actual cloth contact margin from outside.
@@ -31,9 +31,14 @@ function run(device,kind){
  }
  const steps=[[hand(.50325,.5035)], [hand(.50315,.50325,.00005,0)], []];
  for(const [i,shapes] of steps.entries()){
+   // Exercise an actual CPU-owned grip between native intervals. On
+   // resumption the worker needs the new checkpoint. Request release
+   // substep geometry to exercise the observed, noncompact retry path.
+   if(handoff)setVariationalDevice(i===1?null:device);
    const before={...device?.stats};
    const h=i===1?{id:m.id,binding:{f:[12],w:[1]},origin:m.p[12].clone(),goal:m.p[12].clone().add(V(.00001,0,0)),capacityN:.001,stiffnessNPerM:3000}:null;
-   const r=stepCloth([m],shapes,m.links,h?[h]:[],{dt,passes:6,gravity:0,preferIterations:true});
+   const r=stepCloth([m],shapes,m.links,h?[h]:[],{dt,passes:6,gravity:0,preferIterations:true,
+     captureMaterialSubsteps:handoff&&i===2?new Set([m.id]):undefined});
    assert.ok(r.checked&&!r.rejected&&(i!==0||r.unresolvedJ===0),kind+" interval "+i+" "+JSON.stringify(r));
    const row={r,force:m.contactEstimate.forceN,nodes:Object.fromEntries(Object.entries(m.contactNodes).map(([k,v])=>[k,[...v]])),contacts:m.contacts,
      p:m.p.flatMap(p=>p.toArray()),prev:m.prev.flatMap(p=>p.toArray()),history:[...m.relaxedStrain],energy:shellEnergy(constraints(m),dt),h:h&&{force:h.forceEstimateN,slip:h.slipM}};
@@ -45,14 +50,16 @@ function run(device,kind){
    snap.push(row);
  }
  assert.ok(snap[0].nodes.handR?.length>0&&snap[0].force>0&&snap[0].r.workBoundJ>0);
+ assert.ok(snap[1].h.force>0&&snap[1].h.force<=.001&&snap[1].h.slip>0);
  assert.equal(snap[2].nodes.handR,undefined);
  return {snap,dispatch};
 }
 const backend=process.argv.includes('--reference')?null:await variationalDevice();
 if(!process.argv.includes('--reference'))assert.ok(backend);
-const results=[];
-for(const kind of ['sphere','segment']){
- const cpu=run(null,kind),native=backend&&run(backend,kind),error={};
+const results=[],cases=[['sphere',false],['segment',false]];
+if(process.argv.includes('--check-handoff'))cases.push(['sphere',true]);
+for(const [kind,handoff] of cases){
+ const cpu=run(null,kind,handoff),native=backend&&run(backend,kind,handoff),error={};
  if(native)for(const [i,x] of cpu.snap.entries()){
    const y=native.snap[i];
    assert.deepEqual(y.nodes,x.nodes);assert.deepEqual(y.contacts,x.contacts);
@@ -63,7 +70,15 @@ for(const kind of ['sphere','segment']){
    for(const k of Object.keys(x.energy))compare(k,x.energy[k],y.energy[k]);
    if(x.h)for(const k of Object.keys(x.h))compare('grip'+k,x.h[k],y.h[k],1e-10);
  }
- if(native){assert.equal(native.dispatch[0].native,1);assert.ok(native.dispatch[0].outer,"Moving capsule did not use certified native outer");assert.ok(native.dispatch.every(r=>r.fallback===0),JSON.stringify(native.dispatch));}
- results.push({kind,error,dispatch:native?.dispatch,control:cpu.snap.map(x=>({work:x.r.workBoundJ,signedWork:x.r.capsuleWorkJ,force:x.force,nodes:x.nodes,substeps:x.r.substeps,unresolvedJ:x.r.unresolvedJ,grip:x.h}))});
+ if(native){
+   assert.deepEqual(native.dispatch.map(r=>r.native),handoff?[1,0,1]:[1,1,1]);
+   assert.ok(native.dispatch.every(r=>r.fallback===0),JSON.stringify(native.dispatch));
+   for(const [i,d] of native.dispatch.entries()){
+     if(handoff&&i>0){assert.equal(d.outer,null);continue;}
+     assert.equal(d.outer?.acceptedSubsteps,cpu.snap[i].r.substeps);
+     if(i>0)assert.ok(d.outer.trials>d.outer.acceptedSubsteps,'Expected real native retries');
+   }
+ }
+ results.push({kind,handoff,error,dispatch:native?.dispatch,control:cpu.snap.map(x=>({work:x.r.workBoundJ,signedWork:x.r.capsuleWorkJ,force:x.force,nodes:x.nodes,substeps:x.r.substeps,unresolvedJ:x.r.unresolvedJ,grip:x.h}))});
 }
 setVariationalDevice(null);console.log(JSON.stringify({scope:'Actual native swept capsule, bounded grip, release via stepCloth',device:backend?.stats,results}));

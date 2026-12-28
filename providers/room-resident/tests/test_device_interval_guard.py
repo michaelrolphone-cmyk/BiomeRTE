@@ -16,6 +16,11 @@ from benchmarks import device_interval_guard as trial
 class FixtureSelection(unittest.TestCase):
     def test_exact_existing_case_and_fresh_order(self):
         self.assertEqual(trial.fixture_args({"fixture":"fresh-order"}),("fresh-order",12,None,[]))
+        self.assertEqual(trial.fixture_args({"fixture":"quilt"}),("quilt",12,None,[]))
+        self.assertEqual(trial.fixture_args({"fixture":"quilt","case":0}),("quilt",12,0,["--case","0"]))
+        for case in (1, False, "0", "../snap"):
+            with self.assertRaisesRegex(RuntimeError,"Invalid exact physical fixture case"):
+                trial.fixture_args({"fixture":"quilt","case":case})
         for fixture in ("skin", "cut"):
             for n in range(6):
                 self.assertEqual(trial.fixture_args({"fixture":fixture,"case":n}),(fixture,12,n,["--case",str(n)]))
@@ -53,7 +58,7 @@ console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
 """
         files={}
         for name in ("benchmarks/device-interval.mjs","native/textile_gpu/solver.cpp",
-                     "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp","native/textile_gpu/capsule_parallel.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js","web/textile_device_solver.js",
+                     "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp","native/textile_gpu/capsule_parallel.hpp","native/textile_gpu/ordered_parallel.hpp","native/textile_gpu/skin_parallel.hpp","native/textile_gpu/energy_parallel.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js","web/textile_device_solver.js",
                      "textile_gpu.mjs","web/textile_physics.js","web/textile_shell.js","web/textile_kinematic_surface.js",
                      "node_modules/three/build/three.module.js"):
             path=self.root/name
@@ -88,6 +93,26 @@ console.log(JSON.stringify({policy:process.env.TEXTILE_GPU_POLICY,
         (self.root/"web/textile_physics.js").write_text("changed")
         with self.assertRaisesRegex(RuntimeError,"source changed"):
             trial.run(self.cfg)
+    def test_persisted_quilt_profile_requires_exact_physical_snapshot(self):
+        cfg = dict(self.cfg, fixture="quilt", profile=True)
+        with self.assertRaisesRegex(RuntimeError, "Profiling requires"):
+            trial.run(cfg)
+        cfg["case"] = 0
+        with self.assertRaisesRegex(RuntimeError, "Incomplete persisted quilt packet"):
+            trial.run(cfg)
+        frame = "benchmarks/qualified-private/folded-quilt.json"
+        for name in ("benchmarks/device-quilt.mjs", "web/room_fabric.js", "web/objects.json",
+                     "web/textile_contact.js", frame):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((self.root / "benchmarks/device-interval.mjs").read_bytes())
+            cfg["files"][name] = trial.sha(path)
+        result = trial.run(cfg)
+        self.assertEqual(result["case"], 0)
+        self.assertEqual(result["fixture"], "quilt")
+        (self.root / frame).write_text("changed")
+        with self.assertRaisesRegex(RuntimeError, "Trial source changed"):
+            trial.run(cfg)
     def test_busy_primary_or_device_growth(self):
         for obs in [dict(apps={},util=10),dict(apps={51:128<<20},util=0)]:
             with patch.object(trial,"gpu",return_value=dict(driver="driver",free=2<<30,**obs)):

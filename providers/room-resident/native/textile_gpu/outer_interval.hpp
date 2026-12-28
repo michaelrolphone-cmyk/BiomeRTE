@@ -143,7 +143,7 @@ struct NativeOuter {
      compactHits.data,U(compactHits.n),compactReceipt.data};
    auto collect=[&](){
 #ifdef __CUDACC__
-     {kOuterContacts<<<1,1,0,stream>>>(scene);traceLaunch("kOuterContacts");}
+     {kOuterContacts<<<1,128,0,stream>>>(scene);traceLaunch("kOuterContacts");}
 #elif defined(BIOME_METAL)
      metalRuntime().collectOuter(scene);
 #else

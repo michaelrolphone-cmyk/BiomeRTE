@@ -24,14 +24,19 @@ class DeviceCapsule(unittest.TestCase):
                 env = dict(os.environ, TEXTILE_GPU_DEVICE="portable", TEXTILE_GPU_POLICY="benchmark",
                            TEXTILE_GPU_PROTOCOL="variational-v2", TEXTILE_GPU_READ_FD=str(reader),
                            TEXTILE_GPU_WRITE_FD=str(writer))
-                result = subprocess.run(["node", "benchmarks/device-capsule.mjs"], env=env,
+                result = subprocess.run(["node", "benchmarks/device-capsule.mjs", "--check-handoff"], env=env,
                                         pass_fds=(reader, writer), capture_output=True, text=True,
                                         cwd=ROOT, timeout=60)
                 worker.stdin.close()
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(worker.wait(timeout=5), 0)
                 report = json.loads(result.stdout)
-                self.assertEqual(report["device"]["portableIntervals"], 2)
+                self.assertEqual([(x["kind"], x["handoff"]) for x in report["results"]],
+                                 [("sphere", False), ("segment", False), ("sphere", True)])
+                # Six full native intervals plus contact and observed
+                # release in the separate CPU-grip handoff.
+                self.assertEqual(report["device"]["portableIntervals"], 8)
+                self.assertEqual(report["device"]["nativeOuterProposals"], 7)
                 self.assertEqual(report["device"]["fallbacks"], 0)
                 self.assertGreater(report["device"]["provisionalSubsteps"], 0)
                 self.assertGreater(report["device"]["checkpointRebases"], 0)

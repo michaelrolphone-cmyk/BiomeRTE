@@ -23,18 +23,35 @@ HD static Vec skinNormal(SkinContactScene s,const U* ids,U count,double time){
 }
 // Identical oriented winding number to posedSkinWinding. Use only for a
 // signed surface whose authored orientation is explicitly qualified.
-HD static bool insideSkin(SkinContactScene s,Vec point,double time){
- double sum=0;
- for(U f=0;f<s.faceCount;f++){
-   const U* face=s.authoredFaces+3*f;
-   Vec a=at(s.skin,face[0],time)-point,b=at(s.skin,face[1],time)-point,c=at(s.skin,face[2],time)-point;
-   double A=sqrt(a.sq()),B=sqrt(b.sq()),C=sqrt(c.sq());
-   if(!A||!B||!C)continue;
-   sum+=2*atan2(a.dot(b.cross(c)),A*B*C+a.dot(b)*C+b.dot(c)*A+c.dot(a)*B);
- }
- return sum/(4*3.14159265358979323846)>.5;
+HD static double skinAngle(SkinContactScene s,Vec point,double time,U f){
+ const U* face=s.authoredFaces+3*f;
+ Vec a=at(s.skin,face[0],time)-point,b=at(s.skin,face[1],time)-point,c=at(s.skin,face[2],time)-point;
+ double A=sqrt(a.sq()),B=sqrt(b.sq()),C=sqrt(c.sq());
+ if(!A||!B||!C)return 0;
+ return 2*atan2(a.dot(b.cross(c)),A*B*C+a.dot(b)*C+b.dot(c)*A+c.dot(a)*B);
 }
-HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,const Vec* old,const Vec* travel,Vec& normal,double* w,double& toi){
+HD static double skinWindingSum(SkinContactScene s,Vec point,double time,bool warp){
+ double sum=0;
+#ifdef __CUDA_ARCH__
+ if(warp){
+   // Every lane follows this same signed query. Evaluate expensive
+   // triangle angles concurrently, then read them in authored order.
+   for(U base=0;base<s.faceCount;){
+     U n=s.faceCount-base<32?s.faceCount-base:32,lane=threadIdx.x%32;
+     double value=lane<n?skinAngle(s,point,time,base+lane):0;
+     for(U j=0;j<n;j++)sum+=__shfl_sync(0xffffffffu,value,j);
+     base+=n;
+   }
+   return sum;
+ }
+#endif
+ for(U f=0;f<s.faceCount;f++)sum+=skinAngle(s,point,time,f);
+ return sum;
+}
+HD static bool insideSkin(SkinContactScene s,Vec point,double time,bool warp=false){
+ return skinWindingSum(s,point,time,warp)/(4*3.14159265358979323846)>.5;
+}
+HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,const Vec* old,const Vec* travel,Vec& normal,double* w,double& toi,bool warp=false){
  if(!s.signedSurface)return swept(old,travel,split,0,0,s.cloth.radius,normal,w,toi,int(bodyFirst?!s.positive:s.positive));
  constexpr double tol=1e-8;double t=0;
  for(U iteration=0;;iteration++){
@@ -52,7 +69,7 @@ HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,
      Vec outward=skinNormal(s,body,count,t);
      if(outward.sq()&&normal.dot(outward)*side<0){
        Vec cloth{};for(U i=0;i<4;i++)if((i<split)!=bodyFirst)cloth+=now[i]*fabs(w[i]);
-       if(insideSkin(s,cloth,t))normal=outward*side;
+       if(insideSkin(s,cloth,t,warp))normal=outward*side;
      }
      toi=t;return true;
    }
@@ -62,13 +79,13 @@ HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,
    t+=(gap-s.cloth.radius)/rate;
  }
 }
-HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){
+HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report,bool warp=false){
  Vec p[4],old[4],travel[4],normal{};double inv[4]={},w[4],toi=0;
  for(U i=0;i<4;i++){
    bool skin=(i<split)==bodyFirst;const ContactScene& c=skin?s.skin:s.cloth;
    p[i]=c.p[ids[i]];old[i]=c.prev[ids[i]];travel[i]=p[i]-old[i];if(!skin)inv[i]=c.inv[ids[i]];
  }
- if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi))return 0;
+ if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi,warp))return 0;
  if(toi<0)report.uncertain++;
  Vec d{},q{};double effective=0,target=s.cloth.radius;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
@@ -79,9 +96,12 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
  double work=0,dt=s.cloth.dt;
  for(U i=0;i<4;i++)if((i<split)==bodyFirst)work-=w[i]*d.dot(travel[i])/(effective*dt*dt);
  report.signedWorkJ+=work;report.workBoundJ+=maxd(0,work);
- U mask=0;
+ U mask=0;bool writer=true;
+#ifdef __CUDA_ARCH__
+ if(warp){__syncwarp();writer=threadIdx.x%32==0;}
+#endif
  for(U i=0;i<4;i++)if(inv[i]&&w[i]){
-   s.cloth.p[ids[i]]+=d*(inv[i]*w[i]/effective);
+   if(writer)s.cloth.p[ids[i]]+=d*(inv[i]*w[i]/effective);
    if(toi>=0)mask|=1u<<i;
  }
  if(toi<0)return 0;
@@ -122,17 +142,18 @@ struct SkinWorkspace {
  U queries,capacity;U* counts;U* offsets;SkinPair* pairs;ContactStats* rows;
  U* last;U* levelOffsets;U* levelOrder;U* levelCursor;SkinPlan* plan;
 };
-HD static U skinQuery(SkinContactScene s,U query,SkinPair* out){
+HD static U skinQuery(SkinContactScene s,U query,SkinPair* out,U* first=nullptr,U begin=0,U limit=UINT32_MAX,U skip=0){
  auto a=s.cloth,b=s.skin;bool bodyFirst=query>=a.n+a.edges,edge=!bodyFirst&&query>=a.n;
  U x=query,y=0,count=0;const ContactNode* tree=b.triTree;const Bounds* bounds=b.triangles;U size=b.triNodes;Bounds box{};
  if(bodyFirst){x=query-a.n-a.edges;box=b.points[x];tree=a.triTree;bounds=a.triangles;size=a.triNodes;}
  else if(edge){auto e=a.edge[query-a.n];x=e.a;y=e.b;box=joinBounds(a.points[x],a.points[y]);tree=b.edgeTree;bounds=b.edgeBounds;size=b.edgeNodes;}
  else box=a.points[x];
- for(U i=0;i<size;){
+ for(U i=begin;i<size;){
    auto n=tree[i];if(overlap(box,bounds[i])){
      if(!n.leaf){i++;continue;}
-     if(out)out[count]=edge?SkinPair{{x,y,n.ids[0],n.ids[1]},2,0,0,0}:SkinPair{{x,n.ids[0],n.ids[1],n.ids[2]},1,U(bodyFirst),0,0};
-     count++;
+     if(!count&&first)*first=i;
+     if(out&&count>=skip)out[count-skip]=edge?SkinPair{{x,y,n.ids[0],n.ids[1]},2,0,0,0}:SkinPair{{x,n.ids[0],n.ids[1],n.ids[2]},1,U(bodyFirst),0,0};
+     if(++count==limit)break;
    }i=n.next;
  }
  return count;
@@ -169,14 +190,3 @@ HD static void orderedSkinRanks(SkinContactScene s,SkinWorkspace w){
  }
  s.result->force+=report.normalImpulseNs/s.cloth.dt;s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
 }
-#ifdef __CUDACC__
-__global__ void kSkinCount(SkinContactScene s,SkinWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<w.queries)w.counts[i]=skinQuery(s,i,nullptr);}
-__global__ void kSkinPrefix(SkinWorkspace w){skinPrefix(w);}
-__global__ void kSkinEmit(SkinContactScene s,SkinWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(w.plan->count&&i<w.queries)skinQuery(s,i,w.pairs+w.offsets[i]);}
-__global__ void kSkinLayers(SkinContactScene s,SkinWorkspace w){if(w.plan->count)skinLayers(s,w);}
-__global__ void kSkinApply(SkinContactScene s,SkinWorkspace w){
- U lane=threadIdx.x;if(w.plan->overflow){if(!lane)orderedSkin(s);return;}
- for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=blockDim.x)applySkin(s,w,w.levelOrder[i]);__syncthreads();}
- if(!lane)orderedSkinRanks(s,w);
-}
-#endif

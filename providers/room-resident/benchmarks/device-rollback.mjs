@@ -39,7 +39,8 @@ function state(m){
 function run(backend){
  setVariationalDevice(backend);
  const m=sample(3);
- const step=(grips=[])=>stepCloth([m],[],m.links,grips,{dt,passes:6,gravity:9.81,
+ const step=(grips=[],observe=false)=>stepCloth([m],[],m.links,grips,{dt,passes:6,gravity:9.81,
+    captureMaterialSubsteps:observe?new Set([m.id]):undefined,
     validateEndpoint(report){
       // Same strict work test as the resident's worn garment.
       if(!report.checked||report.unresolvedJ>0)
@@ -48,16 +49,27 @@ function run(backend){
  const grip=dx=>({id:m.id,binding:{f:[0],w:[1]},stiffnessNPerM:3000,capacityN:1,
    origin:m.p[0].clone(),goal:m.p[0].clone().add(new Vector3(dx,0,0))});
  const initial=step(),start=state(m),failures=[];
- for(let i=0;i<2;i++){
-   // Exercise both rollback paths on the same retained device. The
-   // first grip uses host-directed adaptive checkpoints. The replay
-   // uses the native outer loop, which owns its recursive checkpoints.
-   if(backend)setVariationalDevice(i?backend:{...backend,solveOuter:null});
+ // A complete native proposal is discarded once, independently of
+ // how many internal trial steps it rejected. Repeat the same grips
+ // with a substep observer to also test individual checkpoint rewinds.
+ for(const observe of [false,true])for(let i=0;i<2;i++){
+   if(backend)setVariationalDevice(observe&&!i?{...backend,solveOuter:null}:backend);
    const h=grip(.008);
-   assert.throws(()=>step([h]),e=>{
+   const before=backend?.stats.rollbacks;
+   assert.throws(()=>step([h],observe),e=>{
      if(e.message!=='Unqualified physical interval'||!(e.detail?.unresolvedJ>0))return false;
+     if(backend&&!observe){
+       const proof=e.detail.nativeOuter;
+       assert.equal(proof?.acceptedSubsteps,e.detail.substeps);
+       assert.ok(proof.trials>proof.acceptedSubsteps);
+     }
      failures.push(e.detail);return true;
    });
+   if(backend){
+     assert.equal(backend.stats[counter],1);
+     if(!observe)assert.equal(backend.stats.rollbacks-before,1);
+     else assert.ok(backend.stats.rollbacks-before>1);
+   }
    assert.deepEqual(state(m),start,'rejected solve changed the accepted physical state');
    assert.equal(h.forceEstimateN,undefined);assert.equal(h.slipM,undefined);
  }
@@ -96,5 +108,5 @@ check(cpu,portable);
 const {stats}=dev;
 assert.equal(stats.faults,0);assert.equal(stats[native==='cuda'?'portableIntervals':'deviceIntervals'],0);
 assert.equal(stats.uploads,3);assert.equal(stats[counter],4);
-console.log(JSON.stringify({scope:'two rejected stiff grips, release, changed inverse mass and ordered contact restore',
+console.log(JSON.stringify({scope:'two rejected stiff grips repeated with observed substeps, release, changed inverse mass and ordered contact restore',
   unresolvedJ:portable.failures.map(e=>e.unresolvedJ),acceptedSeconds:4*dt,drivenProof:portable.loaded.nativeOuter,drivenWorkJ:portable.loaded.handleWorkJ,forceN:portable.forceN,slipM:portable.slipM,stats}));

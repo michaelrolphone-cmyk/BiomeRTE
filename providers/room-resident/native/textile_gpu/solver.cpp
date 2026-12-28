@@ -53,6 +53,7 @@ struct Hinge { U idx[4]; double k,rest; };
 #include "capsule_parallel.hpp"
 #include "skin_contact.hpp"
 #include "coupled_contact.hpp"
+#include "ordered_parallel.hpp"
 #include "occupancy_contact.hpp"
 struct Incident { U kind,index,slot,reserved; };
 struct Control { double oldEnergy,slope,step,newEnergy,tension; U failure,active,accepted,tries; };
@@ -117,7 +118,7 @@ HD static bool hingeFrame(const Hinge&h,const Vec*p,HingeWork&r){
 // the same face then hinge summation order at each welded node.
 HD static void evaluateFace(Scene s,U i,bool gradient){
  const Face&t=s.faces[i];FaceWork&r=s.fw[i];const Material&mat=s.materials[t.mat];
- if(!frame(t,s.p,r)){r.energy=INFINITY;for(U j=0;j<3;j++){r.first[j]={};r.second[j]={};r.diag[j]=0;}return;}
+ if(!frame(t,s.p,r)){r.energy=INFINITY;if(gradient)for(U j=0;j<3;j++){r.first[j]={};r.second[j]={};r.diag[j]=0;}return;}
  double stress[3],d[3],energy=response(mat,r.e,s.q+3*i,stress,d);
  double rate=mat.viscosity/s.dt,viscous=0,scale=s.dt*s.dt;
  if(!gradient){
@@ -138,7 +139,7 @@ HD static void evaluateFace(Scene s,U i,bool gradient){
 }
 HD static void evaluateHinge(Scene s,U i,bool gradient){
  const Hinge&h=s.hinges[i];HingeWork&r=s.hw[i];
- if(!hingeFrame(h,s.p,r)){r.energy=INFINITY;for(U j=0;j<4;j++){r.grad[j]={};r.diag[j]=0;}return;}
+ if(!hingeFrame(h,s.p,r)){r.energy=INFINITY;if(gradient)for(U j=0;j<4;j++){r.grad[j]={};r.diag[j]=0;}return;}
  double rate=s.hingeViscosity/s.dt,x=wrap(r.theta-h.rest),y=wrap(r.theta-r.start),k=s.dt*s.dt*h.k;
  r.energy=.5*(gradient?k:h.k)*(x*x+rate*y*y);
  if(gradient)for(U j=0;j<4;j++){Vec g=r.grad[j];r.diag[j]=k*(1+rate)*g.sq();r.grad[j]=g*(k*(x+rate*y));}
@@ -205,14 +206,15 @@ HD static void occupancyTrialPoint(Scene s,U i){
 HD static void touchOccupancy(Scene s,U j,U i){
  U& rank=s.occupancyRanks[size_t(j)*s.n+i];if(rank==UINT32_MAX)rank=(*s.occupancySequence)++;
 }
+HD static bool acceptOccupancyRow(Scene s,U j,U i){
+ auto at=size_t(j)*s.n+i;const auto& row=s.occupancyTrial[at];if(!row.depth)return false;
+ auto& accepted=s.occupancyAccepted[at];accepted.normal+=row.normal;accepted.depth+=row.depth;
+ double& force=s.occupancyReactions[size_t(s.occupancyRoots[j])*s.n+i];if(force<0)force=0;
+ force+=row.depth/(s.inv[i]*s.dt*s.dt);return true;
+}
 HD static void acceptOccupancyTrials(Scene s){
  if(!s.occupancyProjected)return;
- for(U i=0;i<s.n;i++)for(U j=0;j<s.occupancyCount;j++){
-   auto at=size_t(j)*s.n+i;const auto& row=s.occupancyTrial[at];if(!row.depth)continue;
-   auto& accepted=s.occupancyAccepted[at];accepted.normal+=row.normal;accepted.depth+=row.depth;
-   double& force=s.occupancyReactions[size_t(s.occupancyRoots[j])*s.n+i];if(force<0)force=0;
-   force+=row.depth/(s.inv[i]*s.dt*s.dt);touchOccupancy(s,j,i);
- }
+ for(U i=0;i<s.n;i++)for(U j=0;j<s.occupancyCount;j++)if(acceptOccupancyRow(s,j,i))touchOccupancy(s,j,i);
 }
 HD static void occupancyInit(Scene s,U i){
  if(i>=s.n)return;
@@ -231,7 +233,34 @@ HD static void occupancyFinishSweep(Scene s){
 #ifdef __CUDACC__
 __global__ void kOccupancyInit(Scene s){occupancyInit(s,blockIdx.x*blockDim.x+threadIdx.x);}
 __global__ void kOccupancySweep(Scene s){occupancySweep(s,blockIdx.x*blockDim.x+threadIdx.x);}
-__global__ void kOccupancyFinish(Scene s){occupancyFinishSweep(s);}
+// One independent update per node/grid pair. Stable tiled ballot prefixes
+// assign first-touch ranks in the original node-major order, including
+// when an earlier sweep has already ranked a subset of these rows.
+template<bool trial> __device__ static void occupancyBlock(Scene s){
+ __shared__ U counts[4];
+ U lane=threadIdx.x%32,warp=threadIdx.x/32,next=*s.occupancySequence;
+ size_t rows=size_t(s.n)*s.occupancyCount;
+ for(size_t base=0;base<rows;base+=blockDim.x){
+   size_t k=base+threadIdx.x,at=0;bool fresh=false;
+   if(k<rows){
+     U i=U(k)/s.occupancyCount,j=U(k)%s.occupancyCount;at=size_t(j)*s.n+i;
+     bool touched=trial?acceptOccupancyRow(s,j,i):s.occupancyTouched[at]!=0;
+     fresh=touched&&s.occupancyRanks[at]==UINT32_MAX;
+   }
+   U mask=__ballot_sync(0xffffffffu,fresh);
+   if(!lane)counts[warp]=__popc(mask);
+   __syncthreads();
+   if(fresh){
+     U rank=next+__popc(mask&((1u<<lane)-1));
+     for(U j=0;j<warp;j++)rank+=counts[j];
+     s.occupancyRanks[at]=rank;
+   }
+   next+=counts[0]+counts[1]+counts[2]+counts[3];
+   __syncthreads();
+ }
+ if(!threadIdx.x)*s.occupancySequence=next;
+}
+__global__ void kOccupancyFinish(Scene s){occupancyBlock<false>(s);}
 #endif
 HD static void propose(Scene s,U i){
  if(!s.control->active)return;
@@ -293,21 +322,20 @@ PER(kPropose,n,propose(s,i))
 PER(kLineFace,f,if(s.control->active)evaluateFace(s,i,false))
 PER(kLineHinge,h,if(s.control->active)evaluateHinge(s,i,false))
 PER(kHistory,f,history(s,i))
-// One block streams ordered tiles. Parallel lanes read the strided
-// face/hinge records and calculate per-node contributions. Only addition
-// stays serial, over hot shared memory, in precisely the reference order.
-// A tree reduction would change Armijo decisions near equilibrium.
-enum class Term { Inertia, Slope, FaceCost, HingeCost, Trial, Kinetic, Gravity, Tension };
+// Exact fallback for ambiguous Armijo decisions and the final work receipt.
+// The four independent final sums run concurrently in separate warps.
+enum class Term { Inertia, Slope, FaceCost, HingeCost, Trial, Kinetic, Gravity, SavedFace, SavedHinge };
 __device__ double* energyTile(){
  __shared__ double tile[1024];
  return tile;
 }
-template<Term term> __device__ double orderedTerms(Scene s,U count,double start){
- constexpr U tileSize=1024;
- double* tile=energyTile();
+template<Term term,bool family=false> __device__ double orderedTerms(Scene s,U count,double start){
+ constexpr U tileSize=family?256:1024;
+ U lane=family?threadIdx.x%32:threadIdx.x;
+ double* tile=energyTile()+(family?threadIdx.x/32*tileSize:0);
  for(U offset=0;offset<count;){
    const U n=min(count-offset,tileSize);
-   for(U j=threadIdx.x;j<n;j+=blockDim.x){
+   for(U j=lane;j<n;j+=family?32:blockDim.x){
      U i=offset+j;double value;
      if constexpr(term==Term::Inertia)value=s.nodeEnergy[i];
      if constexpr(term==Term::Slope)value=s.nodeDiag[i];
@@ -317,18 +345,16 @@ template<Term term> __device__ double orderedTerms(Scene s,U count,double start)
      if constexpr(term==Term::Kinetic)value=s.inv[i]?
        .5*(s.p[i]-s.prev[i]).sq()/(s.inv[i]*s.dt*s.dt):0;
      if constexpr(term==Term::Gravity)value=s.inv[i]?9.81*s.p[i].y/s.inv[i]:0;
-     if constexpr(term==Term::Tension)value=maxd(s.fw[i].e[0],s.fw[i].e[1]);
+     if constexpr(term==Term::SavedFace)value=s.fw[i].diag[0];
+     if constexpr(term==Term::SavedHinge)value=s.hw[i].diag[0];
      tile[j]=value;
    }
-   __syncthreads();
-   if(!threadIdx.x){
+   if constexpr(family)__syncwarp();else __syncthreads();
+   if(!lane){
      #pragma unroll 8
-     for(U j=0;j<n;j++){
-       if constexpr(term==Term::Tension)start=maxd(start,tile[j]);
-       else start+=tile[j];
-     }
+     for(U j=0;j<n;j++)start+=tile[j];
    }
-   __syncthreads();
+   if constexpr(family)__syncwarp();else __syncthreads();
    offset+=n;
  }
  return start;
@@ -340,11 +366,24 @@ __device__ void startBlock(Scene s){
  e=orderedTerms<Term::HingeCost>(s,s.h,e);
  if(!threadIdx.x)startSearch(*s.control,e,slope);
 }
+__device__ void decideBlock(Scene s,double cost){
+ // Take the identical scalar decision. No rows belong to its lane:
+ // the whole block performs the resulting commit or restore below.
+ if(!threadIdx.x){
+   Scene scalar=s;scalar.n=0;scalar.occupancyProjected=false;
+   decideSearch(scalar,cost);
+ }
+ __syncthreads();
+ if(s.control->active||s.control->failure)return;
+ if(s.control->step<=EPS){
+   for(U i=threadIdx.x;i<s.n;i+=blockDim.x)s.p[i]=s.old[i];
+ }else if(s.occupancyProjected)occupancyBlock<true>(s);
+}
 __device__ void acceptBlock(Scene s){
  double e=orderedTerms<Term::FaceCost>(s,s.f,0);
  e=orderedTerms<Term::HingeCost>(s,s.h,e);
  e=orderedTerms<Term::Trial>(s,s.n,e*(s.dt*s.dt));
- if(!threadIdx.x)decideSearch(s,e);
+ decideBlock(s,e);
 }
 __global__ void kBegin(Scene s){if(!s.control->failure)startBlock(s);}
 __global__ void kAccept(Scene s){if(!s.control->failure&&s.control->active)acceptBlock(s);}
@@ -359,13 +398,29 @@ __global__ void kFinalHinges(Scene s){
 }
 __global__ void kFinal(Scene s){
  if(s.control->failure)return;
- double e=orderedTerms<Term::FaceCost>(s,s.f,0);
- double tension=orderedTerms<Term::Tension>(s,s.f,0);
- e+=orderedTerms<Term::HingeCost>(s,s.h,0);
- e+=orderedTerms<Term::Kinetic>(s,s.n,0);
- e+=orderedTerms<Term::Gravity>(s,s.n,0)*s.gravity/9.81;
- if(!threadIdx.x){
-   s.control->newEnergy=e;s.control->tension=tension;
+ __shared__ double parts[4],peak[128];
+ U lane=threadIdx.x,warp=lane/32;
+ double partial;
+ if(warp==0)partial=orderedTerms<Term::FaceCost,true>(s,s.f,0);
+ if(warp==1)partial=orderedTerms<Term::HingeCost,true>(s,s.h,0);
+ if(warp==2)partial=orderedTerms<Term::Kinetic,true>(s,s.n,0);
+ if(warp==3)partial=orderedTerms<Term::Gravity,true>(s,s.n,0);
+ if(!(lane%32))parts[warp]=partial;
+ double tension=0;bool invalid=false;
+ for(U i=lane;i<s.f;i+=blockDim.x){
+   double x=maxd(s.fw[i].e[0],s.fw[i].e[1]);
+   if(!isFinite(x)||(x==0&&signbit(x)))invalid=true;
+   tension=maxd(tension,x);
+ }
+ peak[lane]=tension;
+ if(__syncthreads_or(invalid)){
+   if(!lane){peak[0]=0;for(U i=0;i<s.f;i++)peak[0]=maxd(peak[0],maxd(s.fw[i].e[0],s.fw[i].e[1]));}
+ }else{
+   for(U d=64;d;d/=2){if(lane<d)peak[lane]=maxd(peak[lane],peak[lane+d]);__syncthreads();}
+ }
+ if(!lane){
+   double e=parts[0]+parts[1]+parts[2]+parts[3]*s.gravity/9.81;
+   s.control->newEnergy=e;s.control->tension=peak[0];
    if(!isFinite(e))s.control->failure=1;
  }
 }
@@ -380,27 +435,6 @@ __global__ void kCapsules(CapsuleScene s){if(measureCapsuleSchedule)capsuleSched
 __global__ void kSkin(SkinContactScene s){orderedSkin(s);}
 __global__ void kCross(CrossContact c,bool edges){orderedCross(c,edges);}
 __global__ void kCrossClockAdvance(CrossContact c){crossClockAdvance(c);}
-__global__ void kCountPairs(ContactScene c,ContactWorkspace w){
- U i=blockIdx.x*blockDim.x+threadIdx.x;
- if(i>=w.queries)return;
- bool potential=false;w.counts[i]=queryPairs(c,i,nullptr,&potential);
- if(potential)atomicExch(&w.plan->potential,1u);
-}
-__global__ void kPrefix(ContactWorkspace w){if(w.plan->potential)prefix(w);}
-__global__ void kEmitPairs(ContactScene c,ContactWorkspace w){
- U i=blockIdx.x*blockDim.x+threadIdx.x;
- if(w.plan->count&&i<w.queries)queryPairs(c,i,w.pairs+w.offsets[i]);
-}
-__global__ void kLayers(ContactScene c,ContactWorkspace w){if(w.plan->count)dependencyLayers(c,w);}
-__global__ void kApplyLayers(ContactScene c,ContactWorkspace w){
- auto grid=cooperative_groups::this_grid();U rank=grid.thread_rank(),size=grid.size();
- if(w.plan->overflow){if(!rank)orderedSelf(c);return;}
- for(U level=1;level<=w.plan->levels;level++){
-   for(U i=w.levelOffsets[level]+rank;i<w.levelOffsets[level+1];i+=size)applyOneContact(c,w,w.levelOrder[i]);
-   grid.sync();
- }
- if(!rank)reduceOrdered(c,w);
-}
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
 #endif
 
@@ -420,7 +454,7 @@ static void traceLaunch(const char* kernel){
 // sweep or change the physical decision; durations are read only at the
 // final accepted/rejected report boundary and must not be summed across
 // nested categories.
-enum class ProfilePhase:U {Setup,Prepare,Upload,Download,Copy,Predict,Descent,BVH,SelfPairs,CrossPairs,SkinBVH,SkinPairs,Capsules,Links,RigidFloor,Fine,History,Energy,OuterWork,AcceptedReadback,CapsuleBroadPhase,CapsuleSchedule,CapsuleApply,CapsuleReduction,Count};
+enum class ProfilePhase:U {Setup,Prepare,Upload,Download,Copy,Predict,Descent,BVH,SelfPairs,CrossPairs,SkinBVH,SkinPairs,Capsules,Links,RigidFloor,Fine,History,Energy,OuterWork,AcceptedReadback,CapsuleBroadPhase,CapsuleSchedule,CapsuleApply,CapsuleReduction,SkinBroadPhase,SkinSchedule,SkinApply,SkinReduction,SelfBroadPhase,SelfProjection,CrossBroadPhase,CrossProjection,Count};
 struct PhaseSample {cudaEvent_t begin{},end{};U phase=0;size_t bytes=0;double hostMs=0;};
 static bool phaseProfile=false,phaseProfileFault=false;
 static std::vector<PhaseSample> phaseSamples;
@@ -445,6 +479,26 @@ struct ProfileScope {
 // One serial worker and one stream. Timing handles may be reused after
 // each interval consumes the preceding elapsed-time receipt.
 static cudaEvent_t intervalBegin{},intervalEnd{};
+static void runOrderedBatch(OrderedBatch batch,int blocks,bool edges){
+ U tiles=1+(batch.queries-1)/128;
+ {
+   ProfileScope profile(batch.shared()?ProfilePhase::CrossBroadPhase:ProfilePhase::SelfBroadPhase);
+   kOrderedCount<<<tiles,128,0,stream>>>(batch);traceLaunch("kOrderedCount");
+   kOrderedPrefix<<<1,128,0,stream>>>(batch);traceLaunch("kOrderedPrefix");
+   kOrderedEmit<<<tiles,128,0,stream>>>(batch);traceLaunch("kOrderedEmit");
+ }
+ {
+   ProfileScope profile(batch.shared()?ProfilePhase::CrossProjection:ProfilePhase::SelfProjection);
+   if(!blocks){
+     kApplyContactBlock<<<1,128,0,stream>>>(batch,edges);traceLaunch("kApplyContactBlock");
+     return;
+   }
+   void* args[]={&batch,&edges};
+   auto kernel=batch.shared()?reinterpret_cast<void*>(kApplyCrossGraph):reinterpret_cast<void*>(kApplyLayers);
+   check(cudaLaunchCooperativeKernel(kernel,std::min(blocks,int((batch.capacity+127)/128)),128,args,0,stream));
+   traceLaunch(batch.shared()?"kApplyCrossGraph":"kApplyLayers");
+ }
+}
 struct BackgroundStream {
  BackgroundStream(){
    int low,high;check(cudaDeviceGetStreamPriorityRange(&low,&high));
@@ -574,9 +628,34 @@ HD static DrivenWork updateDriven(Scene s,Attachment* links,const DrivenInput* r
  return d;
 }
 #ifdef __CUDACC__
-__global__ void kLinkPotential(Scene s,const Attachment* links,U n,SampleTable t,double* out){*out=linkPotential(s,links,n,t);}
+// Goal changes are independent: prepareDriven verifies that each index
+// appears at most once. Compute the expensive endpoint frames in parallel,
+// then fold just the scalar work in original row order.
+template<bool driven> __device__ static DrivenWork attachmentWork(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to){
+ __shared__ double tile[128];
+ DrivenWork out{};
+ for(size_t base=0;base<n;base+=blockDim.x){
+   U count=min(n-U(base),blockDim.x);size_t i=base+threadIdx.x;
+   if(i<n){
+     if constexpr(driven)tile[threadIdx.x]=updateDriven(s,links,rows+i,1,t,from,to).signedWork;
+     else tile[threadIdx.x]=attachmentPotential(s,links[i],t);
+   }
+   __syncthreads();
+   if(!threadIdx.x)for(U j=0;j<count;j++){
+     if constexpr(driven)out.positive+=maxd(0,tile[j]);
+     out.signedWork+=tile[j];
+   }
+   __syncthreads();
+ }
+ return out;
+}
+__global__ void kLinkPotential(Scene s,Attachment* links,U n,SampleTable t,double* out){
+ auto work=attachmentWork<false>(s,links,nullptr,n,t,0,0);
+ if(!threadIdx.x)*out=work.signedWork;
+}
 __global__ void kDriven(Scene s,Attachment* links,const DrivenInput* rows,U n,SampleTable t,double from,double to,DrivenWork* result){
- *result=updateDriven(s,links,rows,n,t,from,to);
+ auto work=attachmentWork<true>(s,links,rows,n,t,from,to);
+ if(!threadIdx.x)*result=work;
 }
 #endif
 // Exact box() local coordinates, first entry face and projection order
@@ -654,12 +733,46 @@ HD static bool continuousFloor(const Vec* p,const Vec* prev,U n,double r){
  for(U i=0;i<n;i++)if(fabs(p[i].y-r)>EPS||fabs(prev[i].y-r)>EPS)return false;return true;
 }
 #ifdef __CUDACC__
-__global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n,const U* ids){expandAdmission(box,links,n,ids);}
-__global__ void kOuterEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){accumulateOuterEnvelope(out,step,links,n,ids);}
+// Ordered adjacent subranges retain the rightmost equal extremum,
+// including the sign of zero. Nonfinite driven goals take the original
+// fold, since a NaN would invalidate associativity of min/max.
+__device__ static void linkEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){
+ __shared__ Bounds ranges[32];
+ U lane=threadIdx.x;
+ Bounds b=emptyBounds();bool invalid=false;
+ for(size_t i=size_t(n)*lane/32;i<size_t(n)*(lane+1)/32;i++){
+   const auto& link=links[ids?ids[i]:i];if(link.second)continue;
+   Vec v=link.goal;invalid|=!isFinite(v.x)||!isFinite(v.y)||!isFinite(v.z);
+   b=joinBounds(b,pointEnvelope(v));
+ }
+ if(__any_sync(0xffffffffu,invalid)){
+   if(!lane){
+     if(step)accumulateOuterEnvelope(out,step,links,n,ids);
+     else expandAdmission(out,links,n,ids);
+   }
+   return;
+ }
+ ranges[lane]=b;__syncwarp();
+ for(U span=1;span<32;span*=2){
+   if(!(lane%(2*span)))ranges[lane]=joinBounds(ranges[lane],ranges[lane+span]);
+   __syncwarp();
+ }
+ if(!lane){
+   if(step)*out=joinBounds(*out,*step);
+   if(ranges[0].lo.x!=INFINITY)*out=joinBounds(*out,ranges[0]);
+   if(!step)expandAdmission(out,nullptr,0);
+ }
+}
+__global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n,const U* ids){linkEnvelope(box,nullptr,links,n,ids);}
+__global__ void kOuterEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){linkEnvelope(out,step,links,n,ids);}
 __global__ void kMaskBoxes(const RigidBox* boxes,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,{boxes[i].lo,boxes[i].hi});}
 __global__ void kMaskCapsules(const CapsuleInput* caps,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,caps[i].bounds);}
 __global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=s.nodes[s.roots[i]].type==4||overlap(*b,s.nodes[s.roots[i]].bounds);}
-__global__ void kContinuousFloor(const Vec* p,const Vec* prev,U n,double r,U* out){*out=continuousFloor(p,prev,n,r);}
+__global__ void kContinuousFloor(const Vec* p,const Vec* prev,U n,double r,U* out){
+ bool off=false;
+ for(U i=threadIdx.x;i<n;i+=blockDim.x)if(fabs(p[i].y-r)>EPS||fabs(prev[i].y-r)>EPS){off=true;break;}
+ bool any=__syncthreads_or(off);if(!threadIdx.x)*out=!any;
+}
 #endif
 struct Support {double force,offsetX,offsetZ;};
 HD static void floorContact(Scene s,U i,Support* out,double radius,double ms,double mk,bool continuous){
@@ -682,7 +795,68 @@ HD static void finishSupport(Scene s,U i,Support* out){
  s.prev[i].x+=out[i].offsetX;s.prev[i].z+=out[i].offsetZ;
 }
 #ifdef __CUDACC__
-__global__ void kLinks(Scene s,Attachment* links,U count,SampleTable t){projectLinks(s,links,count,t);}
+#include "energy_parallel.hpp"
+#endif
+// Within each consecutive warp of links keep every earlier dependency.
+// All slots in a sampled endpoint are private to that endpoint, and its
+// node span includes every vertex its normal and gradient will read.
+// Include pinned nodes too: projectLinks writes them even at zero weight.
+// Hash collisions only add dependencies. Consecutive tiles never overlap.
+#if defined(__CUDACC__) || defined(BIOME_LINK_LAYER_REFERENCE)
+template<bool mark> HD static U linkDependencies(const Attachment& link,SampleTable t,U bit,U* owners){
+ U deps=0;
+ for(U side=0;side<2;side++){
+   U n=side?link.second:link.first;const U* span=link.index+4*side;
+   const U* nodes=n==5?t.nodes+span[2]:span;
+   U count=n==5?span[3]-span[2]:n;
+   for(U i=0;i<count;i++){
+     U& mask=owners[nodes[i]%256];
+     if constexpr(mark){
+#ifdef __CUDA_ARCH__
+       atomicOr(&mask,bit);
+#else
+       mask|=bit;
+#endif
+     }else deps|=mask;
+   }
+ }
+ return deps&(bit-1);
+}
+// In a prepared native table the second endpoint is *either* an authored
+// node span (seam) or a world goal (grip). Cache the 32-bit schedule only
+// in the inactive variant. Driven rows update goals, never seam entries.
+// This adds no device allocation, no change to the pipe layout or the
+// immutable caller data, and resets copy the plan along with the links.
+HD static void setLinkDeps(Attachment& link,U mask){
+ if(link.second)link.goal.x=double(mask);else link.index[4]=mask;
+}
+HD static U getLinkDeps(const Attachment& link){return link.second?U(link.goal.x):link.index[4];}
+#endif
+#ifdef __CUDACC__
+__global__ void kLinkPlan(Attachment* links,U count,SampleTable t){
+ __shared__ U owners[256];
+ U lane=threadIdx.x,bit=1u<<lane,i=blockIdx.x*32+lane;
+ for(U k=lane;k<256;k+=32)owners[k]=0;
+ __syncwarp();
+ if(i<count)linkDependencies<true>(links[i],t,bit,owners);
+ __syncwarp();
+ if(i<count)setLinkDeps(links[i],linkDependencies<false>(links[i],t,bit,owners));
+}
+__global__ void kLinks(Scene s,Attachment* links,U count,SampleTable t){
+ U lane=threadIdx.x,bit=1u<<lane;
+ for(size_t base=0;base<count;base+=32){
+   size_t i=base+lane;
+   U deps=i<count&&count>1?getLinkDeps(links[i]):0;
+   U pending=__ballot_sync(0xffffffffu,i<count);
+   while(pending){
+     bool ready=(pending&bit)&&!(pending&deps);
+     U done=__ballot_sync(0xffffffffu,ready);
+     if(ready)projectLinks(s,links+i,1,t);
+     __syncwarp();
+     pending&=~done;
+   }
+ }
+}
 __global__ void kSupport(Scene s,Support* out,double r,double ms,double mk,bool slide){
  U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)floorContact(s,i,out,r,ms,mk,slide);
 }
@@ -698,24 +872,38 @@ __global__ void kDescent(Scene s){
  U rank=grid.thread_rank(),stride=grid.size();
  if(s.control->failure)return;
  const bool profile=rank==0&&measureDescent;unsigned long long mark=profile?clock64():0;
- for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,true);
- for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,true);
+ EnergyPair terms{};
+ for(U i=rank;i<s.f;i+=stride){evaluateFace(s,i,true);terms.a.add(s.fw[i].energy);}
+ for(U i=rank;i<s.h;i+=stride){evaluateHinge(s,i,true);terms.a.add(s.hw[i].energy);}
  grid.sync();
- for(U i=rank;i<s.n;i+=stride)gather(s,i);
+ for(U i=rank;i<s.n;i+=stride){gather(s,i);terms.a.add(s.nodeEnergy[i]);terms.b.add(s.nodeDiag[i]);}
  grid.sync();
  if(profile){auto now=clock64();descentCycles[0]+=now-mark;mark=now;}
- if(!blockIdx.x)startBlock(s);
+ publishEnergies(s,terms);
+ grid.sync();
+ SearchRange prior{};
+ if(!blockIdx.x)prior=beginParallel(s);
  grid.sync();
  if(profile){auto now=clock64();descentCycles[1]+=now-mark;mark=now;}
  while(s.control->active){
    for(U i=rank;i<s.n;i+=stride)propose(s,i);
    grid.sync();
    if(profile){auto now=clock64();descentCycles[2]+=now-mark;mark=now;}
-   for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,false);
-   for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,false);
-   grid.sync();
+   terms={};
+   const bool first=s.control->step==.4;
+   for(U i=rank;i<s.f;i+=stride){
+     if(first)s.fw[i].diag[0]=s.fw[i].energy;
+     evaluateFace(s,i,false);terms.a.add(s.fw[i].energy);
+   }
+   for(U i=rank;i<s.h;i+=stride){
+     if(first)s.hw[i].diag[0]=s.hw[i].energy;
+     evaluateHinge(s,i,false);terms.a.add(s.hw[i].energy);
+   }
+   for(U i=rank;i<s.n;i+=stride)if(s.inv[i])terms.b.add(.5*(s.p[i]-s.predicted[i]).sq()/s.inv[i]);
    if(profile){auto now=clock64();descentCycles[3]+=now-mark;mark=now;}
-   if(!blockIdx.x)acceptBlock(s);
+   publishEnergies(s,terms);
+   grid.sync();
+   if(!blockIdx.x)acceptParallel(s,prior);
    grid.sync();
    if(profile){auto now=clock64();descentCycles[4]+=now-mark;mark=now;}
  }
@@ -892,6 +1080,7 @@ static Readback staging;
 #include "fine_history.hpp"
 #include "legacy_shell.hpp"
 #include "skin_interval.hpp"
+#include "skin_parallel.hpp"
 struct SkinTopology {
  Buffer<EdgeIds> edges;Buffer<ContactNode> triTree,edgeTree;
  Buffer<U> faces,offsets,incident;U depth=0;
@@ -1072,13 +1261,21 @@ Buffer<KinematicStats> skinStats;
  Buffer<SkinPair> skinPairs;Buffer<SkinPlan> skinPlan;Buffer<ContactStats> skinRows;
  Buffer<U> skinCounts,skinOffsets,skinLast,skinLevelOffsets,skinLevelOrder,skinLevelCursor;
  U skinCapacity=0,skinQueries=0;
+#ifdef __CUDACC__
+ int skinCooperativeBlocks=0;
+#endif
  void prepareSkinWorkspace(U bodyN){
-   size_t q=size_t(init.n)+contactEdges.n+bodyN;if(q>UINT32_MAX||!capacity)return;
+   size_t q=size_t(init.n)+contactEdges.n+bodyN;
    if(skinCapacity==capacity&&skinQueries==q)return;
    auto release=[&](){skinPairs.release();skinPlan.release();skinRows.release();skinCounts.release();skinOffsets.release();skinLast.release();skinLevelOffsets.release();skinLevelOrder.release();skinLevelCursor.release();skinCapacity=skinQueries=0;};
-   release();size_t bytes=size_t(capacity)*(sizeof(SkinPair)+sizeof(ContactStats))+(q*2+1+init.n+size_t(capacity)*3+3)*sizeof(U)+sizeof(SkinPlan);
+   release();if(q>UINT32_MAX||!capacity)return;
+   size_t bytes=size_t(capacity)*(sizeof(SkinPair)+sizeof(ContactStats))+(q*2+1+init.n+size_t(capacity)*3+3)*sizeof(U)+sizeof(SkinPlan);
    if(bytes>budget-usedBytes)return;
-   try{skinPairs.allocate(capacity);skinRows.allocate(capacity);skinPlan.allocate(1);skinCounts.allocate(q);skinOffsets.allocate(q+1);skinLast.allocate(init.n);skinLevelOffsets.allocate(size_t(capacity)+2);skinLevelOrder.allocate(capacity);skinLevelCursor.allocate(size_t(capacity)+1);skinCapacity=capacity;skinQueries=U(q);}
+   try{skinPairs.allocate(capacity);skinRows.allocate(capacity);skinPlan.allocate(1);skinCounts.allocate(q);skinOffsets.allocate(q+1);skinLast.allocate(init.n);skinLevelOffsets.allocate(size_t(capacity)+2);skinLevelOrder.allocate(capacity);skinLevelCursor.allocate(size_t(capacity)+1);skinCapacity=capacity;skinQueries=U(q);
+#ifdef __CUDACC__
+     skinCooperativeBlocks=skinProjectionBlocks(capacity);
+#endif
+   }
    catch(const std::exception&){release();}
  }
  SkinWorkspace skinWorkspace(){return {skinQueries,skinCapacity,skinCounts.data,skinOffsets.data,skinPairs.data,skinRows.data,skinLast.data,skinLevelOffsets.data,skinLevelOrder.data,skinLevelCursor.data,skinPlan.data};}
@@ -1171,12 +1368,14 @@ Buffer<KinematicStats> skinStats;
    bool& boundsReady=outerSkinActive?sweep.boundsReady:g.boundsReady;
    SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
-   auto refit=[&](ContactScene c,U maxDepth){
+   auto refit=[&](ContactScene c,U maxDepth,bool needEdges){
      {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
-     for(int d=int(maxDepth);d>=0;d--){{kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);traceLaunch("kContactBounds");}{kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);traceLaunch("kContactBounds");}}
+     for(int d=int(maxDepth);d>=0;d--){{kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);traceLaunch("kContactBounds");}if(needEdges){kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);traceLaunch("kContactBounds");}}
    };
-   {GPU_PROFILE(SkinBVH);refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;}
-   GPU_PROFILE(SkinPairs);if(skinCapacity){auto w=skinWorkspace();{kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinCount");}{kSkinPrefix<<<1,1,0,stream>>>(w);traceLaunch("kSkinPrefix");}{kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinEmit");}{kSkinLayers<<<1,1,0,stream>>>(s,w);traceLaunch("kSkinLayers");}{kSkinApply<<<1,128,0,stream>>>(s,w);traceLaunch("kSkinApply");}}
+   // Cloth edges are query boxes made directly from their point bounds.
+   {GPU_PROFILE(SkinBVH);refit(a,depth,false);if(!boundsReady)refit(b,outerSkinActive?std::max(sweep.tri.depth,sweep.edge.depth):t.depth,true);boundsReady=true;}
+   GPU_PROFILE(SkinPairs);
+   if(skinCapacity)runSkinParallel(s,skinWorkspace(),skinCooperativeBlocks);
    else {kSkin<<<1,1,0,stream>>>(s);traceLaunch("kSkin");}
 #elif defined(BIOME_METAL)
    metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;if(skinCapacity)metalRuntime().skinLayers(s,skinWorkspace());else metalRuntime().skin(s);
@@ -1237,6 +1436,9 @@ Buffer<KinematicStats> skinStats;
    drivenEligible.resize(rows.size());
    for(size_t i=0;i<rows.size();i++)drivenEligible[i]=!rows[i].second;
    links.upload(rows.data());
+#ifdef __CUDACC__
+   if(links.n>1){kLinkPlan<<<(links.n+31)/32,32,0,stream>>>(links.data,U(links.n),sampleTable());traceLaunch("kLinkPlan");}
+#endif
    if(initialLinks.n!=links.n)initialLinks.allocate(links.n);initialLinks.copy(links);
  }
  void prepareRigid(Header h){
@@ -1375,7 +1577,7 @@ Buffer<KinematicStats> skinStats;
    Scene s{};s.p=points?points:acceptedP.data;s.inv=inv.data;
    if(!drivenResult.n)drivenResult.allocate(1);
 #ifdef __CUDACC__
-   {kDriven<<<1,1,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);traceLaunch("kDriven");}
+   {kDriven<<<1,128,0,stream>>>(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);traceLaunch("kDriven");}
 #elif defined(BIOME_METAL)
    metalRuntime().driven(s,links.data,drivenInputs.data,U(drivenInputs.n),sampleTable(),from,to,drivenResult.data);
 #else
@@ -1388,7 +1590,7 @@ Buffer<KinematicStats> skinStats;
    Scene s{};s.p=points?points:p.data;s.inv=inv.data;s.dt=dt;
    if(!linkPotentialValue.n)linkPotentialValue.allocate(1);
 #ifdef __CUDACC__
-   {kLinkPotential<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);traceLaunch("kLinkPotential");}
+   {kLinkPotential<<<1,128,0,stream>>>(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);traceLaunch("kLinkPotential");}
 #elif defined(BIOME_METAL)
    metalRuntime().potential(s,links.data,U(links.n),sampleTable(),linkPotentialValue.data);
 #else
@@ -1477,7 +1679,7 @@ Buffer<KinematicStats> skinStats;
      contactPairs.allocate(capacity);contactRows.allocate(capacity);contactPlan.allocate(1);
 #ifdef __CUDACC__
      int device=0,support=0,sm=0,blocks=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
-     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kDescent,128,0));descentBlocks=sm*blocks;}
+     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;}
 #endif
    }
  }
@@ -1535,10 +1737,9 @@ Buffer<KinematicStats> skinStats;
    GPU_PROFILE(SelfPairs);ContactScene c=contactScene(dt);
    ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
 #ifdef __CUDACC__
-   if(capacity&&cooperativeBlocks>0){
+   if(capacity&&capacity<=UINT32_MAX/4){
      check(cudaMemsetAsync(w.plan,0,sizeof(ContactPlan),stream));
-     {kCountPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kCountPairs");}{kPrefix<<<1,1,0,stream>>>(w);traceLaunch("kPrefix");}{kEmitPairs<<<(w.queries+127)/128,128,0,stream>>>(c,w);traceLaunch("kEmitPairs");}{kLayers<<<1,1,0,stream>>>(c,w);traceLaunch("kLayers");}
-     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,stream));traceLaunch("kApplyLayers");
+     runOrderedBatch(selfBatch(c,w),cooperativeBlocks,false);
    }else {kOrderedSelf<<<1,1,0,stream>>>(c);traceLaunch("kOrderedSelf");}
 #elif defined(BIOME_METAL)
    metalRuntime().self(c,w);
@@ -1595,7 +1796,22 @@ Buffer<KinematicStats> skinStats;
 #if defined(__CUDACC__) || defined(BIOME_METAL)
    legacyPlan.prepare(fs,hs,h.n);
 #endif
-   }ready=true;
+   }
+#ifdef __CUDACC__
+   // Descent does not require a self-contact workspace. Its partials
+   // reuse one already-consumed FaceWork gradient row per block.
+   if(!legacy){
+     int device=0,support=0,sm=0,blocks=0;
+     check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
+     if(support){
+       check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));
+       check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kDescent,128,0));
+       size_t rows=std::max({h.f,h.h,h.n});
+       descentBlocks=int(std::min({size_t(sm*blocks),size_t(h.f),(rows+127)/128}));
+     }
+   }
+#endif
+   ready=true;
  }
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h){GPU_PROFILE(Predict);
@@ -1635,7 +1851,7 @@ Buffer<KinematicStats> skinStats;
  bool onContinuousFloor(){
    if(!floorProof.n)floorProof.allocate(1);
 #ifdef __CUDACC__
-   {kContinuousFloor<<<1,1,0,stream>>>(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);traceLaunch("kContinuousFloor");}
+   {kContinuousFloor<<<1,128,0,stream>>>(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);traceLaunch("kContinuousFloor");}
    U result=0;floorProof.download(&result);return result!=0;
 #elif defined(BIOME_METAL)
    metalRuntime().floorProof(acceptedP.data,acceptedPrev.data,init.n,radius,floorProof.data);U result=0;floorProof.download(&result);return result!=0;
@@ -1651,7 +1867,7 @@ Buffer<KinematicStats> skinStats;
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
    {kObserveBounds<<<1,128,0,stream>>>(s,admissionEnvelope.data,true);traceLaunch("kObserveBounds");}
-   {kExpandAdmission<<<1,1,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);traceLaunch("kExpandAdmission");}
+   {kExpandAdmission<<<1,32,0,stream>>>(admissionEnvelope.data,sharedAdmissionLinks?sharedAdmissionLinks:links.data,U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n),sharedAdmissionLinks?outerAdmissionIndices.data:nullptr);traceLaunch("kExpandAdmission");}
    if(boxes.n){kMaskBoxes<<<(boxes.n+127)/128,128,0,stream>>>(boxes.data,U(boxes.n),admissionEnvelope.data,admittedBoxes.data);traceLaunch("kMaskBoxes");}
    if(capsules.n){kMaskCapsules<<<(capsules.n+127)/128,128,0,stream>>>(capsules.data,U(capsules.n),admissionEnvelope.data,admittedCapsules.data);traceLaunch("kMaskCapsules");}
    if(rigid.count){kMaskRigids<<<(rigid.count+127)/128,128,0,stream>>>(rigid,admissionEnvelope.data,admittedRigids.data);traceLaunch("kMaskRigids");}
@@ -1677,7 +1893,7 @@ Buffer<KinematicStats> skinStats;
    const Attachment* rows=sharedAdmissionLinks?sharedAdmissionLinks:links.data;
    U n=U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n);const U* ids=sharedAdmissionLinks?outerAdmissionIndices.data:nullptr;
 #ifdef __CUDACC__
-   {kOuterEnvelope<<<1,1,0,stream>>>(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);traceLaunch("kOuterEnvelope");}
+   {kOuterEnvelope<<<1,32,0,stream>>>(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);traceLaunch("kOuterEnvelope");}
 #elif defined(BIOME_METAL)
    metalRuntime().envelope(outerEnvelope.data,sweptEnvelope.data,rows,n,ids,false);
 #else
@@ -1737,7 +1953,7 @@ Buffer<KinematicStats> skinStats;
  }
  void projectAttachments(Scene s){GPU_PROFILE(Links);
 #ifdef __CUDACC__
-   if(links.n){kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());traceLaunch("kLinks");}
+   if(links.n){kLinks<<<1,32,0,stream>>>(s,links.data,U(links.n),sampleTable());traceLaunch("kLinks");}
 #elif defined(BIOME_METAL)
    metalRuntime().links(s,links.data,U(links.n),sampleTable());
 #else
@@ -1766,7 +1982,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    if(s.occupancyCount){
 #ifdef __CUDACC__
-     {kOccupancyFinish<<<1,1,0,stream>>>(s);traceLaunch("kOccupancyFinish");}
+     {kOccupancyFinish<<<1,128,0,stream>>>(s);traceLaunch("kOccupancyFinish");}
 #elif defined(BIOME_METAL)
      metalRuntime().occupancyFinish(s);
 #else
