@@ -446,18 +446,24 @@ def validate(old,q):
         if r['id'] not in tools and (not vector(r['uv'],2) or point(by_id[r['id']],r['uv']) is None):return False
     return True
 
-def receive(world,packet):
+def receive(world,packet,*,checkpoint_only=False):
     s=world.s;old=s.get('textiles');a=s.get('activity') or {}
     if not old or not isinstance(packet,dict) or packet.get('revision')!=s['roomRevision']:return False
     try:
         q=packet['state'];obs=q['observation']
-        if obs['op']!=a.get('id','') or not validate(old,q):return False
+        fields=('epoch','serial','seq','pieces','seams','events','observation','holds','tools')
+        marker=s.get('_materialCheckpoint') or {}
+        # A final semantic report may promote the exact same already
+        # durable intermediate workshop snapshot, once only.
+        promote=not checkpoint_only and marker.get('shopSeq')==q.get('seq') and marker.get('revision')==s.get('roomRevision') and marker.get('actionId')==a.get('id','') and marker.get('physicalEpoch')==s.get('physicalEpoch') and all(q.get(k)==old.get(k) for k in fields)
+        if obs['op']!=a.get('id','') or not (promote or validate(old,q)):return False
+        if checkpoint_only and (packet.get('physicalEpoch')!=s.get('physicalEpoch') or rejected(obs)):return False
         import physical_state
         if not physical_state.capture(s,a,packet):return False
         cmd=a.get('textileOperation')
         if rejected(obs):
             obs=q['observation']=dict(obs,effect=False,reading=None,touches={})
-        if cmd and obs.get('complete') is True and not a.get('fabricReceipt'):
+        if not checkpoint_only and cmd and obs.get('complete') is True and not a.get('fabricReceipt'):
             hand=cmd['hand'];key=cmd['id'];grip=q['holds'].get(hand);op=cmd['action']
             held=grip and grip['id']==key
             events=[e for e in q['events'] if e['seq']>cmd['after']]
@@ -479,6 +485,7 @@ def receive(world,packet):
             a['fabricReceipt']=dict(ok=bool(ok),outcome=(events[-1]['kind'] if events else op) if ok else
                                       ('integration-rejected' if rejected(obs) else 'no measured effect'),
                                       contactDiagnostic=dict(reading=obs.get('reading'),events=events))
-        s['textiles']={k:q[k] for k in ('epoch','serial','seq','pieces','seams','events','observation','holds','tools')}
+        s['textiles']={k:q[k] for k in fields}
+        if promote:marker.pop('shopSeq',None)
         return True
     except (TypeError,KeyError,IndexError,ValueError,AttributeError,OverflowError):return False

@@ -56,7 +56,7 @@ export async function runScene(makeSteps,present,now=()=>performance.now(),pause
      if(next.value?.kind==='accepted-material'){
        // This generator is suspended after a successful complete physical interval.
        // The overall body/room frame remains pending: no tactile/action receipt here.
-       await present?.({remotePending:true,acceptedBoundary:true,quilt:next.value.quilt});
+       await present?.({remotePending:true,acceptedBoundary:true,quilt:next.value.quilt,checkpoint:next.value.checkpoint});
        await pause();deadline=now()+8;next=steps.next();continue;
      }
      if(next.value!==undefined)throw Error('Unexpected native solve in scene');
@@ -75,6 +75,12 @@ export async function runScene(makeSteps,present,now=()=>performance.now(),pause
 
 // A new observation clock alone does not invalidate the measured pose.
 // Replacement geometry, ownership or a newer saved checkpoint does.
+// The existing cross-clock contact report does not necessarily contain an
+// accepted:true field. A real accepted reaction is evidenced by its measured
+// correction/impulse/contact, not by truthiness of an optional flag.
+export function retainedRigReaction(report){
+ return !!report&&report.accepted!==false&&['maxCorrectionM','vertexFace','edgeEdge','normalImpulseNs','uncertain','energyChangeJ'].some(k=>Number.isFinite(report[k])&&report[k]!==0);
+}
 export function sceneVersion(s,quiltSeq=0,shopSeq=0){
  const key=o=>JSON.stringify([o.roomRevision,o.physicalEpoch,o.actionId||'',o.portraitDigest,
    o.silk,o.outfit,o.wardrobeFitScales,o.objects,o.textiles?.epoch]);

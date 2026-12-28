@@ -1208,6 +1208,14 @@ class Handler(BaseHTTPRequestHandler):
                         w.persist()
                         w.textiles_checkpoint=stamp
             return self.reply(200,{'accepted':accepted})
+        if p=='/api/room-material-checkpoint':
+            if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
+            import material_checkpoint
+            packet=self.data(32*1024*1024+128*1024,renderer_gzip=True)
+            with w.lock,w.db:
+                accepted=material_checkpoint.receive(w,packet)
+                if accepted:w.persist()
+            return self.reply(200,{'accepted':accepted})
         if p=='/api/room-fabric':
             if role!='renderer' or verb!='PUT':return self.reply(403,{'error':'renderer only'})
             import room_fabric

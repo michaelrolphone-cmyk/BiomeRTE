@@ -1,4 +1,4 @@
-import {immediate,resultOf} from './textile_async.js';
+import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
 // Detached cloth in room metres. Material coordinates survive every fold.
 // There are no attitude, bed-anchor or rest-position springs.
 import * as T from 'three';
@@ -281,6 +281,7 @@ export class Sheet {
  finish(report){
    const m=this.mesh;
    if(!report||typeof report.then==='function')throw TypeError('Expected a completed quilt integration');
+   this.rigReaction=retainedRigReaction(report.rigContact);
    this.integration=report.accepted===false?report:report.components?.find(c=>c.ids.includes(m.id))??report;
    this.contacts={};this.contactNodes.clear();
    if(this.integration.accepted===false){this.capsuleContact=null;return;}
@@ -1181,6 +1182,7 @@ export function quiltController(pivot,catalog,items){
      const plan=Array.from({length:count},(_,i)=>({shapes:interpolateCapsules(shapes,i/count,(i+1)/count),handles:[],options:{dt:H,sweepBreak:reset}}));
      batch=yield* resultOf(advance.batch([cloth.mesh],plan,[],{...materialClock}));
    }
+   let checkpointSafe=true;
    for(let step=0;step<count;step++){
      // Each grip advances on the same interval as its fingers. Never
      // pull an entire render frame on the first fixed substep.
@@ -1250,10 +1252,14 @@ export function quiltController(pivot,catalog,items){
        }
      }
      resting=!cmd&&cloth.quiet(restOrigin)?resting+1:0;
+     if(cloth.rigReaction)checkpointSafe=false;
      if(presentBoundary&&!final){
        apply(cloth.p);
-       // Neither increment the durable receipt sequence nor expose a provisional solve.
-       yield {kind:'accepted-material',quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};
+       // Persist the complete accepted contacting room set, not an
+       // uncommitted trial or only one side of a wardrobe reaction.
+       const joined=advance.checkpoint?.();if(joined?.safe===false)checkpointSafe=false;
+       const checkpoint=authority&&checkpointSafe?{quilt:packet(id,state.roomRevision,hand,pose),...joined?.workshop?{workshop:joined.workshop}:{}}:null;
+       yield {kind:'accepted-material',checkpoint,quilt:{revision:state.roomRevision,seq,operationId:id,positions:quant(cloth.p),materialClock:{...materialClock}}};
      }
    }
    if(batch?.finalize)yield {kind:'textile-session',promise:batch.finalize({...materialClock})};

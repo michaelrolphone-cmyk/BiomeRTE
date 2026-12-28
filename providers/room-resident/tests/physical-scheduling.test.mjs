@@ -85,3 +85,15 @@ test('a suspended joined scene never re-enters the writer or exposes speculative
  assert.equal(r.materialClock.attemptedSteps,1);
  assert.equal(r.materialClock.acceptedSteps,+r.mechanics.accepted);
 });
+
+test('checkpoint custody sees actual cross-clock reaction without accepted flag',async()=>{
+ const {retainedRigReaction}=await import('../web/textile_async.js');
+ const {coupleSurfaces}=await import('../web/textile_physics.js');
+ const make=(id,y)=>panel({id,material:PRESETS.cotton,width:.06,length:.06,pitch:.015,center:[0,y,0]});
+ const a=make('room',.5),b=make('body',.5003);
+ a.stepSeconds=b.stepSeconds=1/45;let committed=0;
+ const reaction=coupleSurfaces([a],[b],1/45,()=>{committed++;return true;});
+ assert.ok(committed>0);assert.ok(retainedRigReaction(reaction),JSON.stringify(reaction));
+ assert.equal(retainedRigReaction({...reaction,accepted:false}),false);
+ assert.equal(retainedRigReaction(coupleSurfaces([make('other',.5)],[make('far',1)])),false);
+});

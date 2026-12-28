@@ -1,5 +1,5 @@
 import {localTextileOptions} from './textile_remote_client.js';
-import {immediate,resultOf} from './textile_async.js';
+import {immediate,resultOf,retainedRigReaction} from './textile_async.js';
 import * as T from 'three';
 import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
 import {stepClothSteps,sweptBounds,coupleSurfacesSteps} from './textile_physics.js';
@@ -316,7 +316,7 @@ export function textileController(root,catalog,items){
      if(stats)shop.profile={};
      if(this.trace)shop.trace=this.trace;
      const solve=sceneSolver(pose,shouldYield,transport);
-     let failed=false;
+     let failed=false,checkpointSafe=true;
      const startPads=shop.lastPads;
      const currentPose=i=>({...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,i/count),pads:interpolatePose(startPads,pose.pads,i/count)});
      const environment=i=>interpolateCapsules(shapes,(i-1)/count,i/count);
@@ -375,7 +375,8 @@ export function textileController(root,catalog,items){
          stats.rejected=(stats.rejected||0)+Number(!ok);
          stats.checked=(stats.checked||0)+Number(!!report.checked);
        }
-       if(!ok){carry=0;failed=true;}
+       if(retainedRigReaction(result?.rigContact))checkpointSafe=false;
+       if(!ok){carry=0;failed=true;checkpointSafe=false;}
        return result??shop.observation.integration;
      }
      if(withSheet){
@@ -396,6 +397,7 @@ export function textileController(root,catalog,items){
        // The sheet can advance locally beyond the shared prefix. Capture
        // its real clock only after the corresponding workshop tick commits
        // or rolls back, then acknowledge that prefix once on loopback.
+       combine.checkpoint=()=>({safe:checkpointSafe,workshop:checkpointSafe&&shop.seq>saved.seq?{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:shop.snapshot()}:null});
        combine.quiltBoundary=clock=>{
          if(applied)prefixClock={...clock};
          applied=false;
@@ -406,7 +408,7 @@ export function textileController(root,catalog,items){
      if(!prepared&&steps<count)yield* prepare();
      while(steps<count&&!failed){
        yield* tick();
-       if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material'};
+       if(shouldYield&&!failed&&steps<count)yield {kind:'accepted-material',checkpoint:checkpointSafe?{workshop:{revision:state.roomRevision,physicalEpoch:state.physicalEpoch,physicalFrame:pose.physicalFrame,state:shop.snapshot()}}:null};
      }
      shop.profile=undefined;
      previousStamp=failed?null:stamp;

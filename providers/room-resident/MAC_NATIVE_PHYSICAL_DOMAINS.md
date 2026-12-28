@@ -172,3 +172,47 @@ Actual browser tree retention requires matching installed order identity
 and clears every geometry-dependent candidate generation; separately
 qualified against rebuilt contact traversal. Final state hash unchanged
 29fd509de6757b095b3436ce618812b1745489be07a5c5777553a3a964de2af7.
+
+## Durable accepted material interval custody
+The earlier actual live room accepted a 1/45 s native interval, but an
+outer room update stalled for >19 min. Its preview had genuine accepted
+material freshness; the published persistent quilt sequence remained old.
+The existing route serialized full Float64 dynamics only when the entire
+outer update returned. A managed restart necessarily recovered the last
+durable checkpoint rather than pretending the unpublished material prefix
+was persistent.
+
+The new local renderer transaction uses the exact ordinary quilt/workshop
+snapshot schemas for intermediate accepted geometry, previous positions,
+internal material history, grip and tool state. It validates the same
+room revision, physical epoch and native operation, atomically applies
+all included coupled room owners under the same World lock/SQLite commit,
+and acknowledges only after durable write. Bad coupled owner rolls back
+all touched fields; exact lost-ack retry is idempotent. This is not a
+fabric action-completion receipt. The original final semantic report can
+promote an identical already-durable workshop sequence once, and only
+once. Actual physical release removes stale grip custody without claiming
+a successful semantic task. Independent wardrobe reaction has no durable
+joint journal in this installed path; defer intermediate material writes
+after any real cross-clock wardrobe reaction in the same outer update.
+That is a remaining full-host checkpoint requirement, not permission
+to persist only one participant.
+
+Actual enrolled-neutral native Room generator produced accepted quilt
+intermediate and a real coupled Quilt+Workshop intermediate. Private
+actual Server route persisted/reloaded exact Float64 state and accepted
+clock; invalid joint packet rolled back both; exact duplicate acknowledged;
+regular final advanced/promoted once. No semantic success on intermediate
+even with active operation metadata. Actual cross reaction including reports
+without an explicit accepted:true flag correctly prevents partial durable
+custody. Deeper valid measured substep duration is accepted independently
+of refinement scheduling hints (old quilt serialization unnecessarily
+rejected durations finer than depth7). Renderer awaits accepted checkpoint
+acknowledgement before continuing the next interval; own newly durable
+sequence does not falsely supersede its physical owner.
+
+Live projection+monotone source fc59db11 is active; its first genuine
+live wardrobe accepted1/240s, physical20,114/dense42,096, full6.976s,
+setup3.283s, proposal1.834s, no fallback/fault. The subsequent live
+full-resolution interval remains slow independently of transport
+improvements; no real-time claim.

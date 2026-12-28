@@ -2222,7 +2222,7 @@ async function mount(){
     metrics.bodyMs=performance.now()-begin;
     if(hosted)await sensePassiveBody(s);else void sensePassiveBody(s);
     const materialStart=performance.now();
-    const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
+    const owner=s;let valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq),durableShopSeq=s.textiles?.seq??-1;
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
     let materialView=null,materialSource=null;
     const check=()=>{
@@ -2237,7 +2237,7 @@ async function mount(){
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    function present({remotePending=false,acceptedBoundary=false,quilt,durableSnapshot=false}={}){
+    async function present({remotePending=false,acceptedBoundary=false,quilt,checkpoint,durableSnapshot=false}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
@@ -2246,6 +2246,19 @@ async function mount(){
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted(),pending:true};
         materialSource='accepted-material-interval';
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
+        if(checkpoint){
+          const workshop=checkpoint.workshop?.state?.seq>durableShopSeq?checkpoint.workshop:null;
+          const packet={revision:owner.roomRevision,physicalEpoch:owner.physicalEpoch,actionId:owner.actionId||'',...(checkpoint.quilt?{quilt:checkpoint.quilt}:{}),...(workshop?{workshop}:{})};
+          if(packet.quilt||packet.workshop){
+            // A newer checkpoint by this very renderer is not a
+            // superseding room owner. External revisions still fail.
+            valid=sceneVersion(owner,room.quiltPhysics.sequence,room.textiles.shop?.seq);
+            const body=JSON.stringify(packet),send=()=>api('/api/room-material-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body}).then(r=>r.json());
+            let receipt;try{receipt=await send();}catch{receipt=await send();}
+            if(!receipt?.accepted)throw new DOMException('Accepted material checkpoint superseded','AbortError');
+            if(workshop)durableShopSeq=workshop.state.seq;
+          }
+        }
       }
       if(now-lastCheck>=350)check();
       if(now-lastView<1000/30)return;

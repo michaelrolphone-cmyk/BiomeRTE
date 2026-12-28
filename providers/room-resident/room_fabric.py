@@ -186,7 +186,7 @@ def valid_checkpoint(q):
     d=q.get('dynamics')
     if not isinstance(d,dict) or d.get('format')!='f64le-v1' or set(d)!={'format','data','stepSeconds','refinement','refinementPhase'}:return False
     if any(type(d.get(k))!=int or not 0<=d[k]<=limit for k,limit in (('refinement',7),('refinementPhase',3))):return False
-    if not numbers([d.get('stepSeconds')],1) or d['stepSeconds'] not in {1/(45*2**k) for k in range(8)}:return False
+    if not numbers([d.get('stepSeconds')],1) or not 0<d['stepSeconds']<=1/45:return False
     # Two xyz samples and three branch strains per triangle.
     n=6*COLS*ROWS+6*(COLS-1)*(ROWS-1)
     if not isinstance(d.get('data'),str) or len(d['data'])!=4*((8*n+2)//3):return False
@@ -243,7 +243,7 @@ def acquisition(s,q,cmd):
     return None
 
 
-def receive(world,data):
+def receive(world,data,*,checkpoint_only=False):
     s=world.s;a=s.get('activity') or {};q=data
     if not isinstance(q,dict) or not s.get('silk') or q.get('revision')!=s.get('roomRevision') or q.get('operationId')!=a.get('id',''):return False
     if (q.get('cols'),q.get('rows'))!=(COLS,ROWS) or type(q.get('seq'))!=int:return False
@@ -265,6 +265,7 @@ def receive(world,data):
     if q.get('hand') is not None and not numbers(q['hand'],3):return False
     old=s.get('quiltSurface') or {}
     if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
+    if checkpoint_only and (q.get('physicalEpoch')!=s.get('physicalEpoch') or q.get('mechanics',{}).get('accepted') is not True or q.get('mechanics',{}).get('checked') is not True or 'materialClock' not in q or 'dynamics' not in q):return False
     if 'materialClock' in q:
         if q['seq']<=old.get('seq',-1) or not valid_progress(q,old):return False
     elif 'materialClock' in old:
@@ -299,8 +300,8 @@ def receive(world,data):
                 clean[side]={k:list(arm[k]) for k in ('shoulder','elbow','wrist')}
         if clean:s['quiltSurface']['armGeometry']=clean
     xyz=q['positions'];s['quiltSurface']['center']=[round((max(xyz[i::3])+min(xyz[i::3]))*.0005,4) for i in range(3)]
-    if not grip and out=='lost-contact':s.pop('fabricHold',None)
-    if cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach','integration-rejected','obstructed','wrong-contact','unrequested-contact','contact-missed','contact-unverified'):
+    if not grip and (out=='lost-contact' or checkpoint_only):s.pop('fabricHold',None)
+    if not checkpoint_only and cmd and out in ('held','moved','released','carried','missed','lost-contact','out-of-reach','integration-rejected','obstructed','wrong-contact','unrequested-contact','contact-missed','contact-unverified'):
         ok={'grasp_fabric':'held','move_fabric':'moved','release_fabric':'released','carry_fabric':'carried'}[cmd['action']]==out
         if ok and cmd['action'] not in ('release_fabric','carry_fabric'):ok=bool(grip and grip['hand']==cmd['hand'] and grip['uv']==cmd['uv'] and numbers(q.get('hand'),3))
         if ok and cmd['action'] in ('release_fabric','carry_fabric'):ok=not grip
