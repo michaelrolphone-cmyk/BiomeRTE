@@ -37,15 +37,10 @@ LABEL = 'org.biomerte.room-lan'
 PORT = 18766
 UPSTREAM = ('127.0.0.1', 18765)
 PRIVATE = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
-PUBLIC = {'/', '/app.js', '/observer_rtc.js','/observer_scene.js','/compute_contact.js', '/bedroom.js', '/body.js','/articulation.js','/body_tactile.js', '/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
-          '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_remote_client.js','/textile_local_trial.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
-# Relative module imports used by the whole-host and adaptive renderers.
-PUBLIC.update({'/adaptive_garment.js','/cloud-shorts-pattern.js','/host_checkpoint.js','/host_runtime.js',
-               '/ivory-cloud.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js',
-               '/solved_geometry.js','/textile_async.js','/textile_attachment_geometry.js',
-               '/textile_kinematic_surface.js','/textile_occupancy.js','/native_contact_client.js'})
-GET = {'/view/epoch', '/api/execution', '/api/physics-device', '/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
-POST = {'/api/execution', '/api/physics-device', '/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/sleep', '/api/phone-control',
+PUBLIC = {'/native_contact_client.js','/native_fitted_lower.js','/native_fitted_runtime.js','/native_paired_wardrobe.js','/textile_assembly_manifold.js','/textile_bound_contact.js','/textile_chart_refine.js','/textile_contact_patch.js','/textile_dressing_equilibrium.js','/textile_dressing_seam.js','/textile_global_step.js','/textile_initial_placement.js','/textile_intrinsic_contact.js','/textile_kinematic_surface.js','/textile_metric_audit.js','/textile_refined_render.js','/textile_sewn_embedding.js','/textile_static_contact.js','/textile_transition_embedding.js','/textile_contact_metric.js','/', '/app.js','/textile_local_trial.js', '/observer_rtc.js','/observer_scene.js','/compute_contact.js', '/bedroom.js', '/body.js','/articulation.js','/body_tactile.js', '/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+          '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_async.js','/textile_remote_client.js','/textile_attachment_geometry.js','/wardrobe_textiles.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
+GET = {'/api/physics-device', '/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}
+POST = {'/api/physics-device', '/api/play-setup', '/api/phone-goal', '/api/thread', '/api/pause', '/api/sleep', '/api/phone-control',
         '/api/observer','/api/fabric','/api/textiles','/api/style','/api/memory','/api/personality-instructions'}
 
 
@@ -220,7 +215,7 @@ def owner_route(verb, path):
         if path in ('/api/roll?work=1','/api/lora','/api/lora/settings','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
         if re.fullmatch(r'/api/roll(?:/[a-f0-9]{32}(?:/(?:preview|master|raw))?)?',path):
             return 'owner'
-        if path=='/view' or path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
+        if path in PUBLIC or re.fullmatch(r'/three/(?:[\w-]+/)*[\w-]+(?:\.[\w-]+)*\.js', path, re.ASCII):
             return 'static'
         if re.fullmatch(r'/api/memory(?:\?q=(?:[a-zA-Z0-9_.~+!*()-]|%[0-9a-fA-F]{2}){0,480})?',path):
             return 'owner'
@@ -231,7 +226,7 @@ def owner_route(verb, path):
     if verb=='POST' and (path in ('/api/training/start','/api/training/prepare','/api/training/train','/api/training/compute','/api/training/caption-prompt','/api/training/recaption-all','/api/training/rented-captions') or re.fullmatch(r'/api/training/(?:chunk|frame)/[a-f0-9]{32}/[0-9]+|/api/training/(?:retry|describe|context|caption-control|caption-priority)/[a-f0-9]{32}|/api/training/run/[a-f0-9]{32}/(?:stop|resume|cuda-runtime)',path)): return 'owner'
     if verb == 'POST' and path in ('/api/lora/browse','/api/lora/import','/api/lora/settings','/api/model-work-priority','/api/image-prompt','/api/scene-description-prompt'): return 'owner'
     if verb == 'POST' and path == '/api/pair': return 'pair'
-    if verb == 'POST' and (path=='/api/view-capture' or path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|transform-rent|transform-local|delete|prompt|prioritize)',path)):
+    if verb == 'POST' and (path=='/api/view-capture' or path in POST or re.fullmatch(r'/api/roll/[a-f0-9]{32}/(?:retry|cancel|transform|delete|prompt|prioritize)',path)):
         return 'owner'
     return None
 
@@ -289,10 +284,6 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= (131072 if self.path=='/api/personality-instructions' else 65536 if self.path=='/api/style' or self.path.startswith('/api/training/chunk/') else 16384):
                 return self.send_error(413)
             headers['Content-Type'] = 'application/json'
-            if self.path in ('/api/observer','/api/execution') and 'X-Room-Epoch' in h:
-                if len(h.get_all('X-Room-Epoch'))!=1 or not re.fullmatch('[1-9][0-9]{0,18}',h['X-Room-Epoch']):
-                    return self.send_error(400)
-                headers['X-Room-Epoch'] = h['X-Room-Epoch']
         elif size:
             return self.send_error(400)
         body = self.rfile.read(size) if size else None

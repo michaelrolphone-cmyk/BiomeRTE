@@ -2179,10 +2179,10 @@ static void emitPhaseProfile(){
  phaseSamples.clear();unsigned long long ticks[5]{};
  check(cudaMemcpyFromSymbol(ticks,descentCycles,sizeof(ticks)));
  unsigned long long capsuleRows[5]{};check(cudaMemcpyFromSymbol(capsuleRows,capsuleScheduleCounters,sizeof(capsuleRows)));
- unsigned long long ordered[23]{};check(cudaMemcpyFromSymbol(ordered,orderedCounters,sizeof(ordered)));
- U header[]{0x31505243u,count,U(phaseProfileFault),33};emit(header,4);
+ unsigned long long ordered[14]{};check(cudaMemcpyFromSymbol(ordered,orderedCounters,sizeof(ordered)));
+ U header[]{0x31505243u,count,U(phaseProfileFault),24};emit(header,4);
  for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
- emit(ticks,5);emit(capsuleRows,5);emit(ordered,23);flushOutput();
+ emit(ticks,5);emit(capsuleRows,5);emit(ordered,14);flushOutput();
 }
 #endif
 static void emitHostProfile(){
