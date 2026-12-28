@@ -425,7 +425,7 @@ export function textileController(root,catalog,items){
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch||packetRevision!==state.roomRevision||
         packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
-     if(!state.execution?.save&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
+     if(now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
      return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:shop.snapshot(),settled:rest>=45};
    },

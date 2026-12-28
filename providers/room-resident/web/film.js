@@ -1,9 +1,10 @@
-// Offline shutter replay for the private renderer. Only raster passes need
-// WebGL. The Android framebuffer and chat history never enter the export.
+// Offline shutter replay for the private renderer. No WebGL context, Android
+// framebuffer, chat history, or browser storage participates in the export.
 import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
 import {buildBedroom} from './bedroom.js';
+import {observerCutaway} from './room_fabric.js';
 import {setLens} from './optics.js';
 import {captureViewBuffers} from './view_capture.js';
 
@@ -296,7 +297,7 @@ export function fibreOptics(part,positions){
   return {profile:profile.profile,gain,mask};
 }
 
-export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
+export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses,refinement){
   const packet=new Packet(),maps=new Map(),textures=[],meshes=[];
   // Only rebuild the workshop inventory on a topology/material change.
   // Keep stable IDs and delta compression for the enrolled body and room.
@@ -377,7 +378,7 @@ export async function encode(index,camera,focus,cast,lens,pose,reflectedPoses){
       character:part.character,system:hairline?'HairCommon':part.system,transparent:!!mat.transparent,alphaTest:mat.alphaTest??0,
       side:mat.side===T.BackSide?'back':mat.side===T.DoubleSide?'double':'front'};
   }
-  return packet.finish({index,camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
+  return packet.finish({index,...(refinement?{refinement}:{}),camera:{lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,
     near:camera.near,far:camera.far,focus},lights,meshes,textures,...(replaceTextiles?{replaceTextiles:true}:{}),...(pose?{pose}:{}),...(reflectedPoses?.length?{reflectedPoses}:{})});
 }
 
@@ -420,9 +421,9 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load){
+export async function createStudio(job,load,{nativeContact=null}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
-     !['front','rear'].includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
+     !(job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
   const aspect=Number.isFinite(job.width)&&Number.isFinite(job.height)&&job.width>0&&job.height>0?job.width/job.height:9/16;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,aspect,.012,35);
@@ -431,12 +432,21 @@ export async function createStudio(job,load){
   const renderer=job.rawReplay?new T.WebGLRenderer({antialias:false,alpha:false}):null;
   if(renderer)scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer||{shadowMap:{},domElement:{dataset:{}}},{legacy:!job.state.objects,inventory:job.state.roomInventoryVersion==='college-v1'});
-  const body=buildBody(scene);
+  const body=buildBody(scene,{nativeContact,capture:!!job.capturePhysical});
+  // The live checkpoint traverses the actual eye and phone cameras. Attach
+  // matching children before enrolling the private rig, in the same order.
+  let replay;
+  if(job.capturePhysical){
+    body.eyes.add(new T.PerspectiveCamera(79,1,.045,40));
+    body.phone.add(new T.PerspectiveCamera(83,9/16,.012,35));
+    const {captureReplay}=await import('./capture_replay.js');
+    replay=captureReplay({job,body,room,load});
+  }
   await loadCast(body,room,job,load);
   if(job.timeline && job.timeline.length!==job.frames)throw Error('Incomplete recorded timeline');
   const state={...job.state,...(!job.timeline?{action:'photo',progress:1}:{}),lens:job.lens,
     captureKind:job.frames>1||job.state.captureKind==='video'?'video':'photo'};
-  // Advance the simulation at every shutter time. Geometry deltas are relative
+  // Legacy recipes use timeline replay. Geometry deltas are relative
   // to the previous packet sent to Cycles, including across skipped frames.
   const rays=new Map((job.traceIndices??[]).map((frame,ordinal)=>[frame,ordinal]));
   let cast,next=0,busy=false;
@@ -451,14 +461,32 @@ export async function createStudio(job,load){
           Object.assign(state,change.set);
           state.lens=job.lens;state.captureKind='video';
         }else state.clock=job.state.clock+index/job.fps;
-        body.update(state,state.clock);
-        room.update(state);
+        if(replay&&job.rawReplay&&index<job.rawStart){next++;return new Blob([]);}
+        let focus,proof;
+        if(replay){
+          const exposure=await replay(index);
+          const shot=exposure.camera;
+          proof=exposure.proof;
+          // Preserve the original matrix bit for bit. A decomposition and
+          // recompose through Euler angles can change a subpixel ray.
+          camera.matrixAutoUpdate=false;
+          camera.matrix.fromArray(shot.matrix);
+          camera.matrix.decompose(camera.position,camera.quaternion,camera.scale);
+          camera.updateMatrixWorld(true);
+          camera.near=shot.near;camera.far=shot.far;camera.fov=shot.fov;
+          focus=shot.focus;
+        }else{
+          if(nativeContact)await body.updateAsync(state,state.clock);else body.update(state,state.clock);
+          room.update(state);
+          focus=setLens(camera,body,state);
+        }
         scene.updateMatrixWorld(true);
-        const focus=setLens(camera,body,state);
-        // The live viewport is 9:16; offline geometry follows the actual
-        // master dimensions so projected joints match the Cycles sensor.
         camera.aspect=aspect;camera.updateProjectionMatrix();
-        cast??={...inventory(scene,body,room),video:job.frames>1};
+        if(!cast){
+          const collect=()=>{cast={...inventory(scene,body,room),video:job.frames>1}};
+          if(replay&&['room','follow'].includes(job.lens))observerCutaway(room.root,body,camera,collect);
+          else collect();
+        }
         const points=job.controlData?body.posePoints():null;
         const pose=points?projectPose(points,camera,job.width,job.height):null;
         const reflections=points?projectReflections(points,camera,cast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),job.width,job.height):null;
@@ -467,7 +495,7 @@ export async function createStudio(job,load){
           if(index<job.rawStart)blob=new Blob([]);
           else{
             const ordinal=rays.get(index);
-            const ray=ordinal===undefined?null:await encode(ordinal,camera,focus,cast,job.lens,pose,reflections);
+            const ray=ordinal===undefined?null:await encode(ordinal,camera,focus,cast,job.lens,pose,reflections,proof);
             const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>paint());
             const raster=JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:job.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus}}});
             if(ray){
@@ -476,7 +504,7 @@ export async function createStudio(job,load){
               blob=new Blob([size,ray,raster],{type:'application/octet-stream'});
             }else blob=new Blob([raster],{type:'application/json'});
           }
-        }else blob=await encode(index,camera,focus,cast,job.lens,pose,reflections);
+        }else blob=await encode(index,camera,focus,cast,job.lens,pose,reflections,proof);
         next++;
         return blob;
       } finally {busy=false}

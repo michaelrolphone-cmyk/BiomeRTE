@@ -1,6 +1,7 @@
 """Owner-requested MFLUX comparison captures, independent of the ray-trace pipeline."""
 from __future__ import annotations
 import contextlib
+import hashlib
 import fcntl
 import io
 import math
@@ -506,15 +507,15 @@ class PhotoJobs(Jobs):
         if type(keyframes)!=bool or keyframes and not production:raise ValueError("Appearance keyframes require an automatic production video")
         if keyframes:
             reference_fields["appearanceKeyframes"]=True
-            # Derive boundaries from the frozen shutter, never a caller override.
             recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
-            if "rayKeyframes" in recording:
-                from native_video_test import validate_ray_keyframes
-                policy=recording.get("wanWindowPolicy")
-                if not policy or spec.get("referenceMotion")!="depth" or not options.get("renderedControls"):
-                    raise ValueError("Automatic video requires matching saved ray keyframes and depth")
-                validate_ray_keyframes(count,policy,recording["rayKeyframes"])
-                reference_fields.update(wanWindowPolicy=policy,rayKeyframes=recording["rayKeyframes"])
+            if "capturePhysical" in recording or "physicalReceipt" in recording:
+                from capture_proof import validate_result
+                from native_video_test import keyframe_indices,motion_digest
+                proof=validate_result(recording)
+                if start!=0 or count!=item['frames'] or [r['frame'] for r in proof['frames']]!=keyframe_indices(count):
+                    raise ValueError("Physical keyframes differ from the frozen recording schedule")
+                reference_fields["physicalReceiptDigest"]=motion_digest(proof)
+
         if reference_job is not None:
             reference_job=check_id(reference_job)
             reference_frame=spec.get("referenceFrame",start)
@@ -654,6 +655,13 @@ class PhotoJobs(Jobs):
                 source=roll.path(self.data,item)
                 if not source.is_file() or source.is_symlink():raise ValueError("Ray-traced photo unavailable")
                 original=source.read_bytes()
+                if variant=="rendered":
+                    recording=json.loads(db.execute("SELECT recipe FROM renders WHERE id=?",(source_id,)).fetchone()[0])
+                    if "capturePhysical" in recording or "physicalReceipt" in recording:
+                        from capture_proof import validate_result
+                        proof=validate_result(recording)
+                        if proof["frames"][0]["sha256"]!=hashlib.sha256(original).hexdigest():
+                            raise ValueError("Rendered photograph differs from its verified physical exposure")
             with Image.open(io.BytesIO(original)) as image:
                 original_size=image.size;image.verify()
             if backend=="local":executable("mflux-generate-z-image-turbo");model_snapshot()
@@ -871,54 +879,6 @@ def render_rgb_image(jobs,job,source,result,adapter,*,resource_profile=None):
     for file,scale in layers:args.extend(["--lora",file,str(scale)])
     run_child(jobs,job,args,path,resource_profile=resource_profile)
 
-@contextlib.contextmanager
-def keyframe_session(jobs,job,adapter,check,*,pinned=None):
-    """Own one MFLUX process for exactly the lifetime of this job's image slot."""
-    from tempfile import TemporaryDirectory
-    path=jobs.folder(job["id"])
-    python=Path(executable("mflux-generate-z-image-turbo")).resolve().parent/"python"
-    worker=Path(__file__).with_name("mflux_keyframes.py")
-    config={k:job[k] for k in ("prompt","seed","steps","strength","width","height")}
-    config.update(model=str(model_snapshot()),layers=hf_loras.layers(path,job,adapter))
-    if pinned is not None:
-        from production_video import digest
-        loaded=[dict(sha256=digest(file),scale=scale) for file,scale in config["layers"]]
-        if loaded!=pinned["adapterLayers"] or Path(config["model"]).name!=pinned["modelSnapshot"]:
-            raise RuntimeError("Appearance model or adapter changed while waiting for image memory")
-    with TemporaryDirectory(dir=path) as work,(path/"run.log").open("ab",buffering=0) as log:
-        # A private output path prevents a stale result from an interrupted
-        # process being mistaken for a response after resumption.
-        ready=Path(work).resolve()/"ready.png"
-        child=subprocess.Popen([str(python),str(worker)],cwd=path,stdin=subprocess.PIPE,stdout=log,stderr=subprocess.STDOUT)
-        def send(value):
-            child.stdin.write((json.dumps(value)+"\n").encode("ascii"))
-            child.stdin.flush()
-        def render(source,result,*,seed=None):
-            check()
-            send(dict(source=str(source.resolve()),seed=job["seed"] if seed is None else seed))
-            while not ready.is_file():
-                check()
-                if child.poll() is not None:
-                    raise ValueError(f"MFLUX keyframe process exited with code {child.returncode}; saved frames retained")
-                time.sleep(.25)
-            check()
-            ready.replace(result)
-        try:
-            send(dict(config,ready=str(ready)))
-            yield render
-            child.stdin.close()
-            if child.wait(timeout=15):raise ValueError(f"MFLUX keyframe process exited with code {child.returncode}")
-        finally:
-            # Reap on stop, a change of execution target, or an invalid frame
-            # before returning the model slot to another job.
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-            with contextlib.suppress(BrokenPipeError):child.stdin.close()
-
 def publish(jobs,job):
     if job.get("transformKind")=="video":
         import video_transform
@@ -938,6 +898,7 @@ def publish(jobs,job):
     import inference_provenance as provenance
     recorded_job=job
     with contextlib.suppress(OSError,ValueError,KeyError,TypeError):recorded_job=jobs.read(key) or job
+    if "inferenceMs" in recorded_job:recipe["inferenceMs"]=recorded_job["inferenceMs"]
     recipe["inferenceProvenance"]=provenance.freeze(jobs.data,key,recipe,recorded_job)
     with contextlib.closing(sqlite3.connect(jobs.data/"room.sqlite",timeout=30)) as db,db:
         # The new post-processed image is an ordinary new camera-roll
@@ -1053,7 +1014,10 @@ def worker(data,mode="normal"):
                         else:
                             if jobs.read(key).get("stopRequested"):raise Stopped()
                             jobs.change(key,status="running",imageAdmission="shared" if shared else "consuming",stage="MFLUX converting the selected clip")
+                        started=time.monotonic()
                         render_result(jobs,jobs.read(key))
+                        if job.get("transformKind")!="video":
+                            jobs.change(key,inferenceMs=(time.monotonic()-started)*1000)
                 publish(jobs,job)
             except PhotoRentalHandoff:
                 # ModelRuntime's context has exited; its exact ticket is gone

@@ -1,6 +1,7 @@
 """Private resident service. Run as a user, independently of the primary controller."""
 import argparse
 from collections import deque
+from contextlib import contextmanager,nullcontext
 import hmac
 import hashlib
 import json
@@ -36,6 +37,7 @@ import performance
 from browser_page import owner_page
 import camera_roll as roll
 import view_capture
+import capture_refinement
 import studio
 from play_setup import Setup
 from vault import NoteError
@@ -124,6 +126,7 @@ class LiveView:
     def __init__(self,service):
         self.service=service
         self.last_turn=0
+        self.last_presentation_turn=0
         self.grip_generation=None
         # Observer pixels belong only to the current owner view, never to
         # the phone camera, model input, shutter records or saved world.
@@ -264,7 +267,7 @@ class LiveView:
         current=self.observer_demand()
         action=msg.get('rtc')
         if (not current or current['id']!=msg.get('id') or current['lens'] not in ('room','follow')
-                or not self.observer_context or self.observer_context[2]
+                or not self.observer_context or self.observer_context[2] or self.observer_presentation is not None
                 or not self.observer_outfit or not isinstance(msg.get('key'),str)
                 or not re.fullmatch('[0-9a-f]{32}',msg['key'])):
             raise ValueError('Expired video camera')
@@ -368,6 +371,63 @@ def save_portrait_choice(models,digest):
         if os.path.exists(temp):os.unlink(temp)
 
 
+class PhysicalWorkProgress:
+    """Process-local work telemetry, separate from accepted state and the world lock."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.active={}
+        self.last_progress=0
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.active.clear()
+            self.serial=0
+            self.current=self.accepted=None
+            self.last_progress=0
+
+    @contextmanager
+    def request(self,phase='native proposal'):
+        token=object()
+        with self.lock:
+            self.active[token]=(phase,time.time())
+        try:
+            yield
+        finally:
+            with self.lock:
+                if self.active.pop(token,None):self.last_progress=time.time()
+
+    def heartbeat(self,serial,phase,now):
+        # A late progress POST cannot resurrect a finished attempt.
+        with self.lock:
+            if serial<=self.serial:return
+            self.serial=serial
+            self.last_progress=now
+            if phase is None:self.current=None
+            elif not self.current or self.current[0]!=phase:self.current=(phase,now)
+
+    def frame(self,revision,material,now):
+        if not material or material.get('pending') is not False:return
+        with self.lock:
+            if self.accepted and self.accepted[1]>=now:return
+            self.accepted=(revision,now,dict(material))
+
+    def snapshot(self,revision):
+        with self.lock:
+            now=time.time()
+            item=next(iter(self.active.values()),None)
+            if not item and now-self.last_progress<10:item=self.current
+            result={'pending':bool(item)}
+            if item:result.update(phase=item[0],startedAt=item[1])
+            if self.accepted and self.accepted[0]==revision:
+                result['lastAccepted']=dict(self.accepted[2],receivedAt=self.accepted[1])
+            return result
+
+    def alive(self,launched,now):
+        with self.lock:
+            return bool(self.active) or (self.last_progress>=launched and now-self.last_progress<65)
+
+
 class Resident(LiveView):
     # The inherited camera serves old clients without a per-page identifier.
     def cameras(self):
@@ -444,12 +504,13 @@ class Resident(LiveView):
         self.world=World(data/'room.sqlite',portrait=bool(self.portrait),silk=self.silk,lip_rig=lip_rig,motion_rig=self.portrait,native_contact=True)
         with self.world.lock,self.world.db:view_capture.init(self.world.db)
         roll.cleanup_cancelled(self.world,data)
-        self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
+        self.world.capture_metadata=lambda:dict(physicalCapture=True,portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
         from presentation_diagnostics import PresentationDiagnostics
         self.presentation_diagnostics=PresentationDiagnostics()
         self.renderer_progress=RendererProgress()
+        self.work_progress=self.world.renderer_progress=PhysicalWorkProgress()
         self.stop=threading.Event()
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
@@ -558,7 +619,16 @@ class Resident(LiveView):
         return (s['roomRevision'],s['outfit'])
 
     def fitting(self):
-        state=self.world.snapshot(time.time())
+        # This runs at display cadence. A full World.snapshot also builds
+        # Android evidence, cognition choices and the movement catalog.
+        # Only a changing outfit or a composite sequence needs a sample.
+        with self.world.lock:
+            s=self.world.s
+            activity=s.get('activity') or {}
+            if not activity.get('phases') and activity.get('action')!='change':
+                return s['outfit']
+            at=s['pauseTime'] if s['paused'] and not activity.get('manualRoomCommand') else time.time()
+            state=sample(s,at)
         if state.get('motor',{}).get('layer'):
             return state['target'] if state['motor']['incoming'] else state['outfit']
         if state['action']=='change' and state['progress']>=.55:
@@ -684,6 +754,7 @@ class Resident(LiveView):
 
     def restart_camera(self,launched,now,pid=None):
         # Frame age indicates stale observation, not necessarily failed work.
+        if self.work_progress.alive(launched,now):return False
         last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
         cold=not last or last<launched
         horizon=150 if cold else 65
@@ -702,6 +773,7 @@ class Resident(LiveView):
             session=uuid.uuid4().hex
             self.renderer_progress.begin(session)
             self.presentation_session=session
+            self.work_progress.reset()
             self.presentation_diagnostics.begin(session)
             addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&renderSession='+session
             # A surviving child from a previous release must not own the
@@ -742,7 +814,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None):
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         for k,v in [('Content-Type',mime),('Content-Length',str(len(result))),('Cache-Control','no-store'),
@@ -752,6 +824,8 @@ class Handler(BaseHTTPRequestHandler):
         if view: self.send_header('X-View',view)
         if observer: self.send_header('X-Observer',observer)
         if pose: self.send_header('X-Observer-Pose',pose)
+        if observer and mime=='image/jpeg':
+            self.send_header('X-Accepted-Presentation',json.dumps(presentation,separators=(',',':')))
         self.end_headers()
         self.wfile.write(result)
     def body(self,limit=16384):
@@ -988,7 +1062,9 @@ class Handler(BaseHTTPRequestHandler):
                 ctx=camera.observer_context
                 ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
                 # A still scene must renew the authorized client image too.
-                fresh=bool(frame and (sent!=camera.frame_cursor or now-sent_at>=3))
+                # Unchanged pixels can acquire or lose physical pick authority.
+                delivery=(camera.frame_cursor,camera.observer_pose,camera.observer_presentation)
+                fresh=bool(frame and (sent!=delivery or now-sent_at>=3))
                 if fresh or ctx_key!=last_context or now>=heartbeat:
                     seq+=1
                     meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
@@ -996,7 +1072,7 @@ class Handler(BaseHTTPRequestHandler):
                               pose=camera.observer_pose if ctx else None,waiting=not fresh)
                     if ctx and camera.observer_presentation is not None:meta['presentation']=camera.observer_presentation
                     if fresh:
-                        sent=camera.frame_cursor
+                        sent=delivery
                         sent_at=now
                         jpeg=frame[3]
                     else:
@@ -1006,7 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
                             meta['stillFor']=max(0,min(15000,int(1000*(90-(now-ctx[0])))))
                     last_context=ctx_key
                     if not ctx or now-ctx[0]>=1.5:
-                        if not fresh:meta['motion']=live_motion(w.s)
+                        if not fresh and not (ctx and camera.observer_presentation is not None):
+                            meta['motion']=live_motion(w.s)
                         heartbeat=now+1/7
                     else:
                         heartbeat=min(now+1,ctx[0]+1.5)
@@ -1065,7 +1142,7 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/textile_local_trial.js','/native_contact_client.js','/native_fitted_lower.js','/native_fitted_runtime.js','/native_paired_wardrobe.js','/textile_assembly_manifold.js','/textile_bound_contact.js','/textile_chart_refine.js','/textile_contact_metric.js','/textile_contact_patch.js','/textile_dressing_equilibrium.js','/textile_dressing_seam.js','/textile_global_step.js','/textile_initial_placement.js','/textile_intrinsic_contact.js','/textile_kinematic_surface.js','/textile_metric_audit.js','/textile_refined_render.js','/textile_sewn_embedding.js','/textile_static_contact.js','/textile_transition_embedding.js','/app.js','/textile_remote_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+        if get and p in ('/adaptive_garment.js','/capture_scene.js','/cloud-shorts-pattern.js','/host_checkpoint.js','/host_runtime.js','/ivory-cloud.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js','/solved_geometry.js','/textile_occupancy.js','/textile_local_trial.js','/native_contact_client.js','/native_fitted_lower.js','/native_fitted_runtime.js','/native_paired_wardrobe.js','/textile_assembly_manifold.js','/textile_bound_contact.js','/textile_chart_refine.js','/textile_contact_metric.js','/textile_contact_patch.js','/textile_dressing_equilibrium.js','/textile_dressing_seam.js','/textile_global_step.js','/textile_initial_placement.js','/textile_intrinsic_contact.js','/textile_kinematic_surface.js','/textile_metric_audit.js','/textile_refined_render.js','/textile_sewn_embedding.js','/textile_static_contact.js','/textile_transition_embedding.js','/app.js','/textile_remote_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
                          '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_async.js','/textile_attachment_geometry.js','/wardrobe_textiles.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
@@ -1089,7 +1166,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403,{'error':'local renderer only'})
             from physical_state import recovery_sample
             from world import sample as sample_physical
-            with w.lock:return self.reply(200,recovery_sample(w,self.data(),now,sample_physical))
+            request=self.data()
+            with w.lock:result=recovery_sample(w,request,now,sample_physical)
+            return self.reply(200,result)
+        if p=='/api/physical-progress':
+            if role!='renderer' or self.client_address[0]!='127.0.0.1':return self.reply(403)
+            if verb=='POST':
+                spec=self.data(1024)
+                if not spec.get('session') or spec['session']!=getattr(service,'presentation_session',None):
+                    return self.reply(409,{'error':'superseded'})
+                if type(spec.get('serial')) is not int or spec.get('phase') not in ('wardrobe','simulation',None):
+                    return self.reply(400)
+                service.work_progress.heartbeat(spec['serial'],spec.get('phase'),time.time())
+                return self.reply()
+            if not get:return self.reply(405)
+            with w.lock:
+                # Match sceneVersion's sampled fields, including transitions,
+                # without transporting mesh/history or rebuilding choices.
+                row=w.scene_progress(now)
+                row.update(observer=service.render_demand(),portraitDigest=service.portrait)
+            return self.reply(200,row)
         if p=='/api/renderer-progress':
             if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
@@ -1109,19 +1205,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,{'error':'presentation authority superseded'})
             with w.lock:
                 active=[camera for camera in service.cameras() if camera.observer]
-                camera=next((c for c in active if c.observer['id']==spec.get('generation')),None)
-                if camera is None and active:camera=min(active,key=lambda c:c.last_turn)
-                demand=dict(camera.observer) if camera else None
-                return self.reply(200,dict(revision=w.s['roomRevision'],outfit=service.fitting(),
+                # The solver can hold a grip on one camera for an entire
+                # transaction. Read-only re-projections have their own turn
+                # order and cannot transfer, delay or acquire that grip.
+                camera=min(active,key=lambda c:c.last_presentation_turn,default=None)
+                if camera:camera.last_presentation_turn=time.monotonic()
+                demand=dict(camera.render_request()) if camera else None
+                current=dict(revision=w.s['roomRevision'],outfit=service.fitting() if camera else None,
                     portraitDigest=service.portrait,demand=demand,
-                    screenView=service.screen_view if service.display(now) is not None else ''))
+                    screenView=service.screen_view if service.display(now) is not None else '')
+            return self.reply(200,current)
         if p=='/api/native-contact':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
             from native_contact_sparse import SparseUnavailable,read_packet
             try:
                 packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
-                with service.renderer_progress.request():
+                with service.renderer_progress.request(),service.work_progress.request('native contact'):
                     result,_=self.server.native_contact.solve(packet)
             except ValueError:return self.reply(409,{'error':'invalid native contact packet'})
             except SparseUnavailable:return self.reply(503,{'error':'native sparse contact unavailable'})
@@ -1144,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
             def valid(q):
                 owner=q.get('owner') or {}
                 with w.lock:
-                    current=w.snapshot(time.time())
+                    current=getattr(w,"numerical_owner",w.snapshot)(time.time())
                     from physical_state import numerical_owner_mismatches
                     physical=q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish')
                     activity=getattr(w,'s',{}).get('activity')
@@ -1159,11 +1259,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,dict(mode='local',reason=str(e)))
                 packet=self.data(limit,renderer_gzip=True)
                 if getattr(service,"renderer_progress",None):
-                    with service.renderer_progress.request():result=physical.call(packet,valid)
+                    with service.renderer_progress.request(),service.work_progress.request():result=physical.call(packet,valid)
                 else:result=physical.call(packet,valid)
                 return self.reply(200,result)
             packet=self.data(32*1024*1024,renderer_gzip=True)
-            with service.renderer_progress.request():
+            with service.renderer_progress.request(),service.work_progress.request('textile session'):
                 result=service.textile_sessions.call(packet,valid)
             return self.reply(200,result)
         if p=='/api/textiles':
@@ -1184,12 +1284,56 @@ class Handler(BaseHTTPRequestHandler):
                         w.persist()
                         w.textiles_checkpoint=stamp
             return self.reply(200,{'accepted':accepted})
+        if p=='/api/wardrobe-checkpoint':
+            if role!='renderer' or verb not in ('GET','PUT') or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
+            import wardrobe_checkpoint,material_checkpoint
+            if verb=='GET':
+                portrait=getattr(service,'portrait',None)
+                with w.lock:item=wardrobe_checkpoint.load_current(w,portrait)
+                row=wardrobe_checkpoint.decode_current(item)
+                if row is not None:
+                    with w.lock:
+                        if wardrobe_checkpoint.current_marker(w,portrait)!=item[0]:row=None
+                return self.reply(200,{'available':row is not None,'checkpoint':row})
+            started=time.monotonic();packet=self.data(wardrobe_checkpoint.LIMIT,renderer_gzip=True);decoded=time.monotonic()
+            raw_timing=packet.pop('clientTiming',{})
+            timing_keys={'captureMs','packMs','digestMs','rawBytes','packedBytes','previousAckMs','restoreReadMs','restoreDecodeMs'}
+            client_timing={k:v for k,v in raw_timing.items() if k in timing_keys and type(v) in (int,float) and 0<=v<float('inf')} if isinstance(raw_timing,dict) else {}
+            if set(packet)-{'revision','physicalEpoch','actionId','wardrobeState','wardrobeRecovery','quilt','workshop','semanticBoundary'}:
+                return self.reply(400,{'error':'invalid wardrobe checkpoint'})
+            prepared=wardrobe_checkpoint.prepare(packet['wardrobeState']) if 'wardrobeState' in packet else None
+            if prepared is False:return self.reply(400,{'error':'invalid wardrobe checkpoint content'})
+            verified_restore=None
+            if isinstance(packet.get('wardrobeRecovery'),dict) and packet['wardrobeRecovery'].get('checkpointDigest'):
+                with w.lock:item=wardrobe_checkpoint.load_current(w,getattr(service,'portrait',None))
+                row=wardrobe_checkpoint.decode_current(item)
+                if row is None:return self.reply(200,{'accepted':False,'sha256':None})
+                verified_restore=(item[0],row)
+            verified=time.monotonic()
+            from copy import deepcopy
+            fields=('activity','quiltSurface','textiles','fabricHold','_materialCheckpoint','_wardrobeCheckpoint','_wardrobeRecovery')
+            with w.lock,w.db:
+                locked=time.monotonic()
+                before={k:deepcopy(w.s[k]) for k in fields if k in w.s}
+                try:
+                    accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None),prepared_wardrobe=prepared,verified_restore=verified_restore)
+                    if accepted:w.persist()
+                    accepted_sha=(w.s.get('_wardrobeCheckpoint') or {}).get('sha256') if accepted else None
+                except BaseException:
+                    for k in fields:
+                        if k in before:w.s[k]=before[k]
+                        else:w.s.pop(k,None)
+                    raise
+            committed=time.monotonic()
+            timing={'decodeMs':1000*(decoded-started),'contentVerifyMs':1000*(verified-decoded),'lockWaitMs':1000*(locked-verified),'lockCommitMs':1000*(committed-locked)}
+            service.wardrobe_checkpoint_timing=dict(accepted=accepted,observedAt=time.time(),kind='restore' if verified_restore is not None else 'full' if prepared is not None else 'reference',server=timing,client=client_timing)
+            return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'timing':timing})
         if p=='/api/room-material-checkpoint':
             if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             import material_checkpoint
             packet=self.data(32*1024*1024+128*1024,renderer_gzip=True)
             with w.lock,w.db:
-                accepted=material_checkpoint.receive(w,packet)
+                accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None))
                 if accepted:w.persist()
             return self.reply(200,{'accepted':accepted})
         if p=='/api/room-fabric':
@@ -1293,16 +1437,18 @@ class Handler(BaseHTTPRequestHandler):
                     latest=camera.observer_frame if same else None
                     context=camera.observer_context if same else None
                     pose=camera.observer_pose
+                    presentation=camera.observer_presentation if context else None
                     unchanged=bool(latest and after==camera.frame_cursor)
                     gap={'waiting':True}
                     if unchanged:gap['current']=True
+                    if presentation is not None:gap['presentation']=presentation
                     if context and not context[2] and camera.observer_window==90:
                         age=time.monotonic()-context[0]
                         gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
                 if latest and not unchanged:
-                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose)
+                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose,presentation=presentation)
                 return self.reply(200,gap,view=context[2] if context else None,
                                   observer=generation if context else None)
             if role=='renderer' and verb=='PUT':
@@ -1331,6 +1477,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('JPEG required')
                 with w.lock:
                     camera=service.camera_for(self.headers['X-Observer'])
+                    session=self.headers.get('X-Presentation-Session')
+                    if session is not None and session!=getattr(service,'presentation_session',None):
+                        raise ValueError('Expired presentation session')
                     retained=None
                     if self.headers.get('X-Accepted-Presentation'):
                         try:meta=json.loads(self.headers['X-Accepted-Presentation'])
@@ -1390,8 +1539,10 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         state['presentationViews']={c.observer['id']:c.observer_presentation for c in service.cameras() if c.observer and c.observer_presentation is not None and c.observer_context}
                     state['presentationDiagnostics']=service.presentation_diagnostics.snapshot()
+                    state['independentView']=bool(getattr(service,'presentation_session',None) and service.portrait)
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                     state['rendererWork']=service.renderer_progress.snapshot(now)
+                    state['wardrobeCheckpointTiming']=getattr(service,'wardrobe_checkpoint_timing',None)
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
@@ -1409,6 +1560,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,view_capture.save_packet(w,service.data,p.rsplit('/',1)[-1],self.body(studio.LIMIT)))
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
+        if role=='renderer' and verb=='PUT' and p=='/api/capture-physical':
+            if self.headers.get('X-Capture-Stage')=='pending':
+                return self.reply(200,capture_refinement.register(w,self.data(8192)))
+            return self.reply(200,capture_refinement.save(w,service.data,self.body(capture_refinement.LIMIT)))
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
             b=self.body(1500000)
             if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
@@ -1425,6 +1580,7 @@ class Handler(BaseHTTPRequestHandler):
                         material={k:value.get(k) for k in ('pending','quiltSequence','shopSequence','acceptedAt','bodyClock')}
                         if value.get('source') in ('durable-room-checkpoint','accepted-material-interval','accepted-room-frame'):material['source']=value['source']
                 except (ValueError,TypeError):pass
+                service.work_progress.frame(revision,material,now)
                 if p=='/api/eye':
                     service.eye=b
                     service.eye_at=now
@@ -1436,7 +1592,8 @@ class Handler(BaseHTTPRequestHandler):
                     # Only the revision-matched renderer owns cloth feedback.
                     # A bad reading must never lose a shutter.
                     fit=self.headers.get('X-Clothing-Fit','')
-                    if fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
+                    pending=bool(material and material['pending'])
+                    if not pending and fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
                         try:
                             sample=json.loads(fit)
                             if isinstance(sample,dict):
@@ -1451,17 +1608,24 @@ class Handler(BaseHTTPRequestHandler):
                     service.frame=b
                     w.frame_seen=now
                     recording=w.s.get('residentRecording')
-                    if recording and self.headers.get('X-Recording')==recording['id']:
+                    if not pending and recording and self.headers.get('X-Recording')==recording['id']:
                         w.recording_preview=b
                     w.frame_action=w.frame_recipe=w.frame_jpeg=None
-                    if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
+                    if (not pending and a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
                             and now>=a['start']+a['duration']):
                         frame=w.snapshot(now)
                         clock=float(self.headers.get('X-Shutter-Clock',frame['clock']))
-                        if abs(clock-frame['clock'])<5:
+                        physical=self.headers.get('X-Physical-Capture')=='1'
+                        if (abs(clock-frame['clock'])<5 or
+                                physical and capture_refinement.has_shutter(w.db,a['id'],clock)):
                             frame['clock']=clock
                             models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()]
-                            w.frame_recipe=(a['id'],roll.exposure(frame,a,service.portrait,models))
+                            recipe=roll.exposure(frame,a,service.portrait,models)
+                            if self.headers.get('X-Physical-Capture')=='1':
+                                recipe['physicalRequest']=a['id']
+                                # The shutter was sampled before compression and Android acknowledgement.
+                                recipe['requestedAt']=a['start']
+                            w.frame_recipe=(a['id'],recipe)
                             w.frame_jpeg=b
                             w.frame_action=a['id']
             return self.reply()

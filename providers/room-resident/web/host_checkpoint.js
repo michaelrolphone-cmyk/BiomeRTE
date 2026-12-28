@@ -151,20 +151,35 @@ function identity(state){
 function available(room,body){
   requireState(!room.writing&&!body.writing,'in-flight solve');
 }
-function read({room,body,state,wall=performance.now()/1000}){
+// Capture only: the source camera may omit the instanced fibre shader.
+// It has no physical nodes. The destination regenerates its atlas from the
+// exact solved ribbons. Ordinary host migrations still compare every node.
+const fibreInstance=o=>o.geometry?.isInstancedBufferGeometry&&o.geometry.attributes.guide24;
+function read({room,body,state,wall=performance.now()/1000,captureOnly=false}){
   available(room,body);
   const quilt=room.quiltPhysics.checkpoint(mesh);
   const textiles=room.textiles.checkpoint(mesh);
   requireState(quilt.sheet?quilt.seq>=(state.quiltSurface?.seq??0):!state.silk,'quilt boundary');
   requireState(state.textiles?textiles.shop?.epoch===state.textiles.epoch&&textiles.shop.seq>=state.textiles.seq:
     !textiles.shop,'workshop boundary');
-  return {wall,quilt,textiles,body:body.checkpoint({mesh,native})};
+  const exclude=captureOnly?fibreInstance:null;
+  return {wall,quilt,textiles,body:body.checkpoint({mesh,exclude,native:sim=>native(sim,exclude)})};
+}
+// Older durable producers supply their row directly. The regular execution
+// checkpoint wraps the pattern beside the garment selection metadata.
+function wardrobePattern(body){
+  const w=body.native?.garments?.textiles;
+  return w?.format==='wardrobe-physical/1'?w:w?.pattern;
 }
 // Read the immutable drafting reference before enrolling the destination.
 // Only the rig uses it. It must never appear on a viewer or model channel.
 export function cutOrigin(snapshot,state){
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(state)),'world boundary');
-  const raw=snapshot.payload.body.native?.garments?.textiles?.pattern?.cut;
+  const pattern=wardrobePattern(snapshot.payload.body);
+  // The durable format owns the original material charts and their full
+  // physical history. Bind those directly, without remeasuring this pose.
+  if(pattern?.format==='wardrobe-physical/1')return decode(pattern);
+  const raw=pattern?.cut;
   if(raw===undefined)return;
   const cut=decode(raw);
   requireState(cut?.points instanceof Float64Array&&cut.addresses instanceof Uint32Array&&
@@ -175,9 +190,10 @@ export async function capturePhysical(ctx){
   const data=read(ctx);
   return {format,identity:identity(ctx.state),payload:encode(data)};
 }
-function apply({room,body,state},data,wall,undo){
+function apply({room,body,state,captureOnly=false},data,wall,undo){
   const shift=finite(wall-data.wall);
-  body.restoreCheckpoint(data.body,state,{installMesh,installNative:(sim,row)=>installNative(sim,row,undo)},shift);
+  const exclude=captureOnly?fibreInstance:null;
+  body.restoreCheckpoint(data.body,state,{installMesh,exclude,installNative:(sim,row)=>installNative(sim,row,undo,exclude)},shift);
   // Only monotonic UI and rig timers move to the destination timebase.
   // Hosted material integrators retain their exact simulation-time origin.
   const materialShift=state.execution?.simulationTime?0:shift;
@@ -187,9 +203,10 @@ function apply({room,body,state},data,wall,undo){
 // Read back actual solver bindings, including the sources of velocity and
 // contact history. Exclude destination monotonic times and profile counters.
 export function verificationFields({body,quilt,textiles}){
-  const native=body.native?.native,articles=body.native?.garments?.textiles?.entries;
+  const native=body.native?.native,pattern=wardrobePattern(body);
+  const articles=pattern?.format==='wardrobe-physical/1'?pattern.entries:body.native?.garments?.textiles?.entries;
   return {pose:body.pose,tissue:native?.buffers,skin:native?.skin,nativeContact:native?.contact,
-    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world,
+    posed:native?.posed,material:articles?.map(a=>[a.physical??a.mesh,a.factors,a.support,a.world,
       ...(a.adaptive?[a.links,a.adaptive]:[])]),
     quilt:quilt.sheet?.mesh,grip:quilt.sheet?.grip,viewerGrip:quilt.sheet?.viewerGrip,
     clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
@@ -216,11 +233,19 @@ export async function restorePhysical(ctx,snapshot){
     !data.textiles.shop,'stale workshop');
   // The coordinator keeps the destination fenced during preparation. There
   // are no awaits during installation or rollback, even on a late bad row.
-  const before=decode(encode(read(ctx)));
+  // An isolated studio has no previous authoritative scene. Its empty
+  // quilt and workshop cannot satisfy the incoming boundary before bind.
+  const before=ctx.captureOnly?null:decode(encode(read(ctx)));
   const wall=ctx.wall??performance.now()/1000,undo=[];
   try{
     apply(ctx,data,wall,undo);
     const current=encode(read(ctx));
+    if(ctx.captureOnly)requireState(same(wardrobePattern(current.body),
+      wardrobePattern(snapshot.payload.body)),'readback wardrobe pattern');
+    if(ctx.captureOnly)requireState(same(current.body.native?.native?.fastening,snapshot.payload.body.native?.native?.fastening),
+      'readback fastening');
+    if(ctx.captureOnly)requireState(same(current.body.native?.locks,snapshot.payload.body.native?.locks),
+      'readback hair guides');
     // An original fine-only packet predates adaptive binding records.
     // Accept it only after restoring the original dense topology and
     // verifying no reduction was introduced by the receiving host.
@@ -238,7 +263,7 @@ export async function restorePhysical(ctx,snapshot){
   }catch(error){
     // Recover any live references removed during rebind before restoring values.
     for(const reset of undo.reverse())reset();
-    apply(ctx,before,wall);
+    if(before)apply(ctx,before,wall);
     throw error;
   }
   return {readback:true,sequence:data.quilt.sheet?data.quilt.seq:null,materialClock:data.quilt.sheet?{...data.quilt.materialClock}:null,
@@ -309,22 +334,28 @@ function installHand(hand,row,undo){
     }
   }
 }
-function posed(sim){
+function posed(sim,exclude){
   const nodes=[];
-  sim.root.traverseVisible(o=>{if(o.isMesh)nodes.push(o);});
+  sim.root.traverseVisible(o=>{if(o.isMesh&&!exclude?.(o))nodes.push(o);});
   return nodes;
 }
-function native(sim){
+function native(sim,exclude){
   const c=sim.contact15;
+  const fastening=exclude&&sim.wardrobeTextiles?.captureClosure?.();
   return {buffers:buffers(sim),skin:buffers(sim.fabric),dermis:buffers(sim.dermis),
+    ...(fastening?{fastening}:{}),
     scalars:fields(sim,['contact','handFrame','lastReset']),
     layers:sim.list.map(it=>it.o.visible?{id:it.id,freeWorld:it.freeWorld,garmentSupport:it.garmentSupport}:null),
-    posed:posed(sim).map(o=>({name:o.name,position:o.geometry.attributes.position?.array,
-      normal:o.geometry.attributes.normal?.array})),
+    posed:posed(sim,exclude).map(o=>({name:o.name,position:o.geometry.attributes.position?.array,
+      normal:o.geometry.attributes.normal?.array,
+      // Sewn dye is assigned once at first wear. A different accepted
+      // drape cannot reproduce its address by a second nearest lookup.
+      ...(exclude&&o.geometry.userData?.solvedGarment?{color:o.geometry.attributes.color?.array}:{})})),
     contact:c&&{values:fields(c,contactFields),hands:Object.entries(c.hands??{}).map(([k,h])=>[k,handValues(h)]),
       live:[...(c.live??[])].map(([key,row])=>[key,row.seen])}};
 }
-function installNative(sim,row,undo){
+function installNative(sim,row,undo,exclude){
+  if(exclude)sim.wardrobeTextiles?.restoreCaptureClosure?.(row.fastening);
   copyBuffers(sim,row.buffers);copyBuffers(sim.fabric,row.skin);copyBuffers(sim.dermis,row.dermis);
   for(const k of ['contact','handFrame','lastReset'])sim[k]=row.scalars[k];
   requireState(sim.list.length===row.layers.length,'native layers');
@@ -338,12 +369,12 @@ function installNative(sim,row,undo){
       else copyBuffers(it,{[key]:layer[key]});
     }
   });
-  const nodes=posed(sim);
+  const nodes=posed(sim,exclude);
   requireState(nodes.length===row.posed.length,'posed mesh count');
   row.posed.forEach((entry,i)=>{
     const o=nodes[i],g=o.geometry;
     requireState(entry.name===o.name,'posed mesh');
-    for(const key of ['position','normal']){
+    for(const key of ['position','normal','color']){
       const a=g.attributes[key];
       if(!entry[key])continue;
       copyBuffers(a,{array:entry[key]});
@@ -381,3 +412,9 @@ function installNative(sim,row,undo){
     live.set(key,binding);
   }
 }
+
+// Same exact checkpoint codec and numerical mesh/native bindings are used
+// by the local durable wardrobe custody, without starting another solver.
+export {encode as encodePhysicalValue,decode as decodePhysicalValue,mesh as checkpointMesh,
+        installMesh as installCheckpointMesh,native as checkpointNative,installNative as installCheckpointNative,
+        same as equalPhysicalValue};

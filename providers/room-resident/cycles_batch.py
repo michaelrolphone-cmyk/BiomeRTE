@@ -1,5 +1,6 @@
 """Invoked only by the local Blender process. No access to the resident API."""
 from pathlib import Path
+import hashlib
 import json
 import os
 import sys
@@ -76,6 +77,7 @@ def main(folder):
     if (folder/'ray-resume.json').is_file():
         import remote_cycles
         resume_until=max(resume_until,remote_cycles.verify_ray_resume(folder,plan))
+    physical=set(plan.get('rayKeyframes',plan.get('capturePhysical',{}).get('indices',[0]))) if 'capturePhysical' in plan else set()
     for i in range(frames):
         source=folder/f'{i}.bin'
         # The parent supervises producer failure, process exit and cancellation.
@@ -87,10 +89,22 @@ def main(folder):
             scene.apply_frame(source,i)
         else:
             tmp=folder/('frame'+ext)
+            started=time.monotonic()
             if plan.get('controlData'):
                 scene.render(source,tmp,i,controls=folder/'controls')
             else:
                 scene.render(source,tmp,i)
+            frame=plan['rayKeyframes'][i] if 'rayKeyframes' in plan else i
+            if frame in physical:
+                # Time only the actual Cycles exposure, excluding queue, replay,
+                # refinement, rendering of other frames, and video encoding.
+                elapsed=(time.monotonic()-started)*1000
+                proof=json.loads((folder/f'{i}.physical.json').read_bytes())
+                measured=dict(geometrySha256=proof['geometrySha256'],renderMs=elapsed,
+                              sha256=hashlib.sha256(tmp.read_bytes()).hexdigest())
+                marker=folder/'render.tmp'
+                marker.write_text(json.dumps(measured,allow_nan=False))
+                marker.replace(folder/f'{i}.render.json')
             # RGB completion is recorded only after its control data exists.
             tmp.replace(dest)
         if not plan.get('retainPackets'):

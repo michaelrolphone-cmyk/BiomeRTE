@@ -40,6 +40,17 @@ def clip_plan(recording,job):
     if isinstance(recording.get("timeline"),list):
         if len(recording["timeline"])!=recording["frames"]:raise ValueError("Incomplete recording timeline")
         replay["timeline"]=recording["timeline"][:start+count]
+    if 'capturePhysical' in recording:
+        # Prefixing a short comparison clip does not renumber the original
+        # exposure or authorize the browser to read the rest of the recording.
+        import capture_proof
+        snapshots=capture_proof.schedule(recording,all_frames=True)
+        replay['capturePhysical']=dict(recording['capturePhysical'],
+            frames=[snapshots[i] for i in sorted(snapshots) if i<start+count])
+        if 'indices' in recording['capturePhysical']:
+            replay['capturePhysical']['indices']=[i for i in recording['capturePhysical']['indices'] if i<start+count]
+        if 'rayKeyframes' in recording:
+            replay['rayKeyframes']=[i for i in recording['rayKeyframes'] if i<start+count]
     replay.pop("rawReplay",None);replay.pop("rawStart",None);replay.pop("rawEnd",None)
     replay["controlData"]="union-v1" if job.get("useControls",False) else None
     # Only the material settings needed by Blender travel with the geometry.
@@ -109,15 +120,33 @@ def prepare_packets(data,recording,job,path,check,progress=None):
                 if not 4<size<=studio.LIMIT:return self.reply(413)
                 if name.is_file():
                     with s.lock:
-                        if name.stat().st_size!=size:
-                            s.failed.set();return self.reply(409)
-                        source=hashlib.sha256();remaining=size
-                        while remaining:
-                            block=self.rfile.read(min(remaining,512*1024))
-                            if not block:s.failed.set();return self.reply(400)
-                            source.update(block);remaining-=len(block)
-                        if source.hexdigest()!=digest(name):
-                            s.failed.set();return self.reply(409)
+                        if s.index in s.physical_frames:
+                            # Timings can change across restarts. Preserve the
+                            # original bytes when both headers bind the same
+                            # shutter and every geometry byte still matches.
+                            import capture_proof
+                            with tempfile.NamedTemporaryFile(dir=s.folder) as tmp:
+                                left=size
+                                while left:
+                                    block=self.rfile.read(min(left,512*1024))
+                                    if not block:s.failed.set();return self.reply(400)
+                                    tmp.write(block);left-=len(block)
+                                tmp.flush()
+                                try:
+                                    for source in (name,Path(tmp.name)):
+                                        capture_proof.admit(s.plan,s.physical_frames,source,s.index,s.index)
+                                except ValueError:
+                                    s.failed.set();return self.reply(409)
+                        else:
+                            if name.stat().st_size!=size:
+                                s.failed.set();return self.reply(409)
+                            source=hashlib.sha256();remaining=size
+                            while remaining:
+                                block=self.rfile.read(min(remaining,512*1024))
+                                if not block:s.failed.set();return self.reply(400)
+                                source.update(block);remaining-=len(block)
+                            if source.hexdigest()!=digest(name):
+                                s.failed.set();return self.reply(409)
                         s.index+=1
                         if s.index==1:s.ready.set()
                         return self.reply(204)
@@ -128,7 +157,7 @@ def prepare_packets(data,recording,job,path,check,progress=None):
     models=studio.capture_models(data/"models",recording.get("portraitDigest"))
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     # Geometry-only replay retains the existing Chromium reconstruction code.
-    with studio.feed(folder,replay,models,handler=FrozenFeed) as channel, tempfile.TemporaryDirectory(dir=base,ignore_cleanup_errors=True) as profile, (base/"ray-replay.log").open("ab") as log:
+    with studio.feed(folder,replay,models,handler=FrozenFeed,data=data) as channel, tempfile.TemporaryDirectory(dir=base,ignore_cleanup_errors=True) as profile, (base/"ray-replay.log").open("ab") as log:
         cmd=[chrome,"--headless=new","--no-first-run","--disable-extensions","--disable-gpu","--disable-accelerated-2d-canvas","--disable-software-rasterizer",
             "--no-default-browser-check","--disable-sync","--disable-background-networking",
             "--disable-background-timer-throttling","--disable-renderer-backgrounding","--user-data-dir="+profile,

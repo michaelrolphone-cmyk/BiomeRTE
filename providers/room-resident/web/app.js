@@ -1,10 +1,11 @@
+import {encodePhysicalValue,decodePhysicalValue} from './host_checkpoint.js';
 import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
 import {PhysicalRecovery} from './physical_recovery.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames} from './observer_scene.js';
+import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,presentationSchedule,publishAcceptedFrames} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -16,7 +17,8 @@ import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining,mountModelPriority } from './training.js';
-import {projectPose,projectReflections,inventory,encode} from './film.js';
+import {freezeScene,storeScene} from './capture_scene.js';
+import {projectPose,projectReflections} from './film.js';
 import {captureViewBuffers} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
@@ -106,7 +108,10 @@ async function requestViewCapture(which,view){
     status.textContent='Requesting aligned view capture…';
     let receipt=await (await api('/api/view-capture',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,lens:which,width,height,view})})).json();
     while(receipt.status==='queued'){
-      status.textContent=s?.rendererWork?.working?'Waiting for accepted geometry · '+s.rendererWork.stage:'Capturing RGB, depth and pose on the Mac…';await wait(750);
+      const stage=s?.rendererWork?.working?s.rendererWork.stage:
+        s?.physicalWork?.pending?s.physicalWork.phase||'Physics in progress':null;
+      status.textContent=stage?'Waiting for accepted geometry · '+stage:'Capturing RGB, depth and pose on the Mac…';
+      await wait(750);
       try{receipt=await (await api('/api/view-capture/'+id,{cache:'no-store'})).json()}
       catch{status.textContent='Waiting for the Mac capture receipt…';await wait(1500)}
     }
@@ -153,9 +158,10 @@ async function start(){
     watchOwner();
   }
   screen();
-  // Use the Mac's existing live renderer on Android. This path needs neither
-  // WebGL nor the private model, decompressor or Web Crypto on the handset.
-  if(!source && (key==='signed-in-site' || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
+  // A private resident with an independent renderer already has a physical
+  // authority. Avoid running a second synchronous cloth loop in the same
+  // event loop as the owner's chat and phone controls, even on desktop.
+  if(!source && (s.independentView || key==='signed-in-site' || navigator.userAgentData?.mobile || /Android/i.test(navigator.userAgent)
       || !window.WebGL2RenderingContext || !window.crypto?.subtle || !window.DecompressionStream)){
     return observeRoom();
   }
@@ -1464,7 +1470,13 @@ async function observeRoom(){
   const displayAspect=()=>clamp(world.clientWidth/Math.max(1,world.clientHeight),.45,2.5);
   const requestedPose=()=>[yaw,pitch,zoom,displayAspect(),...(panX||panY?[panX,panY]:[])];
   $('#view-capture').onclick=()=>requestViewCapture(lens,{yaw,pitch,zoom,panX,panY,aspect:displayAspect()});
-  let generation,texture,revision,deadline,shownAt,after,staleTimer;
+  let generation,texture,revision,deadline,shownAt,after,staleTimer,retainedPose;
+  function markRetained(receipt){
+    retainedPose=receipt;
+    fit.frameGap();
+    const age=Math.max(0,Math.round(Date.now()/1000-receipt.poseAt));
+    sceneStatus('Last accepted pose · '+age+'s old · '+(receipt.materialPending?'Material pending':'View only'));
+  }
   let preview,previewRev,motionTimer,drawJob,motion,failed=false;
   function hideMotion(){
     if(drawJob)cancelAnimationFrame(drawJob);
@@ -1474,13 +1486,14 @@ async function observeRoom(){
   }
   const viewHidden=()=>document.hidden||world.hidden;
   function previewMotion(m){
+    if(retainedPose||m.presentation||s.independentView&&frame)return;
     if(world.querySelector?.('#observer-video')?.hidden===false)return;
     if(failed||typeof window==='undefined'||!window.WebGL2RenderingContext)return;
     motion=m;
     if(drawJob)return;
     drawJob=requestAnimationFrame(()=>{
       drawJob=undefined;
-      if(viewHidden()||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
+      if(retainedPose||s.independentView&&frame||viewHidden()||!motion||motion.revision!==s.roomRevision||motion.lens!==lens)return;
       try{
         preview??=makeMotionPreview(world,image);
         preview.draw(motion.motion,requestedPose());
@@ -1503,7 +1516,7 @@ async function observeRoom(){
     if(invalidate)hideMotion();
     clearTimeout(deadline);
     clearTimeout(staleTimer);
-    generation=texture=revision=after=undefined;
+    generation=texture=revision=after=retainedPose=undefined;
     fit.stream(null);
     if(invalidate)epoch++;
     image.hidden=true;
@@ -1511,20 +1524,21 @@ async function observeRoom(){
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
-  const pendingPhysics=()=>s.rendererWork?.working===true;
-  function keepAccepted(){
-    if(!pendingPhysics()||!frame||!safe())return false;
-    hideMotion();fit.frameGap();clearTimeout(deadline);clearTimeout(staleTimer);
-    sceneStatus('Last accepted frame · Physics in progress');
-    return true;
-  }
+  const pendingPhysics=()=>s.physicalWork?.pending===true||s.rendererWork?.working===true;
   function waiting(){
-    if(keepAccepted())return;
     clearFrame();
     sceneStatus(pendingPhysics()?'Physics in progress · Waiting for the first accepted frame':'Connecting to the Mac’s live view…');
   }
   function expire(){
-    if(keepAccepted())return;
+    // Keep only a safe, screen-free room shot. Stop picking immediately.
+    // Recheck even when the renderer cannot deliver another JPEG.
+    if(frame&&!texture&&movable()&&pendingPhysics()&&safe()){
+      hideMotion();fit.frameGap();clearTimeout(staleTimer);
+      if(retainedPose)markRetained(retainedPose);
+      else sceneStatus('Last accepted frame · Physics in progress');
+      deadline=setTimeout(expire,1000);
+      return;
+    }
     // The display deadline belongs to the old pixels. A replacement
     // already in flight still belongs to this camera and must be checked.
     clearFrame(false);
@@ -1540,13 +1554,12 @@ async function observeRoom(){
   function gap(id,view,ack){
     if(!frame)return;
     if(!generation||id!==generation||view!==texture||!safe())return waiting();
+    if(ack?.presentation)markRetained(ack.presentation);
     if(ack?.current&&after){after=undefined;return}
     fit.frameGap();
     const age=performance.now()-shownAt;
-    if(age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
-    // Only the server can extend a safe, screen-free shot. A network
-    // failure never extends the deadline and an old frame cannot be picked.
-    if(keepAccepted())return;
+    if(!retainedPose&&age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
+    // A current still lease extends display only. An old frame cannot be picked.
     if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
       clearTimeout(deadline);
       const lease=Math.min(15000,ack.stillFor,90000-age);
@@ -1559,7 +1572,7 @@ async function observeRoom(){
   }
   waiting();
   for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{
-    lens=b.dataset.view;
+    clearFrame();lens=b.dataset.view;
     yaw=pitch=panX=panY=0;zoom=1;fingers.clear();
     for(const t of document.querySelectorAll('[data-view]'))t.classList.toggle('selected',b===t);
     waiting();
@@ -1629,22 +1642,24 @@ async function observeRoom(){
     clearTimeout(staleTimer);
     staleTimer=setTimeout(()=>{
       if(!safe())return waiting();
-      fit.frameGap();
-      sceneStatus('Last frame · Waiting for Mac');
+      if(retainedPose)markRetained(retainedPose);
+      else{fit.frameGap();sceneStatus('Last frame · Waiting for Mac')}
     },4000);
     clearTimeout(deadline);
     deadline=setTimeout(expire,8000);
     image.src=frame;image.hidden=false;
-    const retained=accepted===undefined?s.presentationViews?.[id]:accepted;
-    if(retained)fit.frameGap();else fit.stream(id,pose,
-      decoded.naturalWidth/decoded.naturalHeight,requestedPose);
+    retainedPose=accepted===undefined?s.presentationViews?.[id]:accepted;
+    if(retainedPose)markRetained(retainedPose);
+    else{
+      fit.stream(id,pose,decoded.naturalWidth/decoded.naturalHeight,requestedPose);
+      sceneStatus('');
+    }
     if(old)URL.revokeObjectURL(old);
-    sceneStatus(retained?'Last accepted pose · '+Math.max(0,Math.round(Date.now()/1000-retained.poseAt))+'s old · Physics pending':'');
   }
   const controls=()=>({viewer,lens,yaw,pitch,zoom,aspect:displayAspect(),...(panX||panY?{panX,panY}:{})});
   if(typeof RTCPeerConnection!=='undefined'||typeof VideoDecoder!=='undefined')observerReceiver({
     api,world,image,controls,state:()=>s,outfit:()=>renderedOutfit(s),
-    visible:()=>!viewHidden(),current:()=>({id:generation,view:texture,revision})
+    visible:()=>!viewHidden()&&!retainedPose,current:()=>({id:generation,view:texture,revision})
   });
   let cooldown=0,socketRetry=0;
   async function connected(useWS){
@@ -1690,7 +1705,7 @@ async function observeRoom(){
         if(viewHidden()||m.lens!==lens||m.revision!==s.roomRevision)return;
         if(m.waiting){
           if(!m.id){pending=null;if(frame)waiting()}
-          else if(!m.current)gap(m.id,m.view,m);
+          else if(!m.current||m.presentation)gap(m.id,m.view,m);
           if(m.motion)previewMotion(m);
           return;
         }
@@ -1785,7 +1800,9 @@ async function observeRoom(){
           else waiting();
           continue;
         }
-        present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor);
+        const receipt=r.headers.get('X-Accepted-Presentation');
+        present(next,decoded,id,view,requestedRevision,r.headers.get('X-Observer-Pose'),cursor,
+          receipt?JSON.parse(receipt):undefined);
         next=undefined;
       }else{
         const ack=await r.json();
@@ -2132,7 +2149,7 @@ async function mount(){
       const [gltf,kit]=await Promise.all([new GLTFLoader().parseAsync(pack.slice(12,m),''),import(script)]);
       // The strand atlas is an optional fine pass over the solved hair.
       // Keep the actual moving hair surface, skeleton, face and clothing.
-      await body.loadPortrait(gltf,pack.slice(m,p),source&&!presentation?{...kit,surfaceFibres:null}:kit);
+      await body.loadPortrait(gltf,pack.slice(m,p),source&&!presentation?{...kit,surfaceFibres:null}:kit,{cooperative:!!source});
       paintPortrait=kit.portraitRenderer?.(renderer);
       room.usePrivateWardrobe('Portrait');
       if(source)prepareObserverMaterials(body.root,renderer,cam,scene);
@@ -2167,6 +2184,47 @@ async function mount(){
   };
   let drawn,clothUntil=0,acceptedPoseAt=0,acceptedPoseClock=0;
   const physicalRecovery=new PhysicalRecovery();
+  const wardrobeDigest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(blob))),x=>x.toString(16).padStart(2,'0')).join('');
+  let wardrobeCache=null,wardrobeLastAck=null,wardrobeRestoreTiming=null;
+  async function wardrobeState(state,quiltSeq,shopSeq){
+    const frame=body.wardrobeCheckpointFrame(),revision=body.wardrobeCheckpointRevision();
+    if(!frame||revision===undefined||!state.outfitPatternVersion)return null;
+    const key=JSON.stringify([state.roomRevision,state.physicalEpoch,state.actionId,frame.clock,revision]);
+    if(wardrobeCache?.key!==key){
+      const started=performance.now(),material=body.wardrobeCheckpoint();if(!material)return null;
+      const blob=JSON.stringify(encodePhysicalValue(material)),captureMs=performance.now()-started,packStart=performance.now();
+      const packedBytes=new Uint8Array(await new Response(new Blob([blob]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      let packed='';for(let i=0;i<packedBytes.length;i+=8192)packed+=String.fromCharCode(...packedBytes.subarray(i,i+8192));
+      const bytes=btoa(packed),packMs=performance.now()-packStart,digestStart=performance.now(),sha256=await wardrobeDigest(blob);
+      wardrobeCache={key,sha256,packed:bytes,durable:false,timing:{captureMs,packMs,digestMs:performance.now()-digestStart,rawBytes:blob.length,packedBytes:packedBytes.length}};
+    }
+    return {identity:{revision:state.roomRevision,actionId:state.actionId||'',portraitDigest:state.portraitDigest,
+      outfit:state.outfit,patternVersion:state.outfitPatternVersion,fit:state.wardrobeFitScales??null,
+      root:[state.x,state.z,state.yaw,state.posture],quiltSeq:quiltSeq??null,shopSeq:shopSeq??null},frame,
+      blob:null,sha256:wardrobeCache.sha256,...(!wardrobeCache.durable?{packed:wardrobeCache.packed}:{})};
+  }
+  async function saveWardrobe(packet){
+    // Its exact checkpoint member is already compressed and will be
+    // stored directly. Room-only metadata is small and never re-compressed.
+    const start=performance.now(),clientTiming={...(packet.wardrobeState?.packed?wardrobeCache?.timing:{}),...(wardrobeRestoreTiming??{}),...(wardrobeLastAck?{previousAckMs:wardrobeLastAck.ms}:{})};
+    const receipt=await api('/api/wardrobe-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...packet,clientTiming})}).then(r=>r.json());
+    wardrobeLastAck={ms:performance.now()-start};wardrobeRestoreTiming=null;metrics.wardrobeCheckpointTiming={...clientTiming,ackMs:wardrobeLastAck.ms,server:receipt?.timing};
+    const ok=receipt?.accepted&&(!packet.wardrobeState||receipt.sha256===packet.wardrobeState.sha256);
+    if(ok&&packet.wardrobeState&&wardrobeCache?.sha256===receipt.sha256)wardrobeCache.durable=true;
+    return ok;
+  }
+  async function restoreWardrobe(state){
+    if(drawn||state.paused||!state.outfitPatternVersion||state.actionId&&Number.isFinite(state.physicalElapsed)&&!state.physicalRecoveryReconstructed)return state;
+    const readStart=performance.now(),reply=await api('/api/wardrobe-checkpoint').then(r=>r.json()),restoreReadMs=performance.now()-readStart;
+    if(!reply.available)return state;
+    const row=reply.checkpoint,decodeStart=performance.now();
+    if(await wardrobeDigest(row.blob)!==row.sha256)throw Error('Durable wardrobe bytes changed');
+    if(state.actionId&&Number.isFinite(state.physicalElapsed)&&(row.frameElapsed!==state.physicalElapsed||row.frameClock!==state.clock))
+      throw new DOMException('Durable wardrobe boundary changed','AbortError');
+    const decoded=decodePhysicalValue(JSON.parse(row.blob));wardrobeRestoreTiming={restoreReadMs,restoreDecodeMs:performance.now()-decodeStart};
+    return {...state,clock:row.frameClock,physicalRecoveryPose:row.pose,physicalRecoveryReconstructed:true,physicalRecoveryRestored:true,
+      physicalRecoveryPending:true,wardrobeCheckpointDigest:row.sha256,wardrobeCheckpoint:decoded,shutter:null,viewCapture:null};
+  }
   function fabric(command){
     const which=source?command.lens:lens;
     const camera=which==='follow'?close:cam;
@@ -2212,14 +2270,25 @@ async function mount(){
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;void sensePassiveBody(s);}
+    if(!retainedRecoveryBody){acceptedPoseAt=Date.now()/1000;acceptedPoseClock=s.clock;if(!s.physicalRecoveryReconstructed)void sensePassiveBody(s);}
+    if(s.physicalRecoveryReconstructed){
+      const wardrobeRecovery=body.wardrobeRecovery();
+      if(!wardrobeRecovery){drawn=null;throw Error('Reconstructed garment has no checked material receipt');}
+      const packet={revision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId||'',wardrobeRecovery};
+      if(!s.physicalRecoveryRestored){
+        packet.wardrobeState=await wardrobeState(s,s.quiltSurface?.seq,s.textiles?.seq);
+        if(!packet.wardrobeState)throw Error('Checked wardrobe reconstruction missing durable state');
+      }
+      let ok;try{ok=await saveWardrobe(packet);}catch{ok=await saveWardrobe(packet);}
+      if(!ok){drawn=null;throw new DOMException('Wardrobe recovery custody not accepted','AbortError');}
+    }
     const owner=s;let valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq),durableShopSeq=s.textiles?.seq??-1;
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
-    let materialView=null,materialSource=null;
+    let materialView=null,materialSource=null,publishedMaterial;
     const check=()=>{
       if(checking)return;
       lastCheck=performance.now();
-      checking=api('/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
+      checking=api('/api/physical-progress',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
         if(!valid(fresh)){changed=true;return;}
         view=fresh.observer;
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
@@ -2240,9 +2309,17 @@ async function mount(){
             // A newer checkpoint by this very renderer is not a
             // superseding room owner. External revisions still fail.
             valid=sceneVersion(owner,room.quiltPhysics.sequence,room.textiles.shop?.seq);
-            const body=JSON.stringify(packet),send=()=>api('/api/room-material-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body}).then(r=>r.json());
-            let receipt;try{receipt=await send();}catch{receipt=await send();}
-            if(!receipt?.accepted)throw new DOMException('Accepted material checkpoint superseded','AbortError');
+            if(source&&owner.outfitPatternVersion){
+              packet.wardrobeState=await wardrobeState(owner,checkpoint.quilt?.seq??room.quiltPhysics.sequence,workshop?.state?.seq??room.textiles.shop?.seq);
+            }
+            if(packet.wardrobeState){
+              let ok;try{ok=await saveWardrobe(packet);}catch{ok=await saveWardrobe(packet);}
+              if(!ok)throw new DOMException('Joint accepted material checkpoint superseded','AbortError');
+            }else{
+              const body=JSON.stringify(packet),send=()=>api('/api/room-material-checkpoint',{method:'PUT',headers:{'Content-Type':'application/json'},body}).then(r=>r.json());
+              let receipt;try{receipt=await send();}catch{receipt=await send();}
+              if(!receipt?.accepted)throw new DOMException('Accepted material checkpoint superseded','AbortError');
+            }
             if(workshop)durableShopSeq=workshop.state.seq;
           }
         }
@@ -2251,12 +2328,18 @@ async function mount(){
       if(now-lastView<1000/30)return;
       lastView=now;
       const uploads=[];
-      if(view){
-        let independent=false;
-        if(s.portraitDigest)try{
-          independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true,undefined,{...materialView,pending:true,poseAt:acceptedPoseAt,poseClock:acceptedPoseClock});
+      if(view||localSession){
+        const receipt={pending:true,poseAt:acceptedPoseAt,poseClock:acceptedPoseClock};
+        let independent=output.painted;
+        // This child reads new camera controls itself. Publish a detached
+        // copy at the first yield and each accepted boundary, never a full
+        // model clone for each pending retry of the same geometry.
+        if(s.portraitDigest&&(!localSession||publishedMaterial!==materialView))try{
+          independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view?.id]),true,undefined,{...materialView,...receipt});
+          publishedMaterial=materialView;
         }catch(e){output.stop();console.warn(e)}
-        if(!independent||durableSnapshot)uploads.push(observe(view));
+        if(view&&(!independent||durableSnapshot))uploads.push(observe(view,localSession?
+          {poseAt:acceptedPoseAt,bodyClock:acceptedPoseClock,materialPending:true}:null));
       }
       if(!s.shutter&&!s.viewCapture){
         if(now-lastPhone>=850)uploads.push(camera('phone',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
@@ -2264,7 +2347,12 @@ async function mount(){
       }
       // Normal physics yields don't wait for slow image encoding. The cold
       // publication caller alone waits for its first actual uploads.
-      if(durableSnapshot)return Promise.allSettled(uploads.filter(Boolean));
+      if(durableSnapshot){
+        await Promise.allSettled(uploads.filter(Boolean));
+        // Establish the child's immutable first pose even if the owner
+        // connects only after the first expensive material solve starts.
+        if(localSession)await output.waitForPose();
+      }
     }
     try{
       if(coldRoom){
@@ -2283,6 +2371,13 @@ async function mount(){
         // Explicit pending material cannot confirm a shutter or tactile result.
         await present({remotePending:true,durableSnapshot:true});
       }
+      if(s.physicalRecoveryReconstructed){
+        // Re-dressing a retained body is not a new room or tactile action.
+        // The durable quilt/workshop above is presentation-only; the next
+        // real sampled trajectory interval advances all domains together.
+        void renderWork('publishing','Reconstructed wardrobe at accepted body; room material retained');
+        return true;
+      }
       await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,(roomPhysicalDriver||remoteTextiles)&&s.silk?{driver:!macNativeCPU&&roomPhysicalDriver?null:remoteTextiles,localDriver:roomPhysicalDriver,crossDriver:crossPhysicalDriver,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
@@ -2292,6 +2387,22 @@ async function mount(){
     }catch(e){
       remoteTextiles?.invalidate();invalidateLocalPhysical();if(changed||s!==owner)return false;
       throw e;
+    }
+    // Commit the accepted complete scene and ordinary semantic receipts in
+    // one transaction. A failed commit leaves the preceding complete
+    // boundary durable; don't publish an action success independently.
+    if(source&&s.outfitPatternVersion){
+      const q=room.quiltPhysics.pending(),shop=room.textiles.pending(s);
+      const state=await wardrobeState(s,q?.seq??room.quiltPhysics.sequence,shop?.state?.seq??room.textiles.shop?.seq);
+      if(state){
+        const packet={revision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId||'',wardrobeState:state,
+          ...(q?{quilt:q}:{}),...(shop?{workshop:shop}:{}),...(q||shop?{semanticBoundary:true}:{})};
+        let ok;try{ok=await saveWardrobe(packet);}catch{ok=await saveWardrobe(packet);}
+        if(!ok){metrics.wardrobeCheckpoint='previous-boundary-retained';throw new DOMException('Joint scene checkpoint not accepted','AbortError');}
+        if(q)room.quiltPhysics.acknowledge(q.seq);
+        if(shop)room.textiles.ack(shop.state.epoch,shop.state.seq);
+        metrics.wardrobeCheckpoint='durable';
+      }
     }
     metrics.materialClock=room.quiltPhysics.materialClock;
     metrics.quiltReportSeq=room.quiltPhysics.sequence;
@@ -2419,7 +2530,7 @@ async function mount(){
   async function captureOwnerView(request){
     const {id,lens:which,width,height,view}=request;
     try{
-      if(drawn!==s)advance();
+      if(drawn!==s)throw Error('No completed scene for the shutter');
       scene.updateMatrixWorld(true);
       let c=which==='room'?cam:which==='follow'?close:which==='eyes'?eye:phone;
       if(view.matrix){
@@ -2437,16 +2548,21 @@ async function mount(){
       const reflectedPoses=projectReflections(points,c,mirrors,width,height);
       const draw=paint=>{const safe=()=>observerDisplay(body.screen,glass,c,width,height,screenView,paint);
         return ['room','follow'].includes(which)?observerCutaway(room.root,body,c,safe):safe()};
-      const packet=await captureViewBuffers(renderer,scene,c,width,height,draw);
-      const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which},clock:s.clock};
-      let renderError='';
-      try{
-        let cast;draw(()=>{cast=inventory(scene,body,room)});
-        const focus=c.position.distanceTo(body.eyes.getWorldPosition(new T.Vector3()));
-        const exact=await encode(0,c,Math.max(c.near,focus),cast,which,pose,reflectedPoses);
-        await api('/api/view-capture/packet/'+id,{method:'PUT',body:exact,signal:AbortSignal.timeout?.(180000)});
-      }catch(e){renderError='Could not preserve the exact ray-trace scene: '+String(e.message||e)}
-      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
+      const exposure=s;
+      const focus=Math.max(c.near,c.position.distanceTo(body.eyes.getWorldPosition(new T.Vector3())));
+      const geometry={pose,reflectedPoses,camera:{matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,lens:which,focus},clock:s.clock};
+      const {makeup,makeupLayers,roomInventoryVersion,portrait,objects,outfit}=exposure;
+      const state=structuredClone({makeup,makeupLayers,roomInventoryVersion,portrait,objects,outfit});
+      // Both readbacks and the physical copy happen before yielding the live scene.
+      const [pixels,receipt]=await Promise.allSettled([
+        captureViewBuffers(renderer,scene,c,width,height,draw),
+        storeScene(api,freezeScene({body,room,state:exposure,camera:c,focus,requestId:id,lens:which}))
+      ]);
+      if(pixels.status==='rejected')throw pixels.reason;
+      const packet=pixels.value;
+      const renderError=receipt.status==='rejected'?'Unresolved physical exposure: '+receipt.reason:'';
+      await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state,
+        physical:!renderError,portraitDigest:exposure.portraitDigest}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
   async function capture(which,materialPending=false,materialSnapshot=null){
@@ -2455,7 +2571,7 @@ async function mount(){
     draw(which);
     if(which==='eyes'&&!materialPending)vision.observe(canvas,s);
     const revision=s.roomRevision;
-    const action=s.shutter?s.actionId:'';
+    const action=s.shutter&&!materialPending?s.actionId:'';
     const clock=s.clock;
     const materialFreshness={pending:!!materialPending,
       source:materialSnapshot?'durable-room-checkpoint':materialPending?'accepted-material-interval':'accepted-room-frame',
@@ -2464,8 +2580,11 @@ async function mount(){
       acceptedAt:materialSnapshot?materialSnapshot.quiltSurface?.materialClock?.acceptedAt??null:room.quiltPhysics.materialClock?.acceptedAt??null,
       bodyClock:clock};
     const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-'),'X-Material-Freshness':JSON.stringify(materialFreshness)};
+    const receipt=action&&which==='phone'?exposures.get(action)?.receipt:null;
+    if(action&&which==='phone')headers['X-Physical-Capture']='1';
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
+    if(receipt)await receipt;
     metrics[which]++;
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }
@@ -2496,8 +2615,9 @@ async function mount(){
   }
   function observe(demand,retained=null,diagnosticPose=null){
     if(!demand?.id||!['room','follow','eyes','phone'].includes(demand.lens))return;
+    if(localSession&&snapshots.get(demand.id)?.busy)return snapshots.get(demand.id).promise;
     if(body.screen.material.map&&(!screenView||!canShow()||(s.handset&&screenView!==s.handset.view)))clearScreen();
-    const revision=s.roomRevision,garment=renderedOutfit(s);
+    const renderedState=s,revision=s.roomRevision,garment=renderedOutfit(s);
     const [w,h]=observerDimensions(demand.aspect);
     if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
     const trace={generation:demand.id,...(diagnosticPose||{})};
@@ -2515,18 +2635,19 @@ async function mount(){
     if(localDisplay)presentationReport('encode-start',trace);
     pending.promise=new Promise(resolve=>canvas.toBlob(async frame=>{
       try{
-        if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
+        if(!frame||localDisplay&&renderedState!==s||s.roomRevision!==revision||renderedOutfit(s)!==garment||
             view&&(screenView!==view||!canShow())){if(localDisplay)presentationReport('encode-discarded',{...trace,reason:!frame?'no-jpeg':'identity-changed'});return}
         if(localDisplay)presentationReport('encode-complete',{...trace,frameBytes:frame.size});
         const receipt=await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(4000),
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
+            ...(localSession?{'X-Presentation-Session':localSession}:{}),
             ...(retained?{'X-Accepted-Presentation':JSON.stringify({...retained,session:localSession})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
-        metrics.jpegs++;
+        metrics.jpegs++;pending.accepted=true;
         if(localDisplay)presentationReport('upload-accepted',{...trace,frameBytes:frame.size,httpStatus:receipt.status});
       }catch(e){if(localDisplay)presentationReport('upload-error',{...trace,error:presentationError(e)});if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
-      finally{pending.busy=false;resolve()}
+      finally{pending.busy=false;resolve(!!pending.accepted)}
     },'image/jpeg',.90));
     return pending.promise;
   }
@@ -2549,7 +2670,7 @@ async function mount(){
       // This context never advances body, room, captures, or tactile state.
       // Reproject an immutable accepted pose for present owner demand only.
       presentationReport("channel-ready");
-      let sent=null,lastDraw=-Infinity;
+      const plan=presentationSchedule();
       async function followAccepted(){
         if(finished)return;
         let delay=100;
@@ -2563,15 +2684,12 @@ async function mount(){
           if(current.screenView!==screenView)clearScreen();
           if(lastPose&&acceptedPose&&demand){
             delay=33;
-            const now=performance.now(),token=JSON.stringify([demand,acceptedPose.poseAt]);
-            const original=samePresentationCamera(s.observer,demand);
-            // Fast, newly accepted frames keep the existing normal path.
-            // Retained re-projections are visual only and carry pose custody.
-            const retained=!(original&&now-lastPose<2500&&!acceptedPose.materialPending);
-            if((sent!==token||now-lastDraw>1000)&&!snapshots.get(demand.id)?.busy){
+            const now=performance.now(),drawPlan=plan(demand,s.observer,acceptedPose,lastPublication,now,Date.now()/1000);
+            if(drawPlan&&!snapshots.get(demand.id)?.busy){
               player.present(now);renderer.shadowMap.needsUpdate=true;
-              await observe(demand,retained?acceptedPose:null,{publication:lastPublication,...acceptedPose});
-              finish.painted();sent=token;lastDraw=now;
+              if(await observe(demand,drawPlan.receipt,{publication:lastPublication,...acceptedPose})){
+                finish.painted();drawPlan.delivered();
+              }
             }
           }
         }catch(e){presentationReport('demand-error',{error:presentationError(e)});if(/^HTTP 40[39]/.test(e.message)){finish(e);return}}
@@ -2621,8 +2739,9 @@ async function mount(){
       console.error(e);observeRoom();
     }
   }
+  let workSerial=Math.floor(performance.timeOrigin*1000);
   while(s.portraitDigest&&!portrait){
-    try{await renderWork('loading','Loading the enrolled rig',true);presentationReport('portrait-loading');await loadPortrait();presentationReport('portrait-ready')}
+    try{await renderWork('loading','Loading the enrolled rig',true);presentationReport('portrait-loading');await measuredWork('wardrobe',loadPortrait);presentationReport('portrait-ready')}
     catch(e){presentationReport("portrait-error",{error:presentationError(e)});
       console.error(e);
       if(source){setTimeout(()=>location.reload(),12000);return}
@@ -2668,21 +2787,65 @@ async function mount(){
     }).catch(console.warn).finally(()=>activeCameras.delete(name));
     return pending.promise;
   }
+  // Only the simulation parent may report progress. The display's
+  // independent repaint loop cannot keep a failed physics process alive.
+  async function measuredWork(phase,run){
+    if(!localSession||presentation)return run();
+    let outstanding=false,reported=false;
+    const report=value=>api('/api/physical-progress',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({session:localSession,serial:++workSerial,phase:value}),signal:AbortSignal.timeout?.(1800)}).catch(()=>{});
+    const pulse=()=>{
+      if(outstanding)return;
+      reported=outstanding=true;
+      void report(phase).finally(()=>{outstanding=false});
+    };
+    const first=setTimeout(pulse,250),timer=setInterval(pulse,2000);
+    try{return await run()}
+    finally{
+      clearTimeout(first);clearInterval(timer);
+      if(reported)void report(null);
+    }
+  }
   let saving=null;
+  const exposures=new Map();
+  function preserveExposure(requestId,frame,lens){
+    const last=exposures.get(requestId);
+    if(last?.frame===frame)return last.receipt;
+    const t=performance.now();
+    // Copy synchronously while the accepted owner is stable. Allow the
+    // camera, sensors and next recording interval to run during upload.
+    const receipt=(async()=>{
+      try{
+        const boundary=freezeScene({body,room,state:s,camera:phone,requestId,frame,lens,
+          recordingApi:requestId===s.recording?.id||s.videoFrame!=null?api:null});
+        metrics.captureCopyMs=performance.now()-t;
+        await storeScene(api,boundary);
+        metrics.captureSnapshotMs=performance.now()-t;
+      }catch(e){
+        console.warn('Unresolved accepted exposure',e.message);
+      }
+    })();
+    exposures.set(requestId,{frame,receipt});
+    return receipt;
+  }
   while(true){
     const start=performance.now();
     try{
       await nextState();
-      if(source&&!presentation)s=await physicalRecovery.sample(s,!drawn,owner=>api('/api/physical-recovery-sample',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(owner)}).then(r=>r.json()));
+      if(source&&!presentation){
+        s=await physicalRecovery.sample(s,!drawn,owner=>api('/api/physical-recovery-sample',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(owner)}).then(r=>r.json()));
+        s=await restoreWardrobe(s);
+      }
       await renderWork('preparing',s.physicalRecoveryPending?'Recovering accepted action trajectory':'Preparing current body and garment',!drawn&&workPhase!=='preparing');
-      if(await dress()===false)return;
+      if(await measuredWork("wardrobe",dress)===false)return;
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
          s.toolContact||s.fabricOperation||body.dermisAwake||room.quiltPhysics.awake()||room.textiles.awake()||s.textileOperation||!drawn||
-         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await solve()){drawn=null;continue;}}
+         s.roomRevision!==lastRevision||start-lastEye>1800||start-lastPhone>850){if(!await measuredWork("simulation",solve)){drawn=null;continue;}}
       else drawn=s;
       if(source&&!presentation)physicalRecovery.accepted(s);
+      if(s.physicalRecoveryReconstructed){await wait(1);continue;}
       const active=s.actionId&&!['sleep','wait'].includes(s.action);
       const changed=lastRevision!==s.roomRevision;
       const shutter=s.shutter&&s.actionId!==lastShutter;
@@ -2696,6 +2859,10 @@ async function mount(){
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
+      for(const key of exposures.keys())
+        if(key!==s.actionId&&key!==s.recording?.id)exposures.delete(key);
+      if(s.recording)preserveExposure(s.recording.id,Math.max(0,s.recording.framesRecorded-1),s.recording.lens);
+      if(shutter||s.videoFrame!=null)preserveExposure(s.actionId,s.videoFrame??0,s.lens);
       void renderWork('publishing','Accepted scene ready');
       await publishAcceptedFrames({
         observer:!independent&&d?()=>observe(d):null,
@@ -2707,7 +2874,7 @@ async function mount(){
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
         saving=s.viewCapture.id;
-        await captureOwnerView(s.viewCapture);
+        void captureOwnerView(s.viewCapture);
       }else if(!s.viewCapture)saving=null;
     }catch(e){
       replay.release();clearScreen();

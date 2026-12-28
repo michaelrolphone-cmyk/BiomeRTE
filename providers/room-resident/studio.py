@@ -1,5 +1,5 @@
 """Offline capture worker. Chrome supplies current 3D geometry, Cycles integrates
-the selected exposures. Only the winning attempt may publish the master.
+the light for each frame. Only the winning attempt may publish the master.
 """
 import contextlib
 import fcntl
@@ -21,6 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
 import camera_roll as roll
+import capture_proof
 from cycles_batch import frame_extension
 
 HERE=Path(__file__).resolve().parent
@@ -40,14 +41,32 @@ async function api(path,opts={}) {
 }
 try{
  const {createStudio}=await import('/film.js');
+ const {nativeContactSolver}=await import('/native_contact_client.js');
  const job=await (await api('/job')).json();
- const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer());
+ const scene=await createStudio(job,async path=>(await api(path)).arrayBuffer(),{nativeContact:nativeContactSolver(packet=>fetch('/native-contact',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream'},body:packet}))});
  for(let i=0;i<(job.rawEnd??job.frames);i++){
   while((await api('/capacity')).status===202)await new Promise(r=>setTimeout(r,500));
   await api('/frame/'+i,{method:'POST',body:await scene.frame(i)});
  }
 }catch(e){console.error('Studio replay failed:',e);await api('/failed',{method:'POST',body:'failure'})}
 </script>"""
+
+# The isolated replay imports the same garment and contact modules as the
+# live renderer. This list contains no owner/admin scripts or API routes.
+REPLAY_ASSETS=frozenset("""
+    film.js native_fitted_lower.js native_fitted_runtime.js native_paired_wardrobe.js physical_attention.js physical_lod.js room_textile_lod.js native_contact_client.js optics.js bedroom.js textile_mesh.js
+    textile_physics.js textile_shell.js textile_contact.js textile_presets.js
+    textile_shop.js textile_view.js room_fabric.js room_fabric_rest.json
+    tool_contact.js college_inventory.js body.js articulation.js body_tactile.js
+    compute_contact.js motion.js hands.js objects.json garments.js wardrobe_textiles.js
+    portrait_hair.js hair_pigment.json view_capture.js adaptive_garment.js
+    cloud-shorts-pattern.js ivory-cloud.js ivory-pattern.js outfit-audit.js
+    pattern-sections.js sewn-pattern.js solved_geometry.js textile_async.js
+    textile_attachment_geometry.js textile_kinematic_surface.js textile_occupancy.js
+    textile_remote_client.js textile_local_trial.js textile_device_solver.js
+    textile_global_step.js textile_bound_contact.js textile_contact_metric.js
+    textile_static_contact.js capture_material.js capture_contact.js capture_replay.js capture_scene.js host_checkpoint.js
+""".split()) | frozenset(" native_contact_client.js native_fitted_lower.js native_fitted_runtime.js native_paired_wardrobe.js textile_assembly_manifold.js textile_bound_contact.js textile_chart_refine.js textile_contact_metric.js textile_contact_patch.js textile_dressing_equilibrium.js textile_dressing_seam.js textile_global_step.js textile_initial_placement.js textile_intrinsic_contact.js textile_kinematic_surface.js textile_metric_audit.js textile_refined_render.js textile_sewn_embedding.js textile_static_contact.js textile_transition_embedding.js textile_async.js textile_attachment_geometry.js film.js optics.js bedroom.js textile_mesh.js textile_physics.js textile_shell.js textile_contact.js textile_presets.js textile_shop.js textile_view.js room_fabric.js room_fabric_rest.json tool_contact.js college_inventory.js body.js articulation.js body_tactile.js compute_contact.js motion.js hands.js objects.json garments.js portrait_hair.js hair_pigment.json view_capture.js".split())
 
 class FrameFeed(BaseHTTPRequestHandler):
     """Short-lived loopback endpoint. Has no routes to chat, phone input or account data."""
@@ -75,7 +94,7 @@ class FrameFeed(BaseHTTPRequestHandler):
         if self.headers.get('Host')!='127.0.0.1:'+str(s.server_port):return self.reply(403)
         if self.command=='GET':
             if p=='/':return self.reply(200,PAGE,'text/html')
-            if p in ('/film.js','/native_contact_client.js','/optics.js','/bedroom.js','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/tool_contact.js','/college_inventory.js','/body.js','/articulation.js','/body_tactile.js','/compute_contact.js','/motion.js','/hands.js','/objects.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/view_capture.js'):
+            if p.startswith('/') and p[1:] in REPLAY_ASSETS:
                 return self.static(HERE/'web',p[1:])
             if re.fullmatch(r'/three/[a-zA-Z0-9._/-]+\.js',p):
                 return self.static(HERE/'node_modules'/'three',p[7:])
@@ -83,6 +102,18 @@ class FrameFeed(BaseHTTPRequestHandler):
             return self.reply(403)
         if self.command=='GET':
             if p=='/job':return self.reply(200,json.dumps(s.plan).encode(),'application/json')
+            if p.startswith('/physical/'):
+                digest=p[len('/physical/'):]
+                if digest not in s.physical_digests:return self.reply(404)
+                from capture_refinement import read_snapshot
+                try:
+                    body=read_snapshot(s.data,digest)
+                    if len(body)!=s.physical_digests[digest]:
+                        raise ValueError('Snapshot identity differs')
+                except (OSError,ValueError):
+                    s.failed.set()
+                    return self.reply(409)
+                return self.reply(200,body,'application/json')
             if p=='/capacity':return self.reply(202 if self.full() else 204)
             if p=='/model/portrait.gz' and s.plan['portraitDigest']:
                 return self.reply(200,(s.models/'portrait.gz').read_bytes())
@@ -109,6 +140,12 @@ class FrameFeed(BaseHTTPRequestHandler):
                         if not chunk:raise IOError('Partial geometry')
                         out.write(chunk)
                         size-=len(chunk)
+                try:
+                    capture_proof.admit(s.plan,s.physical_frames,tmp,s.index,s.index)
+                except ValueError:
+                    tmp.unlink(missing_ok=True)
+                    s.failed.set()
+                    return self.reply(409)
                 tmp.replace(s.folder/f'{s.index}.bin')
                 s.index+=1
                 if s.index==1:s.ready.set()
@@ -118,7 +155,7 @@ class FrameFeed(BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def feed(folder,plan,models,handler=FrameFeed):
+def feed(folder,plan,models,handler=FrameFeed,*,data=None):
     with ThreadingHTTPServer(('127.0.0.1',0),handler) as server:
         server.key=secrets.token_urlsafe(32)
         server.index=0
@@ -126,6 +163,10 @@ def feed(folder,plan,models,handler=FrameFeed):
         server.ready=threading.Event()
         server.lock=threading.Lock()
         server.folder,server.plan,server.models=folder,plan,models
+        server.data=Path(data) if data is not None else Path(models).parent
+        server.physical_frames=capture_proof.schedule(plan)
+        server.physical_digests={r['digest']:r['bytes'] for r in
+                                 capture_proof.schedule(plan,all_frames=True).values()}
         from native_contact_sparse import NativeSparse
         server.native_contact=NativeSparse(Path(models).resolve().parent/'native-contact-cache')
         threading.Thread(target=server.serve_forever,args=(.05,),daemon=True).start()
@@ -176,8 +217,7 @@ def command(name,paths=()):
         if candidate and Path(candidate).is_file() and os.access(candidate,os.X_OK):return str(candidate)
     exe=shutil.which(name)
     if not exe and os.path.basename(name)==name:
-        # launchd intentionally provides a minimal PATH. Discover installed
-        # Homebrew/system executables without changing the service environment.
+        # launchd supplies a minimal PATH; discover installed system tools.
         for directory in ('/opt/homebrew/bin','/usr/local/bin'):
             candidate=Path(directory)/name
             if candidate.is_file() and os.access(candidate,os.X_OK):
@@ -257,70 +297,25 @@ def render_owner_packet(data,plan,work,stop,progress):
     progress(1)
     return True
 
-def sparse_progress(work,plan):
-    """Count frames with both their preview and any required ray exposure."""
-    raster=progress_count(work,ext='.png')
-    indices=plan.get('rayKeyframes',[])
-    traced=progress_count(work/'rays',ext='.png')
-    return raster-sum(i<raster for i in indices[traced:])
-
-
-def render_keyframes(data,plan,work,stop,progress,blender):
-    """Solve one continuous timeline, then trace only the compact Cycles stream."""
-    import video_transform
-    from native_video_test import validate_ray_keyframes
-    indices=plan['rayKeyframes']
-    n=plan['frames']
-    try:
-        if not plan.get('controlData') or not plan.get('wanWindowPolicy'):raise ValueError()
-        validate_ray_keyframes(n,plan['wanWindowPolicy'],indices)
-    except ValueError as exc:
-        raise CameraError('Invalid camera keyframe schedule.') from exc
-    rays=work/'rays';rays.mkdir(exist_ok=True)
-    done=progress_count(rays,ext='.png')
-    if progress_count(work,ext='.png')!=n or not all((rays/f'{i}.bin').exists() for i in range(len(indices))):
-        def stopped():
-            if stop.wait(0):raise Interrupted()
-            return False
-        try:
-            video_transform.raw_frames(data,plan,work,0,n,plan['width'],plan['height'],stopped,
-                trace_indices=indices,progress=lambda i:progress(i-sum(k<i for k in indices[done:])))
-        except ValueError as exc:
-            raise CameraError('Could not replay the shutter for video motion and keyframes.') from exc
-    if stop.wait(0):raise Interrupted()
-    if done==len(indices):return True
-    # Keep the sparse geometry for priority yields and restarts. On resume
-    # Cycles reapplies the saved deltas without re-rendering finished PNGs.
-    settings=dict(plan,frames=len(indices),resume=done,controlData=None,retainPackets=True,
-                  forcePNG=True,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
-    (rays/'plan.json').write_text(json.dumps(settings))
-    (rays/'yield').unlink(missing_ok=True)
-    trace=[blender,'--background','--factory-startup','--disable-autoexec','-t','3',
-           '--python-exit-code','9','--python',str(HERE/'cycles_batch.py'),'--',str(rays)]
-    with (work/'render.log').open('ab') as log,child(trace,log) as process:
-        deadline=time.monotonic()+3600
-        yielding=False
-        while process.poll() is None:
-            if stop.wait(.2):raise Interrupted()
-            new=progress_count(rays,done,ext='.png')
-            if new>done:
-                done=new;deadline=time.monotonic()+3600
-                if progress(n-len(indices)+done) and done<len(indices):
-                    (rays/'yield').touch()
-                    yielding=True
-            if time.monotonic()>deadline:raise CameraError('Keyframe ray tracing timed out.')
-        if process.returncode:raise CameraError('Cycles stopped before finishing the video keyframes.')
-    done=progress_count(rays,ext='.png')
-    if done!=len(indices) and not yielding:raise CameraError('Incomplete ray keyframes.')
-    progress(n-len(indices)+done)
-    return done==len(indices)
-
-
 def render(data,plan,work,stop,progress):
+    try:
+        done=_render(data,plan,work,stop,progress)
+        if done and 'capturePhysical' in plan:
+            plan['physicalReceipt']=capture_proof.receipt(work,plan)
+        return done
+    except (OSError,KeyError,TypeError,ValueError) as exc:
+        if 'capturePhysical' not in plan:raise
+        raise CameraError('Physical capture verification failed. Original shutter preserved.') from exc
+
+
+def _render(data,plan,work,stop,progress):
     """Replay the real solver on a fixed timebase. Hold at most three packets
     ahead. A resumed movie rebuilds the cloth solver without retracing frames."""
     work.mkdir(parents=True,exist_ok=True,mode=0o700)
-    if plan.get('ownerViewPacket'):return render_owner_packet(data,plan,work,stop,progress)
+    if 'capturePhysical' in plan:
+        try:capture_proof.schedule(plan)
+        except ValueError as exc:raise CameraError('Unresolved physical capture. Check the accepted shutter snapshots.') from exc
+    elif plan.get('ownerViewPacket'):return render_owner_packet(data,plan,work,stop,progress)
     chrome=command('chromium',[os.getenv('CHROME'),CHROME,shutil.which('google-chrome')])
     blender=command('blender',[os.getenv('ROOM_BLENDER'),data.parent/'studio'/BLENDER,Path('/Applications')/BLENDER])
     for name in ('ffmpeg','ffprobe'):command(name)
@@ -332,20 +327,18 @@ def render(data,plan,work,stop,progress):
         for i in range(count):
             if not all(f.is_file() for f in capture_control.frame_files(work/'controls',i)):
                 raise CameraError('Completed frame lacks matching control data.')
-    if count==plan['frames'] and 'rayKeyframes' not in plan:return True
+    if count==plan['frames']:return True
     frame_bytes=plan['width']*plan['height']*3+65536 if ext=='.png' else 3_000_000
     if plan.get('controlData'):
         # Account for the metric-depth sidecars in the existing disk-space check.
         frame_bytes+=plan['width']*plan['height']*3
-    extra=len(plan.get('rayKeyframes',[]))*(plan['width']*plan['height']*3+65536)
-    if shutil.disk_usage(work).free < 500_000_000 + extra + frame_bytes*(plan['frames']-count):
+    if shutil.disk_usage(work).free < 500_000_000 + frame_bytes*(plan['frames']-count):
         raise CameraError('Free some space on the Mac before retrying.')
-    if 'rayKeyframes' in plan:return render_keyframes(data,plan,work,stop,progress,blender)
     for old in work.glob('*.bin'):old.unlink()
     (work/'yield').unlink(missing_ok=True)
     settings=dict(plan,resume=count,device=os.environ.get('ROOM_STUDIO_DEVICE','AUTO'))
     (work/'plan.json').write_text(json.dumps(settings))
-    with feed(work,plan,models) as channel, tempfile.TemporaryDirectory(dir=work,ignore_cleanup_errors=True) as profile, \
+    with feed(work,plan,models,data=data) as channel, tempfile.TemporaryDirectory(dir=work,ignore_cleanup_errors=True) as profile, \
          (work/'render.log').open('wb') as log:
         web=[chrome,'--headless=new','--no-first-run','--disable-extensions','--disable-gpu','--disable-accelerated-2d-canvas','--disable-software-rasterizer',
              '--no-default-browser-check','--disable-sync','--disable-background-networking',
@@ -363,7 +356,7 @@ def render(data,plan,work,stop,progress):
                 if stop.wait(0):raise Interrupted()
                 if (channel.failed.is_set() or
                         (browser.poll() is not None and channel.index<plan['frames'])):
-                    raise CameraError('Could not reconstruct the captured scene.')
+                    raise CameraError('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.')
                 if ready:break
             if channel.index==plan['frames']:
                 workers.close()
@@ -374,7 +367,7 @@ def render(data,plan,work,stop,progress):
                 if stop.wait(.5): raise Interrupted()
                 if channel.index==plan["frames"] and browser.poll() is None:browser.terminate()
                 if channel.failed.is_set() or (browser.poll() is not None and channel.index < plan['frames']):
-                    raise CameraError('Could not reconstruct the captured scene.')
+                    raise CameraError('Physical refinement unresolved. Original shutter preserved.' if 'capturePhysical' in plan else 'Could not reconstruct the captured scene.')
                 new=progress_count(work,count,ext)
                 if new!=count:
                     ray_deadline=None
@@ -401,13 +394,15 @@ def render(data,plan,work,stop,progress):
 def claim(world,capture_ids=None):
     rows=world.db.execute("""SELECT * FROM renders WHERE status='queued'
                  ORDER BY priority DESC,CASE WHEN json_extract(recipe,'$.frames')=1 THEN 0 ELSE 1 END, created,rowid""")
-    row=next((row for row in rows if capture_ids is None or row["id"] in capture_ids),None)
+    import capture_refinement
+    row=next((row for row in rows if (capture_ids is None or row['id'] in capture_ids)
+              and not capture_refinement.pending(world.db,row['id'])),None)
     if row:
         world.db.execute("UPDATE renders SET status='rendering' WHERE id=?",(row['id'],))
     return row
 
 
-def publish(world,data,row,master,poster,controls=None):
+def publish(world,data,row,master,poster,controls=None,*,physical=None):
     """Caller holds lock and transaction. Never replace the preview or change
     the active photo pointer. Promote matching outputs together or neither."""
     uid=row['id']
@@ -415,6 +410,9 @@ def publish(world,data,row,master,poster,controls=None):
                             WHERE id=? AND attempt=? AND status='rendering'""",
                             (uid,row['attempt'])).fetchone():return False
     item=roll.describe(row)
+    if physical is not None:
+        world.db.execute("UPDATE renders SET recipe=json_set(recipe,'$.physicalReceipt',json(?)) WHERE id=?",
+                         (json.dumps(physical,separators=(',',':'),allow_nan=False),uid))
     if item.get('controlData'):
         if not controls or not controls.is_file():raise CameraError('Missing matching control archive.')
         controls.replace(roll.control_path(data,item))
@@ -437,8 +435,6 @@ def develop(world,data,row,stop):
     stop=CaptureStop(stop,world,uid)
     plan=json.loads(row['recipe'])
     work=roll.gallery(data)/'.frames'/uid
-    def completed():
-        return sparse_progress(work,plan) if 'rayKeyframes' in plan else progress_count(work)
     def update(number,status='rendering',error=''):
         with world.lock,world.db:
             changed=world.db.execute("""UPDATE renders SET completed=?,status=?,error=?
@@ -449,27 +445,26 @@ def develop(world,data,row,stop):
                     (row['priority'],plan['frames']>1,row['priority'])).fetchone())
     try:
         if not render(data,plan,work,stop,update):
-            update(completed(),'queued')
+            update(progress_count(work),'queued')
             return
         master,poster=encode(work,plan)
         controls=None
         if plan.get('controlData'):
             import capture_control
-            if 'rayKeyframes' in plan:
-                with master.open('rb') as stream:
-                    plan.update(sourceCaptureId=uid,sourceSha256=hashlib.file_digest(stream,'sha256').hexdigest())
-                controls=capture_control.bundle(work/'controls',plan,work/'controls.zip',ray_folder=work/'rays')
-            else:controls=capture_control.bundle(work/'controls',plan,work/'controls.zip')
+            if plan.get('kind')=='video' and plan.get('physicalReceipt'):
+                with master.open('rb') as stream:plan['sourceSha256']=hashlib.file_digest(stream,'sha256').hexdigest()
+            controls=capture_control.bundle(work/'controls',plan,work/'controls.zip',ray_folder=work)
+
         if stop.is_set():raise Interrupted()
         with world.lock,world.db:
-            if not publish(world,data,row,master,poster,controls):return
+            if not publish(world,data,row,master,poster,controls,physical=plan.get('physicalReceipt')):return
         shutil.rmtree(work,ignore_errors=True)
     except Interrupted:
-        with contextlib.suppress(Interrupted):update(completed(),'queued')
+        with contextlib.suppress(Interrupted):update(progress_count(work),'queued')
     except Exception as exc:
         error=str(exc) if isinstance(exc,CameraError) else 'Processing failed. Check the local media tools and retry.'
         logging.warning('Camera render failed (%s)',type(exc).__name__)
-        with contextlib.suppress(Interrupted):update(completed(),'failed',error)
+        with contextlib.suppress(Interrupted):update(progress_count(work),'failed',error)
 
 
 class CaptureStop:

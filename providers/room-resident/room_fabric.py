@@ -263,11 +263,20 @@ def receive(world,data,*,checkpoint_only=False):
     grip=q.get('grip')
     if grip is not None and (not isinstance(grip,dict) or grip.get('hand') not in ('left','right') or not numbers(grip.get('uv'),2) or any(v<0 or v>1 for v in grip['uv'])):return False
     if q.get('hand') is not None and not numbers(q['hand'],3):return False
-    old=s.get('quiltSurface') or {}
-    if old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
+    old=s.get('quiltSurface') or {};marker=s.get('_materialCheckpoint') or {}
+    # A final semantic receipt can promote the *exact same* already
+    # durable material boundary once (as workshop does). Never re-advance
+    # geometry or let a delayed altered packet claim a grip/outcome.
+    fields=('cols','rows','positions','previous','contacts','revision','operationId','seq','grip',
+            'dynamics','mechanics','gripOffset','materialClock','settled','physicalEpoch')
+    promote=(not checkpoint_only and marker.get('quiltSeq')==q['seq'] and
+       marker.get('revision')==s.get('roomRevision') and marker.get('actionId')==a.get('id','') and
+       marker.get('physicalEpoch')==s.get('physicalEpoch') and all(q.get(k)==old.get(k) for k in fields) and
+       (q.get('armGeometry') or {})==(old.get('armGeometry') or {}))
+    if not promote and old.get('revision')==q['revision'] and old.get('operationId')==q['operationId'] and q['seq']<=old.get('seq',-1):return False
     if checkpoint_only and (q.get('physicalEpoch')!=s.get('physicalEpoch') or q.get('mechanics',{}).get('accepted') is not True or q.get('mechanics',{}).get('checked') is not True or 'materialClock' not in q or 'dynamics' not in q):return False
     if 'materialClock' in q:
-        if q['seq']<=old.get('seq',-1) or not valid_progress(q,old):return False
+        if not promote and (q['seq']<=old.get('seq',-1) or not valid_progress(q,old)):return False
     elif 'materialClock' in old:
         # Never overwrite a clocked checkpoint with a delayed legacy report.
         return False
@@ -311,6 +320,7 @@ def receive(world,data,*,checkpoint_only=False):
         if diagnostic:a['fabricReceipt']['contactDiagnostic']=diagnostic
         if ok and grip:s['fabricHold']={**deepcopy(grip),'handPosition':list(q['hand'])}
         elif not grip:s.pop('fabricHold',None)
+    if promote:marker.pop('quiltSeq',None)
     return True
 
 class ApproachError(ValueError):
