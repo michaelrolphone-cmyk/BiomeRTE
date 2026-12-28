@@ -72,18 +72,49 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
     return {audit,body,cloth,depth,valid:!audit.body&&!audit.self&&!audit.between&&!body.length&&!cloth.length};
   };
   const origin=copy(),before=check();
-  const reference=before,baseline=origin;
-  if(!reference.valid){const error=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));error.contactWitnesses=[...reference.body,...reference.cloth];throw error;}
+  let reference=before,baseline=origin,contactPasses=0;
+  // Solve only an unadvanced rest loft. A true surface crossing, a
+  // self-intersection, or a saved dynamical state cannot use this path.
+  // The minimum mass-norm normal correction keeps the original flat
+  // charts, stitch addresses, cut, inverse masses and thickness intact.
+  const clean=r=>!r.audit.body&&!r.audit.self&&!r.audit.between&&!r.cloth.length;
+  const within=()=>before.valid||m.p.every((p,i)=>p.distanceTo(origin[i])<=radius);
+  if(!before.valid&&clean(before)&&!m.stepSeconds&&m.p.every((q,i)=>q.equals(m.prev[i]))){
+    for(;contactPasses<iterations&&!reference.valid;){
+      for(const w of reference.body){
+        const left=w.a===m,idx=left?w.aIds:w.bIds,offset=left?0:w.aIds.length;
+        if((left?w.b:w.a)!==skin)continue;
+        let denom=0,scale=1;
+        for(const [k,i] of idx.entries()){
+          denom+=shell.inv[i]*w.weights[offset+k]**2;
+          scale=Math.max(scale,m.p[i].length());
+        }
+        if(!(denom>0))continue;
+        // Round away from the excluded surface. The independent
+        // postcondition below still requires exactly zero violations.
+        const distance=(w.depth+32*Number.EPSILON*scale)/denom;
+        for(const [k,i] of idx.entries())
+          m.p[i].addScaledVector(w.normal,shell.inv[i]*w.weights[offset+k]*distance);
+      }
+      if(!within())break;
+      set(m.p);
+      const trial=check();
+      if(!clean(trial)||!(trial.depth<reference.depth))break;
+      reference=trial;baseline=copy();contactPasses++;
+    }
+    set(reference.valid?baseline:origin);
+  }
+  if(!reference.valid){reference=before;const error=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));error.contactWitnesses=[...reference.body,...reference.cloth];throw error;}
   // Relax actual rest energy, but never accept an unqualified relaxed
   // overlap. The raw cut remains a valid fallback initial loft.
   const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
   let fraction=1,final=check();
-  while(!final.valid&&fraction>Number.EPSILON){
+  while((!final.valid||!within())&&fraction>Number.EPSILON){
     fraction*=.5;set(baseline.map((q,i)=>q.clone().lerp(relaxed[i],fraction)));final=check();
   }
-  if(!final.valid){fraction=0;set(baseline);final=reference;}
+  if(!final.valid||!within()){fraction=0;set(baseline);final=reference;}
   const energy=shellEnergy(shell,1);
-  return {...placement,after:energy.membraneJ+energy.bendingJ,relaxationFraction:fraction,contactPasses:0,
+  return {...placement,after:energy.membraneJ+energy.bendingJ,relaxationFraction:fraction,contactPasses,
     initialCrossings:before.audit.body+before.audit.self+before.audit.between,initialThicknessWitnesses:before.body.length+before.cloth.length,
     maxDressingCorrectionM:Math.max(...m.p.map((q,i)=>q.distanceTo(origin[i])))};
 }
