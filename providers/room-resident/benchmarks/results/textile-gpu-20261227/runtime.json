@@ -1,0 +1,490 @@
+{
+  "protocol": "textile-session/2",
+  "surface": "Host-local, one declared interval plan per fresh solver plus batchCommit. No WAN in arm wall clock.",
+  "base": "089af844920584a9b97ece37752179662f8b1d62",
+  "description": "Exact working tree overlay. The renderer-only quiltController edits after 089af844 are absent. These isolated workers use mesh, collider, swept contact, shell and checkpoint logic. Each host has the same staged worker, three and fixtures. Layered scripts added after the first fold, and native binary unchanged. The final verified runs use the single-file gap certification change in verifiedOverlay.",
+  "files": {
+    "web/room_fabric.js": "fd863ba47821fcb311ad6bb795d0f529b9e8fff40c5a1e9920c21909f4cfd13d",
+    "web/room_fabric_rest.json": "b24422419154e4215aebcb05ac81bcf5efa359e1c6cfe18ff6ec30cb78372773",
+    "web/textile_async.js": "66e6f129ca696758dc09f7b027667b783d451a668a4b0379c2b80b3dbfc52fec",
+    "web/textile_attachment_geometry.js": "67d660e79a8eb8a3680fc3c23d3e417501348610f604e00cae662607d8b060bd",
+    "web/textile_contact.js": "dd5b534c798e00fe97abe9465ad55c25d27db7d1a2bad6fed2022e19baccf6df",
+    "web/textile_contact_metric.js": "8c50104c618c765567bf7afdaed0cb49ea0b6f6cf808beec75193be94dd45aaf",
+    "web/textile_global_step.js": "79269e0933127cf243416a46151e5e5b9e9210e3b4dbd4d42af8cc8e46726be6",
+    "web/textile_mesh.js": "191b635375d3b8b08300bf57e1486f2f4adda5c808eafe0e3bdadbfdb3f6999c",
+    "web/textile_physics.js": "201e9c08bdd2f5ad99817e4d095159e053ec2bda6f6374067e72ab0476c3c6b2",
+    "web/textile_presets.js": "afcbc8a231f6ff47cd903226c595afbb0a4ff6ef4000879a2fef0671fc3dae56",
+    "web/textile_shell.js": "3a7135cd8df847185b8d32fa9455f6b57622efdf0e0141ea054bed16426d1904",
+    "textile_session_worker.mjs": "aadc0573dcc0341f4a4e1a1f17f32bacd8795fdd076f23170acc5d7ae54dc617",
+    "textile_gpu.mjs": "dc65b2924d972c6bad45cb0a79303f4d9563c160c3c91b94be020bcd113cb1b7",
+    "benchmarks/textile_session_fixture.mjs": "cdcb54a7135bba555c96b14e28d5b43ea0f36d3bd00d12904668fdd8c5f217b2",
+    "benchmarks/textile_gpu_session.py": "3c4f09556971653d7e094bcc58c81b2617d5fd29c1ec9255e681802a9492ba10",
+    "benchmarks/textile_gpu_layers.mjs": "c4544a3042e3497529062dbb48d141d30d7e51e0f63a1340ccef8d0da9519c6b",
+    "benchmarks/textile_gpu_layers.py": "2e5b4c048b781378f9884e3931cb458845355dad0318c5f9e02940f414756220",
+    "node_modules/three/build/three.core.js": "eb077d2417f61d3e6d9264c317cabc4ea35769ed6b0ab533067292a550784c20",
+    "node_modules/three/build/three.module.js": "c8211c69345d2e9949dc7a8ac969380497aa0600a5a8ac6a459c8cd02dd9cb8a",
+    "node_modules/three/package.json": "aa42494664dba4cf76d89c6975ee38321a402f09a048672e190bad6f13beec93",
+    "package.json": "fcf65659a88cf7e67031934245d2637ca4e293fae83fea1eb733bbfc28693700",
+    "native/textile_gpu/candidates.cpp": "1c7980e2f02deeed8df0325fe37798e0cd2b579ad4c18f1552c20331430709c4",
+    "tests/test_textile_gpu_native.py": "f721fc9ee06dc3ac7c72a826e7afa262921fdaadc63435871c697a36c3f322a4"
+  },
+  "candidate": "d8d4afe9ab40cbb25f0733cb0b96976eb61dbbc1 plus web/room_fabric.js from 089af844",
+  "verifiedOverlay": {
+    "textile_gpu.mjs": "bbaf8619873c93b2afe758256f32c9eabdc3626b5992dc9ee7fd393d8fc9f39f"
+  },
+  "preempted": [
+    {
+      "when": [
+        1798421571.153,
+        1798421588.907
+      ],
+      "variant": "cuda",
+      "frames": 6,
+      "admission": {
+        "epoch": 6,
+        "utilFree": [
+          [
+            0,
+            16750
+          ],
+          [
+            0,
+            16750
+          ],
+          [
+            0,
+            16750
+          ]
+        ],
+        "primaryMiB": [
+          5248
+        ],
+        "cpu": 6.881249620187674,
+        "memory": 86120050688
+      },
+      "stop": "primary GPU memory changed",
+      "acceptedEvidence": false,
+      "after": "fence False epoch 6\nutil/free MiB 0, 16750\nutil/free MiB 0, 16750\nutil/free MiB 0, 16750\nmemory 5248\n\n"
+    }
+  ],
+  "mac": {
+    "model": "Apple M2",
+    "memoryBytes": 25769803776,
+    "node": "25.9.0",
+    "python": "3.11.7",
+    "three": 180,
+    "binaries": {
+      "cpu": "74a6dea1a7d60a8062258573dcc75dbc8c657173028e4505f1e80944711dfe22",
+      "metal": "5261e9cb4acbb9f03c68236010f535226f50d3ab826416afb796942f75b71165"
+    },
+    "compile": "xcrun clang++ -O3 -std=c++17 -x objective-c++ -fobjc-arc candidates.cpp -framework Foundation -framework Metal -o metal",
+    "admission": "Nice 16, owner foreground image job check before and during each solver comparison. Shared Mac, variable host load. No live writes."
+  },
+  "rental": {
+    "model": "NVIDIA GeForce RTX 2080 Ti",
+    "driver": "595.91.07",
+    "nvcc": "12.8.93",
+    "node": "24.22.2",
+    "three": 180,
+    "nodeSHA256": "904a6d3484241d466989f9df9ba3aab822b1496191bdb28230eb491a55c32a52",
+    "binaries": {
+      "cpu": "d14000e1110190fd7bb60afbc2b23e7ccf4f718f1fb003d6fe43e2b17ec74422",
+      "cuda": "7c6c499fb119985f277c4064d13decc3f9c4e0d1d41f5ec1d89884ce4ace1b72"
+    },
+    "compile": "/usr/local/cuda/bin/nvcc -arch=sm_75 -O3 -std=c++17 -x cu candidates.cpp -o cuda",
+    "existingOnly": true,
+    "privateDataTransferred": false,
+    "admission": "Exactly one owner-authorized active rental via rental_cpu.inventory and current, checked before/after, matching lease throughout. Isolated temporary directories. Nice 19, idle GPU samples, measured CPU/memory headroom and unchanged primary process memory. Monitored lease epoch, preemption marker, pressure, GPU activity (pmon) and auxiliary memory during solver comparisons. GPU allocations in MiB, host peak samples in bytes. Neutral input generated on each host. No deployments or primary job changes."
+  },
+  "runs": [
+    {
+      "epochSeconds": [
+        1798421411.85,
+        1798421427.454
+      ],
+      "exit": 0,
+      "benchmark": "metal.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421410.882,
+        1798421441.972
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.873780712281835,
+          "memory": 86119821312
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109182976,
+          "remaining": 202.78
+        }
+      ],
+      "benchmark": "cuda.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421451.497,
+        1798421460.262
+      ],
+      "exit": 0,
+      "benchmark": "metal-layers.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421452.229,
+        1798421473.529
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.827179034224968,
+          "memory": 86116610048
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 108490752,
+          "remaining": 173.85
+        }
+      ],
+      "benchmark": "cuda-layers.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421491.365,
+        1798421503.661
+      ],
+      "exit": 0,
+      "benchmark": "metal-layers-repeat.json",
+      "loadAverages": [
+        6.47,
+        7.46,
+        8.05
+      ],
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421494.87,
+        1798421515.765
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.839328240226684,
+          "memory": 86117474304
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109182976,
+          "remaining": 112.82
+        }
+      ],
+      "benchmark": "cuda-layers-repeat.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421525.287,
+        1798421548.66
+      ],
+      "exit": 0,
+      "benchmark": "metal-12.json",
+      "loadAverages": [
+        6.37,
+        7.33,
+        7.98
+      ],
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421524.511,
+        1798421562.828
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.869332151624137,
+          "memory": 86119518208
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109133824,
+          "remaining": 228.57
+        }
+      ],
+      "benchmark": "cuda-12.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421570.439,
+        1798421583.834
+      ],
+      "exit": 0,
+      "benchmark": "metal-repeat.json",
+      "loadAverages": [
+        7.59,
+        7.45,
+        7.98
+      ],
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421614.26,
+        1798421641.239
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.883701237403432,
+          "memory": 86085394432
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109150208,
+          "remaining": 161.67
+        }
+      ],
+      "benchmark": "cuda-repeat.json",
+      "overlay": "candidate"
+    },
+    {
+      "epochSeconds": [
+        1798421653.646,
+        1798421670.607
+      ],
+      "exit": 0,
+      "benchmark": "metal-verified.json",
+      "loadAverages": [
+        9.18,
+        7.84,
+        8.07
+      ],
+      "overlay": "verifiedOverlay"
+    },
+    {
+      "epochSeconds": [
+        1798421654.395,
+        1798421684.693
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.878139469370993,
+          "memory": 86119849984
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109203456,
+          "remaining": 161.68
+        }
+      ],
+      "benchmark": "cuda-verified.json",
+      "overlay": "verifiedOverlay"
+    },
+    {
+      "epochSeconds": [
+        1798421681.443,
+        1798421689.497
+      ],
+      "exit": 0,
+      "benchmark": "metal-layers-verified.json",
+      "loadAverages": [
+        8.53,
+        7.83,
+        8.06
+      ],
+      "overlay": "verifiedOverlay"
+    },
+    {
+      "epochSeconds": [
+        1798421687.061,
+        1798421705.974
+      ],
+      "exit": 0,
+      "admission": [
+        {
+          "epoch": 6,
+          "utilFree": [
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ],
+            [
+              0,
+              16750
+            ]
+          ],
+          "primaryMiB": [
+            5248
+          ],
+          "cpu": 6.870021113626769,
+          "memory": 86119219200
+        },
+        {
+          "completed": true,
+          "epoch": 6,
+          "peakAuxGPUmb": 158,
+          "peakCudaVmB": 5071663104,
+          "peakCudaRssB": 109469696,
+          "remaining": 113.82
+        }
+      ],
+      "benchmark": "cuda-layers-verified.json",
+      "overlay": "verifiedOverlay"
+    }
+  ],
+  "cleanup": {
+    "rental": {
+      "absent": true,
+      "verifiedFiles": 25
+    },
+    "mac": {
+      "absent": true,
+      "verifiedFiles": 25
+    },
+    "epochSeconds": [
+      1798421716.577,
+      1798421723.932
+    ]
+  }
+}

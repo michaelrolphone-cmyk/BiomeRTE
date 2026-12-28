@@ -1,0 +1,185 @@
+{
+  "binary": "7c6c499fb119985f277c4064d13decc3f9c4e0d1d41f5ec1d89884ce4ace1b72",
+  "files": {
+    "web/textile_contact.js": "dd5b534c798e00fe97abe9465ad55c25d27db7d1a2bad6fed2022e19baccf6df",
+    "textile_gpu.mjs": "dc65b2924d972c6bad45cb0a79303f4d9563c160c3c91b94be020bcd113cb1b7",
+    "textile_session_worker.mjs": "aadc0573dcc0341f4a4e1a1f17f32bacd8795fdd076f23170acc5d7ae54dc617",
+    "benchmarks/textile_session_fixture.mjs": "cdcb54a7135bba555c96b14e28d5b43ea0f36d3bd00d12904668fdd8c5f217b2",
+    "benchmarks/textile_gpu_session.py": "3c4f09556971653d7e094bcc58c81b2617d5fd29c1ec9255e681802a9492ba10"
+  },
+  "node": "v24.22.2",
+  "vertices": 578,
+  "faces": 1056,
+  "frames": 6,
+  "results": [
+    {
+      "backend": "cpu",
+      "policy": "benchmark",
+      "initMs": 161.0074690033798,
+      "wallMs": 2817.1335449951584,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.04732943298701961,
+      "computeMs": [
+        520.361635,
+        412.2884180000001,
+        592.9632900000001,
+        428.2057159999997,
+        262.5521450000001,
+        387.2979250000003
+      ],
+      "hashes": [
+        "fd708029a8ed2b4bcfbc5a61d1d9f150ef415c000c82c6b17f91c794aab334e7",
+        "479fb7946d756c751b74a8abd38f2ca141d401a8906da93c7ed0c4458463c8e3",
+        "0bfacc2e4c010f0c212bca95339dc3f69e865664bcaf0bc4d3db38e456f43d24",
+        "3c48e2d1b05a127a35d54057190786cc6f8dea7be973c06cb8b7a04e9f51ff0f",
+        "627c17b66e31ef72448614502ea1143954280f4df91a1d630658325f09a58a77",
+        "aa169136e4cf2d24b527fee9528dd46b6561b54cbe7ed8b2c9a64abb6ff73c0b"
+      ],
+      "state": "7e64798a7a1444c97dd2a85314a063506785cb2a50bce6636256dccc5c0e1c3c",
+      "accelerator": null
+    },
+    {
+      "backend": "cuda",
+      "policy": "benchmark",
+      "initMs": 186.62635699729435,
+      "wallMs": 3219.414486004098,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.0414153983318952,
+      "computeMs": [
+        854.4872340000001,
+        409.03050700000017,
+        604.3404150000001,
+        464.328352,
+        268.4472390000001,
+        393.4798920000003
+      ],
+      "hashes": [
+        "fd708029a8ed2b4bcfbc5a61d1d9f150ef415c000c82c6b17f91c794aab334e7",
+        "479fb7946d756c751b74a8abd38f2ca141d401a8906da93c7ed0c4458463c8e3",
+        "0bfacc2e4c010f0c212bca95339dc3f69e865664bcaf0bc4d3db38e456f43d24",
+        "3c48e2d1b05a127a35d54057190786cc6f8dea7be973c06cb8b7a04e9f51ff0f",
+        "627c17b66e31ef72448614502ea1143954280f4df91a1d630658325f09a58a77",
+        "aa169136e4cf2d24b527fee9528dd46b6561b54cbe7ed8b2c9a64abb6ff73c0b"
+      ],
+      "state": "7e64798a7a1444c97dd2a85314a063506785cb2a50bce6636256dccc5c0e1c3c",
+      "accelerator": {
+        "device": "cuda",
+        "policy": "benchmark",
+        "calls": 27,
+        "queries": 59697,
+        "overflow": 0,
+        "conservativeExtras": 2,
+        "verifiedQueries": 2211,
+        "cpuDecisions": 0,
+        "errors": 0,
+        "kernelMs": 1.7445760034024715,
+        "nativeMs": 302.8157849999999,
+        "boundaryMs": 401.469996999999
+      }
+    },
+    {
+      "backend": "cuda",
+      "policy": "benchmark",
+      "initMs": 167.31918799632695,
+      "wallMs": 3170.879130004323,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.04204932697423618,
+      "computeMs": [
+        828.175658,
+        395.3447899999999,
+        603.7558489999999,
+        439.46825899999976,
+        282.70876099999987,
+        420.43950300000006
+      ],
+      "hashes": [
+        "fd708029a8ed2b4bcfbc5a61d1d9f150ef415c000c82c6b17f91c794aab334e7",
+        "479fb7946d756c751b74a8abd38f2ca141d401a8906da93c7ed0c4458463c8e3",
+        "0bfacc2e4c010f0c212bca95339dc3f69e865664bcaf0bc4d3db38e456f43d24",
+        "3c48e2d1b05a127a35d54057190786cc6f8dea7be973c06cb8b7a04e9f51ff0f",
+        "627c17b66e31ef72448614502ea1143954280f4df91a1d630658325f09a58a77",
+        "aa169136e4cf2d24b527fee9528dd46b6561b54cbe7ed8b2c9a64abb6ff73c0b"
+      ],
+      "state": "7e64798a7a1444c97dd2a85314a063506785cb2a50bce6636256dccc5c0e1c3c",
+      "accelerator": {
+        "device": "cuda",
+        "policy": "benchmark",
+        "calls": 27,
+        "queries": 59697,
+        "overflow": 0,
+        "conservativeExtras": 2,
+        "verifiedQueries": 2211,
+        "cpuDecisions": 0,
+        "errors": 0,
+        "kernelMs": 2.008192013949156,
+        "nativeMs": 302.77478899999994,
+        "boundaryMs": 397.91393799999935
+      }
+    },
+    {
+      "backend": "cpu",
+      "policy": "benchmark",
+      "initMs": 179.34417899959954,
+      "wallMs": 2744.710439998016,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.048578287673008494,
+      "computeMs": [
+        509.24275900000004,
+        410.0390359999999,
+        584.3142580000001,
+        421.10375799999997,
+        252.64775999999983,
+        356.6542989999998
+      ],
+      "hashes": [
+        "fd708029a8ed2b4bcfbc5a61d1d9f150ef415c000c82c6b17f91c794aab334e7",
+        "479fb7946d756c751b74a8abd38f2ca141d401a8906da93c7ed0c4458463c8e3",
+        "0bfacc2e4c010f0c212bca95339dc3f69e865664bcaf0bc4d3db38e456f43d24",
+        "3c48e2d1b05a127a35d54057190786cc6f8dea7be973c06cb8b7a04e9f51ff0f",
+        "627c17b66e31ef72448614502ea1143954280f4df91a1d630658325f09a58a77",
+        "aa169136e4cf2d24b527fee9528dd46b6561b54cbe7ed8b2c9a64abb6ff73c0b"
+      ],
+      "state": "7e64798a7a1444c97dd2a85314a063506785cb2a50bce6636256dccc5c0e1c3c",
+      "accelerator": null
+    },
+    {
+      "backend": "cuda",
+      "policy": "auto",
+      "initMs": 174.39516200101934,
+      "wallMs": 3122.186018998036,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.04270512151486808,
+      "computeMs": [
+        761.838648,
+        403.14308100000005,
+        606.076399,
+        429.6578069999998,
+        266.68853100000024,
+        435.21879899999976
+      ],
+      "hashes": [
+        "fd708029a8ed2b4bcfbc5a61d1d9f150ef415c000c82c6b17f91c794aab334e7",
+        "479fb7946d756c751b74a8abd38f2ca141d401a8906da93c7ed0c4458463c8e3",
+        "0bfacc2e4c010f0c212bca95339dc3f69e865664bcaf0bc4d3db38e456f43d24",
+        "3c48e2d1b05a127a35d54057190786cc6f8dea7be973c06cb8b7a04e9f51ff0f",
+        "627c17b66e31ef72448614502ea1143954280f4df91a1d630658325f09a58a77",
+        "aa169136e4cf2d24b527fee9528dd46b6561b54cbe7ed8b2c9a64abb6ff73c0b"
+      ],
+      "state": "7e64798a7a1444c97dd2a85314a063506785cb2a50bce6636256dccc5c0e1c3c",
+      "accelerator": {
+        "device": "cuda",
+        "policy": "auto",
+        "calls": 24,
+        "queries": 53064,
+        "overflow": 0,
+        "conservativeExtras": 2,
+        "verifiedQueries": 4422,
+        "cpuDecisions": 3,
+        "errors": 0,
+        "kernelMs": 1.4405120052397251,
+        "nativeMs": 255.076503,
+        "boundaryMs": 340.1173780000001
+      }
+    }
+  ]
+}

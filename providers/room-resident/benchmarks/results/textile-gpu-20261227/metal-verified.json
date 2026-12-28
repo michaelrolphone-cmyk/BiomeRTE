@@ -1,0 +1,185 @@
+{
+  "binary": "5261e9cb4acbb9f03c68236010f535226f50d3ab826416afb796942f75b71165",
+  "files": {
+    "web/textile_contact.js": "dd5b534c798e00fe97abe9465ad55c25d27db7d1a2bad6fed2022e19baccf6df",
+    "textile_gpu.mjs": "bbaf8619873c93b2afe758256f32c9eabdc3626b5992dc9ee7fd393d8fc9f39f",
+    "textile_session_worker.mjs": "aadc0573dcc0341f4a4e1a1f17f32bacd8795fdd076f23170acc5d7ae54dc617",
+    "benchmarks/textile_session_fixture.mjs": "cdcb54a7135bba555c96b14e28d5b43ea0f36d3bd00d12904668fdd8c5f217b2",
+    "benchmarks/textile_gpu_session.py": "3c4f09556971653d7e094bcc58c81b2617d5fd29c1ec9255e681802a9492ba10"
+  },
+  "node": "v25.9.0",
+  "vertices": 578,
+  "faces": 1056,
+  "frames": 6,
+  "results": [
+    {
+      "backend": "cpu",
+      "policy": "benchmark",
+      "initMs": 197.3075419664383,
+      "wallMs": 2630.396082997322,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.05068945098998198,
+      "computeMs": [
+        605.238917,
+        517.23575,
+        414.85229100000015,
+        302.57279200000016,
+        244.98783300000014,
+        361.77054199999975
+      ],
+      "hashes": [
+        "c45f74b3e90f962fbdc351731b169e80ed1e461386c36815a8d924c79b36a871",
+        "d7f3b13da51f9ccf0fb3088924d0867b80b44204a2c8fa08faa53475f7a32a4f",
+        "3198b831f5a041fb08cff66292776380c6780b1d812c7d10ad2c00a4955ada5d",
+        "e9af657c7a04ef526a325a2ee6bbb40440516b11f9393939520e71ad264dc7c5",
+        "86aeed0ffcd29219a95d218cfaa98f9101dcbd4606e574ed63319ef558981f8f",
+        "74eab99c59ce9249d8448b698120d6eef146dfade33fbfb0828d976a242f3ce4"
+      ],
+      "state": "2eb2d43f7575064db9fae49fa277b97870980f38439983e5a3bd8b91e9637fd0",
+      "accelerator": null
+    },
+    {
+      "backend": "metal",
+      "policy": "benchmark",
+      "initMs": 205.50616702530533,
+      "wallMs": 2687.009874964133,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.049621452669619655,
+      "computeMs": [
+        714.195792,
+        530.157834,
+        511.98295899999994,
+        443.01291700000024,
+        153.00708299999997,
+        222.0174579999998
+      ],
+      "hashes": [
+        "c45f74b3e90f962fbdc351731b169e80ed1e461386c36815a8d924c79b36a871",
+        "d7f3b13da51f9ccf0fb3088924d0867b80b44204a2c8fa08faa53475f7a32a4f",
+        "3198b831f5a041fb08cff66292776380c6780b1d812c7d10ad2c00a4955ada5d",
+        "e9af657c7a04ef526a325a2ee6bbb40440516b11f9393939520e71ad264dc7c5",
+        "86aeed0ffcd29219a95d218cfaa98f9101dcbd4606e574ed63319ef558981f8f",
+        "74eab99c59ce9249d8448b698120d6eef146dfade33fbfb0828d976a242f3ce4"
+      ],
+      "state": "2eb2d43f7575064db9fae49fa277b97870980f38439983e5a3bd8b91e9637fd0",
+      "accelerator": {
+        "device": "metal",
+        "policy": "benchmark",
+        "calls": 27,
+        "queries": 59697,
+        "overflow": 0,
+        "conservativeExtras": 2,
+        "verifiedQueries": 59697,
+        "cpuDecisions": 0,
+        "errors": 0,
+        "kernelMs": 4.65137476567179,
+        "nativeMs": 350.468042,
+        "boundaryMs": 467.6925820000009
+      }
+    },
+    {
+      "backend": "metal",
+      "policy": "benchmark",
+      "initMs": 201.05187490116805,
+      "wallMs": 1915.3937920928001,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.06961144694305942,
+      "computeMs": [
+        429.18733299999997,
+        248.99033299999996,
+        367.9598750000001,
+        312.846583,
+        176.63408299999992,
+        252.83358399999997
+      ],
+      "hashes": [
+        "c45f74b3e90f962fbdc351731b169e80ed1e461386c36815a8d924c79b36a871",
+        "d7f3b13da51f9ccf0fb3088924d0867b80b44204a2c8fa08faa53475f7a32a4f",
+        "3198b831f5a041fb08cff66292776380c6780b1d812c7d10ad2c00a4955ada5d",
+        "e9af657c7a04ef526a325a2ee6bbb40440516b11f9393939520e71ad264dc7c5",
+        "86aeed0ffcd29219a95d218cfaa98f9101dcbd4606e574ed63319ef558981f8f",
+        "74eab99c59ce9249d8448b698120d6eef146dfade33fbfb0828d976a242f3ce4"
+      ],
+      "state": "2eb2d43f7575064db9fae49fa277b97870980f38439983e5a3bd8b91e9637fd0",
+      "accelerator": {
+        "device": "metal",
+        "policy": "benchmark",
+        "calls": 27,
+        "queries": 59697,
+        "overflow": 0,
+        "conservativeExtras": 2,
+        "verifiedQueries": 59697,
+        "cpuDecisions": 0,
+        "errors": 0,
+        "kernelMs": 1.3432921841740608,
+        "nativeMs": 195.84208299999997,
+        "boundaryMs": 310.3417470000005
+      }
+    },
+    {
+      "backend": "cpu",
+      "policy": "benchmark",
+      "initMs": 168.38929208461195,
+      "wallMs": 1775.3066249424592,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.07510439687434553,
+      "computeMs": [
+        326.85225,
+        219.11758300000002,
+        310.804708,
+        344.88420800000017,
+        176.49675000000002,
+        287.76195800000005
+      ],
+      "hashes": [
+        "c45f74b3e90f962fbdc351731b169e80ed1e461386c36815a8d924c79b36a871",
+        "d7f3b13da51f9ccf0fb3088924d0867b80b44204a2c8fa08faa53475f7a32a4f",
+        "3198b831f5a041fb08cff66292776380c6780b1d812c7d10ad2c00a4955ada5d",
+        "e9af657c7a04ef526a325a2ee6bbb40440516b11f9393939520e71ad264dc7c5",
+        "86aeed0ffcd29219a95d218cfaa98f9101dcbd4606e574ed63319ef558981f8f",
+        "74eab99c59ce9249d8448b698120d6eef146dfade33fbfb0828d976a242f3ce4"
+      ],
+      "state": "2eb2d43f7575064db9fae49fa277b97870980f38439983e5a3bd8b91e9637fd0",
+      "accelerator": null
+    },
+    {
+      "backend": "metal",
+      "policy": "auto",
+      "initMs": 240.35966594237834,
+      "wallMs": 1955.2028340985999,
+      "acceptedSeconds": 0.13333333333333333,
+      "rate": 0.0681941182817503,
+      "computeMs": [
+        488.763,
+        229.18975,
+        466.475,
+        317.4789169999999,
+        128.41320799999994,
+        195.26729200000023
+      ],
+      "hashes": [
+        "c45f74b3e90f962fbdc351731b169e80ed1e461386c36815a8d924c79b36a871",
+        "d7f3b13da51f9ccf0fb3088924d0867b80b44204a2c8fa08faa53475f7a32a4f",
+        "3198b831f5a041fb08cff66292776380c6780b1d812c7d10ad2c00a4955ada5d",
+        "e9af657c7a04ef526a325a2ee6bbb40440516b11f9393939520e71ad264dc7c5",
+        "86aeed0ffcd29219a95d218cfaa98f9101dcbd4606e574ed63319ef558981f8f",
+        "74eab99c59ce9249d8448b698120d6eef146dfade33fbfb0828d976a242f3ce4"
+      ],
+      "state": "2eb2d43f7575064db9fae49fa277b97870980f38439983e5a3bd8b91e9637fd0",
+      "accelerator": {
+        "device": "metal",
+        "policy": "auto",
+        "calls": 4,
+        "queries": 8844,
+        "overflow": 0,
+        "conservativeExtras": 0,
+        "verifiedQueries": 8844,
+        "cpuDecisions": 23,
+        "errors": 0,
+        "kernelMs": 0.6929165683686733,
+        "nativeMs": 42.122,
+        "boundaryMs": 70.02129199999979
+      }
+    }
+  ]
+}
