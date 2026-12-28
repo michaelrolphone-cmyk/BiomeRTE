@@ -487,3 +487,19 @@ force, work, touch; history error1.06e-22. Fresh order actual M2 six
 full numerical intervals, four one-time metadata requests, no repeats
 or fallback/fault, max 8.67e-19 error. CUDA source is common but new
 hardware run remains pending scheduled regular availability.
+
+Actual enrolled moving-skin layer comparison at 29fa543a uses the same
+frozen state/pack and reference as a18e219 above. Two physical intervals
+accepted, three full device substep commits, eight proposals/48 descents,
+no fallback/fault, exact same independent witness counts. Dense
+positions/history exactly the same errors as prior Metal (first
+coordinates bitwise, second 6.94e-18m; history max2.26e-17).
+Cold total66.46s vs201.62s (-67.0%); next52.64s vs108.17s (-51.3%).
+The second independent audit took28.14s, concurrently running a portable
+loaded fixture, so wall comparison is conservative rather than an
+isolated speed benchmark. Native solve 35.31/23.18s; actual cumulative
+kernel time202.07/296.11s prior vs72.22/91.22s current. Peak retained GPU
+buffer bytes303.8MB prior vs414.7MB current. Existing first zero-deficit
+guard passed; second same four baseline 0.697nm thickness deficits.
+The M2 remains slower than portable and no automatic deployment/backend
+selection is made from these two standing receipts.

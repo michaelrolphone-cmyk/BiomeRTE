@@ -1,0 +1,448 @@
+{
+  "source": "29fa543a8ad7d18ce0764593dccbb9054c9c578c",
+  "priorReference": "a18e2191464299a18c28c3da3373a20f899976d0",
+  "results": [
+    {
+      "benchmarkDevice": "metal",
+      "binarySha256": "0fcb783719250de8631bde7d59da469b986fb768be08af06017fe1bad252f61e"
+    },
+    {
+      "type": "start",
+      "modelSHA": "33e4c4c6c97e2f47c42a3b381410e9be73246840df677d219c3c54b1bcd9d4eb",
+      "device": "metal"
+    },
+    {
+      "type": "adaptive",
+      "id": "tops",
+      "stage": "initial-ready",
+      "faces": 3488,
+      "visualFaces": 7690
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "witnesses": 951,
+      "added": 1421
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-refinement",
+      "reason": "Reduced initial clearance",
+      "witnesses": 121,
+      "added": 468
+    },
+    {
+      "type": "adaptive",
+      "id": "fittedLime",
+      "stage": "initial-ready",
+      "faces": 16560,
+      "visualFaces": 33024
+    },
+    {
+      "type": "prepare",
+      "stage": "initial"
+    },
+    {
+      "type": "adaptive",
+      "stage": "solving",
+      "faces": [
+        3488,
+        16560
+      ]
+    },
+    {
+      "type": "interval",
+      "i": 0,
+      "accepted": true,
+      "adaptive": [
+        {
+          "id": "tops",
+          "reason": "initial qualified representation",
+          "faces": 3488,
+          "attempts": []
+        },
+        {
+          "id": "fittedLime",
+          "reason": "initial qualified representation",
+          "faces": 16560,
+          "attempts": [
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 951,
+              "added": 1421
+            },
+            {
+              "reason": "Reduced initial clearance",
+              "witnesses": 121,
+              "added": 468
+            }
+          ]
+        },
+        {
+          "id": "fittedLime",
+          "reason": "initial differential strain requires original chart",
+          "faces": 33024
+        }
+      ],
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0,
+        "contactMs": 0,
+        "gripSeamMs": 0,
+        "orderedPairs": 0,
+        "candidatePairs": 0,
+        "capsuleMs": 0,
+        "rigidMs": 0,
+        "selfMs": 0,
+        "refitMs": 0,
+        "energyMs": 35.91920899998513,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 0,
+        "predictorMs": 0,
+        "faceGradientMs": 0,
+        "hingeGradientMs": 0,
+        "directionMs": 0,
+        "lineSearchMs": 0,
+        "lineAccepted": 0,
+        "lineEvaluations": 0,
+        "historyMs": 0,
+        "endpointMs": 1043.4075410000078,
+        "deviceTrialMs": 18273.014624999996
+      },
+      "solveMs": 35313.561625,
+      "audit": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "bodyClock": 502998.54855275154,
+      "wallMs": 66458.356208,
+      "device": {
+        "protocol": "variational-v2",
+        "device": "metal",
+        "precision": "binary64",
+        "uploads": 6,
+        "attempts": 6,
+        "deviceIntervals": 0,
+        "portableIntervals": 0,
+        "rollbacks": 1,
+        "fallbacks": 0,
+        "metalShellIntervals": 2,
+        "metalFullIntervals": 2,
+        "metalDescents": 36,
+        "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+        "faults": 0,
+        "checkpointRebases": 0,
+        "provisionalSubsteps": 3,
+        "linkCount": 584,
+        "callBytes": 118563852,
+        "replyBytes": 5153308,
+        "peakBufferBytes": 359870268,
+        "kernelMs": 72224.17892199999,
+        "boundaryMs": 80551.96895799998,
+        "setupMs": 3500.5832919999725,
+        "contextSwitches": 6,
+        "occupancyUploads": 2,
+        "occupancyReuses": 0,
+        "nativeObservationCompactions": 6,
+        "nativeOuterAttempts": 6,
+        "nativeOuterSweeps": 36,
+        "nativeOuterProposals": 6,
+        "residentContexts": 2,
+        "skinTopologyUploads": 2,
+        "skinNumericUpdates": 0,
+        "skinResidentReuses": 0,
+        "skinSharedReuses": 2,
+        "fineTrials": 3,
+        "fineTopologyUploads": 3,
+        "fineReadbacks": 3,
+        "contextReleases": 4
+      },
+      "physicalAudit": {
+        "raw": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 0
+        },
+        "sweepBody": {
+          "count": 0,
+          "maxM": 0
+        },
+        "sweepCloth": {
+          "count": 0,
+          "maxM": 0
+        },
+        "staticBody": {
+          "count": 0,
+          "maxM": 0
+        },
+        "staticCloth": {
+          "count": 0,
+          "maxM": 0
+        },
+        "wallMs": 13442.159792000006,
+        "scope": "unsigned actual skin thickness and swept witnesses; not oriented closed-body containment"
+      },
+      "compact": true,
+      "stateHashes": [
+        {
+          "p": "53fa2974d5e00419eb28a42aec551bbedd02b296ef78a7e179c0eff719800752",
+          "prev": "5d546294bc9ffaf50d53c15a949950c58fa5f6a7f654739d997628bc14fb20d9",
+          "coarse": "cee00610727c6fe6c5a894a9202684b90edb4c458a353d6177a367aeda5336f8",
+          "dense": "06dd6a2c67168c1607d179e73825d620fd5fa78ab41207221b6ff4565c64a68b"
+        },
+        {
+          "p": "9be4cc538e54f96f93c6169301f00ae9da2a86db84e64784ba729c5d1b5d291b",
+          "prev": "bc69db55df857ae901f98ac19af090347caaa22a44b1ac9d6e027ebe62b0efb1",
+          "coarse": "7ff0a5da5c66a9a8d145bd38816900e7b92fb3ba752b80295d26681ce7cd5b69",
+          "dense": "7ff0a5da5c66a9a8d145bd38816900e7b92fb3ba752b80295d26681ce7cd5b69"
+        }
+      ],
+      "triangles": [
+        {
+          "physical": 3488,
+          "dense": 7690,
+          "history": 23070
+        },
+        {
+          "physical": 33024,
+          "dense": 33024,
+          "history": 99072
+        }
+      ]
+    },
+    {
+      "type": "adaptive",
+      "stage": "solving",
+      "faces": [
+        3488,
+        33024
+      ]
+    },
+    {
+      "type": "interval",
+      "i": 1,
+      "accepted": true,
+      "adaptive": [],
+      "resolution": [
+        {
+          "id": "tops",
+          "physicalFaces": 3488,
+          "visualFaces": 7690
+        },
+        {
+          "id": "fittedLime",
+          "physicalFaces": 33024,
+          "visualFaces": 33024
+        }
+      ],
+      "profile": {
+        "membraneMs": 0,
+        "bendingMs": 0,
+        "contactMs": 0,
+        "gripSeamMs": 0,
+        "orderedPairs": 0,
+        "candidatePairs": 0,
+        "capsuleMs": 0,
+        "rigidMs": 0,
+        "selfMs": 0,
+        "refitMs": 0,
+        "energyMs": 119.26824999999371,
+        "trials": 2,
+        "sweeps": 12,
+        "rewinds": 0,
+        "assemblyMs": 0,
+        "predictorMs": 0,
+        "faceGradientMs": 0,
+        "hingeGradientMs": 0,
+        "directionMs": 0,
+        "lineSearchMs": 0,
+        "lineAccepted": 0,
+        "lineEvaluations": 0,
+        "historyMs": 0,
+        "endpointMs": 3377.533625000011,
+        "deviceTrialMs": 19425.064041000005
+      },
+      "solveMs": 23183.574458000003,
+      "audit": {
+        "body": 0,
+        "self": 0,
+        "between": 0,
+        "examples": {
+          "body": [],
+          "self": [],
+          "between": []
+        },
+        "degenerateSkin": 0
+      },
+      "bodyClock": 502998.5527194182,
+      "wallMs": 52635.5895,
+      "device": {
+        "protocol": "variational-v2",
+        "device": "metal",
+        "precision": "binary64",
+        "uploads": 6,
+        "attempts": 8,
+        "deviceIntervals": 0,
+        "portableIntervals": 0,
+        "rollbacks": 1,
+        "fallbacks": 0,
+        "metalShellIntervals": 3,
+        "metalFullIntervals": 3,
+        "metalDescents": 48,
+        "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+        "faults": 0,
+        "checkpointRebases": 0,
+        "provisionalSubsteps": 4,
+        "linkCount": 776,
+        "callBytes": 123421072,
+        "replyBytes": 7707984,
+        "peakBufferBytes": 414652620,
+        "kernelMs": 91219.719965,
+        "boundaryMs": 99949.26224999999,
+        "setupMs": 3500.5832919999725,
+        "contextSwitches": 8,
+        "occupancyUploads": 2,
+        "occupancyReuses": 0,
+        "nativeObservationCompactions": 8,
+        "nativeOuterAttempts": 8,
+        "nativeOuterSweeps": 48,
+        "nativeOuterProposals": 8,
+        "residentContexts": 2,
+        "skinTopologyUploads": 2,
+        "skinNumericUpdates": 1,
+        "skinResidentReuses": 0,
+        "skinSharedReuses": 3,
+        "fineTrials": 4,
+        "fineTopologyUploads": 3,
+        "fineReadbacks": 4,
+        "contextReleases": 4
+      },
+      "physicalAudit": {
+        "raw": {
+          "body": 0,
+          "self": 0,
+          "between": 0,
+          "examples": {
+            "body": [],
+            "self": [],
+            "between": []
+          },
+          "degenerateSkin": 0
+        },
+        "sweepBody": {
+          "count": 0,
+          "maxM": 0
+        },
+        "sweepCloth": {
+          "count": 4,
+          "maxM": 6.97384407491973e-10
+        },
+        "staticBody": {
+          "count": 0,
+          "maxM": 0
+        },
+        "staticCloth": {
+          "count": 4,
+          "maxM": 6.973842831339838e-10
+        },
+        "wallMs": 28142.539791000017,
+        "scope": "unsigned actual skin thickness and swept witnesses; not oriented closed-body containment"
+      },
+      "compact": true,
+      "stateHashes": [
+        {
+          "p": "f7152e2c9c99b61d7871f5d1f9eb96c73ac05acd9a608b2429842aaea9d180c8",
+          "prev": "53fa2974d5e00419eb28a42aec551bbedd02b296ef78a7e179c0eff719800752",
+          "coarse": "311b0ae3761368687b7fde31e0a06fc30dc2c949810199152228c2f3db117067",
+          "dense": "74b4c9e14031485a37fb80eaf235a52d8739c3785ceb20a278b1f856a97da88f"
+        },
+        {
+          "p": "3d6a66c6529ca02997d09448c62ae1d9b74b0931616f8e32a67393c20b30af96",
+          "prev": "9be4cc538e54f96f93c6169301f00ae9da2a86db84e64784ba729c5d1b5d291b",
+          "coarse": "b50b22af62af44d3fd9b35e778f7af942aac6d47b44e332f61bf054606a172f1",
+          "dense": "b50b22af62af44d3fd9b35e778f7af942aac6d47b44e332f61bf054606a172f1"
+        }
+      ],
+      "triangles": [
+        {
+          "physical": 3488,
+          "dense": 7690,
+          "history": 23070
+        },
+        {
+          "physical": 33024,
+          "dense": 33024,
+          "history": 99072
+        }
+      ]
+    }
+  ],
+  "comparison": [
+    [
+      {
+        "p": 0.0,
+        "prev": 0.0,
+        "coarse": 1.734723475976807e-18,
+        "denseP": 0.0,
+        "densePrev": 0.0,
+        "dense": 1.734723475976807e-18
+      },
+      {
+        "p": 0.0,
+        "prev": 0.0,
+        "coarse": 3.469446951953614e-18,
+        "denseP": 0.0,
+        "densePrev": 0.0,
+        "dense": 3.469446951953614e-18
+      }
+    ],
+    [
+      {
+        "p": 0.0,
+        "prev": 0.0,
+        "coarse": 3.469446951953614e-18,
+        "denseP": 0.0,
+        "densePrev": 0.0,
+        "dense": 3.469446951953614e-18
+      },
+      {
+        "p": 6.938893903907228e-18,
+        "prev": 0.0,
+        "coarse": 2.2551405187698492e-17,
+        "denseP": 6.938893903907228e-18,
+        "densePrev": 0.0,
+        "dense": 2.2551405187698492e-17
+      }
+    ]
+  ]
+}
