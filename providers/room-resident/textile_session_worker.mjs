@@ -94,7 +94,25 @@ function init(q){
  primed=undefined;
  if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
  asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
- meshes=asset.meshes.map(m=>unpack(m));
+ meshes=asset.meshes.map(row=>{
+   const {sewnChart,...data}=row;
+   if(data.faceCharts||data.creases)fail('Expected ordered sewn topology');
+   const m=unpack(data);
+   if(sewnChart){
+     const {rows,layers,creases}=sewnChart;
+     if(!Array.isArray(rows)||rows.length!==m.faces.length||!Array.isArray(layers)||
+        !Array.isArray(creases)||creases.some(([id,v])=>typeof id!=='string'||!Number.isFinite(v)))
+       fail('Invalid sewn topology');
+     m.faceCharts=new Map(rows.map(([panel,uv,id],i)=>{
+       if(!Number.isInteger(id)||!layers[id]?.response||typeof panel!=='string'||
+          !Array.isArray(uv)||uv.length!==3||uv.some(p=>!Array.isArray(p)||p.length!==2||!p.every(Number.isFinite)))
+         fail('Invalid sewn address');
+       return [m.faces[i],{panel,uv,material:layers[id]}];
+     }));
+     m.creases=new Map(creases);
+   }
+   return m;
+ });
  if(asset.numeric)for(let i=0;i<meshes.length;i++){
   const m=meshes[i],d=asset.numeric[i],n=m.p.length,p=decode(d.p,3*n),prev=decode(d.prev,3*n),uv=decode(d.uv,2*n);
   for(let j=0;j<n;j++){m.p[j].fromArray(p,3*j);m.prev[j].fromArray(prev,3*j);m.uv[j]=[uv[2*j],uv[2*j+1]];}

@@ -37,9 +37,27 @@ function safe(value){
  if(Array.isArray(value))return value.every(safe);
  return typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype&&Object.values(value).every(safe);
 }
+// Indexed by the ordered face list. Object-keyed maps cannot cross
+// JSON directly. Preserve the physical UV and calibrated layer per face.
+function chartData(m){
+ if(!m.faceCharts)return;
+ const layers=[],byLayer=new Map();
+ const rows=m.faces.map(f=>{
+   const chart=m.faceCharts.get(f);
+   if(!chart)throw Error('Missing panel address');
+   if(!byLayer.has(chart.material)){
+     byLayer.set(chart.material,layers.length);layers.push(chart.material);
+   }
+   return [chart.panel,chart.uv,byLayer.get(chart.material)];
+ });
+ return {rows,layers,creases:[...(m.creases??[])]};
+}
 function asset(meshes,seams){
  const rows=meshes.map(m=>{
    const {worldStart,contactNodes,...raw}=pack(m);
+   if(m.faceCharts){
+     raw.sewnChart=chartData(m);delete raw.faceCharts;delete raw.creases;
+   }
    if(worldStart)throw Error('External kinematic sweep owns this mesh');
    return {...raw,contactNodes:contactNodes&&Object.fromEntries(Object.entries(contactNodes).map(([k,v])=>[k,[...v]]))};
  });
@@ -48,7 +66,7 @@ function asset(meshes,seams){
  if(!safe(a))throw Error('Nonportable numerical input');return a;
 }
 function signature(meshes,seams){
- return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec)]),seams.map(link)]);
+ return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec),chartData(m)]),seams.map(link)]);
 }
 function matches(m,row){
  if(m.id!==row.id||m.revision!==row.revision)return false;

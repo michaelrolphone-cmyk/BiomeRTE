@@ -52,6 +52,41 @@ def solver_release(binary="b"*64):
 
 
 class Eligibility(unittest.TestCase):
+    def test_sharing_requires_measured_primary_and_retires_on_new_demand(self):
+        manifest=solver_release()
+        spec=manifest["cuda"]
+        primary=dict(lease_sha256=hashlib.sha256(b"active").hexdigest(),pid=44,start="331",
+                     boot_id="boot",vram_bytes=5248*MIB)
+        spec["shared_primary"]=primary
+        q=spec["qualification"]
+        q.update(shared_primary=primary.copy(),primary_alone_p95_ms=40,primary_shared_p95_ms=40)
+        state=dict(start="331",cpu=4.2)
+        with patch.object(guard.fence,"read",return_value="boot"), \
+             patch.object(guard.fence,"proc_state",return_value=state):
+            self.assertIsNone(guard.cuda_release(manifest,MEM,"different"))
+            q["primary_shared_p95_ms"]=41
+            self.assertIsNone(guard.cuda_release(manifest,MEM,"active"))
+            q["primary_shared_p95_ms"]=40
+            released=guard.cuda_release(manifest,MEM,"active")
+            self.assertIsNotNone(released)
+            self.assertNotIn("_idle_cpu",spec)
+            def sample(rows="44,5248",pid=None,util=0):
+                with patch.object(subprocess,"check_output",side_effect=[
+                        f"{UUID}, 123.45, 16750, {util}\n",rows]):
+                    return guard.gpu_idle(released,pid)
+            self.assertTrue(sample())
+            self.assertFalse(sample(util=1))
+            self.assertTrue(sample("44,5248\n83,160",83,100))
+            for rows in ("44,5250","44,5248\n19,1","44,5248\n44,5248","19,5248",""):
+                self.assertFalse(sample(rows))
+            state["cpu"]+=.01
+            self.assertFalse(sample("44,5248\n83,160",83,100))
+            state.update(cpu=4.2,start="332")
+            self.assertFalse(sample())
+            self.assertIsNone(guard.cuda_release(manifest,MEM,"active"))
+        with patch.object(guard.fence,"read",return_value="new boot"):
+            self.assertIsNone(guard.cuda_release(manifest,MEM,"active"))
+
     def test_solver_identity_cannot_reuse_candidates_or_cpu_measurements(self):
         m=solver_release()
         self.assertEqual(guard.cuda_release(m,MEM),m["cuda"])
@@ -232,6 +267,21 @@ for await (const line of createInterface({input:process.stdin})) {
                         os.close(fd)
                     gpu.close()
                 self.assertFalse(gpu.receipt.exists())
+
+    def test_helper_overrun_retires_only_the_device(self):
+        spec=dict(self.manifest["cuda"],host_reserve_bytes=1)
+        gpu=guard.CudaChild(spec,self.marker,"overrun")
+        state=dict(threads=1,rss=100)
+        try:
+            gpu.start(None,self.root)
+            with patch.object(guard.fence,"proc_state",return_value=dict(
+                    start=gpu.row["start"],rss=2,threads=2)),patch.object(gpu,"close") as close:
+                gpu.account(state)
+                close.assert_called_once()
+        finally:
+            gpu.close()
+        gpu.account(state)
+        self.assertEqual(state,dict(threads=1,rss=100))
 
     def test_only_autoselected_fds_reach_permission_restricted_worker(self):
         self.assertEqual(self.run_guard(True),

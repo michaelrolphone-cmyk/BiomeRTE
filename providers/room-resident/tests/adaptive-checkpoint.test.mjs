@@ -9,6 +9,17 @@ import {constraints,stepCloth,acceptedMaterialSubsteps} from '../web/textile_phy
 import {wardrobeSolver,handContact,worldSurfaces} from '../web/wardrobe_textiles.js';
 import {denseBinding,reduceDraft,updateAcceptedDense,installConstitutiveHistory} from '../web/adaptive_garment.js';
 
+import {encodeVariationalShell,encodeSewnContactTree} from '../web/textile_device_solver.js';
+import {exportContactOrder} from '../web/textile_contact.js';
+
+// A new device process receives identical binary64 state and ordered
+// contact trees. This validates its input, independent of GPU availability.
+function checkDeviceInputs(a,b){
+  const state=m=>encodeVariationalShell(m,m.stepSeconds);
+  const tree=m=>encodeSewnContactTree(m,exportContactOrder(m));
+  assert.deepEqual(state(a.m),state(b.m));
+  assert.deepEqual(tree(a.m),tree(b.m));
+}
 const dt=1/240;
 function panel(id,offset){
   const p=[],uv=[],faces=[];
@@ -78,6 +89,7 @@ test('accepted adaptive boundary survives a cold host, swept hand refinement and
   assert.ok(src.a.m.faces.length<src.a.dense.faces.length);
   assert.equal((await restorePhysical(dst.ctx,snapshot)).readback,true);
   assert.equal(address.m,dst.a.dense);
+  checkDeviceInputs(src.a,dst.a);
   assert.deepEqual(await dst.packet(),snapshot);
   assert.deepEqual(dst.a.binding.supportAt(40),src.a.binding.supportAt(40));
   assert.equal(dst.a.binding.strainSites().length,src.a.binding.strainSites().length);
@@ -94,12 +106,14 @@ test('accepted adaptive boundary survives a cold host, swept hand refinement and
   const cold=machine(true);
   await restorePhysical(cold.ctx,held);
   assert.equal(cold.a.contactActive,true);
+  checkDeviceInputs(src.a,cold.a);
   assert.deepEqual(await cold.packet(),held);
   src.contact.hands={};dst.contact.hands={};
   const release=src.advance();
   assert.deepEqual(dst.advance(),release);
   assert.deepEqual(cold.advance(),release);
   assert.equal(src.a.contactActive,false);
+  checkDeviceInputs(src.a,cold.a);
   assert.equal(src.a.m.contactNodes.handR?.size??0,0);
   // Release cannot erase non-representable velocity or fine history.
   assert.equal(src.a.m,src.a.dense);

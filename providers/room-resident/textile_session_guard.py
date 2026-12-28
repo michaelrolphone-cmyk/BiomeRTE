@@ -35,7 +35,7 @@ SOLVER_SOURCE="native/textile_gpu/solver.cpp"
 SOLVER_PROTOCOL="variational-v2"
 CUDA_FAILURES=(OSError,ValueError,RuntimeError,KeyError,TypeError,OverflowError,subprocess.SubprocessError)
 
-def cuda_release(manifest,mem):
+def cuda_release(manifest,mem,lease=None):
     candidate=manifest.get("cuda")
     if not isinstance(candidate,dict):return None
     try:
@@ -95,6 +95,28 @@ def cuda_release(manifest,mem):
               and candidate["buffer_bytes"]<=min(mem,candidate["vram_bytes"])
               and (variational or candidate["buffer_bytes"]<=64*1024**2),
               "Invalid CUDA budget")
+        if "shared_primary" in candidate:
+            # The owner may pin ONE known idle process in a qualified
+            # catalog. Never discover a primary by accepting whatever GPU
+            # task happens to be present. A reboot retires the binding.
+            primary=candidate["shared_primary"]
+            check(variational and isinstance(primary,dict) and primary==q["shared_primary"] and
+                  isinstance(lease,str) and lease and
+                  primary["lease_sha256"]==hashlib.sha256(lease.encode()).hexdigest() and
+                  primary["boot_id"]==fence.read("/proc/sys/kernel/random/boot_id") and
+                  type(primary["pid"]) is int and primary["pid"]>0 and
+                  isinstance(primary["start"],str) and re.fullmatch("[0-9]+",primary["start"]) and
+                  type(primary["vram_bytes"]) is int and primary["vram_bytes"]>0,
+                  "Invalid primary process binding")
+            for name in ("primary_alone_p95_ms","primary_shared_p95_ms"):
+                check(type(q[name]) in (int,float) and math.isfinite(q[name]) and q[name]>0,
+                      "Unmeasured primary interference")
+            check(q["primary_shared_p95_ms"]<=q["primary_alone_p95_ms"],"Primary latency regressed")
+            state=fence.proc_state(primary["pid"])
+            check(state and state["start"]==primary["start"],"Primary process changed")
+            # Cache the idle CPU counters in this session only. Any new
+            # primary CPU work retires the GPU, even without VRAM growth.
+            return dict(candidate,_idle_cpu=state["cpu"])
         return candidate
     except CUDA_FAILURES:return None
 
@@ -109,16 +131,22 @@ def gpu_idle(spec,pid=None):
         info,=read("gpu=uuid,driver_version,memory.free,utilization.gpu")
         uuid,driver,free,util=(s.strip() for s in info.split(","))
         if uuid!=spec["gpu_uuid"] or driver!=spec["driver_version"] or not 0<=int(util)<=100:return False
-        # Any other compute process has priority, even if it is currently
-        # sleeping. A host/container PID mismatch also disqualifies CUDA.
-        apps=read("compute-apps=pid,used_memory")
-        own=0
-        if apps:
-            app,=apps
+        apps={}
+        for app in read("compute-apps=pid,used_memory"):
             owner,used=(int(x) for x in app.split(","))
-            if owner!=pid or used<0:return False
-            own=used*1024**2
-        elif int(util)!=0:return False
+            if owner<=0 or owner in apps or used<0:return False
+            apps[owner]=used*1024**2
+        primary=spec.get("shared_primary")
+        if primary is not None:
+            p=primary["pid"]
+            if p==pid or apps.pop(p,None)!=primary["vram_bytes"]:return False
+            state=fence.proc_state(p)
+            if not state or state["start"]!=primary["start"] or state["cpu"]!=spec["_idle_cpu"]:
+                return False
+        # A different PID, invisible helper or unaccounted utilization
+        # never gains permission through an apparent free-memory surplus.
+        if (apps and set(apps)!={pid}) or (not apps and int(util)!=0):return False
+        own=apps.get(pid,0)
         return (own<=spec["vram_bytes"] and
                 int(free)*1024**2>=spec["reserve_bytes"]+spec["vram_bytes"]-own)
     except CUDA_FAILURES:return False
@@ -187,13 +215,26 @@ class CudaChild:
                 self.close()
                 return
 
+    def account(self,state):
+        # Serialize helper retirement with the session monitor. A lost
+        # pipe triggers CPU replay without discarding the Node checkpoint.
+        with self.lock:
+            if self.closed or self.proc.poll() is not None:return
+            helper=fence.proc_state(self.proc.pid)
+            if not helper and self.proc.poll() is not None:return
+            check(helper and helper["start"]==self.row["start"],"CUDA helper identity changed")
+            if "host_reserve_bytes" not in self.spec or helper["rss"]<=self.row["memory"]:
+                for name in ("threads","rss"):state[name]+=helper[name]
+                return
+        self.close()
+
 def run(cfg):
     root,manifest=bundle(cfg);mem=int(cfg["memory_bytes"]);pids=int(cfg["pids"]);limit=mem//4
     check(mem>0 and pids>0 and time.time()<float(cfg["deadline"]),"Expired or invalid placement")
     marker=fence.marker_path(cfg["lease"]);cg=fence.cgroup_root(False)
     op=cfg["operation"];receipt=marker/("portable-"+hashlib.sha256(op.encode()).hexdigest()+".json")
     proc=None;row=None;done=threading.Event();gpu=None
-    spec=cuda_release(manifest,mem)
+    spec=cuda_release(manifest,mem,cfg["lease"])
     if spec and not gpu_idle(spec):spec=None
     def enter_with_address(address):
         os.nice(19)
@@ -221,12 +262,7 @@ def run(cfg):
                 limits=fence.budget(before,after,fence.cpu_capacity(cg),int(cfg.get("primary_reserve_bytes",0)))
                 pressure=any(latest.get(k,0)>events.get(k,0) for k in ("high","max","oom","oom_kill"))
                 state=fence.proc_state(proc.pid)
-                if gpu and state and gpu.proc.poll() is None:
-                    helper=fence.proc_state(gpu.proc.pid)
-                    if not helper or helper["start"]!=gpu.row["start"] or ("host_reserve_bytes" in gpu.spec and helper["rss"]>gpu.row["memory"]):evict();return
-                    # Retain the original total session limits, not one
-                    # memory and PID allocation per subprocess.
-                    for name in ("threads","rss"):state[name]+=helper[name]
+                if gpu and state:gpu.account(state)
                 commitments=sum(x[1]["memory"] for x in active)
                 if not valid() or pressure or limits["cpu"]<=0 or commitments>limits["memory"] or not state or state["threads"]>pids or state["rss"]>mem:
                     evict();return
@@ -249,7 +285,8 @@ def run(cfg):
             check(limits["cpu"]>0 and not limits["pressure"] and mem+sum(x[1]["memory"] for x in active)<=limits["memory"],"Measured primary headroom unavailable")
             env={"PATH":"/usr/bin:/bin","UV_THREADPOOL_SIZE":"1","HOME":str(root)}
             fds=()
-            if (spec and not any(x[1].get("gpu")==spec["gpu_uuid"] for x in active)
+            if (spec and ("shared_primary" not in spec or gpu_idle(spec))
+                    and not any(x[1].get("gpu")==spec["gpu_uuid"] for x in active)
                     and mem+spec.get("host_reserve_bytes",spec["buffer_bytes"])+sum(x[1]["memory"] for x in active)<=limits["memory"]):
                 gpu=CudaChild(spec,marker,op)
                 try:
