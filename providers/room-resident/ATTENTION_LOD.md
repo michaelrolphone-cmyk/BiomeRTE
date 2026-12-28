@@ -1,6 +1,6 @@
 # Physical resolution in The Room
 
-**Qualification is open.** The saved Mac quilt failed its energy check in every first attempt at sequence 177323, including the full control. It advanced zero seconds. The target of three newly accepted room updates per wall second is unproven. The construction probe is a much smaller workload.
+**The three-per-second target was missed.** The enrolled 60 mm wardrobe trial and dense retry together took 3,496.8 seconds and accepted nothing. Keep the prior wardrobe selection for ordinary use. The saved Mac quilt failed its energy check in every first attempt at sequence 177323, including the full control. It advanced zero seconds. The construction probe is a much smaller workload.
 
 ## What selects resolution
 
@@ -15,14 +15,14 @@ The existing sewn-pattern path for Ivory and CloudSweaterShorts owns the origina
 
 ## Configuration and inspection
 
-Use the execution host environment before starting the resident. The default is adaptive with a conservative candidate spacing of 0.06 m. This is provisional. The quilt sweep found drift from 0.214 m upward without a consistent speed benefit.
+Use the execution host environment before starting the resident. The default keeps the prior wardrobe selection. Supported bedding and Workshop grids can adapt at 0.06 m. The following explicitly enables the experimental worn charts as well. The quilt sweep found drift from 0.214 m upward without a consistent speed benefit.
 
 ```sh
 export ROOM_PHYSICAL_LOD='{"mode":"adaptive","spacingM":0.06}'
 export ROOM_PHYSICAL_SKIN_LOD=1
 ```
 
-The other modes are `full` for original pattern support and `legacy` for the previous selection logic. Set `ROOM_PHYSICAL_SKIN_LOD=0` for eager native skin trees. Malformed policy JSON selects legacy with an error on the state. The server exposes `physicalLOD`. Read `body.inspectPhysicalLOD()` for mode, attempt sequence, per-article node and triangle counts, protection counts, changes and acceptance. Room and Workshop readings carry `physicalLOD` per mesh. The local numerical receipt provides `skinLod` counters when host profiling is enabled.
+Setting only spacing does not opt the wardrobe in. The other modes are `full` for original pattern support and `legacy` for the previous selection logic. Set `ROOM_PHYSICAL_SKIN_LOD=0` for eager native skin trees. Malformed policy JSON selects legacy with an error on the state. The server exposes `physicalLOD`. Read `body.inspectPhysicalLOD()` for mode, attempt sequence, per-article node and triangle counts, protection counts, changes and acceptance. Room and Workshop readings carry `physicalLOD` per mesh. The local numerical receipt provides `skinLod` counters when host profiling is enabled.
 
 ### Full-resolution consumer
 
@@ -44,7 +44,36 @@ try {
 
 Use `requestFullResolution(mesh)` from `web/physical_lod.js` for an individual room mesh. Release it in the same way. A rejected update, an owner swap or a restored boundary cannot serve as a new acceptance. The consumer must also check its own owner and clock identity.
 
-## Mac M2, native portable CPU
+## Enrolled wardrobe on Apple M2
+
+[Measured support and solver receipts](benchmarks/results/attention-lod-wardrobe-m2-177323.json) · durable browser source `0978e3a1` · verified saved checkpoint `6bafef6f…` · 0.1111114025 s action time · no changes to the live database.
+
+The **support inspection** replayed the accepted material state at four spacings. It did not run an integration interval. Contact, boundary, strain and motion protection retained 1,646 of 4,198 top nodes and 17,137 of 17,279 shorts nodes. A single pass per spacing includes allocation and warm-up effects. Candidate support costs cannot be used as per-frame estimates.
+
+| Spacing | Ivory faces / preparation (ms) | Shorts faces / preparation (ms) |
+|---|---:|---:|
+| Original | 7,920 | 34,176 |
+| 18 mm | 4,372 / 883 | 34,176 / 74 |
+| 35 mm | 4,228 / 783 | 34,176 / 13 |
+| 60 mm | 4,194 / 648 | 34,064 / 2,800 |
+| 120 mm | 4,180 / 369 | 33,996 / 2,286 |
+
+Across the reduced candidates, maximum current position error was 2.24e-16 m or less, maximum previous-position error was 0.101 mm or less and linear impulse mismatch was below 4.38e-14 N s. At 60 mm the shorts saved just 112 triangles after nearly 2.8 s of preparation. The data do not justify pushing past the protected sites. Changing from 60 to 120 mm saved only 82 further triangles across both articles.
+
+The **actual Chrome and native run** restored the matching material and body checkpoint in 11.759 s. The next 1/45 s trial at 60 mm protected 1,650 top nodes with the current pose and attention. It proposed 4,208 and 34,064 faces, a total reduction of 9.08%. Reported current-position transfer error stayed below 2.24e-16 m. All three raw body, self and between-article intersection counters were zero. The provisional candidate still reported 1.219e-7 J unresolved. The owner discarded it and retried at all 42,096 faces. Native numerical rejection left both articles at the accepted boundary. No fallback or device fault was reported on the rejection.
+
+| Timed scope | Seconds |
+|---|---:|
+| Total attempted wardrobe interval including dense retry | 3,496.805 |
+| LOD preparation | 3.925 |
+| Solve and validation including retry | 3,492.357 |
+| Recorded local client proposal round trip | 2,811.602 |
+| Native skin preparation on the recorded rejection | 44.870 |
+| Native skin solve on the recorded rejection | 2,006.765 |
+
+These timings overlap. The recorded numerical rejection counted 11,122 attempts, 158,490 native outer sweeps and 158,364 skin sweeps. Demand traversal published 37.14 million leaves from 2.21 billion accumulated primitive inputs. Skin solving alone still accounts for about 57% of total failed wall time. The first trial produced no accepted update. The 35 mm policy then reached the 3,600 s browser receipt timeout. Neither 18 mm nor the separate full-only run started. No successful warm wardrobe sample exists. The harness now stops at the first rejected policy unless `--continue-on-rejection` is explicitly requested.
+
+## Mac M2 bedding and construction, native portable CPU
 
 [Raw M2 measurements](benchmarks/results/attention-lod-m2-177323.json) · durable source `8a652664` · Node 25.9.0 · Float64 quilt 177323 · garment marker time 0.11111140251159668 s. The isolated process read the accepted database, reconstructed catalogue supports and saved arm geometry, and used the original two position samples, constitutive memory and fixed 1/45 s interval. It did not reproduce a full live integrated scene. The lift adds 0.12 m/s to the initial upward velocity. The prescribed grip moves a four-point material address by 2 mm per interval. It measures the mechanical load path without evidence of an autonomous grasp.
 
@@ -59,6 +88,8 @@ All fifteen quilt starts rejected with `Unresolved cloth energy`. Warm averages,
 | 280 mm | 22.60 / 22.39 | 22.07 / 21.56 | 23.75 / 23.45 | 1.148 | 678.7 |
 
 Each passive start took 3,352 attempts and 65,958 native sweeps. Lift took 2,734 and 56,646. Grip took 3,353 and 66,036. All exhausted four native outer proposals, with zero reported backend faults or fallbacks. Passive full control spent 24.571 s inside the native solve and 0.225 s in native orchestration. The wall total was 24.921 s. Counted sweeps, attempts and construction mesh sizes were invariant by policy. The timing differences do not establish a spatial speedup. The previously qualified [native retry baseline](NATIVE_OUTER_RETRY.md) used a different accepted boundary.
+
+The concurrent [passive-island experiment](PHYSICAL_ISLAND_SLEEP.md) used a separate bedroom replay with no rig. Its [Mac receipts](benchmarks/results/physical-island-sleep-20261229.json) show 12 increments of the physical clock on the same saved quilt. The last 11 averaged 0.0380 accepted updates/s with a median of 24.09 s. The later sleeping ticks did not advance simulated time. This is independent evidence that the checkpoint can advance in a different contact and solver configuration. It cannot qualify the adaptive native path.
 
 ## Independent controls
 
@@ -93,4 +124,4 @@ python3 benchmarks/skin-lod-sweep.py
 
 The last command is Linux-only. For an isolated support inspection pass the verified decoded JSON payload bytes on stdin to `node benchmarks/attention-support.mjs .018 .035 .06 .12`. It measures support transfer alone. The optional bedding subdivision flag changes physical time and prescribed travel together for diagnosis only. Shorter intervals are reported separately.
 
-At `02684a04` the combined JS suite passed 86 with one enrolled-only skip. Eight targeted Python tests passed. The durable source passed 37 applicable JS tests. An extended run on the separate durable tree also exposed three incompatible older tests expecting canonical-only exports or barrier placement. Broader baseline checks had existing failures in free fall, needle contact, split grips, refinement energy and a skin counter. No live activation or GPU rental was performed.
+With the final wardrobe default, the combined JS suite passed 95 with one enrolled-only skip. Eight targeted Python tests passed. The durable source passed 38 applicable JS tests. An extended run on the separate durable tree also exposed three incompatible older tests expecting canonical-only exports or barrier placement. Broader baseline checks had existing failures in free fall, needle contact, split grips, refinement energy and a skin counter. No live activation or GPU rental was performed.

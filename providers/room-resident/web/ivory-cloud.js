@@ -16,7 +16,7 @@ import {runPhysicalSync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact,runWardrobeAsync} from './wardrobe_textiles.js';
-import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy,crossingSites} from './physical_lod.js';
+import {requestFullResolution,inspectPhysicalLOD,recordLOD,wardrobePolicy,crossingSites} from './physical_lod.js';
 import {replaceChart,localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
@@ -179,7 +179,7 @@ function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
     // A resolution decision must not dress the same body twice. Freeze
     // the qualified dense loft and derive the reduced chart, including
     // its residual frame and previous positions, from that exact state.
-    if(sim.wardrobeTextiles?.adaptiveResolution!==false&&lodPolicy(sim.wardrobeTextiles?.physicalAttention).mode==='legacy'){
+    if(sim.wardrobeTextiles?.adaptiveResolution!==false&&wardrobePolicy(sim.wardrobeTextiles?.physicalAttention).mode==='legacy'){
       let previous=Infinity;
       for(;;){
         if(shouldYield?.())yield;
@@ -497,7 +497,7 @@ export function patternWear(sim){
     stepAsync(axes,dt,origin,localPhysicalCandidate){return runWardrobeAsync(due=>api.steps(axes,dt,origin,localPhysicalCandidate,due));},
     *steps(axes,dt,origin,localPhysicalCandidate,shouldYield){
       const attention=sim.wardrobeTextiles?.physicalAttention??{};
-      const policy=lodPolicy(attention,api);
+      const policy=wardrobePolicy(attention,api);
       if(sim.wardrobeTextiles?.adaptiveResolution===false)policy.mode='full';
       const report=api.report={accepted:false,rejected:true,dt,adaptive:[],lod:{...policy}};
       const key=JSON.stringify(axes);
