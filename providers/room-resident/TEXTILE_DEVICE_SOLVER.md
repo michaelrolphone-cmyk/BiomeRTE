@@ -17,3 +17,11 @@ node benchmarks/device-shell-parity.mjs /tmp/room-shell-cuda 20
 ```
 
 Next: actual ordered device contact (both vertex–face and edge–edge CCD, seam/neighbor exclusion, moving signed body surfaces, capsule/floor/Coulomb response), physical attachment constraints, adaptive constitutive substep acceptance and exact remote/local device state custody. Extend the same solver, not a second material model.
+
+## Ordered sewn self-contact milestone
+
+The same native session now accepts immutable exact original BVH order (the existing CPU contact order export), computes current/previous node bounds and refits every triangle and edge subtree on the device, and applies the existing continuous vertex-face and edge-edge tests in the same leaf/primitive order. This initial qualification scope is the actual sewn faceCharts material representation with no referenceP (no silent alternate material admission); no moving body, independent layer identities, capsule/box, or external attachment forces are yet claimed. There is no GPU readback of candidate geometry between sweeps.
+
+Device workspace can count and emit all actual candidates, construct dependency layers according to earlier mutating vertices, and apply only disjoint contacts in parallel through cooperative CUDA grid synchronization. Force/contact reductions retain original order. Should the complete candidate set exceed the physically allocated workspace, the exact ordered *device* traversal runs without truncation. No new physical constraint or triangle limit.
+
+Portable direct cross-panel fixture: 4 VF and 1 EE contacts, normal impulse 5.362657818785455e-6 Ns; state differences exactly zero; dependency-layer and workspace overflow paths match ordered traversal bitwise. A combined gravity-free native variational six-sweep interval includes 7 actual swept self-contacts at the same native check cadence; position max error 5.421010862427522e-20 m, constitutive history 2.117582368135751e-22, energy 2.652271916090028e-20 J against the existing native JS equations. This is not yet complete outer work acceptance or an actual GPU hardware result. Reproduction: build the same solver.cpp (which includes ordered_contact.hpp), and run node benchmarks/device-contact-parity.mjs /path/to/native. No operational route enabled.

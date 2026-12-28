@@ -15,6 +15,7 @@
 #include <vector>
 #ifdef __CUDACC__
 #include <cuda_runtime.h>
+#include <cooperative_groups.h>
 #define HD __host__ __device__
 #define KERNEL __global__
 #else
@@ -38,6 +39,7 @@ HD static double maxd(double a,double b){return a>b?a:b;}
 HD static double mind(double a,double b){return a<b?a:b;}
 HD static double wrap(double x){return x-2*PI*floor(x/(2*PI)+.5);}
 HD static bool isFinite(double x){return isfinite(x);}
+#include "ordered_contact.hpp"
 struct Material {
  double C[9],compression[3],hardening[3],loss[3],relax,relaxTime,viscosity;
 };
@@ -197,6 +199,25 @@ PER(kHistory,f,history(s,i))
 __global__ void kBegin(Scene s){if(!s.control->failure)beginLine(s);}
 __global__ void kAccept(Scene s){if(!s.control->failure)acceptLine(s);}
 __global__ void kFinal(Scene s){if(!s.control->failure)finalEnergy(s);}
+__global__ void kContactPoints(ContactScene c){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<c.n)pointBounds(c,i);}
+__global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x*blockDim.x+threadIdx.x;
+ if(edges){if(i<c.edgeNodes)treeBounds(c,c.edgeTree,c.edgeBounds,i,depth);}
+ else if(i<c.triNodes)treeBounds(c,c.triTree,c.triangles,i,depth);
+}
+__global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
+__global__ void kCountPairs(ContactScene c,ContactWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<w.queries)w.counts[i]=queryPairs(c,i,nullptr);}
+__global__ void kPrefix(ContactWorkspace w){prefix(w);}
+__global__ void kEmitPairs(ContactScene c,ContactWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(!w.plan->overflow&&i<w.queries)queryPairs(c,i,w.pairs+w.offsets[i]);}
+__global__ void kLayers(ContactScene c,ContactWorkspace w){dependencyLayers(c,w);}
+__global__ void kApplyLayers(ContactScene c,ContactWorkspace w){
+ auto grid=cooperative_groups::this_grid();U rank=grid.thread_rank(),size=grid.size();
+ if(w.plan->overflow){if(!rank)orderedSelf(c);return;}
+ for(U level=1;level<=w.plan->levels;level++){
+   for(U i=w.levelOffsets[level]+rank;i<w.levelOffsets[level+1];i+=size)applyOneContact(c,w,w.levelOrder[i]);
+   grid.sync();
+ }
+ if(!rank)reduceOrdered(c,w);
+}
 static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));}
 #endif
 template<class T> struct Buffer {
@@ -250,6 +271,92 @@ struct Worker {
  Buffer<Vec> p,prev,acceptedP,acceptedPrev,predicted,old,direction;
  Buffer<FaceWork> fw;Buffer<HingeWork> hw;Buffer<Control> ctl;
  Header init{};bool ready=false,pending=false;double prior=0;
+ Buffer<EdgeIds> contactEdges;Buffer<U> edgeOrder;
+ Buffer<ContactNode> triTree,edgeTree;Buffer<Bounds> pointBox,triBox,edgeBox;Buffer<ContactStats> contactStats;
+ U depth=0;double radius=0,muS=0,muK=0;bool contactReady=false,checkEvery=false;
+ Buffer<U> queryCounts,queryOffsets,lastLevel,levelOffsets,levelOrder,levelCursor;
+ Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
+ U capacity=0;
+#ifdef __CUDACC__
+ int cooperativeBlocks=0;
+#endif
+ void setupContact(Header h){
+   require(ready&&!pending&&!contactReady&&h.n&&h.f&&h.h&&h.dt>0&&isFinite(h.dt)&&h.gravity>=0&&h.drag>=0&&isFinite(h.gravity)&&isFinite(h.drag),"Invalid contact topology");
+   auto edges=readArray<EdgeIds>(h.n);auto order=readArray<U>(h.n);auto tri=readArray<ContactNode>(h.f);auto tree=readArray<ContactNode>(h.h);
+   std::vector<bool> seen(h.n,false);for(U i=0;i<h.n;i++){require(edges[i].a<init.n&&edges[i].b<init.n&&order[i]<h.n&&!seen[order[i]],"Invalid edge order");seen[order[i]]=true;}
+   auto validate=[&](const auto& nodes,U size,U count){
+     require(nodes.front().next==nodes.size()&&nodes.front().depth==0,"Invalid tree root");
+     std::vector<bool> leaves(count,false);
+     for(U i=0;i<nodes.size();i++){
+       auto a=nodes[i];require(a.next>i&&a.next<=nodes.size()&&a.order<count,"Invalid BVH node");depth=std::max(depth,a.depth);
+       if(a.leaf){require(a.next==i+1&&a.size==size&&!leaves[a.order],"Invalid tree leaf");leaves[a.order]=true;for(U j=0;j<size;j++)require(a.ids[j]<init.n,"Invalid contact node address");}
+       else{require(i+1<nodes.size()&&nodes[i+1].next<a.next&&nodes[nodes[i+1].next].next==a.next&&nodes[i+1].depth==a.depth+1&&nodes[nodes[i+1].next].depth==a.depth+1&&nodes[nodes[i+1].next].order==a.order,"Invalid tree Children");}
+     }
+     require(std::all_of(leaves.begin(),leaves.end(),[](bool x){return x;}),"Incomplete contact tree");
+   };
+   validate(tri,3,init.f);validate(tree,2,h.n);
+   auto put=[](auto&b,const auto&v){b.allocate(v.size());b.upload(v.data());};
+   put(contactEdges,edges);put(edgeOrder,order);put(triTree,tri);put(edgeTree,tree);
+   pointBox.allocate(init.n);triBox.allocate(h.f);edgeBox.allocate(h.h);contactStats.allocate(1);
+   radius=h.dt;muS=h.gravity;muK=h.drag;checkEvery=h.passes!=0;contactReady=true;
+   capacity=h.materials;
+   if(capacity){
+     const size_t queries=size_t(init.n)+h.n;
+     require(queries<=UINT32_MAX&&capacity<UINT32_MAX-2,"Contact workspace representation overflow");
+     queryCounts.allocate(queries);queryOffsets.allocate(queries+1);lastLevel.allocate(init.n);
+     levelOffsets.allocate(size_t(capacity)+2);levelOrder.allocate(capacity);levelCursor.allocate(size_t(capacity)+1);
+     contactPairs.allocate(capacity);contactRows.allocate(capacity);contactPlan.allocate(1);
+#ifdef __CUDACC__
+     int device=0,support=0,sm=0,blocks=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
+     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks,kApplyLayers,128,0));cooperativeBlocks=sm*blocks;}
+#endif
+   }
+ }
+ void resetContact(){if(contactReady){ContactStats c{};contactStats.upload(&c);}}
+ void solveContact(double dt){
+   if(!contactReady)return;
+   ContactScene c{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data};
+   ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
+#ifdef __CUDACC__
+   kContactPoints<<<(c.n+127)/128,128>>>(c);
+   for(int d=int(depth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128>>>(c,U(d),true);}
+   if(capacity&&cooperativeBlocks>0){
+     kCountPairs<<<(w.queries+127)/128,128>>>(c,w);kPrefix<<<1,1>>>(w);kEmitPairs<<<(w.queries+127)/128,128>>>(c,w);kLayers<<<1,1>>>(c,w);
+     void* args[]={&c,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kApplyLayers),cooperativeBlocks,128,args,0,nullptr));
+   }else kOrderedSelf<<<1,1>>>(c);
+#else
+   for(U i=0;i<c.n;i++)pointBounds(c,i);
+   // Preorder children follow their parent: a reverse traversal refits
+   // the identical leaves and full conservative subtree boxes.
+   for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
+   for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
+   if(capacity){
+     for(U i=0;i<w.queries;i++)w.counts[i]=queryPairs(c,i,nullptr);prefix(w);
+     if(w.plan->overflow)orderedSelf(c);else{
+       for(U i=0;i<w.queries;i++)queryPairs(c,i,w.pairs+w.offsets[i]);dependencyLayers(c,w);
+       for(U level=1;level<=w.plan->levels;level++)for(U i=w.levelOffsets[level];i<w.levelOffsets[level+1];i++)applyOneContact(c,w,w.levelOrder[i]);
+       reduceOrdered(c,w);
+     }
+   }else orderedSelf(c);
+#endif
+ }
+ Reply directContact(Header h){
+   require(ready&&contactReady&&!pending&&h.dt>0&&isFinite(h.dt),"Invalid contact request");
+   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);resetContact();
+   auto begin=std::chrono::steady_clock::now();solveContact(h.dt);
+#ifdef __CUDACC__
+   check(cudaGetLastError());check(cudaDeviceSynchronize());
+#endif
+   ContactStats row{};contactStats.download(&row);pending=true;priorCandidate=prior;
+   double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+   return {MAGIC,0,
+#ifdef __CUDACC__
+ 2,
+#else
+ 0,
+#endif
+ init.n,init.f,row.vertexFace,row.edgeEdge,row.uncertain,row.normalImpulseNs,row.maxCorrectionM,ms,ms};
+ }
  void setup(Header h){
    require(!ready&&h.n&&h.f&&h.materials&&h.incidents,"Invalid initial topology");
    init=h;prior=h.previousDt;require(prior>0&&isFinite(prior),"Invalid previous interval");
@@ -269,7 +376,7 @@ struct Worker {
  }
  Reply step(Header h){
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
-   auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);
+   auto started=std::chrono::steady_clock::now();p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
 #ifdef __CUDACC__
    cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin));
@@ -280,6 +387,7 @@ struct Worker {
      // Device owns the acceptance/line state; subsequent inactive launches
      // do nothing. The numeric termination is exactly the JS loop's EPS.
      for(double step=.4;step>EPS;step*=.5){LAUNCH(kPropose,s.n);LAUNCH(kLineFace,s.f);LAUNCH(kLineHinge,s.h);kAccept<<<1,1>>>(s);}
+     if(contactReady&&(checkEvery||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
    }
    LAUNCH(kHistory,s.f);kFinal<<<1,1>>>(s);check(cudaGetLastError());check(cudaEventRecord(end));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
 #else
@@ -287,6 +395,7 @@ struct Worker {
    for(U pass=0;pass<h.passes&&!s.control->failure;pass++){
      for(U i=0;i<s.f;i++)evaluateFace(s,i,true);for(U i=0;i<s.h;i++)evaluateHinge(s,i,true);for(U i=0;i<s.n;i++)gather(s,i);beginLine(s);
      while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
+     if(contactReady&&(checkEvery||pass==(h.passes-1)/2||pass==h.passes-1))solveContact(h.dt);
    }
    if(!s.control->failure){for(U i=0;i<s.f;i++)history(s,i);finalEnergy(s);}
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-started).count();
@@ -321,6 +430,8 @@ int main(){
     else if(h.op==3){w.commit();}
     else if(h.op==4){require(w.pending,"No candidate");w.pending=false;}
     else if(h.op==5)break;
+    else if(h.op==6)w.setupContact(h);
+    else if(h.op==7){Reply r=w.directContact(h);w.candidate(r);}
     else throw std::runtime_error("Unsupported command");
   }
  }catch(const std::exception&e){fprintf(stderr,"%s\n",e.what());return 1;}

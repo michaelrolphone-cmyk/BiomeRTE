@@ -48,3 +48,28 @@ export function readDeviceReply(bytes,offset=0,{state=true}={}){
  return {result,end};
 }
 export function devicePacket(parts){return concat(parts);}
+
+// Exact physical tree topology, not a GPU-produced approximate candidate
+// list. Leaf order is the original persistent CPU contact order; all
+// bounds are recomputed from current device-owned endpoints each sweep.
+export function encodeSewnContactTree(m,order,workspacePairs=0){
+ if(!m.faceCharts||m.referenceP||!order?.triangles||!order?.edges)throw Error('Sewn contact qualification requires exact source topology');
+ const edges=order.topology.edges,edgeOrder=Array(edges.length);
+ order.edges.forEach((id,i)=>edgeOrder[id]=i);
+ function nodes(ids,permutation){
+   const out=[];
+   function build(start,end,depth){
+     const i=out.length;out.push(null);
+     if(end-start===1){
+       const row=ids[permutation[start]];
+       out[i]=[...row,...Array(3-row.length).fill(0),row.length,i+1,start,depth,1];
+     }else{
+       const mid=(start+end)>>1;build(start,mid,depth+1);build(mid,end,depth+1);
+       out[i]=[0,0,0,0,out.length,end-1,depth,0];
+     }
+   }
+   build(0,permutation.length,0);return out;
+ }
+ const tri=nodes(order.topology.faces,order.triangles),tree=nodes(edges,order.edges),s=constraints(m);
+ return concat([command(6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())]);
+}
