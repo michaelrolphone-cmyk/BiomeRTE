@@ -77,7 +77,8 @@ const $=s=>document.querySelector(s), viewport=$('main'), canvas=$('canvas');
 const ctx=canvas.getContext('2d',{alpha:false}), placeholder=$('#placeholder');
 const auth=new URLSearchParams(location.hash.slice(1));
 history.replaceState(null,'',location.pathname);
-const key=auth.get('key'), epoch=Number(auth.get('epoch'));
+const key=auth.get('key'),followHost=auth.get('follow')==='1';
+let epoch=Number(auth.get('epoch'));
 const viewer=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
 const now=()=>performance.now(), positive=n=>Number.isSafeInteger(n)&&n>=0;
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
@@ -257,7 +258,7 @@ async function post(s,kind){
     redirect:'error',signal:s.abort.signal,
     headers:{Authorization:'Bearer '+key,'X-Room-Epoch':String(epoch),'Content-Type':'application/json'},
     body:JSON.stringify({...camera,inputSequence,waitForFrame:true,[kind]:true})});
-  if(active(s)&&[401,403,409,410].includes(result.status))fail('Reopen the current host view.');
+  if(active(s)&&(followHost?[401,403]:[401,403,409,410]).includes(result.status))fail('Reopen the current host view.');
   if(!result.ok)throw Error('Observer unavailable');
   return result;
 }
@@ -288,6 +289,20 @@ async function connect(){
     if(document.hidden){await new Promise(resolve=>document.addEventListener('visibilitychange',resolve,{once:true}));continue}
     const s=session={abort:new AbortController(),activity:now()};
     try{
+      if(followHost){
+        const manifest=await fetch('/view/epoch',{cache:'no-store',credentials:'omit',redirect:'error',
+          signal:s.abort.signal,headers:{Authorization:'Bearer '+key}});
+        if([401,403].includes(manifest.status)){fail('View access ended.');return}
+        if(!manifest.ok)throw Error('Waiting for host');
+        const next=(await manifest.json()).epoch;
+        if(!active(s)||!positive(next)||next<epoch||!next)throw Error('Invalid host');
+        if(epoch!==next){
+          clear('Connecting to camera');
+          epoch=next;lastAcceptedSteps=0;
+          Object.assign(metrics,{epoch,frameSequence:null,physicalSequence:null,inputSequence:null,
+            acceptedSteps:null,attemptedSteps:null,capturedAt:null,busy:null});
+        }
+      }
       const r=await post(s,'stream');
       if(!active(s))continue;
       if(!r.headers.get('Content-Type')?.startsWith('application/x-room-stream'))throw Error('Stream type');
@@ -370,7 +385,7 @@ document.addEventListener('visibilitychange',()=>{
   fingers.clear();
   if(document.hidden){session?.abort.abort();clear('Waiting for camera')}
 });
-if(!key||!positive(epoch)||!epoch)fail('Open this view from the active Room session.');
+if(!key||!positive(epoch)||(!followHost&&!epoch))fail('Open this view from the active Room session.');
 else connect();
 </script>
 </html>

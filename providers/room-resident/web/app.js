@@ -2142,6 +2142,9 @@ async function mount(){
       lastCheck=performance.now();
       checking=api('/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
         if(!valid(fresh)){changed=true;return;}
+        // This poll only reaches loopback. A drain requested during a
+        // lengthy material transaction can use its next complete boundary.
+        if(hosted&&fresh.execution?.save)owner.execution.save=true;
         view=fresh.observer;
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});

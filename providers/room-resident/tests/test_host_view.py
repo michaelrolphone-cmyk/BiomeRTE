@@ -276,3 +276,65 @@ class HostViewTests(unittest.TestCase):
         self.assertEqual(metrics["distinctFrames"], 3)
         self.assertGreater(metrics["inputToVisibleMs"], 0)
         self.assertEqual(metrics["inputSequence"], 3)
+
+    def test_gateway_keeps_open_view_across_retirement_and_recovery(self):
+        import contextlib
+        from unittest.mock import patch
+        from execution_authority import ExecutionAuthority, Fenced
+        from execution_gateway import ViewGateway
+        from execution_director import Channel,local,host
+        with contextlib.ExitStack() as stack:
+            tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            authority = stack.enter_context(ExecutionAuthority(tmp/'journal'))
+            origin = host.World(tmp/'origin')
+            authority.seed(host.seed(origin.s,source='test'))
+            origin.db.close()
+            stack.enter_context(patch.object(host.Room,'launch'))
+            stack.enter_context(patch.object(host.server,'owner_page',return_value=b'fixture'))
+            gateway = ViewGateway(authority)
+            url = stack.enter_context(gateway.listen())
+            page = self.browser.new_page()
+            stack.callback(page.close)
+            page.set_default_timeout(6500)
+            for i in (1,2):
+                name = 'owner-'+str(i)
+                epoch = authority.acquire(name,ttl=30)
+                config = dict(host_id=name,key='a'*34,view_key='b'*34,source='test')
+                endpoint,room = stack.enter_context(local(config,epoch))
+                ch = Channel(endpoint,config,epoch,authority)
+                ch.pulse(30)
+                ch.call('start',authority.restore(name,epoch)['snapshot'])
+                gateway.bind(ch)
+                if i==1:
+                    retired = ch
+                    page.goto(url)
+                else:
+                    with self.assertRaises(Fenced):
+                        gateway.bind(retired)
+                page.wait_for_function(f'__roomViewMetrics.epoch==={i} && __roomViewMetrics.connected')
+                with room.world.lock:
+                    key,seq = next(iter(room.inputs.items()))
+                    demand = room.render_demand()
+                    room.step_id = 8 if i==1 else 5
+                frame = self.jpeg(page,'blue' if i==1 else 'green')
+                conn = HTTPConnection('127.0.0.1',room.port,timeout=5)
+                try:
+                    conn.request('PUT','/api/observer',frame,{
+                        'Authorization':'Bearer '+room.keys['renderer'],'X-Observer':demand['id'],
+                        'X-Room-Revision':room.world.s['roomRevision'],
+                        'X-Rendered-Meta':json.dumps(dict(inputSequence=seq,renderFrame=room.step_id,
+                                                          capturedAt=time.time(),encodedMs=3.)),
+                        'X-Observer-Pose':json.dumps(host.server.camera_pose(demand))})
+                    r = conn.getresponse()
+                    self.assertEqual(r.status,200,r.read())
+                finally:
+                    conn.close()
+                page.wait_for_function(f'__roomViewMetrics.physicalSequence==={room.step_id}')
+                if i==1:
+                    first_key = key
+                else:
+                    self.assertEqual(first_key,key)
+                # Even if the old service continues sending heartbeats, Mac
+                # ingress loses the right to forward them immediately.
+                authority.release(name,epoch)
+                self.assertIsNone(gateway.active())

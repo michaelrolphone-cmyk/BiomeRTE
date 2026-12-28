@@ -168,6 +168,16 @@ function apply({room,body,state},data,wall){
   room.textiles.restoreCheckpoint(data.textiles,installMesh,shift);
   room.quiltPhysics.restoreCheckpoint(data.quilt,state,installMesh,shift);
 }
+// Read back actual solver bindings, including the sources of velocity and
+// contact history. Exclude destination monotonic times and profile counters.
+export function verificationFields({body,quilt,textiles}){
+  const native=body.native?.native,articles=body.native?.garments?.textiles?.entries;
+  return {pose:body.pose,tissue:native?.buffers,skin:native?.skin,nativeContact:native?.contact,
+    posed:native?.posed,material:articles?.map(a=>[a.mesh,a.factors,a.support,a.world]),
+    quilt:quilt.sheet?.mesh,grip:quilt.sheet?.grip,viewerGrip:quilt.sheet?.viewerGrip,
+    clock:quilt.sheet?[quilt.materialClock.attemptedSteps,quilt.materialClock.acceptedSteps]:null,
+    workshop:textiles.shop?.shells??null};
+}
 export async function restorePhysical(ctx,snapshot){
   available(ctx.room,ctx.body);
   requireState(snapshot?.format===format&&same(snapshot.identity,identity(ctx.state)),'world boundary');
@@ -180,9 +190,14 @@ export async function restorePhysical(ctx,snapshot){
   // are no awaits during installation or rollback, even on a late bad row.
   const before=decode(encode(read(ctx)));
   const wall=ctx.wall??performance.now()/1000;
-  try{apply(ctx,data,wall);}
+  try{
+    apply(ctx,data,wall);
+    const installed=verificationFields(encode(read(ctx)));
+    for(const [key,value] of Object.entries(verificationFields(snapshot.payload)))
+      requireState(same(installed[key],value),'readback '+key);
+  }
   catch(error){apply(ctx,before,wall);throw error;}
-  return {sequence:data.quilt.sheet?data.quilt.seq:null,materialClock:data.quilt.sheet?{...data.quilt.materialClock}:null,
+  return {readback:true,sequence:data.quilt.sheet?data.quilt.seq:null,materialClock:data.quilt.sheet?{...data.quilt.materialClock}:null,
     workshop:data.textiles.shop?.seq??null};
 }
 

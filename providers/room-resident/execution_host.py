@@ -297,7 +297,7 @@ class Room(server.Resident):
             if demand:
                 demand = dict(demand, inputSequence=self.camera_for(demand['id']).input_sequence)
             return dict(self.current, observer=demand, fabric=list(self.fabric) or None,
-                        execution=dict(frame=self.step_id, save=self.saving, restore=False))
+                        execution=dict(frame=self.step_id, save=self.saving or self.draining, restore=False))
 
     def complete(self, packet):
         w = self.world
@@ -311,7 +311,7 @@ class Room(server.Resident):
             self.metrics = packet['metrics']
             self.last_render = time.time()
             self.material = packet.get('materialClock') or {}
-            if self.saving:
+            if self.saving or (self.draining and packet.get('physical')):
                 start = time.perf_counter()
                 phys = packet['physical']
                 if (not phys or phys['format'] != 'room-physical/1' or not phys.get('payload')
@@ -356,6 +356,8 @@ class Room(server.Resident):
             except subprocess.TimeoutExpired:
                 self.child.kill()
                 self.child.wait()
+        if getattr(self,'textile_sessions',None):
+            self.textile_sessions.close()
         if self.world:
             self.world.db.close()
 
@@ -471,7 +473,8 @@ class Handler(server.Handler):
         if path == '/host/restored' and verb == 'POST':
             row = self.data()
             with w.lock:
-                if r.restore_packet is None or (r.silk and row['receipt']['materialClock'] != r.material):
+                if (r.restore_packet is None or row['receipt'].get('readback') is not True
+                        or (r.silk and row['receipt']['materialClock'] != r.material)):
                     raise ValueError('bad restored clock')
                 r.device = row.get('device')
                 r.current = r.restore_packet = None

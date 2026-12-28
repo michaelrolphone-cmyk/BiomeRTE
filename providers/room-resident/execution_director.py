@@ -241,6 +241,7 @@ class Director:
                     pulse.start()
                     threads.append(pulse)
                     head = a.restore(name,epoch)
+                    channel.loaded = {k:head[k] for k in ('sha256','sequence','clock')}
                     if self.model:
                         data = Path(self.model).read_bytes()
                         if host.unpack(head['snapshot'])['portrait']!=host.digest(data):

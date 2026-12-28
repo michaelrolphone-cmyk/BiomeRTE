@@ -264,3 +264,18 @@ test('checkpoint boundaries flush unsent current receipts through the existing o
  assert.equal(q.pending().materialClock.acceptedSteps,q.materialClock.acceptedSteps);
  assert.equal(w.pending(s,501).state.seq,w.shop.seq);
 });
+
+test('restore verifies live bound values and rolls back a partial write even without a solver error',async t=>{
+  const state=fixture(t),a=machine(t,state,0);
+  step(a,1.2*H);
+  const b=machine(t,structuredClone(state),10);
+  const packet=wire(await capturePhysical(a));
+  const before=observables(b),original=b.body.restoreCheckpoint;
+  let once=true;
+  b.body.restoreCheckpoint=(...args)=>{
+    original.apply(b.body,args);
+    if(once){once=false;b.body.root.position.x+=.25;}
+  };
+  await assert.rejects(restorePhysical(b,packet),/readback pose/);
+  assert.deepEqual(observables(b),before);
+});
