@@ -210,6 +210,7 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
   const original=meshes.map(m=>({p:copy(m.p),prev:copy(m.prev),contacts:structuredClone(m.contacts),contactNodes:structuredClone(m.contactNodes),estimate:structuredClone(m.contactEstimate)}));
   const joins=placementSeams(meshes,seams),shells=meshes.map(constraints),links=joins.links;
   const held=handles.map(h=>({h,a:binding(meshes,h)}));
+  const anchorPoints=held.map(({a})=>materialAttachmentPoint(a).clone());
   const index=new Map(meshes.map((m,i)=>[m,i])),parent=meshes.map((_,i)=>i);
   const root=i=>parent[i]===i?i:(parent[i]=root(parent[i]));
   const join=(a,b)=>{if(index.has(a)&&index.has(b))parent[root(index.get(b))]=root(index.get(a));};
@@ -254,7 +255,15 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
       velocityErrorMps=Math.max(velocityErrorMps,v.clone().sub(m.prev[j]).distanceTo(history[i][j])/(m.stepSeconds??dt));
     }
     const components=balances(e);
+    const attachmentDisplacementM=held.reduce((max,{a},i)=>Math.max(max,materialAttachmentPoint(a).distanceTo(anchorPoints[i])),0);
+    const seamForces=links.map(({a,b,h})=>{
+      const gap=Math.max(0,materialAttachmentPoint(a).distanceTo(materialAttachmentPoint(b))-(h.slack??0));
+      return {forceN:Math.min(joins.stiffness(h,b)*gap,h.capacityN??Infinity),strengthN:h.strengthN??Infinity};
+    });
+    const failedSeams=seamForces.filter(r=>!Number.isFinite(r.forceN)||r.forceN>r.strengthN).length;
+    const maxSeamForceN=Math.max(0,...seamForces.map(r=>r.forceN));
     return {status:clear(q)&&components.every(r=>r.deltaJ<=r.toleranceJ)?'resolved':'unresolved',
+      staticAttachments:{checked:attachmentDisplacementM<=1e-8&&!failedSeams,attachmentDisplacementM,failedSeams,maxSeamForceN},
       physicalSeconds:0,iterations,displacementM,velocityErrorMps,beforeJ:totals(baseline),afterJ:totals(e),
       staticDeltaJ:totals(e)-totals(baseline),components,contact:q};
   }
@@ -422,6 +431,20 @@ export function refineCaptureMaterial({body,room,state}){
       report.reconstructed=sample();
     }
     const solveAt=performance.now();
+    // A shutter has no prescribed extra time. Select an independently
+    // accepted full material reconstruction before running any dynamics.
+    // It is not a fallback from a rejected simulated step. Actual attachment
+    // locations and seam strength must survive the zero-time correction.
+    const staticProof=report.reconstruction;
+    const staticExposure=staticProof?.status==='resolved'&&staticProof.staticAttachments.checked;
+    if(staticExposure){
+      report.after=sample();
+      const q=report.after.contact;
+      requireCapture(!q.body&&!q.self&&!q.between&&!q.violations&&!q.uncertain,'Unresolved static exposure contact');
+      Object.assign(report,{method:'zero-time-reconstruction',checked:true,maximumRefinementStepSeconds:dt,dt:0,
+        physicalSeconds:0,substeps:0,unresolvedJ:0,workBoundJ:0,spatialAttempts:staticProof.iterations,
+        normalForceSource:'retained-source-only',solveMs:performance.now()-solveAt});
+    }else{
     const physicalContact=kinematicSurfaceProjector(skin.world,constraints);
     const incomplete=new RangeError('Unresolved capture contact');
     let result,prior=Infinity;
@@ -450,7 +473,9 @@ export function refineCaptureMaterial({body,room,state}){
       }
     }
     Object.assign(report,{substeps:result.substeps,unresolvedJ:result.unresolvedJ,
+      method:'dynamic-refinement',checked:true,physicalSeconds:dt,
       workBoundJ:result.workBoundJ,spatialAttempts:report.attempts.length,solveMs:performance.now()-solveAt});
+    }
 
     // Present only after all components, including the quilt and workshop,
     // pass together. Keep the restored solver values and journal untouched.

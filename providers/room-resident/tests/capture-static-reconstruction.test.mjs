@@ -35,3 +35,12 @@ test('actual crossed geometry cannot be manufactured into a static success',()=>
  const report=reconstructCaptureClearance([m],skin,surfaceTriangles(skin),[support],[],[],m.stepSeconds,{...initial,body:1});
  assert.equal(report.status,'unresolved');assert.equal(JSON.stringify([m.p,m.prev]),before);
 });
+test('zero-time exposure cannot silently relocate a retained material grip',()=>{
+ const {m,skin,initial,support}=fixture();
+ const handle={id:m.id,binding:{f:[0],w:[1]},goal:m.p[0].clone(),stiffnessNPerM:1,capacityN:.1};
+ const report=reconstructCaptureClearance([m],skin,surfaceTriangles(skin),[support],[],[handle],m.stepSeconds,initial);
+ assert.equal(report.status,'resolved',JSON.stringify(report));
+ assert.equal(report.contact.violations,0);
+ assert.equal(report.staticAttachments.checked,false);
+ assert.ok(report.staticAttachments.attachmentDisplacementM>1e-8);
+});
