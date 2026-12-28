@@ -144,3 +144,18 @@ if(process.env.ROOM_CAPTURE_MEASURE==='1')test('measure native groom projection 
   }
   console.log('MEASURE',JSON.stringify({guide:samples}));
 });
+
+test('long feasible guide continues through independently improving audit checkpoints',()=>{
+  const ctx=fixture(),g=ctx.guide,n=18;
+  g.m=n;g.p=new Float64Array(n*3);g.prev=new Float64Array(n*3);
+  g.len=[0,...Array(n-1).fill(4)];g.radius=Array(n).fill(.12);
+  for(let i=0;i<n;i++){g.p[3*i]=3.6*i;g.p[3*i+1]=4;g.prev[3*i]=g.p[3*i]-.1;g.prev[3*i+1]=4;}
+  ctx.geometry.setAttribute('position',new BufferAttribute(new Float32Array(n*3),3));
+  ctx.articles=[];
+  const root=g.p.slice(0,3),result=refineCaptureContact(ctx);
+  assert.equal(result.status,'resolved',JSON.stringify(result));
+  assert.ok(result.metrics.passes>32,JSON.stringify(result));
+  assert.ok(result.metrics.lengthErrorM<=.00002&&result.metrics.gapM<=.00002);
+  assert.deepEqual(g.p.slice(0,3),root);
+  assert.ok(g.p.every((v,i)=>Math.abs(v-g.prev[i]-(i%3===0?.1:0))<1e-9));
+});
