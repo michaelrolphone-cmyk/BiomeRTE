@@ -877,7 +877,7 @@ export function garmentControls(kit,sim){
           const lining=looks.get(bottom)?.leg==='skirt'
             ?[lower[0],fitScales(fit,lowerKey,outfitIdentities(lowerKey)).bottom,lower[2]]:lower;
           if(textiles.pattern){
-            try{pattern.step({top:upper,bottom:lower},dt);}
+            try{pattern.step({top:upper,bottom:lower},dt,state.execution?.cutOrigin);}
             catch(error){
               pattern.reject(error);
               measured=null;feedback=null;transit.clear();

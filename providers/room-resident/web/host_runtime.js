@@ -1,6 +1,6 @@
 // Loopback only. A solve may publish several accepted material prefixes. No
 // control-plane request (including checkpoint replication) is awaited here.
-import {capturePhysical,restorePhysical} from './host_checkpoint.js';
+import {capturePhysical,restorePhysical,cutOrigin} from './host_checkpoint.js';
 
 export function executionRuntime(api,renderer,metrics){
   const gl=renderer.getContext(),debug=gl.getExtension('WEBGL_debug_renderer_info');
@@ -17,7 +17,8 @@ export function executionRuntime(api,renderer,metrics){
       // Bind this exact rig and topology before importing history. No warmup
       // measurement or presentation is published, even if binding fails.
       const packet=await (await api('/host/restore',{signal:AbortSignal.timeout(90000)})).json();
-      await body.updateAsync(s,s.clock);
+      const origin=cutOrigin(packet,s);
+      await body.updateAsync(origin?{...s,execution:{...s.execution,cutOrigin:origin}}:s,s.clock);
       await room.updateAsync(s,s.execution.simulationTime?{wall:s.clock}:s.clock,body.fabricBody,!!s.silk,()=>{});
       const receipt=await restorePhysical({room,body,state:s},packet);
       await send('restored',{receipt,device});

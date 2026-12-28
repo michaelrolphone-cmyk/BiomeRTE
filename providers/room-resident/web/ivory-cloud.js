@@ -218,9 +218,30 @@ export function physicalReadings(meshes){
       skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0};
   });
 }
+// The original tape measurements belong to the cut, even after the
+// resident changes posture. Rebind exact skin addresses to the same local
+// triangle topology without replacing the current skin used for contact.
+export function measurementBlock(surface,saved){
+  const n=surface.p.length;
+  const points=saved?.points??new Float64Array(3*n);
+  const addresses=saved?.addresses??new Uint32Array(n);
+  if(!(points instanceof Float64Array)||points.length!==3*n||
+     !(addresses instanceof Uint32Array)||addresses.length!==n||surface.global.size!==n)
+    throw RangeError('Measurement topology changed');
+  for(const [key,i] of surface.global){
+    if(saved){
+      if(addresses[i]!==key)throw RangeError('Measurement address changed');
+    }else{
+      addresses[i]=key;surface.p[i].toArray(points,3*i);
+    }
+  }
+  const measured=saved?{...surface,p:surface.p.map((_,i)=>new Vector3().fromArray(points,3*i))}:surface;
+  return {cut:{points,addresses},body:bodyMeasurements(surfaceTriangles(measured,{coreOnly:true}),0,
+    surfaceTriangles(measured,{armsOnly:true}))};
+}
 export function patternWear(sim){
   const contact=sim.contact15;
-  let built,prior,surface,signature,block,version=0;
+  let built,prior,surface,signature,block,cut,version=0;
   function clearHands(){
     if(contact.holds)for(const side of ['L','R'])contact.holds[side]=null;
     contact.hitCount=0;contact.reports={};
@@ -242,10 +263,12 @@ export function patternWear(sim){
     checkpoint(){
       // The contact acceleration structure is local. Its previous posed
       // samples, indexed by exact native skin address, are physical state.
-      return {signature,version,report:api.report,prior,positions:surface?.p,previous:surface?.prev};
+      return {signature,version,report:api.report,cut,prior,positions:surface?.p,previous:surface?.prev};
     },
     restoreCheckpoint(row){
-      if(!built||signature!==row.signature||!surface||surface.p.length!==row.positions?.length)
+      if(!built||signature!==row.signature||!surface||surface.p.length!==row.positions?.length||
+         !row.cut||!cut||!['addresses','points'].every(k=>row.cut[k]?.length===cut[k].length&&
+           cut[k].every((v,i)=>Object.is(v,row.cut[k][i]))))
         throw RangeError('Sewn garment binding changed');
       for(let i=0;i<surface.p.length;i++){
         surface.p[i].copy(row.positions[i]);surface.prev[i].copy(row.previous[i]);
@@ -274,7 +297,7 @@ export function patternWear(sim){
       }
       publish();return true;
     });},
-    step(axes,dt){
+    step(axes,dt,origin){
       const report=api.report={accepted:false,rejected:true,dt};
       const key=JSON.stringify(axes);
       if(key!==signature){release();signature=key;}
@@ -284,7 +307,7 @@ export function patternWear(sim){
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
-        block??=bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true}));
+        if(!block)({body:block,cut}=measurementBlock(surface,origin));
         built=cutOutfit(sim,surface,axes,block);
         api.measurements=built.measurements;
       }

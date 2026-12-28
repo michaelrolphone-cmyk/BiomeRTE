@@ -7,7 +7,7 @@ import {Sheet,saveDynamics,H,quant} from '../web/room_fabric.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,sweepStart} from '../web/textile_physics.js';
 import {exportContactOrder} from '../web/textile_contact.js';
-import {capturePhysical,restorePhysical} from '../web/host_checkpoint.js';
+import {capturePhysical,restorePhysical,cutOrigin} from '../web/host_checkpoint.js';
 
 function fixture(t){
  const context=new Proxy({},{get:()=>()=>({addColorStop(){}})});
@@ -185,11 +185,13 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
    await room.updateAsync(state,{wall},body.fabricBody,true,show);
    done(at,{accepted:room.quiltPhysics.materialClock?.acceptedSteps});
  }
- async function bind(name,wall,boundary){
+ async function bind(name,wall,boundary,checkpoint){
    const load=begin(name+'.rig');
    const s=structuredClone(boundary),scene=new Scene(),body=buildBody(scene);
    const {gltf,physics,kit}=await loadRig(bytes);
    done(load);
+   const cut=checkpoint&&cutOrigin(checkpoint,s);
+   if(cut)s.execution={...s.execution,cutOrigin:cut};
    const preview=begin(name+'.preview');
    await body.updateAsync(s,s.clock);
    done(preview);
@@ -204,6 +206,7 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
    // the wall time of the first solve (body_tactile.frameTime).
    const dress=begin(name+'.portraitAndFirstSolve');
    await body.loadPortrait(gltf,physics,portrait);
+   if(cut)delete s.execution.cutOrigin;
    done(dress);
    const build=begin(name+'.buildRoom');
    const ctx=new Proxy({},{get:()=>()=>({addColorStop(){}})});
@@ -246,7 +249,6 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
  }
  const a=await bind('source',0,state);
  await advance('beforeTransfer',a);
- const b=await bind('destination',90,a.state);
  const start=begin('capture');
  const packet=await capturePhysical(a),captureMs=done(start);
  const serialize=begin('serialize');
@@ -254,6 +256,7 @@ test('enrolled transfer continues the exact CPU boundary and one subsequent inte
  const checkpointBytes=Buffer.byteLength(serialized);
  const parse=begin('parse');
  const parsed=JSON.parse(serialized),parseMs=done(parse,{checkpointBytes});
+ const b=await bind('destination',90,a.state,parsed);
  const restore=begin('restore');
  const receipt=await restorePhysical(b,parsed),installMs=done(restore);
  const compare=begin('compareBoundary');
@@ -341,4 +344,22 @@ test('a cold hand with aliased history restores distinct live pad and prior pad 
   await restorePhysical(b,orig);
   assert.equal(dest.pinch,dest.prev);
   assert.equal(dest.probes[0].prev,dest.pinch);
+});
+
+import {measurementBlock} from '../web/ivory-cloud.js';
+test('an enrolled cut keeps its original tape when the destination pose differs',()=>{
+ const p=[];
+ for(const y of [0,2])for(const [x,z] of [[-.3,-.2],[.3,-.2],[.3,.2],[-.3,.2]])p.push(new Vector3(x,y,z));
+ const ix=[];
+ for(let i=0;i<4;i++){const j=(i+1)%4;ix.push(i,j,i+4,j,j+4,i+4);}
+ const surface={p,global:new Map(p.map((_,i)=>[i,i])),skinTopology:[{it:{k:'Body'},ix,off:0}]};
+ const a=measurementBlock(surface);
+ for(const q of p)q.x*=2;
+ const read=row=>row.body.section(1,'torso').circumference;
+ const b=measurementBlock(surface,structuredClone(a.cut));
+ assert.equal(read(a),read(b));
+ assert.notEqual(read(measurementBlock(surface)),read(b));
+ assert.equal(surface.p[0].x,-.6);
+ a.cut.addresses[0]=1;
+ assert.throws(()=>measurementBlock(surface,a.cut),/address changed/);
 });

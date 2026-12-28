@@ -115,7 +115,9 @@ function same(a,b){
 }
 function installMesh(m,row){
   const {values:v,order,inverse,outer}=row,s=constraints(m),n=m.p.length;
-  requireState(same(encode(topology(m)),encode(row.topology)),m.id+' material or topology');
+  const local=encode(topology(m)),saved=encode(row.topology);
+  if(!same(local,saved))
+    throw RangeError('Physical checkpoint mismatch: '+contactDifference(local,saved,m.id+'.topology'));
   for(const key of ['p','prev','worldStart']){
     if(key==='worldStart'&&!v[key])continue;
     requireState(v[key].length===n&&v[key].every(q=>q?.isVector3),m.id+' '+key);
@@ -157,6 +159,17 @@ function read({room,body,state,wall=performance.now()/1000}){
   requireState(state.textiles?textiles.shop?.epoch===state.textiles.epoch&&textiles.shop.seq>=state.textiles.seq:
     !textiles.shop,'workshop boundary');
   return {wall,quilt,textiles,body:body.checkpoint({mesh,native})};
+}
+// Read the immutable drafting reference before enrolling the destination.
+// Only the rig uses it. It must never appear on a viewer or model channel.
+export function cutOrigin(snapshot,state){
+  requireState(snapshot?.format===format&&same(snapshot.identity,identity(state)),'world boundary');
+  const raw=snapshot.payload.body.native?.garments?.textiles?.pattern?.cut;
+  if(raw===undefined)return;
+  const cut=decode(raw);
+  requireState(cut?.points instanceof Float64Array&&cut.addresses instanceof Uint32Array&&
+    cut.points.length===3*cut.addresses.length,'pattern basis');
+  return cut;
 }
 export async function capturePhysical(ctx){
   const data=read(ctx);
