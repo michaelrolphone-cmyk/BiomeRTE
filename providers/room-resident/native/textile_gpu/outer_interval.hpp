@@ -45,7 +45,7 @@ struct NativeOuter {
    if(!trialWork.n)trialWork.allocate(1);
    auto& potentialOwner=coupled?coupled->shared:w;
    if(potentialOwner.links.n&&!potentialOwner.linkPotentialValue.n)potentialOwner.linkPotentialValue.allocate(1);
-   OuterTrialWork total{};
+   GPU_PROFILE(OuterWork);OuterTrialWork total{};
 #ifdef __CUDACC__
    check(cudaMemsetAsync(trialWork.data,0,sizeof(OuterTrialWork),stream));
 #elif defined(BIOME_METAL)
@@ -174,7 +174,7 @@ struct NativeOuter {
    }
    return true;
  }
- OuterObservation contacts(U owner,double from,double to){
+ OuterObservation contacts(U owner,double from,double to){GPU_PROFILE(AcceptedReadback);
    OuterObservation out{};
    if(contactsCompact(owner,from,to,out)){
 #ifndef __CUDACC__

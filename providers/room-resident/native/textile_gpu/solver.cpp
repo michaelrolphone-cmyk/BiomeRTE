@@ -408,12 +408,38 @@ static void check(cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cuda
 static size_t usedBytes=0,budget=SIZE_MAX;
 #ifdef __CUDACC__
 static cudaStream_t stream;
-// Diagnostic only: localize asynchronous native failures at the actual launch.
+// Explicit diagnostic mode; never synchronize ordinary/profiled sweeps.
 static void traceLaunch(const char* kernel){
  if(!std::getenv("TEXTILE_GPU_TRACE"))return;
  auto e=cudaGetLastError();if(e==cudaSuccess)e=cudaStreamSynchronize(stream);
  if(e!=cudaSuccess)throw std::runtime_error(std::string(kernel)+": "+cudaGetErrorString(e));
 }
+
+// Optional owner-requested profiling. Event markers never synchronize a
+// sweep or change the physical decision; durations are read only at the
+// final accepted/rejected report boundary and must not be summed across
+// nested categories.
+enum class ProfilePhase:U {Setup,Prepare,Upload,Download,Copy,Predict,Descent,BVH,SelfPairs,CrossPairs,SkinBVH,SkinPairs,Capsules,Links,RigidFloor,Fine,History,Energy,OuterWork,AcceptedReadback,Count};
+struct PhaseSample {cudaEvent_t begin{},end{};U phase=0;size_t bytes=0;double hostMs=0;};
+static bool phaseProfile=false,phaseProfileFault=false;
+static std::vector<PhaseSample> phaseSamples;
+struct ProfileScope {
+ PhaseSample sample{};bool active=false;std::chrono::steady_clock::time_point host;
+ explicit ProfileScope(ProfilePhase p,size_t bytes=0){
+   if(!phaseProfile)return;sample.phase=U(p);sample.bytes=bytes;host=std::chrono::steady_clock::now();
+   if(cudaEventCreate(&sample.begin)!=cudaSuccess){phaseProfileFault=true;return;}
+   if(cudaEventCreate(&sample.end)!=cudaSuccess){cudaEventDestroy(sample.begin);phaseProfileFault=true;return;}
+   if(cudaEventRecord(sample.begin,stream)!=cudaSuccess){cudaEventDestroy(sample.begin);cudaEventDestroy(sample.end);phaseProfileFault=true;return;}
+   active=true;
+ }
+ ~ProfileScope(){
+   if(!active)return;sample.hostMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-host).count();
+   if(cudaEventRecord(sample.end,stream)==cudaSuccess){try{phaseSamples.push_back(sample);return;}catch(...){}}
+   cudaEventDestroy(sample.begin);cudaEventDestroy(sample.end);phaseProfileFault=true;
+ }
+};
+#define GPU_PROFILE(p) ProfileScope profileScope_##p(ProfilePhase::p)
+#define GPU_PROFILE_BYTES(p,n) ProfileScope profileScope_##p(ProfilePhase::p,n)
 
 struct BackgroundStream {
  BackgroundStream(){
@@ -422,6 +448,9 @@ struct BackgroundStream {
  }
  ~BackgroundStream(){cudaStreamDestroy(stream);}
 };
+#else
+#define GPU_PROFILE(p) (void)0
+#define GPU_PROFILE_BYTES(p,n) (void)0
 #endif
 struct Attachment {
  U index[8],first,second; double weight[8]; Vec goal;
@@ -657,25 +686,33 @@ __global__ void kVelocity(Scene s,Support* out){
 }
 // Avoid issuing the remaining 50 line trials once Armijo succeeds.
 // Every thread enters and leaves a grid barrier on the same decision.
+__device__ U measureDescent=0;
+__device__ unsigned long long descentCycles[5]{};
 __global__ void kDescent(Scene s){
  auto grid=cooperative_groups::this_grid();
  U rank=grid.thread_rank(),stride=grid.size();
  if(s.control->failure)return;
+ const bool profile=rank==0&&measureDescent;unsigned long long mark=profile?clock64():0;
  for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,true);
  for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,true);
  grid.sync();
  for(U i=rank;i<s.n;i+=stride)gather(s,i);
  grid.sync();
+ if(profile){auto now=clock64();descentCycles[0]+=now-mark;mark=now;}
  if(!blockIdx.x)startBlock(s);
  grid.sync();
+ if(profile){auto now=clock64();descentCycles[1]+=now-mark;mark=now;}
  while(s.control->active){
    for(U i=rank;i<s.n;i+=stride)propose(s,i);
    grid.sync();
+   if(profile){auto now=clock64();descentCycles[2]+=now-mark;mark=now;}
    for(U i=rank;i<s.f;i+=stride)evaluateFace(s,i,false);
    for(U i=rank;i<s.h;i+=stride)evaluateHinge(s,i,false);
    grid.sync();
+   if(profile){auto now=clock64();descentCycles[3]+=now-mark;mark=now;}
    if(!blockIdx.x)acceptBlock(s);
    grid.sync();
+   if(profile){auto now=clock64();descentCycles[4]+=now-mark;mark=now;}
  }
 }
 #endif
@@ -715,7 +752,7 @@ template<class T> struct Buffer {
  data=new T[n];
 #endif
  }
- void upload(const T* p){
+ void upload(const T* p){GPU_PROFILE_BYTES(Upload,n*sizeof(T));
 #ifdef BIOME_METAL
  metalRuntime().flush();
 #endif
@@ -728,7 +765,7 @@ template<class T> struct Buffer {
  }else if(n)std::copy(p,p+n,data);
 #endif
  }
- void download(T* p)const{
+ void download(T* p)const{GPU_PROFILE_BYTES(Download,n*sizeof(T));
 #ifdef BIOME_METAL
  metalRuntime().flush();
 #endif
@@ -741,7 +778,7 @@ template<class T> struct Buffer {
  }else if(n)std::copy(data,data+n,p);
 #endif
  }
- void copy(const Buffer&src){if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
+ void copy(const Buffer&src){GPU_PROFILE_BYTES(Copy,n*sizeof(T));if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
 #ifdef __CUDACC__
  if(n)check(cudaMemcpyAsync(data,src.data,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
 #elif defined(BIOME_METAL)
@@ -842,7 +879,7 @@ struct Worker {
    for(U i=0;i<capsules.n;i++)capsules.data[i]=capsuleInterval(outerCapsules.data[i],from,to);
 #endif
  }
- void solveCapsules(double dt){
+ void solveCapsules(double dt){GPU_PROFILE(Capsules);
    if(!capsuleProtocol||!capsules.n)return;
    CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt,outerAdmission?admittedCapsules.data:nullptr};
 #ifdef __CUDACC__
@@ -976,8 +1013,8 @@ Buffer<KinematicStats> skinStats;
      {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
      for(int d=int(maxDepth);d>=0;d--){{kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);traceLaunch("kContactBounds");}{kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);traceLaunch("kContactBounds");}}
    };
-   refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;
-   if(skinCapacity){auto w=skinWorkspace();{kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinCount");}{kSkinPrefix<<<1,1,0,stream>>>(w);traceLaunch("kSkinPrefix");}{kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinEmit");}{kSkinLayers<<<1,1,0,stream>>>(s,w);traceLaunch("kSkinLayers");}{kSkinApply<<<1,128,0,stream>>>(s,w);traceLaunch("kSkinApply");}}
+   {GPU_PROFILE(SkinBVH);refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;}
+   GPU_PROFILE(SkinPairs);if(skinCapacity){auto w=skinWorkspace();{kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinCount");}{kSkinPrefix<<<1,1,0,stream>>>(w);traceLaunch("kSkinPrefix");}{kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);traceLaunch("kSkinEmit");}{kSkinLayers<<<1,1,0,stream>>>(s,w);traceLaunch("kSkinLayers");}{kSkinApply<<<1,128,0,stream>>>(s,w);traceLaunch("kSkinApply");}}
    else {kSkin<<<1,1,0,stream>>>(s);traceLaunch("kSkin");}
 #elif defined(BIOME_METAL)
    metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;if(skinCapacity)metalRuntime().skinLayers(s,skinWorkspace());else metalRuntime().skin(s);
@@ -1114,7 +1151,7 @@ Buffer<KinematicStats> skinStats;
    require(h.materials<=budget/sizeof(double)/init.n,"Rigid reaction admission exceeded");
    if(reactions.n!=size_t(h.materials)*init.n)reactions.allocate(size_t(h.materials)*init.n);
  }
- void prepareConstraints(Header h){
+ void prepareConstraints(Header h){GPU_PROFILE(Prepare);
    require(contactReady&&ready&&!pending&&h.f<=3&&h.h<=1,"Invalid support protocol");
    prepareLinks(h);
    trackEnvelope=bool(h.f&2);if(trackEnvelope&&!sweptEnvelope.n)sweptEnvelope.allocate(1);
@@ -1193,7 +1230,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    return linkPotentialValue.data;
  }
- void emitConstraints(){
+ void emitConstraints(){GPU_PROFILE(AcceptedReadback);
    std::vector<Attachment> a(links.n);links.download(a.data());
    std::vector<Support> b(init.n);support.download(b.data());
    std::vector<double> out;out.reserve(links.n+init.n+2);
@@ -1311,7 +1348,7 @@ Buffer<KinematicStats> skinStats;
    deferredFlags=0;deferredTri.clear();deferredEdge.clear();deferredTriLeaves.release();deferredEdgeLeaves.release();deferredMetadata.release();
    return true;
  }
- void refitContact(double dt){
+ void refitContact(double dt){GPU_PROFILE(BVH);
    ContactScene c=contactScene(dt);
 #ifdef __CUDACC__
    {kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);traceLaunch("kContactPoints");}
@@ -1328,7 +1365,7 @@ Buffer<KinematicStats> skinStats;
  void solveContact(double dt,bool refit=true){
    if(!contactReady)return;
    if(refit)refitContact(dt);if(deferredFlags)return;
-   ContactScene c=contactScene(dt);
+   GPU_PROFILE(SelfPairs);ContactScene c=contactScene(dt);
    ContactWorkspace w{U(queryCounts.n),capacity,queryCounts.data,queryOffsets.data,contactPairs.data,contactRows.data,lastLevel.data,levelOffsets.data,levelOrder.data,levelCursor.data,contactPlan.data};
 #ifdef __CUDACC__
    if(capacity&&cooperativeBlocks>0){
@@ -1371,7 +1408,7 @@ Buffer<KinematicStats> skinStats;
 #endif
  init.n,init.f,row.vertexFace,row.edgeEdge,row.uncertain,row.normalImpulseNs,row.maxCorrectionM,ms,ms};
  }
- void setup(Header h){
+ void setup(Header h){GPU_PROFILE(Setup);
    require(!ready&&h.n&&h.f&&h.materials&&h.incidents,"Invalid initial topology");
    require(h.passes<=1,"Unsupported native shell family");legacy=h.passes==1;
    init=h;prior=h.previousDt;require(prior>0&&isFinite(prior),"Invalid previous interval");
@@ -1394,7 +1431,7 @@ Buffer<KinematicStats> skinStats;
    }ready=true;
  }
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
- Scene beginInterval(Header h){
+ Scene beginInterval(Header h){GPU_PROFILE(Predict);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
    p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();metalDescents=0;
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
@@ -1493,7 +1530,7 @@ Buffer<KinematicStats> skinStats;
    *sweptEnvelope.data=b;
 #endif
  }
- void descend(Scene s,U pass){
+ void descend(Scene s,U pass){GPU_PROFILE(Descent);
 #ifdef BIOME_METAL
    if(!legacy){metalRuntime().descend(s);metalDescents++;return;}
 #endif
@@ -1531,7 +1568,7 @@ Buffer<KinematicStats> skinStats;
    while(s.control->active){for(U i=0;i<s.n;i++)propose(s,i);for(U i=0;i<s.f;i++)evaluateFace(s,i,false);for(U i=0;i<s.h;i++)evaluateHinge(s,i,false);acceptLine(s);}
 #endif
  }
- void projectAttachments(Scene s){
+ void projectAttachments(Scene s){GPU_PROFILE(Links);
 #ifdef __CUDACC__
    if(links.n){kLinks<<<1,1,0,stream>>>(s,links.data,U(links.n),sampleTable());traceLaunch("kLinks");}
 #elif defined(BIOME_METAL)
@@ -1544,9 +1581,10 @@ Buffer<KinematicStats> skinStats;
    if(capsuleProtocol)solveCapsules(h.dt);
    RigidScene rigid{rigidNodes.data,rigidRoots.data,rigidPlanes.data,rigidCells.data,U(rigidRoots.n)};
 #ifdef __CUDACC__
+   {GPU_PROFILE(RigidFloor);
    if(rigidProtocol){if(rigid.count){kRigidNodes<<<(s.n+127)/128,128,0,stream>>>(s,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);traceLaunch("kRigidNodes");}}
    else if(boxes.n){kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);traceLaunch("kBoxes");}
-   {kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);traceLaunch("kSupport");}
+   {kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);traceLaunch("kSupport");}}
 #elif defined(BIOME_METAL)
    if(rigidProtocol){
      if(metalRigidReady)metalRuntime().rigid(s,rigid,metalRigidFrames.data,metalRigidDepth,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);
@@ -1573,9 +1611,10 @@ Buffer<KinematicStats> skinStats;
  }
  void finishInterval(Scene s,bool integrated){
 #ifdef __CUDACC__
-   if(integrated)fine.evolve(s);
-   if(integrated){kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);traceLaunch("kVelocity");}
-   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);{kFinal<<<1,128,0,stream>>>(s);traceLaunch("kFinal");}
+   {GPU_PROFILE(Fine);if(integrated)fine.evolve(s);}
+   {GPU_PROFILE(History);if(integrated){kVelocity<<<(s.n+127)/128,128,0,stream>>>(s,support.data);traceLaunch("kVelocity");}
+   LAUNCH(kHistory,s.f);LAUNCH(kFinalHinges,s.h);}
+   {GPU_PROFILE(Energy);{kFinal<<<1,128,0,stream>>>(s);traceLaunch("kFinal");}}
 #undef LAUNCH
 #else
    if(integrated)fine.evolve(s);
@@ -1699,11 +1738,28 @@ Buffer<KinematicStats> skinStats;
    acceptedP.upload(x.data());acceptedPrev.upload(v.data());acceptedQ.upload(z.data());prior=h.previousDt;
  }
  double priorCandidate=0;
- void candidate(const Reply&r){std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
+ void candidate(const Reply&r){GPU_PROFILE(AcceptedReadback);std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
  void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;fine.commit();pending=false;}
 };
 #include "coupled_worker.hpp"
 #include "outer_interval.hpp"
+#ifdef __CUDACC__
+static void emitPhaseProfile(){
+ require(phaseProfile,"CUDA profiling was not requested");
+ check(cudaStreamSynchronize(stream));
+ constexpr U count=U(ProfilePhase::Count);std::array<U,count> calls{};std::array<uint64_t,count> bytes{};std::array<double,count> device{},host{};
+ for(auto& x:phaseSamples){
+   float ms=0;if(cudaEventElapsedTime(&ms,x.begin,x.end)!=cudaSuccess)phaseProfileFault=true;
+   else{calls[x.phase]++;bytes[x.phase]+=x.bytes;device[x.phase]+=ms;host[x.phase]+=x.hostMs;}
+   cudaEventDestroy(x.begin);cudaEventDestroy(x.end);
+ }
+ phaseSamples.clear();unsigned long long ticks[5]{};
+ check(cudaMemcpyFromSymbol(ticks,descentCycles,sizeof(ticks)));
+ U header[]{0x31505243u,count,U(phaseProfileFault),5};emit(header,4);
+ for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
+ emit(ticks,5);fflush(stdout);
+}
+#endif
 struct PhysicalContext {
  std::unique_ptr<Worker> owner=std::make_unique<Worker>();
  std::unique_ptr<CoupledWorker> coupled;
@@ -1718,10 +1774,15 @@ int main(){
   }
 #ifdef __CUDACC__
   BackgroundStream background;
+  phaseProfile=std::getenv("TEXTILE_GPU_PROFILE")!=nullptr;
+  if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));}
 #endif
   std::unordered_map<U,std::unique_ptr<PhysicalContext>> contexts;U selected=0;contexts[0]=std::make_unique<PhysicalContext>();Header h{};
   while(fread(&h,sizeof(h),1,stdin)==1){
     require(h.magic==MAGIC,"Invalid protocol");
+#ifdef __CUDACC__
+    if(h.op==289){emitPhaseProfile();continue;}
+#endif
     if(h.op==279){
       require(!contexts.at(selected)->pending(),"Pending physical context must resolve before selection");
       selected=h.n;if(!contexts.count(selected))contexts[selected]=std::make_unique<PhysicalContext>();continue;

@@ -71,6 +71,8 @@ def run(cfg):
     root = Path(__file__).resolve().parents[1]
     fixture, size, case, args = fixture_args(cfg)
     profile=cfg.get("profile",False)
+    trace=cfg.get("trace",False)
+    need(type(trace) is bool and not (trace and profile),"Diagnostic launch synchronization and profiling cannot be combined")
     need(type(profile) is bool and (not profile or fixture=="enrolled-packet"),"Profiling is only a fixed actual enrolled case")
     name = "benchmarks/device-" + fixture + ".mjs"
     entry = root / name
@@ -102,7 +104,7 @@ def run(cfg):
     receipt = marker / ("portable-" + key + ".json")
     child = CudaChild(dict(gpu_uuid=cfg["uuid"], sha256=cfg["sha256"],
                            host_reserve_bytes=cfg["host_bytes"], buffer_bytes=cfg["buffer_bytes"],
-                           protocol=SOLVER_PROTOCOL,profile=profile), marker, cfg["operation"])
+                           protocol=SOLVER_PROTOCOL,profile=profile,trace=trace), marker, cfg["operation"])
     proc = row = None
     peak = dict(util=0, vram=0, node_rss=0, cuda_rss=0, cuda_vm=0, samples=0)
     def live():

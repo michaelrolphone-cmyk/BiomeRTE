@@ -324,6 +324,7 @@ function view(q){
 // The fixed guard can invoke the actual same worker protocol in-process
 // for a neutral native qualification. The operational CLI uses precisely
 // this dispatcher; no alternative numerical path or caller code.
+export function numericalProfile(){return accelerator?.profile?.()??null;}
 export function dispatchSessionFrame(q){
  let r;
   if(batchPending&&q.kind!=='batchCommit')fail('Unaccepted batch');

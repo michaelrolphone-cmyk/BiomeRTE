@@ -144,7 +144,7 @@ struct CoupledWorker {
        if(i==j){pieces[i]->solveContact(h.dt,false);continue;}
        if(pieces[i]->deferredFlags||pieces[j]->deferredFlags)continue;
        size_t k=size_t(i)*count+j;
-       CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
+       GPU_PROFILE(CrossPairs);CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
          seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2)};
@@ -217,7 +217,7 @@ struct CoupledWorker {
      for(U i=0;i<count;i++)for(U j=0;j<count;j++){
        if((i<left)==(j<left))continue;
        size_t k=size_t(i)*count+j;
-       CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
+       GPU_PROFILE(CrossPairs);CrossContact c{pieces[i]->contactScene(h.dt),pieces[j]->contactScene(h.dt),
          seamRows.n?seamRows.data+seamOffsets[k]:nullptr,seamOffsets[k+1]-seamOffsets[k],
          ranks.data+size_t(j)*n+offsets[i],ranks.data+size_t(i)*n+offsets[j],clock.data,
          touched.data+k,bool(positive[k]),bool(sharedChart[k]&1),bool(sharedChart[k]&2),true};
