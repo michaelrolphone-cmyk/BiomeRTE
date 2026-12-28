@@ -72,6 +72,87 @@ def configuration(root, catalog, candidate):
                 pids=release['pids'], checkpoint_frames=release['checkpoint_frames'], timeout=timeout)
 
 
+def _stage_ready(config, raw):
+    """Read-only target probe. No code is loaded from the installation."""
+    guard.check(hashlib.sha256(raw).hexdigest() == config['bundle'], 'Manifest changed')
+    manifest = json.loads(raw)
+    spec = guard.cuda_release(manifest, config['memory_bytes'], config['lease'])
+    guard.check(spec and spec.get('protocol') == guard.SOLVER_PROTOCOL
+                and spec['sha256'] == config['binary'] and guard.gpu_idle(spec),
+                'No idle qualified CUDA device')
+    folder = guard.ROOT/'textile'/config['bundle']
+    files = [(folder/'manifest.json', config['bundle']), (guard.NODE, config['node']),
+             (guard.ROOT/'gpu'/config['binary'], config['binary'])]
+    files.extend((folder/name, digest) for name, digest in manifest['files'].items())
+    missing = False
+    for path, digest in files:
+        guard.check(path == path.resolve() and path.is_relative_to(guard.ROOT),
+                    'Unsafe solver installation path')
+        if not path.exists():
+            missing = True
+            continue
+        guard.check(path.is_file() and not path.stat().st_mode & 0o022 and guard.sha(path) == digest,
+                    'Existing solver installation differs')
+    return not missing
+
+
+def _installed(settings, host, config, raw):
+    # The qualification can bind the primary's Linux PID, boot and counters.
+    # Reuse the shipped guard on that machine, never the Mac's /proc.
+    import inspect
+    import shlex
+    import vast_compute as vast
+    prefix = 'import sys, types, json, hashlib, os\nos.nice(19)\n'
+    check(hashlib.sha256(raw).hexdigest() == config['bundle'], 'Solver manifest changed')
+    files = json.loads(raw)['files']
+    for name in ('rental_cpu_sandbox', 'textile_session_guard'):
+        payload = (ROOT/(name+'.py')).read_bytes()
+        check(hashlib.sha256(payload).hexdigest() == files[name+'.py'], 'Solver guard changed')
+        source = payload.decode()
+        prefix += ('guard=types.ModuleType('+repr(name)+')\nsys.modules[guard.__name__]=guard\n'
+                   'exec('+repr(source)+',guard.__dict__)\n')
+    code = (prefix + inspect.getsource(_stage_ready)
+            + 'config = json.loads(sys.stdin.buffer.readline())\n'
+              'print(json.dumps(_stage_ready(config,sys.stdin.buffer.read())))')
+    output = vast.run_ssh(vast.ssh_args(host.instance, settings), 'python3 -I -B -c '+shlex.quote(code),
+                          data=json.dumps(config).encode()+b'\n'+raw, timeout=30)
+    ready = json.loads(output)
+    check(type(ready) is bool, 'Invalid solver installation probe')
+    return ready
+
+
+def prepare(settings, root, catalog, candidate, *, margin=90):
+    """Preflight only the winning measured lease while the Mac still owns Room."""
+    import execution_placement as placement
+    from textile_session_placement import Placement
+    host = candidate.host
+    config = configuration(root, catalog, candidate)
+    raw = (Path(catalog)/'manifest.json').read_bytes()
+
+    def active():
+        check(config['deadline'] > time.time()+margin and placement._eligible(settings, host),
+              'CUDA lease no longer available for handoff')
+
+    active()
+    if not _installed(settings, host, config, raw):
+        active()
+        installer = Placement(settings, ROOT, catalog, memory_bytes=config['memory_bytes'],
+                              pids=config['pids'], timeout=config['timeout'])
+        check(installer.exact and installer.bundle == config['bundle'], 'Solver catalog changed')
+        # Existing release installer checks the current lease, CPU pressure,
+        # memory, installer hashes, Node and code archives. Its prepared set
+        # certifies CPU staging only, as the GPU install is optional there.
+        installer._stage(host)
+        active()
+        check(host.key in installer.prepared and _installed(settings, host, config, raw),
+              'CUDA installation did not complete')
+        check(any(item.key == candidate.key for item in placement.available(settings, **candidate.demand)),
+              'Room capacity changed during solver staging')
+    active()
+    check(configuration(root, catalog, candidate) == config, 'Solver changed during staging')
+    return candidate
+
+
 def admitted(config):
     """Recheck the actual lease, driver, binary and measured primary binding."""
     check(sys.platform == 'linux' and config['lease'] == os.getenv('ROOM_EXECUTION_LEASE')

@@ -109,6 +109,8 @@ def main():
         origin = physical_seed(view,source,Path(tmp))
         a.seed(origin,clock=host.unpack(origin)['state']['clock'])
         d = Director(a,source,model=model,settings=settings,files=files,root=root)
+        from execution_cuda import prepare
+        prepare(settings,root,catalog,candidates[0])
         qualify(d,candidates[0],opts.timeout,catalog=catalog)
 
 

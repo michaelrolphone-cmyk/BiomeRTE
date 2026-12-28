@@ -59,6 +59,9 @@ def scenarios(view):
 
 def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
            *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None,physical_catalog=None):
+    if candidate and physical_catalog:
+        from execution_cuda import prepare
+        prepare(settings,root,physical_catalog,candidate)
     start = time.perf_counter()
     result = dict(architecture=arm,scene_sha256=host.digest(origin),source_sha256=source)
     with tempfile.TemporaryDirectory() as tmp, ExecutionAuthority(Path(tmp)/'mac.db') as a:
@@ -71,7 +74,7 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
                 channel.submit('qualification',dict(decision=decision,actor='resident'),'qualification',1)
             result.update(record(channel.url,channel.config['key'],channel.epoch,seconds,
                           flow=submit if decision else None,endpoint=channel.endpoint,primary=primary,
-                          present=present,first_timeout=max(45,seconds)))
+                          present=present,first_timeout=max(150 if model else 45,seconds)))
             status = channel.call('status')
             result.update(solver=status.get('solver'),batch=status['batch'],transfers=channel.transfers,renderer=status['device'],
                           last_metrics=status['metrics'],last_sequence=status['sequence'],

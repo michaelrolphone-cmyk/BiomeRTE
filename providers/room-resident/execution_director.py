@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from execution_authority import ExecutionAuthority, Fenced
 import execution_host as host
+import execution_checkpoint
 import execution_placement as placement
 
 ROOT = Path(__file__).resolve().parent
@@ -82,10 +83,14 @@ class Channel:
 
     def replicate(self):
         t = time.perf_counter()
-        data = self.call('checkpoint',raw=True,timeout=60)
-        wire = host.elapsed_ms(t)
-        row = host.unpack(data)
         previous = self.authority.status()
+        packet = self.call('checkpoint',raw=True,timeout=60,
+                           headers={'X-Room-Base':previous['sha256']})
+        wire = host.elapsed_ms(t)
+        delta = packet.startswith(execution_checkpoint.MAGIC)
+        base = self.authority.restore(self.host_id,self.epoch)['snapshot'] if delta else None
+        data = execution_checkpoint.restore(packet,base,host.LIMIT)
+        row = host.unpack(data)
         if not self.current() or row['source'] != self.config['source']:
             raise Fenced('owner or code changed during checkpoint')
         if row['sequence'] <= previous['sequence']:
@@ -100,7 +105,7 @@ class Channel:
             outcomes[k] = receipt
         sha = self.authority.checkpoint(self.host_id,self.epoch,row['sequence'],row['state']['clock'],
                       data,outcomes=outcomes,effects=row.get('effects'),parent_sha256=previous['sha256'])
-        self.transfers.append(dict(sequence=row['sequence'],bytes=len(data),wireMs=wire,
+        self.transfers.append(dict(sequence=row['sequence'],bytes=len(packet),fullBytes=len(data),delta=delta,wireMs=wire,
                                    totalMs=host.elapsed_ms(t),sha256=sha))
         callback = self.on_commit
         if callback:
@@ -124,6 +129,9 @@ class Channel:
             callback = self.on_status
             if callback:
                 callback(status)
+            if self.endpoint and not self.hardware_bound:
+                # A start-up GPU probe must never advance the Mac journal.
+                return status
             if status['sequence']>self.authority.status()['sequence']:
                 self.replicate()
             if status['lastEvent']>self.after:

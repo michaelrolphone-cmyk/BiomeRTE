@@ -1094,6 +1094,16 @@ class Handler(BaseHTTPRequestHandler):
                     return (getattr(service,'execution_gateway',None) is gateway
                             and hmac.compare_digest(auth.encode(),('Bearer '+service.keys['owner']).encode()))
                 return gateway.forward(self,controls,authorized)
+            if role=='owner' and verb=='POST' and p=='/api/pause':
+                paused=self.data().get('paused')
+                if type(paused)!=bool or not hasattr(service,'execution'):
+                    raise ValueError('boolean and active execution service required')
+                with service.world.lock:
+                    receipt=service.execution.pause(paused)
+                    if not paused:
+                        service.owner_touch.clear()
+                        service.owner_raw_touch.cancel()
+                return self.reply(202,receipt)
             if (p.startswith('/model/') or p=='/api/camera.jpg'
                     or verb=='POST' and p in ('/api/style','/api/textiles','/api/fabric','/api/pause',
                                                '/api/view-capture','/api/physics-device')):
@@ -1846,7 +1856,8 @@ def main():
         thread.start()
         return thread
     run(server.serve_forever)
-    timer=run(app.execution.run) if args.execution_host else run(app.clock)
+    timer=run(app.clock)
+    placement_worker=run(app.execution.run) if args.execution_host else None
     sleep_worker=run(resident_sleep.run,app)
     app.sensing=app.silk and not args.no_render
     def standby():
@@ -1864,7 +1875,7 @@ def main():
     shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
-            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker)):raise RuntimeError('worker stopped')
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker,placement_worker)):raise RuntimeError('worker stopped')
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()
@@ -1877,6 +1888,7 @@ def main():
         server.server_close()
         if args.execution_host:
             timer.join()
+            placement_worker.join()
             app.execution.authority.close()
             if app.execution.failure:
                 raise RuntimeError(app.execution.failure)

@@ -395,7 +395,7 @@ def _current(service, stamp):
     w = service.world
     g = _goal(w)
     return (not service.stop.is_set() and not resident_sleep.asleep(w) and not w.s["paused"] and not w.s.get("activity")
-            and g.get("state") == "active"
+            and not w.s.get("executionPending") and g.get("state") == "active"
             and stamp == (service.epoch, g["id"], g["revision"], w.s["roomRevision"]))
 
 

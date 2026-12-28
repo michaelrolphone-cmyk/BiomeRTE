@@ -25,6 +25,7 @@ import time
 from urllib.parse import urlsplit
 
 import server
+import execution_checkpoint
 import execution_observations
 import sensenova_manual
 import view_capture
@@ -206,6 +207,8 @@ class Room(server.Resident):
             self.previous = bundle.get('sample')
             self.material = (s.get('quiltSurface') or {}).get('materialClock') or {}
             self.latest = blob
+            self.transfer_slot = (blob, ())
+            self.sent_index = None
             self.ready = self.restore_packet is None
             self.prepared = True
             self.last_render = time.time()
@@ -245,7 +248,10 @@ class Room(server.Resident):
 
     def apply(self, now):
         w = self.world
-        if not self.commands or w.s.get('activity'):
+        if not self.commands:
+            return
+        pausing = self.commands[0]['payload'].get('kind') == 'pause'
+        if w.s.get('activity') and not (pausing or w.s['paused']):
             return
         row = self.commands.popleft()
         self.last_applied = row['order']
@@ -254,7 +260,13 @@ class Room(server.Resident):
         try:
             if payload.get('revision',w.s['roomRevision']) != w.s['roomRevision']:
                 raise ValueError('old room revision')
-            if payload.get('kind') == 'fit':
+            if pausing:
+                if row.get('source') != 'pause' or type(payload.get('paused')) is not bool:
+                    raise ValueError('owner pause command required')
+                w.pause(payload['paused'],now)
+            elif w.s.get('activity'):
+                raise ValueError('paused physical action still active')
+            elif payload.get('kind') == 'fit':
                 spec = payload['command']
                 if (row.get('source')!='owner' or spec.get('action') not in
                         ('fit_anchor','fit_scale','fit_default','outfit_pattern')):
@@ -283,7 +295,7 @@ class Room(server.Resident):
                     w.begin(d,now,manual_room_command=manual['id'])
                 else:
                     w.begin(d, now, resident=payload.get('actor') == 'resident')
-            receipt.update(status='admitted', actionId=(w.s.get('activity') or {}).get('id'))
+            receipt.update(status='admitted', actionId=None if pausing else (w.s.get('activity') or {}).get('id'))
             if receipt['actionId']:
                 self.active_input = row['id']
         except (ValueError, KeyError, TypeError) as e:
@@ -401,20 +413,24 @@ class Room(server.Resident):
                 self.busy = False
                 return
         try:
-            import io
-            buffer = io.BytesIO()
-            with gzip.GzipFile(fileobj=buffer,mode='wb',compresslevel=1,mtime=0) as output:
-                output.write(frozen[:-1])
-                output.write(b',"physical":')
-                output.write(json.dumps(phys,allow_nan=False,separators=(',',':')).encode())
-                output.write(b'}')
-                if output.tell()>LIMIT:
-                    raise ValueError('oversize checkpoint')
-            blob = buffer.getvalue()
+            parts = (frozen[:-1],b',"physical":',
+                     json.dumps(phys,allow_nan=False,separators=(',',':')).encode(),b'}')
+            if self.mode=='remote':
+                blob,blocks = execution_checkpoint.encode(parts,LIMIT)
+            else:
+                import io
+                buffer = io.BytesIO()
+                with gzip.GzipFile(fileobj=buffer,mode='wb',compresslevel=1,mtime=0) as output:
+                    for part in parts:
+                        output.write(part)
+                    if output.tell()>LIMIT:
+                        raise ValueError('oversize checkpoint')
+                blob,blocks = buffer.getvalue(),()
             with w.lock:
                 if not self.active() or self.step_id != snapshot['sequence'] or self.error:
                     raise ValueError('retired while saving physical history')
                 self.latest = blob
+                self.transfer_slot = blob,blocks
                 self.metrics['checkpointMs'] = elapsed_ms(start)
                 self.metrics['checkpointBytes'] = len(blob)
                 self.sequence = self.step_id
@@ -591,6 +607,9 @@ class Handler(server.Handler):
             return self.reply(202)
         if path == '/host/checkpoint' and verb == 'GET':
             data = r.latest
+            if r.mode=='remote':
+                data,r.sent_index = execution_checkpoint.transfer(
+                    r.transfer_slot,r.sent_index,self.headers.get('X-Room-Base'))
             return self.reply(200,data,'application/octet-stream')
         if path == '/host/ack' and verb == 'POST':
             ack = self.data()

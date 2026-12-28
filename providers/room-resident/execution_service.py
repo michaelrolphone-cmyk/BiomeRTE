@@ -50,7 +50,7 @@ class Supervisor:
         self.last = None
 
     def choose(self):
-        from execution_cuda import configuration
+        from execution_cuda import configuration, prepare
         self.errors = []
         try:
             results = json.loads(self.trials.read_bytes())
@@ -65,7 +65,10 @@ class Supervisor:
                 if measured:
                     configuration(self.director.root,self.catalog,target)
                     candidates.append((target,placement.Trial(**measured)))
-            return placement.choose(local,candidates,horizon_s=results['horizon_s'])
+            winner = placement.choose(local,candidates,horizon_s=results['horizon_s'])
+            # Keep the CPU clock running during cache verification/staging.
+            return prepare(self.director.settings,self.director.root,self.catalog,
+                           winner,margin=self.margin) if winner else None
         except FAILURES as exc:
             self.errors.append('No current qualified placement: '+type(exc).__name__)
             return None
@@ -151,9 +154,13 @@ class Service:
             if not self.channel or self.channel.epoch!=cur['epoch'] or cur['sequence']!=packet['sequence']:
                 return
             state = packet['state']
+            if not w.s.get('activity'):
+                w.s['time'] = state['time']
             for key in PHYSICAL:
                 if key in state:
                     w.s[key] = state[key]
+                else:
+                    w.s.pop(key,None)
             host.restore_controls(w,packet.get('controls'))
             self.observed = dict(sequence=packet['sequence'],clock=state['clock'],
                                  action=(state.get('activity') or {}).get('action'),
@@ -208,19 +215,29 @@ class Service:
             record = sensenova_manual.read(w,manual)
             pending['manualRoomCommand'] = manual
             delivery = dict(manual=dict(id=manual,selected=record['selected']))
-        if origin:
-            import resident_nova
-            resident_nova.started(w,pending,origin,now)
-        w.s['executionPending'] = pending
         try:
             channel.submit(key,dict(decision=decision,actor='resident' if resident else 'owner',
                                     revision=w.s['roomRevision'],**delivery),'manual' if manual else None,
                            time.time_ns() if manual else None)
         except Fenced as exc:
-            w.s.pop('executionPending',None)
             raise ValueError('Host changed before admission') from exc
+        w.s['executionPending'] = pending
+        if origin:
+            import resident_nova
+            resident_nova.started(w,pending,origin,now)
         w.persist()
         return key
+
+    def pause(self,paused):
+        ch = self.gateway.active()
+        if type(paused) is not bool or not ch:
+            raise ValueError('Missing pause state or physical owner')
+        key = uuid.uuid4().hex
+        try:
+            ch.submit(key,dict(kind='pause',paused=paused),'pause',time.time_ns())
+        except Fenced as exc:
+            raise ValueError('Host changed before admission') from exc
+        return dict(id=key,epoch=ch.epoch)
 
     def request(self, body=None):
         if body is None:

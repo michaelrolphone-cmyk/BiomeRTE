@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,79 @@ class CUDAIntegration(unittest.TestCase):
             self.addCleanup(op.stop)
         self.config = adapter.configuration(self.room, self.catalog, self.candidate)
         self.line = json.dumps(dict(colocated_physical=self.config)).encode()
+
+    def test_prestage_only_verified_winner_reuses_existing_pinned_installer(self):
+        # Run the real release stage and remote probe in isolated processes,
+        # substituting the temporary installation root and hardware evidence.
+        import execution_placement as placement
+        import textile_session_placement as sessions
+        self.candidate.host.instance = {}
+        self.candidate.key = 'measured-device'
+        self.candidate.host.key = 'winning-lease'
+        self.spec['qualification'] = {k:self.spec[k] for k in ('sha256','kernel','protocol')}
+        raw = json.dumps(self.manifest).encode()
+        target = self.catalog.with_name(sha(raw))
+        self.catalog.rename(target)
+        (target/'manifest.json').write_bytes(raw)
+        pins = {'installer_sha256':'textile_session_install.py',
+                'cuda_installer_sha256':'textile_device_install.py'}
+        release = json.loads((target/'release.json').read_bytes())
+        release.update(bundle=sha(raw), **{key:sha((adapter.ROOT/path).read_bytes())
+                                         for key,path in pins.items()})
+        (target/'release.json').write_text(json.dumps(release))
+        (target/'gpu').mkdir()
+        shutil.move(self.helper, target/'gpu'/self.helper.name)
+        uploads=[]
+        def ssh(argv, command, *, data, timeout):
+            args = shlex.split(command)
+            source = args.index('-c')+1
+            args[source] = args[source].replace('/workspace/biome-rental-cpu-runtime', str(self.install))
+            if 'def _stage_ready' in args[source]:
+                self.assertNotIn('winning-lease', command)
+                args[source] = args[source].replace('def _stage_ready',
+                    'guard.cuda_release=lambda m,*a:m["cuda"]\nguard.gpu_idle=lambda s:True\ndef _stage_ready')
+            elif data:
+                uploads.append(data)
+            return subprocess.check_output(args, input=data, timeout=timeout)
+        with patch.object(placement,'_eligible',return_value=True), \
+             patch.object(placement,'available',return_value=[self.candidate]) as measured, \
+             patch.object(sessions.cpu,'current',return_value=True), \
+             patch.object(sessions.cpu,'measure',return_value=dict(pressure=False,cpu=2,memory=8<<30)), \
+             patch.object(sessions.vast,'ssh_args',return_value=[]), \
+             patch.object(sessions.vast,'run_ssh',side_effect=ssh):
+            for _ in range(2):
+                self.assertIs(adapter.prepare({}, self.room, target, self.candidate, margin=1),
+                              self.candidate)
+            self.assertEqual(self.helper.read_bytes(), b'helper')
+            self.assertEqual(uploads, [b'helper'])
+            measured.assert_called_once()
+            self.helper.unlink()
+            (target/'gpu'/self.helper.name).unlink()
+            # CPU staging still succeeds on absence of the optional GPU. The
+            # whole host must stay local, with no drain signalled to its caller.
+            with self.assertRaisesRegex(ValueError, 'installation did not complete'):
+                adapter.prepare({}, self.room, target, self.candidate, margin=1)
+
+    def test_prestage_expired_or_sleeping_lease_does_not_contact_target(self):
+        with patch.object(adapter, '_installed') as probe, \
+             patch('execution_placement._eligible',return_value=False):
+            for margin in [1, 90]:
+                with self.assertRaisesRegex(ValueError, 'no longer available'):
+                    adapter.prepare({}, self.room, self.catalog, self.candidate, margin=margin)
+            probe.assert_not_called()
+
+    def test_prestage_rejects_changed_artifact_or_busy_primary(self):
+        raw = (self.catalog/'manifest.json').read_bytes()
+        with patch.object(adapter.guard,'ROOT',self.install), \
+             patch.object(adapter.guard,'NODE',self.node), \
+             patch.object(adapter.guard,'cuda_release',return_value=self.spec), \
+             patch.object(adapter.guard,'gpu_idle',return_value=False) as idle:
+            with self.assertRaisesRegex(RuntimeError,'No idle'):
+                adapter._stage_ready(self.config,raw)
+            idle.return_value=True
+            self.node.write_bytes(b'wrong')
+            with self.assertRaisesRegex(RuntimeError,'installation differs'):
+                adapter._stage_ready(self.config,raw)
 
     def test_one_private_tree_no_permission_changes_in_installation(self):
         binaries = outer.stage_solver(self.cfg, self.room, self.line)

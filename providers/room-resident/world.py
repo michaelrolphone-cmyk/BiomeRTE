@@ -1829,7 +1829,8 @@ class World:
                 # the read replica against the Mac wall clock.
                 return
             s=self.s
-            if hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
+            replica=hasattr(self,'execution')
+            if not replica and hasattr(self,'sleep_service') and resident_sleep.sync(self,now):
                 elapsed=max(0,now-s['time'])
                 s['time']=max(now,s['time'])
                 s['energy']=min(1.,s['energy']+elapsed*comfort.energy_rate(s['posture'],'sleep'))
@@ -1856,8 +1857,9 @@ class World:
             # body operation admitted against an owner dispatch receipt owns ticks.
             manual=bool(a and a.get('manualRoomCommand'))
             if s['paused'] and not manual: return
-            s['clock']+=dt
-            if s.get('releasedObjects'):rigid_contact.advance(s,dt)
+            if not replica:
+                s['clock']+=dt
+                if s.get('releasedObjects'):rigid_contact.advance(s,dt)
             if a and a.get('rigidContact'):
                 error=rigid_contact.tick(a,now)
                 if error:
@@ -1865,7 +1867,7 @@ class World:
                     return
                 if a['rigidContact'].get('until',-1)>=a['duration']-1e-6 and now>=a['start']+a['duration']-1e-6:
                     return
-            self.fit.tick(s,now)
+            if not replica:self.fit.tick(s,now)
             t=None if s['paused'] else s.get('phoneTask')
             if t and not t.get('residentAutonomous') and t.get('proof') and now-t['proof']['at']>25:
                 tasks.block(t,now,'Waiting for a fresh screen after input.')
@@ -1879,8 +1881,9 @@ class World:
                 tasks.block(t,now,'Replanning after no progress.')
                 tasks.learn(t,self.vault,now)
                 self.persist()
-            rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
-            s['energy']=min(1,max(0,s['energy']+dt*rate))
+            if not replica:
+                rate=comfort.energy_rate(s['posture'],a['action'] if a else None)
+                s['energy']=min(1,max(0,s['energy']+dt*rate))
             if a and motor.active(a,now):
                 m=a['motor']
                 if m['dress']:
