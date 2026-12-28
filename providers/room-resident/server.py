@@ -1,6 +1,7 @@
 """Private resident service. Run as a user, independently of the primary controller."""
 import argparse
 from collections import deque
+from contextlib import contextmanager,nullcontext
 import hmac
 import hashlib
 import json
@@ -143,6 +144,7 @@ class LiveView:
     def __init__(self,service):
         self.service=service
         self.last_turn=0
+        self.last_presentation_turn=0
         self.grip_generation=None
         # Observer pixels belong only to the current owner view, never to
         # the phone camera, model input, shutter records or saved world.
@@ -283,7 +285,7 @@ class LiveView:
         current=self.observer_demand()
         action=msg.get('rtc')
         if (not current or current['id']!=msg.get('id') or current['lens'] not in ('room','follow')
-                or not self.observer_context or self.observer_context[2]
+                or not self.observer_context or self.observer_context[2] or self.observer_presentation is not None
                 or not self.observer_outfit or not isinstance(msg.get('key'),str)
                 or not re.fullmatch('[0-9a-f]{32}',msg['key'])):
             raise ValueError('Expired video camera')
@@ -387,6 +389,63 @@ def save_portrait_choice(models,digest):
         if os.path.exists(temp):os.unlink(temp)
 
 
+class RendererProgress:
+    """Process-local work telemetry, separate from accepted state and the world lock."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.active={}
+        self.last_progress=0
+        self.reset()
+
+    def reset(self):
+        with self.lock:
+            self.active.clear()
+            self.serial=0
+            self.current=self.accepted=None
+            self.last_progress=0
+
+    @contextmanager
+    def request(self,phase='native proposal'):
+        token=object()
+        with self.lock:
+            self.active[token]=(phase,time.time())
+        try:
+            yield
+        finally:
+            with self.lock:
+                if self.active.pop(token,None):self.last_progress=time.time()
+
+    def heartbeat(self,serial,phase,now):
+        # A late progress POST cannot resurrect a finished attempt.
+        with self.lock:
+            if serial<=self.serial:return
+            self.serial=serial
+            self.last_progress=now
+            if phase is None:self.current=None
+            elif not self.current or self.current[0]!=phase:self.current=(phase,now)
+
+    def frame(self,revision,material,now):
+        if not material or material.get('pending') is not False:return
+        with self.lock:
+            if self.accepted and self.accepted[1]>=now:return
+            self.accepted=(revision,now,dict(material))
+
+    def snapshot(self,revision):
+        with self.lock:
+            now=time.time()
+            item=next(iter(self.active.values()),None)
+            if not item and now-self.last_progress<10:item=self.current
+            result={'pending':bool(item)}
+            if item:result.update(phase=item[0],startedAt=item[1])
+            if self.accepted and self.accepted[0]==revision:
+                result['lastAccepted']=dict(self.accepted[2],receivedAt=self.accepted[1])
+            return result
+
+    def alive(self,launched,now):
+        with self.lock:
+            return bool(self.active) or (self.last_progress>=launched and now-self.last_progress<65)
+
+
 class Resident(LiveView):
     # The inherited camera serves old clients without a per-page identifier.
     def cameras(self):
@@ -468,6 +527,7 @@ class Resident(LiveView):
         self.epoch=0
         from presentation_diagnostics import PresentationDiagnostics
         self.presentation_diagnostics=PresentationDiagnostics()
+        self.renderer_progress=self.world.renderer_progress=RendererProgress()
         self.stop=threading.Event()
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
@@ -576,7 +636,16 @@ class Resident(LiveView):
         return (s['roomRevision'],s['outfit'])
 
     def fitting(self):
-        state=self.world.snapshot(time.time())
+        # This runs at display cadence. A full World.snapshot also builds
+        # Android evidence, cognition choices and the movement catalog.
+        # Only a changing outfit or a composite sequence needs a sample.
+        with self.world.lock:
+            s=self.world.s
+            activity=s.get('activity') or {}
+            if not activity.get('phases') and activity.get('action')!='change':
+                return s['outfit']
+            at=s['pauseTime'] if s['paused'] and not activity.get('manualRoomCommand') else time.time()
+            state=sample(s,at)
         if state.get('motor',{}).get('layer'):
             return state['target'] if state['motor']['incoming'] else state['outfit']
         if state['action']=='change' and state['progress']>=.55:
@@ -703,6 +772,8 @@ class Resident(LiveView):
     def restart_camera(self,launched,now):
         # A large model may need longer on a cold system. Keep the original
         # watchdog once this browser has reported a frame.
+        progress=getattr(self,'renderer_progress',None)
+        if progress and progress.alive(launched,now):return False
         last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
         if not last or last<launched:return now-launched>150
         return now-last>65
@@ -714,6 +785,7 @@ class Resident(LiveView):
             return
         while not self.stop.is_set():
             session=uuid.uuid4().hex;self.presentation_session=session
+            self.renderer_progress.reset()
             self.presentation_diagnostics.begin(session)
             addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&presentationSession='+session
             # A surviving child from a previous release must not own the
@@ -752,7 +824,7 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
-    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None):
+    def reply(self,status=200,payload=None,mime='application/json',view=None,observer=None,pose=None,presentation=None):
         result=payload if isinstance(payload,bytes) else json.dumps(payload if payload is not None else {'ok':True}).encode()
         self.send_response(status)
         # Only the camera shell may appear inside the same-origin dashboard.
@@ -764,6 +836,8 @@ class Handler(BaseHTTPRequestHandler):
         if view: self.send_header('X-View',view)
         if observer: self.send_header('X-Observer',observer)
         if pose: self.send_header('X-Observer-Pose',pose)
+        if observer and mime=='image/jpeg':
+            self.send_header('X-Accepted-Presentation',json.dumps(presentation,separators=(',',':')))
         self.end_headers()
         self.wfile.write(result)
     def body(self,limit=16384):
@@ -1000,7 +1074,9 @@ class Handler(BaseHTTPRequestHandler):
                 ctx=camera.observer_context
                 ctx_key=(demand['id'],w.s['roomRevision'],ctx[2] if ctx else None)
                 # A still scene must renew the authorized client image too.
-                fresh=bool(frame and (sent!=camera.frame_cursor or now-sent_at>=3))
+                # Unchanged pixels can acquire or lose physical pick authority.
+                delivery=(camera.frame_cursor,camera.observer_pose,camera.observer_presentation)
+                fresh=bool(frame and (sent!=delivery or now-sent_at>=3))
                 if fresh or ctx_key!=last_context or now>=heartbeat:
                     seq+=1
                     meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
@@ -1008,7 +1084,7 @@ class Handler(BaseHTTPRequestHandler):
                               pose=camera.observer_pose if ctx else None,waiting=not fresh)
                     if ctx and camera.observer_presentation is not None:meta['presentation']=camera.observer_presentation
                     if fresh:
-                        sent=camera.frame_cursor
+                        sent=delivery
                         sent_at=now
                         jpeg=frame[3]
                     else:
@@ -1018,7 +1094,8 @@ class Handler(BaseHTTPRequestHandler):
                             meta['stillFor']=max(0,min(15000,int(1000*(90-(now-ctx[0])))))
                     last_context=ctx_key
                     if not ctx or now-ctx[0]>=1.5:
-                        if not fresh:meta['motion']=live_motion(w.s)
+                        if not fresh and not (ctx and camera.observer_presentation is not None):
+                            meta['motion']=live_motion(w.s)
                         heartbeat=now+1/7
                     else:
                         heartbeat=min(now+1,ctx[0]+1.5)
@@ -1146,7 +1223,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403,{'error':'local renderer only'})
             from physical_state import recovery_sample
             from world import sample as sample_physical
-            with w.lock:return self.reply(200,recovery_sample(w,self.data(),now,sample_physical))
+            request=self.data()
+            with w.lock:result=recovery_sample(w,request,now,sample_physical)
+            return self.reply(200,result)
+        if p=='/api/physical-progress':
+            if role!='renderer' or self.client_address[0]!='127.0.0.1':return self.reply(403)
+            if verb=='POST':
+                spec=self.data(1024)
+                if not spec.get('session') or spec['session']!=getattr(service,'presentation_session',None):
+                    return self.reply(409,{'error':'superseded'})
+                if type(spec.get('serial')) is not int or spec.get('phase') not in ('wardrobe','simulation',None):
+                    return self.reply(400)
+                service.renderer_progress.heartbeat(spec['serial'],spec.get('phase'),time.time())
+                return self.reply()
+            if not get:return self.reply(405)
+            with w.lock:
+                # Match sceneVersion's sampled fields, including transitions,
+                # without transporting mesh/history or rebuilding choices.
+                row=w.scene_progress(now)
+                row.update(observer=service.render_demand(),portraitDigest=service.portrait)
+            return self.reply(200,row)
         if p=='/api/presentation-status':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
@@ -1161,12 +1257,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(409,{'error':'presentation authority superseded'})
             with w.lock:
                 active=[camera for camera in service.cameras() if camera.observer]
-                camera=next((c for c in active if c.observer['id']==spec.get('generation')),None)
-                if camera is None and active:camera=min(active,key=lambda c:c.last_turn)
-                demand=dict(camera.observer) if camera else None
-                return self.reply(200,dict(revision=w.s['roomRevision'],outfit=service.fitting(),
+                # The solver can hold a grip on one camera for an entire
+                # transaction. Read-only re-projections have their own turn
+                # order and cannot transfer, delay or acquire that grip.
+                camera=min(active,key=lambda c:c.last_presentation_turn,default=None)
+                if camera:camera.last_presentation_turn=time.monotonic()
+                demand=dict(camera.render_request()) if camera else None
+                current=dict(revision=w.s['roomRevision'],outfit=service.fitting() if camera else None,
                     portraitDigest=service.portrait,demand=demand,
-                    screenView=service.screen_view if service.display(now) is not None else ''))
+                    screenView=service.screen_view if service.display(now) is not None else '')
+            return self.reply(200,current)
         if p=='/api/native-contact':
             # Only the Mac's authorized renderer has access. Owner,
             # away relay, phone, coach and app capabilities do not
@@ -1176,7 +1276,9 @@ class Handler(BaseHTTPRequestHandler):
             from native_contact_sparse import SparseUnavailable,read_packet
             try:
                 packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
-                result,_=self.server.native_contact.solve(packet)
+                progress=getattr(service,'renderer_progress',None)
+                with progress.request('native contact') if isinstance(progress,RendererProgress) else nullcontext():
+                    result,_=self.server.native_contact.solve(packet)
             except SparseUnavailable:
                 return self.reply(503,{'error':'native sparse contact unavailable'})
             return self.reply(200,result,'application/octet-stream')
@@ -1198,7 +1300,7 @@ class Handler(BaseHTTPRequestHandler):
             def valid(q):
                 owner=q.get('owner') or {}
                 with w.lock:
-                    current=w.snapshot(time.time())
+                    current=getattr(w,"numerical_owner",w.snapshot)(time.time())
                     from physical_state import numerical_owner_mismatches
                     physical=q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish')
                     activity=getattr(w,'s',{}).get('activity')
@@ -1217,7 +1319,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:result=physical.call(packet,valid)
                 return self.reply(200,result)
             packet=self.data(32*1024*1024,renderer_gzip=True)
-            return self.reply(200,service.textile_sessions.call(packet,valid))
+            progress=getattr(service,'renderer_progress',None)
+            with progress.request('textile session') if isinstance(progress,RendererProgress) else nullcontext():
+                result=service.textile_sessions.call(packet,valid)
+            return self.reply(200,result)
         if p=='/api/textiles':
             import textiles
             if role=='owner' and verb=='POST':
@@ -1389,16 +1494,18 @@ class Handler(BaseHTTPRequestHandler):
                     latest=camera.observer_frame if same else None
                     context=camera.observer_context if same else None
                     pose=camera.observer_pose
+                    presentation=camera.observer_presentation if context else None
                     unchanged=bool(latest and after==camera.frame_cursor)
                     gap={'waiting':True}
                     if unchanged:gap['current']=True
+                    if presentation is not None:gap['presentation']=presentation
                     if context and not context[2] and camera.observer_window==90:
                         age=time.monotonic()-context[0]
                         gap['stillFor']=max(0,min(15000,int(1000*(90-age))))
                 # Only an authenticated, still-valid context can authorize
                 # the viewer to keep the last decoded image during a gap.
                 if latest and not unchanged:
-                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose)
+                    return self.reply(200,latest[3],'image/jpeg',view=latest[2],observer=generation,pose=pose,presentation=presentation)
                 return self.reply(200,gap,view=context[2] if context else None,
                                   observer=generation if context else None)
             if role=='renderer' and verb=='PUT':
@@ -1427,6 +1534,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('JPEG required')
                 with w.lock:
                     camera=service.camera_for(self.headers['X-Observer'])
+                    session=self.headers.get('X-Presentation-Session')
+                    if session is not None and session!=getattr(service,'presentation_session',None):
+                        raise ValueError('Expired presentation session')
                     retained=None
                     if self.headers.get('X-Accepted-Presentation'):
                         try:meta=json.loads(self.headers['X-Accepted-Presentation'])
@@ -1495,6 +1605,7 @@ class Handler(BaseHTTPRequestHandler):
                     with w.lock:
                         state['presentationViews']={c.observer['id']:c.observer_presentation for c in service.cameras() if c.observer and c.observer_presentation is not None and c.observer_context}
                     state['presentationDiagnostics']=service.presentation_diagnostics.snapshot()
+                    state['independentView']=bool(getattr(service,'presentation_session',None) and service.portrait)
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
@@ -1529,6 +1640,8 @@ class Handler(BaseHTTPRequestHandler):
                         material={k:value.get(k) for k in ('pending','quiltSequence','shopSequence','acceptedAt','bodyClock')}
                         if value.get('source') in ('durable-room-checkpoint','accepted-material-interval','accepted-room-frame'):material['source']=value['source']
                 except (ValueError,TypeError):pass
+                progress=getattr(service,'renderer_progress',None)
+                if isinstance(progress,RendererProgress):progress.frame(revision,material,now)
                 if p=='/api/eye':
                     service.eye=b
                     service.eye_at=now
@@ -1540,7 +1653,8 @@ class Handler(BaseHTTPRequestHandler):
                     # Only the revision-matched renderer owns cloth feedback.
                     # A bad reading must never lose a shutter.
                     fit=self.headers.get('X-Clothing-Fit','')
-                    if fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
+                    pending=bool(material and material['pending'])
+                    if not pending and fit and len(fit)<=1024 and len(self.headers.get_all('X-Clothing-Fit'))==1:
                         try:
                             sample=json.loads(fit)
                             if isinstance(sample,dict):
@@ -1555,10 +1669,10 @@ class Handler(BaseHTTPRequestHandler):
                     service.frame=b
                     w.frame_seen=now
                     recording=w.s.get('residentRecording')
-                    if recording and self.headers.get('X-Recording')==recording['id']:
+                    if not pending and recording and self.headers.get('X-Recording')==recording['id']:
                         w.recording_preview=b
                     w.frame_action=w.frame_recipe=w.frame_jpeg=None
-                    if (a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
+                    if (not pending and a and a['action'] in roll.CAPTURES and self.headers.get('X-Action')==a['id']
                             and now>=a['start']+a['duration']):
                         frame=w.snapshot(now)
                         clock=float(self.headers.get('X-Shutter-Clock',frame['clock']))

@@ -18,6 +18,10 @@ BODY=("x","z","yaw","distance","posture","energy","outfit","hair","hairSet","mak
       "phoneLocation","phoneAccess","lamp","closetOpen","ringLight","roomRevision","action","target","progress")
 GEOMETRY=("x","z","yaw","posture","outfit","hair","hairSet","makeup","makeupLayers","expression",
           "faceChannels","joints","jointAngles","jointOffsets","nativeBodyPose","nativeBodyPosture","pose","phoneHeld","phoneLocation","lamp","closetOpen","ringLight","roomRevision")
+# Inputs to registered placement, facial, pose and material grounding. A
+# capture must not clone chat, device commands, journals or model histories.
+GROUNDING=(*GEOMETRY,"objects","textiles","quiltSurface","physicalEpoch","lipRig",
+           "portrait","silk","distance","closetSlide","fabricHold")
 TERMINAL={"operation-complete","operation-failed","not-started","no-action-selected","goal-reported-complete","error"}
 
 def is_room_action(action):
@@ -92,9 +96,12 @@ def capture(service,now=None):
             metadata['bodyFrame']=eye.meta['bodyFrame']
         telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":model_appearance,
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available),"nativeMotionModels":articulation.learned_catalog(world.s)}
+        import resident_motor_feedback
+        work=resident_motor_feedback.physical_status(observed.get("physicalWork"),world.s.get("lastPhysicalOutcome"),remote=True)
+        if work:telemetry["physicalWork"]=work
         return {"telemetry":telemetry,"facts":measured,"available":available,"eye":eye,
                 "nativeObservation":{k:observed[k] for k in ("lipRig","toolContactSurfaces") if k in observed},
-                "geometryState":deepcopy({k:v for k,v in world.s.items() if k not in ("motorSkills","motionRig")})}
+                "geometryState":deepcopy({k:world.s[k] for k in GROUNDING if k in world.s})}
 
 def recall(world,snapshot,goal):
     if not snapshot or 'learned_motion' not in snapshot.get('available',{}):

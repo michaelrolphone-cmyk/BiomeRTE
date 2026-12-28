@@ -12,10 +12,10 @@ import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
 import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_contact.js';
-import {runPhysicalSync,runPhysicalAsync} from './textile_async.js';
+import {runPhysicalSync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
-import {worldSurfaces,handContact} from './wardrobe_textiles.js';
+import {worldSurfaces,handContact,runWardrobeAsync} from './wardrobe_textiles.js';
 import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy} from './physical_lod.js';
 import {localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
@@ -63,6 +63,9 @@ function measureSource(it){
 // Accept improvements against independent actual triangle and thickness
 // witnesses, then hand a feasible initial loft to the original dynamic solve.
 export function prepareClearAssembly(m,shell,skin,radius,iterations){
+  return runPhysicalSync(clearAssemblySteps(m,shell,skin,radius,iterations));
+}
+function* clearAssemblySteps(m,shell,skin,radius,iterations,shouldYield){
   const dt=1/240,skinTriangles=surfaceTriangles(skin);
   const copy=()=>m.p.map(q=>q.clone());
   const set=points=>{for(let i=0;i<m.p.length;i++){m.p[i].copy(points[i]);m.prev[i].copy(points[i]);}};
@@ -83,6 +86,7 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
   const within=()=>before.valid||m.p.every((p,i)=>p.distanceTo(origin[i])<=radius);
   if(!before.valid&&clean(before)&&!m.stepSeconds&&m.p.every((q,i)=>q.equals(m.prev[i]))){
     for(;contactPasses<iterations&&!reference.valid;){
+      if(shouldYield?.())yield;
       for(const w of reference.body){
         const left=w.a===m,idx=left?w.aIds:w.bIds,offset=left?0:w.aIds.length;
         if((left?w.b:w.a)!==skin)continue;
@@ -109,9 +113,12 @@ export function prepareClearAssembly(m,shell,skin,radius,iterations){
   if(!reference.valid){reference=before;const error=new RangeError('Initial contact placement did not establish a physically clear cut '+JSON.stringify({mesh:m.id,body:reference.audit.body,self:reference.audit.self,between:reference.audit.between,skinThickness:reference.body.length,clothThickness:reference.cloth.length}));error.contactWitnesses=[...reference.body,...reference.cloth];throw error;}
   // Relax actual rest energy, but never accept an unqualified relaxed
   // overlap. The raw cut remains a valid fallback initial loft.
+  if(shouldYield?.())yield;
   const placement=prepareAssembly(shell,radius,iterations),relaxed=copy();
+  if(shouldYield?.())yield;
   let fraction=1,final=check();
   while((!final.valid||!within())&&fraction>Number.EPSILON){
+    if(shouldYield?.())yield;
     fraction*=.5;set(baseline.map((q,i)=>q.clone().lerp(relaxed[i],fraction)));final=check();
   }
   if(!final.valid||!within()){fraction=0;set(baseline);final=reference;}
@@ -130,11 +137,15 @@ export function applyDressingLayout(draft,loft){
   return draft;
 }
 export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(skin,{coreOnly:true}),0,surfaceTriangles(skin,{armsOnly:true})),placementBody=null){
+  return runPhysicalSync(cutSteps(sim,skin,axes,body,placementBody));
+}
+function* cutSteps(sim,skin,axes,body,placementBody,shouldYield){
   const sources={},cuts={},articles=[];
   for(const [slot,k,draw,id,material] of [
     ['top','Ivory',ivoryPattern,'tops',PRESETS.wardrobe],
     ['bottom','Lime',cloudShorts,'fittedLime',PRESETS.cotton]
   ]){
+    if(shouldYield?.())yield;
     const items=sim.list.filter(it=>it.k===k&&it.o.visible);
     if(items.length!==1)throw RangeError('Expected one enrolled '+k+' source');
     const item=items[0],source=measureSource(item);
@@ -149,7 +160,8 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     }
     const original=assemblePattern(draft,id,material);
     if(original.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
-    const referenceShell=constraints(original),referencePlacement=prepareClearAssembly(original,referenceShell,skin,2*original.material.thickness,36);
+    if(shouldYield?.())yield;
+    const referenceShell=constraints(original),referencePlacement=yield* clearAssemblySteps(original,referenceShell,skin,2*original.material.thickness,36,shouldYield);
     let m=original,dense=original,binding,shell=referenceShell,placement=referencePlacement;
     const extra=new Map(),attempts=[];
     // A resolution decision must not dress the same body twice. Freeze
@@ -158,6 +170,7 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     if(sim.wardrobeTextiles?.adaptiveResolution!==false&&lodPolicy(sim.wardrobeTextiles?.physicalAttention).mode==='legacy'){
       let previous=Infinity;
       for(;;){
+        if(shouldYield?.())yield;
         let trial;
         try{
           const reduced=transferRepresentation(draft,original,.5,extra);
@@ -167,6 +180,7 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
           // Never relax the reduced surface away from the source loft.
           const dt=1/240,triangles=surfaceTriangles(skin);
           for(const layer of [reduced.m,trial.dense]){
+            if(shouldYield?.())yield;
             const q=auditOutfit([layer],layer.links,triangles);
             const rows=[...kinematicSurfaceContacts([layer],constraints,skin,dt,{collectOnly:true}).witnesses,
               ...softContacts([layer],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
@@ -442,8 +456,8 @@ export function patternWear(sim){
       publish();return true;
     });},
     step(axes,dt,origin){return runPhysicalSync(api.steps(axes,dt,origin));},
-    stepAsync(axes,dt,origin,localPhysicalCandidate){return runPhysicalAsync(api.steps(axes,dt,origin,localPhysicalCandidate));},
-    *steps(axes,dt,origin,localPhysicalCandidate){
+    stepAsync(axes,dt,origin,localPhysicalCandidate){return runWardrobeAsync(due=>api.steps(axes,dt,origin,localPhysicalCandidate,due));},
+    *steps(axes,dt,origin,localPhysicalCandidate,shouldYield){
       const attention=sim.wardrobeTextiles?.physicalAttention??{};
       const policy=lodPolicy(attention,api);
       if(sim.wardrobeTextiles?.adaptiveResolution===false)policy.mode='full';
@@ -452,12 +466,13 @@ export function patternWear(sim){
       if(key!==signature){release();signature=key;}
       const start=performance.now();
       surface=posedBodySurface(sim,[],PRESETS.wardrobe,prior,surface);
+      if(shouldYield?.())yield;
       const skin=surfaceTriangles(surface);
       if(!built){
         // Retain the enrolled measurement block across posture changes,
         // opt-out and grading. Always validate against the current pose.
         if(!block)({body:block,cut}=measurementBlock(surface,origin,true));
-        built=cutOutfit(sim,surface,axes,block,bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true})));
+        built=yield* cutSteps(sim,surface,axes,block,bodyMeasurements(surfaceTriangles(surface,{coreOnly:true}),0,surfaceTriangles(surface,{armsOnly:true})),shouldYield);
         api.measurements=built.measurements;
       }
       let meshes=built.articles.map(a=>a.m),links=meshes.flatMap(m=>m.links);
@@ -474,6 +489,7 @@ export function patternWear(sim){
             meshes=built.articles.map(a=>a.m);links=meshes.flatMap(m=>m.links);
           }
         }
+        if(shouldYield?.())yield;
         report.initial=audit();report.initialReadings=physicalReadings(meshes);
         // Collect only. This independent thickness check never corrects a
         // position or changes the work of a future gravity/contact trial.
@@ -541,6 +557,7 @@ export function patternWear(sim){
       resolveContactResolution(built.articles,contact,!prior,dt,report,sim.wardrobeTextiles?.adaptiveResolution!==false);
       // Preflight actual dense swept body and inter-article contacts. Their
       // original material sites, including incident support, are protected.
+      if(shouldYield?.())yield;
       const predicted=built.articles.some(a=>a.binding)?denseWitnesses(built.articles.map(a=>a.dense),dt,{active:true}):[];
       for(const a of built.articles)if(a.binding&&predicted.some(w=>w.a===a.dense||w.b===a.dense)){
         const added=protectContacts(a,predicted);
@@ -563,6 +580,7 @@ export function patternWear(sim){
       // replay; no dropped work, changed target, or artificial time step.
       const strainProgress=new Map();
       for(;;){
+        if(shouldYield?.())yield;
         meshes=built.articles.map(a=>a.m);links=meshes.flatMap(m=>m.links);
         const shapes=[],handles=[];
         handContact(contact,groups(),shapes,handles,!prior);
@@ -580,7 +598,7 @@ export function patternWear(sim){
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
         const deviceFineHistory=new Map(built.articles.filter(a=>a.binding).map(a=>[a.m.id,()=>a.binding.deviceHistoryDescriptor(a.dense)]));
-        const receipt=yield* stepClothSteps(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,localPhysicalCandidate,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
+        const receipt=yield* stepClothSteps(meshes,shapes,links,handles,{dt,profile,shouldYield,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,localPhysicalCandidate,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
           trace:sim.wardrobeTextiles?.trace,
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){

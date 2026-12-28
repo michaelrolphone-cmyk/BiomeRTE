@@ -512,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response_only(200)
             started = True
             for name in ('Content-Type', 'Content-Length', 'Content-Security-Policy', 'X-View',
-                         'X-Observer','X-Observer-Pose'):
+                         'X-Observer','X-Observer-Pose','X-Accepted-Presentation'):
                 if name in response.headers:
                     self.send_header(name, response.headers[name])
             self.send_header('X-Content-Type-Options', 'nosniff')

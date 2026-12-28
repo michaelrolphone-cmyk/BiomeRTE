@@ -29,6 +29,7 @@ function player(){
   vm.runInNewContext(loop+';observeRoom()',ctx);
   async function feed(type,id='cam',texture='',extra={}){
     const headers={'Content-Type':type==='jpg'?'image/jpeg':'application/json','X-Observer':id,'X-View':texture};
+    if('presentation' in extra)headers['X-Accepted-Presentation']=JSON.stringify(extra.presentation);
     if(type==='error')request.reject(Error('HTTP 503'));
     else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true,...extra})});
     await new Promise(resolve=>setImmediate(resolve));
@@ -36,6 +37,19 @@ function player(){
   return {img,world,ctx,status,feed,camera,revoked,gaps,controls:()=>request.controls,expire:()=>timer(),
     hide:()=>{ctx.document.hidden=true;listener()}};
 }
+test('polling uses the receipt attached to the image, independent of stale owner state',async()=>{
+  const p=player(),pose={poseAt:Date.now()/1000-8,bodyClock:4,materialPending:true};
+  const picks=[];p.ctx.fit.stream=(...args)=>picks.push(args[0]);
+  await p.feed('jpg','cam','',{presentation:pose});
+  assert.match(p.status.textContent,/Last accepted pose.*Material pending/);
+  assert.deepEqual(picks,[]);
+  p.ctx.s.presentationViews={cam:pose};
+  await p.feed('jpg','cam','',{presentation:null});
+  assert.equal(p.status.textContent,'');assert.deepEqual(picks,['cam']);
+  await p.feed('wait','cam','',{current:true,presentation:{...pose,materialPending:false}});
+  assert.match(p.status.textContent,/Last accepted pose.*View only/);
+  assert.equal(p.img.hidden,false);
+});
 test('normal wait and brief connection gaps keep an authorized image until replacement',async()=>{
   const p=player();
   assert.equal(p.controls().waitForFrame,true);

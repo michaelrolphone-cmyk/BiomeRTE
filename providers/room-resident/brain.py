@@ -1991,7 +1991,12 @@ def resident_context(observation):
         link=mind.get('workingMemory',{}).get('operations',{}).get(o['actionId'])
         if link:
             active.update(intentionId=link.get('intentionId'),operationAction=link.get('action'))
+        active['status']='Unresolved. Progress describes a scheduled phase, not a completion receipt.'
         o['ongoingAction']=active
+    elif o.get('executionPending'):
+        command=o['executionPending']
+        o['ongoingAction']=dict(actionId=command['id'],action=command.get('action'),
+                                status='Unresolved on the execution host. Awaiting receipt.')
     o['ownerRequests']=context_data.request_projection(resident_working_memory.request_view(mind,o),depth)
     o['workingMemory']=resident_working_memory.inference_view(mind,depth)
     o['conversation']=o.get('conversation',[])
@@ -2063,7 +2068,8 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting'))
+    keep.update(('continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting',
+                 'physicalWork','eyeMaterialFreshness'))
     if o.get('residentMind'):
         mind=o['residentMind']
         # Self-authored context is separate from world and message evidence.
@@ -2106,8 +2112,14 @@ def resident_learning_context(world,context,topic,depth):
     # receives the material to compare actual experiences; no fixed topic.
     with world.lock,world.db:
         mind=world.s.get('residentMind') or {}
-        import resident_experience, resident_nova, resident_spatial
+        import resident_experience, resident_nova, resident_spatial, resident_motor_feedback
         resident_experience.flush(world.db,world.s)
+        pending=world.s.get('executionPending') or world.s.get('activity')
+        if pending and pending.get('action')=='phone':
+            pending=None
+        status=resident_motor_feedback.physical_status(context.get('physicalWork'),
+                world.s.get('lastPhysicalOutcome'),pending=pending)
+        if status:context['physicalWork']=status
         capacity=context.get('resourceBudget',{}).get('capacity') or 32768
         context['novaGoal']=resident_nova.view(mind,time.time(),context.get('_novaStatus'),context.get('androidOperation'))
         goal=context['novaGoal']
@@ -2195,7 +2207,16 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         for frame,label in ((eyes,'Room view'),(photo,'Recorded media')):
             if label=='Room view' and observation.get('eyeMaterialFreshness'):
                 label+='; material state '+json.dumps(observation['eyeMaterialFreshness'],separators=(',',':'))
-            if frame:content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(inference_observations.pixels(frame)).decode()))])
+            if frame:
+                try:
+                    pixels=inference_observations.pixels(frame)
+                except inference_observations.ObservationUnavailable:
+                    if frame is not eyes:raise
+                    # A retired or superseded pinned frame is not evidence.
+                    # Keep this thought's independent observations and actions.
+                    observation['eyeMaterialFreshness']={'status':'Room image unavailable at dispatch'}
+                    continue
+                content.extend([dict(type='text',text=label),dict(type='image_url',image_url=dict(url='data:image/jpeg;base64,'+base64.b64encode(pixels).decode()))])
         if screen and ('phone' in actions or routing['mode']=='sensenova'):
             content.extend([dict(type='text',text='Android screen'),dict(type='image_url',image_url=dict(url=screen_uri(screen)))])
     wanted=observation.get('requestedReasoningTokens',thought_budget.STARTING.get(depth,thought_budget.STARTING['reflect']))
@@ -3057,9 +3078,10 @@ def loop(service):
                     obs['android']={k:v for k,v in device.items() if k not in ('view','surface')}
                 screen=service.display(now) if device and device.get('package')!=android.ROOM else None
                 eye,revision,captured,material=inference_observations.eye(service,now)
-                eyes=eye if eye and revision==world.s['roomRevision'] and now-captured<8 else None
+                eyes=eye if eye and revision==world.s['roomRevision'] and isinstance(captured,(int,float)) and 0<=now-captured<8 else None
                 if eyes:
-                    obs["eyeMaterialFreshness"]=material
+                    obs["eyeMaterialFreshness"]=dict(material or {},imageAgeSeconds=round(now-captured,3),
+                        meaning='Image age is separate from the physical sample. Pending means last accepted geometry only.')
                     appearance=inference_observations.appearance(eyes)
                     if appearance:
                         # Room events already contain articulation.model_view.
@@ -3067,6 +3089,8 @@ def loop(service):
                         obs.pop('articulation',None)
                         if 'articulation' in appearance:obs['bodySense']=appearance.pop('articulation')
                         obs.update(appearance)
+                else:
+                    obs["eyeMaterialFreshness"]={'status':'No eligible current Room eye frame'}
                 obs.update(metadata,resourceBudget=service.thought_budget.snapshot(),
                            _novaStatus=service.brain.get('physicalWorker','available on an existing ready SenseNova session'))
                 resident_learning_context(world,obs,(metadata.get('suggestedTopic') or {}).get('topic',''),metadata['thinkingDepth'])
@@ -3306,9 +3330,12 @@ def loop(service):
             now=time.time()
             if controller.refresh():publish_threads()
             capacity=controller.native['slots']
+            # Job manifests and caption status belong to the media workers.
+            # Never hold up chat, bridge receipts or physical checkpoints on I/O.
+            image_pending=local_image_work_pending(service.data)
+            exclusive=image_pending and local_image_work_pending(service.data,exclusive=True)
+            caption_pending=getattr(getattr(service,'training',None),'caption_pending',lambda:False)()
             with world.lock,world.db:
-                image_pending=local_image_work_pending(service.data)
-                caption_pending=getattr(getattr(service,'training',None),'caption_pending',lambda:False)()
                 state=service.model_priority.tick(image_pending,caption_pending)
                 service.brain['modelWorkPriority']=state
                 if world.s['paused']:continue
@@ -3318,7 +3345,7 @@ def loop(service):
                 # Image work owns the model resource; allow already launched
                 # thoughts to drain, but do not queue new ones between a
                 # checkpoint test and training resumption.
-                if image_pending and local_image_work_pending(service.data,exclusive=True):
+                if exclusive:
                     service.brain.update(status='image model priority',imagePriority=True,captionPriority=False,activeInferences=len(running))
                     continue
                 service.brain['imagePriority']=False

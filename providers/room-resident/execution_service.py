@@ -216,6 +216,7 @@ class Service:
         outcome = (effect['outcome'] if effect else dict(id=key,ok=False,uncertain=retired,
                    action=pending['action'],meaning=receipt.get('reason','Not admitted')))
         w.s['lastOutcome'] = dict(outcome,id=key,nativeId=outcome.get('id'))
+        w.s['lastPhysicalOutcome'] = dict(w.s['lastOutcome'],at=time.time())
         w.s['last'] = outcome.get('meaning') or receipt.get('reason') or pending['action']
         if pending.get('manualRoomCommand'):
             if effect:

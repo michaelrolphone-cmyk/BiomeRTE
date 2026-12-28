@@ -5,7 +5,7 @@ from aiohttp import web
 from .rover_transport import Ingress, Outbound, derived
 
 HEADERS = ('Content-Type', 'Content-Security-Policy', 'X-Observer',
-           'X-Observer-Pose', 'X-View')
+           'X-Observer-Pose', 'X-View', 'X-Accepted-Presentation')
 
 
 class RoomIngress(Ingress):

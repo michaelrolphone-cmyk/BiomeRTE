@@ -882,7 +882,7 @@ export function garmentControls(kit,sim){
           if(textiles.pattern){
             const failed=error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;};
             const finished=()=>{textiles.report=pattern.report;regions=null;};
-            if(compute&&textiles.localPhysicalCandidate){
+            if(compute){
               return pattern.stepAsync({top:upper,bottom:lower},dt,state.execution?.cutOrigin,textiles.localPhysicalCandidate)
                 .catch(failed).finally(finished).then(afterCloth);
             }
@@ -892,7 +892,7 @@ export function garmentControls(kit,sim){
             const config={identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
               material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
               anchored:fit.bodyAnchoring!==false&&!m?.layer};
-            if(compute&&textiles.localPhysicalCandidate)return textiles.stepAsync(config,dt,state,textiles.localPhysicalCandidate).then(()=>afterWardrobe()?afterCloth():undefined);
+            if(compute)return textiles.stepAsync(config,dt,state,textiles.localPhysicalCandidate).then(()=>afterWardrobe()?afterCloth():undefined);
             textiles.step(config,dt,state);
             if(!afterWardrobe())return;
             function afterWardrobe(){

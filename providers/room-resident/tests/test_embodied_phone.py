@@ -73,7 +73,7 @@ class EmbodiedMixed(unittest.TestCase):
         s=self.w.s
         self.assertIn("grasp_fabric",self.w.choices(time.time(),room_only=True))
         d=dict(action="grasp_fabric",target="quilt",point=[.88,.42],hand="right")
-        cmd=room_fabric.plan(s,d)
+        _,cmd=room_fabric.plan(s,d)
         self.assertFalse(room_fabric.approach(s,cmd))
         row=self.command("tap",domain="android")
         cmd=self.w.handset(self.ui,time.time())["command"]

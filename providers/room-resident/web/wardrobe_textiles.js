@@ -5,7 +5,7 @@ import {materialSample} from './textile_attachment_geometry.js';
 // used everywhere except when reading or writing the private rig buffers.
 import {Vector3,Box3,Matrix4,Triangle} from 'three';
 import {placementSeams,constraints,invalidate,stepClothSteps,sweepStart} from './textile_physics.js';
-import {runPhysicalSync,runPhysicalAsync} from './textile_async.js';
+import {runPhysicalSync} from './textile_async.js';
 import {edgesOf,edge} from './textile_mesh.js';
 import {beginShell,solveShell,shellEnergy} from './textile_shell.js';
 import {softContacts} from './textile_contact.js';
@@ -1113,6 +1113,9 @@ export function projectSkin(m,skin){
 // kernels before the first dynamic interval. Keep only descent steps.
 // Never reset a worn article, advance its history or constrain a joint.
 export function settlePlacement(meshes,skin,dt,seams=[]){
+ return runPhysicalSync(placementSteps(meshes,skin,dt,seams));
+}
+function* placementSteps(meshes,skin,dt,seams,shouldYield){
  const fresh=meshes.filter(m=>!m.stepSeconds);
  if(!fresh.length)return;
  const shells=fresh.map(constraints),joins=placementSeams(fresh,seams);
@@ -1129,6 +1132,7 @@ export function settlePlacement(meshes,skin,dt,seams=[]){
  const initial=before;
  let passes=0;
  for(;passes<24;passes++){
+   if(shouldYield?.())yield;
    for(const s of shells){if(s.projected){s.projectTrial=skin.projectTrial;s.beginTrial=s.acceptTrial=undefined;}beginShell(s,dt);}
    joins.reset();
    for(let k=0;k<2;k++){
@@ -1335,6 +1339,32 @@ function installWorldState(a,{shared,q}={}){
  for(const k of shared)m[k]=a.m[k];
  for(const [i,t] of tris.entries())for(let j=0;j<3;j++)t.q[j]=q[3*i+j];
 }
+// The body writer keeps exclusive ownership across each suspension. A
+// scheduling yield may service the independent view, never read this rig.
+// Unlike a Room yield there is no accepted material to publish mid-pose.
+// Return errors to the generator too: a declined/refined trial may suspend
+// again for its own rollback receipt without restarting the pose.
+export async function runWardrobeAsync(makeSteps){
+ const due=()=>performance.now()>=deadline;
+ let deadline=performance.now()+8;
+ const steps=makeSteps(due);
+ let method='next',value;
+ for(;;){
+   const next=steps[method](value);
+   if(next.done)return next.value;
+   try{
+     if(next.value===undefined){
+       await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
+       value=undefined;
+       deadline=performance.now()+8;
+     }else if(next.value.kind==='local-physical-trial'){
+       value=await next.value.promise;
+     }else throw Error('Unexpected wardrobe suspension');
+     method='next';
+   }catch(error){method='throw';value=error;}
+ }
+}
+
 export function wardrobeSolver(sim,barrier){
  const w=sim.weave,c=sim.contact15;
  if(!w?.step||!c?.live||!barrier)return;
@@ -1421,8 +1451,8 @@ export function wardrobeSolver(sim,barrier){
      },reset);
    },
    step(config,dt,state){return runPhysicalSync(api.steps(config,dt,state));},
-   stepAsync(config,dt,state,localPhysicalCandidate){return runPhysicalAsync(api.steps(config,dt,state,localPhysicalCandidate));},
-   *steps(config,dt,state,localPhysicalCandidate){
+   stepAsync(config,dt,state,localPhysicalCandidate){return runWardrobeAsync(due=>api.steps(config,dt,state,localPhysicalCandidate,due));},
+   *steps(config,dt,state,localPhysicalCandidate,shouldYield){
      const current=poseStamp(state??{},state?.clock,true);
      reset=!!sweepBreak(stamp,current)||!!api.report?.rejected;
      stamp=current;
@@ -1440,6 +1470,7 @@ export function wardrobeSolver(sim,barrier){
            a.identity===config.identity[a.slot]&&a.m.material===config.material[a.slot])&&
            g.visibility.every(([o,visible])=>o.visible===visible));
          if(prior){active.push(prior);continue;}
+         if(shouldYield?.())yield;
          const group=buildGroup(key,p,w,{...config,originals});
          if(group){
            for(const a of group.articles)a.identity=config.identity[a.slot];
@@ -1498,6 +1529,7 @@ export function wardrobeSolver(sim,barrier){
        fastening.fasteners=closure;
      }
      for(const article of articles){
+       if(shouldYield?.())yield;
        const {m,slot}=article;
        if(!article.placed){
          barrier.place?.(m);
@@ -1531,9 +1563,10 @@ export function wardrobeSolver(sim,barrier){
        const profile={};
        for(const m of meshes)m.skinCorrection=projectSkin(m,skin);
        api.profile=profile;
-       profile.placement=settlePlacement(meshes,skin,dt);
+       profile.placement=yield* placementSteps(meshes,skin,dt,[],shouldYield);
+       if(shouldYield?.())yield;
        try{
-         api.report=yield* stepClothSteps(meshes,shapes,seams,handles,{dt,profile,trace:api.trace,preferIterations:true,localPhysicalCandidate:api.trace?undefined:localPhysicalCandidate});
+         api.report=yield* stepClothSteps(meshes,shapes,seams,handles,{dt,profile,shouldYield,trace:api.trace,preferIterations:true,localPhysicalCandidate:api.trace?undefined:localPhysicalCandidate});
        }catch(error){
          if(!(error instanceof RangeError)||!error.detail||
             !['Nonfinite cloth state','Unresolved cloth energy'].includes(error.message))throw error;

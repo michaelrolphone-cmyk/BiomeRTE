@@ -325,6 +325,18 @@ test('local accepted pose waiter clears on explicit presentation stop instead of
   send.publish(src,{clock:1},'room');const pending=send.waitForPose();send.stop();assert.equal(await pending,false);
 });
 
+test('long synchronous local work allows queued presentation events to run before expiring a healthy child',async t=>{
+  const {channels,advance}=browser(t),src=figure(),send=publisher({resident:true,localSession:'local'});
+  send.publish(src,{clock:1},'room');const [channel]=channels;
+  channel.receive({ready:true});channel.receive({ack:true});channel.receive({painted:true});
+  advance(65000);
+  assert.equal(send.publish(src,{clock:2},'room'),true);
+  const pending=send.waitForPose();
+  assert.equal(channels.length,1);assert.equal(channel.sent[1].state.clock,2);
+  channel.receive({alive:true});channel.receive({ack:true});
+  assert.equal(await pending,true);send.stop();
+});
+
 test('appended accepted dense replacement maps to its enrolled logical mesh and restores authored surface',()=>{
  const make=()=>{const root=new T.Group(),mesh=new T.SkinnedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
    mesh.name='authored garment';root.add(mesh);return {root,mesh}};

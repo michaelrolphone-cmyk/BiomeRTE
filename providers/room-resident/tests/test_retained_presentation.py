@@ -1,6 +1,7 @@
 """Actual HTTP owner route and causal separation of retained presentation."""
 import http.client,io,json,tempfile,threading,time,unittest,struct
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image
 import server
 
@@ -58,6 +59,13 @@ class RetainedPresentation(unittest.TestCase):
   expected={k:v for k,v in receipt.items() if k!='session'};self.assertEqual(self.camera.observer_presentation,expected)
   s,h,body=self.call('owner','POST','/api/observer',self.controls);self.assertEqual(s,200);self.assertEqual(body,self.jpeg)
   self.assertEqual(h.get_content_type(),'image/jpeg')
+  self.assertEqual(json.loads(h['X-Accepted-Presentation']),expected)
+  self.assertNotIn(self.r.presentation_session,h['X-Accepted-Presentation'])
+  duplicate=dict(self.controls,after=self.camera.frame_cursor)
+  gap=json.loads(self.call('owner','POST','/api/observer',duplicate)[2])
+  self.assertTrue(gap['current']);self.assertEqual(gap['presentation'],expected)
+  rtc=dict(rtc='config',id=self.generation,viewer=self.controls['viewer'],key='c'*32)
+  self.assertEqual(self.call('owner','POST','/api/observer',rtc)[0],409)
   state=json.loads(self.call('owner','GET','/api/state')[2]);self.assertEqual(state['presentationViews'][self.generation],expected)
   # Real owner stream transports the original pose age with its pixels.
   c=http.client.HTTPConnection(*self.httpd.server_address,timeout=5)
@@ -74,3 +82,39 @@ class RetainedPresentation(unittest.TestCase):
   # A real accepted authoritative observer restores ordinary semantics.
   self.assertEqual(self.upload()[0],200);self.assertIsNone(self.camera.observer_presentation)
   self.assertGreater(self.r.observer_at,prior)
+  self.assertIsNone(json.loads(self.call('owner','POST','/api/observer',self.controls)[1]['X-Accepted-Presentation']))
+
+ def test_read_only_turns_serve_both_cameras_without_polling_android_or_changing_grip(self):
+  other=dict(self.controls,viewer='c'*32,lens='follow',yaw=.2)
+  self.assertEqual(self.call('owner','POST','/api/observer',other)[0],200)
+  second=self.r.viewers[other['viewer']]
+  self.r.fabric=[dict(observer=self.generation,pose='[0,0,1,1]')]
+  self.r.fabric_until=time.monotonic()+10
+  self.r.fabric_look=self.r.look()
+  self.assertEqual(self.r.render_demand()['id'],self.generation)
+  turns=(self.camera.last_turn,second.last_turn)
+  command={'session':self.r.presentation_session,'generation':self.generation}
+  with patch.object(self.r.world,'snapshot',side_effect=AssertionError('full snapshot on camera path')):
+   views=[json.loads(self.call('renderer','POST','/api/presentation-demand',command)[2]) for _ in range(4)]
+  self.assertEqual([view['demand']['id'] for view in views],[self.generation,second.observer['id']]*2)
+  self.assertTrue(all(view['outfit']==self.r.world.s['outfit'] for view in views))
+  self.assertEqual(turns,(self.camera.last_turn,second.last_turn))
+  self.assertTrue(self.camera.owns_grip());self.assertFalse(second.owns_grip())
+  self.assertEqual(self.r.render_demand()['id'],self.generation)
+
+ def test_same_jpeg_changes_authority_without_waiting_for_stream_heartbeat(self):
+  self.assertEqual(self.upload()[0],200)
+  c=http.client.HTTPConnection(*self.httpd.server_address,timeout=3)
+  self.addCleanup(c.close)
+  c.request('POST','/api/observer',json.dumps(dict(self.controls,waitForFrame=True,stream=True,window=2)),{'Authorization':'Bearer '+self.r.keys['owner']})
+  response=c.getresponse()
+  def read():
+   n,h=struct.unpack('!II',response.read(8))
+   meta=json.loads(response.read(h));self.assertEqual(response.read(n-4-h),self.jpeg)
+   return meta
+  self.assertNotIn('presentation',read())
+  receipt=dict(session=self.r.presentation_session,poseAt=time.time()-10,bodyClock=4.,materialPending=True)
+  self.assertEqual(self.upload(receipt)[0],200)
+  self.assertEqual(read()['presentation']['bodyClock'],4.)
+  self.assertEqual(self.upload()[0],200)
+  self.assertNotIn('presentation',read())

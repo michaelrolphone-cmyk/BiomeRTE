@@ -51,13 +51,15 @@ def project(db, mind, observation):
     # and all resident-selected turn references. Only transport budgeting may
     # omit detail; explicit exact lookup can recover it.
     import resident_room_receipts as receipts
-    retained={}
-    for row in db.execute("SELECT id,sender,body,stamp,photo FROM messages WHERE sender IN ('owner','coach') ORDER BY id"):
-        mid=row[0];entry=records.get(str(mid),{});replies=receipts.outbound_ids(db,mid)
+    retained={};perceptions={}
+    links=receipts.reply_index(db)
+    for row,perception in receipts.incoming(db):
+        mid=row[0];entry=records.get(str(mid),{});replies=links.get(mid,[])
         if not replies or entry.get('state') in ('open','deferred') or question(str(mid)):
             if mid not in visible:
-                observation['roomTurnMessages'].append(dict(id=mid,**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]),**receipts.message_metadata(db,mid)))
+                observation['roomTurnMessages'].append(dict(id=mid,**{'from':row[1]},text=row[2],time=row[3],photo=bool(row[4]),**receipts.incoming_metadata(row[1],replies,perception)))
                 visible[mid]={'from':row[1]}
+        if mid in visible:perceptions[mid]=perception
         retained[str(mid)]=replies
     turns['replyReceipts']={i:r for i,r in retained.items() if r}
     turns['unlinkedIncomingIds']=[int(i) for i,r in retained.items() if not r]
@@ -65,7 +67,7 @@ def project(db, mind, observation):
     for mid, message in sorted(visible.items()):
         entry = records.get(str(mid), {})
         item = {'messageId': mid, 'from': message['from'],
-                **receipts.perceived_state(db,mid),
+                **(perceptions.get(mid) or receipts.perceived_state(db,mid)),
                 'state': entry.get('state', 'unmarked'), 'revision': entry.get('revision', 0)}
         if question(str(mid)):
             item['interpretedAs'] = 'question'

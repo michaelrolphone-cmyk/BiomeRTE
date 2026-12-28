@@ -111,7 +111,10 @@ class MobileStream(unittest.TestCase):
     def test_dermis_owner_touch_and_mouse(self):
         self.exercise(False,dermis=True)
 
-    def exercise(self, switch, android=False,dermis=False):
+    def test_steering_retained_pose_is_visual_only_until_fresh_frame(self):
+        self.exercise(False,retained=True)
+
+    def exercise(self, switch, android=False,dermis=False,retained=False):
         chrome = (os.getenv('CHROME') or shutil.which('chromium') or shutil.which('google-chrome')
                   or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
         if not Path(chrome).is_file():
@@ -131,6 +134,15 @@ class MobileStream(unittest.TestCase):
         proxy = lan.OwnerServer(resident.data, *network)
         code = lan.invite(resident.data)
         probe = PROBE.replace(b'__INVITE__',json.dumps(code).encode())
+        if retained:
+            pose=dict(poseAt=time.time()-30,bodyClock=5.,materialPending=True)
+            anchor=b"    }, op+' missing or stale');"
+            probe=probe.replace(anchor,anchor+b"""
+    const label=document.querySelector('#world-status');
+    if(op==='fresh')check(label.hidden,'fresh pose still marked as pending');
+    else check(!label.hidden&&label.textContent.includes('Last accepted pose')&&
+        label.textContent.includes('Material pending'),'retained frame shown as current: '+op);
+""")
         if android:
             probe=probe.replace(b"  Object.defineProperty(document,'hidden'", b'''
   document.querySelector('[data-tab=display]').click();
@@ -295,7 +307,8 @@ class MobileStream(unittest.TestCase):
                                 if op=='pole':pole_pitch[0]=demand['pitch']
                                 camera = resident.camera_for(demand['id'])
                                 camera.accept_observer(demand['id'],resident.world.s['roomRevision'],'',
-                                                       body,json.dumps(server.camera_pose(demand)),resident.fitting() if dermis else None)
+                                                       body,json.dumps(server.camera_pose(demand)),resident.fitting() if dermis else None,
+                                                       pose if retained and op!='fresh' else None)
                                 break
                         time.sleep(.025)
                     else:
