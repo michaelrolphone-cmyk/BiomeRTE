@@ -1139,6 +1139,7 @@ export function quiltController(pivot,catalog,items){
      }
      materialClock.attemptedSteps++;
      if(cloth.integration?.accepted===false){
+       advance.quiltBoundary?.(materialClock);
        previousStamp=previousJoints=previousPads=null;
        // This substep did not establish, release or slip any grip. Restore
        // the last accepted constraint, then remeasure before the next solve.
@@ -1152,6 +1153,7 @@ export function quiltController(pivot,catalog,items){
      // Renderer and receiver run on the same host. Retain the completion
      // time through batching, retries, restarts and rejected trials.
      materialClock.acceptedAt=Date.now()/1000;
+     advance.quiltBoundary?.(materialClock);
      if(cloth.grip&&!pinchDepth(pads,cloth.at(cloth.grip.uv),half))lose();
      prior=pads;
      // Evaluate capture against the accepted *current* geometry. A

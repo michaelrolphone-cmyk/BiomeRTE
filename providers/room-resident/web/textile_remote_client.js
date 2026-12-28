@@ -6,9 +6,13 @@ import {H,describeCollider} from './room_fabric.js';
 import {exportContactOrder,importContactOrder} from './textile_contact.js';
 // The renderer and worker must agree on every moving collider, constraint
 // and solver option, even when the controls change during an observer yield.
+export function localTextileOptions(options){
+ return !!(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||
+   options?.profile||options?.validateEndpoint||options?.reconstruct);
+}
 function frameInput(meshes,row){
  const options=row.options??{},colliders=row.shapes.map(describeCollider),h=(row.handles??[]).map(link);
- if(options.physicalContact||options.physicalContactEachSweep||options.trace||options.profile||
+ if(localTextileOptions(options)||
     meshes.some(m=>m.worldStart||m.kinematicSurface)||colliders.some(x=>!x)||!safe(h)||!safe(colliders))
    throw Error('Unserializable complete contact plan');
  const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
@@ -166,7 +170,7 @@ export class RemoteTextileDriver {
  constructor(request,observe,{adaptive=false}={}){this.request=request;this.observe=observe;this.session=null;this.last=null;this.retryAt=0;this.counter=0;this.policy=adaptive?new AdaptiveTextilePlacement():null;this.preparing=null;this.prepareAt=0;this.preparationGeneration=0;this.warmRequested=false;}
  select(meshes,seams,handles,options,owner){
   if(!this.policy)return true;
-  this.lastOwner=owner;this.policy.interactive=!!owner.interactive;this.portable=!(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||options?.profile||meshes.some(m=>m.worldStart||m.kinematicSurface));
+  this.lastOwner=owner;this.policy.interactive=!!owner.interactive;this.portable=!(localTextileOptions(options)||meshes.some(m=>m.worldStart||m.kinematicSurface));
   const key=JSON.stringify([meshes.map(m=>[m.id,m.revision,m.p.length,m.faces.length]),seams.length,handles.length]);
   const old=this.policy.key;this.policy.profile(key,options?.dt??1/45);
   if(!this.portable){this.invalidate();return false;}

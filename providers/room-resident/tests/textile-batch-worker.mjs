@@ -14,6 +14,10 @@ export function worker(){
  const request=async q=>{
   requests.push(q.kind);payloads.push(q);
   if(q.kind==='close'){close();return {mode:'closed'};}
+  if(q.kind==='batch-accepted'){
+   assert.equal(q.seq,seq);assert.equal(q.stateHash,hash);
+   return {mode:'accepted',seq,stateHash:hash};
+  }
   assert.equal(q.kind,'batch');
   if(q.asset){
    close();child=spawn(process.execPath,[new URL('../textile_session_worker.mjs',import.meta.url).pathname],{stdio:['pipe','pipe','ignore']});

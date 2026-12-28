@@ -33,3 +33,12 @@ test('production adaptive single dependent interval stays local without any requ
  const r=await runScene(due=>sceneSolver({},due,{driver,owner})([a],[],[],[],{dt:H}),()=>{});
  assert.deepEqual(r,stepCloth([b],[],[],[],{dt:H}));assert.deepEqual(coords(a),coords(b));assert.equal(requests.length,0);
 });
+test('a future endpoint validator or reconstruction keeps the entire plan local',async()=>{
+ const a=fixture(),requests=[],driver=new RemoteTextileDriver(q=>{requests.push(q);throw Error('unexpected transport');});
+ for(const extra of [{validateEndpoint:()=>{}},{reconstruct:true}]){
+  const plan=[{shapes:[],options:{dt:H}},{shapes:[],options:{dt:H,...extra}}];
+  const r=await runScene(due=>sceneSolver({},due,{driver,owner}).batch([a],plan,[]),()=>{});
+  assert.equal(r,null);
+ }
+ assert.deepEqual(requests,[]);
+});

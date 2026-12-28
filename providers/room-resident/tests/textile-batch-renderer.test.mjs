@@ -48,8 +48,16 @@ test('paired quilt, article, tool, fingers and arm preserve every local material
  const w=worker(),receipts=[],driver=new RemoteTextileDriver(w.request,r=>receipts.push(r));
  t.after(()=>{driver.invalidate();w.close();});
  const ref=await run(),actual=await run(driver);
- assert.deepEqual(w.requests,['batch','batch']);
+ assert.deepEqual(w.requests,['batch','batch-accepted','batch','batch-accepted']);
  assert.deepEqual(w.calls,['init','batch','batchCommit','batch','batchCommit']);
+ for(const i of [0,2]){
+   const {baseClock}=w.payloads[i],row=w.payloads[i+1];
+   assert.equal(row.acceptedIntervals,3);assert.equal(row.rejectedApplied,false);
+   assert.equal(row.seq,i?6:3);assert.equal(row.stateHash,receipts[i/2].stateHash);
+   assert.equal(row.materialClock.acceptedSteps,i?7:4);
+   assert.equal(row.materialClock.acceptedSteps,baseClock.acceptedSteps+3);
+   assert.equal(row.materialClock.attemptedSteps,baseClock.attemptedSteps+3);
+ }
  assert.deepEqual(receipts.map(x=>[x.mode,x.seq,x.acceptedSeconds]),[['remote',3,3*H],['remote',6,3*H]]);
  assert.equal(actual.accepted,7);assert.equal(actual.attempted,7);
  assert.deepEqual(actual.seen.map(x=>x.step),[2,3,5,6]);assert.deepEqual(actual,ref);

@@ -1,3 +1,4 @@
+import {localTextileOptions} from './textile_remote_client.js';
 import {immediate,resultOf} from './textile_async.js';
 import * as T from 'three';
 import {H,CATCH_UP,poseStamp,sweepBreak,interpolatePose,collisionShapes,garmentSurface,interpolateCapsules} from './room_fabric.js';
@@ -138,6 +139,9 @@ export function sceneSolver(pose,shouldYield,transport){
  // Remote intervals share one guarded operation, never a WAN call per tick.
  solve.batch=function*(meshes,plan,seams,baseClock){
    if(!transport||!shouldYield||plan.length<2||typeof transport.driver.proposeBatch!=='function')return null;
+   // A locally validated sewn endpoint or reconstruction cannot be
+   // speculated across even when only a later row requires the callback.
+   if(plan.some(row=>localTextileOptions(row.options)))return null;
    batchMeasured=true;
    if(!(transport.driver.select?.(meshes,seams,plan[0].handles??[],plan[0].options,transport.owner)??true))return null;
    const batch=yield {kind:'textile-session',promise:transport.driver.proposeBatch(meshes,plan,seams,transport.owner,baseClock)};
@@ -275,11 +279,11 @@ export function textileController(root,catalog,items){
      const startPads=shop.lastPads;
      const currentPose=i=>({...pose,silk:state.silk,joints:interpolatePose(previousJoints,pose.joints,i/count),pads:interpolatePose(startPads,pose.pads,i/count)});
      const environment=i=>interpolateCapsules(shapes,(i-1)/count,i/count);
-     let prepared=null,cursor=0;
+     let prepared=null,cursor=0,coupled=null,applied=false,prefixClock=null;
      // The quilt and workroom clocks need not have the same backlog. Only
      // plan the shared prefix. A gripped cloth, advancing feed or clipped
      // tool needs the previous geometry before it can supply its next input.
-     function* prepare(sheet=[],limit=count-steps,sheetReset){
+     function* prepare(sheet=[],limit=count-steps,sheetReset,baseClock){
        const n=Math.min(limit,count-steps);
        if(n<2||!transport||!shouldYield||failed||cmd||shop.viewer||shop.profile||shop.trace||
           Object.keys(shop.holds).length||shop.meshes.some(m=>m.anchor)||
@@ -301,7 +305,8 @@ export function textileController(root,catalog,items){
          if(row.done||row.value.handles.length)return;
          plan.push(row.value);
        }
-       prepared=yield* solve.batch(meshes,plan,shop.seams);cursor=0;
+       prepared=yield* solve.batch(meshes,plan,shop.seams,baseClock);cursor=0;
+       if(baseClock)coupled=prepared;
      }
      // Sample targets and their moving colliders at the same physical time.
      // A complete render-frame jump in the first catch-up step otherwise
@@ -313,6 +318,7 @@ export function textileController(root,catalog,items){
          const live={meshes:panels.concat(sheet),shapes:colliders,seams,handles:handles.concat(extra),options:{...options,sweepBreak:reset||sheetReset}};
          if(prepared){
            result=prepared.apply(cursor++,live);
+           applied=!!result&&prepared===coupled;
            if(!result||cursor>=prepared.length)prepared=null;
          }
          if(!result)result=yield* resultOf(solve(live.meshes,colliders,seams,live.handles,live.options));
@@ -345,8 +351,16 @@ export function textileController(root,catalog,items){
        };
        // Consume results through the ordinary tick, so both owners retain
        // their own per-frame journals, rejection and publication boundaries.
-       combine.batch=(sheet,plan)=>prepare(sheet,plan.length,plan[0].options.sweepBreak);
+       combine.batch=(sheet,plan,seams,baseClock)=>prepare(sheet,plan.length,plan[0].options.sweepBreak,baseClock);
+       // The sheet can advance locally beyond the shared prefix. Capture
+       // its real clock only after the corresponding workshop tick commits
+       // or rolls back, then acknowledge that prefix once on loopback.
+       combine.quiltBoundary=clock=>{
+         if(applied)prefixClock={...clock};
+         applied=false;
+       };
        yield* resultOf(withSheet(combine));
+       if(prefixClock&&coupled?.finalize)yield {kind:'textile-session',promise:coupled.finalize(prefixClock)};
      }
      if(!prepared&&steps<count)yield* prepare();
      while(steps<count&&!failed){
