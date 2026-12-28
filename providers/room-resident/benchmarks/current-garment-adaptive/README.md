@@ -12,3 +12,10 @@ Reuse the existing topology-preserving coarsenSewnChart and bindSewnChart. The 0
 
 ## Reproduce
 Use a disposable exact live-compatible provider tree (including latest operational web dependencies, not the whole canonical host migration) and authorized local physical-only snapshot plus actual enrolled portrait pack. Copy garment_coarse_benchmark.js to web/, copy current-coarse.mjs and coarse-neutral.mjs to benchmarks/, and apply isolated-instrumentation.patch from the provider root using patch -p1. Run the neutral benchmark first, then STATE_PATH=... PORTRAIT_PACK=... node benchmarks/current-coarse.mjs 1 2 and .5 2 respectively. Both native runs must use exactly the same frozen physical state and actual model. The instrumented application is deliberately NOT deployed and does not establish production renderer measurements.
+
+## Requested successive halving
+The .25 target reached 9,796 physical faces (2,062 top +7,734 shorts); 63 source addresses were retained after three real thickness witnesses. Two accepted frames. Cold setup 30.710s, physical solver1.498/2.107s; dense second shorts membrane6.622J.
+
+The .125, .0625 and .03125 targets all stalled at the same exact topology: 7,378 physical faces (1,562 top+5,816 shorts), 42,096 visual. All two frames accepted on every rung. All three produced identical membrane energy (dense second top .017864J, shorts6.56186J); full reference .021454J/6.63894J. Cold preparation17.571–18.243s. First solve .914–.984s, second1.402–2.000s. Raw/dense crossings, positive thickness witnesses and unresolved physical energy zero. Seam metric unchanged, dense visual seams remain welded. This is the current attainable resolution floor under the existing physical metric/contact/geometry checks; further ratio reduction cannot reach 5,000 without violating a constraint. No quality-equivalence or loaded-contact claim is made. No production deployment.
+
+All ratio runs reuse the same frozen actual enrolled body/fit. The cold adaptive trial is intentionally expensive; no claim of monotonic speed or actual live FPS.
