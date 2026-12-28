@@ -39,17 +39,18 @@ HD static void touchKinematic(CapsuleScene s,U group,U i){
  U& rank=s.ranks[size_t(group)*s.n+i];
  if(rank==UINT32_MAX)rank=s.result->sequence++;
 }
-HD static void capsulePair(CapsuleScene s,const CapsuleInput& shape,const U* ids,U split,Vec a,Vec oldA,ContactStats& r){
+HD static U capsuleProjection(CapsuleScene s,const CapsuleInput& shape,const U* ids,U split,Vec a,Vec oldA,ContactStats& r){
+ U touches=0;
  Vec p[4],old[4],travel[4],normal{};double inv[4]={},w[4],toi=0;
  p[0]=a;old[0]=oldA;
  if(split==2){p[1]=shape.b;old[1]=shape.oldB;}
  for(U i=split;i<4;i++){U n=ids[i-split];p[i]=s.p[n];old[i]=s.prev[n];inv[i]=s.inv[n];}
  for(U i=0;i<4;i++)travel[i]=p[i]-old[i];
- if(!swept(old,travel,split,0,0,s.radius+shape.radius,normal,w,toi,int(shape.positive)))return;
+ if(!swept(old,travel,split,0,0,s.radius+shape.radius,normal,w,toi,int(shape.positive)))return 0;
  if(toi<0)r.uncertain++;
  double effective=0;Vec d{},q{};
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
- double depth=s.radius+shape.radius-normal.dot(d);if(depth<=0||!effective)return;
+ double depth=s.radius+shape.radius-normal.dot(d);if(depth<=0||!effective)return 0;
  q+=normal*(-normal.dot(q));double slide=sqrt(q.sq());
  double ms=sqrt(s.muS*s.muS),mk=sqrt(s.muK*s.muK);
  d=normal*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
@@ -59,11 +60,19 @@ HD static void capsulePair(CapsuleScene s,const CapsuleInput& shape,const U* ids
  for(U i=split;i<4;i++){
    if(!inv[i]||!w[i])continue;
    U n=ids[i-split];s.p[n]+=d*(inv[i]*w[i]/effective);
-   if(toi>=0)touchKinematic(s,shape.group,n);
+   if(toi>=0)touches|=1u<<(i-split);
  }
- if(toi<0)return;
+ if(toi<0)return 0;
  if(split==1)r.vertexFace++;else r.edgeEdge++;
  r.maxCorrectionM=maxd(r.maxCorrectionM,depth);r.normalImpulseNs+=depth/(effective*s.dt);
+ return touches;
+}
+
+// Keep the exact serial reaction identity/order; candidate workers defer
+// only the receipt write, never change the shared narrow-phase formula.
+HD static void capsulePair(CapsuleScene s,const CapsuleInput& shape,const U* ids,U split,Vec a,Vec oldA,ContactStats& r){
+ U touches=capsuleProjection(s,shape,ids,split,a,oldA,r);
+ for(U i=0;i<4-split;i++)if(touches&(1u<<i))touchKinematic(s,shape.group,ids[i]);
 }
 HD static void capsulePointBounds(CapsuleScene s,U i){s.points[i]=sweptBox(s.p[i],s.prev[i],s.radius);}
 HD static void projectKinematicCapsules(CapsuleScene s){

@@ -50,6 +50,7 @@ struct Material {
 struct Face { U idx[3],mat; double u[3],v[3],area; };
 struct Hinge { U idx[4]; double k,rest; };
 #include "kinematic_contact.hpp"
+#include "capsule_parallel.hpp"
 #include "skin_contact.hpp"
 #include "coupled_contact.hpp"
 #include "occupancy_contact.hpp"
@@ -375,7 +376,7 @@ __global__ void kContactBounds(ContactScene c,U depth,bool edges){U i=blockIdx.x
 }
 __global__ void kOrderedSelf(ContactScene c){orderedSelf(c);}
 __global__ void kCapsulePoints(CapsuleScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.n)capsulePointBounds(s,i);}
-__global__ void kCapsules(CapsuleScene s){projectKinematicCapsules(s);}
+__global__ void kCapsules(CapsuleScene s){if(measureCapsuleSchedule)capsuleScheduleCounters[4]++;projectKinematicCapsules(s);}
 __global__ void kSkin(SkinContactScene s){orderedSkin(s);}
 __global__ void kCross(CrossContact c,bool edges){orderedCross(c,edges);}
 __global__ void kCrossClockAdvance(CrossContact c){crossClockAdvance(c);}
@@ -419,7 +420,7 @@ static void traceLaunch(const char* kernel){
 // sweep or change the physical decision; durations are read only at the
 // final accepted/rejected report boundary and must not be summed across
 // nested categories.
-enum class ProfilePhase:U {Setup,Prepare,Upload,Download,Copy,Predict,Descent,BVH,SelfPairs,CrossPairs,SkinBVH,SkinPairs,Capsules,Links,RigidFloor,Fine,History,Energy,OuterWork,AcceptedReadback,Count};
+enum class ProfilePhase:U {Setup,Prepare,Upload,Download,Copy,Predict,Descent,BVH,SelfPairs,CrossPairs,SkinBVH,SkinPairs,Capsules,Links,RigidFloor,Fine,History,Energy,OuterWork,AcceptedReadback,CapsuleBroadPhase,CapsuleSchedule,CapsuleApply,CapsuleReduction,Count};
 struct PhaseSample {cudaEvent_t begin{},end{};U phase=0;size_t bytes=0;double hostMs=0;};
 static bool phaseProfile=false,phaseProfileFault=false;
 static std::vector<PhaseSample> phaseSamples;
@@ -850,6 +851,34 @@ struct Worker {
  Buffer<double> linkPotentialValue;Buffer<DrivenInput> drivenInputs;Buffer<DrivenWork> drivenResult;
  Buffer<CapsuleInput> capsules,outerCapsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
  U capsuleGroups=0;bool capsuleProtocol=false;
+#ifdef __CUDACC__
+ Buffer<CapsuleCandidate> capsuleRows;Buffer<ContactPlan> capsulePlan;Buffer<Bounds> capsulePrimitives,capsuleTilesBounds;
+ Buffer<U> capsuleCounts,capsuleOffsets,capsuleLast,capsuleLevelOffsets,capsuleLevelOrder,capsuleLevelCursor;
+ U capsuleCapacity=0,capsuleQueries=0,capsuleTiles=0,capsuleBlocks=0;int capsuleCooperativeBlocks=0;
+ void prepareCapsuleWorkspace(){
+   if(!capsules.n||!capacity)return;
+   auto release=[&](){capsuleRows.release();capsulePlan.release();capsulePrimitives.release();capsuleTilesBounds.release();capsuleCounts.release();capsuleOffsets.release();capsuleLast.release();capsuleLevelOffsets.release();capsuleLevelOrder.release();capsuleLevelCursor.release();capsuleCapacity=capsuleQueries=capsuleTiles=capsuleBlocks=0;};
+   const size_t primitives=size_t(init.f)+contactEdges.n;
+   if(!primitives||primitives>UINT32_MAX||capsules.n>UINT32_MAX/primitives){release();return;}
+   const U queries=U(primitives*capsules.n),tiles=U((primitives+127)/128),blocks=U(size_t(tiles)*capsules.n);
+   if(capsuleCapacity==capacity&&capsuleQueries==queries)return;
+   release();
+   // Same admitted contact workspace as self/skin/cross. Overflow or
+   // allocation failure retains the exact original device traversal.
+   size_t bytes=size_t(capacity)*(sizeof(CapsuleCandidate)+3*sizeof(U))+(size_t(blocks)*2+init.n+4)*sizeof(U)+(primitives+tiles)*sizeof(Bounds)+sizeof(ContactPlan);
+   if(bytes>budget-usedBytes)return;
+   try{
+     capsuleRows.allocate(capacity);capsulePlan.allocate(1);capsulePrimitives.allocate(primitives);capsuleTilesBounds.allocate(tiles);capsuleCounts.allocate(blocks);capsuleOffsets.allocate(size_t(blocks)+1);
+     capsuleLast.allocate(init.n);capsuleLevelOffsets.allocate(size_t(capacity)+2);capsuleLevelOrder.allocate(capacity);capsuleLevelCursor.allocate(size_t(capacity)+1);
+     int device=0,support=0,sm=0,active=0;check(cudaGetDevice(&device));check(cudaDeviceGetAttribute(&support,cudaDevAttrCooperativeLaunch,device));
+     if(support){check(cudaDeviceGetAttribute(&sm,cudaDevAttrMultiProcessorCount,device));check(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&active,kCapsuleApply,128,0));}
+     if(!support||!active){release();return;}
+     capsuleCooperativeBlocks=sm*active;capsuleCapacity=capacity;capsuleQueries=queries;capsuleTiles=tiles;capsuleBlocks=blocks;
+   }catch(const std::exception&){release();}
+ }
+ CapsuleWorkspace capsuleWorkspace(){return {capsuleQueries,capsuleTiles,capsuleBlocks,capsuleCapacity,capsulePrimitives.data,capsuleTilesBounds.data,capsuleCounts.data,capsuleOffsets.data,capsuleRows.data,capsuleLast.data,capsuleLevelOffsets.data,capsuleLevelOrder.data,capsuleLevelCursor.data,capsulePlan.data};}
+#endif
+
  void prepareCapsules(){
    auto sizes=readArray<U>(2);
    require(sizes[0]<=budget/sizeof(CapsuleInput)&&((sizes[0]==0&&sizes[1]==0)||(sizes[1]>0&&sizes[1]<=sizes[0]))&&size_t(sizes[1])*init.n<=budget/sizeof(U),"Invalid capsule table");
@@ -863,7 +892,7 @@ struct Worker {
    if(capsuleRanks.n!=size_t(capsuleGroups)*init.n)capsuleRanks.allocate(size_t(capsuleGroups)*init.n);
    if(!capsuleStats.n)capsuleStats.allocate(1);
 #ifdef __CUDACC__
-   if(capsuleRanks.n)check(cudaMemsetAsync(capsuleRanks.data,255,capsuleRanks.n*sizeof(U),stream));check(cudaMemsetAsync(capsuleStats.data,0,sizeof(KinematicStats),stream));
+   if(capsuleRanks.n)check(cudaMemsetAsync(capsuleRanks.data,255,capsuleRanks.n*sizeof(U),stream));check(cudaMemsetAsync(capsuleStats.data,0,sizeof(KinematicStats),stream));prepareCapsuleWorkspace();
 #else
    std::fill_n(capsuleRanks.data,capsuleRanks.n,UINT32_MAX);*capsuleStats.data=KinematicStats{};
 #endif
@@ -883,11 +912,25 @@ struct Worker {
    if(!capsuleProtocol||!capsules.n)return;
    CapsuleScene s{p.data,prev.data,inv.data,init.n,init.f,U(contactEdges.n),capsuleGroups,U(capsules.n),faces.data,contactEdges.data,capsules.data,pointBox.data,capsuleRanks.data,capsuleStats.data,radius,muS,muK,dt,outerAdmission?admittedCapsules.data:nullptr};
 #ifdef __CUDACC__
-   {kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);traceLaunch("kCapsulePoints");}{kCapsules<<<1,1,0,stream>>>(s);traceLaunch("kCapsules");}
+
+   {GPU_PROFILE(CapsuleBroadPhase);kCapsulePoints<<<(s.n+127)/128,128,0,stream>>>(s);traceLaunch("kCapsulePoints");
+     if(capsuleCapacity){auto w=capsuleWorkspace();kCapsuleFreezeBounds<<<w.tiles,128,0,stream>>>(s,w);traceLaunch("kCapsuleFreezeBounds");kCapsuleBroadCount<<<w.blocks,128,0,stream>>>(s,w);traceLaunch("kCapsuleBroadCount");
+       kCapsulePrefix<<<1,1,0,stream>>>(w);traceLaunch("kCapsulePrefix");kCapsuleEmit<<<w.blocks,128,0,stream>>>(s,w);traceLaunch("kCapsuleEmit");}}
+   if(capsuleCapacity){auto w=capsuleWorkspace();
+     {GPU_PROFILE(CapsuleSchedule);kCapsuleLayers<<<1,1,0,stream>>>(s,w);traceLaunch("kCapsuleLayers");}
+     {GPU_PROFILE(CapsuleApply);void* args[]={&s,&w};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kCapsuleApply),capsuleCooperativeBlocks,128,args,0,stream));traceLaunch("kCapsuleApply");}
+     {GPU_PROFILE(CapsuleReduction);kCapsuleReduce<<<1,1,0,stream>>>(s,w);traceLaunch("kCapsuleReduce");}
+   }else{GPU_PROFILE(CapsuleApply);kCapsules<<<1,1,0,stream>>>(s);traceLaunch("kCapsules");}
+
 #elif defined(BIOME_METAL)
    metalRuntime().capsules(s);
 #else
-   for(U i=0;i<s.n;i++)capsulePointBounds(s,i);projectKinematicCapsules(s);
+   for(U i=0;i<s.n;i++)capsulePointBounds(s,i);
+#ifdef BIOME_CAPSULE_LAYER_REFERENCE
+   capsuleLayerReference(s,capacity);
+#else
+   projectKinematicCapsules(s);
+#endif
 #endif
  }
  std::shared_ptr<SkinGeometry> skinGeometry;Buffer<U> skinRanks;
@@ -1755,9 +1798,10 @@ static void emitPhaseProfile(){
  }
  phaseSamples.clear();unsigned long long ticks[5]{};
  check(cudaMemcpyFromSymbol(ticks,descentCycles,sizeof(ticks)));
- U header[]{0x31505243u,count,U(phaseProfileFault),5};emit(header,4);
+ unsigned long long capsuleRows[5]{};check(cudaMemcpyFromSymbol(capsuleRows,capsuleScheduleCounters,sizeof(capsuleRows)));
+ U header[]{0x31505243u,count,U(phaseProfileFault),10};emit(header,4);
  for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
- emit(ticks,5);fflush(stdout);
+ emit(ticks,5);emit(capsuleRows,5);fflush(stdout);
 }
 #endif
 struct PhysicalContext {
@@ -1775,7 +1819,7 @@ int main(){
 #ifdef __CUDACC__
   BackgroundStream background;
   phaseProfile=std::getenv("TEXTILE_GPU_PROFILE")!=nullptr;
-  if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));}
+  if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));check(cudaMemcpyToSymbol(measureCapsuleSchedule,&yes,sizeof(yes)));}
 #endif
   std::unordered_map<U,std::unique_ptr<PhysicalContext>> contexts;U selected=0;contexts[0]=std::make_unique<PhysicalContext>();Header h{};
   while(fread(&h,sizeof(h),1,stdin)==1){

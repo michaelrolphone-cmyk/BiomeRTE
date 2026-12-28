@@ -595,14 +595,14 @@ export async function variationalDevice(env=process.env){
  }
  function profile(){
    if(device!==2||env.TEXTILE_GPU_PROFILE!=='1')return null;
-   const names=['setup','prepare','upload','download','deviceCopy','predictAdmission','constitutiveDescent','bvhRefit','selfPairs','crossPairs','skinBVH','skinPairs','capsules','attachments','rigidFloor','fineHistory','historyVelocity','finalEnergy','outerWork','acceptedReadback'];
+   const names=['setup','prepare','upload','download','deviceCopy','predictAdmission','constitutiveDescent','bvhRefit','selfPairs','crossPairs','skinBVH','skinPairs','capsules','attachments','rigidFloor','fineHistory','historyVelocity','finalEnergy','outerWork','acceptedReadback','capsuleBroadPhase','capsuleSchedule','capsuleApply','capsuleReduction'];
    send(command(289));const h=receive(16);
-   if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||h.readUInt32LE(12)!==5)throw Error('Invalid CUDA profiling receipt');
-   const rows=receive(names.length*28),sub=receive(40),kernels=names.map((phase,i)=>({phase,calls:rows.readUInt32LE(28*i),bytes:Number(rows.readBigUInt64LE(28*i+4)),deviceMs:rows.readDoubleLE(28*i+12),hostInclusiveMs:rows.readDoubleLE(28*i+20)}));
+   if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||h.readUInt32LE(12)!==10)throw Error('Invalid CUDA profiling receipt');
+   const rows=receive(names.length*28),sub=receive(80),kernels=names.map((phase,i)=>({phase,calls:rows.readUInt32LE(28*i),bytes:Number(rows.readBigUInt64LE(28*i+4)),deviceMs:rows.readDoubleLE(28*i+12),hostInclusiveMs:rows.readDoubleLE(28*i+20)}));
    if(h.readUInt32LE(8)||kernels.some(x=>![x.deviceMs,x.hostInclusiveMs].every(v=>Number.isFinite(v)&&v>=0)))throw Error('CUDA timing measurement incomplete');
    const labels=['gradientGather','initialEnergyReduction','linePropose','lineFaceHinge','lineEnergyReduction'];
    const cycles=labels.map((phase,i)=>({phase,clockCycles:Number(sub.readBigUInt64LE(i*8))})),total=cycles.reduce((a,b)=>a+b.clockCycles,0);
-   return {scope:'CUDA events; nested categories inclusive, no per-sweep synchronization',kernels,cooperativeDescent:cycles.map(v=>({...v,fraction:total?v.clockCycles/total:0})),stats:{...stats}};
+   return {scope:'CUDA events; nested categories inclusive, no per-sweep synchronization',kernels,cooperativeDescent:cycles.map(v=>({...v,fraction:total?v.clockCycles/total:0})),capsuleSchedule:Object.fromEntries(['workspaceSweeps','candidateRows','maxLevels','overflowSweeps','serialSweeps'].map((k,i)=>[k,Number(sub.readBigUInt64LE(40+i*8))])),stats:{...stats}};
  }
  function solveCrossClock(meshes,left,dt){
    // The shared room/wardrobe correction owns no elapsed material time.
