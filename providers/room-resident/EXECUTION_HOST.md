@@ -1,10 +1,38 @@
 # The Room on a single execution host
 
+**28 December 2026 · Enrolled replay and deployment.** [Implementation, qualification commands and rollback](EXECUTION_DEPLOYMENT.md) · [Exact release manifest](benchmarks/results/execution-host-manifest-20261228.json) · [Aggregate receipts](benchmarks/results/execution-host-20261228.json).
+
+The installed service is still the Mac owner. The isolated M2 run loaded Sophia in Ivory and CloudSweaterShorts, with the persisted Float64 quilt at sequence 177299 and 5,138 accepted intervals. A right-hand quilt grasp was submitted after the first eligible observer image. The camera and SenseNova measurements below come from separate enrolled runs. No live action or owner change was issued.
+
+| Enrolled Mac replay at 946ca63 | Observed |
+|---|---:|
+| Startup to WebGL announcement | 8.98 s |
+| Startup to first eligible JPEG | 41.91 s |
+| Camera acknowledgment / changed frame at client | 41.6 ms / 250.7 ms |
+| Subsequent 45.066 s | 1 delivered image, 0.022 FPS |
+| Accepted quilt updates / attempted update delta | 0 / 0 |
+| Accepted state and clock change | Sequence 1 → 1, 0.0 s |
+| Local stream / JPEG bytes during the window | 210,343 / 187,542 |
+| Local status and control payload | 117,740 bytes |
+| Checkpoint traffic | One 34,539,648-byte snapshot |
+| Peak Python RSS, excluding browser processes | 684,425,216 bytes |
+| Planned drain | No consistent boundary within 120 s |
+
+The camera could reproject a pose during a long solve. That image did not represent new material work. The hand operation has no verified native outcome. There is no measured remote frame rate or WAN traffic in this run. The initial inventory found no eligible lease. The installed numerical release also lacked the CUDA entry.
+
+A [separate solver replay](DEVICE_CONTACT_REPLAY.md) on the persisted quilt at the same sequence found unresolved cloth energy. It made 2,308 numerical attempts, rolled back the trial and accepted zero time. This identifies a convergence failure independent of streaming. It does not identify the exact stage occupied throughout the hosted drain. No acceptance thresholds were changed.
+
+**Existing primary at bb7f3a1.** A separate M2 replay supplied one fresh enrolled eye with matching body and tactile samples. The serving SenseNova session returned one validated visual answer. Capture demand to answer took 39.125 s, including 37.354 s waiting for aligned vision and 1.739 s for the request. Provider time was 305 ms. The request contained 42,391 bytes. No accepted step completed during inference. The remote worker lacked a usable browser, NumPy, Pillow and the Vulkan, EGL, GL, GBM, X11, NSS and ATK libraries. This sample used the Mac renderer.
+
+**Release control at 1610d3dc.** 232 targeted Python tests passed. JavaScript passed 28 tests and skipped one private enrollment test. An unenrolled Linux software control delivered 15 distinct images over 9.005 s. It drained at sequence 21, recovered from 25 after a disconnect, rejected stale input and reached 29 under the third epoch. It tests the transport and journal, and supplies no enrolled or NVIDIA performance claim.
+
+## 27 December 2026 qualification history
+
 **Qualification branch only.** The existing owner service is still serving the Mac. The current rented inference host failed graphics admission. Do not use the isolated trial database to replace the live one.
 
 [PR 362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) · 27 December 2026, Boise · [Aggregate measurements](benchmarks/results/execution-host-20261227.json)
 
-## Latest enrolled result
+### Previously recorded enrolled result
 
 On 5a9a5e49 the isolated Mac produced a real owner image from the enrolled body, reconstructed outfit and persisted quilt at sequence 177299. **The camera could move during a solve, but the simulation delivered zero new accepted quilt intervals over the next 65.133 s.** The first eligible image was already showing a pose about 18.56 s old. The owner stream should remain in qualification.
 
