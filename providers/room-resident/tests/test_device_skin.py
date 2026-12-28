@@ -13,6 +13,18 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(os.name == "posix" and shutil.which("c++") and shutil.which("node")
                      and (ROOT / "node_modules/three").is_dir(), "Requires Node, Three.js and C++17")
 class DeviceSkin(unittest.TestCase):
+    def test_ordered_skin_layers_and_overflow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "fixture"
+            subprocess.run(["c++", "-std=c++17", "-O3", "-ffp-contract=off",
+                            "benchmarks/native_skin_layers_fixture.cpp", "-o", binary],
+                           cwd=ROOT, check=True, timeout=120)
+            report = json.loads(subprocess.check_output([binary], text=True, timeout=30))
+            self.assertTrue(report["serialLayerOverflowExact"])
+            self.assertGreater(report["actualTouchRanks"], 0)
+            self.assertGreater(report["forceN"], 0)
+            self.assertGreater(report["workJ"], 0)
+
     def test_bidirectional_moving_signed_skin(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "solver"

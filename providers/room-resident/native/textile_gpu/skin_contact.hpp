@@ -62,31 +62,37 @@ HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,
    t+=(gap-s.cloth.radius)/rate;
  }
 }
-HD static void crossSkinPair(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){
+HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){
  Vec p[4],old[4],travel[4],normal{};double inv[4]={},w[4],toi=0;
  for(U i=0;i<4;i++){
    bool skin=(i<split)==bodyFirst;const ContactScene& c=skin?s.skin:s.cloth;
    p[i]=c.p[ids[i]];old[i]=c.prev[ids[i]];travel[i]=p[i]-old[i];if(!skin)inv[i]=c.inv[ids[i]];
  }
- if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi))return;
+ if(!skinSweep(s,ids,split,bodyFirst,old,travel,normal,w,toi))return 0;
  if(toi<0)report.uncertain++;
  Vec d{},q{};double effective=0,target=s.cloth.radius;
  for(U i=0;i<4;i++){effective+=w[i]*w[i]*inv[i];d+=p[i]*w[i];q+=travel[i]*w[i];}
  if(toi==0&&s.signedSurface){double initial=normal.dot(d)-normal.dot(q);if(initial>=0&&initial<target)target=initial;}
- double depth=target-normal.dot(d);if(depth<=0||!effective)return;
+ double depth=target-normal.dot(d);if(depth<=0||!effective)return 0;
  q+=normal*(-normal.dot(q));double slide=sqrt(q.sq()),ms=sqrt(s.cloth.muS*s.cloth.muS),mk=sqrt(s.cloth.muK*s.cloth.muK);
  d=normal*depth+q*(slide<=ms*depth?-1:-mk*depth/slide);
  double work=0,dt=s.cloth.dt;
  for(U i=0;i<4;i++)if((i<split)==bodyFirst)work-=w[i]*d.dot(travel[i])/(effective*dt*dt);
  report.signedWorkJ+=work;report.workBoundJ+=maxd(0,work);
+ U mask=0;
  for(U i=0;i<4;i++)if(inv[i]&&w[i]){
    s.cloth.p[ids[i]]+=d*(inv[i]*w[i]/effective);
-   if(toi>=0&&s.ranks[ids[i]]==UINT32_MAX)s.ranks[ids[i]]=s.result->sequence++;
+   if(toi>=0)mask|=1u<<i;
  }
- if(toi<0)return;
+ if(toi<0)return 0;
  if(split==1)report.vertexFace++;else report.edgeEdge++;
  report.maxCorrectionM=maxd(report.maxCorrectionM,depth);report.normalImpulseNs+=depth/(effective*dt);
+ return mask;
 }
+HD static void publishSkin(SkinContactScene s,const U* ids,U mask){
+ for(U i=0;i<4;i++)if(mask&(1u<<i))if(s.ranks[ids[i]]==UINT32_MAX)s.ranks[ids[i]]=s.result->sequence++;
+}
+HD static void crossSkinPair(SkinContactScene s,const U* ids,U split,bool bodyFirst,ContactStats& report){publishSkin(s,ids,skinProjection(s,ids,split,bodyFirst,report));}
 HD static void skinScan(SkinContactScene s,const ContactNode* nodes,const Bounds* bounds,U count,Bounds box,U a,U b,bool edge,bool bodyFirst,ContactStats& report){
  for(U i=0;i<count;){
    ContactNode node=nodes[i];
@@ -106,3 +112,71 @@ HD static void orderedSkin(SkinContactScene s){
  for(U i=0;i<b.n;i++)skinScan(s,a.triTree,a.triangles,a.triNodes,b.points[i],i,0,false,true,report);
  s.result->force+=report.normalImpulseNs/a.dt;s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
 }
+
+// Frozen swept traversal; immutable skin can be read concurrently. Each
+// constraint depends on all potentially writable cloth nodes, even if
+// narrow phase later rejects. No contact ordering or constitutive change.
+struct SkinPair {U ids[4],split,bodyFirst,level,mask;};
+struct SkinPlan {U count,levels,overflow,reserved;};
+struct SkinWorkspace {
+ U queries,capacity;U* counts;U* offsets;SkinPair* pairs;ContactStats* rows;
+ U* last;U* levelOffsets;U* levelOrder;U* levelCursor;SkinPlan* plan;
+};
+HD static U skinQuery(SkinContactScene s,U query,SkinPair* out){
+ auto a=s.cloth,b=s.skin;bool bodyFirst=query>=a.n+a.edges,edge=!bodyFirst&&query>=a.n;
+ U x=query,y=0,count=0;const ContactNode* tree=b.triTree;const Bounds* bounds=b.triangles;U size=b.triNodes;Bounds box{};
+ if(bodyFirst){x=query-a.n-a.edges;box=b.points[x];tree=a.triTree;bounds=a.triangles;size=a.triNodes;}
+ else if(edge){auto e=a.edge[query-a.n];x=e.a;y=e.b;box=joinBounds(a.points[x],a.points[y]);tree=b.edgeTree;bounds=b.edgeBounds;size=b.edgeNodes;}
+ else box=a.points[x];
+ for(U i=0;i<size;){
+   auto n=tree[i];if(overlap(box,bounds[i])){
+     if(!n.leaf){i++;continue;}
+     if(out)out[count]=edge?SkinPair{{x,y,n.ids[0],n.ids[1]},2,0,0,0}:SkinPair{{x,n.ids[0],n.ids[1],n.ids[2]},1,U(bodyFirst),0,0};
+     count++;
+   }i=n.next;
+ }
+ return count;
+}
+HD static void skinPrefix(SkinWorkspace w){
+ uint64_t count=0;w.offsets[0]=0;*w.plan={};
+ for(U i=0;i<w.queries;i++){count+=w.counts[i];if(count>w.capacity){w.plan->overflow=1;return;}w.offsets[i+1]=U(count);}
+ w.plan->count=U(count);
+}
+HD static void skinLayers(SkinContactScene s,SkinWorkspace w){
+ if(w.plan->overflow)return;
+ U count=w.plan->count,levels=0;
+ for(U i=0;i<s.cloth.n;i++)w.last[i]=0;
+ for(U i=0;i<=count+1;i++)w.levelOffsets[i]=0;
+ for(U i=0;i<count;i++){
+   auto q=w.pairs[i];U level=1;
+   for(U j=0;j<4;j++)if((j<q.split)!=bool(q.bodyFirst)&&s.cloth.inv[q.ids[j]]){U k=q.ids[j];level=level>w.last[k]?level:w.last[k]+1;}
+   for(U j=0;j<4;j++)if((j<q.split)!=bool(q.bodyFirst)&&s.cloth.inv[q.ids[j]])w.last[q.ids[j]]=level;
+   w.pairs[i].level=level;levels=levels>level?levels:level;w.levelOffsets[level+1]++;
+ }
+ for(U i=1;i<=levels+1;i++)w.levelOffsets[i]+=w.levelOffsets[i-1];
+ for(U i=0;i<=levels;i++)w.levelCursor[i]=w.levelOffsets[i];
+ for(U i=0;i<count;i++){U l=w.pairs[i].level;w.levelOrder[w.levelCursor[l]++]=i;}
+ w.plan->levels=levels;
+}
+HD static void applySkin(SkinContactScene s,SkinWorkspace w,U i){
+ auto q=w.pairs[i];ContactStats row{};w.pairs[i].mask=skinProjection(s,q.ids,q.split,bool(q.bodyFirst),row);w.rows[i]=row;
+}
+HD static void orderedSkinRanks(SkinContactScene s,SkinWorkspace w){
+ ContactStats report{};
+ for(U i=0;i<w.plan->count;i++){
+   auto q=w.pairs[i];auto row=w.rows[i];publishSkin(s,q.ids,q.mask);
+   report.normalImpulseNs+=row.normalImpulseNs;report.workBoundJ+=row.workBoundJ;report.signedWorkJ+=row.signedWorkJ;
+ }
+ s.result->force+=report.normalImpulseNs/s.cloth.dt;s.result->work+=report.workBoundJ;s.result->signedWork+=report.signedWorkJ;
+}
+#ifdef __CUDACC__
+__global__ void kSkinCount(SkinContactScene s,SkinWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<w.queries)w.counts[i]=skinQuery(s,i,nullptr);}
+__global__ void kSkinPrefix(SkinWorkspace w){skinPrefix(w);}
+__global__ void kSkinEmit(SkinContactScene s,SkinWorkspace w){U i=blockIdx.x*blockDim.x+threadIdx.x;if(w.plan->count&&i<w.queries)skinQuery(s,i,w.pairs+w.offsets[i]);}
+__global__ void kSkinLayers(SkinContactScene s,SkinWorkspace w){if(w.plan->count)skinLayers(s,w);}
+__global__ void kSkinApply(SkinContactScene s,SkinWorkspace w){
+ U lane=threadIdx.x;if(w.plan->overflow){if(!lane)orderedSkin(s);return;}
+ for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=blockDim.x)applySkin(s,w,w.levelOrder[i]);__syncthreads();}
+ if(!lane)orderedSkinRanks(s,w);
+}
+#endif

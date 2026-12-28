@@ -873,6 +873,19 @@ struct Worker {
    return true;
  }
 Buffer<KinematicStats> skinStats;
+ Buffer<SkinPair> skinPairs;Buffer<SkinPlan> skinPlan;Buffer<ContactStats> skinRows;
+ Buffer<U> skinCounts,skinOffsets,skinLast,skinLevelOffsets,skinLevelOrder,skinLevelCursor;
+ U skinCapacity=0,skinQueries=0;
+ void prepareSkinWorkspace(U bodyN){
+   size_t q=size_t(init.n)+contactEdges.n+bodyN;if(q>UINT32_MAX||!capacity)return;
+   if(skinCapacity==capacity&&skinQueries==q)return;
+   auto release=[&](){skinPairs.release();skinPlan.release();skinRows.release();skinCounts.release();skinOffsets.release();skinLast.release();skinLevelOffsets.release();skinLevelOrder.release();skinLevelCursor.release();skinCapacity=skinQueries=0;};
+   release();size_t bytes=size_t(capacity)*(sizeof(SkinPair)+sizeof(ContactStats))+(q*2+1+init.n+size_t(capacity)*3+3)*sizeof(U)+sizeof(SkinPlan);
+   if(bytes>budget-usedBytes)return;
+   try{skinPairs.allocate(capacity);skinRows.allocate(capacity);skinPlan.allocate(1);skinCounts.allocate(q);skinOffsets.allocate(q+1);skinLast.allocate(init.n);skinLevelOffsets.allocate(size_t(capacity)+2);skinLevelOrder.allocate(capacity);skinLevelCursor.allocate(size_t(capacity)+1);skinCapacity=capacity;skinQueries=U(q);}
+   catch(const std::exception&){release();}
+ }
+ SkinWorkspace skinWorkspace(){return {skinQueries,skinCapacity,skinCounts.data,skinOffsets.data,skinPairs.data,skinRows.data,skinLast.data,skinLevelOffsets.data,skinLevelOrder.data,skinLevelCursor.data,skinPlan.data};}
  bool skinProtocol=false,skinSigned=false,skinPositive=false,skinEvery=false;
  void prepareSkin(){
    auto z=readArray<U>(10);
@@ -932,6 +945,9 @@ Buffer<KinematicStats> skinStats;
      sharedSkinGeometry[identity]=next;skinGeometry=std::move(next);
    }
    if(skinRanks.n!=init.n)skinRanks.allocate(init.n);if(!skinStats.n)skinStats.allocate(1);
+#if defined(__CUDACC__) || defined(BIOME_METAL)
+   prepareSkinWorkspace(n);
+#endif
 #ifdef __CUDACC__
    check(cudaMemsetAsync(skinRanks.data,255,skinRanks.n*sizeof(U),stream));check(cudaMemsetAsync(skinStats.data,0,sizeof(KinematicStats),stream));
 #else
@@ -952,9 +968,11 @@ Buffer<KinematicStats> skinStats;
      kContactPoints<<<(c.n+127)/128,128,0,stream>>>(c);
      for(int d=int(maxDepth);d>=0;d--){kContactBounds<<<(c.triNodes+127)/128,128,0,stream>>>(c,U(d),false);kContactBounds<<<(c.edgeNodes+127)/128,128,0,stream>>>(c,U(d),true);}
    };
-   refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;kSkin<<<1,1,0,stream>>>(s);
+   refit(a,depth);if(!boundsReady)refit(b,t.depth);boundsReady=true;
+   if(skinCapacity){auto w=skinWorkspace();kSkinCount<<<(skinQueries+127)/128,128,0,stream>>>(s,w);kSkinPrefix<<<1,1,0,stream>>>(w);kSkinEmit<<<(skinQueries+127)/128,128,0,stream>>>(s,w);kSkinLayers<<<1,1,0,stream>>>(s,w);kSkinApply<<<1,128,0,stream>>>(s,w);}
+   else kSkin<<<1,1,0,stream>>>(s);
 #elif defined(BIOME_METAL)
-   metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;metalRuntime().skin(s);
+   metalRuntime().refit(a,depth);if(!boundsReady)metalRuntime().refit(b,t.depth);boundsReady=true;if(skinCapacity)metalRuntime().skinLayers(s,skinWorkspace());else metalRuntime().skin(s);
 #else
    auto refit=[](ContactScene c){
      for(U i=0;i<c.n;i++)pointBounds(c,i);

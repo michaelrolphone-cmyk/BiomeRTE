@@ -44,13 +44,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:38*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:41*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan),sizeof(CrossWorkspace),sizeof(MetalCrossLayerArgs),sizeof(CrossPair)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode),sizeof(MetalLegacyArguments),sizeof(MetalLegacyLayerArguments),sizeof(ContactWorkspace),sizeof(ContactPair),sizeof(ContactPlan),sizeof(CrossWorkspace),sizeof(MetalCrossLayerArgs),sizeof(CrossPair),sizeof(SkinWorkspace),sizeof(SkinPair),sizeof(SkinPlan)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<38;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<41;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  ~MetalRuntime(){fprintf(stderr,"Metal runtime batches=%u wholeTrials=%u sweeps=%u\n",commandBatches,wholeTrialBatches,sweepBatches);}
@@ -183,6 +183,16 @@ struct MetalRuntime {
  void skin(SkinContactScene c){numericalCommand(c,[&](SkinContactScene& r,id<MTLComputeCommandEncoder> enc){
    r.cloth=contact(r.cloth,enc);r.skin=contact(r.skin,enc);translate(r.faceOffset,enc);translate(r.incidentFaces,enc);translate(r.authoredFaces,enc);translate(r.ranks,enc);translate(r.result,enc);
  },[&](id<MTLComputeCommandEncoder> enc){launch(enc,"skinContact",1);});}
+ void skinLayers(SkinContactScene c,SkinWorkspace w){
+   numericalCommand(c,[&](SkinContactScene& r,id<MTLComputeCommandEncoder> enc){
+     r.cloth=contact(r.cloth,enc);r.skin=contact(r.skin,enc);translate(r.faceOffset,enc);translate(r.incidentFaces,enc);translate(r.authoredFaces,enc);translate(r.ranks,enc);translate(r.result,enc);
+   },[&](id<MTLComputeCommandEncoder> enc){
+     auto a=w;translate(a.counts,enc);translate(a.offsets,enc);translate(a.pairs,enc);translate(a.rows,enc);translate(a.last,enc);translate(a.levelOffsets,enc);translate(a.levelOrder,enc);translate(a.levelCursor,enc);translate(a.plan,enc);
+     [enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"skinCountKernel",w.queries);launch(enc,"skinPrefixKernel",1);launch(enc,"skinEmitKernel",w.queries);launch(enc,"skinLayersKernel",1);
+     auto p=pipeline("skinApplyKernel");[enc setComputePipelineState:p];bindGate(enc);NSUInteger lanes=p.threadExecutionWidth,group=std::min(p.maxTotalThreadsPerThreadgroup,lanes*4);
+     [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];[enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+   });
+ }
  void cross(CrossContact c,bool edges){numericalCommand(c,[&](CrossContact& r,id<MTLComputeCommandEncoder> enc){
    r.a=contact(r.a,enc);r.b=contact(r.b,enc);
    translate(r.joins,enc);translate(r.rankA,enc);translate(r.rankB,enc);translate(r.clock,enc);translate(r.touched,enc);

@@ -67,12 +67,17 @@ def kinematic_contact():
     return code
 
 def skin_contact():
-    code=scalar((probe.ROOT/'native/textile_gpu/skin_contact.hpp').read_text())
+    code=scalar((probe.ROOT/'native/textile_gpu/skin_contact.hpp').read_text().split('#ifdef __CUDACC__')[0])
     code=re.sub(r'\b(const )?(Vec|U|Real|ContactScene|ContactNode|Bounds|KinematicStats|ContactStats)\s*([*&])',r'thread \1\2\3',code)
     a=code.index('struct SkinContactScene {');b=code.index('};',a)+2
     code=code[:a]+code[a:b].replace('thread ','device ')+code[b:]
     for a,b in [('thread const U* face=s.authoredFaces','device const U* face=s.authoredFaces'),('thread const ContactNode* nodes','device const ContactNode* nodes'),('thread const Bounds* bounds','device const Bounds* bounds'),('thread U& rank=s.ranks','device U& rank=s.ranks')]:
         code=code.replace(a,b)
+    start=code.index('struct SkinWorkspace {');end=code.index('};',start)+2
+    workspace=code[start:end].replace('thread ','device ')
+    workspace=workspace.replace('SkinPair*','device SkinPair*').replace('SkinPlan*','device SkinPlan*')
+    code=code[:start]+workspace+code[end:]
+    code=code.replace('SkinPair* out','device SkinPair* out').replace('thread const ContactNode* tree','device const ContactNode* tree')
     return code
 
 def coupled_contact():
@@ -390,6 +395,15 @@ kernel void contactSelf(constant ContactScene& c [[buffer(0)]],constant GateArgs
 kernel void capsulePoints(constant CapsuleScene& c [[buffer(0)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<c.n)capsulePointBounds(c,i);}
 kernel void capsuleContact(constant CapsuleScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;projectKinematicCapsules(c);}
 kernel void skinContact(constant SkinContactScene& c [[buffer(0)]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;orderedSkin(c);}
+kernel void skinCountKernel(constant SkinContactScene& s [[buffer(0)]],constant SkinWorkspace& w [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&i<w.queries)w.counts[i]=skinQuery(s,i,nullptr);}
+kernel void skinPrefixKernel(constant SkinWorkspace& w [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate))skinPrefix(w);}
+kernel void skinEmitKernel(constant SkinContactScene& s [[buffer(0)]],constant SkinWorkspace& w [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&w.plan->count&&i<w.queries)skinQuery(s,i,w.pairs+w.offsets[i]);}
+kernel void skinLayersKernel(constant SkinContactScene& s [[buffer(0)]],constant SkinWorkspace& w [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&w.plan->count)skinLayers(s,w);}
+kernel void skinApplyKernel(constant SkinContactScene& s [[buffer(0)]],constant SkinWorkspace& w [[buffer(1)]],uint lane [[thread_index_in_threadgroup]],uint3 group [[threads_per_threadgroup]],constant GateArgs& gate [[buffer(7)]]){
+ if(!allows(gate))return;if(w.plan->overflow){if(!lane)orderedSkin(s);return;}
+ for(U l=1;l<=w.plan->levels;l++){for(U i=w.levelOffsets[l]+lane;i<w.levelOffsets[l+1];i+=group.x)applySkin(s,w,w.levelOrder[i]);threadgroup_barrier(mem_flags::mem_device);}
+ if(!lane)orderedSkinRanks(s,w);
+}
 struct CrossLayerArgs {CrossWorkspace w;U edges;};
 kernel void crossCountKernel(constant CrossContact& c [[buffer(0)]],constant CrossLayerArgs& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate)&&i<a.w.queries)a.w.counts[i]=crossQuery(c,i,nullptr);}
 kernel void crossPrefixKernel(constant CrossLayerArgs& a [[buffer(1)]],constant GateArgs& gate [[buffer(7)]]){if(allows(gate))crossPrefix(a.w);}
@@ -466,7 +480,7 @@ kernel void fineCheck(constant FineScene& s [[buffer(0)]]){checkFine(s);}
 kernel void fineRelax(constant FineScene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)relaxFine(s,i);}
 struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
 kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]],constant GateArgs& gate [[buffer(7)]]){if(!allows(gate))return;if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);out[35]=sizeof(CrossWorkspace);out[36]=sizeof(CrossLayerArgs);out[37]=sizeof(CrossPair);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);out[30]=sizeof(LegacyArguments);out[31]=sizeof(LegacyLayerArguments);out[32]=sizeof(ContactWorkspace);out[33]=sizeof(ContactPair);out[34]=sizeof(ContactPlan);out[35]=sizeof(CrossWorkspace);out[36]=sizeof(CrossLayerArgs);out[37]=sizeof(CrossPair);out[38]=sizeof(SkinWorkspace);out[39]=sizeof(SkinPair);out[40]=sizeof(SkinPlan);}
 '''
 
 if __name__=='__main__':

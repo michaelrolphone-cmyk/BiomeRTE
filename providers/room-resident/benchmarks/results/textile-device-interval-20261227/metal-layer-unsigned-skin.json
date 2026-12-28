@@ -1,0 +1,99 @@
+{
+  "fixture": "skin",
+  "shaderSha256": "89aee603e83ad9562ee2fcbbc806cbbd2a987f2dbd36acfc10372ac89f71d7d4",
+  "metalDevice": "Apple M2",
+  "runtimeBatches": {
+    "commands": 4,
+    "wholeTrials": 4,
+    "sweeps": 0
+  },
+  "report": {
+    "scope": "Actual bidirectional moving skin contact, signed closed body and unsigned equivalent, through stepCloth",
+    "device": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 1,
+      "attempts": 4,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 0,
+      "fallbacks": 0,
+      "metalShellIntervals": 1,
+      "metalFullIntervals": 1,
+      "metalDescents": 24,
+      "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+      "faults": 0,
+      "checkpointRebases": 0,
+      "provisionalSubsteps": 0,
+      "linkCount": 0,
+      "callBytes": 17708,
+      "replyBytes": 2896,
+      "peakBufferBytes": 284548,
+      "kernelMs": 481.413878,
+      "boundaryMs": 7281.660666,
+      "setupMs": 2426.051208,
+      "contextSwitches": 1,
+      "skinTopologyUploads": 1,
+      "skinNumericUpdates": 0,
+      "skinResidentReuses": 0,
+      "skinSharedReuses": 0,
+      "nativeObservationCompactions": 4,
+      "nativeOuterAttempts": 1,
+      "nativeOuterSweeps": 24,
+      "nativeOuterProposals": 1,
+      "residentContexts": 1
+    },
+    "results": [
+      {
+        "signed": false,
+        "aligned": true,
+        "subdivided": true,
+        "error": {
+          "p": 0,
+          "prev": 0,
+          "history": 1.0587911840678754e-22,
+          "force": 0,
+          "workBoundJ": 0,
+          "capsuleWorkJ": 0,
+          "unresolvedJ": 0,
+          "substeps": 0,
+          "membraneJ": 0,
+          "bendingJ": 0,
+          "kineticJ": 0,
+          "gravityJ": 0,
+          "totalJ": 0
+        },
+        "dispatch": [
+          {
+            "native": 0,
+            "attempts": 4,
+            "fallback": 0,
+            "outer": {
+              "trials": 4,
+              "sweeps": 24,
+              "acceptedSubsteps": 4
+            },
+            "faults": 0
+          }
+        ],
+        "control": [
+          {
+            "work": 3.327728082252758e-07,
+            "force": 0.0008319315460334259,
+            "nodes": {
+              "moving-native-skin": [
+                12,
+                11,
+                6,
+                17
+              ]
+            },
+            "substeps": 4,
+            "unresolvedJ": 0
+          }
+        ]
+      }
+    ]
+  }
+}

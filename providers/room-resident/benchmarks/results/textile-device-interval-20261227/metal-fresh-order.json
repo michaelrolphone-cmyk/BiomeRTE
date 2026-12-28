@@ -1,0 +1,92 @@
+{
+  "fixture": "fresh-order",
+  "shaderSha256": "e31a8ad69cbd4e2e6eef11572bebbc80a107a8f58b23088542f74e3358accaa3",
+  "metalDevice": "Apple M2",
+  "runtimeBatches": {
+    "commands": 15,
+    "wholeTrials": 6,
+    "sweeps": 0
+  },
+  "report": {
+    "scope": "Fresh exact first-contact V8 metadata on native numerical geometry, no physical CPU preparation",
+    "results": [
+      {
+        "coupled": false,
+        "partial": false,
+        "maxError": 3.3881317890172014e-21,
+        "initializations": [
+          1,
+          1
+        ],
+        "accepted": [
+          true,
+          true
+        ],
+        "fallbacks": 0
+      },
+      {
+        "coupled": true,
+        "partial": false,
+        "maxError": 8.673617379884035e-19,
+        "initializations": [
+          2,
+          2
+        ],
+        "accepted": [
+          true,
+          true
+        ],
+        "fallbacks": 0
+      },
+      {
+        "coupled": false,
+        "partial": true,
+        "maxError": 3.3881317890172014e-21,
+        "initializations": [
+          1,
+          1
+        ],
+        "accepted": [
+          true,
+          true
+        ],
+        "fallbacks": 0
+      }
+    ],
+    "device": {
+      "protocol": "variational-v2",
+      "device": "metal",
+      "precision": "binary64",
+      "uploads": 3,
+      "attempts": 6,
+      "deviceIntervals": 0,
+      "portableIntervals": 0,
+      "rollbacks": 0,
+      "fallbacks": 0,
+      "metalShellIntervals": 6,
+      "metalFullIntervals": 6,
+      "metalDescents": 48,
+      "partialDevice": "variational/legacy-shell+fine-history+links+self/capsule/skin/cross+rigid/occupancy/floor-contact",
+      "faults": 0,
+      "checkpointRebases": 0,
+      "provisionalSubsteps": 0,
+      "linkCount": 0,
+      "callBytes": 31224,
+      "replyBytes": 15792,
+      "peakBufferBytes": 164312,
+      "kernelMs": 453.96275299999974,
+      "boundaryMs": 3743.2799579999996,
+      "setupMs": 2600.1919580000003,
+      "contextSwitches": 3,
+      "nativeContactOrderInitializations": 4,
+      "nativeObservationCompactions": 8,
+      "nativeOuterAttempts": 6,
+      "nativeOuterSweeps": 36,
+      "nativeOuterProposals": 6,
+      "residentContexts": 1,
+      "coupledAttempts": 2,
+      "coupledOuterProposals": 2,
+      "contextReleases": 2
+    }
+  }
+}

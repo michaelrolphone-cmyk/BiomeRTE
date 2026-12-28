@@ -469,3 +469,21 @@ enrolled, realtime, or actual CUDA qualification from these receipts.
 Reproduce with `benchmarks/device-enrolled-native.py --state <frozen-state>
 --pack <enrolled-pack> --device portable|metal --checkpoint <private-temp-prefix>`.
 Only aggregate receipt is committed; private numeric checkpoints stay local.
+
+### Ordered moving skin contact on both GPU backends
+
+Frozen swept hierarchy candidates preserve all three original query
+orders (cloth vertex/skin face, cloth edge/skin edge, skin vertex/cloth
+face). Layers depend on every potentially writable cloth node; immutable
+skin remains read-only. Independent projections compute in parallel,
+then return reaction/work/touch rank receipts in original serial order.
+Workspace overflow or measured allocation admission failure takes the
+exact existing serial device path, never drops contact.
+Actual Apple M2 direct serial/layer/overflow coordinates, reactions,
+signed work and rank order were bitwise identical (3 ranks,120.858N,
+0.0532065254J work). Real signed and unsigned moving surface each used
+all four substeps and 24 descents, 0 fallback/fault and exact position,
+force, work, touch; history error1.06e-22. Fresh order actual M2 six
+full numerical intervals, four one-time metadata requests, no repeats
+or fallback/fault, max 8.67e-19 error. CUDA source is common but new
+hardware run remains pending scheduled regular availability.
