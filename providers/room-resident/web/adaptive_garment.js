@@ -4,8 +4,9 @@ import {Vector3} from 'three';
 import {coarsenSewnChart,bindSewnChart} from './wardrobe_textiles.js';
 import {PRESETS} from './textile_presets.js';
 import {assemblePattern} from './sewn-pattern.js';
-import {mass} from './textile_mesh.js';
+import {mass,area} from './textile_mesh.js';
 import {constraints} from './textile_physics.js';
+import {protectedNodes,expandPatch} from './physical_lod.js';
 import {endShell} from './textile_shell.js';
 export function reduceDraft(draft,material,ratio,extraProtected=new Map()){
  if(!(ratio>0&&ratio<=1))throw RangeError('Invalid experiment ratio');
@@ -45,6 +46,14 @@ export function chartNodes(mesh,panels){
 }
 export function denseBinding(origin,reduced,mesh,material,baseline){
  const dense=assemblePattern(origin,mesh.id,material),coarseNodes=chartNodes(mesh,reduced.draft.panels),denseNodes=chartNodes(dense,origin.panels);
+ const retained=new Map(),sourceIndex=[];
+ for(const [id,{coarse}] of reduced.charts){
+   for(const [i,k] of coarse.sites.entries()){
+     const full=denseNodes.get(id).get(k),active=coarseNodes.get(id).get(i);
+     if(retained.has(full)&&retained.get(full)!==active)throw RangeError('Ambiguous retained material address');
+     retained.set(full,active);sourceIndex[active]=full;
+   }
+ }
  const seamDelta=Math.max(...mesh.joins.flatMap((j,i)=>j.lengths.map((v,k)=>Math.abs(v-dense.joins[i].lengths[k]))));
  if(seamDelta>1e-12)throw RangeError('Sewn metric altered');
  const mass0=mass(dense),mass1=mass(mesh),initial=dense.p.map(q=>q.clone());
@@ -181,7 +190,7 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
    return {panels,baseline:Float64Array.from(referenceEdges,e=>e.base)};
  }
  const exact=update();
- return {dense,update,protect,supportAt,strainSites,advanceHistory,deviceHistoryDescriptor,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
+ return {dense,update,retained,sourceIndex,protect,supportAt,strainSites,advanceHistory,deviceHistoryDescriptor,checkpoint,evidence:{prepareMs:reduced.prepareMs,originalFaces:dense.faces.length,solverFaces:mesh.faces.length,originalNodes:dense.p.length,solverNodes:mesh.p.length,mass0,mass1,massErrorKg:Math.abs(mass1-mass0),seamDelta,...exact}};
 }
 
 // Reconstruct the cut from accepted material addresses, not from the
@@ -190,7 +199,7 @@ export function acceptedDraft(origin,dense){
  const nodes=chartNodes(dense,origin.panels);
  return {...origin,panels:origin.panels.map(p=>({...p,p:p.uv.map((_,i)=>dense.p[nodes.get(p.id).get(i)].toArray())}))};
 }
-export function transferRepresentation(origin,dense,ratio,extra=new Map()){
+export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving=false){
  const draft=acceptedDraft(origin,dense),reduced=reduceDraft(draft,dense.material,ratio,extra);
  const m=assemblePattern(reduced.draft,dense.id,dense.material),nodes=chartNodes(dense,origin.panels),dst=chartNodes(m,reduced.draft.panels);
  for(const [id,{coarse}] of reduced.charts)for(const [i,source] of coarse.sites.entries()){
@@ -203,6 +212,8 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map()){
  // interpolated strain. On reduction project only the native coarse
  // sufficient statistic by material-area overlap, preserving its integral.
  if(dense.relaxedStrain?.some(v=>v!==0))projectConstitutiveHistory(dense,m);
+ const momentum=moving?restrictMotion(dense,m,binding):null;
+ if(moving&&!momentum)return null;
  let positionError=0,historyError=0;
  for(let i=0;i<dense.p.length;i++){
    positionError=Math.max(positionError,dense.p[i].distanceTo(binding.dense.p[i]));
@@ -213,18 +224,32 @@ export function transferRepresentation(origin,dense,ratio,extra=new Map()){
  // The bound is Float64 roundoff, not a geometric or strain allowance.
  const scale=Math.max(1,...dense.p.map(q=>q.length()));
  const precision=128*Number.EPSILON*scale;
- if(positionError>precision||historyError>precision)return null;
+ if(positionError>precision||(!moving&&historyError>precision))return null;
+ if(moving){
+   const bad=[];
+   for(let i=0;i<dense.p.length;i++)if(dense.prev[i].distanceTo(binding.dense.prev[i])>dense.material.thickness*.5)bad.push(i);
+   if(bad.length){const e=new RangeError('Unresolved material velocity');e.velocitySites=bad;throw e;}
+   binding.strainSites(true);
+   copyContacts(dense,m,i=>binding.retained.get(i));
+ }
  if(m.faces.length>=dense.faces.length||binding.evidence.massErrorKg>128*Number.EPSILON*Math.max(1,binding.evidence.mass0))return null;
- return {m,binding,extra,positionError,historyError};
+ return {m,binding,extra,positionError,historyError,momentum};
+}
+export function trialDense(a){
+ if(!a.binding)return a.m;
+ a.binding.update();
+ const d=a.binding.dense;
+ if(a.lod&&!restrictMotion(a.m,d))throw RangeError('Unrepresentable lifted velocity');
+ return d;
 }
 export function updateAcceptedDense(a){
  if(!a.binding)return a.dense;
- a.binding.update();
- const d=a.binding.dense;d.stepSeconds=a.m.stepSeconds;
+ const d=trialDense(a);d.stepSeconds=a.m.stepSeconds;
  for(let i=0;i<a.dense.p.length;i++){
    a.dense.p[i].copy(d.p[i]);a.dense.prev[i].copy(d.prev[i]);
  }
  a.dense.stepSeconds=a.m.stepSeconds;
+ if(a.lod)copyContacts(a.m,a.dense,i=>a.binding.sourceIndex[i]);
  return a.dense;
 }
 // Refine source material addresses from exact dense swept contact.
@@ -236,7 +261,7 @@ export function protectContacts(a,witnesses){
 }
 export function useFull(a){
  if(!a.binding)return false;
- updateAcceptedDense(a);
+ if(!a.lod)updateAcceptedDense(a);
  a.m=a.dense;a.binding=null;a.world=null;
  return true;
 }
@@ -341,7 +366,7 @@ function rebind(draft,dense,{panels,baseline}){
 }
 
 export function checkpointAdaptive(a,mesh){
- return {format:'sewn-adaptive/1',extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom,
+ return {format:'sewn-adaptive/1',...(a.lod&&{lod:a.lod}),extra:a.extra,contactActive:a.contactActive,refineRoom:a.refineRoom,
    binding:a.binding?.checkpoint()??null,
    fine:a.binding?{mesh:mesh(a.dense),links:a.dense.links}:null};
 }
@@ -349,6 +374,7 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
  // Earlier physical/1 checkpoints represented only the original fine mesh.
  // Their entire topology must still pass the enclosing installMesh check.
  if(row===undefined){
+   delete a.lod;
    Object.assign(a,{m:a.dense,binding:null,extra:new Map(),contactActive:undefined,refineRoom:undefined});
    return;
  }
@@ -361,6 +387,13 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
    if(!p||!(sites instanceof Set)||![...sites].every(i=>Number.isInteger(i)&&i>=0&&i<p.uv.length))
      throw RangeError('Invalid protected contact address');
  }
+ if(row.lod!==undefined){
+   const {spacing,required,failed,quiet}=row.lod??{};
+   if(!(spacing>0&&Number.isFinite(spacing))||!(required instanceof Set)||
+      ![...required].every(i=>Number.isInteger(i)&&i>=0&&i<a.dense.p.length)||
+      typeof failed!=='boolean'||!Number.isSafeInteger(quiet)||quiet<0)
+     throw RangeError('Invalid physical resolution checkpoint');
+ }
  const next=row.binding?rebind(a.draft,a.dense,row.binding):{m:a.dense,binding:null};
  if(next.binding){
    installLinks(a.dense.links,row.fine.links);
@@ -368,5 +401,105 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
  }
  // Keep the original dense object bound to the view and native hand
  // lookup. Only the private physical chart is replaceable.
- Object.assign(a,next,{extra:row.extra,contactActive:row.contactActive,refineRoom:row.refineRoom});
+ Object.assign(a,next,{lod:row.lod,extra:row.extra,contactActive:row.contactActive,refineRoom:row.refineRoom});
+}
+
+// Restrict the accepted displacement, not a new body pose. Translating
+// the centre-of-mass velocity preserves impulse. Scale only fluctuations
+// when the new mass quadrature would inject kinetic energy. The untouched
+// fine previous field survives until an accepted physical substep.
+function restrictMotion(dense,m,binding){
+ const dt=dense.stepSeconds||1;
+ function measure(mesh){
+   const inv=constraints(mesh).inv,mean=new Vector3(),v=new Vector3();
+   let mass=0;
+   for(let i=0;i<inv.length;i++){
+     if(!(inv[i]>0))throw RangeError('Unsupported pinned sewn vertex');
+     mass+=1/inv[i];
+     mean.addScaledVector(v.subVectors(mesh.p[i],mesh.prev[i]),1/inv[i]);
+   }
+   mean.divideScalar(mass);
+   let variance=0;
+   for(let i=0;i<inv.length;i++)variance+=v.subVectors(mesh.p[i],mesh.prev[i]).sub(mean).lengthSq()/inv[i];
+   return {mass,mean,variance,energy:(variance+mass*mean.lengthSq())/(2*dt*dt)};
+ }
+ const fine=measure(dense),coarse=measure(m),v=new Vector3();
+ const scale=coarse.variance>fine.variance?Math.sqrt(fine.variance/coarse.variance):1;
+ for(let i=0;i<m.p.length;i++){
+   v.subVectors(m.p[i],m.prev[i]).sub(coarse.mean).multiplyScalar(scale).add(fine.mean);
+   m.prev[i].copy(m.p[i]).sub(v);
+ }
+ binding?.update();
+ const end=measure(m);
+ const errorNs=end.mean.multiplyScalar(end.mass).distanceTo(fine.mean.multiplyScalar(fine.mass))/dt;
+ if(!Number.isFinite(errorNs)||errorNs>1e-10||end.energy>fine.energy+1e-10)return null;
+ return {errorNs,beforeJ:fine.energy,afterJ:end.energy};
+}
+function copyContacts(src,dst,map){
+ const sets={};
+ for(const [label,nodes] of Object.entries(src.contactNodes??{})){
+   const set=sets[label]=new Set();
+   for(const i of nodes){
+     const j=map(i);
+     if(!Number.isInteger(j))throw RangeError('Unmapped contact point');
+     set.add(j);
+   }
+ }
+ dst.contactNodes=sets;
+ for(const k of ['contacts','contactEstimate','tension']){
+   if(src[k]!==undefined)dst[k]=structuredClone(src[k]);else delete dst[k];
+ }
+ if(src.links.length!==dst.links.length)throw RangeError('Sewn link count changed');
+ for(const [i,link] of src.links.entries())for(const k of ['slipM','forceEstimateN','strain']){
+   if(link[k]===undefined)delete dst.links[i][k];else dst.links[i][k]=link[k];
+ }
+}
+function protectedPanels(a,ids){
+ const extra=new Map(),nodes=chartNodes(a.dense,a.draft.panels);
+ for(const [panel,map] of nodes){
+   const set=new Set();
+   for(const [k,id] of map)if(ids.has(id))set.add(k);
+   if(set.size)extra.set(panel,set);
+ }
+ return extra;
+}
+export function localResolution(a,attention,policy,sites,report,force=false){
+ const dense=a.dense,prior=a.lod,spacing=policy.spacingM;
+ const required=protectedNodes(dense,attention,expandPatch(dense,sites));
+ // A quiet patch can return to a coarse chart after the previous contact
+ // clears. Do not rebuild an unchanged chart at every physical tick.
+ const covered=a.binding&&[...required].every(i=>a.binding.retained.has(i));
+ if(!force&&prior?.spacing===spacing){
+   const release=required.size<prior.required.size&&[...prior.required].some(i=>!required.has(i));
+   if(covered&&(!release||prior.quiet<2)){
+     a.lod={...prior,quiet:release?prior.quiet+1:0};return true;
+   }
+   if(!a.binding&&prior.failed&&!release&&[...required].every(i=>prior.required.has(i)))return false;
+ }
+ const start=performance.now();
+ let A=0;for(const f of dense.faces)A+=area(dense,f);
+ const target=Math.min(1,(required.size+A/(spacing*spacing))/dense.p.length);
+ a.lod={spacing,required,quiet:0,failed:false};
+ const info={id:dense.id,reason:'local resolution',required:required.size,spacingM:spacing};
+ try{
+   if(target===1)return false;
+   for(;;){
+     try{
+       const candidate=transferRepresentation(a.draft,dense,target,protectedPanels(a,required),true);
+       if(!candidate)return false;
+       Object.assign(a,candidate,{world:null,inv:constraints(candidate.m).inv});
+       Object.assign(info,{positionError:a.positionError,historyError:a.historyError,momentum:a.momentum});
+       return true;
+     }catch(error){
+       if(!error.velocitySites)throw error;
+       const size=required.size;
+       for(const i of error.velocitySites)required.add(i);
+       if(required.size===size||required.size===dense.p.length)return false;
+     }
+   }
+ }catch(error){info.error=error.message;return false;}
+ finally{
+   a.lod.failed=!info.momentum;
+   report.adaptive.push({...info,faces:a.m.faces.length,ms:performance.now()-start});
+ }
 }

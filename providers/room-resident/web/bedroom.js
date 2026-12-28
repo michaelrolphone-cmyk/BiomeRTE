@@ -1,3 +1,4 @@
+import {roomTextileResolution} from './room_textile_lod.js';
 import {immediate,runScene} from './textile_async.js';
 // Dimensions are metres. Local furniture coordinates face +Z. Keep contact points
 // in sync with the resident rig and navigation model when moving interaction props.
@@ -1301,7 +1302,11 @@ export function buildBedroom(scene, renderer, {legacy=false,inventory=true,obser
     readings(){
       if(writing)return [];
       const sheet=quiltPhysics.sheet,shop=textiles.shop;
-      const reading=(mesh,report)=>textileReading(mesh,report?.accepted===false?report:undefined);
+      const reading=(mesh,report)=>{
+        const r=textileReading(mesh,report?.accepted===false?report:undefined);
+        if(r)r.physicalLOD=roomTextileResolution(mesh);
+        return r;
+      };
       const quilt=sheet&&reading(sheet.mesh,sheet.integration);
       if(quilt)Object.assign(quilt,{materialClock:quiltPhysics.materialClock,settled:!quiltPhysics.awake()});
       return [quilt,

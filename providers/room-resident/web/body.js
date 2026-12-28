@@ -11,6 +11,7 @@ import {fitHands,articulate,postureFor,createGroomPoint,bindGroomReach} from './
 import {closetPose,portrait,ringPose} from './bedroom.js';
 import catalog from './objects.json' with {type:'json'};
 import {selfieAim} from './optics.js';
+import {roomAttention} from './physical_attention.js';
 import {textileReading} from './textile_physics.js';
 import {wardrobeFinish,garmentControls,prepareBodySurface,expandWardrobe,ensureWardrobeCombination,wardrobeItemVisible,outfitSlots,motorBones} from './garments.js';
 import {preparePortraitHair,prepareHairPigment,measureHair,bindLocks,hairContactSites} from './portrait_hair.js';
@@ -294,6 +295,23 @@ function walkingSegment(segment){
     plant:index*spacing-travel,
     step:lerp(from,to,smooth(0,1,swing))*spacing-travel,
     swing,clearance:scale*(end-start)
+  };
+}
+
+// Resolve the current wearer on each call. A release callback stays bound to
+// the original pattern even if the resident changes outfits while it is held.
+export function bodyResolution(getPattern){
+  return {
+    requestFullResolution(){
+      const pattern=getPattern();
+      if(!pattern?.articles?.length||typeof pattern.requestFullResolution!=='function')
+        throw Error('No built wardrobe pattern available for full resolution');
+      return pattern.requestFullResolution();
+    },
+    inspectPhysicalLOD(){
+      const pattern=getPattern();
+      return pattern?.articles?.length?pattern.inspectPhysicalLOD():null;
+    }
   };
 }
 
@@ -711,7 +729,9 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
     const pads={};if(rig?.quiltPads)for(const side of ['left','right']){
       const pair=rig.quiltPads(side);if(pair)pads[side]=pair;
     }
-    return {joints,hands:measuredFabricHands,pads,physicalFrame:rig?.physicalFrame?.(lastState),garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
+    const pose={joints,hands:measuredFabricHands,pads,physicalFrame:rig?.physicalFrame?.(lastState),garmentSurface:rig?.quiltClothing,textileSurfaces:rig?.textileSurfaces};
+    pose.physicalAttention=roomAttention(lastState,pose,lastState.textiles,eyes);
+    return pose;
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
@@ -750,6 +770,7 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
     get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
+    ...bodyResolution(()=>rig?.physicalPattern),
     get fabricHeld(){return !!rig?.fabric?.held},
     get dermisAwake(){return !!rig?.dermis?.awake()},
     dermis(command,camera,scene){return rig?.dermis?.input(command,camera,scene)??false;},
@@ -1482,6 +1503,7 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
         ...(state.physicalRecoveryRestored?{checkpointDigest:state.wardrobeCheckpointDigest}:{})};
     },
     setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
+    get physicalPattern(){return sim.wardrobeTextiles?.pattern;},
     get textileSurfaces(){return fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);

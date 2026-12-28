@@ -1014,6 +1014,19 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      extra=yield* trial(2*passes);
      if(extra.gain<=tolerance)best=extra;
    }
+   // A deepest temporal leaf may still need spatial convergence. Retry
+   // the same interval and work test from the exact prior state.
+   if(preferIterations&&level===maxDepth&&best.gain>tolerance){
+     for(const n of [2*passes,4*passes]){
+       rewind();report.iterationRetries++;
+       const candidate=yield* trial(n);
+       if(candidate.gain<best.gain)best=candidate;
+       if(best.gain<=tolerance||n===4*passes){
+         if(candidate!==best&&Number.isFinite(best.gain)){rewind();best=yield* trial(best.n);}
+         break;
+       }
+     }
+   }
    const {substeps,workBoundJ,unresolvedJ,maxAcceptedSweeps,handleWorkJ,capsuleWorkJ}=report;
    if(best.gain>tolerance&&(level<maxDepth||best.gain>Math.abs(start)+best.work)){
      rewind();
@@ -1067,7 +1080,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  // The compact fine-history consumer and swept component bounds retain
  // accepted time and actual device state. Explicit intermediate geometry
  // observers and unsupported reconstruction keep the original path.
- let nativeOuter=false;
+ let nativeOuter=false,nativeRejection=null;
  if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!reconstruct&&nativeFineEligible&&!meshes[0].requireClearance){
    const m=meshes[0],skin=physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null;
    const colliders=intervalBoxes(m,shapes,elastic,dt,gravity,true);
@@ -1077,7 +1090,8 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
      const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy,compactFines[0]??null,!!track);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
-     if(candidate){
+     if(candidate?.numericalOuterRejected)nativeRejection=candidate.report;
+     else if(candidate){
        for(const link of driven)link.h.goal.copy(link.source.goal);
        applyDeviceInterval(m,elastic,candidate.finalDt,candidate.candidate);
        const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
@@ -1097,7 +1111,8 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
      const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy,compactFines,!!track);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
-     if(candidate){
+     if(candidate?.numericalOuterRejected)nativeRejection=candidate.report;
+     else if(candidate){
        for(const link of driven)link.h.goal.copy(link.source.goal);
        applyCoupledInterval(meshes,elastic,candidate.finalDt,candidate.candidate);
        const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
@@ -1109,6 +1124,37 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        }else{for(const shell of shells)restore(shell,'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
      }
    }
+ }
+ // Native numerical rejection is distinct from unsupported or failed
+ // execution. Its worker has already restored the exact original state.
+ // Apply the existing whole-interval recovery policy in the same native
+ // session, not a redundant JS-per-substep replay of the rejected tree.
+ if(nativeRejection){
+   const {netWorkResidualJ:gain,workBoundJ,workToleranceJ,unresolvedJ,retries,iterationRetries,substeps}=nativeRejection;
+   const error=new RangeError('Unresolved cloth energy');
+   error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ,workToleranceJ,unresolvedJ,retries,nativeOuterRejected:true};
+   if(!restart){
+     const prior={depth,gain,retries,substeps};
+     for(const factor of [1,2,4]){
+       if(factor===1&&!depth&&substeps<2**maxDepth)continue;
+       for(const shell of shells)restore(shell,'outer');
+       for(const link of driven)link.h.goal.copy(link.source.origin);
+       try{
+         const next=yield* integrate(meshes,shapes,seams,handles,
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+           track,factor===1?true:{depth:0,rebalance:true});
+         next.restartedFrom=prior;
+         next.retries+=retries+1;next.iterationRetries+=iterationRetries;
+         return next;
+       }catch(retry){
+         if(!(retry instanceof RangeError&&retry.detail))throw retry;
+         error.detail.retryGain=retry.detail.gain;
+       }
+     }
+   }
+   for(const shell of shells)restore(shell,'outer');
+   for(const link of driven)link.h.goal.copy(link.source.origin);
+   throw error;
  }
  const count=2**depth;
  if(!nativeOuter)for(let i=0;i<count;i++)if(!(yield* interval(i/count,(i+1)/count,depth))){

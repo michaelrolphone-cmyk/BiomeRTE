@@ -45,7 +45,7 @@ PUBLIC = {'/', '/app.js', '/observer_rtc.js','/observer_scene.js','/compute_cont
           '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_remote_client.js','/textile_local_trial.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'}
 # Relative module imports used by the whole-host and adaptive renderers.
 PUBLIC.update({'/adaptive_garment.js','/cloud-shorts-pattern.js','/host_checkpoint.js','/host_runtime.js',
-               '/ivory-cloud.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js',
+               '/ivory-cloud.js','/physical_attention.js','/physical_lod.js','/room_textile_lod.js','/ivory-pattern.js','/outfit-audit.js','/pattern-sections.js','/sewn-pattern.js',
                '/solved_geometry.js','/textile_async.js','/textile_attachment_geometry.js',
                '/textile_kinematic_surface.js','/textile_occupancy.js','/native_contact_client.js'})
 GET = {'/view/epoch', '/api/execution', '/api/physics-device', '/api/play-terms', '/api/personality-instructions', '/model/portrait.gz', '/model/face.png', '/api/state', '/api/thread', '/api/screen.png'}

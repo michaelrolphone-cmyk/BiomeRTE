@@ -353,7 +353,7 @@ class Room(server.Resident):
                 self.busy = True
             if self.current is None or begin:
                 t = w.s['time']
-                self.current = dict(w.snapshot(t), portraitDigest=self.portrait,
+                self.current = dict(w.snapshot(t), portraitDigest=self.portrait, physicalLOD=server.physical_lod_policy(),
                                     models=[], snapshotAt=t, screen=False, brain={}, rig=self.rig)
             demand = self.render_demand()
             if demand:

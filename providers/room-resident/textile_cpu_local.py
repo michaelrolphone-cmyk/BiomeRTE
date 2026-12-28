@@ -101,10 +101,13 @@ class PortableChannel(Channel):
         self.active=threading.Event();self.peak_rss=0
         if available_memory()<catalog.memory:raise SessionUnavailable("Mac memory pressure before native CPU launch")
         self.device=subprocess.Popen([str(catalog.binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-            env={"PATH":"/usr/bin:/bin","TEXTILE_GPU_BUFFER_BYTES":str(catalog.spec["buffer_bytes"])})
+            env={"PATH":"/usr/bin:/bin","TEXTILE_GPU_BUFFER_BYTES":str(catalog.spec["buffer_bytes"]),
+                 "ROOM_PHYSICAL_SKIN_LOD":"1" if os.getenv("ROOM_PHYSICAL_SKIN_LOD","1")=="1" else "0",
+                 "TEXTILE_NATIVE_HOST_PROFILE":"1" if os.getenv("TEXTILE_NATIVE_HOST_PROFILE")=="1" else "0"})
         try:
             fds=self.device.stdout.fileno(),self.device.stdin.fileno()
             env=dict(TEXTILE_PHYSICAL_LOCAL="1",TEXTILE_GPU_DEVICE="portable",TEXTILE_GPU_POLICY="qualified",
+                ROOM_PROFILE_SKIN_LOD="1" if os.getenv("TEXTILE_NATIVE_HOST_PROFILE")=="1" else "0",
                 TEXTILE_GPU_PROTOCOL="variational-v2",TEXTILE_GPU_ASSET=asset_sha256,
                 TEXTILE_GPU_READ_FD=str(fds[0]),TEXTILE_GPU_WRITE_FD=str(fds[1]))
             super().__init__([str(catalog.node),str(catalog.source/"textile_session_worker.mjs")],
