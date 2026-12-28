@@ -227,6 +227,7 @@ class Fit:
         if self.at is None or self.outfit != state['outfit']:
             return info
         info['ageSeconds'] = round(max(0., now - self.at), 2)
+        info['sampleScope']=getattr(self,'sample_scope','unknown')
         readings = {k: {'at': pos.copy(), 'prefer': self.goal(state, k).copy()}
                     for k, pos in self.offsets.items()}
         if not self.fresh(state, now):

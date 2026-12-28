@@ -2129,6 +2129,7 @@ async function mount(){
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
+    void sensePassiveBody(s);
     const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
     let materialView=null;
@@ -2204,7 +2205,24 @@ async function mount(){
     }
     catch(e){console.warn(e);}finally{sendingQuilt=false;}
   }
-  let sensing=false,lastSense=-Infinity,lastDermisReport=-Infinity;
+  let sensing=false,passiveSensing=false,lastSense=-Infinity,lastDermisReport=-Infinity;
+  async function sensePassiveBody(state){
+    if(!source||!state.silk||passiveSensing||drawn!==state)return;
+    // Actual body clock, before the room-material transaction begins.
+    // Never substitute current wall time for a delayed physical measurement.
+    const fit=state.paused||state.fitMotion?null:body.clothingFit?.(),hair=body.hairFit?.();
+    const reading=fit?.offsets&&!fit.motorReport?{offsets:fit.offsets,held:fit.held}:{};
+    if(!reading.offsets&&!hair)return;
+    const payload=JSON.stringify({...reading,hair,clock:state.clock,revision:state.roomRevision,
+      outfit:state.outfit,actionId:state.actionId,fitMotionId:state.fitMotion?.id||'',sampleScope:'body-before-room'});
+    passiveSensing=true;
+    try{
+      const receipt=await (await api('/api/appearance',{method:'PUT',signal:AbortSignal.timeout?.(1400),
+        headers:{'Content-Type':'application/json'},body:payload})).json();
+      if(receipt.accepted)metrics.passiveBodySamples=(metrics.passiveBodySamples||0)+1;
+    }catch(e){if(e.name!=='TimeoutError')console.warn(e);}
+    finally{passiveSensing=false}
+  }
   function reportDermis(now){
     const evidence=body.dermisEvidence();if(!evidence)return;
     if(!source){fit.localDermis(evidence);return;}
