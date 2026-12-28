@@ -1084,7 +1084,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance&&retainCompactHistory(candidate)){
          m.contacts=candidate.contacts;if(m.contactNodes)m.contactNodes=candidate.nodes;
          m.contactEstimate.forceN=candidate.force;retainOuterEnvelope(candidate);energy=actual;nativeOuter=true;
-         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
+         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ','unresolvedJ'])report[k]=candidate.report[k];
          Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
        }else{restore(shells[0],'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
      }
@@ -1104,7 +1104,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance&&retainCompactHistory(candidate)){
          for(const [i,m] of meshes.entries()){const row=candidate.observations[i];m.contacts=row.contacts;if(m.contactNodes)m.contactNodes=row.nodes;m.contactEstimate.forceN=row.force;}
          retainOuterEnvelope(candidate);energy=actual;nativeOuter=true;
-         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
+         for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ','unresolvedJ'])report[k]=candidate.report[k];
          Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
        }else{for(const shell of shells)restore(shell,'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
      }
@@ -1338,7 +1338,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      const start=profile&&performance.now();
      try{options.validateEndpoint?.(report);}
      finally{if(profile)profile.endpointMs+=performance.now()-start;}
-     variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false&&report.unresolvedJ===0);
+     variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false);
      variationalDevice?.endFrame?.(report);
      return report;
    };

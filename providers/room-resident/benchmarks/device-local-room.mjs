@@ -20,12 +20,12 @@ async function run(local,reject=false){
  for(let i=0;i<2;i++){
   const frame=await runScene(yieldCheck=>sceneSolver(pose,yieldCheck,local?{localDriver:driver,owner}:null)(room,[],[],[],{dt,gravity:0,preferIterations:true}),()=>{presents++;});
   assert.ok(frame.checked&&!frame.rejected);
-  reports.push({accepted:frame.checked,rigContact:frame.rigContact});
+  reports.push({accepted:frame.checked,unresolvedJ:frame.unresolvedJ,netJ:frame.netWorkResidualJ,toleranceJ:frame.workToleranceJ,substeps:frame.substeps,rigContact:frame.rigContact});
  }
  return {rows:[...room,...rig].map(m=>({p:m.p.flatMap(v=>v.toArray()),prev:m.prev.flatMap(v=>v.toArray()),history:[...(m.relaxedStrain??[])],contacts:m.contacts,nodes:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,[...v]]))})),reports,commits,presents};
 }
 const cpu=await run(false),metal=await run(true);
-assert.ok(events.some(e=>e.mode==='local-device'),JSON.stringify(events));assert.ok(events.some(e=>e.mode==='local-device-cross-clock'),JSON.stringify(events));assert.equal(cpu.commits,metal.commits);
+assert.equal(events.filter(e=>e.mode==='local-device').length,2,JSON.stringify(events));assert.equal(events.filter(e=>e.mode==='local').length,0,JSON.stringify(events));assert.ok(events.some(e=>e.mode==='local-device-cross-clock'),JSON.stringify(events));assert.equal(cpu.commits,metal.commits);for(const [i,r] of cpu.reports.entries())assert.ok(Math.abs(r.unresolvedJ-metal.reports[i].unresolvedJ)<=1e-25);
 assert.ok(cpu.commits>0,'No actual cross-clock contact');
 let error=0;for(const [i,x] of cpu.rows.entries()){assert.deepEqual(x.contacts,metal.rows[i].contacts);assert.deepEqual(x.nodes,metal.rows[i].nodes);for(const k of ['p','prev','history'])x[k].forEach((v,j)=>error=Math.max(error,Math.abs(v-metal.rows[i][k][j])));}
 assert.ok(error<1e-12,error);
@@ -35,4 +35,4 @@ for(const [i,x] of cpuRejected.rows.entries()){const y=deviceRejected.rows[i];as
 assert.equal(cpuRejected.commits,deviceRejected.commits);
 assert.ok(deviceRejected.reports.some(x=>x.rigContact?.accepted===false));
 driver.invalidate();
-console.log(JSON.stringify({scope:'Actual room sceneSolver cut fragments with real cross-clock rig contact; M2 room and contact-only candidates, original writeback, rejection and aliases',geometryError:error,commits:metal.commits,events,reports:metal.reports,presents:metal.presents,rejectedCommits:deviceRejected.commits}));
+console.log(JSON.stringify({scope:'Actual room sceneSolver cut fragments with real cross-clock rig contact; M2 room and contact-only candidates, original writeback, rejection and aliases',geometryError:error,commits:metal.commits,events,reports:metal.reports,presents:metal.presents,cpuReports:cpu.reports,rejectedCommits:deviceRejected.commits}));

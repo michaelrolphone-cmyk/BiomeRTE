@@ -5,9 +5,9 @@
 // unresolved work residual is NOT a successful native outer proposal.
 struct NativeOuterReceipt {
  U magic,accepted,substeps,retries,iterationRetries,maxSweeps,trials,sweeps;
- double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;U metalDescents,reserved;
+ double end,netResidual,tolerance,kernelMs,workBound,capsuleWork,handleWork;U metalDescents,reserved;double unresolved;
 };
-static_assert(sizeof(NativeOuterReceipt)==96);
+static_assert(sizeof(NativeOuterReceipt)==104);
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
 struct OuterMemory {};struct OuterSkinOrdering {};struct OuterFineHistory {};
 struct NativeOuter {
@@ -247,11 +247,12 @@ struct NativeOuter {
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
      }
    }catch(const OuterMemory&){valid=false;memory=true;}catch(const OuterSkinOrdering&){valid=false;ordering=true;}catch(const OuterFineHistory&){valid=false;fineFailure=true;}
-   report.end=energy;report.netResidual=energy-initial-report.workBound;
+   report.end=energy;report.netResidual=energy-initial-report.workBound;report.unresolved=unresolved;
    report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)+fabs(report.workBound)));
-   // The caller's established compatibility path handles any positive
-   // unresolved local work, unsupported recovery or uncertain proposal.
-   valid=valid&&unresolved==0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
+   // Match the existing caller: retain positive local residuals exactly,
+   // and accept only its measured signed full-interval work balance.
+   // Caller-specific exhausted-resolution/clearance checks remain there.
+   valid=valid&&isFinite(unresolved)&&unresolved>=0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
      observations.size()==size_t(report.substeps)*count()&&!observations.empty();
    if(valid){
      double finalDt=w.prior;

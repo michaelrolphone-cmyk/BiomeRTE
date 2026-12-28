@@ -648,3 +648,19 @@ not transfer or synthesize a second sweep; the ordinary WAN asset
 continues to reject externally owned sweeps. The actual sceneSolver
 fixture now exercises that same worldStart ownership, with unchanged
 cross-clock geometry/positive-contact/rejected-writeback evidence.
+
+The first ordinary room candidate was not a physical failure: original
+CPU and native measured the identical 1.703933154338533e-32 J positive
+roundoff residual (initial6.564e-32/end8.268e-32), within the existing
+1e-8 J signed full-interval work tolerance. Native had added an exact
+zero local-residual admission/commit predicate not present in the
+actual original CPU acceptance. The native receipt now carries the
+real local unresolved sum, and the original caller's existing net
+work, reconstruction, exhausted-resolution and independent endpoint
+checks are unchanged; no energy tolerance increased. Both ordinary
+room intervals and both separate contact-only corrections now produce
+genuine Metal receipts, retain the actual positive residual exactly,
+and match the CPU's geometry and measured contact/energy. Rejected
+ownership remains independent and draws no accepted physical state.
+Ten focused Python tests and actual existing M2 outer regression
+also pass with zero faults/fallbacks. Exact report updated.

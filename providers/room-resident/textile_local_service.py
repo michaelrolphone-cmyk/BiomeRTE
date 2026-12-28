@@ -64,7 +64,7 @@ class LocalPhysicalSessions:
                             or not full or proof.get("fallbacks")!=0 or proof.get("faults")!=0):
                         self._close()
                         return {"mode":"local","reason":"Complete qualified device candidate unavailable; use exact local solver",
-                                "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError")}}
+                                "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
                     return {"mode":"local-physical-candidate","session":key,"receipt":r,"checkpoint":result["checkpoint"]}
                 if kind=="local-physical-finish":

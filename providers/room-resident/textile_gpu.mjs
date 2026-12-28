@@ -532,16 +532,18 @@ export async function variationalDevice(env=process.env){
        [...source.origin.toArray(),...source.goal.toArray()].forEach((v,k)=>targets.writeDoubleLE(v,at+8+8*k));
      }
      send(targets);
-     const summary=physicalHeader(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=physicalHeader(104),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
-       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
-     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
+       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:summary.readDoubleLE(96),workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
+     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ,report.unresolvedJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
+     if(report.unresolvedJ<0)throw Error('Negative native local residual');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
      stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+(summary.readUInt32LE(92)&0x7fffffff);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      active.checkpoints?.clear(); // native levels were independently used
      if(word(1)!==1){
+       stats.lastOuterRejection={code:word(1),initialEnergyJ:initialEnergy,endJ:report.end,unresolvedJ:report.unresolvedJ,netJ:report.netWorkResidualJ,toleranceJ:report.workToleranceJ,substeps:report.substeps,trials:report.trials};
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;stats.linkCount+=report.trials*links.length;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
        if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;
@@ -677,17 +679,19 @@ export async function variationalDevice(env=process.env){
        const rows=Buffer.alloc(8+4*ids.length);rows.writeUInt32LE(+!!(skin&&skin.body.p.some((v,k)=>!v.equals(skin.body.prev[k]))));rows.writeUInt32LE(ids.length,4);
        ids.forEach((j,k)=>rows.writeUInt32LE(j,8+4*k));send(rows);
      }
-     const summary=physicalHeader(96),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
+     const summary=physicalHeader(104),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
      if(word(0)!==0x32534654||word(1)>4)throw Error('Native coupled outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
-       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
-     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
+       end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:summary.readDoubleLE(96),workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
+     if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ,report.unresolvedJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
+     if(report.unresolvedJ<0)throw Error('Negative native local residual');
      if(device===1)stats.metalDescents+=summary.readUInt32LE(88);
      stats.nativeObservationCompactions=(stats.nativeObservationCompactions??0)+(summary.readUInt32LE(92)&0x7fffffff);
      stats.nativeOuterAttempts=(stats.nativeOuterAttempts??0)+1;stats.attempts+=report.trials;stats.kernelMs+=report.kernelMs;stats.nativeOuterSweeps=(stats.nativeOuterSweeps??0)+report.sweeps;
      stats.coupledAttempts=(stats.coupledAttempts??0)+report.trials;
      active.checkpoints?.clear();stats.linkCount+=report.trials*links.length;
      if(word(1)!==1){
+       stats.lastOuterRejection={code:word(1),initialEnergyJ:initialEnergy,endJ:report.end,unresolvedJ:report.unresolvedJ,netJ:report.netWorkResidualJ,toleranceJ:report.workToleranceJ,substeps:report.substeps,trials:report.trials};
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
        if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;

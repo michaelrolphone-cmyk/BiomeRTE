@@ -5,23 +5,25 @@
     "commits": 1,
     "events": [
       {
-        "mode": "local",
-        "reason": "Complete qualified device candidate unavailable; use exact local solver",
+        "mode": "local-device",
         "numerical": {
+          "scope": "worker-provisional-candidate",
           "device": "metal",
           "protocol": "variational-v2",
-          "attempts": 2,
-          "metalFullIntervals": 0,
+          "attempts": 1,
+          "metalFullIntervals": 1,
           "deviceIntervals": 0,
+          "portableIntervals": 0,
           "fallbacks": 0,
           "faults": 0,
-          "fallbackReasons": null,
-          "nativeOuterRejected": 1,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 6,
+          "nativeOuterRejected": 0,
           "nativeOuterOrderingFallbacks": 0,
-          "metalShellIntervals": 0,
-          "firstError": null,
-          "lastError": null
-        }
+          "metalShellIntervals": 1,
+          "nativeCrossClockCandidates": 0
+        },
+        "seq": 1
       },
       {
         "mode": "local-device-cross-clock",
@@ -87,23 +89,25 @@
         "seq": 1
       },
       {
-        "mode": "local",
-        "reason": "Complete qualified device candidate unavailable; use exact local solver",
+        "mode": "local-device",
         "numerical": {
+          "scope": "worker-provisional-candidate",
           "device": "metal",
           "protocol": "variational-v2",
-          "attempts": 2,
-          "metalFullIntervals": 0,
+          "attempts": 1,
+          "metalFullIntervals": 1,
           "deviceIntervals": 0,
+          "portableIntervals": 0,
           "fallbacks": 0,
           "faults": 0,
-          "fallbackReasons": null,
-          "nativeOuterRejected": 1,
+          "nativeOuterProposals": 1,
+          "nativeOuterSweeps": 6,
+          "nativeOuterRejected": 0,
           "nativeOuterOrderingFallbacks": 0,
-          "metalShellIntervals": 0,
-          "firstError": null,
-          "lastError": null
-        }
+          "metalShellIntervals": 1,
+          "nativeCrossClockCandidates": 0
+        },
+        "seq": 1
       },
       {
         "mode": "local-device",
@@ -130,6 +134,8 @@
     "reports": [
       {
         "accepted": true,
+        "unresolvedJ": 1.703933154338533e-32,
+        "substeps": 1,
         "rigContact": {
           "dt": 0.022222222222222223,
           "vertexFace": 102,
@@ -146,6 +152,8 @@
       },
       {
         "accepted": true,
+        "unresolvedJ": 0,
+        "substeps": 1,
         "rigContact": {
           "dt": 0.022222222222222223,
           "vertexFace": 0,
@@ -161,16 +169,66 @@
         }
       }
     ],
-    "presents": 105,
+    "presents": 349,
+    "cpuReports": [
+      {
+        "accepted": true,
+        "unresolvedJ": 1.703933154338533e-32,
+        "substeps": 1,
+        "rigContact": {
+          "dt": 0.022222222222222223,
+          "vertexFace": 102,
+          "edgeEdge": 114,
+          "uncertain": 0,
+          "maxCorrectionM": 0.0002200000000000885,
+          "normalImpulseNs": 3.905440000003636e-06,
+          "workBoundJ": 0,
+          "collectOnly": false,
+          "witnesses": [],
+          "energyChangeJ": 2.019806164552454e-08
+        }
+      },
+      {
+        "accepted": true,
+        "unresolvedJ": 0,
+        "substeps": 1,
+        "rigContact": {
+          "dt": 0.022222222222222223,
+          "vertexFace": 0,
+          "edgeEdge": 0,
+          "uncertain": 0,
+          "maxCorrectionM": 0,
+          "normalImpulseNs": 0,
+          "workBoundJ": 0,
+          "collectOnly": false,
+          "witnesses": [],
+          "energyChangeJ": 0
+        }
+      }
+    ],
     "rejectedCommits": 2
   },
   "service": [
     {
       "kind": "local-physical-propose",
-      "mode": "local",
+      "mode": "local-physical-candidate",
       "accepted": null,
-      "reason": "Complete qualified device candidate unavailable; use exact local solver",
+      "reason": null,
       "bytes": 11396
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 366
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
     },
     {
       "kind": "local-physical-propose",
@@ -237,10 +295,24 @@
     },
     {
       "kind": "local-physical-propose",
-      "mode": "local",
+      "mode": "local-physical-candidate",
       "accepted": null,
-      "reason": "Complete qualified device candidate unavailable; use exact local solver",
+      "reason": null,
       "bytes": 11396
+    },
+    {
+      "kind": "local-physical-finish",
+      "mode": "local-physical-finished",
+      "accepted": true,
+      "reason": null,
+      "bytes": 366
+    },
+    {
+      "kind": "local-physical-close",
+      "mode": "closed",
+      "accepted": null,
+      "reason": null,
+      "bytes": 80
     },
     {
       "kind": "local-physical-propose",

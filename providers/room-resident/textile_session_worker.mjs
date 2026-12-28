@@ -294,7 +294,7 @@ function proposal(q){
    if(!report)fail('Complete native cross-clock correction unavailable');
  }else report=stepCloth(meshes,s,asset.seams,h,options);
  const computeMs=performance.now()-t;
- const numerical=prior?{scope:'worker-provisional-candidate',device:prior.device,protocol:prior.protocol,fallbackReasons:accelerator.stats.fallbackReasons,lastError:accelerator.stats.lastError,firstError:accelerator.stats.firstError,
+ const numerical=prior?{scope:'worker-provisional-candidate',device:prior.device,protocol:prior.protocol,fallbackReasons:accelerator.stats.fallbackReasons,lastError:accelerator.stats.lastError,firstError:accelerator.stats.firstError,lastOuterRejection:accelerator.stats.lastOuterRejection,
    ...Object.fromEntries(['attempts','metalFullIntervals','deviceIntervals','portableIntervals','fallbacks','faults','nativeOuterProposals','nativeOuterSweeps','nativeOuterRejected','nativeOuterOrderingFallbacks','metalShellIntervals','nativeCrossClockCandidates'].map(k=>[k,(accelerator.stats[k]??0)-(prior[k]??0)]))}:null;
 
  if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
