@@ -16,7 +16,7 @@ import {runPhysicalSync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact,runWardrobeAsync} from './wardrobe_textiles.js';
-import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy} from './physical_lod.js';
+import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy,crossingSites} from './physical_lod.js';
 import {replaceChart,localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
@@ -470,16 +470,26 @@ export function patternWear(sim){
       const unresolved=active.filter(a=>!a.lod||Object.values(a.world.mesh.contactNodes)
         .some(nodes=>[...nodes].some(i=>!a.lod.required.has(a.binding.sourceIndex[i]))));
       if(unresolved.length){for(const a of unresolved)a.refineRoom=true;return false;}
-      apply();
-      const dense=denseTrial();
-      const check=auditOutfit(dense,dense.flatMap(m=>m.links),surfaceTriangles(surface));
-      if(check.body||check.self||check.between||(built.articles.some(a=>a.binding)&&denseWitnesses(dense,api.report.dt).some(w=>w.depth>0&&built.articles.some(a=>a.binding&&(w.a===a.binding.dense||w.b===a.binding.dense))))){
-        for(const [j,m] of ms.entries())for(let i=0;i<m.p.length;i++){
+      let qualified=false;
+      try{
+        apply();
+        const dense=denseTrial();
+        const check=auditOutfit(dense,dense.flatMap(m=>m.links),surfaceTriangles(surface));
+        const witnesses=built.articles.some(a=>a.binding)?denseWitnesses(dense,api.report.dt):[];
+        const affected=crossingSites(built.articles,check,false,witnesses);
+        if(check.body||check.self||check.between||affected.size){
+          for(const [a,ids] of affected){
+            a.refineRoom=true;
+            if(a.lod)a.lod={...a.lod,pending:new Set([...(a.lod.pending??[]),...ids])};
+          }
+          api.report.roomRejection=check;
+          return false;
+        }
+        qualified=true;
+      }finally{
+        if(!qualified)for(const [j,m] of ms.entries())for(let i=0;i<m.p.length;i++){
           m.p[i].copy(old[j][0][i]);m.prev[i].copy(old[j][1][i]);
         }
-        for(const a of built.articles)if(a.binding)a.refineRoom=true;
-        api.report.roomRejection=check;
-        return false;
       }
       publish();return true;
     });},
@@ -569,6 +579,10 @@ export function patternWear(sim){
             for(const i of nodes)set.add(a.binding?a.binding.sourceIndex[i]:i);
           // A rejected coupled room response retained exact contact sites.
           if(a.refineRoom){
+            if(a.lod?.pending){
+              for(const i of a.lod.pending)set.add(i);
+              const {pending,...remaining}=a.lod;a.lod=remaining;
+            }
             for(const nodes of Object.values(a.world?.mesh?.contactNodes??{}))
               for(const i of nodes)set.add(a.binding?a.binding.sourceIndex[i]:i);
             if(!set.size){full(a,'unlocalized room contact',report);a.refineRoom=false;continue;}
@@ -631,6 +645,12 @@ export function patternWear(sim){
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){
             Object.assign(report,{result,audit:audit(),readings:physicalReadings(meshes),handles:handles.length});
+            if(adaptive&&result.checked&&!result.unresolvedJ&&(report.audit.body||report.audit.self||report.audit.between)){
+              const affected=crossingSites(built.articles,report.audit,true);
+              for(const [a,ids] of affected)for(const i of ids)sites.get(a).add(i);
+              const error=new RangeError('Crossing at the physical endpoint');
+              error.refine=[...affected.keys()];throw error;
+            }
             if(!result.checked||result.unresolvedJ>0||report.audit.body||report.audit.self||report.audit.between)
               throw RangeError('Unqualified physical interval');
             if(!built.articles.some(a=>a.binding))return;
@@ -692,6 +712,7 @@ export function patternWear(sim){
           break;
         }catch(error){
           if(error.name==='AbortError')throw error;
+          if(adaptive&&error.refine?.length===0)throw error;
           if(adaptive&&(error.strain||error.refine)){
             for(const {a,rows=[]} of error.strain??error.refine.map(a=>({a}))){
               for(const w of rows)addWitness(a,w,a.binding.dense);
