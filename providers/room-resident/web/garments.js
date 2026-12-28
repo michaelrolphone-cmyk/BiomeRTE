@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {wardrobeAttention} from './physical_attention.js';
 import {relativeOccupancyStart,sampleOccupancy,limitOccupancy,occupancyParticleProjector} from './textile_occupancy.js';
 import {patternWear,selected} from './ivory-cloud.js';
 import {wardrobeSolver,authoredPiece,fitPiece,ringPattern,sewEdge,skinObstacle,projectSkin,FitGeometryError} from './wardrobe_textiles.js';
@@ -870,6 +871,7 @@ export function garmentControls(kit,sim){
       function complete(){
         const m=state.motor;
         if(textiles){
+          textiles.physicalAttention=wardrobeAttention(state,sim,{plan,readings,seams:measured?.seams,goals});
           const fit=state.wardrobeFitScales||{};
           const top=outfitIdentities(upperKey)?.top??upperKey;
           const bottom=outfitIdentities(lowerKey)?.bottom??lowerKey;

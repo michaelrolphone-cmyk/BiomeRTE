@@ -46,6 +46,26 @@ CHROME=Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 OBSERVER_LIMITS={'yaw':(-3.142,3.142),'pitch':(-3.142,3.142),'zoom':(.4,3),'aspect':(.45,2.5)}
 PAN_LIMITS={'panX':(-4.,4.),'panY':(-4.,4.)}
 
+def physical_lod_policy(environ=None):
+    """Renderer preferences only. These values never enter the durable pose."""
+    env=os.environ if environ is None else environ
+    try:
+        policy=json.loads(env.get('ROOM_PHYSICAL_LOD','{}'))
+        if not isinstance(policy,dict) or set(policy)-{'mode','spacingM'}:
+            raise ValueError()
+        if policy.get('mode','adaptive') not in ('adaptive','legacy','full'):
+            raise ValueError()
+        spacing=policy.get('spacingM',1)
+        if type(spacing) not in (float,int) or not math.isfinite(spacing) or spacing<=0:
+            raise ValueError()
+    except (ValueError,OverflowError,TypeError,RecursionError):
+        # A malformed startup preference must not disable /api/state or
+        # silently enable a new approximation on a recovered wardrobe.
+        policy=dict(mode='legacy',configurationError='Invalid ROOM_PHYSICAL_LOD')
+    policy['skinLOD']=env.get('ROOM_PHYSICAL_SKIN_LOD','1')=='1'
+    return policy
+
+
 def camera_pose(controls):
     pose=[controls[key] for key in OBSERVER_LIMITS]
     pan=[controls.get(key,0) for key in PAN_LIMITS]
@@ -1068,6 +1088,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
+        if get and p in ('/physical_attention.js','/physical_lod.js','/room_textile_lod.js'):
+            return self.file(HERE/'web',p[1:])
         auth=self.headers.get('Authorization','')
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)
         if not role: return self.reply(401,{'error':'sign in'})
@@ -1450,6 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
                 from textile_local_service import physical_preference
                 from textile_cpu_local import configured as cpu_configured
                 state['physicsDevice']=dict(mode=physical_preference(service.data),portableConfigured=cpu_configured(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None),byDomain=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest_by_domain',{}))
+                state['physicalLOD']=physical_lod_policy()
                 if role=='renderer':
                     with w.lock:
                         demand=service.render_demand()
