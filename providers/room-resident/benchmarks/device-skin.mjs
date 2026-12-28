@@ -48,7 +48,10 @@ function run(device,signed,aligned,subdivided=false){
 const backend=process.argv.includes('--reference')?null:await variationalDevice();
 if(!process.argv.includes('--reference'))assert.ok(backend);
 const results=[];
-for(const [aligned,subdivided] of [[false,false],[true,false],[true,true]])for(const signed of [false,true]){
+const scenarios=[[false,false],[true,false],[true,true]].flatMap(([a,b])=>[false,true].map(signed=>[a,b,signed]));
+const caseIndex=process.argv.indexOf('--case');
+if(caseIndex>=0)assert.ok(Number.isInteger(+process.argv[caseIndex+1])&&scenarios[+process.argv[caseIndex+1]],'Invalid exact benchmark case');
+for(const [aligned,subdivided,signed] of caseIndex>=0?[scenarios[+process.argv[caseIndex+1]]]:scenarios){
  const cpu=run(null,signed,aligned,subdivided),native=backend&&run(backend,signed,aligned,subdivided),error={};
  if(native)for(const [i,x] of cpu.entries()){
    const y=native[i];

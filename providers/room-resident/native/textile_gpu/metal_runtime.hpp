@@ -12,6 +12,7 @@ struct MetalRigidFrame {Vec p,old;U node,next,remaining,hit;};
 struct MetalRigidScene {const RigidNode* nodes;const U* roots;const RigidPlane* planes;const SurfaceCell* cells;U count;MetalRigidFrame* stack;U depth;};
 struct MetalRigidArguments {MetalRigidScene shapes;double* reactions;const U* admitted;double muS,muK;U first;};
 struct MetalLegacyArguments {Vec* faces;double* hinges;U reverse;};
+struct MetalSkinEndpoints {const Vec* start;const Vec* end;Vec* p;Vec* prev;U n;double from,to;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -172,6 +173,30 @@ struct MetalRuntime {
      translate(a.shapes.nodes,enc);translate(a.shapes.roots,enc);translate(a.shapes.planes,enc);translate(a.shapes.cells,enc);translate(a.shapes.stack,enc);
      translate(a.reactions,enc);translate(a.admitted,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"projectRigidKernel",s.n);
    });
+ }
+ void skinEndpoints(const Vec* start,const Vec* end,Vec* p,Vec* prev,U n,double from,double to){
+   MetalSkinEndpoints a{start,end,p,prev,n,from,to};
+   numericalCommand(a,[&](MetalSkinEndpoints& r,id<MTLComputeCommandEncoder> enc){translate(r.start,enc);translate(r.end,enc);translate(r.p,enc);translate(r.prev,enc);},[&](id<MTLComputeCommandEncoder> enc){launch(enc,"skinEndpoints",n);});
+ }
+ template<class Branch,class Levels> void skinTree(const Vec* p,const Vec* prev,const U* faces,const EdgeIds* edges,bool face,U n,Bounds* bounds,U* order,U* scratch,Branch* groups,ContactNode* nodes,U nodeCount,U* fault,const Levels& levels){
+   struct Args {const Vec* p;const Vec* prev;const U* faces;const EdgeIds* edges;Bounds* bounds;U* order;U* scratch;Branch* groups;ContactNode* nodes;U* fault;U n,face,nodeCount;};
+   struct Level {U offset,count,width;};
+   @autoreleasepool{
+     id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+     if(!cmd||!enc)throw std::runtime_error("Metal skin tree command unavailable");
+     Args a{p,prev,faces,edges,bounds,order,scratch,groups,nodes,fault,n,U(face),nodeCount};
+     translate(a.p,enc);translate(a.prev,enc);translate(a.faces,enc);translate(a.edges,enc);translate(a.bounds,enc);translate(a.order,enc);translate(a.scratch,enc);translate(a.groups,enc);translate(a.nodes,enc);translate(a.fault,enc);
+     auto set=[&](){[enc setBytes:&a length:sizeof(a) atIndex:0];};
+     set();launch(enc,"skinPrimitiveKernel",n);
+     for(auto l:levels){
+       Level row{l.offset,l.count,l.width};[enc setBytes:&row length:sizeof(row) atIndex:1];launch(enc,"skinAxisKernel",l.count);
+       for(U width=1;width<l.width;width*=2){
+         row.width=width;[enc setBytes:&row length:sizeof(row) atIndex:1];set();launch(enc,"skinMergeKernel",n);std::swap(a.order,a.scratch);
+       }
+       set();launch(enc,"skinProveKernel",n);
+     }
+     set();launch(enc,"skinLeafKernel",nodeCount);[enc endEncoding];finish(cmd);
+   }
  }
  void legacy(Scene s,Vec* faces,double* hinges,bool reverse){
    command(s,[&](id<MTLComputeCommandEncoder> enc){

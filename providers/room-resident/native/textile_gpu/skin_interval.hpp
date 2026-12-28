@@ -106,6 +106,10 @@ struct SkinTreeBuild {
  }
  bool build(const Vec* p,const Vec* prev,const U* faces,const EdgeIds* edges,bool face,U n){
    configure(n);U* order=first.data,*scratch=second.data;U result=0;fault.upload(&result);
+#ifdef BIOME_METAL
+   metalRuntime().skinTree(p,prev,faces,edges,face,n,primitive.data,order,scratch,branches.data,nodes.data,U(nodes.n),fault.data,levels);
+   fault.download(&result);return !result;
+#else
 #ifdef __CUDACC__
    kSkinPrimitives<<<(n+127)/128,128,0,stream>>>(p,prev,faces,edges,face,primitive.data,order,n);
 #else
@@ -140,5 +144,6 @@ struct SkinTreeBuild {
 #endif
    // Leaf size belongs to the authored primitive, not the transient order.
    return true;
+#endif
  }
 };

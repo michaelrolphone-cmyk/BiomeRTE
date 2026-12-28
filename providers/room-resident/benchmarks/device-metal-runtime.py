@@ -46,7 +46,7 @@ def run(fixture,case=None,timeout=300):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine'],default='coupled')
+    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid','cut','fine','skin'],default='coupled')
     ap.add_argument('--case',type=int);ap.add_argument('--timeout',type=float,default=300)
     args=ap.parse_args();print(json.dumps(run(args.fixture,args.case,args.timeout),indent=2))
 

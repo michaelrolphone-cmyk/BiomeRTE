@@ -100,6 +100,13 @@ def support_source():
 
 
 
+
+def skin_interval_source():
+    code=scalar((probe.ROOT/'native/textile_gpu/skin_interval.hpp').read_text().split('struct SkinTreeBuild')[0])
+    code=re.sub(r'#ifdef __CUDA_ARCH__.*?#else\s*\*out=1;\s*#endif','atomic_store_explicit((device atomic_uint*)out,1u,memory_order_relaxed);',code,flags=re.S)
+    code=re.sub(r'#ifdef __CUDACC__.*?#endif','',code,flags=re.S)
+    code=re.sub(r'\b(const )?(Bounds|Vec|U|SkinBranch|EdgeIds|ContactNode)\s*([*&])',r'device \1\2\3',code)
+    return code
 def legacy_fine_source(shell):
     # XPBD and fine detail use private face/hinge scratch while reading
     # the same persistent material arrays. Specialize only address spaces.
@@ -223,7 +230,7 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+legacy_fine_source(code)+skin_interval_source()+r'''
 kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
 kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
 kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
@@ -278,6 +285,15 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+struct SkinEndpoints {device const Vec* start;device const Vec* end;device Vec* p;device Vec* prev;U n;Real from,to;};
+kernel void skinEndpoints(constant SkinEndpoints& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n){a.p[i]=a.to==1?a.end[i]:a.start[i]+(a.end[i]-a.start[i])*a.to;a.prev[i]=a.from==0?a.start[i]:a.start[i]+(a.end[i]-a.start[i])*a.from;}}
+struct SkinTreeArgs {device const Vec* p;device const Vec* prev;device const U* faces;device const EdgeIds* edges;device Bounds* bounds;device U* order;device U* scratch;device SkinBranch* groups;device ContactNode* nodes;device U* fault;U n,face,nodeCount;};
+struct SkinLevel {U offset,count,width;};
+kernel void skinPrimitiveKernel(constant SkinTreeArgs& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.n){a.bounds[i]=skinPrimitive(a.p,a.prev,a.faces,a.edges,bool(a.face),i);a.order[i]=i;}}
+kernel void skinAxisKernel(constant SkinTreeArgs& a [[buffer(0)]],constant SkinLevel& l [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<l.count)skinBranchAxis(a.groups[l.offset+i],a.order,a.bounds);}
+kernel void skinMergeKernel(constant SkinTreeArgs& a [[buffer(0)]],constant SkinLevel& l [[buffer(1)]],uint i [[thread_position_in_grid]]){skinMergeRank(a.groups+l.offset,l.count,a.bounds,a.order,a.scratch,a.n,l.width,i);}
+kernel void skinProveKernel(constant SkinTreeArgs& a [[buffer(0)]],constant SkinLevel& l [[buffer(1)]],uint i [[thread_position_in_grid]]){skinProveOrder(a.groups+l.offset,l.count,a.bounds,a.order,a.n,i,a.fault);}
+kernel void skinLeafKernel(constant SkinTreeArgs& a [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<a.nodeCount)skinLeaf(a.nodes[i],a.order,a.faces,a.edges,bool(a.face));}
 struct LegacyArguments {device Vec* faces;device Real* hinges;U reverse;};
 kernel void legacyShellKernel(constant Scene& s [[buffer(0)]],constant LegacyArguments& a [[buffer(1)]]){legacySweep(s,a.faces,a.hinges,bool(a.reverse));}
 kernel void fineInit(constant FineScene& s [[buffer(0)]]){*s.invalid=0;}

@@ -829,6 +829,8 @@ struct Worker {
    if(outerSkinP.n!=n){outerSkinP.allocate(n);outerSkinPrev.allocate(n);outerSkinPoints.allocate(n);}
 #ifdef __CUDACC__
    kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
+#elif defined(BIOME_METAL)
+   metalRuntime().skinEndpoints(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
 #else
    for(U i=0;i<n;i++){
      Vec a=g.prev.data[i],b=g.p.data[i];
