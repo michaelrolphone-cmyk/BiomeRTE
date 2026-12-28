@@ -28,6 +28,21 @@ class RetainedPresentation(unittest.TestCase):
     'X-View':'','X-Observer-Outfit':self.r.fitting(),'X-Observer-Pose':json.dumps([self.controls['yaw'],0,1,1])}
   if receipt:headers['X-Accepted-Presentation']=json.dumps(receipt)
   return self.call('renderer','PUT','/api/observer',self.jpeg,headers)
+ def test_presentation_diagnostic_is_owner_only_and_never_freshness(self):
+  self.r.presentation_diagnostics.begin(self.r.presentation_session)
+  before=self.r.observer_at
+  event=dict(session=self.r.presentation_session,source='child',stage='pose-applied',publication=2,poseAt=time.time()-120,bodyClock=4.,materialPending=True)
+  self.assertEqual(self.call('owner','POST','/api/presentation-status',event)[0],403)
+  self.assertEqual(self.call('renderer','POST','/api/presentation-status',dict(event,session='c'*32))[0],409)
+  self.assertEqual(self.call('renderer','POST','/api/presentation-status',dict(event,stage='bogus'))[0],400)
+  self.assertEqual(self.call('renderer','POST','/api/presentation-status',event)[0],200)
+  error=dict(session=self.r.presentation_session,source='child',stage='upload-error',error='HTTP 409 Expired observer frame Bearer SECRET-TOKEN')
+  self.assertEqual(self.call('renderer','POST','/api/presentation-status',error)[0],200)
+  s=json.loads(self.call('owner','GET','/api/state')[2])['presentationDiagnostics']['child']
+  self.assertEqual(s['pose-applied']['publication'],2);self.assertEqual(s['pose-applied']['poseAt'],event['poseAt'])
+  self.assertIn('Expired observer frame',s['upload-error']['error']);self.assertNotIn('SECRET-TOKEN',s['upload-error']['error'])
+  self.assertNotIn('presentationDiagnostics',json.loads(self.call('renderer','GET','/api/state')[2]))
+  self.assertEqual(self.r.observer_at,before);self.assertIsNone(self.camera.observer_presentation)
  def test_owner_demand_reprojects_old_accepted_pose_without_physical_receipt(self):
   command={'session':self.r.presentation_session,'generation':self.generation}
   self.assertEqual(self.call('owner','POST','/api/presentation-demand',command)[0],403)

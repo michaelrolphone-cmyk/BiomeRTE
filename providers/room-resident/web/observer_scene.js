@@ -1,7 +1,6 @@
 // A separate Chromium browsing context draws completed poses without running
 // physics. Only the authoritative renderer writes to the simulation.
-import {mountSolvedGeometry} from './solved_geometry.js';
-import {Quaternion,BufferGeometry,BufferAttribute,Matrix4,Vector3,Material} from 'three';
+import {Quaternion,BufferAttribute,Matrix4,Vector3,Material} from 'three';
 export function observerDimensions(ratio){
   const aspect=Math.min(2.5,Math.max(.45,Number(ratio)||1));
   const even=n=>Math.max(2,2*Math.round(n/2));
@@ -130,18 +129,18 @@ export function readPose(nodes){
     let visible=true;
     for(let a=o.parent;a;a=a.parent)if(!a.visible){visible=false;break}
     if(!visible)continue;
-    const attrs={},formats={},solved=!!g.userData.solvedGarment;
+    const attrs={},formats={};
     for(const key of ['position','normal','color','uv']){
       const attr=g.attributes[key];
-      if(attr&&!attr.isInterleavedBufferAttribute&&(solved||attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
+      if(attr&&!attr.isInterleavedBufferAttribute&&(attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
         attrs[key]=attr.array;
         formats[key]=[attr.itemSize,attr.normalized];
       }
     }
-    const index=g.index&&(solved||g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
+    const index=g.index&&(g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
     const m=o.material;
     const uniforms=snapshotUniforms(m);
-    shapes.push({i,attrs,formats,uniforms,solved,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
+    shapes.push({i,attrs,formats,uniforms,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
@@ -150,7 +149,7 @@ export function readPose(nodes){
 const lerp=(a,b,t)=>a+t*(b-a);
 export function posePlayer(root,afterPose){
   const nodes=modelNodes(root),a=new Quaternion(),b=new Quaternion();
-  const originals=new WeakMap(),solvedSurfaces=new WeakMap();
+  const originals=new WeakMap();
   const ma=new Matrix4(),mb=new Matrix4(),check=new Matrix4();
   const ap=new Vector3(),bp=new Vector3(),as=new Vector3(),bs=new Vector3();
   function decomposeExact(m,p,q,s){
@@ -198,26 +197,11 @@ export function posePlayer(root,afterPose){
       }
     }
     for(const item of next.shapes){
-      const o=nodes[item.i],prev=last?.byIndex.get(item.i);
-      if(fresh&&!!item.solved!==solvedSurfaces.has(o)){
-        if(item.solved){
-          const geometry=new BufferGeometry(),material=o.material;
-          const unmount=mountSolvedGeometry(o,geometry);
-          o.material=material.clone();
-          o.material.vertexColors=!!item.attrs.color;
-          if(item.dyed)o.material.map=null;
-          solvedSurfaces.set(o,()=>{
-            geometry.dispose();o.material.dispose();o.material=material;unmount();
-          });
-        }else{
-          solvedSurfaces.get(o)();solvedSurfaces.delete(o);
-        }
-      }
-      const g=o.geometry;
+      const o=nodes[item.i],g=o.geometry,prev=last?.byIndex.get(item.i);
       if(!g)throw Error('Presentation mesh missing');
       if(fresh){
         o.isSkinnedMesh=item.skin;
-        if(item.solved){o.boundingSphere=o.boundingBox=null;}else if(item.dyed&&!originals.has(o)){
+        if(item.dyed&&!originals.has(o)){
           originals.set(o,{material:o.material,color:g.attributes.color});
           o.material=o.material.clone();
           o.material.vertexColors=true;o.material.map=null;
@@ -268,10 +252,10 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-export function publisher({resident=false,localSession=null}={}){
+export function publisher({resident=false,localSession=null,report=()=>{}}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
-  let queued,sequence=0,waitingSequence=0,acknowledged=0;
+  let queued,sequence=0,waitingSequence=0,acknowledged=0,childID=null;
   const poseWaiters=new Set();
   const signalPose=()=>{for(const check of [...poseWaiters])check()};
   function flush(){
@@ -280,6 +264,7 @@ export function publisher({resident=false,localSession=null}={}){
   }
   let channel,ready=false,waiting=false,painted=false,beat=0,opened=-Infinity,lastDemand=0,nodes,lastNodeCount;
   const stop=()=>{
+    if(childID)report("channel-stop",{child:childID});
     channel?.postMessage({stop:true});channel?.close();
     channel=null;ready=waiting=painted=false;nodes=null;queued=undefined;waitingSequence=0;signalPose();
   };
@@ -295,14 +280,14 @@ export function publisher({resident=false,localSession=null}={}){
     // Keep the authority serving fallback JPEGs until the first frame.
     if(channel&&now-beat>(painted?6000:50000))stop();
     if(!channel&&now-opened>55000){
-      const nonce=crypto.randomUUID();
-      opened=beat=now;
+      const nonce=crypto.randomUUID();childID=nonce;
+      report("channel-open",{child:nonce});opened=beat=now;
       channel=new BroadcastChannel('room-display-'+nonce);
       channel.onmessage=({data})=>{
-        if(data?.error){console.warn('Independent observer failed:',data.error);stop();return}
+        if(data?.error){report('channel-error',{child:childID,error:data.error});console.warn('Independent observer failed:',data.error);stop();return}
         beat=performance.now();
-        if(data?.ready){ready=true;waiting=false}
-        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;}
+        if(data?.ready){ready=true;waiting=false;report("channel-ready",{child:childID});}
+        if(data?.ack&&waiting){acknowledged=waitingSequence;waiting=false;report("pose-ack",{child:childID,publication:acknowledged});}
         if(data?.painted)painted=true;
         flush();signalPose();
       };
@@ -326,7 +311,7 @@ export function publisher({resident=false,localSession=null}={}){
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
       const packet={...readPose(nodes),state:snapshot,identity,publication:++sequence,immediate:resident||immediate,
         acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending}};
-      if(!ready||waiting)queued=structuredClone(packet);
+      if(!ready||waiting){queued=structuredClone(packet);report("pose-queued",{child:childID,publication:packet.publication,...packet.acceptedPose});}
       else{waitingSequence=packet.publication;channel.postMessage(packet);waiting=true;}
     }
     return painted;
@@ -342,10 +327,10 @@ export function publisher({resident=false,localSession=null}={}){
       const check=()=>{
         clearTimeout(timer);
         if(channel!==owner||acknowledged>=target){
-          poseWaiters.delete(check);resolve(channel===owner&&acknowledged>=target);return;
+          poseWaiters.delete(check);const accepted=channel===owner&&acknowledged>=target;report("wait-result",{publication:target,eligible:accepted,reason:accepted?"acknowledged":"channel-closed"});resolve(accepted);return;
         }
         const remaining=50000-(performance.now()-beat);
-        if(remaining<=0){stop();return}
+        if(remaining<=0){report("channel-error",{child:childID,reason:"heartbeat-expired"});stop();return}
         timer=setTimeout(check,remaining);
       };
       poseWaiters.add(check);check();
@@ -356,8 +341,7 @@ export function publisher({resident=false,localSession=null}={}){
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
-// Complete the real JPEG uploads before re-entering a potentially long solve.
-// Owner feedback leads; lens and eye publication remain their own receipts.
+// Complete actual JPEG uploads before re-entering a potentially long local solve.
 export async function publishAcceptedFrames({observer,phone,eyes}){
   for(const publish of [observer,phone,eyes])if(publish)await publish();
 }
@@ -376,7 +360,7 @@ export function presentationChannel(nonce,receive,close,resident=false){
     if(closed)return;
     closed=true;
     if(error)channel.postMessage({error:String(error.message||error).slice(0,160)});
-    clearInterval(timer);channel.close();close();window.close();
+    clearInterval(timer);channel.close();close(error);window.close();
   }
   const timer=setInterval(()=>{
     if(!resident&&performance.now()-last>45000)finish();
