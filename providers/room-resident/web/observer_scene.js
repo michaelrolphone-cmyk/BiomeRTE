@@ -268,7 +268,7 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-export function publisher({resident=false}={}){
+export function publisher({resident=false,localSession=null}={}){
   // A resident display stays on this machine. Retain one immutable completed
   // pose while its presentation process is starting or drawing a prior pose.
   let queued;
@@ -307,7 +307,7 @@ export function publisher({resident=false}={}){
       // No opener allows an independent renderer process. The random
       // fragment never travels to the HTTP server or to an owner browser.
       const url=new URL('/',location.origin);
-      url.hash=new URLSearchParams({presentation:nonce,render:sessionStorage.getItem('render'),...(resident?{resident:'1'}:{})});
+      url.hash=new URLSearchParams({presentation:nonce,render:sessionStorage.getItem('render'),...(resident?{resident:'1'}:{}),...(localSession?{localPresentationSession:localSession}:{})});
       window.open(url,'_blank','noopener,noreferrer');
     }
     if(!channel||(!resident&&!ready))return false;
@@ -322,7 +322,8 @@ export function publisher({resident=false}={}){
         snapshot.textiles=workshop.snapshot();
       if(materialView?.quiltSurface)snapshot.quiltSurface=materialView.quiltSurface;
       if(materialView?.textiles)snapshot.textiles=materialView.textiles;
-      const packet={...readPose(nodes),state:snapshot,identity,immediate:resident||immediate};
+      const packet={...readPose(nodes),state:snapshot,identity,immediate:resident||immediate,
+        acceptedPose:{poseAt:materialView?.poseAt??Date.now()/1000,bodyClock:materialView?.poseClock??state.clock,materialPending:!!materialView?.pending}};
       if(!ready||waiting)queued=structuredClone(packet);
       else{channel.postMessage(packet);waiting=true;}
     }
@@ -330,6 +331,16 @@ export function publisher({resident=false}={}){
   }
   window.addEventListener('pagehide',stop,{once:true});
   return {publish,stop};
+}
+// A retained camera redraw is only the last accepted pose. The physical
+// authority is still solving separately, with its own revision and clock.
+export function samePresentationCamera(a,b){
+  return !!a&&!!b&&['id','lens','yaw','pitch','zoom','aspect','panX','panY','dermisContrast'].every(key=>(a[key]??null)===(b[key]??null));
+}
+export function retainedPresentationDemand(response,state,portrait){
+  if(!response?.demand||!state||response.revision!==state.roomRevision||
+     response.portraitDigest!==portrait||response.outfit!==state.presentationOutfit)return null;
+  return response.demand;
 }
 export function presentationChannel(nonce,receive,close,resident=false){
   const channel=new BroadcastChannel('room-display-'+nonce);

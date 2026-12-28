@@ -135,6 +135,7 @@ class LiveView:
         self.frame_cursor=None
         self.stream_token=None
         self.observer_frame=None
+        self.observer_presentation=None
         # A delivery gap retains only context, never expired pixels.
         self.observer_context=None
         self.observer_ready=threading.Event()
@@ -207,7 +208,7 @@ class LiveView:
         self.observer_window=(90 if self is not self.service else 20) if remote else 8
         return self.observer_frame[3] if self.observer_frame else None
 
-    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None):
+    def accept_observer(self,generation,revision,view,frame,pose=None,outfit=None,presentation=None):
         current=self.observer_demand()
         if (not current or current['id']!=generation or
                 not self.service.observer_safe(revision,view)):
@@ -222,14 +223,15 @@ class LiveView:
             pose=json.dumps(values,separators=(',',':'))
         self.observer_pose=pose
         self.observer_outfit=outfit
-        if self.rtc and (view or revision!=self.rtc['revision'] or outfit!=self.rtc['outfit']):
+        if self.rtc and (presentation is not None or view or revision!=self.rtc['revision'] or outfit!=self.rtc['outfit']):
             self.rtc=None
         self.observer_context=(time.monotonic(),revision,view)
         if (self.healthy_since is None or self.last_observed<self.observer_since
                 or self.observer_context[0]-self.last_observed>2):
             self.healthy_since=self.observer_context[0]
         self.last_observed=self.observer_context[0]
-        self.service.observer_at=time.time()
+        self.observer_presentation=presentation
+        if presentation is None:self.service.observer_at=time.time()
         self.observer_frame=(*self.observer_context,frame)
         self.frame_cursor=generation+'.'+hashlib.sha256(frame).hexdigest()
         self.observer_ready.set()
@@ -618,7 +620,7 @@ class Resident(LiveView):
             # present. Changing clothes does not make room textiles disappear.
             # Steering retains the last JPEG while its replacement is in
             # flight. A pick must refer to the camera that drew those pixels.
-            if (not camera.observer_frame or not camera.observer_pose or
+            if (not camera.observer_frame or camera.observer_presentation is not None or not camera.observer_pose or
                     cmd['pose']!=camera.observer_pose or
                     json.loads(camera.observer_pose)!=camera_pose(current) or
                     self.fitting()!=camera.observer_outfit or
@@ -689,7 +691,8 @@ class Resident(LiveView):
             print('Chrome missing. No eye or camera service.',flush=True)
             return
         while not self.stop.is_set():
-            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
+            session=uuid.uuid4().hex;self.presentation_session=session
+            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&presentationSession='+session
             # A surviving child from a previous release must not own the
             # new renderer's singleton lock or inherit the new tab.
             profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
@@ -978,6 +981,7 @@ class Handler(BaseHTTPRequestHandler):
                     meta=dict(seq=seq,id=demand['id'] if ctx else None,lens=demand['lens'],
                               revision=w.s['roomRevision'],view=ctx[2] if ctx else '',
                               pose=camera.observer_pose if ctx else None,waiting=not fresh)
+                    if ctx and camera.observer_presentation is not None:meta['presentation']=camera.observer_presentation
                     if fresh:
                         sent=camera.frame_cursor
                         sent_at=now
@@ -1067,6 +1071,20 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/presentation-demand':
+            if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            spec=self.data()
+            if spec.get('session')!=getattr(service,'presentation_session',None) or not spec.get('session'):
+                return self.reply(409,{'error':'presentation authority superseded'})
+            with w.lock:
+                active=[camera for camera in service.cameras() if camera.observer]
+                camera=next((c for c in active if c.observer['id']==spec.get('generation')),None)
+                if camera is None and active:camera=min(active,key=lambda c:c.last_turn)
+                demand=dict(camera.observer) if camera else None
+                return self.reply(200,dict(revision=w.s['roomRevision'],outfit=service.fitting(),
+                    portraitDigest=service.portrait,demand=demand,
+                    screenView=service.screen_view if service.display(now) is not None else ''))
         if p=='/api/native-contact':
             # Only the Mac's authorized renderer has access. Owner,
             # away relay, phone, coach and app capabilities do not
@@ -1257,9 +1275,19 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('JPEG required')
                 with w.lock:
                     camera=service.camera_for(self.headers['X-Observer'])
+                    retained=None
+                    if self.headers.get('X-Accepted-Presentation'):
+                        try:meta=json.loads(self.headers['X-Accepted-Presentation'])
+                        except (TypeError,ValueError):raise ValueError('Invalid accepted presentation receipt')
+                        if (not isinstance(meta,dict) or meta.get('session')!=getattr(service,'presentation_session',None) or
+                                not meta.get('session') or type(meta.get('materialPending')) is not bool or
+                                any(type(meta.get(k)) not in (int,float) or not math.isfinite(meta[k]) for k in ('poseAt','bodyClock')) or
+                                meta['poseAt']>time.time()):
+                            raise ValueError('Invalid accepted presentation receipt')
+                        retained={k:meta[k] for k in ('poseAt','bodyClock','materialPending')}
                     camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                             view,frame,self.headers.get('X-Observer-Pose'),
-                                            self.headers.get('X-Observer-Outfit'))
+                                            self.headers.get('X-Observer-Outfit'),retained)
                 return self.reply()
             return self.reply(403,{'error':'not allowed'})
         if get and p=='/api/screen.png' and role in ('renderer','owner'):
@@ -1300,6 +1328,8 @@ class Handler(BaseHTTPRequestHandler):
                         if w.s.get('silk'): state['appearance']=appearance.diagnostics(w,time.time())
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner':
+                    with w.lock:
+                        state['presentationViews']={c.observer['id']:c.observer_presentation for c in service.cameras() if c.observer and c.observer_presentation is not None and c.observer_context}
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
