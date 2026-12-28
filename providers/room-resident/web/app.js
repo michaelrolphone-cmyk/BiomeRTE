@@ -2,7 +2,7 @@ import {executionRuntime} from './host_runtime.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
-import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera} from './observer_scene.js';
+import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames} from './observer_scene.js';
 import {mountSenseNovaRoom} from "./sensenova-ui.js";
 import {watchThread} from "./room_thread.js";
 import * as T from 'three';
@@ -2436,7 +2436,8 @@ async function mount(){
     const now=performance.now();
     for(const [id,v] of snapshots)if(now-v.at>10000)snapshots.delete(id);
     const prior=snapshots.get(demand.id);
-    if(prior?.busy||streaming&&prior&&now-prior.at<800&&!s.fabric)return;
+    if(prior?.busy)return prior.promise;
+    if(streaming&&prior&&now-prior.at<800&&!s.fabric)return;
     const pending={at:now,busy:true};snapshots.set(demand.id,pending);
     let encoded;
     const first=hostFrame&&!presentation&&!metrics.jpegs?new Promise(resolve=>{encoded=resolve}):null;
@@ -2458,6 +2459,7 @@ async function mount(){
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
       finally{pending.busy=false;resolve()}
     },'image/jpeg',.90));
+    pending.promise=complete;
     return first??complete;
   }
   function displaySolved(){
@@ -2605,17 +2607,21 @@ async function mount(){
   if(presentation){displaySolved();return}
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
   const output=publisher({resident:!!hosted||!!localSession,localSession:hosted?null:localSession});
-  const activeCameras=new Set();
+  const activeCameras=new Map();
   function camera(name,now,materialPending=false,materialSnapshot=null){
-    if(activeCameras.has(name))return;
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
-    activeCameras.add(name);
-    return capture(name,materialPending,materialSnapshot).then(()=>{
+    const prior=activeCameras.get(name);
+    if(prior)return !materialPending&&(prior.materialPending||prior.revision!==revision)
+      ?prior.promise.then(()=>camera(name,now,materialPending,materialSnapshot)):prior.promise;
+    const pending={materialPending,revision,promise:null};
+    activeCameras.set(name,pending);
+    pending.promise=capture(name,materialPending,materialSnapshot).then(()=>{
       if(name==='phone'){
         lastPhone=now;
         if(action)lastShutter=action;
       }else {lastEye=now;if(!materialPending)lastRevision=revision}
     }).catch(console.warn).finally(()=>activeCameras.delete(name));
+    return pending.promise;
   }
   let saving=null;
   if(execution)try{await execution.announce()}catch(e){await execution.failure(e);return}
@@ -2646,9 +2652,14 @@ async function mount(){
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation(),poseAt:acceptedPoseAt,poseClock:acceptedPoseClock,pending:false});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
-      if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
-      if(changed||start-lastEye>1800)camera('eyes',start);
-      if(!hosted&&!independent&&d)observe(d);
+      if(hosted){
+        if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
+        if(changed||start-lastEye>1800)camera('eyes',start);
+      }else await publishAcceptedFrames({
+        observer:!independent&&d?()=>observe(d):null,
+        phone:shutter||changed||start-lastPhone>=(active?240:850)?()=>camera('phone',start):null,
+        eyes:changed||start-lastEye>1800?()=>camera('eyes',start):null,
+      });
       if(execution){
         // Drain native receipts on loopback only. Do not allow a later
         // snapshot to overtake the receipt for its own accepted prefix.

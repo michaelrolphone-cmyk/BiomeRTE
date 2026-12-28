@@ -334,6 +334,11 @@ export function publisher({resident=false,localSession=null}={}){
 }
 // A retained camera redraw is only the last accepted pose. The physical
 // authority is still solving separately, with its own revision and clock.
+// Complete the real JPEG uploads before re-entering a potentially long solve.
+// Owner feedback leads; lens and eye publication remain their own receipts.
+export async function publishAcceptedFrames({observer,phone,eyes}){
+  for(const publish of [observer,phone,eyes])if(publish)await publish();
+}
 export function samePresentationCamera(a,b){
   return !!a&&!!b&&['id','lens','yaw','pitch','zoom','aspect','panX','panY','dermisContrast'].every(key=>(a[key]??null)===(b[key]??null));
 }
