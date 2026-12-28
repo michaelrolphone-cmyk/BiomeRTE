@@ -698,3 +698,21 @@ reservation and1GiB host reserve,4GiB existing total allocation. No
 fault/fallback, all helpers retired. This is not a performance claim
 or general guarantee against every physical failure. Verified original
 native callbacks and CPU fallback remain the authority.
+
+### Guarded target NVIDIA qualification entry
+
+The existing retained-rental neutral device guard now admits only
+three exact fixed colocated-native case selectors (unsigned skin,
+signed skin, dense constitutive history). It invokes the *actual*
+worker's shared protocol dispatcher and checks exact accepted-state
+delta bytes, rejection/rollback, repeated candidate hash, stale
+receipt denial, true full-device interval and original independent
+CPU reference. All three portable cases passed bitwise geometry and
+fine history (where applicable), no fallback/fault. The same fixed
+guard supports two explicitly owner-authorized actual enrolled
+physical-only packet selectors by exact manifest digest, not arbitrary
+file/path or caller program. This numeric packet contains only the
+necessary current material/topology/skin/fine history and matched CPU
+accepted reference, not portrait assets or user content. The actual
+NVIDIA test is separately qualified on the retained device. No claim
+of hardware completion from portable results.

@@ -1,5 +1,6 @@
 // Fixed-code textile session. No caller-provided executable, imports or URLs.
 import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
 import {createInterface} from 'node:readline';
 import {deflateSync,inflateSync} from 'node:zlib';
 const PROTOCOL='textile-session/2';
@@ -320,12 +321,19 @@ function view(q){
  identity(q);if(candidate||q.seq!==seq||q.stateHash!==acceptedHash)fail('Unaccepted view');
  return {kind:'geometry',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,geometry:meshes.map(m=>({id:m.id,xyzF64LE:geom(m)}))};
 }
-const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
-for await(const line of io){
- try{
-  const q=JSON.parse(line);let r;
+// The fixed guard can invoke the actual same worker protocol in-process
+// for a neutral native qualification. The operational CLI uses precisely
+// this dispatcher; no alternative numerical path or caller code.
+export function dispatchSessionFrame(q){
+ let r;
   if(batchPending&&q.kind!=='batchCommit')fail('Unaccepted batch');
   switch(q.kind){case 'batch':r=batch(q);break;case 'batchCommit':r=batchCommit(q);break;case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'reject-local':r=rejectCandidate(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
-  process.stdout.write(JSON.stringify(r)+'\n');
- }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
+ return r;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
+ for await(const line of io){
+  try{process.stdout.write(JSON.stringify(dispatchSessionFrame(JSON.parse(line)))+'\n');}
+  catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
+ }
 }

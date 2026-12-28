@@ -1,6 +1,7 @@
 // Actual local IPC numerical session, using the original moving skin
 // projector and explicit caller accept/reject. Neutral physical assets only.
 import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
 import {Vector3} from 'three';
 import {assemblePattern} from '../web/sewn-pattern.js';
 import {PRESETS} from '../web/textile_presets.js';
@@ -20,7 +21,10 @@ function body(y,oldY,signed){
  const m={p,prev,faces,id:'moving-native-skin',material:PRESETS.cotton,kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{}};
  return signed?bindOrientedClosedSkin(m):m;
 }
-const m=sample(),signed=process.argv.includes('--signed'),surface=body(.5001,.5005,signed),opts={dt,passes:6,gravity:0,preferIterations:true,physicalContactEachSweep:true,physicalContact:kinematicSurfaceProjector(surface,constraints)};
+export function callbackFixture(signed=false){
+const m=sample(),surface=body(.5001,.5005,signed),opts={dt,passes:6,gravity:0,preferIterations:true,physicalContactEachSweep:true,physicalContact:kinematicSurfaceProjector(surface,constraints)};
 const asset=localPhysicalAsset([m],[],opts),input=localPhysicalInput([m],[],[],opts,'body-1'),initial=physicalBytes(m.p.flatMap(x=>x.toArray()));
 const reference=stepCloth([m],[],[],[],opts);assert.ok(reference.checked&&m.contactNodes['moving-native-skin']?.size>0);
-console.log(JSON.stringify({asset,input,initial,reference:{p:physicalBytes(m.p.flatMap(x=>x.toArray())),report:reference,contactNodes:m.contactNodes['moving-native-skin'].size,contacts:Object.keys(m.contacts),forceN:m.contactEstimate.forceN,workJ:reference.workBoundJ},signed}));
+return {asset,input,initial,reference:{p:physicalBytes(m.p.flatMap(x=>x.toArray())),report:reference,contactNodes:m.contactNodes['moving-native-skin'].size,contacts:Object.keys(m.contacts),forceN:m.contactEstimate.forceN,workJ:reference.workBoundJ},signed};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)console.log(JSON.stringify(callbackFixture(process.argv.includes('--signed'))));

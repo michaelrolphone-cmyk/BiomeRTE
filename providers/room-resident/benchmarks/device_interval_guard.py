@@ -52,7 +52,7 @@ def fixture_args(cfg):
     fixture = cfg.get("fixture", "interval")
     need(fixture in ("interval", "box", "rollback", "samples", "capsule", "skin",
                      "coupled", "fine", "quilt", "rigid", "outer", "occupancy",
-                     "cut", "fresh-order", "cross-clock"), "Unknown physical fixture")
+                     "cut", "fresh-order", "cross-clock", "colocated-native", "enrolled-packet"), "Unknown physical fixture")
     size = cfg.get("grid", 12)
     need(type(size) is int and size >= 2 and (fixture == "interval" or "grid" not in cfg),
          "Invalid grid for fixture")
@@ -61,7 +61,7 @@ def fixture_args(cfg):
     # this exact selector. Never accept caller commands or program paths.
     case = cfg.get("case")
     if "case" in cfg:
-        need(fixture in ("skin", "cut") and type(case) is int and 0 <= case < 6,
+        need(type(case) is int and ((fixture in ("skin", "cut") and 0 <= case < 6) or (fixture=="colocated-native" and 0<=case<3) or (fixture=="enrolled-packet" and 0<=case<2)),
              "Invalid exact physical fixture case")
         args += ["--case", str(case)]
     return fixture, size, case, args
@@ -74,6 +74,8 @@ def run(cfg):
     entry = root / name
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
+    if fixture=="enrolled-packet":need(type(case) is int and {"textile_session_worker.mjs","benchmarks/qualified-private/physical-frame-"+str(case)+".json"} <= files.keys(),"Incomplete exact enrolled physical packet")
+    if fixture=="colocated-native":need({"textile_session_worker.mjs","benchmarks/device-local-callback.mjs","benchmarks/device-local-fine.mjs","web/textile_local_trial.js"} <= files.keys(),"Incomplete native callback fixture")
     need({name, "native/textile_gpu/solver.cpp",
           "native/textile_gpu/ordered_contact.hpp", "native/textile_gpu/kinematic_contact.hpp", "native/textile_gpu/skin_contact.hpp", "native/textile_gpu/coupled_contact.hpp", "native/textile_gpu/coupled_worker.hpp","native/textile_gpu/fine_history.hpp","native/textile_gpu/legacy_shell.hpp","native/textile_gpu/rigid_scene.hpp","native/textile_gpu/outer_interval.hpp","native/textile_gpu/outer_contact.hpp","native/textile_gpu/skin_interval.hpp","native/textile_gpu/occupancy_contact.hpp","web/textile_occupancy.js", "web/textile_device_solver.js",
           "textile_gpu.mjs", "web/textile_physics.js", "web/textile_shell.js", "web/textile_kinematic_surface.js",
@@ -134,6 +136,7 @@ def run(cfg):
                 env, fds = child.start(lambda: enter(cfg["address_bytes"], cfg["pids"]),
                                        root, installation=root)
                 env.update(TEXTILE_GPU_POLICY="benchmark", PATH="/usr/bin:/bin", UV_THREADPOOL_SIZE="1")
+                if fixture in ("colocated-native","enrolled-packet"):env["TEXTILE_PHYSICAL_LOCAL"]="1"
                 proc = subprocess.Popen([str(NODE), "--permission", "--allow-fs-read=" + str(root),
                                          "--v8-pool-size=1", str(entry), *args], cwd=root, env=env,
                                         preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),
