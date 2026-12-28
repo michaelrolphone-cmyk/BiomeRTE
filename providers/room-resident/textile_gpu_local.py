@@ -28,10 +28,18 @@ def eligible(manifest, memory, machine):
     """The qualification is bound to the exact code closure and host model."""
     try:
         device = manifest["metal"]
+        if not isinstance(device, dict):
+            return None
         q = device["qualification"]
+        if not isinstance(q, dict):
+            return None
         files = manifest["files"]
         digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        if (device["machine"] != machine or not machine or
+        # This adapter speaks ordered candidate packets only. None of the
+        # variational Metal arithmetic probes passed shell parity.
+        if (device.get("protocol", "candidates-v1") != "candidates-v1" or
+                q.get("protocol", "candidates-v1") != "candidates-v1" or
+                device["machine"] != machine or not machine or
                 device["kernel"] != manifest["kernel"] or digest != q["kernel"] or
                 digest != manifest["kernel"] or "textile_gpu.mjs" not in files or
                 device["source_sha256"] != files["native/textile_gpu/candidates.cpp"] or

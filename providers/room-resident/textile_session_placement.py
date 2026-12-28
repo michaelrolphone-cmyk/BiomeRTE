@@ -4,7 +4,7 @@ Only signed/pushed code bundles staged by the owner are eligible; no new
 rental or arbitrary executable is accepted. The regular CPU provider remains
 the source of current lease identity and dynamically measured capacity.
 """
-import hashlib,json,pathlib,shlex,shutil,subprocess,threading,time
+import hashlib,json,pathlib,re,shlex,shutil,subprocess,threading,time
 import rental_cpu as cpu
 import textile_gpu_local as metal
 import vast_compute as vast
@@ -40,6 +40,26 @@ class Placement:
         node=shutil.which("node") or ("/usr/local/bin/node" if pathlib.Path("/usr/local/bin/node").is_file() else None)
         if not node:raise SessionUnavailable("Local textile worker runtime unavailable")
         return Channel([node,str(self.source/"textile_session_worker.mjs")],memory_bytes=self.memory,timeout=self.timeout)
+    def _stage_cuda(self,host,argv):
+        # The ordinary CPU installer and its pinned digest stay unchanged.
+        # Staging alone never grants admission. The remote guard rechecks
+        # the actual UUID, driver, primary, source closure and measurements.
+        spec=self.manifest.get("cuda")
+        pin=self.release.get("cuda_installer_sha256")
+        if not pin or not isinstance(spec,dict) or spec.get("protocol")!="variational-v2":return
+        digest=spec.get("sha256")
+        if not isinstance(digest,str) or not re.fullmatch("[a-f0-9]{64}",digest):return
+        installer=(self.source/"textile_device_install.py").read_text()
+        if sha(installer.encode())!=pin:return
+        folder=self.catalog/"gpu";binary=folder/digest
+        if folder.is_symlink() or binary.is_symlink() or not binary.is_file():return
+        if not 0<binary.stat().st_size<=self.memory:return
+        raw=binary.read_bytes()
+        if sha(raw)!=digest or not cpu.current(self.settings,host):return
+        reply=json.loads(vast.run_ssh(argv,"python3 -B -c "+shlex.quote(installer)+" "+self.bundle+" "+digest,
+                                      data=raw,timeout=180))
+        if reply!=dict(installed=True,sha256=digest):raise ValueError("CUDA stage differs")
+
     def _stage(self,host):
         key=host.key
         try:
@@ -61,6 +81,11 @@ class Placement:
                 if sha(raw)!=expected:return
                 receipt=json.loads(vast.run_ssh(argv,"python3 -B -c "+shlex.quote(installer)+" "+kind+extra,data=raw,timeout=180))
                 if receipt.get("installed") is not True:return
+            try:self._stage_cuda(host,argv)
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):
+                # The GPU is optional. The already verified CPU bundle remains usable.
+                pass
+            if not cpu.current(self.settings,host):return
             with self.lock:self.prepared.add(key)
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
         finally:
