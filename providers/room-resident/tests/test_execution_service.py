@@ -121,6 +121,23 @@ class Controller(unittest.TestCase):
         self.assertTrue(last['delta'])
         self.assertLess(last['bytes'],last['fullBytes']/2)
 
+    def test_retired_uncertain_operation_reconciles_without_reexecution(self):
+        key=self.w.begin(dict(action='walk',target='vanity'),time.time(),resident=True)
+        self.ch.sync()
+        # No admitted snapshot. The next epoch cannot guess what happened.
+        self.a.release('local',self.ch.epoch)
+        epoch=self.a.acquire('local',ttl=35)
+        self.ch.epoch=epoch
+        self.assertEqual(self.a.unresolved(),[key])
+        with self.assertRaises(Fenced):
+            self.service.request(dict(id=key,epoch=epoch-1,resolve='retire',evidence='old'))
+        self.service.request(dict(id=key,epoch=epoch,resolve='retire',evidence='lost before receipt'))
+        self.assertFalse(self.a.unresolved())
+        self.assertFalse(self.a.dispatch('local',epoch))
+        self.assertFalse(self.w.s['lastOutcome']['ok'])
+        self.assertTrue(self.w.s['lastOutcome']['uncertain'])
+        self.assertNotIn('executionPending',self.w.s)
+
     def test_drain_during_solve_requires_same_frame_capture(self):
         r=self.room
         r.sample(True)
@@ -204,7 +221,7 @@ class Adaptive(unittest.TestCase):
                         ch.done.set()
                     if len(opened)==3:
                         stop.set()
-                with patch.object(s,'choose',return_value=remote):
+                with patch.object(s,'choose',return_value=remote),patch.object(s,'retained',return_value=True):
                     s.run(bind,lambda ch:closed.append(ch.host_id))
                 self.assertEqual(opened,[(None,None),(remote,'catalog'),(None,None)])
                 self.assertEqual(bound,closed)

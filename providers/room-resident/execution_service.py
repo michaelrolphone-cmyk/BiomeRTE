@@ -42,18 +42,37 @@ def discover(settings, catalog, errors):
 
 
 class Supervisor:
-    def __init__(self, director, catalog, trials, stop, *, refresh=60, margin=90):
+    def __init__(self, director, catalog, trials, stop, *, refresh=60, margin=90, scene=None):
         self.director = director
         self.catalog, self.trials, self.stop = catalog, trials, stop
         self.margin, self.refresh = margin, refresh
         self.errors = []
         self.last = None
+        self.scene = scene
+        self.selection = self.failed = None
+
+    def evidence(self):
+        raw = self.trials.read_bytes()
+        results = json.loads(raw)
+        if self.scene and self.scene() != (results['portrait'],results['outfit']):
+            raise ValueError('Different enrolled scene')
+        if results['bundle'] != json.loads((self.catalog/'release.json').read_bytes())['bundle']:
+            raise ValueError('Different solver release')
+        return host.digest(raw), results
+
+    def retained(self):
+        try:
+            return self.selection == self.evidence()[0]
+        except FAILURES:
+            return False
 
     def choose(self):
         from execution_cuda import configuration, prepare
         self.errors = []
         try:
-            results = json.loads(self.trials.read_bytes())
+            identity,results = self.evidence()
+            if identity==self.failed:
+                raise ValueError('Previous device fallback requires fresh measurements')
             local = placement.Trial(**results['local'])
             if not local.valid() or local.source_sha256 != self.director.source:
                 raise ValueError('Calibration source drift')
@@ -67,8 +86,11 @@ class Supervisor:
                     candidates.append((target,placement.Trial(**measured)))
             winner = placement.choose(local,candidates,horizon_s=results['horizon_s'])
             # Keep the CPU clock running during cache verification/staging.
-            return prepare(self.director.settings,self.director.root,self.catalog,
-                           winner,margin=self.margin) if winner else None
+            if winner:
+                prepare(self.director.settings,self.director.root,self.catalog,
+                        winner,margin=self.margin)
+                self.selection = identity
+                return winner if self.retained() else None
         except FAILURES as exc:
             self.errors.append('No current qualified placement: '+type(exc).__name__)
             return None
@@ -94,15 +116,21 @@ class Supervisor:
                                 raise ch.failure or Fenced('Room stopped')
                             if target:
                                 remaining = float(target.host.row['deadline'])-time.time()
-                                if remaining <= self.margin:
-                                    ch.drain(timeout=max(1,remaining-1))
+                                if getattr(ch,'device_fallback',False):
+                                    self.failed = self.selection
+                                    self.last = dict(host=target.key,at=time.time(),failure='DeviceFallback',
+                                                     reason='CUDA yielded to the local solver')
+                                if (remaining <= self.margin or (self.failed and self.failed==self.selection)
+                                        or not self.retained()):
+                                    ch.drain(timeout=max(1,min(600,remaining-1)))
                                     break
                             elif time.monotonic() >= retry:
                                 candidate = self.choose()
                                 retry = time.monotonic()+self.refresh
                                 if candidate and not self.stop.is_set() and ch.current():
                                     ch.drain(timeout=600)
-                                    successor = candidate
+                                    if self.retained():
+                                        successor = candidate
                                     break
                         if self.stop.is_set() and not ch.done.is_set():
                             ch.drain(timeout=600)
@@ -133,7 +161,11 @@ class Service:
         self.gateway.bind(channel)
         self.channel = channel
         binding = inference_observations.bind(self.app,channel)
-        channel.on_status = lambda status: binding.update(status.get('sensors',{}))
+        def observed(status):
+            binding.update(status.get('sensors',{}))
+            if (status.get('solver') or {}).get('cpuFallbacks',0):
+                channel.device_fallback = True
+        channel.on_status = observed
         channel.on_commit = self.project
         # Recovery may already have adopted newer state during startup.
         record = self.authority.restore(channel.host_id,channel.epoch)
@@ -174,13 +206,14 @@ class Service:
             return
         key = pending['id']
         row = self.authority.command(key)
-        if not row or not row['receipt']:
+        if not row or (not row['receipt'] and row['state']!='retired'):
             return
-        receipt = row['receipt']
+        retired = row['state']=='retired'
+        receipt = row['receipt'] or dict(status='retired',reason='Interrupted before a durable response. Outcome unknown.')
         effect = self.authority.effect(key)
         if receipt['status']=='admitted' and not effect:
             return
-        outcome = (effect['outcome'] if effect else dict(id=key,ok=False,
+        outcome = (effect['outcome'] if effect else dict(id=key,ok=False,uncertain=retired,
                    action=pending['action'],meaning=receipt.get('reason','Not admitted')))
         w.s['lastOutcome'] = dict(outcome,id=key,nativeId=outcome.get('id'))
         w.s['last'] = outcome.get('meaning') or receipt.get('reason') or pending['action']
@@ -188,11 +221,11 @@ class Service:
             if effect:
                 sensenova_manual.record_completion(w,pending,time.time(),not outcome['ok'])
             else:
-                sensenova_manual.update(w,pending['manualRoomCommand'],status='not-started',
-                                        executed=False,meaning=w.s['last'])
+                sensenova_manual.update(w,pending['manualRoomCommand'],status='error' if retired else 'not-started',
+                                        executed=None if retired else False,meaning=w.s['last'])
         if pending.get('novaOrigin'):
             import resident_nova
-            confidence = ('not executed' if not effect else 'unknown' if outcome.get('uncertain')
+            confidence = ('unknown' if outcome.get('uncertain') else 'not executed' if not effect
                           else 'observed' if outcome['ok'] else 'observed failure')
             resident_nova.completed(w,pending,dict(operation=key,action=pending['action'],
                 target=pending.get('target'),at=time.time(),confidence=confidence,
@@ -246,7 +279,20 @@ class Service:
                         placement=self.supervisor.errors if self.supervisor else [],
                         lastInterruption=self.supervisor.last if self.supervisor else None)
         key = body['id']
-        if 'payload' in body:
+        if 'resolve' in body:
+            ch = self.gateway.active()
+            if not ch or body['epoch']!=ch.epoch or 'payload' in body:
+                raise Fenced('Ownership changed or mixed operation')
+            # Only the authenticated owner can supply reconciliation evidence.
+            # A partition alone never proves that an operation was not executed.
+            w = self.app.world
+            with w.lock,w.db:
+                self.authority.resolve(ch.host_id,ch.epoch,key,decision=body['resolve'],
+                                       evidence=body['evidence'])
+                self.reconcile(w)
+                w.persist()
+            ch.wake.set()
+        elif 'payload' in body:
             payload = body['payload']
             if (not isinstance(payload,dict) or 'manual' in payload or payload.get('actor')=='resident' or
                     (payload.get('kind') not in ('fit','fabric','supply') and
@@ -275,7 +321,8 @@ class Service:
                 d = Director(self.authority,source,model=app.portrait_folder/'portrait.gz',
                              settings=vast_compute.Settings(app.data),files=files,root=root)
                 self.supervisor = Supervisor(d,app.data/'vast-compute'/'textile-session-runtime',
-                                              self.root/'trials.json',app.stop)
+                                              self.root/'trials.json',app.stop,
+                                              scene=lambda:(app.portrait,app.world.s.get('outfit')))
                 self.supervisor.run(self.bind,self.unbind)
         except Exception as exc:
             self.failure = type(exc).__name__+': '+str(exc)[:160]

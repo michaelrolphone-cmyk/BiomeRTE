@@ -71,6 +71,7 @@ def qualify(d,candidate,timeout,emit=print,*,catalog=None):
                     delta = advance(channel,timeout)
                     if target and catalog:
                         require(channel.call('status')['solver']['deviceIntervals']>0,'No CUDA interval')
+                    drain_start=time.monotonic()
                     if leg=='loss':
                         # Terminate only the dedicated, nonce-scoped auxiliary
                         # command. No drain or final sync. Guard reaps its tree.
@@ -84,10 +85,11 @@ def qualify(d,candidate,timeout,emit=print,*,catalog=None):
                 failure = type(exc).__name__
             while a.status()['active']:
                 time.sleep(.2)
+            drain_ms=(time.monotonic()-drain_start)*1000
             final = a.status()
             require(final['sequence']>before['sequence'] and final['clock']>=before['clock'],
                     'clock regression or no durable progress')
-            emit(json.dumps(dict(leg=leg,epoch=channel.epoch,loaded=channel.loaded,load_ms=loaded_ms,
+            emit(json.dumps(dict(leg=leg,epoch=channel.epoch,loaded=channel.loaded,load_ms=loaded_ms,drain_ms=drain_ms,
                                  end=final,accepted_delta_at_least=delta,detected=failure,
                                  duration_ms=(time.monotonic()-start)*1000,unresolved=len(a.unresolved()))))
             previous = channel

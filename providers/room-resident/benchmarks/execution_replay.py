@@ -58,7 +58,10 @@ def scenarios(view):
 
 
 def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
-           *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None,physical_catalog=None):
+           *,candidate=None,browser=None,primary=None,present=None,drain_timeout=90,progress=None,physical_catalog=None,
+           verify_primary=False):
+    if verify_primary and primary is not None:
+        raise ValueError('Choose one primary inference callback')
     if candidate and physical_catalog:
         from execution_cuda import prepare
         prepare(settings,root,physical_catalog,candidate)
@@ -72,9 +75,23 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
             result['startup_ms'] = host.elapsed_ms(start)
             def submit():
                 channel.submit('qualification',dict(decision=decision,actor='resident'),'qualification',1)
+            if verify_primary:
+                from benchmarks.execution_sensory import verify
+                validation = dict(ok=False, stage='waiting', validated_answers=0)
+                def primary():
+                    verify(settings.data, channel, None if decision else view['roomRevision'], seconds, validation)
+                    if not validation['ok']:
+                        raise RuntimeError('No validated primary response')
             result.update(record(channel.url,channel.config['key'],channel.epoch,seconds,
                           flow=submit if decision else None,endpoint=channel.endpoint,primary=primary,
                           present=present,first_timeout=max(150 if model else 45,seconds)))
+            if verify_primary:
+                # record marks unfinished callbacks unready. Freeze metrics at
+                # that boundary even if a late reply arrives during drain.
+                result['primary_validation'] = dict(validation)
+            if channel.endpoint:
+                telemetry = channel.endpoint.telemetry()
+                result['hardware'] = {k: telemetry.get(k) for k in ('device', 'gpu_process_pid', 'source_sha256')}
             status = channel.call('status')
             result.update(solver=status.get('solver'),batch=status['batch'],transfers=channel.transfers,renderer=status['device'],
                           last_metrics=status['metrics'],last_sequence=status['sequence'],
@@ -101,6 +118,7 @@ def replay(view,model,settings,source,files,root,origin,decision,arm,seconds,
             result['material_accepted'] = q.get('mechanics',{}).get('accepted')
             result['last_metrics'] = status['metrics']
             if decision:
+                result['effect_ok'] = bool((a.effect('qualification') or {}).get('outcome', {}).get('ok'))
                 command = a.command('qualification')
                 result['command'] = (command.get('receipt') or {}).get('status') if command else None
                 result['action_outcomes'] = sum(e['kind']=='outcome' for e in channel.events)
