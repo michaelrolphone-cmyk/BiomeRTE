@@ -4,6 +4,25 @@
 
 [PR 362](https://github.com/michaelrolphone-cmyk/BiomeRTE/pull/362) · 27 December 2026, Boise · [Aggregate measurements](benchmarks/results/execution-host-20261227.json)
 
+## Latest enrolled result
+
+On 5a9a5e49 the isolated Mac produced a real owner image from the enrolled body, reconstructed outfit and persisted quilt at sequence 177299. **The camera could move during a solve, but the simulation delivered zero new accepted quilt intervals over the next 65.133 s.** The first eligible image was already showing a pose about 18.56 s old. The owner stream should remain in qualification.
+
+| Mac M2, idle, local only | Measurement |
+|---|---|
+| Source and origin | Bundle fb80b10c, static origin f4afd441. Full digests in the JSON. Apple Metal WebGL reported by ANGLE. |
+| WebGL announcement and first eligible wire frame | 16.934 s and 61.488 s from replay start. Saved cloth previews excluded. |
+| First presentation process JPEG | 174,696 bytes. Draw 343.2 ms. Encode 205.0 ms. |
+| Camera response | 1.82 ms acknowledgment. Changed JPEG at the recorder in 553.1 ms, including 220.3 ms draw and 266.8 ms encode. No enrolled client canvas timing. |
+| Sustained wire sample | One distinct additional JPEG over 65.133 s, 0.0256 Mbit/s with progress. Pose age approximately 19.12 s on that JPEG. This is a different camera on the existing state. |
+| Physical work in the sustained window | Zero new attempted or accepted quilt intervals reported. Zero accepted FPS and 0.0 accepted simulated seconds per wall minute. State was busy at sequence 1. No measurable fresh sensory arrival distribution. |
+| First physical update | 24.572 s including body 15.507 s and room materials 9.031 s. Separate sensory preparation 1.055 s. The physical renderer reported a 6.751 s draw and 1.681 s encode on its own path. |
+| First checkpoint | 4.742 s capture, 3.406 s packing, 33,543,464 bytes. Local checkpoint fetch took approximately 120 ms. No WAN transfer. |
+| Pressure and control | One-minute load average 16.13 at launch and median 16.83 during the sample. Python process peak RSS 439,812,096 bytes and 1.123 CPU seconds during that window. This excludes Chromium and GPU memory. Status RTT median 3.15 ms, p95 50.65 ms over 111 samples. |
+| Shutdown | The 60 s drain timed out without a consistent handoff. Renewal continued through 183.90 s after instrumentation began. The observer of the control channel recorded a status connection reset at 188.71 s during shutdown. Result unqualified. |
+
+The command ran at nice level 12 using the local 65-second replay below. A wrapper timed Channel.call with a monotonic clock. Workload, solver and acceptance code came directly from the committed tree. Startup, physics, the two render paths and checkpoint transfer overlap. Their times must not be added together. The outcome establishes independent camera service while the physical worker is occupied. It does not establish a real-time simulation, a fresh model observation or a live remote transfer.
+
 ## What ran
 
 | Evidence | Result | Interpretation |
@@ -64,11 +83,19 @@ At f9f12c6e the source and a freshly loaded second rig matched at an actual acce
 
 **Continuation remains unverified.** The 465 s isolated command deadline expired during the uninterrupted source body update that should have followed capture. The final progress sample at 460.782 s reported the fractional interval from 0.5 to 0.75, level 2, pass count 6. The next destination update never ran. Neither an accepted post-transfer interval nor a two-host migration is claimed. The test wrapper returned successfully with measurements, while Node exited on the timer with signal 15. The separate unchanged reference solve is itself too slow to support a responsive workload in this case.
 
-### Final cross-process control on Linux
+### Cross-process controls on Linux
 
 On 0dd49ed5 the isolated SwiftShader service reported the adapter after 0.833 s. A fresh eye came through the local route. After subscribing, the first eligible wire image arrived in 4.074 s. Four distinct payloads arrived over the next 9.002 s at 0.676 Mbit/s. The control acknowledgment took 4.0 ms and the changed JPEG arrived after 1.972 s. Median encoding time was 1.532 s. Epoch 1 drained at 9. After stopping epoch 2 without a drain, epoch 3 restored sequence 11, rejected late ingress and committed 12.
 
 A separate 1280 × 720 viewer took 9.027 s to paint its first canvas. Six distinct draws over 15.137 s measured 0.396 FPS. The changed camera drew after 2.084 s. Stream bandwidth was 0.543 Mbit/s. There were no accepted material frames with the preview body. These samples use the same source bundle beginning b5e8ad6a and separate processes on a single Linux machine. They qualify neither production speed nor a network relocation.
+
+### Integration with the updated garment construction
+
+The 0dd49ed5 Mac trial stopped after 59.034 s with a refused loopback connection. The service did not return pre-drain counters and the wrapper did not identify which call failed. No frame, rate, acceptance or inference cost is assigned to that attempt.
+
+The follow-up at 5a9a5e496e1c8bc3900b561c5fb5a3079b10a94c includes the concurrent change 9746609c. The garment system now takes the cut from immutable enrolled measurements and separately computes initial draping from the current pose. The same address-verified cut history is retained. The earlier Mac signature comparison at f9f12c6e is specific to that earlier source. It does not establish trajectory equality after this intervening change.
+
+The 5a9a5e49 focused suites passed 76 Python tests in 35.724 s and 63 JavaScript tests in 12.886 s, with two private-data skips. Linux software rendering again exercised three browser processes. The first drained at sequence 8. The replacement recovered from 10 after the second stopped unexpectedly, rejected the stale input and committed 11.
 
 ### Prior controls
 
@@ -151,6 +178,8 @@ python3 -B -u benchmarks/execution_replay.py --arms local batch remote \
   --workloads idle movement quilt garment --seconds 20 --progress --drain-timeout 600
 python3 -B -u benchmarks/execution_replay.py --arms local --workloads idle \
   --seconds 65 --compact --progress --drain-timeout 130
+python3 -B -u benchmarks/execution_replay.py --arms local --workloads idle \
+  --seconds 65 --compact --progress --drain-timeout 60
 python3 -B -u benchmarks/execution_display.py --arm local --seconds 20
 python3 -B -u benchmarks/execution_handoff.py --timeout 600
 ```

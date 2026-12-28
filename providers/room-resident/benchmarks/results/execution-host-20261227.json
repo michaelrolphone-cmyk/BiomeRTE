@@ -838,19 +838,19 @@
     }
   },
   "tests": {
-    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "revision": "5a9a5e496e1c8bc3900b561c5fb5a3079b10a94c",
     "python": {
       "passed": 76,
       "failed": 0,
-      "seconds": 37.413,
+      "seconds": 35.724,
       "hardware": "Linux CPU, Playwright and software Chromium. GPU telemetry fixtures.",
       "guard_pressure_repeats_passed": 12
     },
     "javascript": {
-      "passed": 61,
+      "passed": 63,
       "failed": 0,
       "skipped": 2,
-      "seconds": 19.629363324,
+      "seconds": 12.88598452,
       "reason": "Enrollment pack and its matching live state only available on Mac."
     },
     "expanded_presentation": {
@@ -864,7 +864,7 @@
     },
     "additional_regressions": "Linux test_observation_transport AF_UNIX socket creation returned EPERM, and test_observer_fallback timed out waiting for a WebRTC offer. Both passed on the Mac. A prior wider textile-scene energy rejection also reproduced on the original reference branch."
   },
-  "code_integrated_at": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+  "code_integrated_at": "5a9a5e496e1c8bc3900b561c5fb5a3079b10a94c",
   "mac_idle_3f74ef57": {
     "revision": "3f74ef57e3f829e756f6e1f03fab0b6e80a7c014",
     "operation": "rmsh-1798426888444-8u74ww",
@@ -1361,5 +1361,285 @@
       "passes": 6
     },
     "qualification": "Fresh enrolled rigs in one Mac Node process. Equal installed boundary signatures. Subsequent CPU comparison not reached."
+  },
+  "mac_idle_0dd49ed5": {
+    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "operation": "rmsh-1798428959433-w68i16",
+    "stdout_sha256": "7eed15287c5da024fc3e2a9cd102bc9353dd536b3ee00973af6c82ef2b965091",
+    "wall_s": 59.034,
+    "first_frame_timeout_s": 65,
+    "drain_timeout_s": 130,
+    "records": [
+      {
+        "source": "b5e8ad6af5e4dd34adc8c89f99122759b07894b07e7ab5e0ecb79473e3aab6bc",
+        "origin": "956c61b9c726d900464f4d4ba6761269bbe96e9401c63828373f00fed7a38dc2",
+        "quilt": 177299,
+        "preview": false,
+        "outfit": "Custom~Ivory~CloudSweaterShorts",
+        "eligible": 0,
+        "errors": []
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "error": "ConnectionRefusedError",
+          "reason": "[Errno 61] Connection refused",
+          "ready": false
+        }
+      }
+    ]
+  },
+  "linux_5a9a5e49": {
+    "revision": "5a9a5e496e1c8bc3900b561c5fb5a3079b10a94c",
+    "source_sha256": "fb80b10c4bb550d45d26da1b6b4b4a51c264767535d15c4a420876886bb6a2cc",
+    "enrolled": false,
+    "location": "local",
+    "epochs": [
+      1,
+      2,
+      3
+    ],
+    "boot_ms": 1444.119635001698,
+    "eye": {
+      "sequence": 1,
+      "jpeg_bytes": 20164,
+      "route": "local"
+    },
+    "stream": {
+      "first_frame_ms": 6546.400367999013,
+      "wall_s": 9.003126338000584,
+      "delivered_frames": 3,
+      "distinct_payloads": 3,
+      "input_ms": 2315.834488001201,
+      "control_ack_ms": 1.6523450012755347,
+      "stream_mbps": 0.5073588694096257,
+      "frame_encode_ms": {
+        "n": 3,
+        "p50": 1856,
+        "p95": 1877.800000000745,
+        "maximum": 1877.800000000745
+      },
+      "device": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)"
+    },
+    "drain_sequence": 8,
+    "loss_detected": "ConnectionRefusedError",
+    "recovered_from_sequence": 10,
+    "stale_rejected": true,
+    "final_sequence": 11
+  },
+  "tests_at_0dd49ed5": {
+    "revision": "0dd49ed5ea91762d99fa62da998ddd5b66f787ad",
+    "python": {
+      "passed": 76,
+      "failed": 0,
+      "seconds": 37.413,
+      "hardware": "Linux CPU, Playwright and software Chromium. GPU telemetry fixtures.",
+      "guard_pressure_repeats_passed": 12
+    },
+    "javascript": {
+      "passed": 61,
+      "failed": 0,
+      "skipped": 2,
+      "seconds": 19.629363324,
+      "reason": "Enrollment pack and its matching live state only available on Mac."
+    },
+    "expanded_presentation": {
+      "revision": "d1730e0af265c0b907577e8d2f136730fab0fba3",
+      "passed": 2,
+      "failed": 1,
+      "test": "tests/accepted-material-presentation.test.mjs:40",
+      "attempted": 1,
+      "accepted": 0,
+      "baseline_reproduced": "aab4c9a4affcef4ec220115f9550de3a8bdb09c5"
+    },
+    "additional_regressions": "Linux test_observation_transport AF_UNIX socket creation returned EPERM, and test_observer_fallback timed out waiting for a WebRTC offer. Both passed on the Mac. A prior wider textile-scene energy rejection also reproduced on the original reference branch."
+  },
+  "mac_idle_5a9a5e49": {
+    "revision": "5a9a5e496e1c8bc3900b561c5fb5a3079b10a94c",
+    "operation": "rmsh-1798429270848-o65am5",
+    "stdout_sha256": "b6d2982f8360673c78ed5340d1e3152950c97aaddeb63be57992e2a45d130ac9",
+    "wall_s": 196.756,
+    "first_frame_timeout_s": 65,
+    "drain_timeout_s": 60,
+    "records": [
+      {
+        "source": "fb80b10c4bb550d45d26da1b6b4b4a51c264767535d15c4a420876886bb6a2cc",
+        "origin": "f4afd441ef32b87c10e31c5495c8a48ca06bb9f30e2eb99a02ee53e18eb2c3c5",
+        "quilt": 177299,
+        "preview": false,
+        "outfit": "Custom~Ivory~CloudSweaterShorts",
+        "eligible": 0,
+        "errors": []
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "phase": "before drain",
+        "observations": {
+          "startup_ms": 16933.68787493091,
+          "time_to_first_ms": 61488.47545799799,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 24572.399999976158,
+            "senseMs": 1055,
+            "bodyMs": 15506.700000047684,
+            "materialMs": 9030.5,
+            "drawMs": 6750.899999976158,
+            "encodedMs": 1681,
+            "physicsYields": 1,
+            "captureMs": 4742.300000071526,
+            "checkpointMs": 3406.239208066836,
+            "checkpointBytes": 33543464
+          },
+          "accepted_steps": 0,
+          "attempted_steps": 0,
+          "distinct_payloads": 1,
+          "wall_s": 65.13348787499126,
+          "input_ms": 553.0599160119891,
+          "stream_mbps": 0.02563486241063248,
+          "frame_encode_ms": {
+            "n": 1,
+            "p50": 266.7999999523163,
+            "p95": 266.7999999523163,
+            "maximum": 266.7999999523163
+          },
+          "sensory_ms": null,
+          "status_rtt_ms": {
+            "n": 111,
+            "p50": 3.1497920863330364,
+            "p95": 50.64537492580712,
+            "maximum": 112.12225002236664
+          },
+          "batch": {},
+          "error": null,
+          "busy": true,
+          "last_sequence": 1,
+          "first_presentation_process": true,
+          "presentation_process_frames": 1,
+          "pose_age_ms": {
+            "n": 1,
+            "p50": 19119.04239654541,
+            "p95": 19119.04239654541,
+            "maximum": 19119.04239654541
+          },
+          "first_draw_ms": 343.2000000476837,
+          "first_encode_ms": 205,
+          "first_jpeg_bytes": 174696,
+          "first_pose_age_ms": 18557.948350906372,
+          "control_ack_ms": 1.8185409717261791,
+          "frame_draw_ms": {
+            "n": 1,
+            "p50": 220.30000007152557,
+            "p95": 220.30000007152557,
+            "maximum": 220.30000007152557
+          },
+          "contact": {},
+          "client_cpu_s": 1.1231519999999993,
+          "client_peak_rss_bytes": 439812096,
+          "source_resources": {
+            "processCpu": {
+              "n": 111,
+              "p50": 10.764958,
+              "p95": 11.132991,
+              "maximum": 11.172069999999998
+            },
+            "peakRss": {
+              "n": 111,
+              "p50": 439812096,
+              "p95": 439812096,
+              "maximum": 439812096
+            },
+            "peakRssBytes": {
+              "n": 111,
+              "p50": 439812096,
+              "p95": 439812096,
+              "maximum": 439812096
+            },
+            "loadAverage1m": {
+              "n": 111,
+              "p50": 16.83056640625,
+              "p95": 19.8193359375,
+              "maximum": 19.8193359375
+            }
+          },
+          "clock_delta_s": 0,
+          "accepted_sim_s_per_wall_min": 0,
+          "accepted_fps": 0
+        }
+      },
+      {
+        "arm": "local",
+        "workload": "idle",
+        "result": {
+          "startup_ms": 16933.68787493091,
+          "ready": false,
+          "error": null,
+          "wall_s": 65.13348787499126,
+          "accepted_steps": 0,
+          "attempted_steps": 0,
+          "accepted_sim_s_per_wall_min": 0,
+          "accepted_fps": 0,
+          "distinct_payloads": 1,
+          "input_ms": 553.0599160119891,
+          "stream_mbps": 0.02563486241063248,
+          "frame_encode_ms": {
+            "n": 1,
+            "p50": 266.7999999523163,
+            "p95": 266.7999999523163,
+            "maximum": 266.7999999523163
+          },
+          "status_rtt_ms": {
+            "n": 111,
+            "p50": 3.1497920863330364,
+            "p95": 50.64537492580712,
+            "maximum": 112.12225002236664
+          },
+          "sensory_ms": null,
+          "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)",
+          "last_metrics": {
+            "updateMs": 24572.399999976158,
+            "senseMs": 1055,
+            "bodyMs": 15506.700000047684,
+            "materialMs": 9030.5,
+            "drawMs": 6750.899999976158,
+            "encodedMs": 1681,
+            "physicsYields": 1,
+            "captureMs": 4742.300000071526,
+            "checkpointMs": 3406.239208066836,
+            "checkpointBytes": 33543464
+          },
+          "handoff": false,
+          "time_to_first_ms": 61488.47545799799,
+          "limitation": "no consistent handoff boundary"
+        }
+      }
+    ],
+    "channel_seconds": [
+      "load1m 16.13",
+      "channel renew 1.66 0.0",
+      "channel model 1.75 0.04",
+      "channel start 1.91 0.16",
+      "channel renew 13.1 0.0",
+      "channel renew 24.51 0.01",
+      "channel renew 35.95 0.17",
+      "channel renew 47.55 0.01",
+      "channel status 56.54 6.26",
+      "channel checkpoint 58.33 0.12",
+      "channel renew 58.99 0.0",
+      "channel renew 70.41 0.0",
+      "channel renew 81.69 0.0",
+      "channel renew 92.97 0.0",
+      "channel renew 104.33 0.0",
+      "channel renew 115.78 0.0",
+      "channel renew 127.16 0.0",
+      "channel renew 138.45 0.0",
+      "channel renew 149.78 0.0",
+      "channel renew 161.2 0.0",
+      "channel renew 172.61 0.0",
+      "channel renew 183.9 0.01",
+      "channel_error status ConnectionResetError 188.71"
+    ],
+    "instrumentation": "Channel.call timed at the caller via time.monotonic. Lines identify method, seconds from wrapper start and elapsed call time. load1m is the Mac load average before replay. No changes to service or solver source."
   }
 }
