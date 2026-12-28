@@ -42,6 +42,10 @@ class RawFeed(studio.FrameFeed):
                 from PIL import Image
                 import numpy as np
                 d=json.loads(raw);i=s.index-s.plan["rawStart"]
+                if s.plan.get('preserveOwnerRaster'):
+                    if i!=0 or s.plan['frames']!=1:raise ValueError('Owner raster must be a single frozen exposure')
+                    target=s.folder/'owner-raster.json'
+                    tmp=target.with_suffix('.tmp');tmp.write_bytes(raw);tmp.replace(target)
                 w,h=s.plan["width"],s.plan["height"]
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
                     if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")
@@ -60,10 +64,11 @@ class RawFeed(studio.FrameFeed):
             s.failed.set()
             return self.reply(500,str(type(e).__name__).encode())
 
-def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True):
+def raw_frames(data,plan,folder,start,count,width,height,stopped,guides=True,*,preserve_owner_raster=False):
     folder.mkdir(exist_ok=True)
     replay=dict(plan,width=width,height=height,controlData="union-v1" if guides else None,rawReplay=True,rawStart=start,rawEnd=start+count)
     replay["traceIndices"]=[]
+    if preserve_owner_raster:replay['preserveOwnerRaster']=True
     chrome=studio.command("chromium",[os.getenv("CHROME"),studio.CHROME,shutil.which("google-chrome")])
     models=studio.capture_models(Path(data)/"models",plan.get("portraitDigest"))
     with studio.feed(folder,replay,models,handler=RawFeed,data=data) as channel, tempfile.TemporaryDirectory(dir=folder,ignore_cleanup_errors=True) as profile, (folder/"raw-replay.log").open("ab") as log:

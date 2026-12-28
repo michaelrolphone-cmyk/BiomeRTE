@@ -52,3 +52,30 @@ export async function captureViewBuffers(renderer,scene,camera,width,height,pain
   const [jpeg,depthPng]=await Promise.all([pixelsBlob(rgb,width,height,'image/jpeg'),pixelsBlob(depth,width,height,'image/png')]);
   return {jpeg:await base64Blob(jpeg),depth:await base64Blob(depthPng)};
 }
+
+// Exact observer camera from the accepted source's immutable anatomical
+// base. Owner orbit changes affect this camera only, not the body clock.
+export function captureCameraFromSource(source,which,view,width,height){
+  const bases=source?.cameraBases,base=bases?.[which];
+  if(!base)throw Error('Accepted camera source unavailable');
+  const aspect=width/height,c=new T.PerspectiveCamera(base.fov,aspect,base.near,base.far);
+  if(which==='eyes'||which==='phone'){
+    c.matrixAutoUpdate=false;c.matrix.fromArray(base.matrix);
+    c.matrix.decompose(c.position,c.quaternion,c.scale);c.updateMatrixWorld(true);
+  }else{
+    const target=new T.Vector3(...base.target);
+    c.position.fromArray(which==='room'?[-.67,2.88,Math.max(5.95,7.12/aspect)]:base.position);
+    const delta=c.position.clone().sub(target),polar=new T.Spherical().setFromVector3(delta),clamp=T.MathUtils.clamp;
+    polar.theta+=view.yaw||0;polar.phi=clamp(polar.phi-(view.pitch||0),base.minPolar,base.maxPolar);polar.makeSafe();
+    polar.radius=clamp(Math.min(base.maxDistance,polar.radius)/(view.zoom||1),base.minDistance,base.maxDistance);
+    c.position.copy(target).add(delta.setFromSpherical(polar));c.lookAt(target);c.updateMatrixWorld(true);
+    if(view.panX||view.panY){
+      const height=2*c.position.distanceTo(target)*Math.tan(T.MathUtils.degToRad(c.fov/2));
+      const right=new T.Vector3().setFromMatrixColumn(c.matrixWorld,0),up=new T.Vector3().setFromMatrixColumn(c.matrixWorld,1);
+      const offset=right.multiplyScalar((view.panX||0)*height*aspect).addScaledVector(up,(view.panY||0)*height);
+      c.position.add(offset);target.add(offset);c.lookAt(target);c.updateMatrixWorld(true);
+    }
+  }
+  const focus=Math.max(c.near,c.position.distanceTo(new T.Vector3(...bases.eyePosition)));
+  return {matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,aspect,focus};
+}
