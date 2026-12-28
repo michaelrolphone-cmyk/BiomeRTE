@@ -449,3 +449,23 @@ Port existing CUDA policy: calculate/load actual per-node and hinge terms in par
 
 ### Fresh topology: exact original first-contact order without CPU physical fallback
 A missing persistent material hierarchy is no longer a reason to solve a physical interval on CPU. The native device computes exact actual first-contact swept primitive bounds after its real numerical prediction/descent. One bounded-by-actual-topology metadata request returns only these bounds; existing JS V8 material comparator creates the original stable hierarchy and returns validated leaf permutations. No changed material comparator, speculative state acceptance, per-sweep exchange or direct coordinate readback. Only missing trees are initialized, existing partial order preserved; invalid metadata publishes no new cache. Actual portable normal stepCloth single, coupled and partial-tree fixture: six accepted intervals, exact original geometry/history and complete original traversal permutation bitwise, four initializations (one per missing article) and zero next-frame requests, zero fallback/fault. 18 adjacent actual portable tests pass. Metal shader compiles; actual hardware fixture pending ongoing enrolled run. No production activation. Report `fresh-order-portable.json`.
+
+### Actual enrolled paired standing outfit, full M2 numerical execution
+
+At native source a18e2191464299a18c28c3da3373a20f899976d0, the exact enrolled
+36,512 physical / 40,714 dense triangles ran two actual physical intervals
+on portable and Metal via the common body/pattern/controller entry point.
+The independent cloned raw/unsigned swept/static checks were zero for both
+backends on first frame. Second frame both reference and Metal retain four
+subnanometer cloth thickness deficits (0.697 nm maximum), no raw crossings
+or positive body witnesses. This is NOT a second strict zero-deficit pass or
+a closed-solid containment test. Metal completed 8 numerical proposals,
+48 descents, 3 full committed native intervals including substeps,
+one rollback, zero fallbacks/faults. Matched first dense coordinates bitwise,
+history <=3.47e-18; second dense geometry <=6.94e-18m, history <=2.26e-17.
+Wall including independent audit: portable49.26/23.92s, Metal201.62/108.17s.
+Do not automatically select this much slower M2 route, or claim loaded
+enrolled, realtime, or actual CUDA qualification from these receipts.
+Reproduce with `benchmarks/device-enrolled-native.py --state <frozen-state>
+--pack <enrolled-pack> --device portable|metal --checkpoint <private-temp-prefix>`.
+Only aggregate receipt is committed; private numeric checkpoints stay local.
