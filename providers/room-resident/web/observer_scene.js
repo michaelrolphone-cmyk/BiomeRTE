@@ -1,6 +1,7 @@
 // A separate Chromium browsing context draws completed poses without running
 // physics. Only the authoritative renderer writes to the simulation.
-import {Quaternion,BufferAttribute,Matrix4,Vector3,Material} from 'three';
+import {mountSolvedGeometry} from './solved_geometry.js';
+import {Quaternion,BufferGeometry,BufferAttribute,Matrix4,Vector3,Material} from 'three';
 export function observerDimensions(ratio){
   const aspect=Math.min(2.5,Math.max(.45,Number(ratio)||1));
   const even=n=>Math.max(2,2*Math.round(n/2));
@@ -129,18 +130,18 @@ export function readPose(nodes){
     let visible=true;
     for(let a=o.parent;a;a=a.parent)if(!a.visible){visible=false;break}
     if(!visible)continue;
-    const attrs={},formats={};
+    const attrs={},formats={},solved=!!g.userData.solvedGarment;
     for(const key of ['position','normal','color','uv']){
       const attr=g.attributes[key];
-      if(attr&&!attr.isInterleavedBufferAttribute&&(attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
+      if(attr&&!attr.isInterleavedBufferAttribute&&(solved||attr.version>0||key==='color'&&o.material?.userData?.roomDye)){
         attrs[key]=attr.array;
         formats[key]=[attr.itemSize,attr.normalized];
       }
     }
-    const index=g.index&&(g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
+    const index=g.index&&(solved||g.index.version>0||g.userData.garmentPattern)?g.index.array:null;
     const m=o.material;
     const uniforms=snapshotUniforms(m);
-    shapes.push({i,attrs,formats,uniforms,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
+    shapes.push({i,attrs,formats,uniforms,solved,dyed:!!m?.userData?.roomDye,roughness:m?.roughness,index,count:g.index?.count,morph:o.morphTargetInfluences,skin:o.isSkinnedMesh,range:g.drawRange,
       color:m?.color?.getHex(),opacity:m?.opacity});
   }
   // postMessage clones synchronously. Do not detach any solver storage.
@@ -149,7 +150,7 @@ export function readPose(nodes){
 const lerp=(a,b,t)=>a+t*(b-a);
 export function posePlayer(root,afterPose){
   const nodes=modelNodes(root),a=new Quaternion(),b=new Quaternion();
-  const originals=new WeakMap();
+  const originals=new WeakMap(),solvedSurfaces=new WeakMap();
   const ma=new Matrix4(),mb=new Matrix4(),check=new Matrix4();
   const ap=new Vector3(),bp=new Vector3(),as=new Vector3(),bs=new Vector3();
   function decomposeExact(m,p,q,s){
@@ -197,11 +198,26 @@ export function posePlayer(root,afterPose){
       }
     }
     for(const item of next.shapes){
-      const o=nodes[item.i],g=o.geometry,prev=last?.byIndex.get(item.i);
+      const o=nodes[item.i],prev=last?.byIndex.get(item.i);
+      if(fresh&&!!item.solved!==solvedSurfaces.has(o)){
+        if(item.solved){
+          const geometry=new BufferGeometry(),material=o.material;
+          const unmount=mountSolvedGeometry(o,geometry);
+          o.material=material.clone();
+          o.material.vertexColors=!!item.attrs.color;
+          if(item.dyed)o.material.map=null;
+          solvedSurfaces.set(o,()=>{
+            geometry.dispose();o.material.dispose();o.material=material;unmount();
+          });
+        }else{
+          solvedSurfaces.get(o)();solvedSurfaces.delete(o);
+        }
+      }
+      const g=o.geometry;
       if(!g)throw Error('Presentation mesh missing');
       if(fresh){
         o.isSkinnedMesh=item.skin;
-        if(item.dyed&&!originals.has(o)){
+        if(item.solved){o.boundingSphere=o.boundingBox=null;}else if(item.dyed&&!originals.has(o)){
           originals.set(o,{material:o.material,color:g.attributes.color});
           o.material=o.material.clone();
           o.material.vertexColors=true;o.material.map=null;

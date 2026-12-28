@@ -2,6 +2,7 @@
 // enrolled asset is rewritten. A replacement is prepared off the render
 // buffers and published only after an accepted coupled interval.
 import {BufferGeometry,BufferAttribute,Color,Vector3} from 'three';
+import {mountSolvedGeometry} from './solved_geometry.js';
 import {prepareAssembly} from './textile_shell.js';
 import {ivoryPattern} from './ivory-pattern.js';
 import {cloudShorts} from './cloud-shorts-pattern.js';
@@ -161,15 +162,15 @@ function display(article){
       group.p[3*i]=p.x/unit;group.p[3*i+1]=p.y/unit;group.p[3*i+2]=p.z/unit;
     }
     pos.needsUpdate=true;geo.boundingBox=geo.boundingSphere=null;geo.computeVertexNormals();
-    if(originalState)return;
+    if(originalState){item.o.boundingSphere=item.o.boundingBox=null;return;}
     const o=item.o;
-    originalState={geometry:o.geometry,material:o.material,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
-    o.geometry=geo;o.material=mat;Object.assign(item,{labels,source,freeWorld:group.p,sewn:{m,regions}});
+    originalState={unmount:mountSolvedGeometry(o,geo),material:o.material,labels:item.labels,source:item.source,freeWorld:item.freeWorld};
+    o.material=mat;Object.assign(item,{labels,source,freeWorld:group.p,sewn:{m,regions}});
   }
   function restore(){
     if(!originalState)return;
-    const {geometry,material,...old}=originalState;
-    Object.assign(item.o,{geometry,material});Object.assign(item,old);delete item.sewn;
+    const {unmount,material,...old}=originalState;
+    unmount();item.o.material=material;Object.assign(item,old);delete item.sewn;
     originalState=null;
   }
   return {draw,restore,dispose(){restore();geo.dispose();mat.dispose();}};

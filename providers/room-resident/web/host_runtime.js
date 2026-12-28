@@ -35,7 +35,9 @@ export function executionRuntime(api,renderer,metrics){
       boundary=s.execution.frame;
     },
     async failure(error){
-      await send('failure',{boundary,name:error.name,message:String(error.message).slice(0,300)}).catch(()=>{});
+      const calls=String(error.stack||'').split('\n').slice(1,7).map(line=>
+        line.trim().match(/^at ([a-zA-Z0-9_$.]+) /)?.[1]||'anonymous');
+      await send('failure',{boundary,name:error.name,message:String(error.message).slice(0,300),calls}).catch(()=>{});
     }
   };
 }

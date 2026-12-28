@@ -268,3 +268,32 @@ test('resident presentation retains exactly the latest completed pose during col
   assert.equal(channel.sent[1].state.execution.frame,4);
   send.stop();
 });
+
+import {mountSolvedGeometry} from '../web/solved_geometry.js';
+test('sewn surface on an enrolled SkinnedMesh renders and raycasts without a second skin pass',()=>{
+  const source=new T.SkinnedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+  const copy=new T.SkinnedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial());
+  const original=source.geometry,dest=copy.geometry,read=source.getVertexPosition;
+  const plane=new T.PlaneGeometry(2,2,2,2);
+  const unmount=mountSolvedGeometry(source,plane);
+  const player=posePlayer(copy);
+  function send(now){
+    player.accept(structuredClone({...readPose(modelNodes(source)),immediate:true}),now);
+    player.present(now);
+  }
+  send(1);
+  for(const m of [source,copy]){
+    assert.equal(m.isSkinnedMesh,false);
+    assert.deepEqual(m.geometry.index.array,plane.index.array);
+    assert.deepEqual(m.getVertexPosition(0,new T.Vector3()).toArray(),[-1,1,0]);
+    const ray=new T.Raycaster(new T.Vector3(.1,.2,2),new T.Vector3(0,0,-1));
+    assert.equal(ray.intersectObject(m)[0].distance,2);
+  }
+  unmount();send(2);
+  assert.equal(source.geometry,original);
+  assert.equal(copy.geometry,dest);
+  for(const m of [source,copy]){
+    assert.equal(m.getVertexPosition,read);
+    assert.equal(m.isSkinnedMesh,true);
+  }
+});
