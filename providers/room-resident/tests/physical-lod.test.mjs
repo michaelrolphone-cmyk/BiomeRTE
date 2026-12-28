@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Vector3} from 'three';
+import {Vector3,Matrix4} from 'three';
 import {assemblePattern} from '../web/sewn-pattern.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,stepCloth,acceptedMaterialSubsteps} from '../web/textile_physics.js';
 import {mass} from '../web/textile_mesh.js';
-import {wardrobeSolver} from '../web/wardrobe_textiles.js';
+import {wardrobeSolver,worldSurfaces} from '../web/wardrobe_textiles.js';
 import {capturePhysical,restorePhysical} from '../web/host_checkpoint.js';
 import {localResolution,updateAcceptedDense,useFull,checkpointAdaptive,restoreAdaptive,
         installConstitutiveHistory} from '../web/adaptive_garment.js';
@@ -227,4 +227,27 @@ test('cold wardrobe restore retains the exact support, moving patch and next con
     assert.equal(q.dense.contactNodes.handR?.size??0,0);
   }
   assert.deepEqual(await capturePhysical(right),await capturePhysical(left));
+});
+
+test('room CCD sees previous root motion across reduction and promotion',()=>{
+  const a=article(),root=x=>new Matrix4().makeTranslation(x,0,0);
+  a.inv=constraints(a.m).inv;
+  worldSurfaces([a],root(1),4,()=>false);
+  adapt(a);
+  for(const frame of [5,6]){
+    if(frame===6)assert.ok(useFull(a));
+    const [mesh]=worldSurfaces([a],root(frame-3),frame,()=>false).meshes;
+    assert.equal(mesh.worldStart.length,a.m.p.length);
+    for(const [i,p] of mesh.p.entries())
+      assert.ok(Math.abs(p.x-mesh.worldStart[i].x-1)<1e-12);
+  }
+});
+
+test('a transient failed chart is re-evaluated even at constant attention',()=>{
+  const a=article(),required=protectedNodes(a.dense);
+  a.lod={required,quiet:0,failed:true,spacing:policy.spacingM};
+  const report={adaptive:[]};
+  for(let i=0;i<2;i++)assert.equal(localResolution(a,{},policy,[],report),false);
+  adapt(a);
+  assert.equal(a.lod.failed,false);
 });
