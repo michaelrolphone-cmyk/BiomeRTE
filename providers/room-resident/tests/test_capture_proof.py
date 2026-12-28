@@ -139,6 +139,23 @@ class PhysicalCapture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'geometry changed'):
             proof.admit(self.plan,rows,target,1,2)
 
+    def test_zero_time_receipt_retains_numerical_provenance_not_private_fields(self):
+        rows=proof.schedule(self.plan)
+        target=self.work/'0.bin'
+        material=dict(status='resolved',method='zero-time-reconstruction',physicalSeconds=0,substeps=0,
+                      normalForceSource='retained-source-only',
+                      reconstruction=dict(status='resolved',staticDeltaJ=-.001,velocityErrorMps=0,
+                                          components=[dict(deltaJ=-.001,articles=['private'])],
+                                          staticAttachments=dict(checked=True,failedSeams=0)))
+        target.write_bytes(scene(0,0,material=material))
+        proof.admit(self.plan,rows,target,0,0)
+        saved=json.loads((self.work/'0.physical.json').read_text())['material']
+        self.assertEqual(saved['method'],'zero-time-reconstruction')
+        self.assertEqual(saved['physicalSeconds'],0)
+        self.assertEqual(saved['normalForceSource'],'retained-source-only')
+        self.assertEqual(saved['reconstruction']['components'],[dict(deltaJ=-.001)])
+        self.assertEqual(saved['reconstruction']['staticAttachments']['failedSeams'],0)
+
     @unittest.skipUnless(os.getenv('ROOM_TEST_SPARSE_CYCLES')=='1','Requires Blender Cycles')
     def test_still_published_with_proof_and_checked_before_inference(self):
         db=sqlite3.connect(self.work/'room.sqlite')
