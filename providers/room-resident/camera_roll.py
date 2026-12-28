@@ -104,7 +104,7 @@ def enqueue(db, uid, when, recipe):
 
 def describe(row):
     plan=json.loads(row['recipe'])
-    physical={}
+    physical={'physicalStatus':'unresolved'} if plan.get('physicalStatus')=='unresolved' else {}
     if 'capturePhysical' in plan:
         source=plan['capturePhysical']
         state=('unresolved' if row['status']=='failed' or source.get('status')=='unresolved'

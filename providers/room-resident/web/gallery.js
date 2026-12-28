@@ -35,6 +35,28 @@ function duration(item){
   const seconds=Math.round(item.frames/item.fps);
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
+// Keep preview, physical verification and model time separate. An empty
+// legacy receipt supplies no basis for a physical quality claim.
+export function exposureDetail(item,variant){
+  if(item.physicalStatus==='unresolved')return 'Physical refinement unresolved';
+  if(variant==='raw')return item.physicalStatus?'Original shutter · unrefined':'';
+  const parts=[];
+  const receipt=item.physicalReceipt;
+  if(receipt?.status==='resolved'&&receipt.frames?.length){
+    parts.push(item.kind==='video'?receipt.frames.length+' refined keyframes':'Physically refined');
+    const held=receipt.frames.filter(row=>row.reused).length;
+    if(held)parts.push(held+' held');
+    if(Number.isFinite(receipt.refinementMs))parts.push('Physics '+(receipt.refinementMs/1000).toFixed(2)+' s');
+    if(Number.isFinite(receipt.renderMs))parts.push('Rays '+(receipt.renderMs/1000).toFixed(2)+' s');
+  }else if(item.physicalStatus&&pending(item))parts.push('Awaiting physical verification');
+  if(Number.isFinite(item.inferenceMs))parts.push('Inference '+(item.inferenceMs/1000).toFixed(2)+' s');
+  else if(item.keyframeReceipt?.keyframes?.length&&item.keyframeReceipt.keyframes.every(r=>Number.isFinite(r.inferenceMs))){
+    const ms=item.keyframeReceipt.keyframes.reduce((total,row)=>total+row.inferenceMs,0);
+    parts.push('Keyframe inference '+(ms/1000).toFixed(2)+' s');
+  }
+  return parts.join(' · ');
+}
+
 export function phase(item){
   if(item.status==='queued')return item.queuePosition?'Queued #'+item.queuePosition:'Queued';
   if(item.status==='cancelled')return 'Cancelled';
@@ -585,6 +607,8 @@ export function mountGallery(api){
         if((item.lora||item.checkpointTrain)&&item.trainedAdapterWeight!=null)meta.push('Trained LoRA × '+item.trainedAdapterWeight);
         if(item.importedLoras?.length)meta.push(item.importedLoras.map(x=>x.filename+' × '+x.scale).join(', '));
       }
+      const exposure=exposureDetail(item,view.variant);
+      if(exposure)meta.push(exposure);
       $('media-meta').textContent=meta.join(' · ');
       renderInferenceProvenance(provenancePanel,view.variant!=='raw'?item.inferenceProvenance:null);
       retry.hidden=item.status!=='failed'&&item.pipelineStage!=='failed'&&item.pipelineStage!=='stopped';

@@ -115,6 +115,8 @@ def accept(world,data,spec):
                     models=(world.capture_metadata().get('models',[]) if hasattr(world,'capture_metadata') else []),
                     state=dict(spec.get('state',{}),clock=doc['clock']))
     elif queued:plan['ownerViewPacket']=key
+    elif spec.get('renderError') and spec.get('physical') is False:
+        plan['physicalStatus']='unresolved'
     if queued:plan.update(renderProfile="v2",subjectLightScale=roll.SUBJECT_LIGHT_SCALE,hairOpticsProfile=roll.HAIR_OPTICS_PROFILE,samples=32,state=plan.get("state",spec.get("state",{})),depthSource="Cycles first-hit distance; raw control data retained separately")
     control.bundle(folder,plan,folder/"controls.zip")
     (folder/"master.jpg").write_bytes(jpeg)
