@@ -7,12 +7,15 @@ import {V,unpack} from './web/textile_mesh.js';
 import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
 import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
-let accelerator;
+let accelerator,installDevice;
 if(process.env.TEXTILE_GPU_PROTOCOL==='variational-v2'){
  const {variationalDevice}=await import('./textile_gpu.mjs');
  const {setVariationalDevice}=await import('./web/textile_physics.js');
  accelerator=await variationalDevice();
- if(accelerator)setVariationalDevice(accelerator);
+ // The guard opens the inherited descriptors before the numerical
+ // worker receives its first immutable asset. Bind the measured workload
+ // here, after the worker verifies the actual bytes (including delta init).
+ installDevice=setVariationalDevice;
 }else if(process.env.TEXTILE_GPU_DEVICE){
  const {candidateDevice}=await import('./textile_gpu.mjs');
  accelerator=candidateDevice();
@@ -94,6 +97,15 @@ function init(q){
  primed=undefined;
  if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
  asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
+ if(installDevice&&accelerator){
+   const qualified=process.env.TEXTILE_GPU_ASSET;
+   if(qualified===assetHash||(!qualified&&process.env.TEXTILE_GPU_POLICY==='benchmark')){
+     installDevice(accelerator);
+   }else{
+     accelerator.stats.excluded='asset differs from measured workload';
+     installDevice(null);
+   }
+ }
  meshes=asset.meshes.map(row=>{
    const {sewnChart,...data}=row;
    if(data.faceCharts||data.creases)fail('Expected ordered sewn topology');

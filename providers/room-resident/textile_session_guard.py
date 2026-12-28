@@ -52,11 +52,15 @@ def cuda_release(manifest,mem,lease=None):
             check(all(name in manifest["files"] for name in (
                 "textile_session_worker.mjs","web/textile_device_solver.js",
                 "web/textile_shell.js","web/textile_physics.js",
+                "web/room_fabric.js","web/textile_contact.js",
                 "native/textile_gpu/ordered_contact.hpp")) and
                 q["gpu_uuid"]==candidate["gpu_uuid"] and
                 q["driver_version"]==candidate["driver_version"] and
                 q["device"]=="cuda" and q["precision"]=="binary64" and
                 isinstance(q["workload"],str) and q["workload"].strip() and
+                re.fullmatch(r"[a-f0-9]{64}",q["asset_sha256"]) and
+                q["accepted_work_exact"] is True and q["contact_receipts_exact"] is True and
+                q["history_exact"] is True and
                 type(q["fallbacks"]) is int and q["fallbacks"]==0 and
                 type(q["device_intervals"]) is int and q["device_intervals"]>0 and
                 "address_limit_bytes" in candidate and "host_reserve_bytes" in candidate,
@@ -189,6 +193,7 @@ class CudaChild:
         read,write=self.proc.stdout.fileno(),self.proc.stdin.fileno()
         return {"TEXTILE_GPU_DEVICE":"cuda","TEXTILE_GPU_POLICY":"auto",
                 "TEXTILE_GPU_PROTOCOL":spec.get("protocol","candidates-v1"),
+                "TEXTILE_GPU_ASSET":spec.get("qualification",{}).get("asset_sha256",""),
                 "TEXTILE_GPU_READ_FD":str(read),"TEXTILE_GPU_WRITE_FD":str(write)},(read,write)
 
     def detach(self):

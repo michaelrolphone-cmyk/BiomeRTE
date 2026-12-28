@@ -52,7 +52,8 @@ class VariationalTest(unittest.TestCase):
             fds = (helper.stdin.fileno(), helper.stdout.fileno())
             env.update(TEXTILE_GPU_WRITE_FD=str(fds[0]), TEXTILE_GPU_READ_FD=str(fds[1]),
                        TEXTILE_GPU_DEVICE="portable", TEXTILE_GPU_PROTOCOL="variational-v2",
-                       TEXTILE_GPU_POLICY="benchmark")
+                       TEXTILE_GPU_POLICY="benchmark",
+                       TEXTILE_GPU_ASSET="0"*64 if mode=="mismatch" else digest(self.asset))
         proc = subprocess.Popen(["node", "textile_session_worker.mjs"], env=env, cwd=ROOT,
                                 pass_fds=fds, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(proc.communicate, timeout=5)
@@ -83,6 +84,14 @@ class VariationalTest(unittest.TestCase):
         proc.communicate(timeout=5)
         self.assertEqual(proc.returncode,0)
         return history,row.get("accelerator")
+
+    def test_wrong_workload_cannot_reuse_qualification(self):
+        reference,_=self.replay("cpu")
+        actual,stats=self.replay("mismatch")
+        self.assertEqual(actual,reference)
+        self.assertEqual(stats["attempts"],0)
+        self.assertEqual(stats["uploads"],0)
+        self.assertIn("asset differs",stats["excluded"])
 
     def test_persistent_worker(self):
         reference,_=self.replay("cpu")
