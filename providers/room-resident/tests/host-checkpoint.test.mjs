@@ -306,3 +306,26 @@ test('first-wear contact bindings adopt accepted order and reuse destination buf
   assert.equal(dest.get('pants').p,pants);
   assert.notEqual(source.get('tops').p,tops);
 });
+
+test('a cold hand with aliased history restores distinct live pad and prior pad without severing the probe',async t=>{
+  const state=fixture(t),a=machine(t,state,0),b=machine(t,structuredClone(state),10);
+  function bind(ctx,pinch,prev){
+    const hand={pinch,prev,probes:[{p:pinch,prev}]};
+    const sim={root:new Scene(),list:[],contact15:{hands:{L:hand},live:new Map()}};
+    ctx.body={checkpoint:({native})=>({native:{native:native(sim)}}),
+      restoreCheckpoint:(row,s,{installNative})=>installNative(sim,row.native.native)};
+    return hand;
+  }
+  const source=bind(a,new Vector3(.4,.3,.1),new Vector3(.25,.3,.1));
+  const cold=new Vector3(),dest=bind(b,cold,cold);
+  const orig=wire(await capturePhysical(b));
+  await restorePhysical(b,wire(await capturePhysical(a)));
+  assert.equal(dest.pinch,cold);
+  assert.notEqual(dest.pinch,dest.prev);
+  assert.equal(dest.pinch,dest.probes[0].p);
+  assert.equal(dest.prev,dest.probes[0].prev);
+  assert.deepEqual(dest,source);
+  await restorePhysical(b,orig);
+  assert.equal(dest.pinch,dest.prev);
+  assert.equal(dest.probes[0].prev,dest.pinch);
+});

@@ -240,18 +240,49 @@ function handValues(hand){
   // references in the target rig, transferring only their solved readings.
   const values=obj=>Object.fromEntries(Object.entries(obj).filter(([,v])=>
     v?.isVector3||v?.isQuaternion||['number','boolean','string'].includes(typeof v)));
-  return {values:values(hand),probes:hand.probes.map(values)};
-}
-function installHand(hand,row){
-  function put(obj,values){
-    for(const [k,value] of Object.entries(values)){
-      if(typeof value==='object')obj[k].copy(value);
-      else obj[k]=value;
+  const result={values:values(hand),probes:hand.probes.map(values)};
+  // On the first measurement a previous pad can share its vector with
+  // the current one. On subsequent frames they are independent. Record
+  // identity separately from coordinates, including equal-valued vectors.
+  const seen=new Map(),aliases=[];
+  for(const [i,fields] of [result.values,...result.probes].entries()){
+    for(const [key,v] of Object.entries(fields)){
+      if(typeof v!=='object')continue;
+      if(seen.has(v))aliases.push([i,key,...seen.get(v)]);
+      else seen.set(v,[i,key]);
     }
   }
+  return {...result,aliases};
+}
+function installHand(hand,row,undo){
   requireState(hand?.probes.length===row.probes.length,'hand probe count');
-  put(hand,row.values);
-  row.probes.forEach((v,i)=>put(hand.probes[i],v));
+  const targets=[hand,...hand.probes],used=new Set();
+  const links=new Map(row.aliases?.map(([i,k,j,source])=>[i+':'+k,[j,source]]));
+  const assign=(object,k,v)=>{
+    const before=object[k],own=Object.hasOwn(object,k);
+    undo?.push(()=>{if(own)object[k]=before;else delete object[k];});
+    object[k]=v;
+  };
+  for(const [i,fields] of [row.values,...row.probes].entries()){
+    const target=targets[i];
+    for(const [key,v] of Object.entries(fields)){
+      if(typeof v!=='object'){assign(target,key,v);continue;}
+      const link=links.get(i+':'+key);
+      if(link){
+        const reference=targets[link[0]]?.[link[1]];
+        requireState(used.has(reference)&&reference.equals(v),'hand alias');
+        if(reference!==target[key])assign(target,key,reference);
+        continue;
+      }
+      let dest=target[key];
+      if(!dest||used.has(dest)){
+        dest=v.clone();
+        assign(target,key,dest);
+      }
+      dest.copy(v);
+      used.add(dest);
+    }
+  }
 }
 function posed(sim){
   const nodes=[];
@@ -300,7 +331,7 @@ function installNative(sim,row,undo){
   requireState(!!c===!!row.contact,'contact module');
   if(!c)return;
   for(const key of contactFields)c[key]=row.contact.values[key];
-  for(const [k,h] of row.contact.hands)installHand(c.hands[k],h);
+  for(const [k,h] of row.contact.hands)installHand(c.hands[k],h,undo);
   // First wear registers pattern sources. Subsequent solves publish only the
   // active groups. Restore the accepted map (including its traversal order)
   // using this host's actual solver buffers, never a copied particle array.
