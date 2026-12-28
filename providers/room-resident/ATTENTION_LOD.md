@@ -1,6 +1,6 @@
 # Physical resolution in The Room
 
-**The three-per-second target was missed.** The enrolled 60 mm wardrobe trial and dense retry together took 3,496.8 seconds and accepted nothing. Keep the prior wardrobe selection for ordinary use. The saved Mac quilt failed its energy check in every first attempt at sequence 177323, including the full control. It advanced zero seconds. The construction probe is a much smaller workload.
+**The three-per-second target was missed.** The enrolled 60 mm wardrobe trial and dense retry together took 3,496.8 seconds and accepted nothing. Keep the prior wardrobe selection for ordinary use. Using the actual bedroom colliders, the saved M2 quilt accepted all 18 intervals at 1/45 s. Warm adaptive rates ranged from **0.059 to 0.114 accepted updates per wall second**. The catalogue-box replay of the same quilt rejected every start. The construction probe is a much smaller workload.
 
 ## What selects resolution
 
@@ -73,11 +73,30 @@ The **actual Chrome and native run** restored the matching material and body che
 
 These timings overlap. The recorded numerical rejection counted 11,122 attempts, 158,490 native outer sweeps and 158,364 skin sweeps. Demand traversal published 37.14 million leaves from 2.21 billion accumulated primitive inputs. Skin solving alone still accounts for about 57% of total failed wall time. The first trial produced no accepted update. The 35 mm policy then reached the 3,600 s browser receipt timeout. Neither 18 mm nor the separate full-only run started. No successful warm wardrobe sample exists. The harness now stops at the first rejected policy unless `--continue-on-rejection` is explicitly requested.
 
-## Mac M2 bedding and construction, native portable CPU
+## Mac M2 bedding with the actual bedroom colliders
+
+[Measured bedroom and cut trials](benchmarks/results/attention-lod-m2-room.json) · durable source `c451c3b5` · Node 25.9.0 · native portable CPU · saved Float64 quilt 177323. The digest of the input exactly matches the catalogue replay below. This run uses the authored bedroom rigid shapes at their saved transforms and the saved arm geometry. It isolates bedding from the live wardrobe, fingers and autonomous control. Use this contact set for future bedroom replays.
+
+All six cells advanced three new intervals of 1/45 s, including the first. No shortened timestep was needed. Moving starts with an extra upward velocity of 0.12 m/s. The prescribed four-point grip moves 2 mm per interval. The table excludes the first update for timing. With only two warm measurements per cell, the table uses their arithmetic mean. The recorded `warmMedianMs` is the lower order statistic. Trial and LOD timings are totals over the same two warm updates and are included in wall time.
+
+| Load | Policy | Mean wall (s) | Accepted / s | Native proposal (s) | LOD prep (ms) | Warm sweeps |
+|---|---|---:|---:|---:|---:|---:|
+| Passive | Full | 18.148 | 0.0551 | 36.240 | 0 | 50,286 |
+| Passive | 214 mm | 17.053 | 0.0586 | 34.012 | 16.69 | 50,286 |
+| Lift | Full | 10.094 | 0.0991 | 20.136 | 0 | 30,846 |
+| Lift | 214 mm | 8.791 | 0.1138 | 17.545 | 6.20 | 30,846 |
+| Grip | Full | 13.312 | 0.0751 | 26.601 | 0 | 48,756 |
+| Grip | 214 mm | 13.174 | 0.0759 | 26.313 | 5.89 | 48,756 |
+
+Every trial kept the original 576 faces. All matched endpoints had zero position difference between policies. Peak rigid support deficit was 5.18e-11 m or less. Peak grip error was 0.1184 mm or less. There were no observed static self-crossings, coplanar overlaps, native faults or fallbacks. Each policy used identical sweep counts for a given load. These small timing differences cannot be attributed to spatial reduction. Even the fastest cell requires roughly 26 times the target wall budget. Since the catalogue and bedroom probes used different revisions, this comparison does not isolate a particular collider as the cause of the catalogue failures.
+
+The extended Mac construction replay ran all three strokes through sequence 528. The full, 60 mm and 214 mm policies accepted 12/12 each. Their warm medians were 2.082, 1.575 and 1.842 ms with 307.8, 497.0 and 391.2 accepted updates/s respectively. All three kept the original 34, 50 and then 52 faces across the cuts, matched positions exactly and reported **one proper crossing and two coplanar overlaps** each. The Linux cut audit below localizes those observations. The tiny construction fixture does not qualify the enrolled outfit or certify a clear cut.
+
+## Mac M2 catalogue supports and short construction control
 
 [Raw M2 measurements](benchmarks/results/attention-lod-m2-177323.json) · durable source `8a652664` · Node 25.9.0 · Float64 quilt 177323 · garment marker time 0.11111140251159668 s. The isolated process read the accepted database, reconstructed catalogue supports and saved arm geometry, and used the original two position samples, constitutive memory and fixed 1/45 s interval. It did not reproduce a full live integrated scene. The lift adds 0.12 m/s to the initial upward velocity. The prescribed grip moves a four-point material address by 2 mm per interval. It measures the mechanical load path without evidence of an autonomous grasp.
 
-All fifteen quilt starts rejected with `Unresolved cloth energy`. Warm averages, penetration and deformation differences for those starts are unavailable because there was no accepted endpoint. Zero placeholders in the raw error accumulators with `matched: 0` are unmeasured. An unsuccessful first attempt contributes zero accepted updates per second. The construction column is warm accepted intervals per wall second with the first of six excluded. The five policies accepted 30 of 30 construction intervals at the same original support, 34 to 50 faces. The first six intervals end before the final cut.
+All fifteen catalogue quilt starts rejected with `Unresolved cloth energy`. Warm averages, penetration and deformation differences for those starts are unavailable because there was no accepted endpoint. Zero placeholders in the raw error accumulators with `matched: 0` are unmeasured. An unsuccessful first attempt contributes zero accepted updates per second. The construction column is warm accepted intervals per wall second with the first of six excluded. The five policies accepted 30 of 30 construction intervals at the same original support, 34 to 50 faces. The first six intervals end before the final cut.
 
 | Requested spacing | Passive wall / solve (s) | Lift wall / solve (s) | Grip wall / solve (s) | Construction median (ms) | Construction / s |
 |---|---:|---:|---:|---:|---:|
@@ -117,7 +136,7 @@ Run in `providers/room-resident` with pinned dependencies. Keep the private SQLi
 python3 benchmarks/room-textile-lod.py --count 8 --spacing .06 .16 .214 .28
 python3 benchmarks/room-textile-lod.py --cases construction --count 12 --spacing .06 .214 .28
 python3 benchmarks/room-textile-lod.py --snapshot "$PRIVATE_QUILT" --count 6 --spacing .06 .16 .214 .28
-python3 benchmarks/room-textile-lod.py --snapshot "$PRIVATE_QUILT" --authored-supports --cases passive --count 3 --spacing .214
+python3 benchmarks/room-textile-lod.py --snapshot "$PRIVATE_QUILT" --authored-supports --cases passive moving grip --count 3 --spacing .214
 PYTHONPATH=.:tests python3 benchmarks/attention-wardrobe.py --data "$ROOM_DATA" --count 2 --spacing .06 .035 .018 0
 python3 benchmarks/skin-lod-sweep.py
 ```
