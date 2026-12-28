@@ -523,6 +523,11 @@ def _sample(s,now):
         return result
     result={k:v for k,v in s.items() if k not in ('motionRig','activity','time','phoneTask','purpose','asideUpgrade','captureUpgrade','reviewedCorrections','pendingReview','reviewedClips','reviewedOffers','attemptedEffects','recentComments','graspSkills','repertoire','fitPreferences','motorSkills','visualNotes','actionEffects','itineraryArchives','itineraryResults','parkedPhoneTasks','residentSubmissionHistory','residentRecording')}
     result.pop('lastArticulation',None)
+    # A pending gesture contains private input and targeting proofs. Only
+    # the native bridge owns those. Neither is part of the physical pose.
+    result.pop('residentPendingAndroid',None)
+    if 'lastPhysicalOutcome' in result:
+        result['lastPhysicalOutcome']=articulation.transport_outcome(result['lastPhysicalOutcome'])
     if 'lastOutcome' in result:result['lastOutcome']=articulation.transport_outcome(result['lastOutcome'])
     result['roomInventoryVersion']='college-v1'
     result['room'] = s['room'].copy()
@@ -821,6 +826,8 @@ class World:
             a['recoveryPending']=True
             self.s['residentPendingAndroid']=a
             self.s['activity']=a=None
+        if self.s.get('residentPendingAndroid'):
+            self.s['residentPendingAndroid']['recoveryPending']=True
         self.inbox_context=None
         self.phone_seen=self.frame_seen=None
         self.followup_seconds=4*3600
@@ -1261,7 +1268,11 @@ class World:
             offline=pending_phone and (not self.device.live_observation() or (self.device.ui or {}).get('blocked')=='unavailable')
             if pending_phone and s.get('residentPendingAndroid'):
                 raise ValueError('An Android input is pending recovery; its outcome has not been reported.')
-            if (s['activity'] and not (offline and s['activity']['action']!='phone')) or (s['paused'] and manual_room_command is None):
+            # Keep the renderer's actionId (even the idle id) stable while a
+            # second, independently acknowledged Android operation is running.
+            concurrent=pending_phone and resident_phone.independent(s) and bool(
+                s.get('activity') or s.get('executionPending') or self.physical_work()['pending'])
+            if ((s['activity'] or s.get('executionPending')) and not concurrent) or (s['paused'] and manual_room_command is None):
                 if resident and s.get('activity'):
                     raise ValueError('The body is currently '+str(s['activity'].get('action','moving'))+'; the additional attempt did not start.')
                 raise ValueError('busy')
@@ -1282,7 +1293,7 @@ class World:
                 if reading and reading.get('revision')==s['roomRevision'] and not reading.get('actionId'):
                     planning=dict(s,_nativeReach=reading)
             a=motion(planning,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
-            physical_state.initialize(s,a)
+            if not concurrent:physical_state.initialize(s,a)
             if s.get('silk') and (self.native_contact or getattr(self,'articulation_observation',None)):
                 rigid_contact.prepare(a)
                 if a['action']=='groom' or a.get('groom'):a['requireGroomContact']=True
@@ -1420,13 +1431,14 @@ class World:
             if a.get('fabricOperation') or a.get('textileOperation'):
                 import native_motion_evidence
                 native_motion_evidence.coupled_boundary(self,a,'before')
-            if offline:
-                a['recoveryPending']=True
+            if offline or concurrent:
+                a['recoveryPending']=offline
+                if concurrent:a['independentAndroid']=True
                 s['residentPendingAndroid']=a
             else:s['activity']=a
             if a.get('ownerGarment'):s['ownerGarmentRevision']=a['id']+':admitted'
-            self.fit.tick(s,now)  # A new grasp or support pose takes priority.
-            s["lastStarted"]={"id":a["id"],"action":a["action"]}
+            if not concurrent:self.fit.tick(s,now)  # A new grasp or support pose takes priority.
+            if not concurrent:s["lastStarted"]={"id":a["id"],"action":a["action"]}
             intent=d.get('intent')
             if manual_room_command is None and isinstance(intent,str) and intent.strip(): s['intent']=intent[:220]
             if nova_origin is not None:
@@ -1570,7 +1582,7 @@ class World:
                     or (s.get('silk') and a['action'] in (*STYLE_ACTIONS,*PRACTICE,*HANDS,*room_fabric.ACTIONS,*textiles.ACTIONS))):
                 s['roomRevision'] = a['id']
                 self.frame_seen = self.frame_action = None
-        if a.get('manualRoomCommand') or a.get('novaOrigin') or (error and a.get('physicalOrigin') and not pending_android):
+        if a.get('manualRoomCommand') or (a.get('novaOrigin') and a['action']!='phone') or (error and a.get('physicalOrigin') and not pending_android):
             # Even a walk or a partly failed grasp can change the eye view.
             # Only a renderer observation made for this resulting revision is valid.
             s['roomRevision']=a['id']
@@ -1636,6 +1648,8 @@ class World:
         if a.get('autonomousResident') and a['action'] in roll.CAPTURES and not error and roll.media_readiness(self.db,a['id'],self.media_data):
             s['lastOutcome'].update(receiptStatus='processing',meaning='Shutter captured; media is not yet rendered, converted or synced.')
         if a.get('directRoom'):s['lastOutcome']['transport']='room-direct'
+        if a['action'] not in physical_state.PASSIVE | {'phone'}:
+            s['lastPhysicalOutcome']=dict(s['lastOutcome'],at=now)
         if a['action']=='read' and not error:
             # One Android read may cover both speakers. Only a newly read
             # owner message can create a phone task. Preserve its exact ID
@@ -2083,6 +2097,7 @@ class World:
             if not self.device.detach(session):return False
             self.phone_seen=None
             manual_pending=self.s.get('residentPendingAndroid') or {}
+            if manual_pending:manual_pending['recoveryPending']=True
             if manual_pending.get('manualAndroidCommand'):
                 import sensenova_android
                 sensenova_android.recovery_event(self,manual_pending,now,'handset disconnected')
@@ -2116,6 +2131,10 @@ class World:
             self.finish(now,reason,pending_android=True)
             return None
         if a.get('issued'):
+            # A second poll on the same connected bridge is not evidence
+            # that a dispatched input was lost. Reconcile only on recovery.
+            if a.get('independentAndroid') and not a.get('recoveryPending') and a.get('bridgeInstance')==dev.lineage.get('bridgeInstance'):
+                return None
             lineage=dev.lineage
             same=bool(a.get('bridgeInstance') and a['bridgeInstance']==lineage.get('bridgeInstance'))
             if same and lineage.get('activeOperation')==a['id']:return None
@@ -2133,7 +2152,7 @@ class World:
         # above. Only a definitely-unsent operation waits for actual possession.
         if a.get('requiresPhoneHeld'):
             import resident_phone
-            if not resident_phone.held(s):return None
+            if not resident_phone.independent(s):return None
         if manual_nova and not s['paused']:
             if not a.get('issued'):self.finish(now,'Owner resumed resident before manual Android input',pending_android=True)
             return None
@@ -2152,7 +2171,9 @@ class World:
                 a['notExecuted']=True
                 self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
                 return None
-        if not android.recovery_rebind(a,ui,frame):
+        live=a.get('independentAndroid') and not a.get('recoveryPending')
+        if live and now<a['start']+a['duration']:return None
+        if not (android.rebind if live else android.recovery_rebind)(a,ui,frame):
             self.finish(now,(a.get('interactionValidation') or {}).get('reason','Android recovered on a different or protected target; input not executed'),pending_android=True)
             return None
         a.update(issued=True,bridgeInstance=dev.lineage.get('bridgeInstance'),recoveryPending=False)
@@ -2365,6 +2386,48 @@ class World:
             if k=='phone' and data.get('uncertain') is True:a['outcomeUncertain']=True
             self.finish(now,None if data['ok'] else str(data.get('error','Android declined'))[:160],pending_android=pending_android)
 
+    def numerical_owner(self,now):
+        """Project exactly the ownership fields used by physical_state.
+
+        Called under the world lock by the native cancellation monitor.
+        Never sample a garment, query the handset or reconstruct an outfit.
+        """
+        s=self.s
+        a=s.get('activity') or {}
+        if s['paused'] and not a.get('manualRoomCommand'):now=s['pauseTime']
+        owner=dict(roomRevision=s['roomRevision'],physicalEpoch=s.get('physicalEpoch'),
+                   actionId=a.get('id',''))
+        if a.get('physicalOrigin'):
+            owner['physicalElapsed']=physical_state.elapsed(a,rigid_contact.limit(a,now))
+        return owner
+
+    def scene_progress(self,now):
+        """Match sceneVersion without sending material state back during a solve."""
+        s=self.s
+        a=s.get('activity') or {}
+        if s['paused'] and not a.get('manualRoomCommand'):now=s['pauseTime']
+        # A moving object or outfit can be part-way through a sampled phase.
+        state=sample(s,now) if a else s
+        row={k:state[k] for k in ('silk','outfit','wardrobeFitScales','objects') if k in state}
+        row.update(self.numerical_owner(now))
+        row['quiltSurface']={'seq':(state.get('quiltSurface') or {}).get('seq')}
+        stock=state.get('textiles') or {}
+        row['textiles']={k:stock.get(k) for k in ('seq','epoch')}
+        ui=self.device.ui if self.device.live_observation() else None
+        row['handset']={k:ui.get(k) for k in ('view','sensitive')} if ui else None
+        return row
+
+    def physical_work(self):
+        """Transient compute progress and durable action identity are independent."""
+        progress=getattr(self,'renderer_progress',None)
+        state=progress.snapshot(self.s.get('roomRevision')) if progress else dict(pending=False)
+        operation=self.s.get('executionPending') or self.s.get('activity')
+        if operation and operation.get('action') not in physical_state.PASSIVE | {'phone'}:
+            state.update(pending=True,operation=operation.get('id'),action=operation.get('action'))
+            state.setdefault('phase','awaiting physical outcome')
+            state.setdefault('startedAt',operation.get('start',operation.get('at')))
+        return state
+
     def snapshot(self,now,*,room_only=False):
         with self.lock:
             s=self.s
@@ -2392,9 +2455,10 @@ class World:
                     p['fitMotion']=self.fit.sample(now)
             import resident_phone
             p['phoneAccess']=resident_phone.access(s)
+            p['physicalWork']=self.physical_work()
             if room_only:
                 p['phoneLocation']=p['phoneAccess']['location']
-                p['available']=self.choices(now,room_only=True) if not s['activity'] else {}
+                p['available']=self.choices(now,room_only=True) if not s['activity'] and not s.get('executionPending') else {}
                 return p
             recording=s.get('residentRecording')
             if recording:
@@ -2406,8 +2470,10 @@ class World:
             # and cognitive memory do not acquire the body/Android action slot;
             # a camera recording has its own availability independently too.
             choices=self.choices(now) if not s['activity'] or autonomous else {}
-            if s['activity']:
-                choices={k:v for k,v in choices.items() if k in ('text','memory')} if autonomous else {}
+            if s['activity'] or s.get('executionPending'):
+                independent={'text','memory'}
+                if resident_phone.independent(s):independent.add('phone')
+                choices={k:v for k,v in choices.items() if k in independent} if autonomous else {}
             if autonomous:
                 choices.pop('video',None)
                 lenses=self.recording_choices(now)

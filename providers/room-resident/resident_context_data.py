@@ -29,8 +29,8 @@ def room_turns(db,read_through):
     # All incoming IDs since the last actual resident delivery, including
     # those already perceived. This is chronology, not inferred reply debt.
     import resident_room_receipts as receipts
-    since=[dict(id=row[0],**{'from':row[1]},time=row[2],**receipts.perceived_state(db,row[0]))
-           for row in db.execute("SELECT id,sender,stamp FROM messages WHERE sender IN ('owner','coach') AND id>? ORDER BY id",(outgoing['id'] if outgoing else 0,))]
+    since=[dict(id=row[0],**{'from':row[1]},time=row[3],**perception)
+           for row,perception in receipts.incoming(db,outgoing['id'] if outgoing else 0)]
     state=dict(latestOwnerMessageId=(latest.get('owner') or {}).get('id'),
                latestCoachMessageId=(latest.get('coach') or {}).get('id'),
                latestResidentMessageId=(outgoing or {}).get('id'),

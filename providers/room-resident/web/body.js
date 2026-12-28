@@ -327,7 +327,9 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
   const pad=mesh(root,new T.CylinderGeometry(.033,.033,.013,20),paint(0xfff3e8));
   let rig=null,lastState={},lastTime=0,measuredFabricHands={};
 
+  let writing=false,localPhysicalDriver=null;
   function update(state,time=0,compute=false) {
+    if(writing&&!compute)throw Error('Body transaction already in progress');
     lastState=state;lastTime=time;
     const {action:a,posture='standing',x=0,z=0,yaw=0,target}=state;
     const dims=rig?.metrics,handScale=dims?.handScale??1;
@@ -663,7 +665,7 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
     if(n!==version){releaseSkin(gltf.scene);return null}
     return install(gltf.scene,()=>bindSkin(gltf.scene,map));
   }
-  async function loadPortrait(gltf,physics,kit){
+  async function loadPortrait(gltf,physics,kit,{cooperative=false}={}){
     const n=++version;
     let prepared;
     try{
@@ -673,16 +675,20 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
       throw error;
     }
     if(n!==version){releaseSkin(gltf.scene);return null}
-    return install(gltf.scene,()=>prepared);
+    return install(gltf.scene,()=>prepared,cooperative);
   }
   // A bad field file can fail on the first deformation. Keep the previous
   // model until the new model is fully dressed and has solved a frame.
-  function install(model,bind){
+  async function install(model,bind,cooperative=false){
+    if(writing){releaseSkin(model);throw Error('Body transaction already in progress');}
     const previous=rig;
     try{
       rig=bind();
       root.add(model);body.figure.visible=false;
-      update(lastState,lastTime);
+      // The initial garment placement can itself be an expensive solve.
+      // Retain the same first sample, once, before exposing the new rig.
+      if(cooperative)await updateAsync(lastState,lastTime);
+      else update(lastState,lastTime);
     }catch(error){
       root.remove(model);releaseSkin(model);
       rig=previous;body.figure.visible=!rig;
@@ -735,7 +741,6 @@ export function buildBody(scene,{preview=false,nativeContact=null}={}) {
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
-  let writing=false,localPhysicalDriver=null;
   async function updateAsync(state,time=0){
     if(writing)throw Error('Body transaction already in progress');
     writing=true;
@@ -1161,9 +1166,8 @@ async function bindPortrait(gltf,physics,kit,nativeContact){
   const finishClothes=wardrobeFinish(model,list,joints,sim);
 
   let physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,articulationReading=null;
-  // The same solver drives both paths. Only the optional GPU readback
-  // suspends this generator, retaining the physical-space transform and its
-  // existing finally block until all constraints have been applied.
+  // Keep the physical-space transform and the existing finally block
+  // across GPU readback, native IPC and cooperative garment sweeps.
   function apply(...args){
     const pose=solvePose(...args),step=pose.next();
     if(!step.done)return step.value.then(()=>pose.next(),error=>pose.throw(error));

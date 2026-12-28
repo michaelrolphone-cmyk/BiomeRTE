@@ -981,8 +981,12 @@ export function garmentControls(kit,sim){
     prepare:o=>{structured?.prepare(o);fitted?.prepare(o);},
     step:dt=>{structured?.step(dt);fitted?.step(dt);},
     stepAsync:async dt=>{
-      if(structured){await structured.stepAsync(dt);}
-      if(fitted){await fitted.stepAsync(dt);}
+      // Retain each installed adapter's own path. A synchronous adapter
+      // has no async operation to await and must advance exactly once.
+      for(const article of [structured,fitted])if(article){
+        if(article.stepAsync)await article.stepAsync(dt);
+        else article.step(dt);
+      }
     },
     owns:it=>structured?.owns(it)||fitted?.owns(it),
     verified:it=>structured?.verified?.(it)||fitted?.verified(it),
@@ -1220,7 +1224,7 @@ export function garmentControls(kit,sim){
       function complete(){
         if(activePattern){
           sim.wardrobeTextiles.physicalAttention=wardrobeAttention(state,sim,{plan,readings,seams:measured?.seams,goals});
-          if(compute&&sim.wardrobeTextiles.localPhysicalCandidate)return pattern.stepAsync({top:topFit,bottom:bottomFit},dt,state.wardrobeCheckpoint?.pattern,sim.wardrobeTextiles.localPhysicalCandidate).catch(error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;}).finally(()=>{sim.wardrobeTextiles.report=pattern.report;regions=null;}).then(afterContact);
+          if(compute)return pattern.stepAsync({top:topFit,bottom:bottomFit},dt,state.wardrobeCheckpoint?.pattern,sim.wardrobeTextiles.localPhysicalCandidate).catch(error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;}).finally(()=>{sim.wardrobeTextiles.report=pattern.report;regions=null;}).then(afterContact);
           try{pattern.step({top:topFit,bottom:bottomFit},dt,state.wardrobeCheckpoint?.pattern);}
           catch(error){pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;}
           finally{sim.wardrobeTextiles.report=pattern.report;regions=null;}
