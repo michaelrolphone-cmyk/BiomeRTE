@@ -26,6 +26,12 @@ def xor_bytes(data,base):
 PROTOCOL="textile-session/2"
 class SessionUnavailable(RuntimeError):pass
 class PhysicalRejected(SessionUnavailable):category="physics_rejection"
+class NativePhysicalRejected(PhysicalRejected):
+    category="native_physics_rejection"
+    def __init__(self,reason,detail=None,numerical=None):
+        super().__init__(reason)
+        self.detail=detail if isinstance(detail,dict) else {}
+        self.numerical=numerical if isinstance(numerical,dict) else {}
 
 def _local_splice(delta, base, length):
     """Rebuild one local candidate with a single allocation for its state."""
@@ -84,6 +90,8 @@ class Channel:
             del line[offset:]
             r=json.loads(line)
             if r.get("kind")=="error":
+                if r.get("category")=="native_physics_rejection":
+                    raise NativePhysicalRejected(r.get("reason","Physical worker rejected frame"),r.get("detail"),r.get("numerical"))
                 fault=PhysicalRejected if r.get("category")=="physics_rejection" else SessionUnavailable
                 raise fault(r.get("reason","Physical worker rejected frame"))
             return r

@@ -439,6 +439,13 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const io=createInterface({input:process.stdin,crlfDelay:Infinity,terminal:false});
  for await(const line of io){
   try{const result=dispatchSessionFrame(measure('wireParse',()=>JSON.parse(line)));process.stdout.write(measure('wireSerialize',()=>JSON.stringify(result))+'\n');}
-  catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
+  catch(e){
+    const native=e instanceof RangeError&&e.detail?.nativeOuterRejected===true;
+    const stats=accelerator?.stats;
+    const numerical=native&&stats?{device:stats.device,protocol:stats.protocol,attempts:stats.attempts,nativeOuterRejected:stats.nativeOuterRejected,
+      nativeOuterSweeps:stats.nativeOuterSweeps,nativeOuterProposals:stats.nativeOuterProposals,fallbacks:stats.fallbacks,faults:stats.faults,lastOuterRejection:stats.lastOuterRejection}:null;
+    process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:native?'native_physics_rejection':e instanceof RangeError&&e.detail?'physics_rejection':'transport',
+      ...(native?{detail:e.detail,numerical}:{})})+'\n');break;
+  }
  }
 }
