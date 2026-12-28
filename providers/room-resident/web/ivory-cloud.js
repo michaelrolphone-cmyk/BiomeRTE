@@ -15,7 +15,7 @@ import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_c
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact} from './wardrobe_textiles.js';
-import {transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
+import {transferRepresentation,updateAcceptedDense,protectContacts,useFull,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
 export const outfitKey='Custom~Ivory~CloudSweaterShorts';
@@ -150,26 +150,30 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const referenceShell=constraints(original),referencePlacement=prepareClearAssembly(original,referenceShell,skin,2*original.material.thickness,36);
     let m=original,dense=original,binding,shell=referenceShell,placement=referencePlacement;
     const extra=new Map(),attempts=[];
-    // Only a fresh unadvanced garment may be relaxed on a different chart.
-    // Never use this initial dressing path to recut an accepted live state.
+    // A resolution decision must not dress the same body twice. Freeze
+    // the qualified dense loft and derive the reduced chart, including
+    // its residual frame and previous positions, from that exact state.
     if(sim.wardrobeTextiles?.adaptiveResolution!==false){
       let previous=Infinity;
       for(;;){
-        let candidate,trial;
+        let trial;
         try{
-          const reduced=reduceDraft(draft,material,.5,extra);
-          candidate=assemblePattern(reduced.draft,id,material);
-          if(candidate.faces.length>=original.faces.length)break;
-          trial=denseBinding(draft,reduced,candidate,material);
-          const c=constraints(candidate),proposal=prepareClearAssembly(candidate,c,skin,2*candidate.material.thickness,36);
-          trial.update();const d=trial.dense,dt=1/240;
-          const q=auditOutfit([d],d.links,surfaceTriangles(skin));
-          const rows=[...kinematicSurfaceContacts([d],constraints,skin,dt,{collectOnly:true}).witnesses,
-            ...softContacts([d],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
-          if(q.body||q.self||q.between||rows.length){const error=new RangeError('Dense initial clearance');error.contactWitnesses=rows;throw error;}
-          m=candidate;dense=assemblePattern(draft,id,material);
-          for(let i=0;i<dense.p.length;i++){dense.p[i].copy(d.p[i]);dense.prev[i].copy(d.prev[i]);}
-          trial.strainSites(true);binding=trial;shell=c;placement=proposal;break;
+          const reduced=transferRepresentation(draft,original,.5,extra);
+          if(!reduced)break;
+          trial=reduced.binding;
+          // Check the physical and reconstructed layers independently.
+          // Never relax the reduced surface away from the source loft.
+          const dt=1/240,triangles=surfaceTriangles(skin);
+          for(const layer of [reduced.m,trial.dense]){
+            const q=auditOutfit([layer],layer.links,triangles);
+            const rows=[...kinematicSurfaceContacts([layer],constraints,skin,dt,{collectOnly:true}).witnesses,
+              ...softContacts([layer],constraints,dt,null,{},null,true).witnesses].filter(w=>w.depth>0);
+            if(q.body||q.self||q.between||rows.length){
+              const error=new RangeError(layer===reduced.m?'Reduced initial clearance':'Dense initial clearance');
+              error.contactWitnesses=rows;throw error;
+            }
+          }
+          trial.strainSites(true);m=reduced.m;binding=trial;shell=constraints(m);break;
         }catch(error){
           const rows=error.contactWitnesses??[],added=trial?.protect(rows,extra)??0;
           attempts.push({reason:error.message,witnesses:rows.length,added});
@@ -334,7 +338,11 @@ export function enrolledMeasurementBlock(sim,surface){
   return measurementBlock(surface,undefined,true).body;
 }
 function full(a,reason,report){
-  if(!useFull(a))return false;
+  if(a.binding&&a.fullInitial&&a.dense===a.fullInitial){
+    // No interval was accepted. Reuse the original buffers byte for
+    // byte instead of re-interpolating a failed initial proposal.
+    a.m=a.fullInitial;a.binding=null;a.world=null;
+  }else if(!useFull(a))return false;
   a.inv=constraints(a.m).inv;
   report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length});
   return true;
@@ -494,7 +502,6 @@ export function patternWear(sim){
       }
       if(!prior)for(const a of built.articles){
         report.adaptive.push({id:a.m.id,reason:'initial qualified representation',faces:a.m.faces.length,attempts:a.initialAttempts});
-        delete a.fullInitial;
       }
       // Stable dense material address is the interface for grasp, pointer
       // and visual pickup. Preserve native force distribution by restoring
@@ -567,6 +574,13 @@ export function patternWear(sim){
         }catch(error){
           if(error.strain){
             for(const {a,rows} of error.strain){
+              // A newly prepared chart has an exact, prequalified full
+              // solution available for retry. Local remeshing is useful
+              // during later intervals with an accepted adaptive history.
+              if(!prior&&a.fullInitial===a.dense){
+                full(a,'initial differential strain requires original chart',report);
+                continue;
+              }
               // Witness references are stable original material chart IDs.
               // Shared integrator has rolled back to accepted physical state.
               const added=a.binding.protect(rows,a.extra),previous=strainProgress.get(a)??Infinity;
@@ -599,6 +613,7 @@ export function patternWear(sim){
         }
         contact.total+=m.p.length;
       }
+      for(const a of built.articles)delete a.fullInitial;
       prior=surface.source;
       version++;publish();
       report.elapsedMs=performance.now()-start;

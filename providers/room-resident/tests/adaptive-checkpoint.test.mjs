@@ -7,7 +7,7 @@ import {patternWear,resolveContactResolution} from '../web/ivory-cloud.js';
 import {PRESETS} from '../web/textile_presets.js';
 import {constraints,stepCloth,acceptedMaterialSubsteps} from '../web/textile_physics.js';
 import {wardrobeSolver,handContact,worldSurfaces} from '../web/wardrobe_textiles.js';
-import {denseBinding,reduceDraft,updateAcceptedDense,installConstitutiveHistory} from '../web/adaptive_garment.js';
+import {transferRepresentation,denseBinding,reduceDraft,updateAcceptedDense,installConstitutiveHistory} from '../web/adaptive_garment.js';
 
 import {encodeVariationalShell,encodeSewnContactTree} from '../web/textile_device_solver.js';
 import {exportContactOrder} from '../web/textile_contact.js';
@@ -150,4 +150,25 @@ test('a prior full-only host boundary cannot be mistaken for an adaptive shell',
   delete entry(reduced).adaptive;
   await assert.rejects(restorePhysical(dst.ctx,reduced),/topology/);
   assert.deepEqual(entry(await dst.packet()).mesh,entry(snapshot).mesh);
+});
+
+test('first contact rolls back a speculative chart to the one prepared dense loft',()=>{
+  const draft={panels:[panel('front',0)],seams:[]};
+  const original=assemblePattern(draft,'front',PRESETS.cotton);
+  for(const [i,q] of original.p.entries()){
+    q.z=.0002*Math.sin(i);
+    original.prev[i].copy(q);
+  }
+  const a=transferRepresentation(draft,original,.5);
+  assert.ok(a&&a.m.faces.length<original.faces.length);
+  const snapshot=()=>[original.p,original.prev].map(points=>points.map(q=>q.toArray()));
+  const saved=snapshot();
+  Object.assign(a,{draft,group:{id:original.id},dense:original,fullInitial:original});
+  a.m.p[0].x+=.0003;
+  a.m.prev[0].z+=.001;
+  const contact={pointer:{hit:{id:original.id}}};
+  resolveContactResolution([a],contact,true,dt,{adaptive:[]},true);
+  assert.equal(a.binding,null);
+  assert.equal(a.m,original);
+  assert.deepEqual(snapshot(),saved);
 });
