@@ -1,4 +1,4 @@
-import {executionRuntime} from './host_runtime.js';
+import {nativeContactSolver} from './native_contact_client.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
@@ -22,8 +22,6 @@ let gallery,fit,training;
 const $=s=>document.querySelector(s);
 const hash=new URLSearchParams(location.hash.slice(1)), source=hash.has('render');
 const presentation=source&&hash.get('presentation');
-const hosted=source&&hash.has('execution');
-const residentDisplay=presentation&&hash.get('resident')==='1';
 const metrics=source?(globalThis.__roomPerformance={role:presentation?'observer':'simulation',updates:0,senses:0,draws:0,jpegs:0,phone:0,eyes:0,poses:0}):{};
 const role=source?'render':'owner';
 let key=hash.get(role)||sessionStorage.getItem(role)||(!source&&localStorage.getItem('paired'))||'';
@@ -34,9 +32,23 @@ async function api(path,opts={}){
   if(!result.ok)throw new Error('HTTP '+result.status);
   return result;
 }
-const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
+// Only the managed physical renderer may renew the work journal. A phase
+// marker is not a camera frame, tactile receipt, or task completion.
+const rendererSession=source&&!presentation&&hash.get('renderSession');
+let renderSeq=0,workPosted=0,workPhase='';
+async function renderWork(phase,stage,force=false){
+  if(!rendererSession)return;
+  const now=performance.now();
+  if(!force&&now-workPosted<1000)return;
+  workPosted=now;workPhase=phase;
+  try{await api('/api/renderer-progress',{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({session:rendererSession,seq:++renderSeq,phase,stage})});}catch{}
+}
+const nativeContact=source&&!presentation?nativeContactSolver(packet=>fetch('/api/native-contact',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/octet-stream'},body:packet}),receipt=>{metrics.nativeContact=receipt;void renderWork('physical','Native material contact solved')}):null;
+if(nativeContact)nativeContact.progress=stage=>renderWork('physical',stage);
+const remoteTextiles=source&&!presentation?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
-  receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
+  receipt=>{metrics.textileTransport=receipt;void renderWork('physical','Room textile result received')},{adaptive:true}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
@@ -1451,11 +1463,20 @@ async function observeRoom(){
     if(frame)URL.revokeObjectURL(frame);
     frame=undefined;
   }
+  const pendingPhysics=()=>s.rendererWork?.working===true;
+  function keepAccepted(){
+    if(!pendingPhysics()||!frame||!safe())return false;
+    hideMotion();fit.frameGap();clearTimeout(deadline);clearTimeout(staleTimer);
+    sceneStatus('Last accepted frame · Physics in progress');
+    return true;
+  }
   function waiting(){
+    if(keepAccepted())return;
     clearFrame();
-    sceneStatus('Connecting to the Mac’s live view…');
+    sceneStatus(pendingPhysics()?'Physics in progress · Waiting for the first accepted frame':'Connecting to the Mac’s live view…');
   }
   function expire(){
+    if(keepAccepted())return;
     // The display deadline belongs to the old pixels. A replacement
     // already in flight still belongs to this camera and must be checked.
     clearFrame(false);
@@ -1477,6 +1498,7 @@ async function observeRoom(){
     if(age>4000)sceneStatus(ack?.stillFor?'Last frame · Waiting for Mac':'Updating…');
     // Only the server can extend a safe, screen-free shot. A network
     // failure never extends the deadline and an old frame cannot be picked.
+    if(keepAccepted())return;
     if(ack&&!texture&&movable()&&Number.isFinite(ack.stillFor)){
       clearTimeout(deadline);
       const lease=Math.min(15000,ack.stillFor,90000-age);
@@ -1851,15 +1873,12 @@ function refreshTextiles(force=false){
   if(force||fit.dataset.piece!==m.id){
     $('#tx-replacement').value=m.material?.name||'';
     fit.dataset.piece=m.id;
-    $('#tx-assembly').checked=false;
     for(const key of ['width','length','depth'])$('#tx-fit-'+key).value=m.fit?.[key]??1;
     $('#tx-scale').value=m.fit?.scale??1;$('#tx-anchor').checked=m.fit?.anchoring!==false;
   }
   const xyz=p=>p?.map(x=>x.toFixed(3)).join(', ')||'awaiting measurement';
   const seams=stock.seams.filter(t=>[t.a.id,t.b.id].includes(m.id));
   const article=Object.values(s.constructedWardrobe||{}).find(a=>a.pieces.includes(m.id));
-  $('#tx-assembly').disabled=!article||article.pieces.length<2;
-  if($('#tx-assembly').disabled)$('#tx-assembly').checked=false;
   $('#tx-detail').textContent=m.material?
     [m.material.name+' · '+m.material.color+' · '+m.material.pattern,
      m.p?m.faces.length+' triangles · '+(1000*m.mass).toFixed(2)+' g · '+seams.length+' joins':'Awaiting renderer',
@@ -1876,13 +1895,13 @@ function refreshTextiles(force=false){
 async function supplyTextiles(fitting){
   const button=$(fitting?'#tx-fit':'#tx-add'),status=$('#tx-status');
   const data=fitting?{kind:'fit',id:$('#tx-inspect').value,scale:+$('#tx-scale').value,
-    width:+$('#tx-fit-width').value,length:+$('#tx-fit-length').value,depth:+$('#tx-fit-depth').value,assembly:$('#tx-assembly').checked,anchoring:$('#tx-anchor').checked}:
+    width:+$('#tx-fit-width').value,length:+$('#tx-fit-length').value,depth:+$('#tx-fit-depth').value,anchoring:$('#tx-anchor').checked}:
     {kind:$('#tx-kind').value,quantity:+$('#tx-count').value,material:$('#tx-mat').value,
      pattern:$('#tx-pattern').value,color:$('#tx-color').value,threadColor:$('#tx-color').value,width:$('#tx-width').value/100,length:$('#tx-length').value/100};
   button.disabled=true;status.textContent='Saving…';
   try{
     await api('/api/textiles',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    status.textContent=fitting?(data.assembly?'Stitched panels updated.':'Piece settings saved.'):'Supplies added to the room.';
+    status.textContent=fitting?'Piece settings saved.':'Supplies added to the room.';
   }catch(error){status.textContent='Could not save. Check dimensions and any motion in progress. '+error.message;}
   finally{button.disabled=false;}
 }
@@ -1910,7 +1929,7 @@ if(!source&&$('#workshop')){
   $('#workshop').ontoggle=()=>refreshTextiles();$('#tx-inspect').onchange=()=>refreshTextiles(true);
 }
 async function nextState(){
-  s=await (await api(hosted?'/host/next':'/api/state')).json();
+  s=await (await api('/api/state')).json();
   if(s.handset?.sensitive||(!(s.snapshotAt<pushedAt)&&(!canShow()||(s.handset&&screenView!==s.handset.view))))clearScreen();
 }
 async function watchOwner(){
@@ -1985,7 +2004,7 @@ async function mount(){
   // Keep the renderer's preview in one colour buffer. Captures still use
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
-  const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene);
+  const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene,{nativeContact});
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);
@@ -2123,58 +2142,75 @@ async function mount(){
     room.update(s,s.clock,body.fabricBody,source&&s.silk);setLens(phone,body,s);drawn=s;
   }
   async function solve(){
-    const begin=performance.now();
+    const begin=performance.now(),coldRoom=!drawn;
+    await renderWork('physical','Solving body and garment contact',workPhase!=='physical'&&!drawn);
     if(!body.fabricHeld){
       for(const step of pinchSteps(drawn,s))await body.updateAsync(step,step.clock);
     }
     await body.updateAsync(s.action==='video'?{...s,action:'photo'}:s,s.clock);
+    void renderWork('physical','Body and garment contact accepted');
     // Only this loop owns the journals. During a sweep the render buffers
     // still contain the last completed geometry. Never inspect the in-flight
     // Workshop, publish a touch, or re-enter advance() from draw().
     setLens(phone,body,s);drawn=s;
-    metrics.bodyMs=performance.now()-begin;
-    if(hosted)await sensePassiveBody(s);else void sensePassiveBody(s);
-    const materialStart=performance.now();
+    void sensePassiveBody(s);
     const owner=s,valid=sceneVersion(s,room.quiltPhysics.sequence,room.textiles.shop?.seq);
     let view=s.observer,lastView=-Infinity,lastCheck=performance.now(),checking,changed=false;
-    let materialView=null;
+    let materialView=null,materialSource=null;
     const check=()=>{
       if(checking)return;
       lastCheck=performance.now();
       checking=api('/api/state',{signal:AbortSignal.timeout?.(1500)}).then(r=>r.json()).then(fresh=>{
         if(!valid(fresh)){changed=true;return;}
-        // This poll only reaches loopback. A drain requested during a
-        // lengthy material transaction can use its next complete boundary.
-        if(hosted&&fresh.execution?.save)owner.execution.save=true;
         view=fresh.observer;
         if(fresh.handset?.sensitive||fresh.handset?.view!==s.handset?.view)clearScreen();
       }).catch(()=>{}).finally(()=>{checking=null;});
     };
-    function present({remotePending=false,acceptedBoundary=false,quilt}={}){
+    function present({remotePending=false,acceptedBoundary=false,quilt,durableSnapshot=false}={}){
       if(s!==owner||changed)throw new DOMException('Superseded world','AbortError');
       const now=performance.now();
       metrics.physicsYields=(metrics.physicsYields||0)+1;
       if(acceptedBoundary){
-        if(hosted){s.execution.materialClock=room.quiltPhysics.materialClock;s.execution.solvedAt=Date.now()/1000;}
         materialView={quiltSurface:quilt??room.quiltPhysics.presentation(),textiles:room.textiles.presentAccepted()};
+        materialSource='accepted-material-interval';
         metrics.acceptedMaterialViews=(metrics.acceptedMaterialViews||0)+1;
       }
       if(now-lastCheck>=350)check();
       if(now-lastView<1000/30)return;
       lastView=now;
-      if(view&&(!hosted||acceptedBoundary)){
+      const uploads=[];
+      if(view){
         let independent=false;
         if(s.portraitDigest)try{
           independent=output.publish(body,{...s,observer:view},JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,view.id]),true,undefined,materialView);
         }catch(e){output.stop();console.warn(e)}
-        if(!independent)observe(view);
+        if(!independent||durableSnapshot)uploads.push(observe(view));
       }
       if(!s.shutter&&!s.viewCapture){
-        if(now-lastPhone>=850)camera('phone',now,hosted||remotePending);
-        if(now-lastEye>=1800)camera('eyes',now,hosted||remotePending);
+        if(now-lastPhone>=850)uploads.push(camera('phone',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
+        if(now-lastEye>=1800)uploads.push(camera('eyes',now,true,materialSource==='durable-room-checkpoint'?materialView:null));
       }
+      // Normal physics yields don't wait for slow image encoding. The cold
+      // publication caller alone waits for its first actual uploads.
+      if(durableSnapshot)return Promise.allSettled(uploads.filter(Boolean));
     }
     try{
+      if(coldRoom){
+        // No accepted local Room journal exists yet. Install the saved
+        // material checkpoint for presentation only, without advancing
+        // gravity, touching a grip, or claiming a new material interval.
+        room.update(s,s.clock,null,false);
+        materialView={quiltSurface:s.quiltSurface??null,textiles:s.textiles??null};
+        materialSource='durable-room-checkpoint';
+        check();if(checking)await checking;
+        if(changed||s!==owner){
+          room.quiltPhysics.invalidate();room.textiles.invalidate();remoteTextiles?.invalidate();return false;
+        }
+        await renderWork('physical','Accepted body; durable room checkpoint; material pending',true);
+        // Snapshot and transmit before any synchronous first Room solve.
+        // Explicit pending material cannot confirm a shutter or tactile result.
+        await present({remotePending:true,durableSnapshot:true});
+      }
       await room.updateAsync(s,s.clock,body.fabricBody,!!s.silk,present,remoteTextiles&&s.silk?{driver:remoteTextiles,owner:{roomRevision:s.roomRevision,physicalEpoch:s.physicalEpoch,actionId:s.actionId,physicalElapsed:s.physicalElapsed,interactive:!!(s.observerVideo||s.actionId)}}:null);
       if(checking)await checking;
       if(changed||s!==owner){
@@ -2185,9 +2221,7 @@ async function mount(){
       remoteTextiles?.invalidate();if(changed||s!==owner)return false;
       throw e;
     }
-    metrics.materialMs=performance.now()-materialStart;
     metrics.materialClock=room.quiltPhysics.materialClock;
-    if(hosted)s.execution.materialClock=metrics.materialClock;
     metrics.quiltReportSeq=room.quiltPhysics.sequence;
     metrics.updates++;metrics.updateMs=performance.now()-begin;
     return true;
@@ -2343,21 +2377,24 @@ async function mount(){
       await api('/api/view-capture',{method:'PUT',body:JSON.stringify({id,...packet,geometry,renderError,state:{makeup:s.makeup,makeupLayers:s.makeupLayers}}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout?.(60000)});
     }catch(e){await api('/api/view-capture',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,error:String(e.message||e)})}).catch(()=>{})}
   }
-  async function capture(which,materialPending=false){
+  async function capture(which,materialPending=false,materialSnapshot=null){
     // Each toBlob snapshots at invocation, before the next camera paints.
     if(canvas.width!==360||canvas.height!==640)renderer.setSize(360,640,false);
     draw(which);
     if(which==='eyes'&&!materialPending)vision.observe(canvas,s);
-    const revision=s.roomRevision,capturedFrame=s.execution?.frame,capturedAt=Date.now()/1000;
+    const revision=s.roomRevision;
     const action=s.shutter?s.actionId:'';
     const clock=s.clock;
-    const materialFreshness={pending:!!materialPending,quiltSequence:room.quiltPhysics.sequence,shopSequence:room.textiles.shop?.seq??null,
-      acceptedAt:room.quiltPhysics.materialClock?.acceptedAt??null,bodyClock:clock};
+    const materialFreshness={pending:!!materialPending,
+      source:materialSnapshot?'durable-room-checkpoint':materialPending?'accepted-material-interval':'accepted-room-frame',
+      quiltSequence:materialSnapshot?materialSnapshot.quiltSurface?.seq??null:room.quiltPhysics.sequence,
+      shopSequence:materialSnapshot?materialSnapshot.textiles?.seq??null:room.textiles.shop?.seq??null,
+      acceptedAt:materialSnapshot?materialSnapshot.quiltSurface?.materialClock?.acceptedAt??null:room.quiltPhysics.materialClock?.acceptedAt??null,
+      bodyClock:clock};
     const headers={'X-Room-Revision':revision,'X-Action':action,'X-Recording':s.recording?.id||'','X-Shutter-Clock':clock,'X-Rig':rig.replace('·','-'),'X-Material-Freshness':JSON.stringify(materialFreshness)};
     const frame=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
     if(!frame)throw Error('Camera readback failed');
     metrics[which]++;
-    if(hosted){headers['X-Host-Frame']=String(capturedFrame);headers['X-Captured-At']=String(capturedAt);}
     await api(which==='phone'?'/api/lens':'/api/eye',{method:'PUT',body:frame,headers});
   }
   function observerPose(demand,aspect){
@@ -2391,34 +2428,26 @@ async function mount(){
     const revision=s.roomRevision,garment=renderedOutfit(s);
     const [w,h]=observerDimensions(demand.aspect);
     if(canvas.width!==w||canvas.height!==h)renderer.setSize(w,h,false);
-    const drawStart=performance.now();
     const view=draw(demand.lens,demand);
-    const capturedAt=Date.now()/1000,drawMs=performance.now()-drawStart;
-    const renderFrame=s.execution?.frame,hostFrame=!!s.execution,solvedAt=s.execution?.solvedAt;
-    const {acceptedSteps,attemptedSteps}=(presentation?s.execution?.materialClock:room.quiltPhysics.materialClock)||{};
-    metrics.drawMs=drawMs;
     metrics.draws++;metrics.width=w;metrics.height=h;
-    const streaming=presentation&&!residentDisplay&&rtc.push(canvas,demand,{revision,view,outfit:garment});
+    const streaming=presentation&&rtc.push(canvas,demand,{revision,view,outfit:garment});
     const now=performance.now();
     for(const [id,v] of snapshots)if(now-v.at>10000)snapshots.delete(id);
     const prior=snapshots.get(demand.id);
     if(prior?.busy||streaming&&prior&&now-prior.at<800&&!s.fabric)return;
     const pending={at:now,busy:true};snapshots.set(demand.id,pending);
-    canvas.toBlob(async frame=>{
+    return new Promise(resolve=>canvas.toBlob(async frame=>{
       try{
         if(!frame||s.roomRevision!==revision||renderedOutfit(s)!==garment||
             view&&(screenView!==view||!canShow()))return;
-        metrics.encodedMs=performance.now()-now;
         await api('/api/observer',{method:'PUT',body:frame,signal:AbortSignal.timeout?.(4000),
           headers:{'X-Observer':demand.id,'X-Room-Revision':revision,'X-View':view,
             'X-Observer-Outfit':garment,
-            ...(hostFrame?{'X-Rendered-Meta':JSON.stringify({capturedAt,drawMs,encodedMs:metrics.encodedMs,
-              inputSequence:demand.inputSequence,renderFrame,acceptedSteps,attemptedSteps,solvedAt,display:!!residentDisplay})}:{}),
             'X-Observer-Pose':JSON.stringify([demand.yaw,demand.pitch,demand.zoom,demand.aspect,...(demand.panX||demand.panY?[demand.panX||0,demand.panY||0]:[])])}});
         metrics.jpegs++;
       }catch(e){if(!/^HTTP 40[49]/.test(e.message))console.warn(e)}
-      finally{pending.busy=false}
-    },'image/jpeg',.90);
+      finally{pending.busy=false;resolve()}
+    },'image/jpeg',.90));
   }
   function displaySolved(){
     metrics.ready=true;
@@ -2432,33 +2461,7 @@ async function mount(){
       s=packet.state;drawn=s;metrics.poses++;
       if(!canShow()||s.handset?.view!==screenView)clearScreen();
       room.update(s,s.clock,null,false);setLens(phone,body,s);
-    },()=>{finished=true;rtc.close()},residentDisplay);
-    if(residentDisplay){
-      // Reproject the most recent completed geometry for a new camera. No
-      // physics or sensory calls are made by this presentation context.
-      const sent=new Map();
-      async function follow(){
-        if(finished)return;
-        let delay=100;
-        try{
-          const response=await api('/host/camera',{signal:AbortSignal.timeout(3000)});
-          const {revision,demand}=await response.json();
-          if(lastPose&&demand&&s.roomRevision===revision){
-            delay=33;
-            const token=[demand.inputSequence,s.execution.frame,s.execution.materialClock?.acceptedSteps].join('/');
-            if(sent.get(demand.id)!==token&&!snapshots.get(demand.id)?.busy){
-              player.present(performance.now());
-              renderer.shadowMap.needsUpdate=true;
-              observe(demand);finish.painted();
-              if(sent.size>=8)sent.clear();
-              sent.set(demand.id,token);
-            }
-          }
-        }catch(e){if(/^HTTP 40[39]/.test(e.message)){finish();return}}
-        setTimeout(follow,delay);
-      }
-      follow();return;
-    }
+    },()=>{finished=true;rtc.close()});
     const interval=1000/30;
     function tick(){
       if(finished)return;
@@ -2502,10 +2505,9 @@ async function mount(){
     }
   }
   while(s.portraitDigest&&!portrait){
-    try{await loadPortrait()}
+    try{await renderWork('loading','Loading the enrolled rig',true);await loadPortrait()}
     catch(e){
       console.error(e);
-      if(hosted){await api('/host/failure',{method:'POST',body:JSON.stringify({message:'Portrait load failed'})});return}
       if(source){setTimeout(()=>location.reload(),12000);return}
       return observeRoom();
     }
@@ -2532,29 +2534,26 @@ async function mount(){
     return;
   }
   if(presentation){displaySolved();return}
-  const execution=hosted?executionRuntime(api,renderer,metrics):null;
-  const output=publisher({resident:!!hosted});
+  const output=publisher();
   const activeCameras=new Set();
-  function camera(name,now,materialPending=false){
+  function camera(name,now,materialPending=false,materialSnapshot=null){
     if(activeCameras.has(name))return;
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;
     activeCameras.add(name);
-    capture(name,materialPending).then(()=>{
+    return capture(name,materialPending,materialSnapshot).then(()=>{
       if(name==='phone'){
         lastPhone=now;
         if(action)lastShutter=action;
-      }else {lastEye=now;lastRevision=revision}
+      }else {lastEye=now;if(!materialPending)lastRevision=revision}
     }).catch(console.warn).finally(()=>activeCameras.delete(name));
   }
   let saving=null;
   while(true){
     const start=performance.now();
     try{
-      await nextState();if(await dress()===false)return;
-      if(execution){
-        if(s.execution.parked){await wait(100);continue}
-        if(s.execution.restore){await execution.prepare(room,body,s);drawn=s;continue}
-      }
+      await nextState();
+      await renderWork('preparing','Preparing current body and garment',!drawn&&workPhase!=='preparing');
+      if(await dress()===false)return;
       const d=s.observer;
       replay.expire(d?.id,performance.now());
       if(!s.paused||d||s.shutter||s.viewCapture||s.directArticulation||s.directExpression||
@@ -2570,25 +2569,15 @@ async function mount(){
       }
       reportDermis(start);
       let independent=false;
-      if(!hosted&&s.portraitDigest)try{
+      if(s.portraitDigest)try{
         independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s),s.hair,d?.id]),!!(s.fabric||s.fitMotion||s.action==='adjust'),room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
       }catch(e){output.stop();console.warn(e)}
       metrics.independent=independent;
+      void renderWork('publishing','Accepted scene ready');
       if(shutter||changed||start-lastPhone>=(active?240:850))camera('phone',start);
       if(changed||start-lastEye>1800)camera('eyes',start);
-      if(!hosted&&!independent&&d)observe(d);
-      if(execution){
-        // Drain native receipts on loopback only. Do not allow a later
-        // snapshot to overtake the receipt for its own accepted prefix.
-        await Promise.all([sense(start),senseQuilt(),senseTextiles()]);
-        await execution.complete(room,body,s);
-        s.execution.solvedAt=Date.now()/1000;
-        if(s.portraitDigest)try{
-          independent=output.publish(body,s,JSON.stringify([s.roomRevision,s.portraitDigest,renderedOutfit(s)]),
-            true,room.textiles.shop,{quiltSurface:room.quiltPhysics.presentation()});
-        }catch(e){output.stop();console.warn(e)}
-        if(!independent&&d)observe(d);
-      }else{void sense(start);void senseQuilt();void senseTextiles();}
+      if(!independent&&d)observe(d);
+      void sense(start);void senseQuilt();void senseTextiles();
       // Explicit still captures retain one exact pose for all image planes.
       if(s.viewCapture&&s.viewCapture.id!==saving){
         saving=s.viewCapture.id;
@@ -2596,7 +2585,7 @@ async function mount(){
       }else if(!s.viewCapture)saving=null;
     }catch(e){
       replay.release();clearScreen();
-      if(execution){await execution.failure(e);return}
+      void renderWork('error','Renderer operation failed',true);
       console.warn(e);await wait(500);
     }
     const active=s.actionId&&!['sleep','wait'].includes(s.action);
