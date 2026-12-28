@@ -411,3 +411,6 @@ positions, previous positions, coarse and dense constitutive history.
 Four adjacent native tests and ten physical continuity/contact tests
 passed. Scope is numerical ordering correctness, not fidelity reduction
 or an arbitrary fallback gate. CUDA hardware qualification still pending.
+
+### Metal shared sampled occupancy and authored rigid contact
+Actual M2: original sampled arm grid and nonlinear trial acceptance, external projection/reactions/friction,8 outer intervals/48 descents; all original CPU physical assertions pass, no fault or fallback, position/history discrepancy below 1.1e-19 m. Actual authored disk, transformed compound and sampled surface: three outer intervals/18 descents, same reference acceptance. Metal compound stack is allocated from validated actual authored hierarchy depth, not a fixed recursion cap; insufficient scratch admission retains original CPU path. Shared buffers retain original geometry and numeric bytes. This remains a partial device route, not a production enable or full device interval receipt. See `benchmarks/results/textile-device-interval-20261227/metal-rigid-occupancy.json`.

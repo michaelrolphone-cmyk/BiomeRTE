@@ -761,6 +761,9 @@ struct Worker {
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
+#ifdef BIOME_METAL
+ Buffer<MetalRigidFrame> metalRigidFrames;U metalRigidDepth=0;bool metalRigidReady=false;
+#endif
  Buffer<OccupancyGrid> occupancyGrids;Buffer<U> occupancyRoots,occupancyRanks,occupancyTouched,occupancySequence;
  Buffer<OccupancyTrial> occupancyTrial,occupancyAccepted;
  struct OccupancyStorage{U identity=0;Buffer<unsigned char> field;Buffer<OccupancyArm> arms;OccupancyGrid grid{};};
@@ -1005,6 +1008,18 @@ Buffer<KinematicStats> skinStats;
    for(auto c:cells)require(isFinite(c.key)&&finite(c.p),"Nonfinite surface cell");
    auto put=[](auto& b,const auto& v){if(b.n!=v.size())b.allocate(v.size());b.upload(v.data());};
    put(rigidNodes,nodes);put(rigidRoots,roots);put(rigidPlanes,planes);put(rigidCells,cells);
+#ifdef BIOME_METAL
+   std::vector<U> ends;metalRigidDepth=0;
+   for(U i=0;i<nodes.size();i++){
+     while(!ends.empty()&&ends.back()<=i)ends.pop_back();
+     if(nodes[i].type==3){ends.push_back(nodes[i].next);metalRigidDepth=std::max(metalRigidDepth,U(ends.size()));}
+   }
+   metalRigidReady=size_t(metalRigidDepth)<=budget/sizeof(MetalRigidFrame)/init.n;
+   if(metalRigidReady){
+     size_t frames=size_t(init.n)*metalRigidDepth;
+     if(metalRigidFrames.n!=frames)metalRigidFrames.allocate(frames);
+   }
+#endif
    occupancyCount=z[4];require(occupancyCount<=roots.size(),"Invalid occupancy count");
    std::vector<U> gridRoots(occupancyCount,UINT32_MAX);
    for(U j=0;j<roots.size();j++){const auto& r=nodes[roots[j]];if(r.type==4){require(gridRoots[r.start]==UINT32_MAX,"Duplicate occupancy root");gridRoots[r.start]=j;}}
@@ -1361,6 +1376,9 @@ Buffer<KinematicStats> skinStats;
 #endif
  }
  void descend(Scene s,U pass){
+#ifdef BIOME_METAL
+   if(!legacy){metalRuntime().descend(s);metalDescents++;return;}
+#endif
    if(s.occupancyCount){
 #ifdef __CUDACC__
      kOccupancySweep<<<(s.n+127)/128,128,0,stream>>>(s);
@@ -1376,9 +1394,6 @@ Buffer<KinematicStats> skinStats;
 #endif
      return;
    }
-#ifdef BIOME_METAL
-   if(!s.occupancyCount){metalRuntime().descend(s);metalDescents++;return;}
-#endif
 #ifdef __CUDACC__
    if(descentBlocks){
      void* args[]={&s};check(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(kDescent),descentBlocks,128,args,0,stream));
@@ -1408,7 +1423,10 @@ Buffer<KinematicStats> skinStats;
    else if(boxes.n)kBoxes<<<(s.n+127)/128,128,0,stream>>>(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    kSupport<<<(s.n+127)/128,128,0,stream>>>(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #elif defined(BIOME_METAL)
-   if(rigidProtocol){for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);}
+   if(rigidProtocol){
+     if(metalRigidReady)metalRuntime().rigid(s,rigid,metalRigidFrames.data,metalRigidDepth,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);
+     else for(U i=0;i<s.n;i++)projectRigidNode(s,i,rigid,reactions.data,muS,muK,pass==0,outerAdmission?admittedRigids.data:nullptr);
+   }
    else metalRuntime().boxes(s,boxes.data,U(boxes.n),reactions.data,muS,muK,pass==0,outerAdmission?admittedBoxes.data:nullptr);
    metalRuntime().floor(s,support.data,radius,muS,muK,(h.f&1)&&pass==0);
 #else
@@ -1419,6 +1437,8 @@ Buffer<KinematicStats> skinStats;
    if(s.occupancyCount){
 #ifdef __CUDACC__
      kOccupancyFinish<<<1,1,0,stream>>>(s);
+#elif defined(BIOME_METAL)
+     metalRuntime().occupancyFinish(s);
 #else
      occupancyFinishSweep(s);
 #endif

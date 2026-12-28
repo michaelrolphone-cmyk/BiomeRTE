@@ -179,7 +179,7 @@ export async function variationalDevice(env=process.env){
  const {contactOrderIdentity,exportContactOrder}=await import('./web/textile_contact.js');
  const {constraints}=await import('./web/textile_physics.js');
  const stats={protocol:env.TEXTILE_GPU_PROTOCOL,device:devices[device],precision:'binary64',
-   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalDescents:0,partialDevice:'shell+links+self/capsule/skin/cross+box/floor-contact'}:{}),
+   uploads:0,attempts:0,deviceIntervals:0,portableIntervals:0,rollbacks:0,fallbacks:0,...(device===1?{metalShellIntervals:0,metalDescents:0,partialDevice:'shell+links+self/capsule/skin/cross+rigid/occupancy/floor-contact'}:{}),
    faults:0,checkpointRebases:0,provisionalSubsteps:0,linkCount:0,callBytes:0,replyBytes:0,peakBufferBytes:0,kernelMs:0,boundaryMs:0,setupMs:0};
  let active=null,pending=null,disabled=false;
  const contexts=new Map();let selected=null,nextContext=1,frameMeshes=null;

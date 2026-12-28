@@ -8,6 +8,9 @@
 struct MetalLinkArguments {Attachment* links;SampleTable samples;U count;};
 struct MetalSupportArguments {Support* support;double radius,muS,muK;U continuous;};
 struct MetalBoxArguments {const RigidBox* boxes;double* reactions;const U* admitted;U count,first;double muS,muK;};
+struct MetalRigidFrame {Vec p,old;U node,next,remaining,hit;};
+struct MetalRigidScene {const RigidNode* nodes;const U* roots;const RigidPlane* planes;const SurfaceCell* cells;U count;MetalRigidFrame* stack;U depth;};
+struct MetalRigidArguments {MetalRigidScene shapes;double* reactions;const U* admitted;double muS,muK;U first;};
 struct MetalRuntime {
  id<MTLDevice> device;
  id<MTLCommandQueue> queue;
@@ -15,6 +18,7 @@ struct MetalRuntime {
  std::map<uintptr_t,id<MTLBuffer>> buffers;
  std::map<std::string,id<MTLComputePipelineState>> pipelines;
  double elapsed=0;
+ std::vector<id<MTLBuffer>> descriptors;
  MetalRuntime(){
    @autoreleasepool{
      device=MTLCreateSystemDefaultDevice();if(!device)throw std::runtime_error("No Metal device");
@@ -23,13 +27,13 @@ struct MetalRuntime {
      MTLCompileOptions* opts=[MTLCompileOptions new];opts.fastMathEnabled=NO;NSError* error=nil;
      library=[device newLibraryWithSource:[NSString stringWithUTF8String:biomeMetalSource] options:opts error:&error];
      if(!library)throw std::runtime_error(error.localizedDescription.UTF8String);
-     id<MTLBuffer> out=[device newBufferWithLength:23*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+     id<MTLBuffer> out=[device newBufferWithLength:30*sizeof(uint64_t) options:MTLResourceStorageModeShared];
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      auto p=pipeline("shellLayout");[enc setComputePipelineState:p];[enc setBuffer:out offset:0 atIndex:0];
      [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[enc endEncoding];finish(cmd);
-     const uint64_t want[]={offsetof(Scene,occupancy),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments)};
+     const uint64_t want[]={sizeof(Scene),sizeof(Vec),sizeof(Material),sizeof(Face),sizeof(Hinge),sizeof(FaceWork),sizeof(HingeWork),sizeof(Control),sizeof(ContactScene),sizeof(ContactNode),sizeof(Bounds),sizeof(ContactStats),sizeof(CapsuleScene),sizeof(SkinContactScene),sizeof(CrossContact),sizeof(KinematicStats),sizeof(Attachment),sizeof(SampleTable),sizeof(Support),sizeof(RigidBox),sizeof(MetalLinkArguments),sizeof(MetalSupportArguments),sizeof(MetalBoxArguments),sizeof(OccupancyGrid),sizeof(OccupancyArm),sizeof(OccupancyTrial),sizeof(MetalRigidFrame),sizeof(MetalRigidScene),sizeof(MetalRigidArguments),sizeof(RigidNode)};
      const auto* got=static_cast<const uint64_t*>(out.contents);
-     for(int i=0;i<23;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
+     for(int i=0;i<30;i++)if(got[i]!=want[i])throw std::runtime_error("Metal native shared ABI differs");
    }
  }
  id<MTLComputePipelineState> pipeline(const char* name){
@@ -66,6 +70,17 @@ struct MetalRuntime {
    TRANSLATE(faces);TRANSLATE(hinges);TRANSLATE(materials);TRANSLATE(offsets);TRANSLATE(incident);TRANSLATE(inv);
    TRANSLATE(p);TRANSLATE(prev);TRANSLATE(predicted);TRANSLATE(old);TRANSLATE(direction);TRANSLATE(q);TRANSLATE(nodeDiag);
    TRANSLATE(nodeEnergy);TRANSLATE(fw);TRANSLATE(hw);TRANSLATE(control);
+   TRANSLATE(occupancyRoots);TRANSLATE(occupancyTrial);TRANSLATE(occupancyAccepted);TRANSLATE(occupancyReactions);
+   TRANSLATE(occupancyRanks);TRANSLATE(occupancySequence);TRANSLATE(occupancyTouched);
+   if(s.occupancyCount){
+     size_t bytes=size_t(s.occupancyCount)*sizeof(OccupancyGrid);
+     id<MTLBuffer> grid=[device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+     if(!grid)throw std::runtime_error("Metal occupancy descriptor allocation failed");
+     auto* rows=static_cast<OccupancyGrid*>(grid.contents);memcpy(rows,s.occupancy,bytes);
+     for(U i=0;i<s.occupancyCount;i++){translate(rows[i].field,enc);translate(rows[i].arms,enc);}
+     [enc useResource:grid usage:MTLResourceUsageRead];s.occupancy=reinterpret_cast<const OccupancyGrid*>(grid.gpuAddress);
+     descriptors.push_back(grid);
+   }
 #undef TRANSLATE
    return s;
  }
@@ -119,17 +134,19 @@ struct MetalRuntime {
    @autoreleasepool{
      id<MTLCommandBuffer> cmd=[queue commandBuffer];id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
      if(!cmd||!enc)throw std::runtime_error("Metal command/encoder unavailable");
-     auto gpu=scene(s,enc);[enc setBytes:&gpu length:offsetof(Scene,occupancy) atIndex:0];
-     run(enc);[enc endEncoding];finish(cmd);
+     auto gpu=scene(s,enc);[enc setBytes:&gpu length:sizeof(Scene) atIndex:0];
+     run(enc);[enc endEncoding];finish(cmd);descriptors.clear();
    }
  }
- void predict(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellPredict",s.n);launch(enc,"shellInitialFace",s.f);launch(enc,"shellInitialHinge",s.h);});}
+ void predict(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellPredict",s.n);launch(enc,"shellInitialFace",s.f);launch(enc,"shellInitialHinge",s.h);if(s.occupancyCount)launch(enc,"shellOccupancyInit",s.n);});}
  void descend(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){
+   if(s.occupancyCount)launch(enc,"shellOccupancySweep",s.n);
    auto p=pipeline("shellDescentGroup");[enc setComputePipelineState:p];
    NSUInteger width=p.threadExecutionWidth,work=std::max(s.n,std::max(s.f,s.h));
    NSUInteger group=std::min(p.maxTotalThreadsPerThreadgroup,std::max(width,((work+width-1)/width)*width));
    [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(group,1,1)];
  });}
+ void occupancyFinish(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellOccupancyFinish",1);});}
  void links(Scene s,Attachment* links,U count,SampleTable t){
    if(!count)return;command(s,[&](id<MTLComputeCommandEncoder> enc){
      MetalLinkArguments a{links,t,count};translate(a.links,enc);translate(a.samples.rows,enc);translate(a.samples.nodes,enc);translate(a.samples.grad,enc);
@@ -146,6 +163,13 @@ struct MetalRuntime {
    if(!count)return;command(s,[&](id<MTLComputeCommandEncoder> enc){
      MetalBoxArguments a{boxes,reactions,admitted,count,U(first),ms,mk};translate(a.boxes,enc);translate(a.reactions,enc);translate(a.admitted,enc);
      [enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"projectBoxesKernel",s.n);
+   });
+ }
+ void rigid(Scene s,RigidScene shapes,MetalRigidFrame* stack,U depth,double* reactions,double ms,double mk,bool first,const U* admitted){
+   if(!shapes.count)return;command(s,[&](id<MTLComputeCommandEncoder> enc){
+     MetalRigidArguments a{{shapes.nodes,shapes.roots,shapes.planes,shapes.cells,shapes.count,stack,depth},reactions,admitted,ms,mk,U(first)};
+     translate(a.shapes.nodes,enc);translate(a.shapes.roots,enc);translate(a.shapes.planes,enc);translate(a.shapes.cells,enc);translate(a.shapes.stack,enc);
+     translate(a.reactions,enc);translate(a.admitted,enc);[enc setBytes:&a length:sizeof(a) atIndex:1];launch(enc,"projectRigidKernel",s.n);
    });
  }
  void history(Scene s){command(s,[&](id<MTLComputeCommandEncoder> enc){launch(enc,"shellHistory",s.f);launch(enc,"shellFinal",1);});}

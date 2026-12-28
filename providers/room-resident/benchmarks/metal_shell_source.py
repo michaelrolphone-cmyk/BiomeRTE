@@ -98,6 +98,75 @@ def support_source():
     support=scalar(cpp[a:b]);support=re.sub(r'\b(const )?(Vec|U|Real|Support)\s*([*&])',r'device \1\2\3',support)
     return code+support
 
+
+def rigid_source():
+    code=scalar((probe.ROOT/'native/textile_gpu/rigid_scene.hpp').read_text())
+    code=re.sub(r'#ifdef __CUDACC__.*?#endif','',code,flags=re.S)
+    code=re.sub(r'\b(const )?(Vec|U|Real|RigidNode|RigidPlane|SurfaceCell)\s*([*&])',r'device \1\2\3',code)
+    code=code.replace('constexpr Real pitch','const Real pitch')
+    code=code.replace('const auto& root=shapes.nodes','device const auto& root=shapes.nodes').replace('const auto& trial=s.occupancyAccepted','device const auto& trial=s.occupancyAccepted')
+    code=code.replace('struct RigidScene {','struct RigidFrame {Vec p,old;U node,next,remaining,hit;};\nstruct RigidScene {')
+    code=code.replace('U count;};\nstatic bool spans','U count;device RigidFrame* stack;U depth;};\nstatic bool spans')
+    a=code.index('static bool projectRigid(');b=code.index('static void projectRigidNode',a)
+    code=code[:a]+r'''
+static bool projectPrimitive(RigidScene s,U index,device Vec& p,Vec old){
+ device const auto& r=s.nodes[index];
+ if(r.type==0)return projectBox(p,old,r.box);
+ if(r.type==1)return projectDisk(p,old,s.planes+r.start,r.count);
+ return projectSurface(p,old,r.count?s.cells+r.start:nullptr,r.count);
+}
+static bool projectRigid(RigidScene s,U index,device Vec& p,Vec old,device RigidFrame* stack){
+ device const auto& r=s.nodes[index];
+ if(!spans(r.bounds,p,old))return false;
+ if(r.type!=3)return projectPrimitive(s,index,p,old);
+ stack[0]={transform(p,r.inverse),transform(old,r.inverse),index,r.start,r.count,0};U depth=0;
+ for(;;){
+   device auto& f=stack[depth];
+   if(f.remaining){
+     U j=f.next;device const auto& child=s.nodes[j];f.next=child.next;f.remaining--;
+     if(!spans(child.bounds,f.p,f.old))continue;
+     if(child.type==3){Vec a=transform(f.p,child.inverse),b=transform(f.old,child.inverse);depth++;stack[depth]={a,b,j,child.start,child.count,0};}
+     else if(projectPrimitive(s,j,f.p,f.old))f.hit=1;
+   }else{
+     bool hit=bool(f.hit);Vec result=hit?transform(f.p,s.nodes[f.node].matrix):f.p;
+     if(!depth){if(hit)p=result;return hit;}
+     depth--;if(hit){stack[depth].p=result;stack[depth].hit=1;}
+   }
+ }
+}
+'''+code[b:]
+    code=code.replace('projectRigid(shapes,shapes.roots[j],p,old)','projectRigid(shapes,shapes.roots[j],p,old,shapes.stack?shapes.stack+size_t(i)*shapes.depth:nullptr)')
+    return code
+
+def occupancy_code():
+    code=scalar((probe.ROOT/'native/textile_gpu/occupancy_contact.hpp').read_text())
+    code=re.sub(r'#ifdef __CUDA_ARCH__.*?#else\s*\*fault=1;\s*#endif','atomic_store_explicit((device atomic_uint*)fault,1u,memory_order_relaxed);',code,flags=re.S)
+    code=re.sub(r'\b(const )?(Vec|U|Real|OccupancyArm|unsigned char)\s*([*&])',r'device \1\2\3',code)
+    code=code.replace('occupancyRelative(OccupancyGrid g,device Vec& from','occupancyRelative(OccupancyGrid g,thread Vec& from').replace('occupancyLimit(OccupancyGrid g,Vec from,device Vec& to','occupancyLimit(OccupancyGrid g,Vec from,thread Vec& to')
+    code=code.replace('const auto& a=g.arms','device const auto& a=g.arms').replace('const auto* f=g.field','device const auto* f=g.field')
+    code=re.sub(r'\bcomponent\b','occupancyComponent',code).replace('i<=last;i++','i<=last;i+=1')
+    return code
+
+def occupancy_shell(code):
+    cpp=probe.SOURCE.read_text()
+    fields=cpp[cpp.index(' const OccupancyGrid* occupancy='):cpp.index('bool occupancyProjected=false;')+len('bool occupancyProjected=false;')]
+    fields=scalar(fields)
+    fields=re.sub(r'\b(const )?(OccupancyGrid|OccupancyTrial|U|Real)\s*\*',r'device \1\2*',fields)
+    code=code.replace('struct Scene {','struct Bounds {Vec lo,hi;};\n'+occupancy_code()+'\nstruct Scene {')
+    # Append the exact original trailing Scene fields, retaining ABI.
+    a=code.index('struct Scene {');b=code.index('};',a)
+    code=code[:b]+fields+'\n'+code[b:]
+    helpers=cpp[cpp.index('HD static void occupancyTrialPoint('):cpp.index('#ifdef __CUDACC__',cpp.index('HD static void occupancyFinishSweep('))]
+    helpers=scalar(helpers)
+    helpers=re.sub(r'\b(Vec|U|Real)\s*&',r'device \1&',helpers)
+    helpers=helpers.replace('auto& row=s.occupancyTrial','device auto& row=s.occupancyTrial').replace('const auto& row=s.occupancyTrial','device const auto& row=s.occupancyTrial').replace('auto& accepted=s.occupancyAccepted','device auto& accepted=s.occupancyAccepted')
+    # Correct adjective order after explicit device substitution.
+    helpers=helpers.replace('const device auto&','device const auto&')
+    a=code.index('static void propose(');code=code[:a]+helpers+code[a:]
+    code=code.replace('s.p[i]=s.old[i]+s.direction[i]*s.control->step;}','s.p[i]=s.old[i]+s.direction[i]*s.control->step;occupancyTrialPoint(s,i);}')
+    code=code.replace('c.active=0;c.accepted++;return;','c.active=0;c.accepted++;acceptOccupancyTrials(s);return;')
+    return code
+
 def source():
     code=probe.functions(probe.SOURCE.read_text(),'Soft64')
     start=code.index('struct Vec {')
@@ -138,7 +207,10 @@ using Real=Soft64;
 #define PI Soft64::raw(0x400921fb54442d18ul)
 #define EPS Soft64::raw(0x3cb0000000000000ul)
 '''
-    return pre+code+ordered_contact()+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+r'''
+    return pre+occupancy_shell(code)+ordered_contact().replace("struct Bounds {Vec lo,hi;};","")+kinematic_contact()+skin_contact()+coupled_contact()+attachment_source()+support_source()+rigid_source()+r'''
+kernel void shellOccupancyInit(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancyInit(s,i);}
+kernel void shellOccupancySweep(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){occupancySweep(s,i);}
+kernel void shellOccupancyFinish(constant Scene& s [[buffer(0)]]){occupancyFinishSweep(s);}
 kernel void shellPredict(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.n)predict(s,i);}
 kernel void shellInitialFace(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.f)initialFace(s,i);}
 kernel void shellInitialHinge(constant Scene& s [[buffer(0)]],uint i [[thread_position_in_grid]]){if(i<s.h)initialHinge(s,i);}
@@ -190,7 +262,9 @@ kernel void projectLinksKernel(constant Scene& s [[buffer(0)]],constant LinkArgu
 kernel void floorContactKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)floorContact(s,i,a.support,a.radius,a.muS,a.muK,bool(a.continuous));}
 kernel void finishSupportKernel(constant Scene& s [[buffer(0)]],constant SupportArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)finishSupport(s,i,a.support);}
 kernel void projectBoxesKernel(constant Scene& s [[buffer(0)]],constant BoxArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectBoxes(s,i,a.boxes,a.count,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
-kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);}
+struct RigidArguments {RigidScene shapes;device Real* reactions;device const U* admitted;Real muS,muK;U first;};
+kernel void projectRigidKernel(constant Scene& s [[buffer(0)]],constant RigidArguments& a [[buffer(1)]],uint i [[thread_position_in_grid]]){if(i<s.n)projectRigidNode(s,i,a.shapes,a.reactions,a.muS,a.muK,bool(a.first),a.admitted);}
+kernel void shellLayout(device ulong* out [[buffer(0)]]){out[0]=sizeof(Scene);out[1]=sizeof(Vec);out[2]=sizeof(Material);out[3]=sizeof(Face);out[4]=sizeof(Hinge);out[5]=sizeof(FaceWork);out[6]=sizeof(HingeWork);out[7]=sizeof(Control);out[8]=sizeof(ContactScene);out[9]=sizeof(ContactNode);out[10]=sizeof(Bounds);out[11]=sizeof(ContactStats);out[12]=sizeof(CapsuleScene);out[13]=sizeof(SkinContactScene);out[14]=sizeof(CrossContact);out[15]=sizeof(KinematicStats);out[16]=sizeof(Attachment);out[17]=sizeof(SampleTable);out[18]=sizeof(Support);out[19]=sizeof(RigidBox);out[20]=sizeof(LinkArguments);out[21]=sizeof(SupportArguments);out[22]=sizeof(BoxArguments);out[23]=sizeof(OccupancyGrid);out[24]=sizeof(OccupancyArm);out[25]=sizeof(OccupancyTrial);out[26]=sizeof(RigidFrame);out[27]=sizeof(RigidScene);out[28]=sizeof(RigidArguments);out[29]=sizeof(RigidNode);}
 '''
 
 if __name__=='__main__':

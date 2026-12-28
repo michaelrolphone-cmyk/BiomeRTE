@@ -39,7 +39,7 @@ def run(fixture):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--fixture',choices=['outer','coupled','box'],default='coupled')
+    ap.add_argument('--fixture',choices=['outer','coupled','box','occupancy','rigid'],default='coupled')
     print(json.dumps(run(ap.parse_args().fixture),indent=2))
 
 if __name__=='__main__':main()

@@ -29,6 +29,10 @@ struct Soft64 {
  bool isInf()const{return (bits&~signMask())==expMask();}
  bool finite()const{return (bits&expMask())!=expMask();}
  explicit operator bool()const{return (bits&~signMask())!=0;}
+ explicit operator unsigned int()const{
+   if(sign()||!finite())return 0;auto x=unpack();if(!x.m||x.e<0)return 0;
+   if(x.e>31)return 0xffffffffu;return unsigned(x.m>>(52-x.e));
+ }
 #ifdef __METAL_VERSION__
  explicit operator bool()const device{return (bits&~signMask())!=0;}
 #endif
