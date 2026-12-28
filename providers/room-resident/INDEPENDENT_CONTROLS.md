@@ -25,6 +25,8 @@ The body and handset have separate operation IDs and receipts. A resident input 
 | [Node wardrobe fallback](benchmarks/results/wardrobe-fallback-linux-20261228.json), 24 intervals per mode | Timer callbacks inside computation went from 0 to 51. The 95th percentile service gap fell from 185.96 to 78.92 ms in JavaScript and 83.43 ms when the native backend declined. All three trajectory hashes matched. Total work stayed near 1.94 s. |
 | [Conversation projection](benchmarks/results/turn-projection-linux-20261228.json), SQLite, 2,001 incoming messages, 1,750 linked | 3,007 statements fell to 3. Five-run median fell from 240.396 to 7.336 ms with identical result hashes. |
 
+A [repeat on the combined capture branch](benchmarks/results/room-concurrent-http-integrated-linux-20261228.json) at `5bfca77` returned all nine camera changes during work, median 74.92 ms. Message POST plus readback took 7.54 ms median and simulated handset dispatch through acknowledgment took 414.03 ms. The focused rerun passed 137 JavaScript tests with one enrollment skip and all 22 targeted Python tests.
+
 The concurrent browser runs used a temporary Room service, real authenticated HTTP handlers, a test handset, a synthetic jersey and a separate accepted scene. The phone timing ends at the simulated bridge acknowledgment. It measures neither the Android OS nor an app effect. Chat readback measures persistence and delivery to the thread. Model latency is separate. These figures do not measure enrolled simulation FPS.
 
 ## Reproduction and coverage
@@ -44,10 +46,12 @@ After integration with the capture changes, 405 focused Python checks and four c
 
 ## Activation and verification
 
-At 21:34 UTC the Mac service was unpaused, holding its phone, with a pending fabric grasp. Installed source was a mixture. The server and application matched `a6e296a`, while the brain, resident Nova and observer module matched `b8e1357`. The world and LAN files differed from both. Comparing only the Git branch name would miss that distinction.
+At 21:34 UTC the [Mac service](benchmarks/results/room-installed-mac-20261228.json) was unpaused, holding its phone, with a pending fabric grasp. Installed source was a mixture. The server and application matched `a6e296a`, while the brain, resident Nova and observer module matched `b8e1357`. The world and LAN files differed from both. Comparing only the Git branch name would miss that distinction.
 
 For the retained installation, verify installed files against the delta from `8a65266` to `5440304`, then incorporate the later deadline adjustment on top of the attention changes. When upgrading the older byte-image path, verify the imports for `inference_observations.py`, `execution_observations.py` and `observation_transport.py` together. The local fallback in `inference_observations.eye` continues to read the existing service camera. Merge world and LAN hunks against the actual installation. Preserve any later native, capture and attention changes, including the installed renderer progress journal. Do not overlay the whole-host tree onto the durable wardrobe deployment. The integration owner should take a single checkpointed boundary, verify the same action, accepted elapsed time, quilt sequence, body and wardrobe marker, handset ownership and goal revision, and retain pending delivery records. A warm browser scene and new material acceptance require separate observations.
 
 On the Mac, `python3 benchmarks/room_concurrent_live.py` uses the local owner credential, an independent viewer and a read-only database connection. It discards transcript and screen bodies. Match the returned camera pose, inspect accepted timestamps and check for a still-pending physical operation across the run. HTTP 200 alone cannot prove new motion, actual Android input or a resident reply.
+
+An optional `python3 benchmarks/room_pending_receipts.py` report aggregates only records since the current action started. It counts explicit message links, logged model calls and observed Android receipts among the latest 3,000 experience events. An empty count may mean evidence has aged out of a retained window.
 
 For a separate inference probe, pipe `PYTHONPATH=.:tests python3 benchmarks/room_concurrent_question.py` into `python3 benchmarks/run_cognition_probes.py` on the existing inference host. It builds the production prompt with a temporary unresolved grasp and a generic duration comparison. It only queries the already loaded model and never applies the proposal to the saved resident.

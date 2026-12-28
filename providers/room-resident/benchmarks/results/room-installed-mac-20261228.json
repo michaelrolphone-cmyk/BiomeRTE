@@ -1,0 +1,54 @@
+{
+  "observedAt": "2026-12-28T21:34:39Z",
+  "scope": "Read-only installed source and persisted state inspection, before any independent-control activation. This is not an end-to-end timing measurement.",
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "inspectionSeconds": 1.397,
+  "paused": false,
+  "phoneHeld": true,
+  "activity": "grasp_fabric",
+  "androidInputPending": false,
+  "executionPending": false,
+  "wardrobe": "Custom~Ivory~CloudSweaterShorts",
+  "roomClock": 538624.8035569191,
+  "stateTime": 1798493635.236168,
+  "logAgeSeconds": {
+    "resident": 5,
+    "residentErr": 87664
+  },
+  "installedSHA256Prefix": {
+    "server.py": "73a641bbae94",
+    "world.py": "29d8740eea25",
+    "brain.py": "1a50995496b4",
+    "resident_phone.py": "e24454c67554",
+    "resident_nova.py": "4765db088c5d",
+    "resident_prompt.py": "e3fa07f1676b",
+    "resident_turns.py": "3dbc5aff222a",
+    "web/wardrobe_textiles.js": "841e7e83f410",
+    "web/ivory-cloud.js": "14c9178d0899",
+    "web/garments.js": "3c9b601c07da",
+    "web/app.js": "b58f4e914c84",
+    "web/observer_scene.js": "f06e83ff523f",
+    "lan.py": "e1273b5262ce"
+  },
+  "matches": {
+    "a6e296a": [
+      "server.py",
+      "web/app.js",
+      "web/ivory-cloud.js",
+      "web/garments.js"
+    ],
+    "b8e1357": [
+      "brain.py",
+      "resident_nova.py",
+      "web/observer_scene.js"
+    ],
+    "a0c6f5d": [
+      "web/wardrobe_textiles.js"
+    ]
+  },
+  "unmatchedInComparedSources": [
+    "world.py",
+    "lan.py"
+  ]
+}
