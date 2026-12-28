@@ -45,6 +45,27 @@ def elapsed(a,now):
     return max(0.,min(a['duration'],now-a['start']))
 
 
+def numerical_owner_mismatches(current,owner,activity,*,elapsed_required):
+    """A sampled trajectory time is not an immutable operation identifier.
+    Preserve exact owner identity and the physical capture monotone bounds.
+    """
+    keys=("roomRevision","physicalEpoch","actionId")
+    mismatches=[k for k in keys if current.get(k)!=owner.get(k)]
+    if not elapsed_required:return mismatches
+    requested=owner.get("physicalElapsed");now=current.get("physicalElapsed")
+    if requested is None and now is None:return mismatches
+    if not isinstance(activity,dict) or activity.get("id")!=owner.get("actionId") or not activity.get("physicalOrigin"):
+        return [*mismatches,"physicalElapsed"]
+    last=(activity.get("physicalFrame") or {}).get("elapsed",0.)
+    duration=activity.get("duration")
+    if not all(type(v) in (int,float) and math.isfinite(v) for v in (requested,now,last,duration)):
+        return [*mismatches,"physicalElapsed"]
+    # Same numerical tolerance as capture()'s physical frame boundary.
+    if not (0<=requested<=duration+1e-6 and requested<=now+1e-6 and requested+1e-6>=last):
+        mismatches.append("physicalElapsed")
+    return mismatches
+
+
 def capture(s,a,packet,*,record=None):
     """Accept solved geometry only for this operation and monotone clock.
 

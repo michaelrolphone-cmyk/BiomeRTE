@@ -1171,9 +1171,10 @@ class Handler(BaseHTTPRequestHandler):
                 owner=q.get('owner') or {}
                 with w.lock:
                     current=w.snapshot(time.time())
-                    keys=('roomRevision','physicalEpoch','actionId')
-                    if q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish') and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
-                    mismatches=[k for k in keys if current.get(k)!=owner.get(k)]
+                    from physical_state import numerical_owner_mismatches
+                    physical=q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish')
+                    activity=getattr(w,'s',{}).get('activity')
+                    mismatches=numerical_owner_mismatches(current,owner,activity,elapsed_required=physical)
                     if mismatches and q.get("kind","").startswith("local-physical-"):q["_ownerMismatch"]=mismatches
                     return not mismatches
             if p=='/api/textile-local-physical':

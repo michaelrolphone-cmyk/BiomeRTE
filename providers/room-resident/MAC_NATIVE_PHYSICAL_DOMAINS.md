@@ -54,3 +54,19 @@ altered the other exact parent state, correctly requiring fresh context
 (accepted-parent-state diagnostic); rejected cross-clock did not alter
 room parent and next room interval was actually warm. These neutral
 cut fragments are not a live enrolled full-scene cadence claim.
+
+## Sampled physical action authority
+The original server compared physicalElapsed from the renderer to a fresh
+world snapshot using exact equality. That snapshot is clamp(now−start),
+so wall time itself invalidated an otherwise identical native operation.
+Use the existing physical capture semantics instead: same exact revision,
+epoch and action, active motion origin, finite elapsed within admitted
+duration and no later than sampled wall time or earlier than last accepted
+physical frame. Existing 1e−6 capture tolerance, no new window.
+Real local Server HTTP test with advancing action time accepted exact
+portable proposal/finish at sampled elapsed0.1 while world advanced
+1.419→2.563 s, preserved actual rejection/rollback/replay, geometry,
+velocity and history bitwise equal. Stale/future elapsed, wrong owner,
+and superseding accepted boundary rejected using actual HTTP route.
+This does not establish that a prior idle garment rejection was caused
+by elapsed, since idle does not carry such a field.
