@@ -25,6 +25,110 @@ def init(db):
         PRIMARY KEY(request,frame))""")
 
 
+def init_retained(db):
+    db.execute("CREATE TABLE IF NOT EXISTS owner_capture_sources(id TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS owner_capture_source_refs(request TEXT PRIMARY KEY, source TEXT NOT NULL)")
+
+
+def retained(db, key):
+    if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key):return None
+    row=db.execute('SELECT receipt FROM owner_capture_sources WHERE id=?',(key,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def prune_retained(world,data,keep):
+    # Keep the current accepted source, actual delivered/acknowledged
+    # viewer sources, and every durable click reference. No timer or
+    # fixed source-count limit may delete a requested exposure.
+    with world.lock,world.db:
+        rows=world.db.execute("""SELECT id,receipt FROM owner_capture_sources
+            WHERE id NOT IN (SELECT source FROM owner_capture_source_refs)""").fetchall()
+        for row in rows:
+            if row[0] in keep:continue
+            receipt=json.loads(row[1])
+            world.db.execute('DELETE FROM owner_capture_sources WHERE id=?',(row[0],))
+            _path(data,receipt['digest']).unlink(missing_ok=True)
+
+
+def _overlay(data,digest):
+    return _path(data,digest).with_suffix('.view.json')
+
+
+def _source_body(data,ref):
+    raw=_decode(_path(data,ref['digest']).read_bytes())
+    if hashlib.sha256(raw).hexdigest()!=ref['digest'] or len(raw)!=ref['bytes']:
+        raise ValueError('Changed retained accepted source')
+    return json.loads(raw)
+
+
+def _bound_document(data,binding):
+    doc=_source_body(data,binding['source'])
+    doc['requestId']=binding['requestId']
+    doc['camera']=binding['camera']
+    doc['state']['lens']=binding['camera']['lens']
+    return json.dumps(doc,allow_nan=False,separators=(',',':')).encode()
+
+
+def save_retained(world,data,compressed):
+    # Trusted renderer only. One immutable physical source may serve any
+    # number of independent owner shutters. Neither current state nor a
+    # later owner request is used to recreate its geometry.
+    raw=_decode(compressed);doc=json.loads(raw)
+    try:key,camera,state=_validate(doc)
+    except (TypeError,KeyError,AttributeError) as exc:raise ValueError('Incomplete retained accepted scene') from exc
+    bases=doc.get('cameraBases')
+    if doc['frame']!=0 or not isinstance(bases,dict) or not all(k in bases for k in ('eyes','phone','follow','room','eyePosition')):
+        raise ValueError('Missing accepted camera bases')
+    digest=hashlib.sha256(raw).hexdigest()
+    rec=dict(id=key,digest=digest,bytes=len(raw),clock=state['clock'],capturedAt=doc['capturedAt'],
+             portraitDigest=state.get('portraitDigest'),roomRevision=state['roomRevision'],cameraBases=bases,
+             quiltSeq=(state.get('quiltSurface') or {}).get('seq'),shopSeq=(state.get('textiles') or {}).get('seq'))
+    encoded=json.dumps(rec,allow_nan=False,separators=(',',':'))
+    path=_path(data,digest);path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(compressed);f.flush();os.fsync(f.fileno())
+        with world.lock,world.db:
+            init_retained(world.db)
+            old=retained(world.db,key)
+            if old and old!=rec:raise ValueError('Cannot replace an accepted source')
+            if not old and state['roomRevision']!=world.s['roomRevision']:
+                raise ValueError('Expired retained source revision')
+            os.replace(tmp,path)
+            world.db.execute('INSERT OR IGNORE INTO owner_capture_sources VALUES(?,?)',(key,encoded))
+    finally:Path(tmp).unlink(missing_ok=True)
+    return rec
+
+
+def bind_retained(world,data,request,source):
+    # The click already durably owns source ID and camera. Materialize a
+    # small content-addressed envelope rather than duplicate its large
+    # immutable physical packet. Retry produces the same digest.
+    camera={k:request['view'][k] for k in ('matrix','fov','near','far','focus')}
+    camera['lens']=request['lens']
+    binding=dict(source=source,requestId=request['id'],camera=camera)
+    raw=_bound_document(data,binding);doc=json.loads(raw)
+    key,camera,state=_validate(doc)
+    digest=hashlib.sha256(raw).hexdigest()
+    receipt=dict(frame=0,clock=state['clock'],capturedAt=source['capturedAt'],digest=digest,
+                 bytes=len(raw),packedBytes=_path(data,source['digest']).stat().st_size,camera=camera,
+                 portraitDigest=source['portraitDigest'],roomRevision=source['roomRevision'])
+    serialized=json.dumps(receipt,allow_nan=False,separators=(',',':'))
+    path=_overlay(data,digest);fd,tmp=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as f:json.dump(binding,f,allow_nan=False,separators=(',',':'));f.flush();os.fsync(f.fileno())
+        with world.lock,world.db:
+            row=world.db.execute('SELECT request,status FROM owner_view_captures WHERE id=?',(key,)).fetchone()
+            if not row or row['status']!='queued' or json.loads(row['request'])!=request:
+                raise ValueError('Retained owner capture changed')
+            old=world.db.execute('SELECT receipt FROM capture_boundaries WHERE request=? AND frame=0',(key,)).fetchone()
+            if old and old[0]!=serialized:raise ValueError('Cannot replace an accepted exposure')
+            os.replace(tmp,path)
+            world.db.execute('INSERT OR IGNORE INTO capture_boundaries VALUES(?,?,?)',(key,0,serialized))
+    finally:Path(tmp).unlink(missing_ok=True)
+    return receipt
+
+
 def _path(data, digest):
     if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
         raise ValueError('Invalid accepted scene digest')
@@ -43,7 +147,8 @@ def _decode(blob):
 
 
 def read_snapshot(data, digest):
-    raw = _decode(_path(data, digest).read_bytes())
+    path=_path(data,digest)
+    raw=_decode(path.read_bytes()) if path.is_file() else _bound_document(data,json.loads(_overlay(data,digest).read_text()))
     if hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('Changed accepted scene')
     return raw
@@ -174,9 +279,12 @@ def discard(db, data, key):
     # The request UUID is inside the hashed payload. A different request
     # cannot own this file, even if it used the same immutable rig.
     for (receipt,) in db.execute('SELECT receipt FROM capture_boundaries WHERE request=?', (key,)):
-        _path(data,json.loads(receipt)['digest']).unlink(missing_ok=True)
+        digest=json.loads(receipt)['digest']
+        _path(data,digest).unlink(missing_ok=True)
+        _overlay(data,digest).unlink(missing_ok=True)
     db.execute('DELETE FROM capture_uploads WHERE request=?', (key,))
     db.execute('DELETE FROM capture_boundaries WHERE request=?', (key,))
+    init_retained(db);db.execute('DELETE FROM owner_capture_source_refs WHERE request=?',(key,))
 
 
 def _marker(doc):

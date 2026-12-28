@@ -555,8 +555,17 @@ def worker(world,data,stop,busy=None):
         if stop.is_set():return
         with world.lock,world.db:
             world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
+        import view_capture
+        view_capture.reconcile_unbound(world,data)
         render_stop=RenderStop(stop,defer)
         while not stop.is_set():
+            # A raw owner still is an independent frozen-source preparation,
+            # not a live physical action or ray/inference job. It must not
+            # wait on the viewer holding the current simulation open.
+            with world.lock:owner_capture=view_capture.pending_source(world.db)
+            if owner_capture:
+                view_capture.prepare_source(world,data,owner_capture,stop)
+                continue
             import auto_media_pipeline
             handoff=auto_media_pipeline.coordinate(world,data,manual_pause=explicit_render_pause(data))
             if defer():
