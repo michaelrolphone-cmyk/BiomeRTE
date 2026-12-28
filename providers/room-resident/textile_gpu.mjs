@@ -464,20 +464,20 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);stats.fallbacks++;return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
- function solveOuter(m,links,dt,passes,gravity,layered,boxes,capsules,skin,depth,maxDepth,prefer,initialEnergy){
+ function solveOuter(m,links,dt,passes,gravity,layered,boxes,capsules,skin,depth,maxDepth,prefer,initialEnergy,fine=null,track=false){
    const s=constraints(m),reason=unsupportedReason([s],links,dt);
    if(reason)return null;
    const start=performance.now();
    try{
      if(!alignSingle(m,s,dt,start))return null;
-     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,boxes,capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
-     if(active.outerRejected?.signature===signature&&active.outerRejected.revision===skin?.revision&&matchesPending(active.outerRejected.state)){
+     const signature=JSON.stringify([dt,passes,gravity,layered,depth,maxDepth,prefer,track,boxes,capsules,links.map(({a,b,h,source})=>[a.f,a.w,a.samples,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
+     if(!fine&&active.outerRejected?.signature===signature&&active.outerRejected.revision===skin?.revision&&matchesPending(active.outerRejected.state)){
        stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
      }
      const revision=skin?.revision;
-     skin=prepareSkin(skin,active);prepareFine(null,active,0);
+     skin=prepareSkin(skin,active);const hasFine=prepareFine(fine,active,0);if(fine&&!hasFine)return null;
      send(command(286,{n:depth,f:maxDepth,h:+prefer,materials:+!!(skin&&skin.body.p.some((v,i)=>!v.equals(skin.body.prev[i]))),dt,previousDt:initialEnergy}));
-     send(intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin));
+     send(intervalCommand(m,links,dt,passes,gravity,layered,boxes,capsules,skin,null,track));
      const driven=links.flatMap((link,i)=>link.source?[{i,source:link.source}]:[]);
      const targets=Buffer.alloc(4+56*driven.length);targets.writeUInt32LE(driven.length);
      for(const [j,{i,source}] of driven.entries()){
@@ -486,7 +486,7 @@ export async function variationalDevice(env=process.env){
      }
      send(targets);
      const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
-     if(word(0)!==0x32534654||word(1)>3)throw Error('Native outer receipt identity');
+     if(word(0)!==0x32534654||word(1)>4)throw Error('Native outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native outer report');
@@ -495,15 +495,16 @@ export async function variationalDevice(env=process.env){
      if(word(1)!==1){
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;stats.linkCount+=report.trials*links.length;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
+       if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;
        if((word(1)===0&&report.trials)||word(1)===3)active.outerRejected={signature,revision,state:active.last};
        return null;
      }
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native outer receipts');
      const finalDt=receive(8).readDoubleLE(0);if(!(finalDt>0&&finalDt<=dt))throw Error('Invalid final native substep');
-     pending=readArticle(m,links,finalDt,passes*4,boxes,capsules,skin,false,false,false);stats.linkCount+=(report.trials-1)*links.length;
+     pending=readArticle(m,links,finalDt,passes*4,boxes,capsules,skin,false,track,hasFine);stats.linkCount+=(report.trials-1)*links.length;
      const groups=[...new Set(capsules.map(c=>c.id))];
-     let priorNodes={},priorContacts={},force=0,to=0;
+     let priorNodes={},priorContacts={},force=0,to=0;const intervals=[];
      for(let j=0;j<report.substeps;j++){
        const header=receive(28),from=header.readDoubleLE(0),end=header.readDoubleLE(8),currentForce=header.readDoubleLE(16),count=header.readUInt32LE(24);
        if(from!==to||!(end>from&&end<=1)||!Number.isFinite(currentForce)||currentForce<0||
@@ -517,11 +518,11 @@ export async function variationalDevice(env=process.env){
        }
        Object.assign(contacts,priorContacts);
        for(const id of Object.keys(priorNodes)){const set=nodes[id]??=new Set();for(const i of priorNodes[id])set.add(i);}
-       priorNodes=nodes;priorContacts=contacts;force=(force*from+currentForce*(end-from))/end;to=end;
+       priorNodes=nodes;priorContacts=contacts;force=(force*from+currentForce*(end-from))/end;to=end;intervals.push({from,to:end,seconds:(end-from)*dt});
      }
      if(to!==1)throw Error('Incomplete accepted native outer time');
      stats.nativeOuterProposals=(stats.nativeOuterProposals??0)+1;
-     return {candidate:pending,report,contacts:priorContacts,nodes:priorNodes,force,finalDt};
+     return {candidate:pending,report,contacts:priorContacts,nodes:priorNodes,force,finalDt,intervals};
    }catch(e){disable(e);return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }
@@ -567,21 +568,21 @@ export async function variationalDevice(env=process.env){
      }
    return {articles,lambdas,dt};
  }
- function solveCoupledOuter(meshes,links,dt,passes,gravity,colliders,skins,depth,maxDepth,prefer,initialEnergy){
+ function solveCoupledOuter(meshes,links,dt,passes,gravity,colliders,skins,depth,maxDepth,prefer,initialEnergy,fines=[],track=false){
    const shells=meshes.map(constraints),reason=unsupportedReason(shells,links,dt);
    if(reason)return null;
    const start=performance.now(),count=meshes.length;
    try{
      if(!alignCoupled(meshes,shells,dt,start))return null;
-     const signature=JSON.stringify([dt,passes,gravity,depth,maxDepth,prefer,colliders,links.map(({a,b,h,source})=>[a.m.id,a.f,a.w,a.samples,b?.m?.id,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
+     const signature=JSON.stringify([dt,passes,gravity,depth,maxDepth,prefer,track,colliders,links.map(({a,b,h,source})=>[a.m.id,a.f,a.w,a.samples,b?.m?.id,b?.f,b?.w,b?.samples,h.goal?.toArray(),h.slack,h.stiffnessNPerM,h.capacityN,source?.origin?.toArray(),source?.goal?.toArray()])]);
      const revisions=skins.map(s=>s?.revision);
-     if(active.outerRejected?.signature===signature&&revisions.every((rev,i)=>rev===active.outerRejected.revisions?.[i])&&matchesPending(active.outerRejected.state)){
+     if(!fines.some(Boolean)&&active.outerRejected?.signature===signature&&revisions.every((rev,i)=>rev===active.outerRejected.revisions?.[i])&&matchesPending(active.outerRejected.state)){
        stats.nativeOuterReusedRejections=(stats.nativeOuterReusedRejections??0)+1;return null;
      }
      skins=skins.map((skin,i)=>prepareSkin(skin,active.pieces[i]));
-     meshes.forEach((_,i)=>prepareFine(null,active.pieces[i],i));
+     const hasFine=meshes.map((_,i)=>prepareFine(fines[i],active.pieces[i],i));if(fines.some((f,i)=>f&&!hasFine[i]))return null;
      send(command(287,{n:depth,f:maxDepth,h:+prefer,dt,previousDt:initialEnergy}));
-     send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,false));
+     send(coupledInterval(meshes,links,dt,passes,gravity,colliders,skins,track));
      const driven=links.flatMap((link,i)=>link.source?[{i,source:link.source}]:[]);
      const targets=Buffer.alloc(4+56*driven.length);targets.writeUInt32LE(driven.length);
      for(const [j,{i,source}] of driven.entries()){
@@ -595,7 +596,7 @@ export async function variationalDevice(env=process.env){
        ids.forEach((j,k)=>rows.writeUInt32LE(j,8+4*k));send(rows);
      }
      const summary=receive(88),word=i=>summary.readUInt32LE(i*4),value=i=>summary.readDoubleLE(32+8*i);
-     if(word(0)!==0x32534654||word(1)>3)throw Error('Native coupled outer receipt identity');
+     if(word(0)!==0x32534654||word(1)>4)throw Error('Native coupled outer receipt identity');
      const report={substeps:word(2),retries:word(3),iterationRetries:word(4),maxAcceptedSweeps:word(5),trials:word(6),sweeps:word(7),
        end:value(0),netWorkResidualJ:value(1),workToleranceJ:value(2),kernelMs:value(3),checked:true,unresolvedJ:0,workBoundJ:value(4),handleWorkJ:value(6),capsuleWorkJ:value(5)};
      if(![report.end,report.netWorkResidualJ,report.workToleranceJ,report.kernelMs,report.workBoundJ,report.capsuleWorkJ,report.handleWorkJ].every(Number.isFinite))throw Error('Nonfinite native coupled outer report');
@@ -605,14 +606,15 @@ export async function variationalDevice(env=process.env){
      if(word(1)!==1){
        active.last=currentState();stats.nativeOuterRejected=(stats.nativeOuterRejected??0)+1;
        if(word(1)===3)stats.nativeOuterOrderingFallbacks=(stats.nativeOuterOrderingFallbacks??0)+1;
+       if(word(1)===4)stats.nativeOuterFineFallbacks=(stats.nativeOuterFineFallbacks??0)+1;
        if((word(1)===0&&report.trials)||word(1)===3)active.outerRejected={signature,revisions,state:active.last};
        return null;
      }
      active.outerRejected=null;
      if(!report.substeps)throw Error('Incomplete accepted native coupled outer receipts');
      const finalDt=receive(8).readDoubleLE(0);if(!(finalDt>0&&finalDt<=dt))throw Error('Invalid coupled final native substep');
-     pending=readCoupled(meshes,links,finalDt,passes*4,colliders,skins,false,meshes.map(()=>false),false);
-     const observations=meshes.map(()=>({nodes:{},contacts:{},force:0,to:0}));
+     pending=readCoupled(meshes,links,finalDt,passes*4,colliders,skins,track,hasFine,false);
+     const observations=meshes.map(()=>({nodes:{},contacts:{},force:0,to:0}));const intervals=[];
      for(let j=0;j<report.substeps;j++)for(const [i,m] of meshes.entries()){
        const prior=observations[i],{boxes,capsules}=colliders[i],groups=[...new Set(capsules.map(c=>c.id))],skin=skins[i];
        const header=receive(28),from=header.readDoubleLE(0),end=header.readDoubleLE(8),force=header.readDoubleLE(16),hits=header.readUInt32LE(24);
@@ -627,10 +629,11 @@ export async function variationalDevice(env=process.env){
        Object.assign(contacts,prior.contacts);
        for(const id of Object.keys(prior.nodes)){const set=nodes[id]??=new Set();for(const k of prior.nodes[id])set.add(k);}
        observations[i]={nodes,contacts,force:(prior.force*from+force*(end-from))/end,to:end};
+       if(i===0)intervals.push({from,to:end,seconds:(end-from)*dt});
      }
      if(observations.some(r=>r.to!==1))throw Error('Incomplete accepted native coupled outer time');
      stats.nativeOuterProposals=(stats.nativeOuterProposals??0)+1;stats.coupledOuterProposals=(stats.coupledOuterProposals??0)+1;
-     return {candidate:pending,report,observations,finalDt};
+     return {candidate:pending,report,observations,finalDt,intervals};
    }catch(e){disable(e);return null;}
    finally{stats.boundaryMs+=performance.now()-start;}
  }

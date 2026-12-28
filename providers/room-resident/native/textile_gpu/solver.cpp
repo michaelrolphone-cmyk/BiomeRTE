@@ -558,11 +558,16 @@ HD static void expandAdmission(Bounds* box,const Attachment* links,U n,const U* 
  for(U i=0;i<n;i++){const auto& link=links[ids?ids[i]:i];if(!link.second)*box=joinBounds(*box,pointEnvelope(link.goal));}
  box->lo+=Vec{-.10,-.10,-.10};box->hi+=Vec{.10,.10,.10};
 }
+HD static void accumulateOuterEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){
+ *out=joinBounds(*out,*step);
+ for(U i=0;i<n;i++){const auto& link=links[ids?ids[i]:i];if(!link.second)*out=joinBounds(*out,pointEnvelope(link.goal));}
+}
 HD static bool continuousFloor(const Vec* p,const Vec* prev,U n,double r){
  for(U i=0;i<n;i++)if(fabs(p[i].y-r)>EPS||fabs(prev[i].y-r)>EPS)return false;return true;
 }
 #ifdef __CUDACC__
 __global__ void kExpandAdmission(Bounds* box,const Attachment* links,U n,const U* ids){expandAdmission(box,links,n,ids);}
+__global__ void kOuterEnvelope(Bounds* out,const Bounds* step,const Attachment* links,U n,const U* ids){accumulateOuterEnvelope(out,step,links,n,ids);}
 __global__ void kMaskBoxes(const RigidBox* boxes,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,{boxes[i].lo,boxes[i].hi});}
 __global__ void kMaskCapsules(const CapsuleInput* caps,U n,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)mask[i]=overlap(*b,caps[i].bounds);}
 __global__ void kMaskRigids(RigidScene s,const Bounds* b,U* mask){U i=blockIdx.x*blockDim.x+threadIdx.x;if(i<s.count)mask[i]=overlap(*b,s.nodes[s.roots[i]].bounds);}
@@ -703,7 +708,7 @@ struct Worker {
  Buffer<ContactPair> contactPairs;Buffer<ContactStats> contactRows;Buffer<ContactPlan> contactPlan;
  Buffer<RigidBox> boxes;Buffer<double> reactions;
  Buffer<RigidNode> rigidNodes;Buffer<U> rigidRoots;Buffer<RigidPlane> rigidPlanes;Buffer<SurfaceCell> rigidCells;bool rigidProtocol=false;
- Buffer<Bounds> sweptEnvelope,admissionEnvelope;bool trackEnvelope=false,outerAdmission=false;
+ Buffer<Bounds> sweptEnvelope,admissionEnvelope,outerEnvelope;bool trackEnvelope=false,outerAdmission=false;
  Buffer<U> admittedBoxes,admittedCapsules,admittedRigids,floorProof,outerAdmissionIndices;
  const Attachment* sharedAdmissionLinks=nullptr;
  FineHistory fine;
@@ -1210,6 +1215,22 @@ Buffer<KinematicStats> skinStats;
    for(U i=0;i<rigid.count;i++)admittedRigids.data[i]=overlap(b,rigid.nodes[rigid.roots[i]].bounds);
 #endif
  }
+ void beginOuterEnvelope(){
+   if(!trackEnvelope)return;
+   if(!outerEnvelope.n)outerEnvelope.allocate(1);
+   Bounds empty=emptyBounds();outerEnvelope.upload(&empty);
+ }
+ void keepOuterEnvelope(){
+   if(!trackEnvelope)return;
+   const Attachment* rows=sharedAdmissionLinks?sharedAdmissionLinks:links.data;
+   U n=U(sharedAdmissionLinks?outerAdmissionIndices.n:links.n);const U* ids=sharedAdmissionLinks?outerAdmissionIndices.data:nullptr;
+#ifdef __CUDACC__
+   kOuterEnvelope<<<1,1,0,stream>>>(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);
+#else
+   accumulateOuterEnvelope(outerEnvelope.data,sweptEnvelope.data,rows,n,ids);
+#endif
+ }
+ void publishOuterEnvelope(){if(trackEnvelope)sweptEnvelope.copy(outerEnvelope);}
  void observeEnvelope(Scene s,bool initial=false){
    if(!trackEnvelope)return;
 #ifdef __CUDACC__
@@ -1316,7 +1337,7 @@ Buffer<KinematicStats> skinStats;
  // The original outer integrator owns level checkpoints. Keep the
  // corresponding exact numerical states device-resident at those real
  // boundaries; a rewind does not upload an unchanged chart or endpoint.
- struct OuterCheckpoint {Buffer<Vec> p,prev;Buffer<double> q;double dt=0;};
+ struct OuterCheckpoint {Buffer<Vec> p,prev;Buffer<double> q,fine;double dt=0;};
  std::unordered_map<U,std::unique_ptr<OuterCheckpoint>> outer;
  bool saveOuter(U token){
    require(ready&&!pending&&token,"Invalid outer checkpoint identity");
@@ -1329,11 +1350,17 @@ Buffer<KinematicStats> skinStats;
        it=outer.emplace(token,std::move(row)).first;
      }catch(const std::exception&){return false;}
    }
-   auto& row=*it->second;row.p.copy(acceptedP);row.prev.copy(acceptedPrev);row.q.copy(acceptedQ);row.dt=prior;return true;
+   auto& row=*it->second;
+   if(fine.outerActive&&row.fine.n!=fine.outerAccepted.n){
+     if(fine.outerAccepted.n>(budget-usedBytes)/sizeof(double))return false;
+     try{row.fine.allocate(fine.outerAccepted.n);}catch(const std::exception&){return false;}
+   }
+   row.p.copy(acceptedP);row.prev.copy(acceptedPrev);row.q.copy(acceptedQ);row.dt=prior;
+   if(fine.outerActive)row.fine.copy(fine.outerAccepted);return true;
  }
  void restoreOuter(U token){
    require(ready&&!pending&&outer.count(token),"Missing exact device outer checkpoint");
-   auto& row=*outer.at(token);acceptedP.copy(row.p);acceptedPrev.copy(row.prev);acceptedQ.copy(row.q);prior=row.dt;
+   auto& row=*outer.at(token);acceptedP.copy(row.p);acceptedPrev.copy(row.prev);acceptedQ.copy(row.q);prior=row.dt;if(fine.outerActive)fine.outerAccepted.copy(row.fine);
  }
  // Rewind only the actual numerical state. The immutable rest
  // topology, device allocations and BVH order remain resident.

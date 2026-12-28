@@ -848,7 +848,7 @@ function* closeEndpoint(shell,shapes,dt,shouldYield){
 // Optional accepted material endpoint receipts; unchanged integration.
 export const acceptedMaterialSubsteps=Symbol("acceptedMaterialSubsteps");
 export const acceptedFineHistory=Symbol("acceptedFineHistory");
-function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,captureMaterialSubsteps,deviceFineHistory},track,restart=false){
+function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adaptive=true,preferIterations=false,profile,trace,shouldYield,physicalContact,physicalContactEachSweep=false,reconstruct=false,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory=false},track,restart=false){
  const shells=meshes.map(constraints),layered=meshes.length>1||seams.length||meshes.some(m=>m.revision>0);
  const checkWork=adaptive;
  // Exhaust the usual subdivision budget before paying for four
@@ -889,6 +889,28 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
  const report={substeps:0,iterationRetries:0,retries:0,maxAcceptedSweeps:0,unresolvedJ:0,checked:!!checkWork,workBoundJ:0,handleWorkJ:0,capsuleWorkJ:0};
  const captured=meshes.filter(m=>captureMaterialSubsteps?.has(m.id)),history=[];
  if(captured.length)report[acceptedMaterialSubsteps]=history;
+ const compactFines=compactDeviceFineHistory&&captured.length?meshes.map(m=>{
+   if(!captured.includes(m))return null;
+   const source=deviceFineHistory?.get(m.id),d=typeof source==='function'?source():source;
+   return d?.initial?{...d,base:0,keep:[]}:null;
+ }):[];
+ const nativeFineEligible=!captured.length||compactFines.length&&captured.every(m=>compactFines[meshes.indexOf(m)]);
+ function retainOuterEnvelope(candidate){
+   if(!track)return;
+   for(const [i,m] of meshes.entries()){
+     const b=(candidate.candidate.articles?.[i]??candidate.candidate).sweptBounds;
+     if(!b)throw Error('Missing native outer component sweep envelope');
+     track.get(m).expandByPoint(V(...b.slice(0,3))).expandByPoint(V(...b.slice(3)));
+   }
+ }
+ function retainCompactHistory(candidate){
+   if(!captured.length)return true;
+   const rows=meshes.map((m,i)=>({m,token:(candidate.candidate.articles?.[i]??candidate.candidate).fineToken}));
+   if(captured.some(m=>!rows.find(r=>r.m===m)?.token))return false;
+   for(const interval of candidate.intervals)history.push({...interval,rows:rows.filter(r=>captured.includes(r.m)).map(r=>({id:r.m.id,p:null,fineToken:r.token}))});
+   return true;
+ }
+
  // Reuse the previous accepted temporal resolution as a starting guess.
  // Test coarser intervals periodically and refine immediately on failure.
  const initial=checkWork&&!restart?shells.reduce((level,s)=>Math.max(level,s.m.refinement??0),0):0;
@@ -1039,47 +1061,47 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    energy=best.end;return true;
  }
  // The native worker now owns the complete adaptive work tree for
- // a single article with declarative contacts and driven handles.
- // No tentative geometry crosses the worker boundary. Dense reconstruction
- // and independent component tracing retain the
- // original per-trial path until their native outer custody is qualified.
+ // standalone or coupled articles with declarative contacts and driven handles.
+ // The compact fine-history consumer and swept component bounds retain
+ // accepted time and actual device state. Explicit intermediate geometry
+ // observers and unsupported reconstruction keep the original path.
  let nativeOuter=false;
- if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!track&&!reconstruct&&!captured.length&&!meshes[0].requireClearance){
+ if(variationalDevice?.solveOuter&&checkWork&&meshes.length===1&&!reconstruct&&nativeFineEligible&&!meshes[0].requireClearance){
    const m=meshes[0],skin=physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null;
    const colliders=intervalBoxes(m,shapes,elastic,dt,gravity,true);
    const supported=(!physicalContact||skin)&&
      colliders&&!colliders.unsupported;
    if(supported){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
-     const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy);
+     const candidate=variationalDevice.solveOuter(m,elastic,dt,passes,gravity,layered,colliders.boxes,colliders.capsules,skin,depth,maxDepth,preferIterations,initialEnergy,compactFines[0]??null,!!track);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
      if(candidate){
        for(const link of driven)link.h.goal.copy(link.source.goal);
        applyDeviceInterval(m,elastic,candidate.finalDt,candidate.candidate);
        const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
-       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance){
+       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance&&retainCompactHistory(candidate)){
          m.contacts=candidate.contacts;if(m.contactNodes)m.contactNodes=candidate.nodes;
-         m.contactEstimate.forceN=candidate.force;energy=actual;nativeOuter=true;
+         m.contactEstimate.forceN=candidate.force;retainOuterEnvelope(candidate);energy=actual;nativeOuter=true;
          for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
          Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
        }else{restore(shells[0],'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
      }
    }
  }
- if(variationalDevice?.solveCoupledOuter&&checkWork&&meshes.length>1&&!track&&!reconstruct&&!captured.length&&!meshes.some(m=>m.requireClearance)){
+ if(variationalDevice?.solveCoupledOuter&&checkWork&&meshes.length>1&&!reconstruct&&nativeFineEligible&&!meshes.some(m=>m.requireClearance)){
    const skins=meshes.map(m=>physicalContact?deviceSurfaceFor(physicalContact,0,1,m,physicalContactEachSweep):null);
    const colliders=meshes.map(m=>intervalBoxes(m,shapes,elastic,dt,gravity,true));
    if((!physicalContact||skins.every(Boolean))&&colliders.every(c=>c&&!c.unsupported)){
      const start=profile&&performance.now(),trials=variationalDevice.stats.attempts,sweeps=variationalDevice.stats.nativeOuterSweeps??0;
-     const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy);
+     const candidate=variationalDevice.solveCoupledOuter(meshes,elastic,dt,passes,gravity,colliders,skins,depth,maxDepth,preferIterations,initialEnergy,compactFines,!!track);
      if(profile){profile.deviceTrialMs+=performance.now()-start;profile.trials+=variationalDevice.stats.attempts-trials;profile.sweeps+=(variationalDevice.stats.nativeOuterSweeps??0)-sweeps;}
      if(candidate){
        for(const link of driven)link.h.goal.copy(link.source.goal);
        applyCoupledInterval(meshes,elastic,candidate.finalDt,candidate.candidate);
        const actual=total(),gain=actual-initialEnergy-candidate.report.workBoundJ,tolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*(Math.abs(initialEnergy)+Math.abs(actual)+Math.abs(candidate.report.workBoundJ)));
-       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance){
+       if(Number.isFinite(actual)&&gain<=tolerance&&Math.abs(actual-candidate.report.end)<=tolerance&&retainCompactHistory(candidate)){
          for(const [i,m] of meshes.entries()){const row=candidate.observations[i];m.contacts=row.contacts;if(m.contactNodes)m.contactNodes=row.nodes;m.contactEstimate.forceN=row.force;}
-         energy=actual;nativeOuter=true;
+         retainOuterEnvelope(candidate);energy=actual;nativeOuter=true;
          for(const k of ['substeps','retries','iterationRetries','maxAcceptedSweeps','workBoundJ','capsuleWorkJ','handleWorkJ'])report[k]=candidate.report[k];
          Object.defineProperty(report,'nativeOuter',{value:{trials:candidate.report.trials,sweeps:candidate.report.sweeps,acceptedSubsteps:candidate.report.substeps},enumerable:false});
        }else{for(const shell of shells)restore(shell,'outer');for(const link of driven)link.h.goal.copy(link.source.origin);variationalDevice.settle(false);energy=initialEnergy;}
@@ -1105,7 +1127,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -1144,7 +1166,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
        if(revised<=1e-8&&next.unresolvedJ<=1e-8){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
@@ -1183,7 +1205,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps,deviceFineHistory},
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
            track,factor===1?true:{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
@@ -1203,6 +1225,12 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      if(rows.length&&rows.every(x=>x.fineToken)){
        const q=variationalDevice.readFine(m,rows.at(-1).fineToken);if(q)fine.set(m.id,q);
      }
+   }
+   if(nativeOuter&&captured.some(m=>!fine.has(m.id))){
+     for(const shell of shells)restore(shell,'outer');
+     variationalDevice.settle(false);
+     const compactRetry=yield* integrate(meshes,shapes,seams,handles,{dt,passes,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,reconstruct,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:false},track,restart);
+     return compactRetry;
    }
    if(fine.size)report[acceptedFineHistory]=fine;
  }

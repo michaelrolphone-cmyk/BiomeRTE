@@ -281,3 +281,43 @@ original per-trial path. Across native tests: 15 trials, zero helper
 faults and zero unsupported-kernel fallbacks, one ordering fallback,
 five accepted physical updates. Dense fine-history outer custody is
 the next integration boundary; no CUDA hardware claim here.
+
+### Compact fine history and tracked component outer custody
+
+Fine constitutive state now has an accepted device buffer and shares
+every exact native outer level checkpoint. Each candidate evolves from
+the accepted fine history, losing branches restore it, and only final
+accepted q is transferred. The ordinary consumer can explicitly opt in
+to temporal-only accepted substep rows with final native fine proof;
+if proof is missing, the original full geometric replay remains
+authoritative. Independent diagnostic observers requesting the original
+history geometry still receive it. The actual Ivory/Cloud endpoint
+retains its full raw/dense body, self and interarticle checks plus swept
+contact/strain-triggered adaptive refinement; native fine proof does
+not bypass a single endpoint check.
+
+Native tracked components accumulate the exact full swept envelope
+(including every losing trial and actual grip destinations), returning
+one union for ordinary component merge/replay. This allows the complete
+native outer transaction even for initially independent components,
+without removing the partition's physical acceptance authority.
+
+Portable neutral four-substep single and coupled fine fixtures: exact
+zero error in all dense q, coarse history and coordinates versus separate
+CPU reconstruction, one readback per article, exact state preserved
+on deliberate endpoint rejection. Three adjacent native suites green.
+
+Actual enrolled standing fixture, same recorded accepted initial
+physical snapshot and portrait pack as previous qualification:
+36,512 physical / 40,714 dense faces, both outer frames accepted, raw
+body/self/interarticle intersections all zero. All eight final geometry
+and constitutive-history hashes across two articles/two intervals
+matched the prior full exact native reconstruction run byte-for-byte.
+Six native outer proposals, 36 sweeps, zero faults; two earlier custom
+resident occupancy placement fallbacks remain explicit. Cumulative
+input 118.70 MB vs 118.66 MB; output 7.40 MB vs 7.31 MB; warm second
+interval 3.36s vs 2.73s on portable native. These particular standing
+components each have one accepted substep, so outer proof metadata
+adds a small overhead; no speed claim. The multi-substep neutral tests
+show genuine compact fine custody, not an artificial skipped history.
+New CUDA bytes have not been executed on hardware.

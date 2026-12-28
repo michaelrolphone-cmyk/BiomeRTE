@@ -514,7 +514,7 @@ export function patternWear(sim){
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
         const deviceFineHistory=new Map(built.articles.filter(a=>a.binding).map(a=>[a.m.id,()=>a.binding.deviceHistoryDescriptor(a.dense)]));
-        const receipt=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,
+        const receipt=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
           trace:sim.wardrobeTextiles?.trace,
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){
@@ -544,6 +544,7 @@ export function patternWear(sim){
             for(const a of built.articles)if(a.binding){
               const rows=(result.components??[result]).flatMap(c=>c[acceptedMaterialSubsteps]??[]).flatMap(r=>r.rows.filter(m=>m.id===a.m.id).map(m=>({seconds:r.seconds,p:m.p})));
               const native=(result.components??[result]).map(c=>c[acceptedFineHistory]?.get(a.m.id)).find(Boolean);
+              if(!native&&rows.some(r=>!r.p))throw RangeError("Incomplete native fine material history");
               const history=native??a.binding.advanceHistory(a.dense,rows);
               if(native&&sim.wardrobeTextiles?.observeDeviceHistory){
                 const reference=a.binding.advanceHistory(a.dense,rows);

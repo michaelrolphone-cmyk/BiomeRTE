@@ -37,4 +37,48 @@ assert.throws(()=>stepCloth([mesh],[],mesh.links,[],{dt,gravity:0,captureMateria
 assert.deepEqual(full.relaxedStrain,held);assert.deepEqual(mesh.relaxedStrain,history);
 for(let i=0;i<p.length;i++)assert.ok(mesh.p[i].equals(p[i]));
 if(backend)assert.equal(backend.stats.faults,0,JSON.stringify(backend.stats));
-setVariationalDevice(null);console.log(JSON.stringify({scope:'Physical reduced sewn chart with actual dense fine constitutive law and postcondition rollback',coarseFaces:mesh.faces.length,denseFaces:full.faces.length,substeps:receipts.length,unresolved:report.unresolvedJ,error,device:backend?.stats}));
+// Compare the compact native transaction against independent original
+// dense-history replay at the same physical accepted boundaries.
+function compactRun(device,coupled,compact){
+ setVariationalDevice(device);
+ const articles=Array.from({length:coupled?2:1},(_,i)=>{
+   const d=JSON.parse(JSON.stringify(draft));for(const panel of d.panels)for(const p of panel.p)p[2]+=.01*i;
+   const reduced=reduceDraft(d,PRESETS.cotton,.5),coarse=assemblePattern(reduced.draft,'compact-'+i,PRESETS.cotton),binding=denseBinding(d,reduced,coarse,PRESETS.cotton),dense=assemblePattern(d,coarse.id,PRESETS.cotton);
+   constraints(dense);const initial=dense.relaxedStrain.map((_,j)=>.0001*Math.sin(j+i));installConstitutiveHistory(dense,initial);
+   coarse.stepSeconds=dt;coarse.refinement=2;coarse.refinementPhase=1;
+   return {coarse,binding,dense,initial};
+ });
+ const meshes=articles.map(a=>a.coarse);softContacts(meshes,constraints,dt,null,{},null,true);
+ const seam=coupled?[{a:{id:meshes[0].id,binding:{f:[0],w:[1]}},b:{id:meshes[1].id,binding:{f:[0],w:[1]}},slack:.011,stiffnessNPerM:80,boundaryJoin:true}]:[];
+ const handles=[];
+ const captureMaterialSubsteps=new Set(meshes.map(m=>m.id)),deviceFineHistory=new Map(articles.map(a=>[a.coarse.id,a.binding.deviceHistoryDescriptor(a.dense)]));
+ const prior={...device?.stats},opts={dt,gravity:0,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:compact};
+ const r=stepCloth(meshes,[],[...meshes.flatMap(m=>m.links),...seam],handles,opts);
+ const rows=(r.components??[r]).flatMap(c=>c[acceptedMaterialSubsteps]??[]);
+ const dense=articles.map(a=>{
+   const native=(r.components??[r]).map(c=>c[acceptedFineHistory]?.get(a.coarse.id)).find(Boolean);
+   const samples=rows.flatMap(row=>row.rows.filter(m=>m.id===a.coarse.id).map(m=>({seconds:row.seconds,p:m.p})));
+   assert.ok(samples.length>=4);assert.deepEqual(a.dense.relaxedStrain,a.initial);
+   if(compact){assert.ok(native&&samples.every(x=>x.p===null),JSON.stringify({msg:"No compact genuine fine proof",coupled,r,hasNative:!!native,compactRows:samples.filter(x=>x.p===null).length,stats:device?.stats}));return native;}
+   return a.binding.advanceHistory(a.dense,samples);
+ });
+ const p=meshes.map(m=>m.p.flatMap(v=>v.toArray())),history=meshes.map(m=>[...m.relaxedStrain]);
+ const accepted=meshes.map(m=>({p:m.p.map(v=>v.clone()),prev:m.prev.map(v=>v.clone()),q:[...m.relaxedStrain]}));
+ const dispatch=device&&{proposals:(device.stats.nativeOuterProposals??0)-(prior.nativeOuterProposals??0),
+    coupled:(device.stats.coupledOuterProposals??0)-(prior.coupledOuterProposals??0),bytes:device.stats.replyBytes-prior.replyBytes,readbacks:device.stats.fineReadbacks-prior.fineReadbacks};
+ if(compact){
+   assert.throws(()=>stepCloth(meshes,[],[...meshes.flatMap(m=>m.links),...seam],handles,{...opts,validateEndpoint(){throw RangeError('compact endpoint rejected');}}),/compact endpoint rejected/);
+   meshes.forEach((m,i)=>{assert.deepEqual(m.relaxedStrain,accepted[i].q);m.p.forEach((v,j)=>assert.ok(v.equals(accepted[i].p[j])));m.prev.forEach((v,j)=>assert.ok(v.equals(accepted[i].prev[j])));});
+   articles.forEach(a=>assert.deepEqual(a.dense.relaxedStrain,a.initial));
+ }
+ return {p,history,dense,r,dispatch};
+}
+const compact=[];
+if(backend)for(const coupled of [false,true]){
+ const cpu=compactRun(null,coupled,false),native=compactRun(backend,coupled,true);
+ let maxError=0;for(const key of ['p','history','dense'])cpu[key].forEach((v,i)=>v.forEach((x,j)=>maxError=Math.max(maxError,Math.abs(x-native[key][i][j]))));
+ assert.ok(maxError<=1e-12,JSON.stringify({coupled,maxError}));assert.equal(native.dispatch.proposals,1);
+ if(coupled)assert.equal(native.dispatch.coupled,1);
+ compact.push({coupled,maxError,dispatch:native.dispatch,substeps:native.r.substeps});
+}
+setVariationalDevice(null);console.log(JSON.stringify({scope:'Physical reduced sewn chart with actual dense fine constitutive law and postcondition rollback',coarseFaces:mesh.faces.length,denseFaces:full.faces.length,substeps:receipts.length,unresolved:report.unresolvedJ,error,compact,device:backend?.stats}));

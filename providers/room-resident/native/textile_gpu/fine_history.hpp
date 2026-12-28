@@ -41,12 +41,12 @@ __global__ void kFineRelax(FineScene s){U i=blockIdx.x*blockDim.x+threadIdx.x;if
 #endif
 struct FineHistory {
  Buffer<FineBind> bindings;Buffer<U> first;Buffer<Vec> positions,draw;
- Buffer<Face> faces;Buffer<FineLaw> laws;Buffer<double> initial,candidate;
+ Buffer<Face> faces;Buffer<FineLaw> laws;Buffer<double> initial,candidate,outerAccepted;
  Buffer<U> invalid;
  std::unordered_map<U,std::unique_ptr<Buffer<double>>> snapshots;
- U token=0,base=0;bool active=false,valid=false;
+ U token=0,base=0;bool active=false,valid=false,outerActive=false;
  void prepare(Header h,U coarseCount){
-   active=h.passes!=0;valid=false;token=0;if(!active)return;
+   active=h.passes!=0;valid=false;outerActive=false;token=0;if(!active)return;
    U mode=h.passes;require(mode<=3,"Invalid fine history mode");
    auto row=readArray<U>(3);token=row[0];base=row[1];require(row[2]<=budget/sizeof(U),"Invalid fine checkpoint retention");auto keep=readArray<U>(row[2]);
    require(token>0&&h.f&&h.h&&h.materials&&h.incidents&&h.f<=UINT32_MAX/3&&size_t(h.f)<=budget/(3*sizeof(double))&&
@@ -82,6 +82,20 @@ struct FineHistory {
    // If an exact checkpoint was unavailable, report no fine proof. The
    // existing host accepted-substep reconstruction remains authoritative.
  }
+ bool beginOuter(){
+   outerActive=active&&valid;
+   if(!active)return true;
+   if(!outerActive)return false;
+   if(outerAccepted.n!=candidate.n){
+     if(candidate.n>(budget-usedBytes)/sizeof(double)){outerActive=false;return false;}
+     try{outerAccepted.allocate(candidate.n);}catch(const std::exception&){outerActive=false;return false;}
+   }
+   outerAccepted.copy(candidate);return true;
+ }
+ void trialOuter(){if(outerActive){candidate.copy(outerAccepted);valid=true;}}
+ bool acceptOuter(){return !outerActive||receipt()!=0;}
+ void candidateOuter(){if(outerActive){candidate.copy(outerAccepted);valid=true;}}
+ void finishOuter(bool accepted){if(outerActive&&!accepted)valid=false;outerActive=false;}
  void evolve(Scene coarse){
    if(!active||!valid)return;
    FineScene s{coarse.p,draw.data,positions.data,bindings.data,first.data,faces.data,laws.data,candidate.data,
@@ -102,6 +116,7 @@ struct FineHistory {
  }
  void commit(){
    if(!active||!valid)return;
+   if(outerActive){outerAccepted.copy(candidate);return;}
    // A physical trial remains usable if the additional fine checkpoint
    // cannot be retained inside the actual allocated-memory admission.
    if(candidate.n>(budget-usedBytes)/sizeof(double))return;

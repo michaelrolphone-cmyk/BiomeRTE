@@ -10,7 +10,7 @@ struct NativeOuterReceipt {
 static_assert(sizeof(NativeOuterReceipt)==88);
 struct OuterHit {U type,group,node,rank;};
 struct OuterObservation {double from,to,force;std::vector<OuterHit> hits;};
-struct OuterMemory {};struct OuterSkinOrdering {};
+struct OuterMemory {};struct OuterSkinOrdering {};struct OuterFineHistory {};
 struct NativeOuter {
  Worker& w;CoupledWorker* coupled=nullptr;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
@@ -32,15 +32,15 @@ struct NativeOuter {
  static Header embedded(){Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
  Trial trial(double seconds,U passes,double start,double from,double to){
    Header r=h;r.dt=seconds;r.passes=passes;
-   r.f=(!r.h&&!w.links.n&&w.onContinuousFloor())?1:0;
-   for(U i=0;i<count();i++){auto& p=item(i);p.resetIntervalConstraints();p.updateOuterCapsules(from,to);if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};}
+   r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
+   for(U i=0;i<count();i++){auto& p=item(i);p.resetIntervalConstraints();p.fine.trialOuter();p.updateOuterCapsules(from,to);if(!p.updateOuterSkin(from,to))throw OuterSkinOrdering{};}
    DrivenWork d{};
    std::vector<Reply> x;
    if(coupled){
      auto& shared=coupled->shared;shared.links.copy(shared.initialLinks);coupled->gather(true);d=shared.moveDriven(from,to,coupled->joinedP.data);
      x=coupled->stepPrepared(r);
    }else{d=w.moveDriven(from,to);x.push_back(w.stepPrepared(r));}
-   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;
+   report.trials++;report.sweeps+=passes;report.kernelMs+=x.front().deviceMs;for(U i=0;i<count();i++)item(i).keepOuterEnvelope();
    if(std::any_of(x.begin(),x.end(),[](auto& row){return row.status!=0;})||!pending())return {x,INFINITY,INFINITY,passes};
    double capWork=0,kinematicWork=0,end=0;
    for(U i=0;i<count();i++){
@@ -126,7 +126,7 @@ struct NativeOuter {
    report.workBound=priorWork+best.work;report.capsuleWork=priorCapsule+best.capsuleWork;report.handleWork=priorHandle+best.handleWork;
    unresolved=saved+maxd(0,best.gain);report.substeps=substeps+1;
    report.maxSweeps=std::max(maxSweeps,best.passes);
-   for(U i=0;i<count();i++)observations.push_back(contacts(i,from,to));energy=best.end;last=best.reply;commit();
+   for(U i=0;i<count();i++){if(!item(i).fine.acceptOuter())throw OuterFineHistory{};observations.push_back(contacts(i,from,to));}energy=best.end;last=best.reply;commit();
    return true;
  }
  void run(Header cmd){
@@ -144,15 +144,16 @@ struct NativeOuter {
        if(p.outerAdmissionIndices.n!=links.size())p.outerAdmissionIndices.allocate(links.size());p.outerAdmissionIndices.upload(links.data());
        p.sharedAdmissionLinks=coupled->shared.links.data;
      }
-     p.beginOuterSkin(moving);p.fine.active=false;p.outerAdmission=true;
+     p.beginOuterSkin(moving);p.beginOuterEnvelope();p.outerAdmission=true;
    }
    fullDt=h.dt;initial=energy=cmd.previousDt;maxDepth=cmd.f;prefer=cmd.h!=0;
-   bool saved=saveAll(original),valid=saved,memory=!saved,ordering=false;
+   bool fineReady=true;for(U i=0;i<count();i++)fineReady=item(i).fine.beginOuter()&&fineReady;
+   bool saved=fineReady&&saveAll(original),valid=saved,memory=fineReady&&!saved,ordering=false,fineFailure=!fineReady;
    try{
      if(saved){U count=U(1)<<cmd.n;
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
      }
-   }catch(const OuterMemory&){valid=false;memory=true;}catch(const OuterSkinOrdering&){valid=false;ordering=true;}
+   }catch(const OuterMemory&){valid=false;memory=true;}catch(const OuterSkinOrdering&){valid=false;ordering=true;}catch(const OuterFineHistory&){valid=false;fineFailure=true;}
    report.end=energy;report.netResidual=energy-initial-report.workBound;
    report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)+fabs(report.workBound)));
    // The caller's established compatibility path handles any positive
@@ -161,7 +162,7 @@ struct NativeOuter {
      observations.size()==size_t(report.substeps)*count()&&!observations.empty();
    if(valid){
      double finalDt=w.prior;
-     for(U i=0;i<count();i++){auto& p=item(i);p.p.copy(p.acceptedP);p.prev.copy(p.acceptedPrev);p.q.copy(p.acceptedQ);}
+     for(U i=0;i<count();i++){auto& p=item(i);p.p.copy(p.acceptedP);p.prev.copy(p.acceptedPrev);p.q.copy(p.acceptedQ);p.fine.candidateOuter();p.publishOuterEnvelope();}
      restore(original);
      for(U i=0;i<count();i++){auto& p=item(i);p.pending=true;p.priorCandidate=finalDt;}
      if(coupled)coupled->pending=true;
@@ -174,8 +175,8 @@ struct NativeOuter {
      }
    }else{
      if(saved)restore(original);
-     report.accepted=memory?2:ordering?3:0;emit(&report,1);
+     report.accepted=memory?2:ordering?3:fineFailure?4:0;emit(&report,1);
    }
-   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;}fflush(stdout);
+   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}fflush(stdout);
  }
 };

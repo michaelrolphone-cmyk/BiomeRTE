@@ -17,7 +17,7 @@ console.log(JSON.stringify({type:'start',modelSHA:createHash('sha256').update(pa
 let sim;const {gltf,physics,kit}=await loadRig(pack),body=buildBody(new Scene());
 class Measured extends kit.Mechanics{constructor(...args){super(...args);sim=this;}}
 await body.loadPortrait(gltf,physics,{...kit,Mechanics:Measured});
-sim.wardrobeTextiles.observeDeviceHistory=x=>console.log(JSON.stringify({type:'fineHistory',...x}));
+if(!process.argv.includes("--compact"))sim.wardrobeTextiles.observeDeviceHistory=x=>console.log(JSON.stringify({type:'fineHistory',...x}));
 sim.wardrobeTextiles.observeAdaptive=x=>console.log(JSON.stringify({type:'adaptive',...x}));
 sim.wardrobeTextiles.observePattern=x=>console.log(JSON.stringify({type:'prepare',stage:x.stage??x.phase??'pattern'}));
 const state=withOutfitPattern({...saved,action:'wait',silk:true,progress:0}),dt=1/240;
@@ -28,7 +28,7 @@ for(let i=0;i<2;i++){
  const pattern=sim.wardrobeTextiles.pattern,r=pattern?.report;
  console.log(JSON.stringify({type:'interval',i,accepted:r?.accepted,adaptive:r?.adaptive,resolution:r?.resolution,
    profile:r?.profile,solveMs:r?.solveMs,error:r?.error,audit:r?.audit,bodyClock:state.clock+i*dt,wallMs:performance.now()-start,
-   device:backend?.stats,triangles:pattern?.articles?.map(a=>({physical:a.m.faces.length,dense:a.dense.faces.length,history:a.dense.relaxedStrain.length}))}));
+   device:backend?.stats,compact:process.argv.includes("--compact"),stateHashes:pattern?.articles?.map(a=>{const digest=v=>createHash("sha256").update(Buffer.from(new Float64Array(v).buffer)).digest("hex");return {p:digest(a.m.p.flatMap(v=>v.toArray())),prev:digest(a.m.prev.flatMap(v=>v.toArray())),coarse:digest(a.m.relaxedStrain),dense:digest(a.dense.relaxedStrain)}}),triangles:pattern?.articles?.map(a=>({physical:a.m.faces.length,dense:a.dense.faces.length,history:a.dense.relaxedStrain.length}))}));
  if(!r?.accepted){process.exitCode=1;break;}
 }
 setVariationalDevice(null);
