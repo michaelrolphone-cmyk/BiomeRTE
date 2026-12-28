@@ -990,42 +990,6 @@ export function quiltController(pivot,catalog,items){
  }
  return {
  get sheet(){return cloth;},
- checkpoint(mesh){
-   // The ordinary owner receipt is intentionally smaller. Migration also
-   // needs the sub-interval accumulator, exact contact sweep, rest detector
-   // and grip provenance, including a pending, unacknowledged receipt.
-   const sheet=cloth&&{mesh:mesh(cloth.mesh),grip:cloth.grip,viewerGrip:cloth.viewerGrip,
-     contacts:cloth.contacts,contactNodes:cloth.contactNodes,needsPlacement:cloth.needsPlacement,
-     integration:cloth.integration,capsuleContact:cloth.capsuleContact,selfReport:cloth.selfReport,
-     placement:cloth.placement,handles:cloth.handles?.map(({owner,...h})=>({...h,owner:owner===cloth.grip?'grip':'viewerGrip'}))};
-   return {sheet,previousJoints,previousPads,restOrigin,viewerOnly,viewer,reportedAwake,previousStamp,
-     contactDiagnostic,materialClock,reached,lastClock,carry,seq,lastPacket,
-     lastReportAt:Number.isFinite(lastReportAt)?lastReportAt:null,lastCmd,attempt,outcome,gripHand,
-     resting,signature,lastMarker,changed,authority:current?.authority};
- },
- restoreCheckpoint(row,state,installMesh,shift){
-   if(!row.sheet){
-     // The non-native preview draws the persisted display sample only.
-     // Never create an authoritative sheet or a physical receipt for it.
-     this.invalidate();current={state,authority:false};lastMarker=row.lastMarker;
-     if(state.quiltSurface)apply(vectors(state.quiltSurface.positions));
-     return;
-   }
-   const {mesh,...history}=row.sheet,next=new Sheet();
-   installMesh(next.mesh,mesh);
-   Object.assign(next,history);
-   for(const h of next.handles??[])h.owner=next[h.owner];
-   if(!Number.isSafeInteger(row.seq)||row.materialClock.acceptedSteps>row.materialClock.attemptedSteps||
-     row.restOrigin.length!==N||!row.restOrigin.every(p=>p?.isVector3))throw RangeError('Invalid quilt history');
-   ({previousJoints,previousPads,restOrigin,viewerOnly,viewer,reportedAwake,previousStamp,
-     contactDiagnostic,materialClock,reached,lastClock,carry,seq,lastPacket,lastCmd,attempt,outcome,
-     gripHand,resting,signature,lastMarker,changed}=row);
-   lastReportAt=row.lastReportAt===null?-Infinity:row.lastReportAt+shift;
-   if(previousStamp)previousStamp.wall+=shift;
-   if(lastClock!=null)lastClock+=shift;
-   current={state,authority:row.authority};
-   cloth=next;apply(cloth.p);
- },
  get materialClock(){return {...materialClock};},
  get sequence(){return seq;},
  presentation(){return cloth&&current?{revision:current.state.roomRevision,seq,operationId:current.state.actionId||'',positions:quant(cloth.p),materialClock:{...materialClock}}:null;},
@@ -1273,7 +1237,7 @@ export function quiltController(pivot,catalog,items){
      apply(cloth.p);
      const awake=!!viewer||!!cloth.grip||resting<REST_STEPS;
      const verdictChanged=lastPacket?.mechanics.accepted!==(cloth.integration.accepted!==false);
-     if(authority&&(state.execution?.save||wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
+     if(authority&&(wall-lastReportAt>=.18||verdictChanged||attempt&&outcome!==lastPacket?.outcome||!!viewer!==!!lastPacket?.viewerHolding||awake!==reportedAwake)){
        lastPacket=packet(id,state.roomRevision,hand,pose);lastReportAt=wall;changed=true;reportedAwake=awake;
      }
    }

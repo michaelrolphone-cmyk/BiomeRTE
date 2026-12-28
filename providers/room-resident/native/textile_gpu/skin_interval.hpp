@@ -144,20 +144,27 @@ struct SkinTreeBuild {
      if(l.width>=32)kSkinWideAxes<<<l.count,128,0,stream>>>(g,order,primitive.data);
      else kSkinAxes<<<(l.count+127)/128,128,0,stream>>>(g,l.count,order,primitive.data);
 #else
-     for(U i=0;i<l.count;i++)skinBranchAxis(g[i],order,primitive.data);
+     // CPU stable sort computes the same branch order as left-first device
+     // merge ranks, without binary searching every item on every merge pass.
+     // The order entering each branch is the exact preceding level's order.
+     for(U i=0;i<l.count;i++){
+       auto& branch=g[i];skinBranchAxis(branch,order,primitive.data);
+       const U axis=branch.axis;
+       for(U j=branch.start;j<branch.end;j++)
+         if(!isFinite(skinCentre(primitive.data,order[j],axis)))return false;
+       std::stable_sort(order+branch.start,order+branch.end,[&](U a,U b){
+         return skinLess(primitive.data,a,b,axis);
+       });
+       for(U j=branch.start+1;j<branch.end;j++)
+         if(skinLess(primitive.data,order[j],order[j-1],axis))return false;
+     }
 #endif
-     for(U width=1;width<l.width;width*=2){
 #ifdef __CUDACC__
+     for(U width=1;width<l.width;width*=2){
        kSkinMerge<<<(n+127)/128,128,0,stream>>>(g,l.count,primitive.data,order,scratch,n,width);
-#else
-       for(U i=0;i<n;i++)skinMergeRank(g,l.count,primitive.data,order,scratch,n,width,i);
-#endif
        std::swap(order,scratch);
      }
-#ifdef __CUDACC__
      kSkinProve<<<(n+127)/128,128,0,stream>>>(g,l.count,primitive.data,order,n,fault.data);
-#else
-     for(U i=0;i<n;i++)skinProveOrder(g,l.count,primitive.data,order,n,i,fault.data);
 #endif
    }
    fault.download(&result);if(result)return false;
