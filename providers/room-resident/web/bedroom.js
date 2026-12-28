@@ -1508,7 +1508,6 @@ function buildRing(parent,{part,cylinder,box,brass,pack}){
   };
 }
 
-
 // Read the same accepted solve as the body report. The durable workshop
 // packet is throttled and can otherwise lag the hand by several frames.
 export function measuredPadFeedback(shop,state) {

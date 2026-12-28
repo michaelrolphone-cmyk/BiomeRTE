@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import observer_encoder
+from renderer_progress import RendererProgress
 import appearance
 import motor
 import observation
@@ -444,6 +445,7 @@ class Resident(LiveView):
         self.world.capture_metadata=lambda:dict(portraitDigest=self.portrait,models=[x for x in OUTFITS if (self.data/'models'/(x+'.glb')).is_file()])
         if self.silk: motor.enroll(self.world,data/'motor-seed.json',self.portrait)
         self.epoch=0
+        self.renderer_progress=RendererProgress()
         self.stop=threading.Event()
         self.screen=self.eye=None
         self.frame=self.world.frame_jpeg
@@ -676,12 +678,16 @@ class Resident(LiveView):
             if self.stop.wait(1):return
         if not self.stop.is_set():studio.worker(self.world,self.data,self.stop,self.camera_busy)
 
-    def restart_camera(self,launched,now):
-        # A large model may need longer on a cold system. Keep the original
-        # watchdog once this browser has reported a frame.
+    def restart_camera(self,launched,now,pid=None):
+        # Frame age indicates stale observation, not necessarily failed work.
         last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
-        if not last or last<launched:return now-launched>150
-        return now-last>65
+        cold=not last or last<launched
+        horizon=150 if cold else 65
+        expired=now-(launched if cold else last)>horizon
+        progress=getattr(self,'renderer_progress',None)
+        if expired and pid is not None and progress and progress.preserve(pid,now,horizon):
+            return False
+        return expired
 
     def monitor(self,port):
         exe=os.environ.get('CHROME') or (str(CHROME) if CHROME.exists() else shutil.which('chromium') or shutil.which('google-chrome'))
@@ -689,7 +695,9 @@ class Resident(LiveView):
             print('Chrome missing. No eye or camera service.',flush=True)
             return
         while not self.stop.is_set():
-            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']
+            session=uuid.uuid4().hex
+            self.renderer_progress.begin(session)
+            addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&renderSession='+session
             # A surviving child from a previous release must not own the
             # new renderer's singleton lock or inherit the new tab.
             profile=tempfile.mkdtemp(prefix='render-session-',dir=self.data)
@@ -701,7 +709,7 @@ class Resident(LiveView):
             launched=time.time()
             try:
                 while not self.stop.wait(4) and proc.poll() is None:
-                    if self.restart_camera(launched,time.time()):break
+                    if self.restart_camera(launched,time.time(),proc.pid):break
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -720,9 +728,11 @@ class Server(ThreadingHTTPServer):
         self.native_contact=NativeSparse(Path(resident.data)/'native-contact-cache')
     def server_close(self):
         session=getattr(self.resident,'textile_sessions',None)
-        if session:session.close()
-        try:self.native_contact.close()
-        finally:super().server_close()
+        try:
+            if session:session.close()
+        finally:
+            try:self.native_contact.close()
+            finally:super().server_close()
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
@@ -1048,8 +1058,8 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/textile_remote_client.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
-                         '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
+        if get and p in ('/native_contact_client.js','/native_fitted_lower.js','/native_fitted_runtime.js','/native_paired_wardrobe.js','/textile_assembly_manifold.js','/textile_bound_contact.js','/textile_chart_refine.js','/textile_contact_metric.js','/textile_contact_patch.js','/textile_dressing_equilibrium.js','/textile_dressing_seam.js','/textile_global_step.js','/textile_initial_placement.js','/textile_intrinsic_contact.js','/textile_kinematic_surface.js','/textile_metric_audit.js','/textile_refined_render.js','/textile_sewn_embedding.js','/textile_static_contact.js','/textile_transition_embedding.js','/app.js','/textile_remote_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+                         '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_async.js','/textile_attachment_geometry.js','/wardrobe_textiles.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
@@ -1067,18 +1077,21 @@ class Handler(BaseHTTPRequestHandler):
             if verb=='POST':
                 return self.post_message(w,'coach',now)
             return self.reply(403,{'error':'not allowed'})
+        if p=='/api/renderer-progress':
+            if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            accepted=service.renderer_progress.record(self.data())
+            return self.reply(200,{'accepted':accepted})
         if p=='/api/native-contact':
-            # Only the Mac's authorized renderer has access. Owner,
-            # away relay, phone, coach and app capabilities do not
-            # acquire access to this numerical execution route.
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
             from native_contact_sparse import SparseUnavailable,read_packet
             try:
                 packet=read_packet(self.rfile,int(self.headers.get('Content-Length','-1')))
-                result,_=self.server.native_contact.solve(packet)
-            except SparseUnavailable:
-                return self.reply(503,{'error':'native sparse contact unavailable'})
+                with service.renderer_progress.request():
+                    result,_=self.server.native_contact.solve(packet)
+            except ValueError:return self.reply(409,{'error':'invalid native contact packet'})
+            except SparseUnavailable:return self.reply(503,{'error':'native sparse contact unavailable'})
             return self.reply(200,result,'application/octet-stream')
         if p=='/api/textile-session':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
@@ -1093,7 +1106,9 @@ class Handler(BaseHTTPRequestHandler):
                     if q.get('kind')=='batch' and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
                     return all(current.get(k)==owner.get(k) for k in keys)
             packet=self.data(32*1024*1024,renderer_gzip=True)
-            return self.reply(200,service.textile_sessions.call(packet,valid))
+            with service.renderer_progress.request():
+                result=service.textile_sessions.call(packet,valid)
+            return self.reply(200,result)
         if p=='/api/textiles':
             import textiles
             if role=='owner' and verb=='POST':
@@ -1294,6 +1309,7 @@ class Handler(BaseHTTPRequestHandler):
                         if service.fabric_hit: state['fabricHit']=service.fabric_hit
                 if role=='owner':
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
+                    state['rendererWork']=service.renderer_progress.snapshot(now)
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
