@@ -9,6 +9,7 @@ struct CoupledWorker {
  Buffer<Vec> joinedP;
  Buffer<double> joinedInv;
  Buffer<U> ranks,touched,clock;
+ Buffer<ContactStats> crossPass,crossTotal;
  Buffer<BoundaryJoin> seamRows;
  Buffer<CrossPair> crossPairs;Buffer<CrossPlan> crossPlan;
  Buffer<U> crossCounts,crossOffsets,crossLast,crossLevelOffsets,crossLevelOrder,crossLevelCursor;
@@ -26,14 +27,16 @@ struct CoupledWorker {
 #endif
  std::vector<U> seamOffsets,positive,sharedChart;
  U n=0,f=0;bool pending=false;
- static Header nextHeader(){Header h{};require(fread(&h,sizeof(h),1,stdin)==1&&h.magic==MAGIC,"Missing coupled header");return h;}
+ static Header nextHeader(){HostScope cost(HostPhase::Input,sizeof(Header));Header h{};require(fread(&h,sizeof(h),1,stdin)==1&&h.magic==MAGIC,"Missing coupled header");return h;}
  template<class T> static void copyPart(T*dst,const T*src,size_t n){
+   if(!n)return;
+   HostScope cost(HostPhase::Copy,n*sizeof(T));GPU_PROFILE_BYTES(Copy,n*sizeof(T));
 #ifdef __CUDACC__
-   if(n)check(cudaMemcpyAsync(dst,src,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
+   check(cudaMemcpyAsync(dst,src,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
 #elif defined(BIOME_METAL)
-   if(n)metalRuntime().copy(dst,src,n*sizeof(T));
+   metalRuntime().copy(dst,src,n*sizeof(T));
 #else
-   if(n)std::copy_n(src,n,dst);
+   std::copy_n(src,n,dst);
 #endif
  }
  void setup(Header h){
@@ -61,7 +64,7 @@ struct CoupledWorker {
 #else
      0,
 #endif
-     n,f,0,0,h.n,0,0,0,0};emit(&r,1);fflush(stdout);
+     n,f,0,0,h.n,0,0,0,0};emit(&r,1);flushOutput();
  }
  void prepareSeams(){
    U count=U(pieces.size());size_t pairs=size_t(count)*count;
@@ -89,12 +92,12 @@ struct CoupledWorker {
      w.prepareConstraints(x);headers.push_back(x);
    }
    Header sharedHeader=nextHeader();require(sharedHeader.op==257||sharedHeader.op==260,"Missing shared attachment packet");
-   shared.prepareLinks(sharedHeader);prepareSeams();
+   HostScope cost(HostPhase::Prepare);shared.prepareLinks(sharedHeader);prepareSeams();
  }
  void gather(bool accepted){
    for(U i=0;i<pieces.size();i++)copyPart(joinedP.data+offsets[i],accepted?pieces[i]->acceptedP.data:pieces[i]->p.data,pieces[i]->init.n);
  }
- std::vector<Reply> stepPrepared(Header h){
+ std::vector<Reply> stepPrepared(Header h){HostScope cost(HostPhase::Solve);
    require(!pending,"Pending coupled candidate");
    auto started=std::chrono::steady_clock::now();std::vector<Scene> scenes;
 #ifdef BIOME_METAL
@@ -104,7 +107,7 @@ struct CoupledWorker {
    for(auto& r:headers){r.dt=h.dt;r.passes=h.passes;}
 #ifdef __CUDACC__
    check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
-   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
+   check(cudaEventRecord(intervalBegin,stream));
 #else
    std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;
 #endif
@@ -173,7 +176,7 @@ struct CoupledWorker {
 #endif
    for(U i=0;i<count;i++)pieces[i]->finishInterval(scenes[i],true);
 #ifdef __CUDACC__
-   check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+   float ms=intervalElapsed();
 #else
    #ifdef BIOME_METAL
    double ms=metalRuntime().elapsed-metalStart;
@@ -191,19 +194,18 @@ struct CoupledWorker {
  // Cross-clock projection has no gravity, membrane update, or history
  // advancement. All six possible ordered passes stay device resident.
  // Only the original scalar stopping condition is evaluated on device.
- void crossClock(Header h){
+ void crossClock(Header h){HostScope cost(HostPhase::Solve);
    const U count=U(pieces.size()),left=h.f;
    require(!pending&&h.n==count&&left>0&&left<count&&h.dt>0&&isFinite(h.dt),"Invalid cross-clock partition");
    prepareSeams();
-   ContactStats zero{};
-   Buffer<ContactStats> pass,total;pass.allocate(1);total.allocate(1);pass.upload(&zero);total.upload(&zero);
+   auto& pass=crossPass;auto& total=crossTotal;pass.allocate(1);total.allocate(1);pass.zeroScalar();total.zeroScalar();
 #ifdef __CUDACC__
    check(cudaMemsetAsync(ranks.data,255,ranks.n*sizeof(U),stream));check(cudaMemsetAsync(touched.data,0,touched.n*sizeof(U),stream));check(cudaMemsetAsync(clock.data,0,clock.n*sizeof(U),stream));
 #else
    std::fill_n(ranks.data,ranks.n,UINT32_MAX);std::fill_n(touched.data,touched.n,0);*clock.data=0;
 #endif
    for(auto& w:pieces){
-     w->p.copy(w->acceptedP);w->prev.copy(w->acceptedPrev);w->q.copy(w->acceptedQ);Control c{};w->ctl.upload(&c);
+     w->p.copy(w->acceptedP);w->prev.copy(w->acceptedPrev);w->q.copy(w->acceptedQ);w->ctl.zeroScalar();
      // The fresh material-order exchange precedes the device-only passes.
      if(w->deferredFlags)w->refitContact(h.dt);
    }
@@ -242,7 +244,7 @@ struct CoupledWorker {
 #ifdef BIOME_METAL
    batch.finish();
 #elif defined(__CUDACC__)
-   check(cudaGetLastError());check(cudaStreamSynchronize(stream));
+   check(cudaGetLastError());waitStream();
 #endif
    ContactStats receipt{};total.download(&receipt);
    U head[]{0x31434354u,
@@ -254,16 +256,23 @@ struct CoupledWorker {
    0,
 #endif
    count,n};emit(head,4);emit(&receipt,1);
-   for(auto& w:pieces){std::vector<Vec> a(w->init.n);w->p.download(a.data());emit(a.data(),a.size());}
-   std::vector<U> rc(ranks.n),tc(touched.n);ranks.download(rc.data());touched.download(tc.data());emit(rc.data(),rc.size());emit(tc.data(),tc.size());fflush(stdout);
+   for(auto& w:pieces){auto& a=staging.p;a.resize(w->init.n);w->p.download(a.data());emit(a.data(),a.size());}
+   emitRanks();
    // Candidate lives in the real shared caller until its independent
    // wardrobe and room writeback succeeds. No native time is advanced.
  }
+ void emitRanks(){
+   auto& values=staging.ranks;
+   for(const auto* src:{&ranks,&touched}){
+     values.resize(src->n);src->download(values.data());emit(values.data(),values.size());
+   }
+   flushOutput();
+ }
  void emitCandidate(const std::vector<Reply>& rows){
    for(U i=0;i<pieces.size();i++){pieces[i]->candidate(rows[i]);pieces[i]->emitConstraints();}
-   std::vector<Attachment> a(shared.links.n);shared.links.download(a.data());
-   std::vector<double> lambda;for(const auto& row:a)lambda.push_back(row.lambda);emit(lambda.data(),lambda.size());
-   std::vector<U> rc(ranks.n),tc(touched.n);ranks.download(rc.data());touched.download(tc.data());emit(rc.data(),rc.size());emit(tc.data(),tc.size());fflush(stdout);
+   auto& a=staging.links;a.resize(shared.links.n);shared.links.download(a.data());
+   auto& lambda=staging.forces;lambda.clear();for(const auto& row:a)lambda.push_back(row.lambda);emit(lambda.data(),lambda.size());
+   emitRanks();
  }
  void step(Header h){prepare(h);auto rows=stepPrepared(h);emitCandidate(rows);}
  void commit(bool accept){

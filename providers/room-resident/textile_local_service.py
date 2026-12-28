@@ -88,7 +88,10 @@ class LocalPhysicalSessions:
                                 "numerical":{k:proof.get(k) for k in ("device","protocol","attempts","metalFullIntervals","deviceIntervals","fallbacks","faults","fallbackReasons","nativeOuterRejected","nativeOuterOrderingFallbacks","metalShellIntervals","firstError","lastError","lastOuterRejection")}}
                     if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
                     self.observed("candidate",numerical=proof)
-                    return {"mode":"local-physical-candidate","session":key,"receipt":r,"checkpoint":result["checkpoint"]}
+                    # The coordinator has verified both representations. The
+                    # renderer needs the checked checkpoint only once.
+                    proof_receipt={k:v for k,v in r.items() if k not in ("stateDelta","checkpoint")}
+                    return {"mode":"local-physical-candidate","session":key,"receipt":proof_receipt,"checkpoint":result["checkpoint"]}
                 if kind=="local-physical-finish":
                     if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
                     result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])

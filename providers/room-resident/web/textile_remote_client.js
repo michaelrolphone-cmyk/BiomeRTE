@@ -19,12 +19,50 @@ function frameInput(meshes,row){
  return {settings,colliders,h,stamp:JSON.stringify([settings,colliders,h,options.sweepBreak])};
 }
 const decoder=new TextDecoder();
-function bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0));}
-function encode(a){const b=new Uint8Array(new Float64Array(a).buffer);let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s);}
+const littleEndian=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
+// Keep base64 syntax checks on receipt. Older browsers and Node can
+// decode directly into a single allocation without Array.from's iterator.
+export function textileBytes(s){
+ if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(s);
+ const raw=atob(s),b=new Uint8Array(raw.length);
+ for(let i=0;i<raw.length;i++)b[i]=raw.charCodeAt(i);
+ return b;
+}
+export function textileCheckpoint(s){return JSON.parse(decoder.decode(textileBytes(s)));}
+export function encodeTextileValues(a){
+ const v=a instanceof Float64Array?a:new Float64Array(a);
+ const b=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+ if(typeof b.toBase64==='function')return b.toBase64();
+ if(globalThis.process?.versions?.node&&globalThis.Buffer?.from)
+   return globalThis.Buffer.from(v.buffer,v.byteOffset,v.byteLength).toString('base64');
+ let s='';
+ for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));
+ return btoa(s);
+}
+// Only the returned immutable string escapes. The staging array can be
+// reused immediately, including for the previous pose of the same body.
+export function encodeTextileVectors(rows,scratch={}){
+ const n=rows.length*3;
+ if(!scratch.xyz||scratch.xyz.length<n)scratch.xyz=new Float64Array(n);
+ const a=scratch.xyz;
+ for(let i=0;i<rows.length;i++){
+   const p=rows[i],j=3*i;
+   if(p.isVector3){a[j]=p.x;a[j+1]=p.y;a[j+2]=p.z;}
+   else {const v=vec(p);if(v.length!==3)throw Error('Invalid physical vector');a.set(v,j);}
+ }
+ return encodeTextileValues(a.length===n?a:a.subarray(0,n));
+}
+export function textileValues(b){
+ if(littleEndian&&b.byteOffset%8===0)return new Float64Array(b.buffer,b.byteOffset,b.byteLength/8);
+ const v=new DataView(b.buffer,b.byteOffset,b.byteLength),a=new Float64Array(b.byteLength/8);
+ for(let i=0;i<a.length;i++)a[i]=v.getFloat64(i*8,true);
+ return a;
+}
 function f64(s,n){
- const b=bytes(s);if(b.byteLength!==8*n)throw Error('Invalid exact textile state size');
- const v=new DataView(b.buffer);const x=Float64Array.from({length:n},(_,i)=>v.getFloat64(i*8,true));
- if(!x.every(Number.isFinite))throw Error('Invalid textile state');return x;
+ const b=textileBytes(s);if(b.byteLength!==8*n)throw Error('Invalid exact textile state size');
+ const x=textileValues(b);
+ for(let i=0;i<n;i++)if(!Number.isFinite(x[i]))throw Error('Invalid textile state');
+ return x;
 }
 const vec=v=>v?.toArray?v.toArray():v;
 const signed=v=>vec(v)?.map(x=>Object.is(x,-0)?'-0':x);
@@ -61,7 +99,8 @@ export function textileSessionAsset(meshes,seams,{localContactOnly=false}={}){
    if(worldStart&&(!localContactOnly||worldStart.length!==m.prev.length||worldStart.some((v,i)=>!v.equals(m.prev[i]))))throw Error('External kinematic sweep owns this mesh');
    return {...raw,contactNodes:contactNodes&&Object.fromEntries(Object.entries(contactNodes).map(([k,v])=>[k,[...v]]))};
  });
- const numeric=meshes.map(m=>({p:encode(m.p.flatMap(vec)),prev:encode(m.prev.flatMap(vec)),uv:encode(m.uv.flat()),referenceP:m.referenceP?encode(m.referenceP.flatMap(vec)):null,strain:m.relaxedStrain?encode(m.relaxedStrain):null}));
+ const scratch={},xyz=rows=>encodeTextileVectors(rows,scratch);
+ const numeric=meshes.map(m=>({p:xyz(m.p),prev:xyz(m.prev),uv:encodeTextileValues(m.uv.flat()),referenceP:m.referenceP?xyz(m.referenceP):null,strain:m.relaxedStrain?encodeTextileValues(m.relaxedStrain):null}));
  const a={meshes:rows,numeric,seams:seams.map(link),contactOrders:meshes.map(exportContactOrder)};
  if(!safe(a))throw Error('Nonportable numerical input');return a;
 }
@@ -69,19 +108,34 @@ const asset=textileSessionAsset;
 function signature(meshes,seams){
  return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec),chartData(m)]),seams.map(link)]);
 }
-function matches(m,row){
+function sameOrder(a,b){
+ if(a===null||b===null)return a===b;
+ if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;
+ for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+ return true;
+}
+// Retain only decoded numerical arrays from an adopted receipt. Never
+// use pose identity or revision alone to infer that live state is equal.
+export function textileParent(candidate){
+ return candidate.map(({row,p,prev,strain})=>({p,prev,strain,pKey:row.p,prevKey:row.prev,strainKey:row.strain}));
+}
+function matches(m,row,parent){
  if(m.id!==row.id||m.revision!==row.revision)return false;
- const p=f64(row.p,m.p.length*3),prev=f64(row.prev,m.p.length*3);
+ const n=m.p.length*3;
+ const p=parent&&parent.pKey===row.p&&parent.p.length===n?parent.p:f64(row.p,n);
+ const prev=parent&&parent.prevKey===row.prev&&parent.prev.length===n?parent.prev:f64(row.prev,n);
  for(let i=0;i<m.p.length;i++){
   const j=3*i;
   if(!Object.is(m.p[i].x,p[j])||!Object.is(m.p[i].y,p[j+1])||!Object.is(m.p[i].z,p[j+2])||
      !Object.is(m.prev[i].x,prev[j])||!Object.is(m.prev[i].y,prev[j+1])||!Object.is(m.prev[i].z,prev[j+2]))return false;
  }
- const q=row.strain===null?null:f64(row.strain,m.faces.length*3);
- if(!!m.relaxedStrain!==!!q||q&&q.some((v,i)=>!Object.is(v,m.relaxedStrain[i])))return false;
+ const count=m.faces.length*3;
+ const q=row.strain===null?null:parent&&parent.strainKey===row.strain&&parent.strain?.length===count?parent.strain:f64(row.strain,count);
+ if(!!m.relaxedStrain!==!!q||q&&m.relaxedStrain.length!==count)return false;
+ if(q)for(let i=0;i<count;i++)if(!Object.is(q[i],m.relaxedStrain[i]))return false;
  const order=exportContactOrder(m);
- if(!!order!==!!row.contactOrder||order&&(JSON.stringify(order.edges)!==JSON.stringify(row.contactOrder.edges)||
-    JSON.stringify(order.triangles)!==JSON.stringify(row.contactOrder.triangles)))return false;
+ if(!!order!==!!row.contactOrder||order&&(!sameOrder(order.edges,row.contactOrder.edges)||
+    !sameOrder(order.triangles,row.contactOrder.triangles)))return false;
  return (m.stepSeconds??null)===row.stepSeconds&&(m.refinement??null)===row.refinement&&(m.refinementPhase??null)===row.refinementPhase;
 }
 function decoded(meshes,rows){
@@ -97,7 +151,8 @@ function overlap(candidate,body){
  for(const d of candidate){
   const {mesh:m,p,prev,start}=d,n=m.p.length;
   const shadow={...m,p:Array.from({length:n},(_,i)=>V().fromArray(p,3*i)),prev:Array.from({length:n},(_,i)=>V().fromArray(prev,3*i)),worldStart:Array.from({length:n},(_,i)=>V().fromArray(start,3*i))};
-  if(bounds.some(b=>b.intersectsBox(sweptBounds(shadow))))return true;
+  const swept=sweptBounds(shadow);
+  if(bounds.some(b=>b.intersectsBox(swept)))return true;
  }
  return false;
 }
@@ -107,11 +162,10 @@ function assignLinks(live,receipts){
   if(receipts[i][k]===undefined)delete live[i][k];else live[i][k]=receipts[i][k];
  }
 }
-function adopt(candidate,handles,seams,result){
+function adopt(candidate,handles,seams,result,prior=candidate.map(d=>exportContactOrder(d.mesh))){
  if(handles.length!==result.handles.length||seams.length!==result.seams.length)throw Error('Constraint set changed');
  // The exact contact leaf-order import was qualified on the same topology.
  // Validate numerical arrays before any visible state mutation.
- const prior=candidate.map(d=>exportContactOrder(d.mesh));
  try{for(const d of candidate)importContactOrder(d.mesh,constraints,d.row.contactOrder);}
  catch(e){for(let i=0;i<candidate.length;i++)importContactOrder(candidate[i].mesh,constraints,prior[i]);throw e;}
  for(const d of candidate){
@@ -124,7 +178,10 @@ function adopt(candidate,handles,seams,result){
   }
   if(r.contactNodes!==null)m.contactNodes=Object.fromEntries(Object.entries(r.contactNodes).map(([k,v])=>[k,new Set(v)]));else delete m.contactNodes;
   const outer=(sh.checkpoints??=[]).outer??=new Float64Array(m.p.length*6+sh.tris.length*3);
-  for(let i=0;i<m.p.length;i++)outer.set(start.subarray(3*i,3*i+3),6*i);
+  for(let i=0;i<m.p.length;i++){
+   const j=3*i,k=6*i;
+   outer[k]=start[j];outer[k+1]=start[j+1];outer[k+2]=start[j+2];
+  }
  }
  assignLinks(handles,result.handles);assignLinks(seams,result.seams);
 }
@@ -186,6 +243,7 @@ export class AdaptiveTextilePlacement {
  failed(){this.ready=false;this.mode='local';this.credit=0;this.stayCredit=0;this.remote=null;}
 }
 export class RemoteTextileDriver {
+ #parent=null;
  constructor(request,observe,{adaptive=false}={}){this.request=request;this.observe=observe;this.session=null;this.last=null;this.retryAt=0;this.counter=0;this.policy=adaptive?new AdaptiveTextilePlacement():null;this.preparing=null;this.prepareAt=0;this.preparationGeneration=0;this.warmRequested=false;}
  select(meshes,seams,handles,options,owner){
   if(!this.policy)return true;
@@ -221,6 +279,7 @@ export class RemoteTextileDriver {
   this.observe?.({mode:'local',reason:'Measured adaptive placement',placement:{cpuMs,wallMs,frameBudgetMs:this.policy.budget,warmReady:this.policy.ready,estimatedBenefitMs:this.policy.benefit}});
  }
  invalidate(preserveWarm=false){
+  this.#parent=null;
   if(!preserveWarm&&this.policy&&(this.warmRequested||this.preparing||this.policy.ready)&&this.lastOwner){this.preparationGeneration++;this.policy.ready=false;this.primeSent=false;this.warmRequested=false;void this.request({kind:'cancel-prepare',session:'adaptive-placement',owner:this.lastOwner}).catch(()=>{});}
   if(!preserveWarm&&this.policy?.mode==='remote')this.policy.failed();
   const key=this.session;this.session=null;this.unread=false;this.seq=0;this.last=null;this.shapes=null;this.handles=null;this.sig=null;this.hash=null;
@@ -231,7 +290,7 @@ export class RemoteTextileDriver {
   const start=performance.now();
   let sig;
   try{sig=signature(meshes,seams);}catch{this.invalidate();return null;}
-  if(this.unread||this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i]))))this.invalidate(true);
+  if(this.unread||this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i],this.#parent?.[i]))))this.invalidate(true);
   let initial;const base=this.session?this.bodyFrame:JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,'origin']);
   if(!this.session){try{initial=textileSessionAsset(meshes,seams);}catch{this.invalidate();return null;}this.session=crypto.randomUUID();}
   // Starting another plan with unconsumed rows must re-open from the
@@ -264,7 +323,7 @@ export class RemoteTextileDriver {
        frame.report?.accepted===false||!frame.report?.checked||frame.report?.rejected||
        frame.acceptedSeconds!==inputs[i].dt||frame.handles?.length!==plans[i].h.length||
        frame.seams?.length!==seams.length)throw Error('Physical plan receipt differs');
-    const state=JSON.parse(decoder.decode(bytes(frame.checkpoint.stateBytes)));
+    const state=textileCheckpoint(frame.checkpoint.stateBytes);
     return {frame,state,d:decoded(meshes,state.meshes),...plans[i]};
    });
    if(rows.length&&(result.stateHash!==rows.at(-1).frame.stateHash||result.bodyFrame!==rows.at(-1).frame.bodyFrame))throw Error('Batch state identity differs');
@@ -279,13 +338,14 @@ export class RemoteTextileDriver {
      const current=live??{...plan[i],meshes,seams};
      try{
       if(JSON.stringify(owner)!==ownerStamp||current.meshes.length!==meshes.length||
-         current.meshes.some((m,j)=>m!==meshes[j]||!matches(m,prior[j]))||
+         current.meshes.some((m,j)=>m!==meshes[j]||!matches(m,prior[j],this.#parent?.[j]))||
          signature(current.meshes,current.seams)!==sig||frameInput(meshes,current).stamp!==plans[i].stamp)
         return reject('Physical input changed before adoption');
       if(i===rows.length&&result.rejected){rejectionApplied=true;const report=result.rejected.report;reject('Physical interval rejected');return report;}
       if(!row||overlap(row.d,body))return reject('Complete contact set changed before adoption');
       adopt(row.d,current.handles??[],current.seams,row.frame);
      }catch(e){return reject(e.message);}
+     this.#parent=textileParent(row.d);
      cpu+=performance.now()-t;next++;
      this.seq=row.frame.seq;this.last=row.state.meshes;this.sig=sig;this.shapes=row.colliders;this.handles=row.h;this.hash=row.frame.stateHash;this.bodyFrame=row.bodyFrame;
      if(next===rows.length){

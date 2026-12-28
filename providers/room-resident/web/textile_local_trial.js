@@ -2,19 +2,22 @@
 // serialized. The exact native skin projector is reconstructed on the
 // numerical host; the caller's independent endpoint callback is NOT
 // delegated or replaced. It still owns acceptance of the trial.
-import {textileSessionAsset} from './textile_remote_client.js';
+import {textileSessionAsset,textileSessionSignature,matchesTextileSession,decodeTextileSession,
+        adoptTextileSession,textileParent,textileCheckpoint,textileBytes,textileValues,
+        encodeTextileValues as physicalBytes,encodeTextileVectors} from './textile_remote_client.js';
 import {deviceOccupancy,encodeOccupancy} from './textile_occupancy.js';
 import {deviceSurfaceFor} from './textile_kinematic_surface.js';
 import {describeCollider,H} from './room_fabric.js';
 const vec=v=>v?.toArray?v.toArray():v,signed=v=>vec(v)?.map(x=>Object.is(x,-0)?'-0':x);
-export function physicalBytes(a){
- const b=new Uint8Array(new Float64Array(a).buffer);let s='';
- for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s);
-}
+export {physicalBytes};
 export function physicalValues(s,n){
- const b=Uint8Array.from(atob(s),c=>c.charCodeAt(0));if(b.byteLength!==8*n)throw Error('Invalid exact physical state length');
- const d=new DataView(b.buffer),v=Float64Array.from({length:n},(_,i)=>d.getFloat64(i*8,true));
- if(!v.every(Number.isFinite))throw Error('Nonfinite exact physical state');return v;
+ const b=textileBytes(s);if(b.byteLength!==8*n)throw Error('Invalid exact physical state length');
+ return checkedValues(b);
+}
+function checkedValues(b){
+ const v=textileValues(b);
+ for(let i=0;i<v.length;i++)if(!Number.isFinite(v[i]))throw Error('Nonfinite exact physical state');
+ return v;
 }
 function skin(meshes,options){
  if(!options.physicalContact)return null;
@@ -33,21 +36,64 @@ function fine(meshes,options){
 }
 export function localPhysicalAsset(meshes,seams,options){
  if(options.reconstruct||options.globalPhysicalQuery)throw Error('Distinct undelegated contact metric');
- const result=textileSessionAsset(meshes,seams,{localContactOnly:options.crossClock!=null}),s=skin(meshes,options),f=fine(meshes,options);
+ return physicalAsset(meshes,seams,options,skin(meshes,options),fine(meshes,options));
+}
+function physicalAsset(meshes,seams,options,s,f,initial){
+ const result=textileSessionAsset(meshes,seams,{localContactOnly:options.crossClock!=null});
  result.localPhysical={version:1,skin:s?{id:s.body.id,vertices:s.body.p.length,faces:s.body.faces,material:s.body.material,signed:!!s.signed,orderTopology:s.order.topology}:null,
-   fine:f.map((d,i)=>d?{id:meshes[i].id,dense:textileSessionAsset([d.dense],[]),initial:physicalBytes(d.initial),rows:d.rows.map(r=>({dense:r.dense,f:Array.from(r.f),weights:Array.from(r.weights,x=>Object.is(x,-0)?'-0':x),detail:Array.from(r.detail,x=>Object.is(x,-0)?'-0':x)}))}:null)};
+   fine:f.map((d,i)=>d?{id:meshes[i].id,dense:textileSessionAsset([d.dense],[]),initial:initial?.[i]??physicalBytes(d.initial),rows:d.rows.map(r=>({dense:r.dense,f:Array.from(r.f),weights:Array.from(r.weights,x=>Object.is(x,-0)?'-0':x),detail:Array.from(r.detail,x=>Object.is(x,-0)?'-0':x)}))}:null)};
  return result;
+}
+// Omission is negotiated with the worker. The reference for both poses
+// is the last accepted current pose, never the latest attempted pose.
+function samePose(points,xyz){
+ if(!xyz||points.length*3!==xyz.length)return false;
+ for(let i=0;i<points.length;i++){
+   const v=points[i],j=i*3;
+   if(!v.isVector3||!Object.is(v.x,xyz[j])||!Object.is(v.y,xyz[j+1])||!Object.is(v.z,xyz[j+2]))return false;
+ }
+ return true;
+}
+function skinInput(s,parent,scratch){
+ if(!s)return {wire:null,next:null};
+ const {p,prev}=s.body,{triangles,edges}=s.order,wire={};
+ let xyz=parent?.xyz,order=parent?.order;
+ if(!samePose(p,xyz)){
+   wire.p=encodeTextileVectors(p,scratch);
+   xyz=scratch.xyz.subarray(0,p.length*3);
+   scratch.xyz=null; // keep this candidate's coordinates private until finish
+ }
+ if(!samePose(prev,parent?.xyz))wire.prev=encodeTextileVectors(prev,scratch);
+ const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+ if(!order||!same(triangles,order.triangles)||!same(edges,order.edges)){
+   wire.order={triangles,edges};
+   order={triangles:triangles.slice(),edges:edges.slice()};
+ }
+ return {wire,next:{xyz,order}};
 }
 export function localPhysicalInput(meshes,shapes,handles,options,bodyFrame){
  if(options.reconstruct||options.globalPhysicalQuery)throw Error('Distinct undelegated contact metric');
- const s=skin(meshes,options),f=fine(meshes,options),colliders=shapes.map(shape=>{const d=deviceOccupancy(shape);return d?encodeOccupancy(d):describeCollider(shape);});
+ const s=skin(meshes,options),scratch={};
+ const surface=s?{p:encodeTextileVectors(s.body.p,scratch),prev:encodeTextileVectors(s.body.prev,scratch),order:{triangles:s.order.triangles,edges:s.order.edges}}:null;
+ return physicalInput(shapes,handles,options,bodyFrame,surface,fine(meshes,options));
+}
+function physicalInput(shapes,handles,options,bodyFrame,surface,f,parent){
+ const colliders=shapes.map(shape=>{const d=deviceOccupancy(shape);return d?encodeOccupancy(d):describeCollider(shape);});
  if(colliders.some(x=>!x))throw Error('Nondeclarative local physical collider');
  const h=handles.map(({owner,goal,origin,forceEstimateN,slipM,strain,...rest})=>({...rest,...(goal?{goal:signed(goal)}:{}),...(origin?{origin:signed(origin)}:{})}));
  const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
  return {bodyFrame,...settings,shapes:colliders,handles:h,localPhysical:{version:1,
-   skin:s?{p:physicalBytes(s.body.p.flatMap(vec)),prev:physicalBytes(s.body.prev.flatMap(vec)),order:{triangles:s.order.triangles,edges:s.order.edges}}:null,
+   skin:surface,
    crossClock:options.crossClock??null,physicalContactEachSweep:!!options.physicalContactEachSweep,compact:!!options.compactDeviceFineHistory,
-   fine:f.map(d=>d?physicalBytes(d.initial):null)}};
+   fine:f.map((d,i)=>{
+     if(!d)return null;
+     const prev=parent?.[i];
+     if(prev&&prev.length===d.initial.length){
+       let j=0;while(j<prev.length&&Object.is(prev[j],d.initial[j]))j++;
+       if(j===prev.length)return {parent:true};
+     }
+     return physicalBytes(d.initial);
+   })}};
 }
 
 // The existing session geometry decoder/writeback remains the only
@@ -55,9 +101,7 @@ export function localPhysicalInput(meshes,shapes,handles,options,bodyFrame){
 import {V} from './textile_mesh.js';
 import {constraints,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
 import {exportContactOrder,importContactOrder} from './textile_contact.js';
-import {textileSessionSignature,matchesTextileSession,decodeTextileSession,adoptTextileSession} from './textile_remote_client.js';
-const unbytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-function localReport(receipt,meshes){
+function localReport(receipt,meshes,checkpoint,fineParent){
  const r=receipt.report,parts=r.components??[r],rows=receipt.localMaterial;
  if(!Array.isArray(rows)||rows.length!==parts.length)throw Error('Physical material receipt differs');
  for(const [i,part] of parts.entries()){
@@ -76,8 +120,12 @@ function localReport(receipt,meshes){
    if(row.rows.length&&prior!==1)throw Error('Incomplete material interval');
    part[acceptedFineHistory]=new Map(row.fine.map(v=>{
      if(!ids.includes(v.id)||typeof v.history!=='string')throw Error('Invalid fine history owner');
-     const raw=unbytes(v.history);if(raw.length%8)throw Error('Invalid dense history length');
-     return [v.id,Array.from(physicalValues(v.history,raw.length/8))];
+     const raw=textileBytes(v.history);if(raw.length%8)throw Error('Invalid dense history length');
+     const values=checkedValues(raw),index=meshes.findIndex(m=>m.id===v.id);
+     // Endpoint code owns its own mutable material array. Only retain
+     // a private decoded view that exactly matches the checkpoint.
+     if(index>=0&&checkpoint.fine?.[index]===v.history)fineParent[index]=values;
+     return [v.id,Array.from(values)];
    }));
  }
  return r;
@@ -105,48 +153,91 @@ function adoptCrossClock(decoded){
  }
 }
 export class LocalPhysicalDriver {
+ #parent=null;
+ #scratch={};
  constructor(request,observe){this.request=request;this.observe=observe;this.counter=0;}
  invalidate(notify=true){
+   this.#parent=null;this.#scratch={};
    const key=this.session;this.session=this.last=this.sig=this.hash=this.frame=this.skinFaces=this.fineIDs=null;
    if(notify&&key)Promise.resolve(this.request({kind:'local-physical-close',session:key})).catch(()=>{});
  }
  async propose(meshes,shapes,seams,handles,options,state){
    if(options.globalPhysicalQuery||options.reconstruct)return null;
+   // Round trips include the worker and its transport. The remaining
+   // fields are exclusive to this client. Endpoint timing belongs to
+   // stepClothSteps and excludes both rollback and finish.
+   const profile=options.profile&&(options.profile.localClient={});
+   const start=()=>profile&&performance.now();
+   const end=(key,t)=>{if(profile)profile[key]=performance.now()-t;};
+   let tick=start();
    let s,f,sig,packet;
    try{
      s=skin(meshes,options);f=fine(meshes,options);sig=textileSessionSignature(meshes,seams);
-     if(this.session&&(this.sig!==sig||this.skinFaces!==s?.body.faces||this.skinMaterial!==JSON.stringify(s?.body.material)||this.skinSigned!==s?.signed||
-         this.fineIDs?.some((d,i)=>d!==f[i]?.identity)||!this.last||meshes.some((m,i)=>!matchesTextileSession(m,this.last[i]))))this.invalidate();
+     const skinMaterial=JSON.stringify(s?.body.material);
+     if(this.session&&(this.sig!==sig||this.skinFaces!==s?.body.faces||this.skinMaterial!==skinMaterial||this.skinSigned!==s?.signed||
+         this.fineIDs?.some((d,i)=>d!==f[i]?.identity)||!this.last||meshes.some((m,i)=>!matchesTextileSession(m,this.last[i],this.#parent?.meshes[i]))))this.invalidate();
+     end('prepareMs',tick);tick=start();
      const owner={roomRevision:state.roomRevision,physicalEpoch:state.physicalEpoch,actionId:state.actionId};
      if(Number.isFinite(state.physicalElapsed))owner.physicalElapsed=state.physicalElapsed;
-     const bodyFrame=JSON.stringify([owner,++this.counter]),input=localPhysicalInput(meshes,shapes,handles,options,bodyFrame);
+     const bodyFrame=JSON.stringify([owner,++this.counter]),parent=this.#parent;
+     const surface=skinInput(s,parent?.skin,this.#scratch);
+     const input=physicalInput(shapes,handles,options,bodyFrame,surface.wire,f,parent?.fine);
      const initial=!this.session,key=this.session??crypto.randomUUID();
      packet={kind:'local-physical-propose',session:key,owner,previousBodyFrame:this.frame??JSON.stringify([owner,'origin']),previousHash:this.hash??null,
-       input,...(initial?{asset:localPhysicalAsset(meshes,seams,options)}:{})};
-     this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=JSON.stringify(s?.body.material);this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
-     const result=await this.request(packet);
+       input,...(initial?{asset:physicalAsset(meshes,seams,options,s,f,input.localPhysical.fine)}:{})};
+     this.session=key;this.skinFaces=s?.body.faces;this.skinMaterial=skinMaterial;this.skinSigned=s?.signed;this.fineIDs=f.map(d=>d?.identity);this.sig=sig;
+     end('encodeMs',tick);tick=start();
+     let result;
+     try{result=await this.request(packet);}
+     finally{end('proposalRoundTripMs',tick);}
+     tick=start();
      if(this.session!==key)return null;
      if(result.mode!=='local-physical-candidate'){this.invalidate(false);this.observe?.({mode:'local',reason:result.reason,numerical:result.numerical});return null;}
      const r=result.receipt,c=result.checkpoint;
      if(result.session!==key||r.bodyFrame!==bodyFrame||r.previousHash!==(this.hash??r.previousHash)||r.stateHash!==c.stateHash||r.seq!==c.seq||
         r.acceptedSeconds!==(input.localPhysical.crossClock==null?input.dt:0)||r.report?.accepted===false||r.report?.rejected||!r.report?.checked)throw Error('Invalid colocated candidate');
-     const prior=meshes.map(exportContactOrder),decoded=JSON.parse(new TextDecoder().decode(unbytes(c.stateBytes))),d=decodeTextileSession(meshes,decoded.meshes);
-     const report=localReport(r,meshes);
+     const decoded=textileCheckpoint(c.stateBytes),d=decodeTextileSession(meshes,decoded.meshes);
+     const fineParent=[],report=localReport(r,meshes,decoded,fineParent);
+     end('decodeMs',tick);
      // Caller must run original validateEndpoint after provisional
      // numerical adoption and before requesting actual host acceptance.
-     let adopted=false,settled=false;
+     let adopted=false,settled=false,prior;
      return {
-       adopt(){adopted=true;if(input.localPhysical.crossClock!=null)adoptCrossClock(d);else adoptTextileSession(d,handles,seams,r);return report;},
-       rollback(){if(adopted)for(const [i,m] of meshes.entries())importContactOrder(m,constraints,prior[i]);adopted=false;},
+       adopt(){
+         const t=start();
+         try{
+           prior=meshes.map(exportContactOrder);adopted=true;
+           if(input.localPhysical.crossClock!=null)adoptCrossClock(d);
+           else adoptTextileSession(d,handles,seams,r,prior);
+           return report;
+         }finally{end('adoptMs',t);}
+       },
+       rollback(){
+         const t=start();
+         try{
+           if(adopted)for(const [i,m] of meshes.entries())importContactOrder(m,constraints,prior[i]);
+           adopted=false;
+         }finally{end('rollbackOrderMs',t);}
+       },
        finish:async accept=>{
          if(settled||this.session!==key)return false;settled=true;
          try{
-           const ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept});
+           let ack;
+           const t=start();
+           try{ack=await this.request({kind:'local-physical-finish',session:key,owner,seq:r.seq,inputHash:r.inputHash,stateHash:r.stateHash,accept});}
+           finally{end('finishRoundTripMs',t);}
+           if(this.session!==key)return false;
            if(ack.mode!=='local-physical-finished'||ack.session!==key||ack.accepted!==accept||accept&&(ack.seq!==r.seq||ack.stateHash!==r.stateHash))throw Error('Colocated endpoint commit unavailable');
-           if(accept){this.last=decoded.meshes;this.frame=r.bodyFrame;this.hash=r.stateHash;this.observe?.({mode:input.localPhysical.crossClock==null?'local-device':'local-device-cross-clock',numerical:r.localNumerical,seq:r.seq});}
-           else if(initial)this.invalidate();
+           if(accept){
+             const useReferences=r.localReferences===1;
+             this.#parent={meshes:textileParent(d),skin:useReferences?surface.next:null,fine:useReferences?fineParent:null};
+             this.last=decoded.meshes;this.frame=r.bodyFrame;this.hash=r.stateHash;
+             this.observe?.({mode:input.localPhysical.crossClock==null?'local-device':'local-device-cross-clock',numerical:r.localNumerical,seq:r.seq});
+           }else if(initial)this.invalidate();
+           const retired=accept?parent?.skin:surface.next;
+           if(this.session===key&&retired&&retired.xyz!==this.#parent?.skin?.xyz)this.#scratch.xyz=retired.xyz;
            return true;
-         }catch(e){this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
+         }catch(e){if(this.session===key)this.invalidate();this.observe?.({mode:'local',reason:e.message});return false;}
        }
      };
    }catch(e){this.invalidate();this.observe?.({mode:'local',reason:e.message});return null;}

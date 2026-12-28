@@ -14,7 +14,11 @@ struct NativeOuter {
  Worker& w;CoupledWorker* coupled=nullptr;Header h{};
  NativeOuterReceipt report{MAGIC,0,0,0,0,0,0,0,0,0,0,0};
  std::vector<OuterObservation> observations;
- Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;Buffer<OuterTrialWork> trialWork;
+ // Scratch persists for this worker, but a new trial still zeroes its
+ // own receipt/work state and only the exact emitted hit prefix is read.
+ Buffer<OuterHit>& compactHits=w.compactHits;
+ Buffer<ContactReceipt>& compactReceipt=w.compactReceipt;
+ Buffer<OuterTrialWork>& trialWork=w.trialWork;
  double energy=0,initial=0,unresolved=0,fullDt=0;
  U maxDepth=7;bool prefer=false,fullMetal=true;
  std::vector<Reply> last;
@@ -29,7 +33,7 @@ struct NativeOuter {
  bool saveAll(U token){bool valid=true;for(U i=0;i<count();i++)valid=item(i).saveOuter(token)&&valid;return valid;}
  void save(U token){if(!saveAll(token))throw OuterMemory{};}
  void commit(){if(coupled)coupled->commit(true);else w.commit();}
- static Header embedded(){Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
+ static Header embedded(){HostScope cost(HostPhase::Input,sizeof(Header));Header r{};require(fread(&r,sizeof(r),1,stdin)==1&&r.magic==MAGIC,"Missing native outer interval");return r;}
  Trial trial(double seconds,U passes,double start,double from,double to){
    Header r=h;r.dt=seconds;r.passes=passes;
    r.f=(h.f&2)|((!r.h&&!w.links.n&&w.onContinuousFloor())?1:0);
@@ -160,7 +164,9 @@ struct NativeOuter {
    if(result.count){
      // Read only the actual prefix, not the retained capacity.
 #ifdef __CUDACC__
-     check(cudaMemcpyAsync(out.hits.data(),compactHits.data,size_t(result.count)*sizeof(OuterHit),cudaMemcpyDeviceToHost,stream));check(cudaStreamSynchronize(stream));
+     {const size_t bytes=size_t(result.count)*sizeof(OuterHit);
+     HostScope cost(HostPhase::Download,bytes);GPU_PROFILE_BYTES(Download,bytes);
+     check(cudaMemcpyAsync(out.hits.data(),compactHits.data,bytes,cudaMemcpyDeviceToHost,stream));waitStream();}
 #else
      std::copy_n(compactHits.data,result.count,out.hits.data());
 #endif
@@ -256,7 +262,7 @@ struct NativeOuter {
      observations.size()==size_t(report.substeps)*count()&&!observations.empty();
    if(valid){
      double finalDt=w.prior;
-     for(U i=0;i<count();i++){auto& p=item(i);p.p.copy(p.acceptedP);p.prev.copy(p.acceptedPrev);p.q.copy(p.acceptedQ);p.fine.candidateOuter();p.publishOuterEnvelope();}
+     for(U i=0;i<count();i++){auto& p=item(i);p.exchangeState();p.fine.candidateOuter();p.publishOuterEnvelope();}
      restore(original);
      for(U i=0;i<count();i++){auto& p=item(i);p.pending=true;p.priorCandidate=finalDt;}
      if(coupled)coupled->pending=true;
@@ -271,6 +277,6 @@ struct NativeOuter {
      if(saved)restore(original);
      report.accepted=memory?2:ordering?3:fineFailure?4:0;emit(&report,1);
    }
-   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}fflush(stdout);
+   for(U i=0;i<count();i++){auto& p=item(i);p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}flushOutput();
  }
 };

@@ -75,6 +75,16 @@ def run(cfg):
     need(type(trace) is bool and not (trace and profile),"Diagnostic launch synchronization and profiling cannot be combined")
     need(type(profile) is bool and (not profile or fixture=="enrolled-packet"),"Profiling is only a fixed actual enrolled case")
     name = "benchmarks/device-" + fixture + ".mjs"
+    host_trial=cfg.get("host_trial",False)
+    need(type(host_trial) is bool and (not host_trial or fixture=="enrolled-packet" and type(case) is int),
+         "Host timing requires a pinned enrolled packet")
+    if host_trial:
+        name="benchmarks/device-host-packet.mjs"
+        if cfg.get("replay") is True:args.append("--replay")
+        if cfg.get("chain") is True:
+            need(case==2 and all("benchmarks/qualified-private/physical-frame-"+str(i)+".json" in cfg["files"] for i in (2,3,4)),
+                 "Missing exact loaded trajectory")
+            args.append("--chain")
     entry = root / name
     need(re.fullmatch("[a-f0-9]{64}", cfg["sha256"]), "Invalid helper digest")
     files = cfg["files"]
@@ -104,7 +114,7 @@ def run(cfg):
     receipt = marker / ("portable-" + key + ".json")
     child = CudaChild(dict(gpu_uuid=cfg["uuid"], sha256=cfg["sha256"],
                            host_reserve_bytes=cfg["host_bytes"], buffer_bytes=cfg["buffer_bytes"],
-                           protocol=SOLVER_PROTOCOL,profile=profile,trace=trace), marker, cfg["operation"])
+                           protocol=SOLVER_PROTOCOL,profile=profile,trace=trace,host_profile=host_trial and profile), marker, cfg["operation"])
     proc = row = None
     peak = dict(util=0, vram=0, node_rss=0, cuda_rss=0, cuda_vm=0, samples=0)
     def live():
@@ -142,6 +152,7 @@ def run(cfg):
                 env.update(TEXTILE_GPU_POLICY="benchmark", PATH="/usr/bin:/bin", UV_THREADPOOL_SIZE="1")
                 if fixture in ("colocated-native","enrolled-packet"):env["TEXTILE_PHYSICAL_LOCAL"]="1"
                 if profile:env["TEXTILE_GPU_PROFILE"]="1"
+                if host_trial and profile:env["TEXTILE_NATIVE_HOST_PROFILE"]="1"
                 proc = subprocess.Popen([str(NODE), "--permission", "--allow-fs-read=" + str(root),
                                          "--v8-pool-size=1", str(entry), *args], cwd=root, env=env,
                                         preexec_fn=lambda: enter(cfg["node_bytes"], cfg["pids"]),

@@ -3,7 +3,20 @@
 import {constraints,boundarySeamAdjacency} from './textile_physics.js';
 export const MAGIC=0x32534654,HEADER_BYTES=72,REPLY_BYTES=64;
 const append=(chunks,bytes)=>{chunks.push(bytes);return new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);};
-const doubles=values=>new Uint8Array(Float64Array.from(values).buffer);
+const doubles=values=>new Uint8Array((values instanceof Float64Array?values:Float64Array.from(values)).buffer,values instanceof Float64Array?values.byteOffset:0,values.length*8);
+function vectors(points){
+ const data=new Float64Array(points.length*3);
+ for(let i=0;i<points.length;i++)points[i].toArray(data,i*3);
+ return new Uint8Array(data.buffer);
+}
+function indices(rows,width){
+ const data=new Uint32Array(rows.length*width);
+ for(let i=0;i<rows.length;i++){
+   if(rows[i].length!==width)throw Error('Unexpected physical primitive width');
+   data.set(rows[i],i*width);
+ }
+ return new Uint8Array(data.buffer);
+}
 const words=values=>new Uint8Array(Uint32Array.from(values).buffer);
 function concat(chunks){const b=new Uint8Array(chunks.reduce((n,x)=>n+x.length,0));let i=0;for(const x of chunks){b.set(x,i);i+=x.length;}return b;}
 export function command(op,{n=0,f=0,h=0,materials=0,incidents=0,passes=0,dt=0,previousDt=dt,gravity=0,drag=0,hingeViscosity=0}={}){
@@ -21,7 +34,7 @@ export function encodeVariationalShell(m,previousDt){
  shell.tris.forEach((t,i)=>t.face.forEach((k,j)=>incident[k].push([0,i,j,0])));
  shell.bends.forEach((t,i)=>(t.nodes??[t.a,t.b,t.c,t.d]).forEach((k,j)=>incident[k].push([1,i,j,0])));
  const offsets=[0];for(const rows of incident)offsets.push(offsets.at(-1)+rows.length);
- const chunks=[command(1,{n,f,h,materials:materials.length,incidents:offsets.at(-1),previousDt,passes:+!shell.simultaneous}),doubles(m.p.flatMap(v=>v.toArray())),doubles(m.prev.flatMap(v=>v.toArray())),doubles(shell.inv),doubles(shell.tris.flatMap(t=>t.q))];
+ const chunks=[command(1,{n,f,h,materials:materials.length,incidents:offsets.at(-1),previousDt,passes:+!shell.simultaneous}),vectors(m.p),vectors(m.prev),doubles(shell.inv),doubles(shell.tris.flatMap(t=>t.q))];
  for(const [i,t] of shell.tris.entries()){
    const v=append(chunks,new Uint8Array(72));[...t.face,ids[i]].forEach((x,k)=>v.setUint32(4*k,x,true));[...t.u,...t.v,t.A].forEach((x,k)=>v.setFloat64(16+8*k,x,true));
  }
@@ -33,7 +46,7 @@ export function encodeVariationalShell(m,previousDt){
  return concat(chunks);
 }
 export function stepCommand(m,dt,passes=6,gravity=9.81){const s=constraints(m);return command(2,{dt,passes,gravity,drag:s.r.drag,hingeViscosity:s.r.viscosity});}
-export function readDeviceReply(bytes,offset=0,{state=true}={}){
+export function readDeviceReply(bytes,offset=0,{state=true,payload=null}={}){
  const b=new DataView(bytes.buffer,bytes.byteOffset+offset);
  if(b.getUint32(0,true)!==MAGIC)throw Error('Device receipt identity changed');
  const [status,device,n,f,accepted,tries]=Array.from({length:6},(_,i)=>b.getUint32(4*(i+1),true));
@@ -41,7 +54,17 @@ export function readDeviceReply(bytes,offset=0,{state=true}={}){
  const result={status,device,n,f,accepted,tries,energy,tension,wallMs,deviceMs,...(device===1?{metalDescents:b.getUint32(28,true)&0x7fffffff,metalFullCandidate:!!(b.getUint32(28,true)&0x80000000)}:{})};
  let end=offset+REPLY_BYTES;
  if(state){
-   const take=count=>{const a=new Float64Array(count),v=new DataView(bytes.buffer,bytes.byteOffset+end,count*8);for(let i=0;i<count;i++)a[i]=v.getFloat64(i*8,true);end+=count*8;return a;};
+   // A native response owns a new backing buffer. Its immutable views
+   // stay live through pending/accepted checkpoint lifetime.
+   const take=count=>{
+     const source=payload??bytes,at=payload?end-offset-REPLY_BYTES:end;
+     if(at+count*8>source.byteLength)throw Error('Truncated device state');
+     end+=count*8;
+     if(payload&&!((source.byteOffset+at)%8))return new Float64Array(source.buffer,source.byteOffset+at,count);
+     const a=new Float64Array(count),v=new DataView(source.buffer,source.byteOffset+at,count*8);
+     for(let i=0;i<count;i++)a[i]=v.getFloat64(i*8,true);
+     return a;
+   };
    result.p=take(n*3);result.prev=take(n*3);result.history=take(f*3);
  }
  if(status||![energy,tension,wallMs,deviceMs].every(Number.isFinite)||state&&[result.p,result.prev,result.history].some(a=>!a.every(Number.isFinite)))throw Error('Device numerical failure');
@@ -58,24 +81,27 @@ export function encodeSewnContactTree(m,order,workspacePairs=0){
  const initial={...order,triangles:order.triangles??order.topology.faces.map((_,i)=>i),edges:order.edges??order.topology.edges.map((_,i)=>i)};
  const {edges,edgeOrder,tri,tree}=packedTrees(initial),s=constraints(m);
  const extended=!m.faceCharts||!!m.referenceP,flags=+!!m.faceCharts+2*+!!m.referenceP+4*+!!m.uv+8*+(m.revision===0&&!!m.form);
- const rows=[command(extended?281:6,{n:edges.length,f:tri.length,h:tree.length,materials:workspacePairs,incidents:(extended?flags:0)|deferred,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),words(edges.flat()),words(edgeOrder),words(tri.flat()),words(tree.flat())];
- if(extended){if(m.referenceP)rows.push(doubles(m.referenceP.flatMap(v=>v.toArray())));if(m.uv)rows.push(doubles(m.uv.flat()));}
+ const rows=[command(extended?281:6,{n:edges.length,f:tri.length/8,h:tree.length/8,materials:workspacePairs,incidents:(extended?flags:0)|deferred,passes:m.revision>0?1:0,dt:s.mat.thickness*.5,gravity:s.r.staticFriction,drag:s.r.kineticFriction}),indices(edges,2),words(edgeOrder),new Uint8Array(tri.buffer),new Uint8Array(tree.buffer)];
+ if(extended){if(m.referenceP)rows.push(vectors(m.referenceP));if(m.uv)rows.push(doubles(m.uv.flat()));}
  return concat(rows);
 }
 function packedTrees(order){
- const edges=order.topology.edges,edgeOrder=Array(edges.length);
+ const edges=order.topology.edges,edgeOrder=new Uint32Array(edges.length);
  order.edges.forEach((id,i)=>edgeOrder[id]=i);
  function nodes(ids,permutation){
-   const out=[];
+   // Write the identical median preorder in one allocation. Internal
+   // nodes and unused vertex slots are zero-filled by the typed array.
+   const out=new Uint32Array(8*(2*permutation.length-1));
+   let next=0;
    function build(start,end,depth){
-     const i=out.length;out.push(null);
+     const k=8*next++;
      if(end-start===1){
        const row=ids[permutation[start]];
-       out[i]=[...row,...Array(3-row.length).fill(0),row.length,i+1,start,depth,1];
+       out.set(row,k);out[k+3]=row.length;out[k+7]=1;
      }else{
        const mid=(start+end)>>1;build(start,mid,depth+1);build(mid,end,depth+1);
-       out[i]=[0,0,0,0,out.length,end-1,depth,0];
      }
+     out[k+4]=next;out[k+5]=end-1;out[k+6]=depth;
    }
    build(0,permutation.length,0);return out;
  }
@@ -171,10 +197,10 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
    const {body,order,signed,positive,every,mode=0,geometryID}=skin;
    const edges=order.topology.edges.length,tri=2*order.triangles.length-1,edgeNodes=2*edges-1;
    rows.push(words([body.p.length,body.faces.length,edges,tri,edgeNodes,+signed,+positive,+every,mode,geometryID]));
-   if(mode===0||mode===1)rows.push(doubles(body.p.flatMap(v=>v.toArray())),doubles(body.prev.flatMap(v=>v.toArray())));
+   if(mode===0||mode===1)rows.push(vectors(body.p),vectors(body.prev));
    if(mode===0){
      const {edges,tri,tree}=packedTrees(order);
-     rows.push(words(body.faces.flat()),words(edges.flat()),words(tri.flat()),words(tree.flat()));
+     rows.push(indices(body.faces,3),indices(edges,2),new Uint8Array(tri.buffer),new Uint8Array(tree.buffer));
    }
  }
  return concat(rows);
@@ -184,7 +210,7 @@ export function intervalCommand(m,links,dt,passes,gravity,layered,boxes=[],capsu
 export function encodeDeviceCheckpoint(m,previousDt){
  const shell=constraints(m);
  return concat([command(262,{n:m.p.length,f:shell.tris.length,previousDt}),
-   doubles(m.p.flatMap(v=>v.toArray())),doubles(m.prev.flatMap(v=>v.toArray())),
+   vectors(m.p),vectors(m.prev),
    doubles(shell.tris.flatMap(t=>t.q))]);
 }
 

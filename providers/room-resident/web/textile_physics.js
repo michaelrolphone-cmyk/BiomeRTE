@@ -1334,10 +1334,13 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
  try{
    // Run the assembly's geometric postcondition before discarding the
    // shared transaction. A failed endpoint restores history and contacts.
-   const validated=report=>{
+   const checkEndpoint=report=>{
      const start=profile&&performance.now();
      try{options.validateEndpoint?.(report);}
      finally{if(profile)profile.endpointMs+=performance.now()-start;}
+   };
+   const validated=report=>{
+     checkEndpoint(report);
      variationalDevice?.settle(report.checked&&!report.rejected&&report.accepted!==false);
      variationalDevice?.endFrame?.(report);
      return report;
@@ -1351,7 +1354,7 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
          yield {kind:'local-physical-trial',promise:candidate.finish(false)};
        }
        if(report){
-         try{options.validateEndpoint?.(report);}
+         try{checkEndpoint(report);}
          catch(error){rollback();candidate.rollback();yield {kind:'local-physical-trial',promise:candidate.finish(false)};throw error;}
          const committed=yield {kind:'local-physical-trial',promise:candidate.finish(true)};
          if(committed){variationalDevice?.endFrame?.(report);return report;}

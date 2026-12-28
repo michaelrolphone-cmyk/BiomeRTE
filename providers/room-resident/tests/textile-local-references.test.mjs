@@ -1,0 +1,82 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {panel,V} from '../web/textile_mesh.js';
+import {PRESETS} from '../web/textile_presets.js';
+import {stepClothAsync,constraints} from '../web/textile_physics.js';
+import {kinematicSurfaceProjector} from '../web/textile_kinematic_surface.js';
+import {LocalPhysicalDriver,physicalBytes,physicalValues,localPhysicalInput} from '../web/textile_local_trial.js';
+
+test('binary64 codec keeps signed zero and exact views and rejects malformed state',()=>{
+ const a=new Float64Array([22,-0,0,Number.MIN_VALUE,-Number.MAX_VALUE,13]).subarray(1,5);
+ const s=physicalBytes(a);
+ assert.equal(s,Buffer.from(a.buffer,a.byteOffset,a.byteLength).toString('base64'));
+ assert.deepEqual(physicalValues(s,a.length),a);
+ assert.throws(()=>physicalValues(s,a.length-1));
+ assert.throws(()=>physicalValues(s+'!',a.length));
+ for(const bad of [NaN,Infinity,-Infinity])assert.throws(()=>physicalValues(physicalBytes([bad]),1));
+});
+
+// The real worker dispatcher and the real renderer endpoint, using CPU
+// integration in-process. This exercises ownership, not device admission.
+test('local references follow committed pose across rejection, replay and negotiation',async t=>{
+ const prior=process.env.TEXTILE_PHYSICAL_LOCAL;
+ process.env.TEXTILE_PHYSICAL_LOCAL='1';
+ t.after(()=>{if(prior===undefined)delete process.env.TEXTILE_PHYSICAL_LOCAL;else process.env.TEXTILE_PHYSICAL_LOCAL=prior;});
+ const {dispatchSessionFrame:dispatch}=await import('../textile_session_worker.mjs?client-references');
+ const hash=s=>createHash('sha256').update(s).digest('hex');
+ const m=panel({id:'cloth',width:.04,length:.04,pitch:.02,material:PRESETS.cotton,center:[0,.5,0]});
+ const p=[V(0,.7,0),V(.04,.7,0),V(.04,.7,.04)];
+ const body={p,prev:p.map(v=>v.clone()),faces:[[0,1,2]],id:'skin',material:PRESETS.cotton,
+   kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{}};
+ const profile={},opts={dt:1/240,profile,passes:6,gravity:0,physicalContactEachSweep:true,physicalContact:kinematicSurfaceProjector(body,constraints)};
+ let id,parent,advertise=true,checks=0;
+ const packets=[],finishes=[],faults=[],endpointTimes=[];
+ const driver=new LocalPhysicalDriver(async q=>{
+   if(q.kind==='local-physical-close')return;
+   if(q.kind==='local-physical-finish'){
+     endpointTimes.push(profile.endpointMs);
+     const r=dispatch({kind:q.accept?'commit':'reject-local',...id,seq:q.seq,inputHash:q.inputHash,stateHash:q.stateHash});
+     if(q.accept)parent=r;
+     finishes.push([q.accept,r.seq,r.stateHash]);
+     return {mode:'local-physical-finished',session:q.session,accepted:q.accept,seq:r.seq,stateHash:r.stateHash};
+   }
+   if(q.asset){
+     const asset=JSON.stringify(q.asset);
+     id={protocol:'textile-session/2',epoch:q.session,kernel:'fixture',assetHash:hash(asset)};
+     parent=dispatch({kind:'init',...id,asset,bodyFrame:q.previousBodyFrame});
+   }
+   packets.push(q.input.localPhysical.skin);
+   const input=JSON.stringify({...q.input,previousBodyFrame:q.previousBodyFrame,geometry:false,checkpoint:true});
+   const r=dispatch({kind:'propose',...id,seq:parent.seq+1,previousHash:parent.stateHash,input,inputHash:hash(input)});
+   if(!advertise)delete r.localReferences;
+   return {mode:'local-physical-candidate',session:q.session,receipt:r,checkpoint:r.checkpoint};
+ },r=>{if(r.mode==='local')faults.push(r.reason);});
+ const run=(reject=false)=>stepClothAsync([m],[],[],[],{...opts,
+   localPhysicalCandidate:(...args)=>driver.propose(...args,{roomRevision:1,physicalEpoch:1,actionId:'trial'}),
+   validateEndpoint(){checks++;if(reject)throw RangeError('independent endpoint rejected');}});
+ const full=localPhysicalInput([m],[],[],opts,'cold').localPhysical.skin;
+ await run();
+ assert.equal(JSON.stringify(packets[0]),JSON.stringify(full));
+ const accepted=parent.stateHash;
+ p[0].x=-0;body.sweepRevision={};
+ await assert.rejects(run(true),/independent endpoint rejected/);
+ assert.equal(profile.endpointMs,endpointTimes[1]);
+ for(const name of ['prepareMs','encodeMs','proposalRoundTripMs','decodeMs','adoptMs','rollbackOrderMs','finishRoundTripMs'])
+   assert.ok(Number.isFinite(profile.localClient[name])&&profile.localClient[name]>=0,name);
+ assert.deepEqual(finishes[1],[false,1,accepted]);
+ assert.deepEqual(Object.keys(packets[1]),['p']);
+ assert.ok(Object.is(physicalValues(packets[1].p,9)[0],-0));
+ await run();
+ assert.deepEqual(packets[2],packets[1]);
+ body.prev[0].x=-0;body.sweepRevision={};advertise=false;
+ await run();
+ assert.deepEqual(packets[3],{});
+ await run();
+ assert.deepEqual(Object.keys(packets[4]),['p','prev','order']);
+ assert.deepEqual(faults,[]);
+ assert.equal(checks,5);
+ assert.equal(profile.endpointMs,endpointTimes[4]);
+ assert.equal(parent.seq,4);
+ driver.invalidate();
+});

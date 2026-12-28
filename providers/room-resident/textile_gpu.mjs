@@ -221,9 +221,16 @@ export async function variationalDevice(env=process.env){
    }catch(e){disable(e);}
  }
 
- function send(data){transfer(writer,data,true);stats.callBytes+=data.length;}
+ const timing=env.TEXTILE_GPU_PROFILE==='1'||env.TEXTILE_HOST_PROFILE==='1'||env.TEXTILE_NATIVE_HOST_PROFILE==='1';
+ function send(data){
+   const t=timing&&performance.now();transfer(writer,data,true);stats.callBytes+=data.length;
+   if(timing)stats.writeMs=(stats.writeMs??0)+performance.now()-t;
+ }
  function receive(length){
-   const data=Buffer.allocUnsafe(length);transfer(reader,data,false);stats.replyBytes+=length;return data;
+   const data=Buffer.allocUnsafe(length),t=timing&&performance.now();
+   transfer(reader,data,false);stats.replyBytes+=length;
+   if(timing){stats.readMs=(stats.readMs??0)+performance.now()-t;stats.readBuffers=(stats.readBuffers??0)+1;}
+   return data;
  }
  // One-time native first-contact metadata exchange. A request is legal
  // only during the ordinary candidate reply, never during a sweep once
@@ -415,7 +422,7 @@ export async function variationalDevice(env=process.env){
        throw Error('Invalid interval receipt');
      const groups=[...new Set(capsules.map(c=>c.id))],occupancies=boxes.filter(b=>b.type==="occupancy");
      const data=receive(24*(2*n+f)+8*(1+n+links.length+n*(boxes.length+occupancies.length)+(capsules.length||skin?3+n*groups.length:0)+(skin?3+n:0)+(track?6:0)+(fine?1:0)));
-     const {result:r}=readDeviceReply(Buffer.concat([header,data]));
+     const {result:r}=readDeviceReply(header,0,{payload:data});
      const extra=24*(2*n+f);
      const values=Array.from({length:1+n+links.length},(_,i)=>data.readDoubleLE(extra+i*8));
      if(!values.every(x=>x>=0&&Number.isFinite(x)))throw Error('Invalid contact receipt');
@@ -593,8 +600,21 @@ export async function variationalDevice(env=process.env){
      }
    return true;
  }
+ function hostProfile(){
+   if(env.TEXTILE_NATIVE_HOST_PROFILE!=='1'||disabled||device===1)return null;
+   const stages=['startup','orchestration','input','setup','prepare','allocation','upload','download','copy','solve','output'];
+   const counters=['allocatedBytes','allocationCount','peakLiveBytes','liveBytes','retainedReadbackBytes','ownershipSwapBytes','streamWaits'];
+   send(command(290));const h=receive(16);
+   if(![0x31504854,1,stages.length,counters.length].every((v,i)=>h.readUInt32LE(i*4)===v))throw Error('Unexpected native host profile');
+   const data=receive(32*stages.length),metrics=receive(8*counters.length);
+   return {stages:Object.fromEntries(stages.map((stage,i)=>{
+     const k=i*32;
+     return [stage,{calls:Number(data.readBigUInt64LE(k)),bytes:Number(data.readBigUInt64LE(k+8)),inclusiveMs:data.readDoubleLE(k+16),exclusiveMs:data.readDoubleLE(k+24)}];
+   })),...Object.fromEntries(counters.map((key,i)=>[key,Number(metrics.readBigUInt64LE(8*i))]))};
+ }
  function profile(){
-   if(device!==2||env.TEXTILE_GPU_PROFILE!=='1')return null;
+   const nativeHost=hostProfile();
+   if(device!==2||env.TEXTILE_GPU_PROFILE!=='1')return timing?{stats:{...stats},nativeHost}:null;
    const names=['setup','prepare','upload','download','deviceCopy','predictAdmission','constitutiveDescent','bvhRefit','selfPairs','crossPairs','skinBVH','skinPairs','capsules','attachments','rigidFloor','fineHistory','historyVelocity','finalEnergy','outerWork','acceptedReadback','capsuleBroadPhase','capsuleSchedule','capsuleApply','capsuleReduction'];
    send(command(289));const h=receive(16);
    if(h.readUInt32LE(0)!==0x31505243||h.readUInt32LE(4)!==names.length||h.readUInt32LE(12)!==10)throw Error('Invalid CUDA profiling receipt');
@@ -602,7 +622,7 @@ export async function variationalDevice(env=process.env){
    if(h.readUInt32LE(8)||kernels.some(x=>![x.deviceMs,x.hostInclusiveMs].every(v=>Number.isFinite(v)&&v>=0)))throw Error('CUDA timing measurement incomplete');
    const labels=['gradientGather','initialEnergyReduction','linePropose','lineFaceHinge','lineEnergyReduction'];
    const cycles=labels.map((phase,i)=>({phase,clockCycles:Number(sub.readBigUInt64LE(i*8))})),total=cycles.reduce((a,b)=>a+b.clockCycles,0);
-   return {scope:'CUDA events; nested categories inclusive, no per-sweep synchronization',kernels,cooperativeDescent:cycles.map(v=>({...v,fraction:total?v.clockCycles/total:0})),capsuleSchedule:Object.fromEntries(['workspaceSweeps','candidateRows','maxLevels','overflowSweeps','serialSweeps'].map((k,i)=>[k,Number(sub.readBigUInt64LE(40+i*8))])),stats:{...stats}};
+   return {nativeHost,scope:'CUDA events; nested categories inclusive, no per-sweep synchronization',kernels,cooperativeDescent:cycles.map(v=>({...v,fraction:total?v.clockCycles/total:0})),capsuleSchedule:Object.fromEntries(['workspaceSweeps','candidateRows','maxLevels','overflowSweeps','serialSweeps'].map((k,i)=>[k,Number(sub.readBigUInt64LE(40+i*8))])),stats:{...stats}};
  }
  function solveCrossClock(meshes,left,dt){
    // The shared room/wardrobe correction owns no elapsed material time.

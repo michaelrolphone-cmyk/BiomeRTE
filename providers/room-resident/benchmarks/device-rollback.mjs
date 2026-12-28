@@ -49,6 +49,10 @@ function run(backend){
    origin:m.p[0].clone(),goal:m.p[0].clone().add(new Vector3(dx,0,0))});
  const initial=step(),start=state(m),failures=[];
  for(let i=0;i<2;i++){
+   // Exercise both rollback paths on the same retained device. The
+   // first grip uses host-directed adaptive checkpoints. The replay
+   // uses the native outer loop, which owns its recursive checkpoints.
+   if(backend)setVariationalDevice(i?backend:{...backend,solveOuter:null});
    const h=grip(.008);
    assert.throws(()=>step([h]),e=>{
      if(e.message!=='Unqualified physical interval'||!(e.detail?.unresolvedJ>0))return false;
@@ -57,6 +61,7 @@ function run(backend){
    assert.deepEqual(state(m),start,'rejected solve changed the accepted physical state');
    assert.equal(h.forceEstimateN,undefined);assert.equal(h.slipM,undefined);
  }
+ if(backend)assert.ok(failures[1].nativeOuter,'rejected replay must use the native outer path');
  const release=step(),released=state(m);
  if(backend){
    const {uploads,attempts,rollbacks,fallbacks}=backend.stats;

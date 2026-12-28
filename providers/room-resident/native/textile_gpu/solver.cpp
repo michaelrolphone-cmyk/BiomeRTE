@@ -442,12 +442,16 @@ struct ProfileScope {
 #define GPU_PROFILE(p) ProfileScope profileScope_##p(ProfilePhase::p)
 #define GPU_PROFILE_BYTES(p,n) ProfileScope profileScope_##p(ProfilePhase::p,n)
 
+// One serial worker and one stream. Timing handles may be reused after
+// each interval consumes the preceding elapsed-time receipt.
+static cudaEvent_t intervalBegin{},intervalEnd{};
 struct BackgroundStream {
  BackgroundStream(){
    int low,high;check(cudaDeviceGetStreamPriorityRange(&low,&high));
    check(cudaStreamCreateWithPriority(&stream,cudaStreamNonBlocking,low));
+   check(cudaEventCreate(&intervalBegin));check(cudaEventCreate(&intervalEnd));
  }
- ~BackgroundStream(){cudaStreamDestroy(stream);}
+ ~BackgroundStream(){cudaEventDestroy(intervalBegin);cudaEventDestroy(intervalEnd);cudaStreamDestroy(stream);}
 };
 #else
 #define GPU_PROFILE(p) (void)0
@@ -729,10 +733,53 @@ __global__ void kDeferredBounds(DeferredOrderScene s){U i=blockIdx.x*blockDim.x+
 #ifdef BIOME_METAL
 #include "metal_runtime.hpp"
 #endif
+// Host timings are a nested tree, separate from CUDA event durations.
+// Exclusive times partition active command wall time, including device
+// waits. Time spent idle waiting for the next command is never charged.
+enum class HostPhase:U {Startup,Orchestration,Input,Setup,Prepare,Allocation,Upload,Download,Copy,Solve,Output,Count};
+struct HostSample {uint64_t calls=0,bytes=0;double inclusive=0,exclusive=0;};
+static_assert(sizeof(HostSample)==32);
+static std::array<HostSample,U(HostPhase::Count)> hostSamples{};
+static bool hostProfile=false;
+static uint64_t allocatedBytes=0,allocationCount=0,peakLiveBytes=0,swapBytes=0,streamWaits=0;
+struct HostScope {
+ using Clock=std::chrono::steady_clock;
+ static inline HostScope* current=nullptr;
+ HostScope* parent=nullptr;
+ HostSample* row=nullptr;
+ Clock::time_point started;
+ double children=0;
+ explicit HostScope(HostPhase phase,size_t bytes=0){
+   if(!hostProfile)return;
+   row=&hostSamples[U(phase)];row->calls++;row->bytes+=bytes;
+   parent=current;current=this;started=Clock::now();
+ }
+ void finish(){
+   if(!row)return;
+   const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-started).count();
+   row->inclusive+=elapsed;row->exclusive+=elapsed-children;
+   if(parent)parent->children+=elapsed;
+   current=parent;row=nullptr;
+ }
+ ~HostScope(){finish();}
+};
+#ifdef __CUDACC__
+static void waitStream(){if(hostProfile)streamWaits++;check(cudaStreamSynchronize(stream));}
+static float intervalElapsed(){
+ check(cudaGetLastError());check(cudaEventRecord(intervalEnd,stream));
+ if(hostProfile)streamWaits++;
+ check(cudaEventSynchronize(intervalEnd));
+ float elapsed=0;check(cudaEventElapsedTime(&elapsed,intervalBegin,intervalEnd));
+ return elapsed;
+}
+#endif
+
 template<class T> struct Buffer {
  T* data=nullptr;size_t n=0;
  ~Buffer(){release();}
  void release(){
+ if(!n)return;
+ HostScope cost(HostPhase::Allocation);
 #ifdef __CUDACC__
  if(data)cudaFree(data);
 #elif defined(BIOME_METAL)
@@ -742,23 +789,43 @@ template<class T> struct Buffer {
 #endif
  usedBytes-=n*sizeof(T);data=nullptr;n=0;
  }
- void allocate(size_t count){release();if(!count)return;
+ void allocate(size_t count){
+ if(count==n&&data)return;
+ release();if(!count)return;
+ HostScope cost(HostPhase::Allocation,count*sizeof(T));
  if(count>(budget-usedBytes)/sizeof(T))throw std::runtime_error("Device buffer admission exceeded");
- n=count;usedBytes+=n*sizeof(T);
+ // A failed optional allocation must not leave a nonzero size at a
+ // null address or debit a subsequent retry's remaining admission.
 #ifdef __CUDACC__
- check(cudaMalloc(reinterpret_cast<void**>(&data),n*sizeof(T)));
+ check(cudaMalloc(reinterpret_cast<void**>(&data),count*sizeof(T)));
 #elif defined(BIOME_METAL)
- data=static_cast<T*>(metalRuntime().allocate(n*sizeof(T)));
+ data=static_cast<T*>(metalRuntime().allocate(count*sizeof(T)));
 #else
- data=new T[n];
+ data=new T[count];
+#endif
+ n=count;usedBytes+=n*sizeof(T);
+ if(hostProfile){allocatedBytes+=n*sizeof(T);allocationCount++;peakLiveBytes=std::max<uint64_t>(peakLiveBytes,usedBytes);}
+ }
+ // Both allocations remain live and owned. No caller may retain a
+ // candidate pointer after commit. Checkpoint buffers are independent.
+ void exchange(Buffer& other){
+   if(n!=other.n)throw std::runtime_error("Buffer exchange topology mismatch");
+   std::swap(data,other.data);if(hostProfile)swapBytes+=n*sizeof(T);
+ }
+ void zeroScalar(){
+   if(n!=1)throw std::runtime_error("Invalid scalar zero");
+#ifdef __CUDACC__
+   check(cudaMemsetAsync(data,0,sizeof(T),stream));
+#else
+   T value{};upload(&value);
 #endif
  }
- void upload(const T* p){GPU_PROFILE_BYTES(Upload,n*sizeof(T));
+ void upload(const T* p){if(!n)return;HostScope cost(HostPhase::Upload,n*sizeof(T));GPU_PROFILE_BYTES(Upload,n*sizeof(T));
 #ifdef BIOME_METAL
  metalRuntime().flush();
 #endif
 #ifdef __CUDACC__
- if(n){check(cudaMemcpyAsync(data,p,n*sizeof(T),cudaMemcpyHostToDevice,stream));check(cudaStreamSynchronize(stream));}
+ check(cudaMemcpyAsync(data,p,n*sizeof(T),cudaMemcpyHostToDevice,stream));waitStream();
 #else
  if constexpr(std::is_same_v<T,Control>||std::is_same_v<T,ContactStats>){
    if(n!=1)throw std::runtime_error("Invalid scalar buffer size");
@@ -766,12 +833,12 @@ template<class T> struct Buffer {
  }else if(n)std::copy(p,p+n,data);
 #endif
  }
- void download(T* p)const{GPU_PROFILE_BYTES(Download,n*sizeof(T));
+ void download(T* p)const{if(!n)return;HostScope cost(HostPhase::Download,n*sizeof(T));GPU_PROFILE_BYTES(Download,n*sizeof(T));
 #ifdef BIOME_METAL
  metalRuntime().flush();
 #endif
 #ifdef __CUDACC__
- if(n){check(cudaMemcpyAsync(p,data,n*sizeof(T),cudaMemcpyDeviceToHost,stream));check(cudaStreamSynchronize(stream));}
+ check(cudaMemcpyAsync(p,data,n*sizeof(T),cudaMemcpyDeviceToHost,stream));waitStream();
 #else
  if constexpr(std::is_same_v<T,Control>||std::is_same_v<T,ContactStats>){
    if(n!=1)throw std::runtime_error("Invalid scalar buffer size");
@@ -779,7 +846,10 @@ template<class T> struct Buffer {
  }else if(n)std::copy(data,data+n,p);
 #endif
  }
- void copy(const Buffer&src){GPU_PROFILE_BYTES(Copy,n*sizeof(T));if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
+ void copy(const Buffer&src){
+ if(src.n!=n)throw std::runtime_error("Buffer topology mismatch");
+ if(!n)return;
+ HostScope cost(HostPhase::Copy,n*sizeof(T));GPU_PROFILE_BYTES(Copy,n*sizeof(T));
 #ifdef __CUDACC__
  if(n)check(cudaMemcpyAsync(data,src.data,n*sizeof(T),cudaMemcpyDeviceToDevice,stream));
 #elif defined(BIOME_METAL)
@@ -791,9 +861,34 @@ template<class T> struct Buffer {
 };
 static void require(bool ok,const char* m){if(!ok)throw std::runtime_error(m);}
 template<class T> static std::vector<T> readArray(size_t n){
- std::vector<T> v(n);if(n)require(fread(v.data(),sizeof(T),n,stdin)==n,"Short request");return v;
+ if(!n)return {};
+ HostScope cost(HostPhase::Input,n*sizeof(T));
+ std::vector<T> v(n);require(fread(v.data(),sizeof(T),n,stdin)==n,"Short request");return v;
 }
-template<class T> static void emit(const T*p,size_t n){if(n)require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");}
+template<class T> static void emit(const T*p,size_t n){
+ if(!n)return;
+ HostScope cost(HostPhase::Output,n*sizeof(T));
+ require(fwrite(p,sizeof(T),n,stdout)==n,"Short response");
+}
+static void flushOutput(){
+ HostScope cost(HostPhase::Output);
+ require(fflush(stdout)==0,"Failed to flush response");
+}
+// The process is single-threaded and emits each article in full before
+// touching the next. One reusable typed staging area serves all contexts.
+struct Readback {
+ std::vector<Vec> p,prev;
+ std::vector<double> q,forces;
+ std::vector<Support> support;
+ std::vector<Attachment> links;
+ std::vector<U> ranks;
+ uint64_t bytes()const{
+   return (p.capacity()+prev.capacity())*sizeof(Vec)+(q.capacity()+forces.capacity())*sizeof(double)
+     +support.capacity()*sizeof(Support)+links.capacity()*sizeof(Attachment)+ranks.capacity()*sizeof(U);
+ }
+};
+static Readback staging;
+
 #include "fine_history.hpp"
 #include "legacy_shell.hpp"
 #include "skin_interval.hpp"
@@ -801,7 +896,17 @@ struct SkinTopology {
  Buffer<EdgeIds> edges;Buffer<ContactNode> triTree,edgeTree;
  Buffer<U> faces,offsets,incident;U depth=0;
 };
+// An interpolated body and its proved BVHs depend only on the immutable
+// sweep and exact interval endpoints. All coupled pieces use the same
+// subdivision and a single serial stream. Never share garment state.
+struct SkinSweep {
+ Buffer<Vec> p,prev;Buffer<Bounds> points,triBounds,edgeBounds;
+ SkinTreeBuild tri,edge;
+ bool valid=false,boundsReady=false;
+ double from=0,to=0;
+};
 struct SkinGeometry {
+ SkinSweep sweep;
  std::shared_ptr<SkinTopology> topology;Buffer<Vec> p,prev;
  Buffer<Bounds> points,triBounds,edgeBounds;U identity=0;bool boundsReady=false;
  bool matches(U n,U nf,U ne,U nt,U nb)const{
@@ -848,6 +953,7 @@ struct Worker {
  Buffer<MaterialSample> sampleRows;Buffer<U> sampleNodes;Buffer<Vec> sampleGrad;
  SampleTable sampleTable(){return {sampleRows.data,sampleNodes.data,sampleGrad.data};}
  Buffer<Attachment> links,initialLinks;Buffer<Support> support;
+ std::vector<unsigned char> drivenEligible;
  Buffer<double> linkPotentialValue;Buffer<DrivenInput> drivenInputs;Buffer<DrivenWork> drivenResult;
  Buffer<CapsuleInput> capsules,outerCapsules;Buffer<U> capsuleRanks;Buffer<KinematicStats> capsuleStats;
  U capsuleGroups=0;bool capsuleProtocol=false;
@@ -934,30 +1040,32 @@ struct Worker {
 #endif
  }
  std::shared_ptr<SkinGeometry> skinGeometry;Buffer<U> skinRanks;
- Buffer<Vec> outerSkinP,outerSkinPrev;Buffer<Bounds> outerSkinPoints,outerSkinTriBounds,outerSkinEdgeBounds;
- SkinTreeBuild outerSkinTri,outerSkinEdge;
- bool outerSkinActive=false,outerSkinBoundsReady=false,outerSkinMoving=false;
+ bool outerSkinActive=false,outerSkinMoving=false;
  void beginOuterSkin(bool moving){outerSkinMoving=moving&&skinProtocol;outerSkinActive=false;}
  bool updateOuterSkin(double from,double to){
-   outerSkinActive=outerSkinMoving&&!(from==0&&to==1);outerSkinBoundsReady=false;
+   outerSkinActive=outerSkinMoving&&!(from==0&&to==1);
    if(!outerSkinActive)return true;
-   auto& g=*skinGeometry;auto& t=*g.topology;U n=U(g.p.n);
-   if(outerSkinP.n!=n){outerSkinP.allocate(n);outerSkinPrev.allocate(n);outerSkinPoints.allocate(n);}
+   auto& g=*skinGeometry;auto& t=*g.topology;auto& sweep=g.sweep;U n=U(g.p.n);
+   if(sweep.valid&&sweep.from==from&&sweep.to==to)return true;
+   HostScope cost(HostPhase::Prepare);
+   sweep.valid=false;sweep.boundsReady=false;
+   if(sweep.p.n!=n){sweep.p.allocate(n);sweep.prev.allocate(n);sweep.points.allocate(n);}
 #ifdef __CUDACC__
-   {kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);traceLaunch("kSkinEndpoints");}
+   {kSkinEndpoints<<<(n+127)/128,128,0,stream>>>(g.prev.data,g.p.data,sweep.p.data,sweep.prev.data,n,from,to);traceLaunch("kSkinEndpoints");}
 #elif defined(BIOME_METAL)
-   metalRuntime().skinEndpoints(g.prev.data,g.p.data,outerSkinP.data,outerSkinPrev.data,n,from,to);
+   metalRuntime().skinEndpoints(g.prev.data,g.p.data,sweep.p.data,sweep.prev.data,n,from,to);
 #else
    for(U i=0;i<n;i++){
      Vec a=g.prev.data[i],b=g.p.data[i];
-     outerSkinP.data[i]=to==1?b:a+(b-a)*to;
-     outerSkinPrev.data[i]=from==0?a:a+(b-a)*from;
+     sweep.p.data[i]=to==1?b:a+(b-a)*to;
+     sweep.prev.data[i]=from==0?a:a+(b-a)*from;
    }
 #endif
-   if(!outerSkinTri.build(outerSkinP.data,outerSkinPrev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3))||
-      !outerSkinEdge.build(outerSkinP.data,outerSkinPrev.data,t.faces.data,t.edges.data,false,U(t.edges.n)))return false;
-   if(outerSkinTriBounds.n!=t.triTree.n)outerSkinTriBounds.allocate(t.triTree.n);
-   if(outerSkinEdgeBounds.n!=t.edgeTree.n)outerSkinEdgeBounds.allocate(t.edgeTree.n);
+   if(!sweep.tri.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3))||
+      !sweep.edge.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,false,U(t.edges.n)))return false;
+   if(sweep.triBounds.n!=t.triTree.n)sweep.triBounds.allocate(t.triTree.n);
+   if(sweep.edgeBounds.n!=t.edgeTree.n)sweep.edgeBounds.allocate(t.edgeTree.n);
+   sweep.from=from;sweep.to=to;sweep.valid=true;
    return true;
  }
 Buffer<KinematicStats> skinStats;
@@ -993,11 +1101,22 @@ Buffer<KinematicStats> skinStats;
      // Every posed sweep is immutable, even while more than one physical
      // component uses it. A numerical update shares only exact topology,
      // never overwrites another context's body endpoints or bounds.
-     auto next=std::make_shared<SkinGeometry>();next->identity=identity;
+     std::shared_ptr<SkinGeometry> next;
      if(mode==1){
        require(skinGeometry&&skinGeometry->matches(n,nf,ne,nt,nb),"Skin numeric topology changed");
-       next->topology=skinGeometry->topology;
-     }else next->topology=std::make_shared<SkinTopology>();
+       if(skinGeometry.use_count()==1){
+         // The registry holds only weak references. Retire the old
+         // identity before recycling an exclusively owned allocation.
+         require(identity!=skinGeometry->identity,"Duplicate immutable skin identity");
+         sharedSkinGeometry.erase(skinGeometry->identity);
+         next=std::move(skinGeometry);next->boundsReady=false;next->sweep.valid=false;
+       }else{
+         next=std::make_shared<SkinGeometry>();next->topology=skinGeometry->topology;
+       }
+     }else{
+       next=std::make_shared<SkinGeometry>();next->topology=std::make_shared<SkinTopology>();
+     }
+     next->identity=identity;
      auto& topology=*next->topology;
      auto xs=readArray<Vec>(n),old=readArray<Vec>(n);
      for(const auto& rows:{&xs,&old})for(Vec v:*rows)require(isFinite(v.x)&&isFinite(v.y)&&isFinite(v.z),"Nonfinite skin");
@@ -1045,11 +1164,11 @@ Buffer<KinematicStats> skinStats;
  void solveSkin(double dt){
    if(deferredFlags){refitContact(dt);if(deferredFlags)return;}
    ContactScene a{p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
-   auto& g=*skinGeometry;auto& t=*g.topology;
-   ContactScene b{outerSkinActive?outerSkinP.data:g.p.data,outerSkinActive?outerSkinPrev.data:g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,
-     outerSkinActive?outerSkinTri.nodes.data:t.triTree.data,outerSkinActive?outerSkinEdge.nodes.data:t.edgeTree.data,
-     outerSkinActive?outerSkinPoints.data:g.points.data,outerSkinActive?outerSkinTriBounds.data:g.triBounds.data,outerSkinActive?outerSkinEdgeBounds.data:g.edgeBounds.data,0,muS,muK,dt,nullptr};
-   bool& boundsReady=outerSkinActive?outerSkinBoundsReady:g.boundsReady;
+   auto& g=*skinGeometry;auto& t=*g.topology;auto& sweep=g.sweep;
+   ContactScene b{outerSkinActive?sweep.p.data:g.p.data,outerSkinActive?sweep.prev.data:g.prev.data,nullptr,U(g.p.n),U(t.edges.n),U(t.triTree.n),U(t.edgeTree.n),t.edges.data,nullptr,
+     outerSkinActive?sweep.tri.nodes.data:t.triTree.data,outerSkinActive?sweep.edge.nodes.data:t.edgeTree.data,
+     outerSkinActive?sweep.points.data:g.points.data,outerSkinActive?sweep.triBounds.data:g.triBounds.data,outerSkinActive?sweep.edgeBounds.data:g.edgeBounds.data,0,muS,muK,dt,nullptr};
+   bool& boundsReady=outerSkinActive?sweep.boundsReady:g.boundsReady;
    SkinContactScene s{a,b,t.offsets.data,t.incident.data,t.faces.data,U(t.faces.n/3),skinSigned,skinPositive,skinRanks.data,skinStats.data};
 #ifdef __CUDACC__
    auto refit=[&](ContactScene c,U maxDepth){
@@ -1113,6 +1232,10 @@ Buffer<KinematicStats> skinStats;
    if(sampleNodes.n!=nodes.size()){sampleNodes.allocate(nodes.size());sampleGrad.allocate(nodes.size());}
    sampleRows.upload(samples.data());sampleNodes.upload(nodes.data());
    if(links.n!=h.n)links.allocate(h.n);
+   // Preserve just the immutable eligibility flag for the immediately
+   // following driven-index validation. Do not download the same table.
+   drivenEligible.resize(rows.size());
+   for(size_t i=0;i<rows.size();i++)drivenEligible[i]=!rows[i].second;
    links.upload(rows.data());
    if(initialLinks.n!=links.n)initialLinks.allocate(links.n);initialLinks.copy(links);
  }
@@ -1194,7 +1317,7 @@ Buffer<KinematicStats> skinStats;
    require(h.materials<=budget/sizeof(double)/init.n,"Rigid reaction admission exceeded");
    if(reactions.n!=size_t(h.materials)*init.n)reactions.allocate(size_t(h.materials)*init.n);
  }
- void prepareConstraints(Header h){GPU_PROFILE(Prepare);
+ void prepareConstraints(Header h){HostScope cost(HostPhase::Prepare);GPU_PROFILE(Prepare);
    require(contactReady&&ready&&!pending&&h.f<=3&&h.h<=1,"Invalid support protocol");
    prepareLinks(h);
    trackEnvelope=bool(h.f&2);if(trackEnvelope&&!sweptEnvelope.n)sweptEnvelope.allocate(1);
@@ -1240,9 +1363,9 @@ Buffer<KinematicStats> skinStats;
  void prepareDriven(){
    U count=readArray<U>(1)[0];require(count<=links.n,"Invalid driven attachments");
    auto rows=readArray<DrivenInput>(count);
-   std::vector<Attachment> source(links.n);initialLinks.download(source.data());
+   require(drivenEligible.size()==links.n,"Missing driven eligibility");
    std::vector<bool> seen(links.n);
-   for(auto r:rows){require(r.index<links.n&&!seen[r.index]&&!source[r.index].second,"Invalid driven index");seen[r.index]=true;
+   for(auto r:rows){require(r.index<links.n&&!seen[r.index]&&drivenEligible[r.index],"Invalid driven index");seen[r.index]=true;
      for(Vec v:{r.origin,r.goal})require(isFinite(v.x)&&isFinite(v.y)&&isFinite(v.z),"Invalid driven target");
    }
    if(drivenInputs.n!=count)drivenInputs.allocate(count);drivenInputs.upload(rows.data());
@@ -1274,36 +1397,37 @@ Buffer<KinematicStats> skinStats;
    return linkPotentialValue.data;
  }
  void emitConstraints(){GPU_PROFILE(AcceptedReadback);
-   std::vector<Attachment> a(links.n);links.download(a.data());
-   std::vector<Support> b(init.n);support.download(b.data());
-   std::vector<double> out;out.reserve(links.n+init.n+2);
+   auto& a=staging.links;a.resize(links.n);links.download(a.data());
+   auto& b=staging.support;b.resize(init.n);support.download(b.data());
+   auto& out=staging.forces;out.clear();
+   out.reserve(links.n+init.n+reactions.n+2);
    out.push_back(double(usedBytes));
    for(auto& link:a)out.push_back(link.lambda);
    for(auto& node:b)out.push_back(node.force);
    auto k=out.size();out.resize(k+reactions.n);reactions.download(out.data()+k);
    if(occupancyCount){
-     std::vector<U> ranks(occupancyRanks.n);occupancyRanks.download(ranks.data());for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
+     auto& ranks=staging.ranks;ranks.resize(occupancyRanks.n);occupancyRanks.download(ranks.data());for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
    }
    if(capsuleProtocol){
      KinematicStats k{};capsuleStats.download(&k);out.push_back(k.force);out.push_back(k.work);out.push_back(k.signedWork);
-     std::vector<U> ranks(capsuleRanks.n);capsuleRanks.download(ranks.data());
+     auto& ranks=staging.ranks;ranks.resize(capsuleRanks.n);capsuleRanks.download(ranks.data());
      for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
    }
    if(skinProtocol){
      KinematicStats k{};skinStats.download(&k);out.push_back(k.force);out.push_back(k.work);out.push_back(k.signedWork);
-     std::vector<U> ranks(skinRanks.n);skinRanks.download(ranks.data());
+     auto& ranks=staging.ranks;ranks.resize(skinRanks.n);skinRanks.download(ranks.data());
      for(U r:ranks)out.push_back(r==UINT32_MAX?-1:double(r));
    }
    if(fine.active)out.push_back(double(fine.receipt()));
    if(trackEnvelope){
      Bounds b{};sweptEnvelope.download(&b);out.insert(out.end(),{b.lo.x,b.lo.y,b.lo.z,b.hi.x,b.hi.y,b.hi.z});
    }
-   emit(out.data(),out.size());fflush(stdout);
+   emit(out.data(),out.size());flushOutput();
  }
 #ifdef __CUDACC__
  int cooperativeBlocks=0,descentBlocks=0;
 #endif
- void setupContact(Header h){
+ void setupContact(Header h){HostScope cost(HostPhase::Setup);
    require(ready&&!pending&&!contactReady&&h.n&&h.f&&h.h&&h.dt>0&&isFinite(h.dt)&&h.gravity>=0&&h.drag>=0&&isFinite(h.gravity)&&isFinite(h.drag),"Invalid contact topology");
    auto edges=readArray<EdgeIds>(h.n);auto order=readArray<U>(h.n);auto tri=readArray<ContactNode>(h.f);auto tree=readArray<ContactNode>(h.h);
    std::vector<bool> seen(h.n,false);for(U i=0;i<h.n;i++){require(edges[i].a<init.n&&edges[i].b<init.n&&order[i]<h.n&&!seen[order[i]],"Invalid edge order");seen[order[i]]=true;}
@@ -1357,7 +1481,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    }
  }
- void resetContact(){if(contactReady){ContactStats c{};contactStats.upload(&c);}}
+ void resetContact(){if(contactReady)contactStats.zeroScalar();}
  ContactScene contactScene(double dt){
    return {p.data,prev.data,inv.data,init.n,U(contactEdges.n),U(triTree.n),U(edgeTree.n),contactEdges.data,edgeOrder.data,triTree.data,edgeTree.data,pointBox.data,triBox.data,edgeBox.data,radius,muS,muK,dt,contactStats.data,materialReference.data,materialUV.data,neighborOffsets.data,neighbors.data,materialCharts,initialForm};
  }
@@ -1375,7 +1499,7 @@ Buffer<KinematicStats> skinStats;
    for(U i=0;i<s.nf+s.ne;i++)gatherDeferredBounds(s,i);
 #endif
    std::vector<Bounds> bounds(deferredMetadata.n);deferredMetadata.download(bounds.data());
-   constexpr U metadataMagic=0x314f5244u;U header[]{metadataMagic,deferredIndex,s.nf,s.ne};emit(header,4);emit(bounds.data(),bounds.size());fflush(stdout);
+   constexpr U metadataMagic=0x314f5244u;U header[]{metadataMagic,deferredIndex,s.nf,s.ne};emit(header,4);emit(bounds.data(),bounds.size());flushOutput();
    require(readArray<U>(1)[0]==metadataMagic,"Deferred contact metadata cancelled");
    auto newOrder=[&](U n){
      auto row=readArray<U>(n);std::vector<bool> seen(n,false);
@@ -1432,12 +1556,12 @@ Buffer<KinematicStats> skinStats;
    }else orderedSelf(c);
 #endif
  }
- Reply directContact(Header h){
+ Reply directContact(Header h){HostScope cost(HostPhase::Solve);
    require(ready&&contactReady&&!pending&&h.dt>0&&isFinite(h.dt),"Invalid contact request");
    p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);resetContact();
    auto begin=std::chrono::steady_clock::now();solveContact(h.dt);
 #ifdef __CUDACC__
-   check(cudaGetLastError());check(cudaStreamSynchronize(stream));
+   check(cudaGetLastError());waitStream();
 #endif
    ContactStats row{};contactStats.download(&row);pending=true;priorCandidate=prior;
    double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
@@ -1451,7 +1575,7 @@ Buffer<KinematicStats> skinStats;
 #endif
  init.n,init.f,row.vertexFace,row.edgeEdge,row.uncertain,row.normalImpulseNs,row.maxCorrectionM,ms,ms};
  }
- void setup(Header h){GPU_PROFILE(Setup);
+ void setup(Header h){HostScope cost(HostPhase::Setup);GPU_PROFILE(Setup);
    require(!ready&&h.n&&h.f&&h.materials&&h.incidents,"Invalid initial topology");
    require(h.passes<=1,"Unsupported native shell family");legacy=h.passes==1;
    init=h;prior=h.previousDt;require(prior>0&&isFinite(prior),"Invalid previous interval");
@@ -1476,7 +1600,7 @@ Buffer<KinematicStats> skinStats;
  bool isIntegrated(Header h){return h.op==257||h.op==259||h.op==260||h.op==261||h.op==264||h.op==284;}
  Scene beginInterval(Header h){GPU_PROFILE(Predict);
    require(ready&&!pending&&h.dt>0&&isFinite(h.dt)&&h.passes>0&&isFinite(h.gravity)&&isFinite(h.drag)&&h.drag>=0&&isFinite(h.hingeViscosity)&&h.hingeViscosity>=0,"Invalid interval");
-   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);Control c{};ctl.upload(&c);resetContact();metalDescents=0;
+   p.copy(acceptedP);prev.copy(acceptedPrev);q.copy(acceptedQ);ctl.zeroScalar();resetContact();metalDescents=0;
    Scene s{init.n,init.f,init.h,faces.data,hinges.data,mat.data,offsets.data,incident.data,inv.data,p.data,prev.data,predicted.data,old.data,direction.data,q.data,diag.data,nodeEnergy.data,fw.data,hw.data,ctl.data,h.dt,h.gravity,h.drag,prior,h.hingeViscosity};
    if(occupancyCount){
      s.occupancy=occupancyGrids.data;s.occupancyRoots=occupancyRoots.data;s.occupancyCount=occupancyCount;
@@ -1697,14 +1821,14 @@ Buffer<KinematicStats> skinStats;
  Reply step(Header h){
    if(isIntegrated(h))prepareConstraints(h);return stepPrepared(h);
  }
- Reply stepPrepared(Header h){
+ Reply stepPrepared(Header h){HostScope cost(HostPhase::Solve);
    const bool integrated=isIntegrated(h);
    auto started=std::chrono::steady_clock::now();
 #ifdef BIOME_METAL
    double metalStart=metalRuntime().elapsed;
 #endif
 #ifdef __CUDACC__
-   cudaEvent_t begin,end;check(cudaEventCreate(&begin));check(cudaEventCreate(&end));check(cudaEventRecord(begin,stream));
+   check(cudaEventRecord(intervalBegin,stream));
 #endif
    Scene s=beginInterval(h);
 #ifdef BIOME_METAL
@@ -1732,7 +1856,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    finishInterval(s,integrated);
 #ifdef __CUDACC__
-   check(cudaGetLastError());check(cudaEventRecord(end,stream));check(cudaEventSynchronize(end));float ms=0;check(cudaEventElapsedTime(&ms,begin,end));cudaEventDestroy(begin);cudaEventDestroy(end);
+   float ms=intervalElapsed();
 #else
    #ifdef BIOME_METAL
    double ms=metalRuntime().elapsed-metalStart;
@@ -1747,6 +1871,7 @@ Buffer<KinematicStats> skinStats;
  // boundaries; a rewind does not upload an unchanged chart or endpoint.
  struct OuterCheckpoint {Buffer<Vec> p,prev;Buffer<double> q,fine;double dt=0;};
  std::unordered_map<U,std::unique_ptr<OuterCheckpoint>> outer;
+ Buffer<OuterHit> compactHits;Buffer<ContactReceipt> compactReceipt;Buffer<OuterTrialWork> trialWork;
  bool saveOuter(U token){
    require(ready&&!pending&&token,"Invalid outer checkpoint identity");
    auto it=outer.find(token);
@@ -1781,8 +1906,30 @@ Buffer<KinematicStats> skinStats;
    acceptedP.upload(x.data());acceptedPrev.upload(v.data());acceptedQ.upload(z.data());prior=h.previousDt;
  }
  double priorCandidate=0;
- void candidate(const Reply&r){GPU_PROFILE(AcceptedReadback);std::vector<Vec> a(init.n),b(init.n);std::vector<double> z(size_t(init.f)*3);p.download(a.data());prev.download(b.data());q.download(z.data());emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());fflush(stdout);}
- void commit(){require(pending,"No physical candidate");acceptedP.copy(p);acceptedPrev.copy(prev);acceptedQ.copy(q);prior=priorCandidate;fine.commit();pending=false;}
+ void candidate(const Reply&r){
+   GPU_PROFILE(AcceptedReadback);
+#ifdef __CUDACC__
+   auto& a=staging.p;auto& b=staging.prev;auto& z=staging.q;
+   a.resize(p.n);b.resize(prev.n);z.resize(q.n);
+   {
+     const size_t bytes=(p.n+prev.n)*sizeof(Vec)+q.n*sizeof(double);
+     HostScope cost(HostPhase::Download,bytes);GPU_PROFILE_BYTES(Download,bytes);
+     check(cudaMemcpyAsync(a.data(),p.data,p.n*sizeof(Vec),cudaMemcpyDeviceToHost,stream));
+     check(cudaMemcpyAsync(b.data(),prev.data,prev.n*sizeof(Vec),cudaMemcpyDeviceToHost,stream));
+     check(cudaMemcpyAsync(z.data(),q.data,q.n*sizeof(double),cudaMemcpyDeviceToHost,stream));
+     waitStream();
+   }
+   emit(&r,1);emit(a.data(),a.size());emit(b.data(),b.size());emit(z.data(),z.size());
+#else
+#ifdef BIOME_METAL
+   metalRuntime().flush();
+#endif
+   emit(&r,1);emit(p.data,p.n);emit(prev.data,prev.n);emit(q.data,q.n);
+#endif
+   flushOutput();
+ }
+ void exchangeState(){acceptedP.exchange(p);acceptedPrev.exchange(prev);acceptedQ.exchange(q);}
+ void commit(){require(pending,"No physical candidate");exchangeState();prior=priorCandidate;fine.commit();pending=false;}
 };
 #include "coupled_worker.hpp"
 #include "outer_interval.hpp"
@@ -1801,9 +1948,19 @@ static void emitPhaseProfile(){
  unsigned long long capsuleRows[5]{};check(cudaMemcpyFromSymbol(capsuleRows,capsuleScheduleCounters,sizeof(capsuleRows)));
  U header[]{0x31505243u,count,U(phaseProfileFault),10};emit(header,4);
  for(U i=0;i<count;i++){emit(&calls[i],1);emit(&bytes[i],1);double row[]{device[i],host[i]};emit(row,2);}
- emit(ticks,5);emit(capsuleRows,5);fflush(stdout);
+ emit(ticks,5);emit(capsuleRows,5);flushOutput();
 }
 #endif
+static void emitHostProfile(){
+ require(hostProfile&&!HostScope::current,"Host profiling was not requested");
+ const U header[]{0x31504854u,1,U(hostSamples.size()),7};
+ const uint64_t counters[]{allocatedBytes,allocationCount,peakLiveBytes,usedBytes,staging.bytes(),swapBytes,streamWaits};
+ // Exclude the diagnostic itself from both measured windows.
+ hostProfile=false;
+ emit(header,4);emit(hostSamples.data(),hostSamples.size());emit(counters,7);flushOutput();
+ hostSamples={};allocatedBytes=allocationCount=swapBytes=streamWaits=0;
+ hostProfile=true;
+}
 struct PhysicalContext {
  std::unique_ptr<Worker> owner=std::make_unique<Worker>();
  std::unique_ptr<CoupledWorker> coupled;
@@ -1811,6 +1968,9 @@ struct PhysicalContext {
 };
 int main(){
  try{
+  const char* hostFlag=std::getenv("TEXTILE_NATIVE_HOST_PROFILE");
+  hostProfile=hostFlag&&std::strcmp(hostFlag,"1")==0;
+  HostScope startup(HostPhase::Startup);
   if(const char* val=std::getenv("TEXTILE_GPU_BUFFER_BYTES")){
     char* end=nullptr;errno=0;auto value=strtoull(val,&end,10);
     require(!errno&&val[0]>='0'&&val[0]<='9'&&end&&!*end&&value&&value<=SIZE_MAX,"Invalid buffer admission");
@@ -1822,11 +1982,15 @@ int main(){
   if(phaseProfile){U yes=1;check(cudaMemcpyToSymbol(measureDescent,&yes,sizeof(yes)));check(cudaMemcpyToSymbol(measureCapsuleSchedule,&yes,sizeof(yes)));}
 #endif
   std::unordered_map<U,std::unique_ptr<PhysicalContext>> contexts;U selected=0;contexts[0]=std::make_unique<PhysicalContext>();Header h{};
+  startup.finish();
   while(fread(&h,sizeof(h),1,stdin)==1){
     require(h.magic==MAGIC,"Invalid protocol");
 #ifdef __CUDACC__
-    if(h.op==289){emitPhaseProfile();continue;}
+    if(h.op==289){hostProfile=false;emitPhaseProfile();hostProfile=hostFlag&&std::strcmp(hostFlag,"1")==0;continue;}
 #endif
+    if(h.op==290){emitHostProfile();continue;}
+    HostScope command(HostPhase::Orchestration);
+    if(hostProfile){auto& in=hostSamples[U(HostPhase::Input)];in.calls++;in.bytes+=sizeof(Header);}
     if(h.op==279){
       require(!contexts.at(selected)->pending(),"Pending physical context must resolve before selection");
       selected=h.n;if(!contexts.count(selected))contexts[selected]=std::make_unique<PhysicalContext>();continue;
@@ -1844,14 +2008,14 @@ int main(){
         require(!coupled->pending,"Pending coupled checkpoint");
         for(auto& p:coupled->pieces){if(h.op==282)p->restoreOuter(h.n);else ok=p->saveOuter(h.n)&&ok;}
       }else if(h.op==282)owner->restoreOuter(h.n);else ok=owner->saveOuter(h.n);
-      if(h.op==283){U receipt=ok?1:0;emit(&receipt,1);fflush(stdout);}
+      if(h.op==283){U receipt=ok?1:0;emit(&receipt,1);flushOutput();}
       continue;
     }
     if(h.op==277||h.op==278){
       Worker* piece=owner.get();
       if(coupled){require(h.n<coupled->pieces.size(),"Invalid fine article");piece=coupled->pieces[h.n].get();}
       else require(h.n==0,"Invalid fine article");
-      if(h.op==277){require(!piece->pending,"Fine preparation on pending candidate");piece->fine.prepare(h,piece->init.n);}
+      if(h.op==277){HostScope cost(HostPhase::Prepare);require(!piece->pending,"Fine preparation on pending candidate");piece->fine.prepare(h,piece->init.n);}
       else piece->fine.read(h.f,piece->pending);
       continue;
     }
@@ -1876,7 +2040,7 @@ int main(){
 #else
  0,
 #endif
- h.n,h.f,0,0,0,0,0,0,0};emit(&r,1);fflush(stdout);}
+ h.n,h.f,0,0,0,0,0,0,0};emit(&r,1);flushOutput();}
     else if(h.op==2){Reply r=w.step(h);w.candidate(r);}
     else if(h.op==3){w.commit();}
     else if(h.op==4){require(w.pending,"No candidate");w.pending=false;}

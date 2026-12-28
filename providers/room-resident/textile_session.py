@@ -10,6 +10,19 @@ import vast_compute as vast
 
 def wire(x):return json.dumps(x,separators=(",",":"),allow_nan=False).encode()
 def digest(x):return hashlib.sha256(x).hexdigest()
+
+def xor_bytes(data,base):
+    # Bounded native word operations instead of one Python dispatch per
+    # byte. Little endian zero-extension preserves unequal-length tails.
+    view,prior=memoryview(data),memoryview(base)
+    out=bytearray(len(view))
+    block=65536
+    for start in range(0,len(view),block):
+        chunk=view[start:start+block]
+        value=int.from_bytes(chunk,'little') ^ int.from_bytes(prior[start:start+len(chunk)],'little')
+        out[start:start+len(chunk)]=value.to_bytes(len(chunk),'little')
+    return out
+
 PROTOCOL="textile-session/2"
 class SessionUnavailable(RuntimeError):pass
 class PhysicalRejected(SessionUnavailable):category="physics_rejection"
@@ -33,14 +46,19 @@ class Channel:
                 try:n=os.write(self.proc.stdin.fileno(),view[:65536])
                 except BlockingIOError:continue
                 view=view[n:];self.sent+=n
-            while b"\n" not in self.buf:
+            # Only scan each incoming byte once, even for large checkpoints.
+            offset=self.buf.find(b"\n")
+            while offset<0:
                 if not select.select([self.proc.stdout], [], [], None if end is None else max(0,end-time.monotonic()))[0]:raise SessionUnavailable("Session response deadline")
                 try:chunk=os.read(self.proc.stdout.fileno(),65536)
                 except BlockingIOError:continue
                 if not chunk:raise SessionUnavailable("Session disconnected")
-                self.buf.extend(chunk);self.received+=len(chunk)
+                start=len(self.buf);self.buf.extend(chunk);self.received+=len(chunk)
+                offset=self.buf.find(b"\n",start)
                 if len(self.buf)>self.limit:raise SessionUnavailable("Session response allocation exceeded")
-            line,_,rest=self.buf.partition(b"\n");self.buf=bytearray(rest)
+            line=self.buf
+            self.buf=line[offset+1:]
+            del line[offset:]
             r=json.loads(line)
             if r.get("kind")=="error":
                 fault=PhysicalRejected if r.get("category")=="physics_rejection" else SessionUnavailable
@@ -132,7 +150,7 @@ class Coordinator:
             q=dict(kind="init",**self._id(),asset=self.asset,bodyFrame=self.body_frame,checkpoint=self.checkpoint)
             prime=getattr(self.channel,"primed_asset",None)
             if prime:
-                a=prime.encode();b=self.asset.encode();x=bytes(v^(a[i] if i<len(a) else 0) for i,v in enumerate(b))
+                a=prime.encode();b=self.asset.encode();x=xor_bytes(b,a)
                 delta=dict(baseHash=digest(a),length=len(b),data=base64.b64encode(zlib.compress(x)).decode())
                 if len(wire(delta))<len(wire(self.asset)):
                     q.pop("asset");q["assetDelta"]=delta
@@ -151,10 +169,11 @@ class Coordinator:
             self.stats.append(dict(kind="initialization",mode=mode,bytesOut=self.channel.sent-out,bytesIn=self.channel.received-inc,wallMs=(time.perf_counter()-start)*1000,assetBytes=len(self.asset.encode()),assetDeltaBytes=len(wire(q.get("assetDelta"))) if "assetDelta" in q else 0))
         except BaseException:
             self.channel.close();self.channel=None;raise
-    def _candidate(self,input_string,seq,prev):
-        r=self.channel.call(dict(kind="propose",**self._id(),seq=seq,previousHash=prev,input=input_string,inputHash=digest(input_string.encode())))
-        info=json.loads(input_string)
-        self._check(r,"candidate",seq=seq,previousHash=prev,inputHash=digest(input_string.encode()),bodyFrame=info["bodyFrame"])
+    def _candidate(self,input_string,seq,prev,*,body_frame=None):
+        input_hash=digest(input_string.encode())
+        r=self.channel.call(dict(kind="propose",**self._id(),seq=seq,previousHash=prev,input=input_string,inputHash=input_hash))
+        if body_frame is None:body_frame=json.loads(input_string)["bodyFrame"]
+        self._check(r,"candidate",seq=seq,previousHash=prev,inputHash=input_hash,bodyFrame=body_frame)
         return r
     def _commit(self,r):
         a=self.channel.call(dict(kind="commit",**self._id(),seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"]))
@@ -177,9 +196,12 @@ class Coordinator:
             if self.local_pending:raise SessionUnavailable("Unresolved local physical candidate")
             if not isinstance(delta,dict) or not isinstance(delta.get("bodyFrame"),str) or delta["bodyFrame"]==self.body_frame:
                 raise ValueError("Distinct exact body-frame identity required")
+            started=time.perf_counter();sent=self.channel.sent;received=self.channel.received
             value=dict(delta,previousBodyFrame=self.body_frame,geometry=False,checkpoint=True)
             text=wire(value).decode()
-            r=self._candidate(text,self.seq+1,self.state_hash)
+            encoded=time.perf_counter()
+            r=self._candidate(text,self.seq+1,self.state_hash,body_frame=value["bodyFrame"])
+            responded=time.perf_counter()
             expected_seconds=0 if value.get("localPhysical",{}).get("crossClock") is not None else value.get("dt",1/45)
             if (r.get("acceptedSeconds")!=expected_seconds or not isinstance(r.get("localMaterial"),list)
                     or r.get("report",{}).get("accepted") is False or not r.get("report",{}).get("checked")
@@ -193,11 +215,14 @@ class Coordinator:
             if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Local candidate allocation differs")
             dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
             if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid local candidate delta")
-            raw=bytes(v^(base[i] if i<len(base) else 0) for i,v in enumerate(xor))
+            raw=xor_bytes(xor,base)
             if digest(raw)!=r["stateHash"]:raise SessionUnavailable("Local candidate digest differs")
             checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(raw).decode())
             if r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Local full checkpoint disagrees with delta")
             self._local_physical_current()
+            self.last_local_profile=dict(inputMs=(encoded-started)*1000,workerAndPipeMs=(responded-encoded)*1000,
+                validationMs=(time.perf_counter()-responded)*1000,bytesOut=self.channel.sent-sent,
+                bytesIn=self.channel.received-received,checkpointBytes=n)
             self.local_pending=dict(receipt=r,checkpoint=checkpoint)
             return self.local_pending
 
@@ -250,7 +275,7 @@ class Coordinator:
                     if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Delta exceeds declared state allocation")
                     dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
                     if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid lossless state delta")
-                    accepted=bytes(v^(base[i] if i<len(base) else 0) for i,v in enumerate(xor))
+                    accepted=xor_bytes(xor,base)
                     if digest(accepted)!=r["stateHash"]:raise SessionUnavailable("Lossless state digest differs")
                     checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(accepted).decode())
                     if delta["checkpoint"] and r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Full checkpoint disagrees with delta")

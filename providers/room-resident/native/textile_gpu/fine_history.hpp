@@ -44,6 +44,12 @@ struct FineHistory {
  Buffer<Face> faces;Buffer<FineLaw> laws;Buffer<double> initial,candidate,outerAccepted;
  Buffer<U> invalid;
  std::unordered_map<U,std::unique_ptr<Buffer<double>>> snapshots;
+ // Keep at most one already-admitted, retired allocation for the next
+ // commit. A live base or retained history token is never a spare.
+ std::unique_ptr<Buffer<double>> spare;
+ void retire(std::unique_ptr<Buffer<double>>& row,size_t count){
+   if(!spare&&row->n==count)spare=std::move(row);
+ }
  U token=0,base=0;bool active=false,valid=false,outerActive=false;
  void prepare(Header h,U coarseCount){
    active=h.passes!=0;valid=false;outerActive=false;token=0;if(!active)return;
@@ -54,7 +60,10 @@ struct FineHistory {
    if(mode!=1)require(faces.n==h.f&&positions.n==h.h&&bindings.n==h.incidents&&laws.n==h.materials,"Fine history topology differs");
    auto put=[](auto& b,const auto& v){if(b.n!=v.size())b.allocate(v.size());b.upload(v.data());};
    if(mode==1||mode==3){
-     require(!base,"Fine initial checkpoint requires original history");snapshots.clear();
+     require(!base,"Fine initial checkpoint requires original history");
+     if(spare&&spare->n!=size_t(h.f)*3)spare.reset();
+     for(auto& entry:snapshots)retire(entry.second,size_t(h.f)*3);
+     snapshots.clear();
      auto q=readArray<double>(size_t(h.f)*3);for(double v:q)require(isFinite(v),"Nonfinite fine history");
      put(initial,q);if(candidate.n!=q.size())candidate.allocate(q.size());
    }
@@ -75,7 +84,9 @@ struct FineHistory {
    // Only checkpoints owned by still-retained accepted substeps may
    // survive. This never erases a checkpoint still named by the caller.
    for(auto it=snapshots.begin();it!=snapshots.end();){
-     if(it->first!=base&&std::find(keep.begin(),keep.end(),it->first)==keep.end())it=snapshots.erase(it);else ++it;
+     if(it->first!=base&&std::find(keep.begin(),keep.end(),it->first)==keep.end()){
+       retire(it->second,candidate.n);it=snapshots.erase(it);
+     }else ++it;
    }
    if(!base){candidate.copy(initial);valid=true;}
    else if(auto it=snapshots.find(base);it!=snapshots.end()){candidate.copy(*it->second);valid=true;}
@@ -94,7 +105,7 @@ struct FineHistory {
  }
  void trialOuter(){if(outerActive){candidate.copy(outerAccepted);valid=true;}}
  bool acceptOuter(){return !outerActive||receipt()!=0;}
- void candidateOuter(){if(outerActive){candidate.copy(outerAccepted);valid=true;}}
+ void candidateOuter(){if(outerActive){candidate.exchange(outerAccepted);valid=true;}}
  void finishOuter(bool accepted){if(outerActive&&!accepted)valid=false;outerActive=false;}
  void evolve(Scene coarse){
    if(!active||!valid)return;
@@ -118,18 +129,21 @@ struct FineHistory {
  }
  void commit(){
    if(!active||!valid)return;
-   if(outerActive){outerAccepted.copy(candidate);return;}
+   if(outerActive){outerAccepted.exchange(candidate);return;}
    // A physical trial remains usable if the additional fine checkpoint
    // cannot be retained inside the actual allocated-memory admission.
-   if(candidate.n>(budget-usedBytes)/sizeof(double))return;
-   try{auto q=std::make_unique<Buffer<double>>();q->allocate(candidate.n);q->copy(candidate);snapshots[token]=std::move(q);}catch(const std::exception&){/* no false proof on next base */}
+   if(!spare&&candidate.n>(budget-usedBytes)/sizeof(double))return;
+   try{
+     auto q=spare?std::move(spare):std::make_unique<Buffer<double>>();
+     q->allocate(candidate.n);q->exchange(candidate);snapshots[token]=std::move(q);
+   }catch(const std::exception&){/* no false proof on next base */}
  }
  void read(U requested,bool pending){
    Buffer<double>* q=nullptr;
    if(pending&&active&&valid&&token==requested)q=&candidate;
    else if(auto it=snapshots.find(requested);it!=snapshots.end())q=it->second.get();
    U len=q?U(q->n):0;emit(&len,1);
-   if(q){std::vector<double> out(q->n);q->download(out.data());emit(out.data(),out.size());}
-   fflush(stdout);
+   if(q){auto& out=staging.q;out.resize(q->n);q->download(out.data());emit(out.data(),out.size());}
+   flushOutput();
  }
 };
