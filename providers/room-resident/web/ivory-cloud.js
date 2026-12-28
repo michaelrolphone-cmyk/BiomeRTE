@@ -2,6 +2,7 @@
 // enrolled asset is rewritten. A replacement is prepared off the render
 // buffers and published only after an accepted coupled interval.
 import {BufferGeometry,BufferAttribute,Color,Vector3} from 'three';
+import {prepareAssembly} from './textile_shell.js';
 import {ivoryPattern} from './ivory-pattern.js';
 import {cloudShorts} from './cloud-shorts-pattern.js';
 import {assemblePattern} from './sewn-pattern.js';
@@ -66,11 +67,12 @@ export function cutOutfit(sim,skin,axes,body=bodyMeasurements(surfaceTriangles(s
     const m=assemblePattern(draft,id,material);
     if(m.faces.length<source.parts.reduce((n,p)=>n+p.faces,0))throw RangeError('Incomplete '+slot+' resolution');
     const shell=constraints(m);
+    const placement=prepareAssembly(shell,2*m.material.thickness,36);
     if(shell.inv.some(w=>!Number.isFinite(w)||w<=0))throw RangeError('Unsupported or pinned node');
     const group={id,p:new Float32Array(3*m.p.length),lookup:m.p.map((_,i)=>({m,i}))};
     m.fitAxes=axes[slot].slice();m.anchored=false;
     articles.push({m,inv:shell.inv,group,item,slot});
-    cuts[slot]={measurements:draft.measurements??draft.panels.map(q=>q.measurements).filter(Boolean),
+    cuts[slot]={placement,measurements:draft.measurements??draft.panels.map(q=>q.measurements).filter(Boolean),
       joins:m.joins.map(({name,marks,lengths,slack})=>({name,lengths,marks:marks.length,slack})),panels:m.ranges};
   }
   const {hemY,waistY}=measureSource(articles[1].item);
@@ -163,11 +165,19 @@ export function physicalReadings(meshes){
   return meshes.map(m=>{
     const s=constraints(m),energy=shellEnergy(s,m.stepSeconds??1/45);
     let peak=0,opening=0;
-    for(const t of s.tris)peak=Math.max(peak,t.e[0],t.e[1]);
+    let peakPanel,peakShear=0;
+    const extensions={};
+    for(const t of s.tris){
+      const panel=m.faceCharts.get(t.face).panel;
+      const e=Math.max(0,t.e[0],t.e[1]);
+      if(e>peak){peak=e;peakPanel=panel;}
+      peakShear=Math.max(peakShear,Math.abs(t.e[2]));
+      extensions[panel]=Math.max(extensions[panel]??0,e);
+    }
     for(const join of m.joins)for(const [a,b] of join.marks)
       opening=Math.max(opening,m.p[a].distanceTo(m.p[b])-join.slack);
     return {id:m.id,nodes:m.p.length,faces:m.faces.length,massKg:s.inv.reduce((v,w)=>v+1/w,0),
-      ...energy,peakExtension:peak,excessSeamGapM:opening,
+      ...energy,peakExtension:peak,peakPanel,peakShear,extensions,excessSeamGapM:opening,
       skinNodes:m.contactNodes['resident-surface']?.size??0,forceEstimateN:m.contactEstimate?.forceN??0};
   });
 }

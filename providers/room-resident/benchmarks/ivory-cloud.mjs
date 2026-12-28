@@ -14,7 +14,7 @@ const emit=x=>console.log(JSON.stringify(x));
 const key=outfitIdentities(outfitKey);
 const axes=fitDimensions(saved.wardrobeFitScales??{},outfitKey,key);
 const cases={
-  saved:{},original:{top:{length:1}},graded:{top:{width:1.02,depth:1.01},bottom:{width:1.015,depth:.99,length:1.02}},
+  saved:{},fine:{},original:{top:{length:1}},graded:{top:{width:1.02,depth:1.01},bottom:{width:1.015,depth:.99,length:1.02}},
   walk:{},sit:{}
 };
 const names=process.argv.slice(2);
@@ -35,7 +35,8 @@ for(const name of names.length?names:['saved','original','graded','walk','sit'])
     const map=fit[slot+'Axes']??={};
     map[key[slot]]={...map[key[slot]],...change};
   }
-  const steps=name==='walk'||name==='sit'?32:3;
+  const steps=name==='walk'||name==='sit'?32:name==='fine'?6:3;
+  const seconds=name==='fine'?1/240:1/30;
   let accepted=0,firstValidMs=null;
   const start=performance.now();
   for(let i=0;i<steps;i++){
@@ -45,7 +46,7 @@ for(const name of names.length?names:['saved','original','graded','walk','sit'])
     if(i>1&&name==='sit')Object.assign(state,{action:'sit',progress});
     const at=performance.now();
     let failure;
-    try{await body.update(state,1+i/30);}
+    try{await body.update(state,1+i*seconds);}
     catch(e){failure={message:e.message,detail:e.detail};}
     const pattern=sim.wardrobeTextiles?.pattern,report=pattern?.report;
     if(i===0&&pattern?.measurements)emit({name,measurements:pattern.measurements});

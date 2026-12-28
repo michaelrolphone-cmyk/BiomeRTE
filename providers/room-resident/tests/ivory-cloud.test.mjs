@@ -79,3 +79,28 @@ test('failed geometric postcondition rolls back both articles, history and seam 
   }}),/endpoint probe/);
   assert.deepEqual(snap(),before);
 });
+
+import {beginShell,solveShell,prepareAssembly,implicitMaterialObjective} from '../web/textile_shell.js';
+test('joint material descent respects fixed cut coordinates, the implicit objective and free mass',()=>{
+  const m=assemblePattern(sample(),'wear',PRESETS.cotton);
+  const s=constraints(m),charts=structuredClone([...m.faceCharts.values()].map(c=>c.uv));
+  m.p[0].x-=.009;m.prev[0].copy(m.p[0]);
+  const start=m.p.map(p=>p.clone());
+  const placement=prepareAssembly(s,.001,10);
+  assert.ok(placement.after<placement.before);
+  assert.ok(m.p.every((p,i)=>p.distanceTo(start[i])<=.001000000001&&p.equals(m.prev[i])));
+  assert.ok(s.inv.every(w=>w>0));
+  const dt=1/240;
+  m.p[0].z+=.001;
+  beginShell(s,dt);
+  let objective=implicitMaterialObjective(s,dt),initial=objective;
+  for(let i=0;i<6;i++){
+    solveShell(s,dt);
+    const next=implicitMaterialObjective(s,dt);
+    assert.ok(next<=objective+Number.EPSILON);
+    objective=next;
+  }
+  assert.ok(objective<initial);
+  assert.deepEqual([...m.faceCharts.values()].map(c=>c.uv),charts);
+  assert.throws(()=>prepareAssembly(s,.001,4),/at rest/);
+});

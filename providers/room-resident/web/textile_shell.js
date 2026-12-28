@@ -131,7 +131,8 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  // Every Newton correction moves shared vertices. Its material-space
  // trust region must hold on every incident element, including a thin
  // adjacent seam triangle, not only the currently solved element.
- const coupled=m.integration?.shell==="coupled-implicit",projected=coupled||m.integration?.shell==="projected-native";
+ const simultaneous=m.integration?.shell==="variational";
+ const coupled=m.integration?.shell==="coupled-implicit",projected=simultaneous||coupled||m.integration?.shell==="projected-native";
  if(coupled){
  const incident=m.p.map(()=>[]),hinges=m.p.map(()=>[]);
  for(const t of tris)for(const i of t.face)incident[i].push(t);
@@ -148,9 +149,10 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
  }
  const meanCellArea=2*tris.reduce((a,t)=>a+t.A,0)/tris.length;
  const bendingRateSquared=Math.max(r.bending[0][0],r.bending[1][1])/(mat.density*meanCellArea**2);
- const shell={m,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
+ if(simultaneous)for(const h of bends)h.nodes=[h.a,h.b,h.c,h.d];
+ const shell={m,simultaneous,mat,r,edges,neighbors,bendingRateSquared,coupled,projected,inv:nodes.map(n=>n>0?1/n:0),tris,bends,
    grad:triple(),stress:zeros(),diagonal:zeros(),rhs:zeros(),
-   hingeGrad:[V(),V(),V(),V()],side:V(),side2:V(),...(projected?{projectStart:V()}:{}),...(coupled?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
+   hingeGrad:[V(),V(),V(),V()],side:V(),side2:V(),...(projected?{projectStart:V()}:{}),...(coupled||simultaneous?{trustE:zeros(),predicted:m.p.map(()=>V()),lineStart:[...triple(),V()],lineDelta:[...triple(),V()],lineResponse:{stress:zeros(),diagonal:zeros()}}:{})};
  for(const h of bends)h.rest=m.creases?.get(edge(h.a,h.b))??(m.referenceP?(angle(h,m.referenceP)??0):0);
  return shell;
 }
@@ -160,7 +162,7 @@ export function makeShell(m,mat=resolveMaterial(m.material)){
 // term and inertial mass as the XPBD update. Neighboring triangles sharing
 // a vertex must not receive an unbounded increase merely because the
 // local Newton system decreased the selected element.
-function localImplicitObjective(s,t,nodes,dt){
+function localImplicitObjective(s,t,nodes,dt,staticCut=false){
  const {r,m,inv,predicted}=s,e=s.trustE;
  let energy=0;
  for(const q of t.energyFaces){
@@ -169,11 +171,11 @@ function localImplicitObjective(s,t,nodes,dt){
    let viscous=0;
    for(let i=0;i<3;i++)for(let j=0;j<3;j++)
      viscous+=(e[i]-q.start[i])*C[i][j]*(e[j]-q.start[j]);
-   energy+=q.A*(responseAt(r,e,q.q,s.lineResponse,'energy').energy+.5*r.viscosity/dt*viscous);
+   energy+=q.A*(responseAt(r,e,q.q,s.lineResponse,'energy').energy+(staticCut?0:.5*r.viscosity/dt*viscous));
  }
- for(const h of t.energyHinges){const theta=angle(h,m.p);if(theta==null)return Infinity;const x=wrap(theta-h.rest),y=wrap(theta-h.start);energy+=.5*h.k*(x*x+r.viscosity/dt*y*y);}
+ for(const h of t.energyHinges){const theta=angle(h,m.p);if(theta==null)return Infinity;const x=wrap(theta-h.rest),y=wrap(theta-h.start);energy+=.5*h.k*(x*x+(staticCut?0:r.viscosity/dt*y*y));}
  energy*=dt*dt;
- for(const i of nodes)if(inv[i])energy+=.5*m.p[i].distanceToSquared(predicted[i])/inv[i];
+ if(!staticCut)for(const i of nodes)if(inv[i])energy+=.5*m.p[i].distanceToSquared(predicted[i])/inv[i];
  return energy;
 }
 function membrane(s,t,dt){
@@ -483,7 +485,7 @@ export function implicitContactMetric(s,dt,{gradient=false}={}){
  return {mass,diag,terms,gradient:G0};
 }
 export function implicitMaterialObjective(s,dt){
- if(!s.coupled)throw Error('Coupled material objective required');
+ if(!s.coupled&&!s.simultaneous)throw Error('Coupled material objective required');
  return localImplicitObjective(s,{energyFaces:s.tris,energyHinges:s.bends},s.m.p.map((_,i)=>i),dt);
 }
 export function implicitContactCompliance(s,dt){
@@ -492,13 +494,18 @@ export function implicitContactCompliance(s,dt){
 export function beginShell(s,dt){
  if(!(dt>0&&Number.isFinite(dt)))throw RangeError('Positive finite timestep required');
  s.pass=0;
- if(s.coupled)for(let i=0;i<s.m.p.length;i++)s.predicted[i].copy(s.m.p[i]);
+ if(s.coupled||s.simultaneous)for(let i=0;i<s.m.p.length;i++)s.predicted[i].copy(s.m.p[i]);
  for(const t of s.tris){t.lambda.fill(0);frame(t,s.m.prev,t.start);}
  for(const h of s.bends){h.lambda=0;h.start=angle(h,s.m.prev)??0;}
 }
 export function solveShell(s,dt,profile){
  s.profile=profile;
  const start=profile&&performance.now();
+ if(s.simultaneous){
+   assemblyDescent(s,dt);
+   if(profile)profile.assemblyMs=(profile.assemblyMs??0)+performance.now()-start;
+   s.profile=null;s.pass++;return;
+ }
  const reverse=s.pass++%2;
  for(let i=0,n=s.tris.length;i<n;i++)membrane(s,s.tris[reverse?n-i-1:i],dt);
  const middle=profile&&performance.now();
@@ -561,4 +568,101 @@ export function authoredTube(rest,columns,rows,scale,unit,material){
  // These are the sewn waistband vertices already driven by the native rig.
  shell.inv.fill(0,0,columns);
  return shell;
+}
+
+// Matrix-free descent of the same implicit energy used by the local
+// higher-order solve. Accumulate the full material gradient at shared
+// vertices before moving any of them. A diagonal tangent is only the
+// preconditioner. Acceptance uses every face, hinge and inertial term.
+function assemblyDescent(s,dt,placement=null){
+ const {m,inv,tris,bends}=s,p=m.p;
+ const {grad,diagonal,old,all,indices}=s.assembly??={
+   grad:p.map(()=>V()),diagonal:new Float64Array(p.length),old:p.map(()=>V()),
+   all:{energyFaces:tris,energyHinges:bends},indices:p.map((_,i)=>i)};
+ const scale=dt*dt;
+ let oldEnergy=0;
+ for(let i=0;i<p.length;i++){
+   old[i].copy(p[i]);
+   const mass=!placement&&inv[i]?1/inv[i]:0;
+   grad[i].subVectors(p[i],s.predicted[i]).multiplyScalar(mass);
+   diagonal[i]=mass;
+   oldEnergy+=.5*mass*p[i].distanceToSquared(s.predicted[i]);
+ }
+ for(const t of tris){
+   const {U,W,face,response:r,A,e}=t,C=r.membrane;
+   if(!frame(t,p,e))throw RangeError('Degenerate placement');
+   const {stress,diagonal:d,energy}=responseAt(r,e,t.q,s);
+   const rate=placement?0:r.viscosity/dt;
+   let viscous=0;
+   for(let a=0;a<3;a++){
+     let f=0;
+     for(let b=0;b<3;b++)f+=C[a][b]*(e[b]-t.start[b]);
+     viscous+=(e[a]-t.start[a])*f;
+     stress[a]+=rate*f;d[a]+=rate*C[a][a];
+   }
+   const area=A*scale;
+   oldEnergy+=area*(energy+.5*rate*viscous);
+   const a=stress[0]*t.iu,b=stress[1]*t.iv,c=stress[2];
+   const uu=U.lengthSq(),vv=W.lengthSq(),uv=U.dot(W);
+   for(let j=0;j<3;j++){
+     const x=t.u[j],y=t.v[j],i=face[j];
+     grad[i].addScaledVector(U,area*(a*x+c*y)).addScaledVector(W,area*(b*y+c*x));
+     diagonal[i]+=area*(d[0]*x*x+d[1]*y*y+d[2]*(x*x*vv+y*y*uu+2*x*y*uv));
+   }
+ }
+ const rate=placement?0:s.r.viscosity/dt;
+ for(const h of bends){
+   const theta=angle(h,p,s.hingeGrad);
+   if(theta===null)throw RangeError('Degenerate hinge');
+   const x=wrap(theta-h.rest),y=placement?0:wrap(theta-h.start),k=scale*h.k;
+   oldEnergy+=.5*k*(x*x+rate*y*y);
+   for(let j=0;j<4;j++){
+     const i=h.nodes[j],g=s.hingeGrad[j];
+     grad[i].addScaledVector(g,k*(x+rate*y));
+     diagonal[i]+=k*(1+rate)*g.lengthSq();
+   }
+ }
+ // Transport the two ends of a hem thread together while preparing
+ // the initial assembly. During motion the ordinary thread law applies.
+ if(placement)for(const [i,j] of placement.pairs){
+   grad[i].add(grad[j]);grad[j].copy(grad[i]);
+   diagonal[i]+=diagonal[j];diagonal[j]=diagonal[i];
+ }
+ let slope=0;
+ for(let i=0;i<p.length;i++)if(inv[i]){
+   slope+=grad[i].lengthSq()/diagonal[i];grad[i].multiplyScalar(-1/diagonal[i]);
+ }
+ if(!Number.isFinite(slope))throw RangeError('Invalid assembly tangent');
+ if(!slope)return false;
+ for(let step=.4;step>Number.EPSILON;step*=.5){
+   s.beginTrial?.();
+   for(let i=0;i<p.length;i++)if(inv[i]){
+     const q=p[i].copy(old[i]).addScaledVector(grad[i],step);
+     if(placement)q.sub(placement.origin[i]).clampLength(0,placement.radius).add(placement.origin[i]);
+     else s.projectTrial?.(q,old[i],i);
+   }
+   const cost=localImplicitObjective(s,all,indices,dt,!!placement);
+   if(cost<=oldEnergy-step*slope*1e-4){
+     s.acceptTrial?.();return true;
+   }
+ }
+ for(let i=0;i<p.length;i++)p[i].copy(old[i]);
+ return false;
+}
+
+// Prepare only a newly cut free shell. This is an optimization of the
+// starting loft, not a dynamic step. Its result still needs the full
+// body, inter-panel and thickness audits before gravity can be applied.
+export function prepareAssembly(s,radius,iterations){
+ const {m}=s;
+ if(!s.simultaneous||m.stepSeconds||m.p.some((q,i)=>!q.equals(m.prev[i])))
+   throw RangeError('Placement requires a new assembly at rest');
+ const placement={origin:m.p.map(q=>q.clone()),radius,
+   pairs:m.links.map(h=>[h.a.binding.f[0],h.b.binding.f[0]])};
+ const energy=()=>{const e=shellEnergy(s,1);return e.membraneJ+e.bendingJ;};
+ const before=energy();
+ let passes=0;
+ for(;passes<iterations;passes++)if(!assemblyDescent(s,1,placement))break;
+ for(let i=0;i<m.p.length;i++)m.prev[i].copy(m.p[i]);
+ return {before,after:energy(),passes};
 }

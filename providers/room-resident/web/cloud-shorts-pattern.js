@@ -66,7 +66,12 @@ function grid(id, curves, widths, drops, sign, material){
     uv.push([drops[i],sign*(j/n-1)*widths[i]]);
     if(!i||!j)continue;
     const d=i*cols+j,b=d-1,c=d-cols,a=c-1;
-    if(sign===1)faces.push([a,b,d],[a,d,c]);
+    // Use the shorter material diagonal through strongly tapered cuts.
+    // This leaves the seam notches, grain, area and triangle count intact.
+    if(dist(uv[b],uv[c])<dist(uv[a],uv[d])){
+      if(sign===1)faces.push([a,b,c],[b,d,c]);
+      else faces.push([a,c,b],[b,c,d]);
+    }else if(sign===1)faces.push([a,b,d],[a,d,c]);
     else faces.push([a,d,b],[a,c,d]);
   }
   return {id,p,uv,faces,material};

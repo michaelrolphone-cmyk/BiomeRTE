@@ -657,6 +657,7 @@ export function garmentControls(kit,sim){
   const barrier=garmentBarrier(sim);
   const textiles=wardrobeSolver(sim,barrier);
   const pattern=textiles&&patternWear(sim);
+  let startingPattern=false;
   if(textiles)sim.wardrobeTextiles=textiles;
   const separate=state=>kit.wardrobe[state.outfit]?.length>1&&kit.wardrobe[state.target]?.length>1;
   // Size a long open panel around both legs once when laying out the cut.
@@ -688,6 +689,7 @@ export function garmentControls(kit,sim){
     openPanelContact:barrier?{project:barrier.projectParticle,resolve:barrier.openPanel,restore:barrier.restorePanel}:null,
     upperPanel,
     layers(state,key){
+      startingPattern=!!pattern&&selected(state,key);
       if(state.motor?.layer)return kit.wardrobe[key];
       if(state.action==='change'&&state.progress>=.55&&state.progress<.72&&separate(state)){
         return wardrobeMixedLayers(kit.wardrobe,state.target,state.outfit);
@@ -757,7 +759,13 @@ export function garmentControls(kit,sim){
     stepTime(elapsed,reset){
       const now=performance.now(),wall=(now-previous)*.001;
       previous=now;
-      if(reset){barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;return 1/30}
+      if(reset){
+        barrier?.reset();release();transit.clear();measured=null;plan=null;settling=7;
+        // At first enrollment no previous timestamp exists. Start on the
+        // small-step end of the native clock so free fall does not span
+        // the dressing gap. A later reset still uses the ordinary clock.
+        return startingPattern&&!Number.isFinite(elapsed)?1/240:1/30;
+      }
       if(!elapsed&&(grip||now<settleUntil))elapsed=wall;
       // Long render gaps must not turn gravity into a single large impulse.
       return T.MathUtils.clamp(elapsed,1/240,1/30);
