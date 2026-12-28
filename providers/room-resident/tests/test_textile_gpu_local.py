@@ -50,7 +50,9 @@ class MetalAdmission(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("cat"), "Local Node and pipe stand-in")
     def test_demand_evicts_the_pinned_child(self):
-        data = Path(shutil.which("cat")).read_bytes()
+        # A copied Apple platform binary is killed by AMFI on this Mac.
+        # A fixed script stand-in still exercises exact digest, pipes and preemption.
+        data = b"#!/bin/sh\nexec /bin/cat\n"
         spec = manifest(data)["metal"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"gpu"/spec["sha256"]

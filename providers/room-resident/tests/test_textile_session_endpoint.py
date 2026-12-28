@@ -12,7 +12,7 @@ class TextileEndpoint(unittest.TestCase):
                 calls.append(q);return dict(mode="accepted-fixture" if valid(q) else "local")
             def close(self):pass
         with tempfile.TemporaryDirectory() as d:
-            service=SimpleNamespace(data=pathlib.Path(d),world=World(),keys={"renderer":"renderer-neutral","owner":"owner-neutral","coach":"coach-neutral"},textile_sessions=Sessions())
+            service=SimpleNamespace(data=pathlib.Path(d),world=World(),keys={"renderer":"renderer-neutral","owner":"owner-neutral","coach":"coach-neutral"},textile_sessions=Sessions(),renderer_progress=SimpleNamespace(request=__import__("contextlib").nullcontext))
             with Server(service,0) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
                 try:

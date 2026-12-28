@@ -8,7 +8,7 @@ import {exportContactOrder,importContactOrder} from './textile_contact.js';
 // and solver option, even when the controls change during an observer yield.
 export function localTextileOptions(options){
  return !!(options?.physicalContact||options?.physicalContactEachSweep||options?.trace||
-   options?.profile||options?.validateEndpoint||options?.reconstruct);
+   options?.profile||options?.validateEndpoint||options?.reconstruct||options?.globalPhysicalQuery);
 }
 function frameInput(meshes,row){
  const options=row.options??{},colliders=row.shapes.map(describeCollider),h=(row.handles??[]).map(link);

@@ -78,7 +78,7 @@ class MetalChannel(Channel):
         self.idle = idle
         self.stopped = threading.Event()
         self.device = None
-        node = shutil.which("node")
+        node = shutil.which("node") or ("/usr/local/bin/node" if Path("/usr/local/bin/node").is_file() else None)
         if not node or not idle():
             raise SessionUnavailable("Local device busy or unavailable")
         folder = Path(catalog) / "gpu"
