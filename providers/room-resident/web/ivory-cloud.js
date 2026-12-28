@@ -207,6 +207,21 @@ export function patternWear(sim){
     }
   }
   const api={restore,release,get articles(){return built?.articles??[];},
+    checkpoint(){
+      // The contact acceleration structure is local. Its previous posed
+      // samples, indexed by exact native skin address, are physical state.
+      return {signature,version,report:api.report,prior,positions:surface?.p,previous:surface?.prev};
+    },
+    restoreCheckpoint(row){
+      if(!built||signature!==row.signature||!surface||surface.p.length!==row.positions?.length)
+        throw RangeError('Sewn garment binding changed');
+      for(let i=0;i<surface.p.length;i++){
+        surface.p[i].copy(row.positions[i]);surface.prev[i].copy(row.previous[i]);
+      }
+      surface.sweepRevision={};surface.source=prior=row.prior;
+      version=row.version;api.report=row.report;
+      if(prior)publish();
+    },
     reject(error){
       clearHands();
       Object.assign(api.report,{accepted:false,rejected:true,error:error.message});

@@ -206,6 +206,43 @@ export function textileController(root,catalog,items){
  return {
    layer,awake:()=>!!shop&&(rest<45||!!pointer||!!Object.keys(shop.holds).length),
    get shop(){return shop;},
+   checkpoint(mesh){
+     let record=null;
+     if(shop){
+       // Include in-progress cuts, tool feed, pinch history, and the exact
+       // disposable state the next Workshop.stepSteps will transact against.
+       const {profile,trace,meshes,anchorGoals,...runtime}=shop;
+       // anchorGoals is keyed by the actual live anchor, not a value-equal
+       // copy of that object. Use stable article IDs on the wire.
+       record={...runtime,anchorGoals:anchorGoals&&meshes.filter(m=>anchorGoals.has(m.anchor))
+         .map(m=>[m.id,anchorGoals.get(m.anchor)]),pieces:meshes.map(m=>({...m})),shells:meshes.map(mesh)};
+     }
+     return {shop:record,previousStamp,previousJoints,last,carry,dirty,rest,signature,
+       lastSent:Number.isFinite(lastSent)?lastSent:null,pointer,packetFrame,packetRevision,packetEpoch};
+   },
+   restoreCheckpoint(row,installMesh,shift){
+     let next=null;
+     if(row.shop){
+       const {pieces,shells,anchorGoals,...runtime}=row.shop;
+       next=new Workshop({...runtime,pieces:[]});
+       Object.assign(next,runtime,{meshes:pieces});
+       if(shells.length!==pieces.length)throw RangeError('Workshop topology changed');
+       pieces.forEach((m,i)=>installMesh(m,shells[i]));
+       next.anchorGoals=anchorGoals&&new Map(anchorGoals.map(([id,point])=>{
+         const anchor=next.piece(id)?.anchor;
+         if(!anchor)throw RangeError('Unbound workshop anchor');
+         return [anchor,point];
+       }));
+     }
+     this.invalidate();
+     shop=next;
+     ({previousStamp,previousJoints,last,carry,dirty,rest,signature,pointer,packetFrame,packetRevision,packetEpoch}=row);
+     if(previousStamp)previousStamp.wall+=shift;
+     if(last!=null)last+=shift;
+     lastSent=row.lastSent===null?-Infinity:row.lastSent+shift*1000;
+     if(shop){if(!layer.parent)root.add(layer);render();}
+     else layer.removeFromParent();
+   },
    presentAccepted(){if(shop)render();return shop?.snapshot();},
    invalidate(){
      for(const o of views.values())release(o);
@@ -382,7 +419,7 @@ export function textileController(root,catalog,items){
    pending(state,now=performance.now()){
      if(!shop||!dirty||shop.epoch!==state.textiles?.epoch||packetRevision!==state.roomRevision||
         packetEpoch!==state.physicalEpoch||shop.observation.op!==(state.actionId||''))return;
-     if(now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
+     if(!state.execution?.save&&now-lastSent<250&&!shop.observation.failed&&!shop.done&&rest<45)return;
      lastSent=now;
      return {revision:packetRevision,physicalEpoch:packetEpoch,physicalFrame:packetFrame,state:shop.snapshot(),settled:rest>=45};
    },

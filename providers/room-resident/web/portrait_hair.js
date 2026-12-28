@@ -656,5 +656,27 @@ export function bindLocks(sim,point){
     }
   };
   solve.evidence=()=>record?{...record}:null;
+  const allGuides=()=>h.groups.flatMap(group=>group.groom?.guides??[]);
+  solve.checkpoint=()=>{
+    const guides=allGuides();
+    return {record,stamp,priorTool:priorTool&&{tool:priorTool.tool,center:priorTool.center},
+      touched:touched&&[...touched].map(g=>guides.indexOf(g)),
+      grasp:grasp&&{key:grasp.key,rows:[...grasp.rows].map(([g,p])=>[guides.indexOf(g),p])},
+      guides:guides.map(({p,prev,id})=>({p,prev,id})),q:h.q,o:h.o};
+  };
+  solve.restoreCheckpoint=row=>{
+    const guides=allGuides();
+    if(row.guides.length!==guides.length)throw RangeError('Hair guide count changed');
+    for(const [i,g] of guides.entries()){
+      const saved=row.guides[i];
+      if(g.id!==saved.id||g.p.length!==saved.p.length||g.prev.length!==saved.prev.length)
+        throw RangeError('Hair guide binding changed');
+      g.p.set(saved.p);g.prev.set(saved.prev);
+    }
+    h.q.copy(row.q);h.o.copy(row.o);
+    ({record,stamp,priorTool}=row);
+    touched=row.touched&&new Set(row.touched.map(i=>guides[i]));
+    grasp=row.grasp&&{key:row.grasp.key,rows:new Map(row.grasp.rows.map(([i,p])=>[guides[i],p]))};
+  };
   return solve;
 }

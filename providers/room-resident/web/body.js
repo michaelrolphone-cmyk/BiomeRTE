@@ -714,8 +714,37 @@ export function buildBody(scene,{preview=false}={}) {
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
-  async function updateAsync(state,time=0){await update(state,time,true)}
+  let writing=false;
+  async function updateAsync(state,time=0){
+    if(writing)throw Error('Body transaction already in progress');
+    writing=true;
+    try{await update(state,time,true);}finally{writing=false;}
+  }
+  function checkpoint(ops){
+    const pose=[];
+    root.traverse(o=>pose.push({name:o.name,type:o.type,visible:o.visible,position:o.position,
+      quaternion:o.quaternion,scale:o.scale,morph:o.morphTargetInfluences}));
+    return {lastTime,measuredFabricHands,pose,native:rig?.checkpoint?.(ops)};
+  }
+  function restoreCheckpoint(row,state,ops,shift){
+    if(!!row.native!==!!rig?.checkpoint)throw RangeError('Body rig mismatch');
+    let index=0;
+    root.traverse(o=>{
+      const item=row.pose[index++];
+      if(o.name!==item?.name||o.type!==item.type||!item.position?.isVector3||
+        !item.quaternion?.isQuaternion||!item.scale?.isVector3||
+        o.morphTargetInfluences?.length!==item.morph?.length)throw RangeError('Body topology mismatch');
+      o.position.copy(item.position);o.quaternion.copy(item.quaternion);o.scale.copy(item.scale);
+      o.visible=item.visible;
+      if(item.morph)for(let i=0;i<item.morph.length;i++)o.morphTargetInfluences[i]=item.morph[i];
+    });
+    if(index!==row.pose.length)throw RangeError('Body topology mismatch');
+    lastState=state;({lastTime,measuredFabricHands}=row);
+    root.updateMatrixWorld(true);
+    rig?.restoreCheckpoint?.(row.native,state,ops,shift);
+  }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
+    get writing(){return writing;},checkpoint,restoreCheckpoint,
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
@@ -1414,6 +1443,27 @@ async function bindPortrait(gltf,physics,kit){
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    checkpoint({mesh,native}){
+      const {look,...reading}=articulationReading??{};
+      // Keep the raw private kit and its render resources on the enrolled host.
+      // Dynamic buffers, contact histories and solved geometry transfer by value.
+      return {physicalEpoch,currentHair,previousTime,currentLayers,previousChange,previousProgress,
+        reading:articulationReading&&reading,look:look&&{expression:look.expression,
+          expressionStrength:look.expressionStrength,faceChannels:look.faceChannels},
+        native:native(sim),garments:fabric?.checkpoint(mesh),tissue:dermis.checkpoint(),
+        locks:settleHair?.checkpoint()};
+    },
+    restoreCheckpoint(row,state,{installMesh,installNative},shift){
+      if(currentLayers!==row.currentLayers||currentHair!==row.currentHair)
+        throw RangeError('Enrolled layers differ from checkpoint');
+      ({physicalEpoch,previousTime,previousChange,previousProgress}=row);
+      articulationReading=row.reading&&{...row.reading,look:{...state,...row.look}};
+      sim.skel.update();
+      fabric?.restoreCheckpoint(row.garments,installMesh,shift);
+      installNative(sim,row.native);
+      dermis.restoreCheckpoint(row.tissue,shift);
+      settleHair?.restoreCheckpoint(row.locks);
+    },
     textileSurfaces:fabric?.textileSurfaces&&(()=>{
       model.parent.updateWorldMatrix(true,false);
       return fabric.textileSurfaces(model.parent.matrixWorld);

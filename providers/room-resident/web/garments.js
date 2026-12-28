@@ -686,6 +686,35 @@ export function garmentControls(kit,sim){
   }
   return {
     textileSurfaces:textiles?.surfaces,
+    checkpoint(mesh){
+      const itemIndex=it=>{
+        const i=sim.list.indexOf(it);
+        if(i<0)throw RangeError('Unknown native garment item');
+        return i;
+      };
+      const seam=s=>s&&{...s,it:itemIndex(s.it)};
+      return {outfit,changing,previous,settleUntil,previousTension,settling,startingPattern,goals,feedback,stance,
+        grip:grip&&{...grip,attachment:grip.attachment&&{points:grip.attachment.points}},
+        plan:plan&&{...plan,seam:seam(plan.seam)},
+        measured:measured&&{offsets:measured.offsets,seams:[...measured.seams].map(([k,v])=>[k,seam(v)])},
+        transit:[...transit].map(([it,v])=>[itemIndex(it),v]),
+        textiles:textiles?.checkpoint(mesh),barrier:barrier?.checkpoint()};
+    },
+    restoreCheckpoint(row,installMesh,shift){
+      if(row.outfit!==outfit||!!row.textiles!==!!textiles)throw RangeError('Garment selection changed');
+      textiles?.restoreCheckpoint(row.textiles,installMesh);
+      barrier?.restoreCheckpoint(row.barrier);
+      ({changing,previous,settleUntil,previousTension,settling,startingPattern,goals,feedback,stance,grip,plan}=row);
+      previous+=shift*1000;
+      if(settleUntil)settleUntil+=shift*1000;
+      regions=null;
+      const seam=s=>s&&{...s,it:sim.list[s.it]};
+      if(plan)plan.seam=seam(plan.seam);
+      measured=row.measured&&{offsets:row.measured.offsets,
+        seams:new Map(row.measured.seams.map(([k,v])=>[k,seam(v)]))};
+      transit.clear();
+      for(const [i,v] of row.transit)transit.set(sim.list[i],v);
+    },
     get firstInterval(){return startingPattern?1/240:undefined;},
     openPanelContact:barrier?{project:barrier.projectParticle,resolve:barrier.openPanel,restore:barrier.restorePanel}:null,
     upperPanel,
@@ -1679,6 +1708,40 @@ export function garmentBarrier(sim){
     if(w&&g.index!==w.original){g.setIndex(w.original);g.setDrawRange(0,Infinity);delete g.userData.sourceTriangles}
   };
   solve.reset=()=>{frame++;valid=false;moving=false;prepared=false};
+  solve.checkpoint=()=>{
+    const results=[];
+    for(const [i,it] of sim.list.entries()){
+      const work=cache.get(it);
+      if(!work||!it.o.visible)continue;
+      const {prior,rawPrior,sweepUntil,carrying,frame,trim,remap,index,original}=work;
+      const trimmed=original!==it.o.geometry.index;
+      results.push({i,prior,rawPrior,sweepUntil,carrying,frame,
+        ...(trimmed&&{trim,remap,count:index.count})});
+    }
+    return {frame,valid,previous,prepared,results,nx,ny,nz,slab,ox,oy,oz,scale,
+      field:valid?field.subarray(0,slab*nz):null};
+  };
+  solve.restoreCheckpoint=row=>{
+    if(row.previous.length!==previous.length||row.valid&&row.field.length!==row.slab*row.nz)
+      throw RangeError('Garment skin dimensions changed');
+    solve.restore();
+    ({frame,valid,prepared,nx,ny,nz,slab,ox,oy,oz,scale}=row);
+    previous.set(row.previous);xyz.set(previous);
+    if(valid)field=row.field;
+    bindGrid=null;moving=false;
+    for(const r of row.results){
+      const it=sim.list[r.i],work=cache.get(it);
+      if(!work||work.rawPrior.length!==r.rawPrior.length)throw RangeError('Garment contact binding changed');
+      Object.assign(work,{prior:r.prior,rawPrior:r.rawPrior,sweepUntil:r.sweepUntil,carrying:r.carrying,frame:r.frame});
+      if(r.trim){
+        work.trim=r.trim;work.remap=r.remap;
+        const g=it.o.geometry;
+        work.index=new T.BufferAttribute(work.trim,1).setUsage(T.DynamicDrawUsage);
+        work.index.count=r.count;g.setIndex(work.index);g.setDrawRange(0,r.count);
+        g.userData.sourceTriangles=work.remap;
+      }
+    }
+  };
   solve.restore=()=>{
     for(const it of sim.list){
       const work=cache.get(it),g=it.o.geometry;

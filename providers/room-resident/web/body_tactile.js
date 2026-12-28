@@ -647,6 +647,20 @@ export function ownerDermisGrip(sim,refinedFace){
       surfaceMm:1000*visible.length(),requestedMm:held.requestMm,sites:held.patch.length}};
   }
   return {input,awake,frameTime,evidence,
+    checkpoint(){
+      const surface=held&&{...held.surface,o:[...enrolled.keys()].indexOf(held.surface.o)};
+      return {held:held&&{...held,surface},settling,lastTime,restFrames,shadow,faceRest,
+        extension:extension.checkpoint(),face:face?.checkpoint()};
+    },
+    restoreCheckpoint(row,shift){
+      ({held,settling,lastTime,restFrames,shadow,faceRest}=row);
+      lastTime+=shift*1000;
+      if(held){
+        held.surface.o=[...enrolled.keys()][held.surface.o];
+        if(!held.surface.o)throw RangeError('Tissue contact surface changed');
+      }
+      extension.restoreCheckpoint(row.extension);face?.restoreCheckpoint(row.face);
+    },
     beforeFace(){face?.restore();},
     afterFace(){if(face&&(shadow||extension.affects(face.sites)))face.apply(shadow,extension);},
     get held(){return !!held}};
@@ -758,7 +772,12 @@ function outerTissueExtension(sim,seams,site){
       delta[i]+=UNIT*n.x.x;delta[i+1]+=UNIT*n.x.y;delta[i+2]+=UNIT*n.x.z;
     }
   }
-  return {start,move,release,reset,vector,advance,inject,awake:()=>nodes.size>0,affects:sites=>[...nodes.keys()].some(id=>sites.has(id))};
+  return {start,move,release,reset,vector,advance,inject,awake:()=>nodes.size>0,affects:sites=>[...nodes.keys()].some(id=>sites.has(id)),
+    checkpoint:()=>({nodes,contact}),
+    restoreCheckpoint(row){
+      nodes.clear();contact=row.contact;
+      for(const [k,v] of row.nodes)nodes.set(k,v);
+    }};
 }
 
 // Transfer the continuously integrated native outer-tissue displacement
@@ -805,7 +824,12 @@ function bindRefinedFace(mesh,original,sim){
     }
     pos.needsUpdate=true;geo.computeVertexNormals();geo.boundingBox=geo.boundingSphere=null;active=true;
   }
-  return {restore,apply,sites};
+  return {restore,apply,sites,
+    checkpoint:()=>active?{base,baseNormals}:null,
+    restoreCheckpoint(row){
+      active=!!row;
+      if(row){base.set(row.base);baseNormals.set(row.baseNormals);}
+    }};
 }
 
 // A view-only curve on real lit skin. This uniform is zero for every

@@ -1349,6 +1349,44 @@ export function wardrobeSolver(sim,barrier){
    pattern:null,
    resetInventory(){signature=inventory=null;c.live.clear();version++;},
    get articles(){return api.pattern?.articles??articles;},
+   checkpoint(mesh){
+     const entries=api.articles.map(a=>{
+       const {identity,slot,placed,factors,support,world}=a;
+       const links=a.m.links??a.links??a.group?.links??[];
+       return {identity,slot,placed,factors,support,mesh:mesh(a.m),links,
+         world:world&&{frame:world.frame,rejected:world.rejected,lastMatrix:world.lastMatrix,mesh:mesh(world.mesh)}};
+     });
+     return {signature,inventory,version,stamp,reset,report:api.report,entries,pattern:api.pattern?.checkpoint()};
+   },
+   restoreCheckpoint(row,installMesh){
+     if(!!row.pattern!==!!api.pattern||row.entries.length!==api.articles.length||
+        row.signature!==signature||row.inventory!==inventory)throw RangeError('Wardrobe inventory changed');
+     ({version,stamp,reset}=row);
+     api.report=row.report;
+     for(const [i,a] of api.articles.entries()){
+       const entry=row.entries[i],links=a.m.links??a.links??a.group?.links??[];
+       if(entry.slot!==a.slot||entry.identity!==a.identity||entry.links.length!==links.length)
+         throw RangeError('Wardrobe construction changed');
+       for(const [j,link] of links.entries()){
+         const source=entry.links[j];
+         for(const key of ['forceEstimateN','slipM','strain']){
+           if(source[key]===undefined)delete link[key];else link[key]=source[key];
+         }
+       }
+       installMesh(a.m,entry.mesh);
+       a.factors=entry.factors;a.support=entry.support;a.placed=entry.placed;
+       delete a.world;
+       // Preserve a separate room-space sweep. Previous velocity is not
+       // the start of a collision interval across a changing actor pose.
+       const world=entry.world;
+       if(world){
+         worldSurfaces([a],world.lastMatrix,world.frame,()=>false);
+         installMesh(a.world.mesh,world.mesh);a.world.rejected=world.rejected;
+       }
+     }
+     if(api.pattern)api.pattern.restoreCheckpoint(row.pattern);
+     else output();
+   },
    surfaces(matrix){
      if(api.pattern)return api.pattern.surfaces(matrix);
      return worldSurfaces(articles,matrix,version,(generation,apply)=>{
