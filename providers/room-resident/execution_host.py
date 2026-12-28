@@ -104,6 +104,10 @@ class Room(server.Resident):
         self.view_key = config.get('view_key') or secrets.token_urlsafe(32)
         self.sense_key = config.get('sense_key') or secrets.token_urlsafe(32)
         self.mode = config.get('mode', 'local')
+        self.local_physical=None
+        if config.get("colocated_physical") and self.mode=="remote":
+            from textile_local_service import LocalPhysicalSessions,cuda_opener
+            self.local_physical=LocalPhysicalSessions(cuda_opener(config["colocated_physical"]))
         self.source = config.get('source')
         self.stop = threading.Event()
         self.lock = threading.RLock()
@@ -202,6 +206,7 @@ class Room(server.Resident):
                                       else shutil.which('chromium') or shutil.which('google-chrome'))
         address = ('http://127.0.0.1:%d/#render=%s&execution=%s'
                    % (self.port, self.keys['renderer'], self.mode))
+        if self.local_physical is not None:address+='&physics=qualified'
         args = [exe, '--headless=new', '--enable-gpu', '--no-first-run',
                 '--no-default-browser-check', '--disable-background-timer-throttling',
                 '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
@@ -381,6 +386,7 @@ class Room(server.Resident):
             except subprocess.TimeoutExpired:
                 self.child.kill()
                 self.child.wait()
+        if self.local_physical:self.local_physical.close()
         if getattr(self,'textile_sessions',None):
             self.textile_sessions.close()
         if self.world:
@@ -607,6 +613,17 @@ class Handler(server.Handler):
                     bodyClock=material['bodyClock'],pending=material['pending'],
                     actionId=(w.s.get('activity') or {}).get('id'),material=material))
             return self.reply()
+        if path == '/api/textile-local-physical' and verb == 'POST' and r.local_physical:
+            if self.client_address[0]!='127.0.0.1':return self.reply(403)
+            q=self.data(r.local_physical.payload_limit(),renderer_gzip=True)
+            if not isinstance(q.get("kind"),str) or not q["kind"].startswith("local-physical-"):
+                return self.reply(200,dict(mode='local',reason='Dependent remote batch is not colocated physical input'))
+            def valid(message):
+                owner=message.get("owner",{})
+                keys=["roomRevision","physicalEpoch","actionId"]
+                if "physicalElapsed" in owner:keys.append("physicalElapsed")
+                with w.lock:return r.active() and r.current is not None and all(r.current.get(k)==owner.get(k) for k in keys)
+            return self.reply(200,r.local_physical.call(q,valid))
         if path == '/api/textile-session' and verb == 'POST' and r.mode == 'batch':
             # Reuse the actual verified catalog from the Mac. No session is
             # opened on any unverified kernel or on a colocated worker.

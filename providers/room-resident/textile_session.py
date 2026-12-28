@@ -16,7 +16,7 @@ class PhysicalRejected(SessionUnavailable):category="physics_rejection"
 
 class Channel:
     def __init__(self,argv,*,memory_bytes,timeout,pass_fds=(),device_env=None):
-        env={k:v for k,v in os.environ.items() if not k.startswith("TEXTILE_GPU_")}
+        env={k:v for k,v in os.environ.items() if not k.startswith("TEXTILE_GPU_") and k!="TEXTILE_PHYSICAL_LOCAL"}
         if device_env:env.update(device_env)
         self.proc=subprocess.Popen(argv,env=env,pass_fds=pass_fds,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,bufsize=0)
         os.set_blocking(self.proc.stdin.fileno(),False);os.set_blocking(self.proc.stdout.fileno(),False)
@@ -72,7 +72,7 @@ class RemoteChannel(Channel):
         argv+=["python3 -B "+shlex.quote(root+"/textile_session_guard.py")+" "+shlex.quote(wire(config).decode())]
         super().__init__(argv,memory_bytes=memory_bytes,timeout=min(timeout,max(0,host.row['deadline']-time.time())) if timeout is not None else max(0,host.row['deadline']-time.time()))
     def call(self,q):
-        if q.get("kind") in ("propose","commit"):
+        if q.get("kind") in ("propose","commit","reject-local"):
             raise SessionUnavailable("Use a coherent remote batch or solve locally")
         if not cpu.current(self.settings,self.host):raise SessionUnavailable("Rental or balance fence changed")
         r=super().call(q)
@@ -100,12 +100,13 @@ class Coordinator:
         if type(checkpoint_frames) is not int or checkpoint_frames<=0:raise ValueError("Positive recovery journal interval required")
         self.asset=wire(asset).decode();self.asset_hash=digest(self.asset.encode());self.kernel=kernel
         self.local=local;self.remote=remote;self.interval=checkpoint_frames;self.path=pathlib.Path(state_path) if state_path else None
-        self.lock=threading.RLock();self.channel=None;self.mode="local";self.epoch=None;self.seq=0;self.body_frame=body_frame
+        self.lock=threading.RLock();self.channel=None;self.mode="local";self.epoch=None;self.seq=0;self.body_frame=body_frame;self.local_physical=bool(isinstance(asset,dict) and asset.get("localPhysical"));self.local_pending=None
         self.checkpoint=None;self.journal=[];self.state_hash=None;self.stats=[];self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL
         if self.path and self.path.exists():
             saved=json.loads(self.path.read_text())
             if saved.get("protocol")!=PROTOCOL or saved["kernel"]!=kernel or saved["assetHash"]!=self.asset_hash:raise SessionUnavailable("Saved session topology differs")
             self.checkpoint=saved["checkpoint"];self.journal=saved["journal"];self.seq=saved["seq"];self.body_frame=saved["bodyFrame"];self.state_hash=saved["stateHash"]
+        if self.local_physical and (self.remote_only or self.remote):raise SessionUnavailable("Local physical candidate cannot use WAN placement")
         if self.remote_only:
             if not self.remote:raise SessionUnavailable("No prepared remote channel")
             self._start(self.remote,"remote");return
@@ -121,6 +122,7 @@ class Coordinator:
         if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,checkpoint=self.checkpoint,
             journal=self.journal,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame))
     def _start(self,factory,mode):
+        self.local_pending=None
         if self.channel:self.channel.close();self.channel=None
         self.epoch=uuid.uuid4().hex;self.mode=mode
         self.channel=factory(self.epoch)
@@ -157,8 +159,74 @@ class Coordinator:
     def _commit(self,r):
         a=self.channel.call(dict(kind="commit",**self._id(),seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"]))
         self._check(a,"committed",seq=r["seq"],inputHash=r["inputHash"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"])
+    def _local_physical_current(self):
+        if not self.local_physical or isinstance(self.channel,RemoteChannel) or not self.channel:
+            raise SessionUnavailable("Physical callback requires one colocated numerical host")
+        current=getattr(self.channel,"current",None)
+        if current and not current():raise SessionUnavailable("Colocated device reservation revoked")
+
+    def propose_local(self,delta):
+        """Stage a dependent interval locally; do not change accepted custody.
+
+        The renderer's actual geometric/material endpoint callback must
+        approve this precise proposal before finish_local can commit it.
+        Never use SSH or the existing WAN single-step transport here.
+        """
+        with self.lock:
+            self._local_physical_current()
+            if self.local_pending:raise SessionUnavailable("Unresolved local physical candidate")
+            if not isinstance(delta,dict) or not isinstance(delta.get("bodyFrame"),str) or delta["bodyFrame"]==self.body_frame:
+                raise ValueError("Distinct exact body-frame identity required")
+            value=dict(delta,previousBodyFrame=self.body_frame,geometry=False,checkpoint=True)
+            text=wire(value).decode()
+            r=self._candidate(text,self.seq+1,self.state_hash)
+            if (r.get("acceptedSeconds")!=value.get("dt",1/45) or not isinstance(r.get("localMaterial"),list)
+                    or r.get("report",{}).get("accepted") is False or not r.get("report",{}).get("checked")
+                    or r["report"].get("rejected")):
+                raise SessionUnavailable("Invalid local physical candidate")
+            # Exact lossless receipt, same existing accepted-state codec.
+            d=r.get("stateDelta",{});base=base64.b64decode(self.checkpoint["stateBytes"],validate=True)
+            if d.get("baseHash")!=self.state_hash or digest(base)!=self.state_hash or d.get("codec")!="xor-deflate-v1":
+                raise SessionUnavailable("Local candidate delta base differs")
+            n=d.get("length")
+            if type(n) is not int or n<=0 or n>self.channel.limit:raise SessionUnavailable("Local candidate allocation differs")
+            dec=zlib.decompressobj();xor=dec.decompress(base64.b64decode(d["data"],validate=True),n+1)
+            if len(xor)!=n or not dec.eof or dec.unused_data or dec.unconsumed_tail:raise SessionUnavailable("Invalid local candidate delta")
+            raw=bytes(v^(base[i] if i<len(base) else 0) for i,v in enumerate(xor))
+            if digest(raw)!=r["stateHash"]:raise SessionUnavailable("Local candidate digest differs")
+            checkpoint=dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"],stateBytes=base64.b64encode(raw).decode())
+            if r.get("checkpoint")!=checkpoint:raise SessionUnavailable("Local full checkpoint disagrees with delta")
+            self._local_physical_current()
+            self.local_pending=dict(receipt=r,checkpoint=checkpoint)
+            return self.local_pending
+
+    def finish_local(self,*,seq,state_hash,input_hash,accept):
+        """Only renderer endpoint approval transfers candidate custody."""
+        with self.lock:
+            self._local_physical_current()
+            row=self.local_pending
+            if type(accept) is not bool or not row:raise SessionUnavailable("No owned local physical candidate")
+            r=row["receipt"]
+            if seq!=r["seq"] or state_hash!=r["stateHash"] or input_hash!=r["inputHash"]:
+                raise SessionUnavailable("Stale local endpoint receipt")
+            if not accept:
+                reply=self.channel.call(dict(kind="reject-local",**self._id(),seq=seq,inputHash=input_hash,stateHash=state_hash))
+                self._check(reply,"rejected",seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame)
+                self.local_pending=None
+                return dict(accepted=False,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame)
+            self._commit(r)
+            self._local_physical_current()
+            checkpoint=row["checkpoint"]
+            if self.path:vast.atomic_json(self.path,dict(protocol=PROTOCOL,kernel=self.kernel,assetHash=self.asset_hash,
+                checkpoint=checkpoint,journal=[],seq=r["seq"],stateHash=r["stateHash"],bodyFrame=r["bodyFrame"]))
+            self.checkpoint=checkpoint;self.journal=[];self.seq=r["seq"];self.state_hash=r["stateHash"];self.body_frame=r["bodyFrame"]
+            self.local_pending=None
+            return dict(accepted=True,seq=self.seq,stateHash=self.state_hash,bodyFrame=self.body_frame,
+                        numerical=r.get("localNumerical"))
+
     def advance(self,delta,*,geometry=False,before_accept=None):
         with self.lock:
+            if self.local_physical:raise SessionUnavailable("Use independent local endpoint approval")
             # Only local/test transports use the one-frame protocol. Existing
             # RemoteChannel instances return custody at the accepted checkpoint.
             if isinstance(self.channel,RemoteChannel):
@@ -207,6 +275,7 @@ class Coordinator:
         outer commit acknowledgement pass the existing lease fence.
         """
         with self.lock:
+            if self.local_physical:raise SessionUnavailable("Dependent callback cannot enter remote batch")
             if not isinstance(inputs,list) or len(inputs)<2:raise ValueError("Coherent multi-interval plan required")
             if self.mode=="local" and self.remote and time.monotonic()>=self.next_placement:
                 self.next_placement=time.monotonic()+vast.VAST_STATUS_INTERVAL

@@ -1342,6 +1342,25 @@ export function* stepClothSteps(meshes,shapes,seams,handles,options={}){
      variationalDevice?.endFrame?.(report);
      return report;
    };
+   if(!variationalDevice&&options.localPhysicalCandidate){
+     const candidate=yield {kind:'local-physical-trial',promise:options.localPhysicalCandidate(meshes,shapes,seams,handles,options)};
+     if(candidate){
+       let report;
+       try{report=candidate.adopt();}catch(error){
+         rollback();candidate.rollback();
+         yield {kind:'local-physical-trial',promise:candidate.finish(false)};
+       }
+       if(report){
+         try{options.validateEndpoint?.(report);}
+         catch(error){rollback();candidate.rollback();yield {kind:'local-physical-trial',promise:candidate.finish(false)};throw error;}
+         const committed=yield {kind:'local-physical-trial',promise:candidate.finish(true)};
+         if(committed){variationalDevice?.endFrame?.(report);return report;}
+         // Host revocation or stale receipt leaves the original exact
+         // parent in custody. Replay the same existing CPU integrator.
+         rollback();candidate.rollback();
+       }
+     }
+   }
    if(meshes.length<=1)return validated(yield* integrate(meshes,shapes,seams,handles,options));
    const partition=components(meshes,seams,handles,dt,gravity);
    let merges=0;

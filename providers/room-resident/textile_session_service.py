@@ -8,16 +8,20 @@ import json,os,pathlib,threading,time,zlib
 import vast_compute as vast
 from textile_session_placement import Placement
 from textile_session import SessionUnavailable
+from textile_local_service import LocalPhysicalSessions
 class TextileSessions:
     def __init__(self,data,source,*,gpu_idle=lambda:False):
         self.gpu_idle=gpu_idle
         self.data=pathlib.Path(data);self.source=pathlib.Path(source);self.lock=threading.Lock()
         self.session=None;self.key=None;self.placement=None;self.closed=False;self.batch_receipt=None
+        self.physical=LocalPhysicalSessions(lambda asset,frame:self._placement().open_local_physical(asset,frame),
+                                            memory_bytes=lambda:self._placement().memory)
     def _close(self):
         if self.session:self.session.close()
         self.session=None;self.key=None
     def close(self):
         self.closed=True
+        self.physical.close()
         # Interrupt only the owned numerical channel if a resident shutdown
         # arrives during compute; never wait behind its request lock.
         active=self.session
@@ -37,6 +41,8 @@ class TextileSessions:
             self.release_mtime=(catalog/"release.json").stat().st_mtime
         return self.placement
     def call(self,q,valid):
+        if isinstance(q.get("kind"),str) and q["kind"].startswith("local-physical-"):
+            return {"mode":"local","reason":"Colocated physical input requires the local-only route"}
         begin=time.perf_counter();cpu=time.thread_time()
         result=self._call(q,valid)
         if q.get("kind") in ("prepare","cancel-prepare","batch-accepted"):return result

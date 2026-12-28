@@ -1,5 +1,6 @@
 import {executionRuntime} from './host_runtime.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
+import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
 import {observerSender, observerReceiver, readLive} from './observer_rtc.js';
 import {observerDimensions, publisher, presentationChannel, posePlayer,prepareObserverMaterials,observerOrbitDrag,retainedPresentationDemand,samePresentationCamera,publishAcceptedFrames} from './observer_scene.js';
@@ -45,6 +46,9 @@ async function api(path,opts={}){
 const remoteTextiles=source&&!presentation&&(!hosted||hash.get('execution')==='batch')?new RemoteTextileDriver(
   q=>api('/api/textile-session',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
   receipt=>{metrics.textileTransport=receipt},{adaptive:true}):null;
+const localPhysical=source&&!presentation&&hash.get('physics')==='qualified'?new LocalPhysicalDriver(
+  q=>api('/api/textile-local-physical',{method:'POST',signal:undefined,headers:{'Content-Type':'application/json'},body:JSON.stringify(q)}).then(r=>r.json()),
+  receipt=>{metrics.localPhysical=receipt}):null;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let viewCaptureNoticeTimer,viewCaptureGeneration=0;
 async function requestViewCapture(which,view){
@@ -2012,6 +2016,7 @@ async function mount(){
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
   const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene);
+  if(localPhysical)body.setLocalPhysicalDriver(localPhysical);
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
   body.phone.add(phone);phone.position.set(-.023,.057,-.008);

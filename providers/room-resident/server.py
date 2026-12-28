@@ -1055,7 +1055,7 @@ class Handler(BaseHTTPRequestHandler):
         get=verb=='GET'
         if get and p=='/':
             return self.reply(200,owner_page(),'text/html; charset=utf-8')
-        if get and p in ('/app.js','/textile_remote_client.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
+        if get and p in ('/app.js','/textile_remote_client.js','/textile_local_trial.js','/textile_async.js','/native_contact_client.js','/observer_rtc.js','/observer_scene.js','/compute_contact.js','/body.js','/articulation.js','/body_tactile.js','/bedroom.js','/room.css','/gallery.js','/training.js','/sensenova-ui.js','/room_thread.js','/college_inventory.js','/optics.js',
                          '/motion.js','/hands.js','/objects.json','/textile_mesh.js','/textile_physics.js','/textile_shell.js','/textile_contact.js','/textile_presets.js','/textile_shop.js','/textile_view.js','/room_fabric.js','/room_fabric_rest.json','/garments.js','/wardrobe_textiles.js','/portrait_hair.js','/hair_pigment.json','/tool_contact.js','/fit.js','/brush.js','/film.js','/view_capture.js'):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
@@ -1107,7 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
             except SparseUnavailable:
                 return self.reply(503,{'error':'native sparse contact unavailable'})
             return self.reply(200,result,'application/octet-stream')
-        if p=='/api/textile-session':
+        if p in ('/api/textile-session','/api/textile-local-physical'):
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             from textile_session_service import TextileSessions
             with w.lock:
@@ -1123,8 +1123,14 @@ class Handler(BaseHTTPRequestHandler):
                 with w.lock:
                     current=w.snapshot(time.time())
                     keys=('roomRevision','physicalEpoch','actionId')
-                    if q.get('kind') in ('batch','batch-accepted') and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
+                    if q.get('kind') in ('batch','batch-accepted','local-physical-propose','local-physical-finish') and 'physicalElapsed' in owner:keys+=('physicalElapsed',)
                     return all(current.get(k)==owner.get(k) for k in keys)
+            if p=='/api/textile-local-physical':
+                physical=service.textile_sessions.physical
+                try:limit=physical.payload_limit()
+                except (OSError,ValueError,RuntimeError) as e:return self.reply(503,dict(mode='local',reason=str(e)))
+                packet=self.data(limit,renderer_gzip=True)
+                return self.reply(200,physical.call(packet,valid))
             packet=self.data(32*1024*1024,renderer_gzip=True)
             return self.reply(200,service.textile_sessions.call(packet,valid))
         if p=='/api/textiles':

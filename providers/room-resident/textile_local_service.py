@@ -1,0 +1,113 @@
+"""Dependent physical candidates on one execution host, never WAN steps.
+
+The trusted host chooses the qualified numerical channel. The renderer
+still runs its original actual endpoint validation and owns acceptance.
+No browser-supplied executable, device selector, lease or physical
+callback is authorized by this service.
+"""
+from __future__ import annotations
+import json,pathlib,re,sys,threading,uuid
+from textile_session import SessionUnavailable,Channel,Coordinator,wire,digest
+
+
+class LocalPhysicalSessions:
+    def __init__(self, opener, *, memory_bytes=None):
+        self.opener=opener
+        self.memory_bytes=memory_bytes
+        self.lock=threading.RLock()
+        self.session=self.key=None
+        self.closed=False
+
+    def payload_limit(self):
+        memory=self.memory_bytes() if callable(self.memory_bytes) else self.memory_bytes
+        if memory is None:memory=getattr(self.opener,'memory_bytes',None)
+        if type(memory) is not int or memory<=0:raise SessionUnavailable('Exact colocated memory reservation unavailable')
+        return memory//4
+
+    def _close(self):
+        if self.session:self.session.close()
+        self.session=self.key=None
+
+    def close(self):
+        self.closed=True
+        active=self.session
+        if active and active.channel:active.channel.close()
+        with self.lock:self._close()
+
+    def call(self,q,valid):
+        with self.lock:
+            try:
+                if self.closed:raise SessionUnavailable("Colocated physical service closed")
+                key=q.get("session")
+                if not isinstance(key,str) or not key or len(key)>128:raise ValueError("Invalid physical session identity")
+                kind=q.get("kind")
+                if kind=="local-physical-close":
+                    if self.key==key:self._close()
+                    return {"mode":"closed"}
+                if not valid(q):raise SessionUnavailable("Physical owner superseded")
+                if kind=="local-physical-propose":
+                    if "asset" in q:
+                        if q.get("previousHash") is not None or not isinstance(q["asset"],dict) or not q["asset"].get("localPhysical"):
+                            raise ValueError("Invalid colocated physical asset")
+                        self._close()
+                        self.session=self.opener(q["asset"],q["previousBodyFrame"])
+                        self.key=key
+                    if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
+                    if self.session.body_frame!=q.get("previousBodyFrame") or ("asset" not in q and self.session.state_hash!=q.get("previousHash")):
+                        raise SessionUnavailable("Colocated accepted checkpoint differs")
+                    result=self.session.propose_local(q["input"])
+                    r=result["receipt"];proof=r.get("localNumerical") or {}
+                    full=proof.get("metalFullIntervals") if proof.get("device")=="metal" else proof.get("deviceIntervals")
+                    if (proof.get("scope")!="worker-provisional-candidate" or proof.get("device") not in ("cuda","metal")
+                            or not full or proof.get("fallbacks")!=0 or proof.get("faults")!=0):
+                        raise SessionUnavailable("Complete qualified device candidate unavailable; use exact local solver")
+                    if not valid(q):raise SessionUnavailable("Physical owner superseded before endpoint validation")
+                    return {"mode":"local-physical-candidate","session":key,"receipt":r,"checkpoint":result["checkpoint"]}
+                if kind=="local-physical-finish":
+                    if not self.session or self.key!=key:raise SessionUnavailable("Colocated physical session not current")
+                    result=self.session.finish_local(seq=q["seq"],state_hash=q["stateHash"],input_hash=q["inputHash"],accept=q["accept"])
+                    if not valid(q):raise SessionUnavailable("Physical owner superseded during endpoint handoff")
+                    return {"mode":"local-physical-finished","session":key,**result}
+                raise ValueError("Unknown colocated physical operation")
+            except (OSError,ValueError,SessionUnavailable,TypeError,KeyError) as e:
+                self._close()
+                return {"mode":"local","reason":str(e)[:240]}
+
+def cuda_opener(config):
+    """Only trusted execution-host configuration can create this local
+    factory. The exact existing auxiliary GPU guard and lease epoch still
+    control real compute, even though the renderer is now on that host."""
+    if sys.platform!="linux":raise SessionUnavailable("Colocated CUDA requires the measured Linux host")
+    c=dict(config);bundle=c.get("bundle")
+    if not isinstance(bundle,str) or not re.fullmatch("[0-9a-f]{64}",bundle):
+        raise ValueError("Unverified colocated physical catalog")
+    root=pathlib.Path("/workspace/biome-rental-cpu-runtime/textile")/bundle
+    guard=root/"textile_session_guard.py"
+    raw=(root/"manifest.json").read_bytes()
+    if guard.is_symlink() or not guard.is_file() or digest(raw)!=bundle:
+        raise SessionUnavailable("Exact colocated physical catalog missing")
+    manifest=json.loads(raw)
+    if digest(guard.read_bytes())!=manifest["files"]["textile_session_guard.py"] or manifest["kernel"]!=c["kernel"]:
+        raise SessionUnavailable("Colocated guard source differs")
+    def open_asset(asset,frame):
+        cfg=dict(c,operation=str(c["operation"])+"/"+uuid.uuid4().hex,local_physical=True,
+                 asset_sha256=digest(wire(asset)))
+        def local(epoch):
+            return Channel([sys.executable,"-B",str(guard),wire(cfg).decode()],
+                memory_bytes=c["memory_bytes"],timeout=c.get("timeout"))
+        return Coordinator(asset,c["kernel"],local,body_frame=frame,checkpoint_frames=c["checkpoint_frames"])
+    open_asset.memory_bytes=c['memory_bytes']
+    return open_asset
+
+def metal_opener(source,catalog,idle):
+    # Explicit host setup, never renderer policy. Existing exact catalog
+    # admission and primary local-work check still apply even when slower.
+    from textile_session_placement import Placement
+    catalog=pathlib.Path(catalog)
+    release=json.loads((catalog/"release.json").read_text())
+    p=Placement(None,source,catalog,memory_bytes=release["memory_bytes"],
+                pids=release["pids"],timeout=release.get("transport_timeout_s"))
+    p.gpu_idle=idle
+    def open_asset(asset,frame):return p.open_local_physical(asset,frame)
+    open_asset.memory_bytes=p.memory
+    return open_asset

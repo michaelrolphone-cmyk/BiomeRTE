@@ -18,7 +18,7 @@ export async function runPhysicalAsync(steps,solve){
  let r=steps.next();
  while(!r.done){
    let solution;
-   try{const {matrix,rhs}=r.value;solution=solve?await solve(matrix,rhs):null;}
+   try{if(r.value?.kind==="local-physical-trial")solution=await r.value.promise;else{const {matrix,rhs}=r.value;solution=solve?await solve(matrix,rhs):null;}}
    catch(error){r=steps.throw(error);continue;}
    r=steps.next(solution);
  }

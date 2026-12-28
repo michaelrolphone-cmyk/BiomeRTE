@@ -252,7 +252,7 @@ export async function variationalDevice(env=process.env){
  function orderFor(m){const existing=exportContactOrder(m);return existing??deferredContactTopology(m,constraints);}
  function pendingOrder(order){return order.triangles&&order.edges?null:{triangles:order.triangles?0:order.topology.faces.length,edges:order.edges?0:order.topology.edges.length};}
  function fallback(reason){stats.fallbacks++;const rows=stats.fallbackReasons??={};rows[reason]=(rows[reason]??0)+1;}
- function disable(e){disabled=true;active=pending=null;stats.faults++;stats.lastError=e.message;}
+ function disable(e){disabled=true;active=pending=null;stats.faults++;stats.firstError??=e.message;stats.lastError=e.message;}
  function settle(commit){
    if(!pending)return;
    try{

@@ -102,7 +102,7 @@ def local_preferred(spec, rental):
 
 class MetalChannel(Channel):
     """No SSH or rental lease. The worker still uses ordinary batch custody."""
-    def __init__(self, source, catalog, spec, idle, *, memory_bytes, timeout):
+    def __init__(self, source, catalog, spec, idle, *, memory_bytes, timeout, physical_local=False):
         self.idle = idle
         self.reserve=spec.get("host_reserve_bytes")
         self.stopped = threading.Event()
@@ -126,6 +126,9 @@ class MetalChannel(Channel):
                             TEXTILE_GPU_READ_FD=str(fds[0]),TEXTILE_GPU_WRITE_FD=str(fds[1]))
             if variational:
                 device_env.update(TEXTILE_GPU_PROTOCOL="variational-v2",TEXTILE_GPU_ASSET=spec["qualification"]["asset_sha256"])
+            if physical_local:
+                if not variational:raise SessionUnavailable("Full native local physical solver required")
+                device_env["TEXTILE_PHYSICAL_LOCAL"]="1"
             super().__init__([node, str(Path(source)/"textile_session_worker.mjs")],
                 memory_bytes=memory_bytes-(self.reserve or 0), timeout=timeout, pass_fds=fds,device_env=device_env)
         except BaseException:

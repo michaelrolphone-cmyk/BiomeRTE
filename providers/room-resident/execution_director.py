@@ -177,9 +177,12 @@ class Channel:
 
 
 @contextlib.contextmanager
-def local(config,epoch,browser_command=None):
+def local(config,epoch,browser_command=None,physical_opener=None):
     with tempfile.TemporaryDirectory(prefix='room-local-') as tmp:
         r = host.Room(Path(tmp),config,epoch)
+        if physical_opener:
+            from textile_local_service import LocalPhysicalSessions
+            r.local_physical=LocalPhysicalSessions(physical_opener)
         service = host.HostServer(r,browser_command=browser_command)
         worker = threading.Thread(target=service.run,daemon=True)
         worker.start()
@@ -198,13 +201,29 @@ class Director:
         self.settings,self.files,self.root = settings,files,root
 
     @contextlib.contextmanager
-    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120):
+    def run(self,candidate=None,*,ttl=45,browser_command=None,batch=False,timeout=120,physical_catalog=None,gpu_idle=None):
         """Use an isolated grant. No automatic promotion based on availability."""
         a = self.authority
         name = candidate.key if candidate else 'local'
         config = dict(host_id=name,key=secrets.token_urlsafe(32),source=self.source,
                       view_key=secrets.token_urlsafe(32),sense_key=secrets.token_urlsafe(32),
                       mode='remote' if candidate else 'batch' if batch else 'local')
+        physical_opener=None
+        if physical_catalog:
+            if batch:raise ValueError("Dependent colocated physics is not WAN batch")
+            if candidate:
+                # Use the already staged exact solver bundle on this same
+                # measured existing host. Never provision or wake a lease.
+                catalog=Path(physical_catalog);release=json.loads((catalog/"release.json").read_text())
+                config["colocated_physical"]=dict(bundle=release["bundle"],kernel=release["kernel"],
+                    lease=candidate.host.key,operation="room-colocated-"+name,
+                    deadline=float(candidate.host.row["deadline"]),memory_bytes=release["memory_bytes"],
+                    pids=release["pids"],primary_reserve_bytes=placement.rental.primary_reserve(candidate.host),
+                    checkpoint_frames=release["checkpoint_frames"],timeout=release.get("transport_timeout_s"))
+            else:
+                if not callable(gpu_idle):raise ValueError("Trusted local primary-work check required")
+                from textile_local_service import metal_opener
+                physical_opener=metal_opener(self.root,physical_catalog,gpu_idle)
         epoch = a.acquire(name,ttl=ttl)
         channel = endpoint = room = None
         threads = []
@@ -219,7 +238,7 @@ class Director:
                         expected_sha256=self.source))
                     url = endpoint.url
                 else:
-                    url, room = stack.enter_context(local(config,epoch,browser_command))
+                    url, room = stack.enter_context(local(config,epoch,browser_command,physical_opener))
                     config['local_url']=url
                     if batch and self.settings is not None:
                         from textile_session_service import TextileSessions

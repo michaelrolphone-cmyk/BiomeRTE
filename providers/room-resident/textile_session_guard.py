@@ -250,8 +250,13 @@ def run(cfg):
     marker=fence.marker_path(cfg["lease"]);cg=fence.cgroup_root(False)
     op=cfg["operation"];receipt=marker/("portable-"+hashlib.sha256(op.encode()).hexdigest()+".json")
     proc=None;row=None;done=threading.Event();gpu=None
+    local_physical=cfg.get("local_physical") is True
     spec=cuda_release(manifest,mem,cfg["lease"])
     if spec and not gpu_idle(spec):spec=None
+    if local_physical:
+        check(spec and spec.get("protocol")==SOLVER_PROTOCOL and
+              spec["qualification"]["asset_sha256"]==cfg.get("asset_sha256"),
+              "Exact qualified colocated GPU unavailable")
     def enter_with_address(address):
         os.nice(19)
         fence.write("/proc/self/oom_score_adj",1000)
@@ -311,6 +316,9 @@ def run(cfg):
                 except CUDA_FAILURES:
                     gpu.close()
                     gpu=None
+            if local_physical:
+                check(gpu is not None,"Colocated GPU admission unavailable")
+                env["TEXTILE_PHYSICAL_LOCAL"]="1"
             check(time.time()<float(cfg["deadline"]),"Rental expired during placement")
             # The permission model is a seat belt for this fixed audited
             # source, not a sandbox for untrusted JS. No caller code is accepted.
@@ -329,7 +337,10 @@ def run(cfg):
             if not line:break
             check(len(line)<=limit and line.endswith(b"\n"),"Declared frame allocation exceeded")
             q=json.loads(line)
-            check(q.get("kind") in ("warm","init","view","batch","batchCommit") and q.get("kernel")==cfg["kernel"],"Untrusted session operation")
+            allowed=("init","view","propose","commit","reject-local") if local_physical else ("warm","init","view","batch","batchCommit")
+            check(q.get("kind") in allowed and q.get("kernel")==cfg["kernel"],"Untrusted session operation")
+            if local_physical:
+                check(q.get("assetHash")==cfg["asset_sha256"],"Colocated physical asset differs")
             with fence.lock(marker/"admission.lock"):check(valid(),"Primary demand fenced session")
             proc.stdin.write(line);proc.stdin.flush()
             out=proc.stdout.readline(limit+1)

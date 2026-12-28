@@ -714,11 +714,13 @@ export function buildBody(scene,{preview=false}={}) {
   }
   // The Mac simulation awaits the exact contact result before publishing
   // this pose or sampling sensors. Desktop, editor and replay remain synchronous.
-  let writing=false;
+  let writing=false,localPhysicalDriver=null;
   async function updateAsync(state,time=0){
     if(writing)throw Error('Body transaction already in progress');
     writing=true;
-    try{await update(state,time,true);}finally{writing=false;}
+    const owner=rig;
+    owner?.setLocalPhysicalCandidate?.(localPhysicalDriver?(...args)=>localPhysicalDriver.propose(...args,state):null);
+    try{await update(state,time,true);}finally{owner?.setLocalPhysicalCandidate?.(null);writing=false;}
   }
   function checkpoint(ops){
     const pose=[];
@@ -744,7 +746,7 @@ export function buildBody(scene,{preview=false}={}) {
     rig?.restoreCheckpoint?.(row.native,state,ops,shift);
   }
   return {root,phone,screen,eyes,update,updateAsync,loadModel,loadPortrait,posePoints,fabricBody,
-    get writing(){return writing;},checkpoint,restoreCheckpoint,
+    get writing(){return writing;},setLocalPhysicalDriver(driver){localPhysicalDriver=driver;},checkpoint,restoreCheckpoint,
     refreshPresentation(){return rig?.refreshHair?.()},
     get fabricReady(){return !!rig?.fabric},
     get fabricHeld(){return !!rig?.fabric?.held},
@@ -1443,6 +1445,7 @@ async function bindPortrait(gltf,physics,kit){
       pose:[...motorBones.flatMap(k=>joints[k].quaternion.clone().normalize().toArray()),...joints.Pelvis.position.toArray()]};
   }
   return {...skin,wardrobe,apply,fabric,dermis,inspectDermis,quiltClothing,quiltPads,refreshHair,physicalFrame,
+    setLocalPhysicalCandidate(fn){if(sim.wardrobeTextiles)sim.wardrobeTextiles.localPhysicalCandidate=fn;},
     checkpoint({mesh,native}){
       const {look,...reading}=articulationReading??{};
       // Keep the raw private kit and its render resources on the enrolled host.

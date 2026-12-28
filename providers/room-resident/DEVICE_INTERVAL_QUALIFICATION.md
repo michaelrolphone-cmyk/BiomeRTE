@@ -550,3 +550,41 @@ source/primary-resource fence. No new GPU use during scheduled sleep.
 Reports metal-outer-scalar-{coupled,fine,occupancy}.json. The host
 adaptive recursion/control and physical acceptance at the existing
 JS boundary remain explicit; no assertion of fully GPU-owned scene.
+
+### Colocated actual renderer callback custody
+
+The existing signed/unsigned surface and adaptive fine callback is
+reconstructed from its exact current authored topology/geometry and
+Float64 history on the same execution host. Its ordinary endpoint
+validator remains the authority: device result is provisional until
+actual renderer verification and matching commit receipt. A deliberately
+rejected trial restores its exact prior checkpoint; no speculative
+accepted sensory or material evidence. Native numerical proof is
+required, otherwise exact CPU fallback remains available. No local
+callback asset or single dependent request is permitted in the ordinary
+WAN batch route. The isolated local-only HTTP parser now uses the
+existing declared numerical channel allocation (one quarter), rather
+than the unrelated 32 MiB WAN envelope. A 49 MiB compressed/decoded
+neutral input passes the actual parser with a 512 MiB reservation;
+the original WAN limit rejects the same message.
+
+Actual M2 neutral browser callback: one rejected and one accepted
+candidate, original endpoint validation, bitwise CPU geometry, actual
+reaction/work, four native substeps/24 descents, no fallback/fault.
+Actual enrolled renderer body.updateAsync and shared garment callback,
+two accepted material/body intervals after the first coarse candidate
+was genuinely rejected and rolled back by the original geometry
+validator. Complete wall 83.24/37.93 s, zero native fallback/fault;
+raw body/self/inter-article crossings zero, body thickness deficits
+zero; second interval same four subnanometer cloth deficits as earlier
+canonical CPU witness (maximum 0.6974 nm). Dense render faces 40,714;
+physical 36,512 once accepted. Initial exact local asset 49.46 MB,
+replacement full affected chart 38.83 MB, steady input 9.55 MB.
+All helper processes retired. The previous exact MetalChannel neutral
+warm two-step fixture also passed with a single fresh-order init,
+zero fallback/fault, exact demand eviction. See local-callback-*,
+local-browser-*, metal-fresh-local-channel.json. This is explicit
+qualified whole-host configuration only, not production auto
+selection; it does not yet cover the legacy wardrobe callback and
+room/wardrobe cross-clock outer interaction. No actual new CUDA test
+or active catalog change during scheduled sleep.

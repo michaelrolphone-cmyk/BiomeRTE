@@ -10,8 +10,9 @@ import {assemblePattern} from './sewn-pattern.js';
 import {bodyMeasurements,surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
 import {posedBodySurface,kinematicSurfaceProjector} from './textile_kinematic_surface.js';
-import {constraints,stepCloth,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
+import {constraints,stepClothSteps,acceptedMaterialSubsteps,acceptedFineHistory} from './textile_physics.js';
 import {kinematicSurfaceContacts,softContacts,projectCapsules} from './textile_contact.js';
+import {runPhysicalSync,runPhysicalAsync} from './textile_async.js';
 import {shellEnergy} from './textile_shell.js';
 import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact} from './wardrobe_textiles.js';
@@ -433,7 +434,9 @@ export function patternWear(sim){
       }
       publish();return true;
     });},
-    step(axes,dt,origin){
+    step(axes,dt,origin){return runPhysicalSync(api.steps(axes,dt,origin));},
+    stepAsync(axes,dt,origin,localPhysicalCandidate){return runPhysicalAsync(api.steps(axes,dt,origin,localPhysicalCandidate));},
+    *steps(axes,dt,origin,localPhysicalCandidate){
       const report=api.report={accepted:false,rejected:true,dt,adaptive:[]};
       const key=JSON.stringify(axes);
       if(key!==signature){release();signature=key;}
@@ -514,7 +517,7 @@ export function patternWear(sim){
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
         const deviceFineHistory=new Map(built.articles.filter(a=>a.binding).map(a=>[a.m.id,()=>a.binding.deviceHistoryDescriptor(a.dense)]));
-        const receipt=stepCloth(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
+        const receipt=yield* stepClothSteps(meshes,shapes,links,handles,{dt,profile,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,localPhysicalCandidate,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
           trace:sim.wardrobeTextiles?.trace,
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){

@@ -4,9 +4,10 @@ import {createInterface} from 'node:readline';
 import {deflateSync,inflateSync} from 'node:zlib';
 const PROTOCOL='textile-session/2';
 import {V,unpack} from './web/textile_mesh.js';
-import {stepCloth,textileReading,constraints,sweepStart} from './web/textile_physics.js';
+import {stepCloth,textileReading,constraints,sweepStart,acceptedMaterialSubsteps,acceptedFineHistory} from './web/textile_physics.js';
 import {capsule,box,H,restoreCollider} from './web/room_fabric.js';
 import {setContactCandidates,exportContactOrder,importContactOrder} from './web/textile_contact.js';
+import {kinematicSurfaceProjector,bindOrientedClosedSkin} from './web/textile_kinematic_surface.js';
 let accelerator,installDevice;
 if(process.env.TEXTILE_GPU_PROTOCOL==='variational-v2'){
  const {variationalDevice}=await import('./textile_gpu.mjs');
@@ -80,33 +81,12 @@ const handles=v=>{
  if(!Array.isArray(v))fail('Complete handle set required');
  return v.map(h=>({...h,goal:toVec(h.goal),...(h.origin?{origin:toVec(h.origin)}:{})}));
 };
-let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null,primed;
+let asset,assetHash,epoch,kernel,meshes,seq=0,accepted,acceptedHash,candidate,bodyFrame,shapeState=[],handleState=[],seedInput=null,primed,localFine,localSkin;
 function identity(q){
  if(q.protocol!==PROTOCOL||q.epoch!==epoch||q.kernel!==kernel||q.assetHash!==assetHash)fail('Session identity mismatch');
 }
-function init(q){
- if(asset)fail('One session per worker');
- if(q.assetDelta){
-  const d=q.assetDelta;
-  if(typeof primed!=='string'||d.baseHash!==hash(primed)||!Number.isSafeInteger(d.length)||d.length<=0)fail('Prepared asset identity differs');
-  const a=Buffer.from(primed),x=inflateSync(Buffer.from(d.data,'base64'),{maxOutputLength:d.length});
-  if(x.length!==d.length)fail('Prepared asset delta differs');
-  for(let i=0;i<x.length;i++)x[i]^=a[i]??0;
-  q.asset=x.toString('utf8');
- }
- primed=undefined;
- if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
- asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
- if(installDevice&&accelerator){
-   const qualified=process.env.TEXTILE_GPU_ASSET;
-   if(qualified===assetHash||(!qualified&&process.env.TEXTILE_GPU_POLICY==='benchmark')){
-     installDevice(accelerator);
-   }else{
-     accelerator.stats.excluded='asset differs from measured workload';
-     installDevice(null);
-   }
- }
- meshes=asset.meshes.map(row=>{
+function unpackSessionMeshes(asset){
+ const meshes=asset.meshes.map(row=>{
    const {sewnChart,...data}=row;
    if(data.faceCharts||data.creases)fail('Expected ordered sewn topology');
    const m=unpack(data);
@@ -135,6 +115,51 @@ function init(q){
   if(asset.meshes[i].contactNodes)meshes[i].contactNodes=Object.fromEntries(Object.entries(asset.meshes[i].contactNodes).map(([k,v])=>[k,new Set(v)]));
   if(asset.contactOrders?.[i])importContactOrder(meshes[i],constraints,asset.contactOrders[i]);
  }
+ return meshes;
+}
+function init(q){
+ if(asset)fail('One session per worker');
+ if(q.assetDelta){
+  const d=q.assetDelta;
+  if(typeof primed!=='string'||d.baseHash!==hash(primed)||!Number.isSafeInteger(d.length)||d.length<=0)fail('Prepared asset identity differs');
+  const a=Buffer.from(primed),x=inflateSync(Buffer.from(d.data,'base64'),{maxOutputLength:d.length});
+  if(x.length!==d.length)fail('Prepared asset delta differs');
+  for(let i=0;i<x.length;i++)x[i]^=a[i]??0;
+  q.asset=x.toString('utf8');
+ }
+ primed=undefined;
+ if(q.protocol!==PROTOCOL||typeof q.epoch!=='string'||typeof q.kernel!=='string'||typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Invalid initialization identity');
+ asset=validateAsset(JSON.parse(q.asset));assetHash=q.assetHash;epoch=q.epoch;kernel=q.kernel;
+ if(installDevice&&accelerator){
+   const qualified=process.env.TEXTILE_GPU_ASSET;
+   if(qualified===assetHash||(!qualified&&process.env.TEXTILE_GPU_POLICY==='benchmark')){
+     installDevice(accelerator);
+   }else{
+     accelerator.stats.excluded='asset differs from measured workload';
+     installDevice(null);
+   }
+ }
+ meshes=unpackSessionMeshes(asset);
+ if(asset.localPhysical){
+   if(process.env.TEXTILE_PHYSICAL_LOCAL!=="1")fail('Physical callback data requires colocated trusted worker');
+   const d=asset.localPhysical;if(d.version!==1||!Array.isArray(d.fine)||d.fine.length!==meshes.length)fail('Invalid local physical asset');
+   if(d.skin){
+     const b=d.skin;if(typeof b.id!=='string'||!b.material||typeof b.signed!=='boolean'||!Array.isArray(b.faces)||!b.faces.length||!b.orderTopology||!b.faces.every(f=>Array.isArray(f)&&f.length===3&&f.every(i=>Number.isInteger(i)&&i>=0)))fail('Invalid local physical skin');
+     const n=b.vertices;if(!Number.isSafeInteger(n)||n<=0||b.faces.some(f=>f.some(i=>i>=n)))fail("Invalid native skin vertex count");
+     localSkin={...b,p:Array.from({length:n},()=>V()),prev:Array.from({length:n},()=>V()),kinematicSurface:true,fixedSweptGeometry:true,sweepRevision:{}};
+   }
+   localFine=d.fine.map((row,i)=>{
+     if(!row)return null;
+     if(row.id!==meshes[i].id||!Array.isArray(row.rows)||!row.dense||row.dense.localPhysical)fail('Invalid local fine material address');
+     const dense=unpackSessionMeshes(validateAsset(row.dense));if(dense.length!==1)fail('Invalid local dense topology');
+     const m=dense[0];constraints(m);
+     const initial=Array.from(decode(row.initial,m.faces.length*3));m.relaxedStrain=initial;
+     const sh=constraints(m);for(let j=0;j<sh.tris.length;j++)for(let k=0;k<3;k++)sh.tris[j].q[k]=initial[j*3+k];
+     for(const r of row.rows){if(!Array.isArray(r.weights)||!Array.isArray(r.detail))fail('Invalid fine physical vector');r.weights=r.weights.map(v=>v==='-0'?-0:v);r.detail=r.detail.map(v=>v==='-0'?-0:v);}
+     if(!m.relaxedStrain||m.relaxedStrain.length!==m.faces.length*3||!row.rows.every(r=>Number.isInteger(r.dense)&&r.dense>=0&&r.dense<m.p.length&&Array.isArray(r.f)&&r.f.length===3&&r.f.every(j=>Number.isInteger(j)&&j>=0&&j<meshes[i].p.length)&&Array.isArray(r.weights)&&r.weights.length===3&&r.weights.every(Number.isFinite)&&Array.isArray(r.detail)&&r.detail.length===3&&r.detail.every(Number.isFinite)))fail('Invalid fine material binding');
+     return {id:row.id,dense:m,target:m,rows:row.rows,identity:row.rows,initial:m.relaxedStrain};
+   });
+ }
  if(q.checkpoint){
   const c=q.checkpoint;
   const raw=Buffer.from(c.stateBytes,'base64');
@@ -145,17 +170,67 @@ function init(q){
   // numerical state. No whole-session replay or alternate solver.
   seedInput=saved.seedInput;
   if(seedInput&&!saved.meshes.every(m=>m.contactOrder)){
+   if(localFine)fail('Local physical checkpoint missing exact material order');
    const seed=JSON.parse(seedInput);
    stepCloth(meshes,shapes(seed.shapes??[]),asset.seams,handles(seed.handles??[]),{dt:seed.dt??H});
   }
   restore(meshes,saved.meshes);shapeState=saved.shapes;handleState=saved.handles;seq=c.seq;bodyFrame=c.bodyFrame;
  }else bodyFrame=q.bodyFrame;
- accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput};acceptedHash=hash(stable(accepted));
+ accepted={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput,...(localFine?{fine:localFine.map(d=>d?encode(d.initial):null)}:{})};acceptedHash=hash(stable(accepted));
  return {kind:'ready',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame,checkpoint:checkpoint()};
+}
+function restoreFine(saved){
+ if(!localFine)return;
+ if(!Array.isArray(saved.fine)||saved.fine.length!==localFine.length)fail('Missing accepted fine checkpoint');
+ for(const [i,d] of localFine.entries())if(d){
+   d.initial=Array.from(decode(saved.fine[i],d.dense.faces.length*3));d.dense.relaxedStrain=d.initial;
+   const sh=constraints(d.dense);for(let j=0;j<sh.tris.length;j++)for(let k=0;k<3;k++)sh.tris[j].q[k]=d.initial[j*3+k];
+ }else if(saved.fine[i]!==null)fail('Wrong accepted fine topology');
+}
+function localOptions(input){
+ if(!localFine){if(input.localPhysical)fail('Physical local input has no local asset');return {};}
+ const d=input.localPhysical;if(d?.version!==1||!Array.isArray(d.fine)||d.fine.length!==localFine.length||!!d.skin!==!!localSkin)fail('Incomplete local physical input');
+ const capture=new Set(),fines=new Map();
+ for(const [i,f] of localFine.entries())if(f){
+   if(d.fine[i]!==encode(f.initial))fail('Native fine material parent differs');
+   capture.add(f.id);fines.set(f.id,()=>f);
+ }else if(d.fine[i]!==null)fail('Unexpected fine material input');
+ let contact;
+ if(localSkin){
+   const n=localSkin.p.length,a=decode(d.skin.p,n*3),b=decode(d.skin.prev,n*3);
+   for(let i=0;i<n;i++){localSkin.p[i].fromArray(a,i*3);localSkin.prev[i].fromArray(b,i*3);}
+   localSkin.sweepRevision={};
+   importContactOrder(localSkin,{inv:localSkin.zeroInv??=localSkin.p.map(()=>0)},
+     {version:1,topology:localSkin.orderTopology,triangles:d.skin.order?.triangles,edges:d.skin.order?.edges});
+   if(localSkin.signed)bindOrientedClosedSkin(localSkin);
+   contact=kinematicSurfaceProjector(localSkin,constraints);
+ }
+ return {captureMaterialSubsteps:capture,deviceFineHistory:fines,compactDeviceFineHistory:!!d.compact,
+         physicalContact:contact,physicalContactEachSweep:!!d.physicalContactEachSweep};
+}
+function localHistory(report){
+ if(!localFine)return null;
+ const components=(report.components??[report]).map(c=>({
+   ids:c.ids??meshes.map(m=>m.id),
+   rows:(c[acceptedMaterialSubsteps]??[]).map(r=>({seconds:r.seconds,from:r.from,to:r.to,rows:r.rows.map(m=>({id:m.id,p:m.p?encode(m.p.flatMap(v=>v.toArray())):null}))})),
+   fine:Array.from(c[acceptedFineHistory]??[],([id,v])=>({id,history:encode(v)}))}));
+ const exact=new Map(components.flatMap(c=>c.fine.map(r=>[r.id,r.history])));
+ // A native frame does not claim dense material authority when the
+ // current physical trial falls back to raw CPU substep history. Return
+ // control to the caller's existing exact local path in that case.
+ if(localFine.some(d=>d&&!exact.has(d.id))){const e=new RangeError('Native dense material history unavailable');e.detail={accepted:false,reason:e.message};throw e;}
+ return {components,fine:localFine.map(d=>d?exact.get(d.id):null)};
+}
+function rejectCandidate(q){
+ identity(q);
+ if(!localFine||!candidate||q.seq!==candidate.receipt.seq||q.inputHash!==candidate.receipt.inputHash||q.stateHash!==candidate.receipt.stateHash)fail('Stale local physical rejection');
+ restore(meshes,accepted.meshes);restoreFine(accepted);shapeState=accepted.shapes;handleState=accepted.handles;seedInput=accepted.seedInput;candidate=null;
+ return {kind:'rejected',protocol:PROTOCOL,epoch,kernel,assetHash,seq,stateHash:acceptedHash,bodyFrame};
 }
 let batchPending=null;
 function batch(q){
  identity(q);
+ if(localFine)fail("Dependent physical callbacks require colocated candidate acceptance");
  if(candidate||batchPending||q.seq!==seq+1||q.previousHash!==acceptedHash||typeof q.inputs!=='string'||hash(q.inputs)!==q.inputsHash)fail('Stale batch');
  const inputs=JSON.parse(q.inputs);
  if(!Array.isArray(inputs)||inputs.length<2||!inputs.every(x=>typeof x==='string'))fail('Invalid coherent interval plan');
@@ -206,12 +281,17 @@ function proposal(q){
  if(input.handles!==undefined)handleState=input.handles;
  const h=handles(handleState),s=shapes(shapeState),dt=finite(input.dt??H);
  if(dt<=0)fail('Invalid accepted timestep');
- const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]]))};
+ const options={dt,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>input[k]!==undefined).map(k=>[k,input[k]])),...localOptions(input)};
+ const prior=localFine&&accelerator?{...accelerator.stats}:null;
  const t=performance.now(),report=stepCloth(meshes,s,asset.seams,h,options),computeMs=performance.now()-t;
+ const numerical=prior?{scope:'worker-provisional-candidate',device:prior.device,protocol:prior.protocol,fallbackReasons:accelerator.stats.fallbackReasons,lastError:accelerator.stats.lastError,firstError:accelerator.stats.firstError,
+   ...Object.fromEntries(['attempts','metalFullIntervals','deviceIntervals','portableIntervals','fallbacks','faults','nativeOuterProposals','nativeOuterSweeps'].map(k=>[k,(accelerator.stats[k]??0)-(prior[k]??0)]))}:null;
+
  if(!report.checked||report.rejected||report.accepted===false){const e=new RangeError('Physical step rejected');e.detail=report;throw e;}
- const state={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput},stateHash=hash(stable(state));
+ const material=localHistory(report);
+ const state={meshes:snapshot(meshes),shapes:shapeState,handles:handleState,seedInput,...(material?{fine:material.fine}:{})},stateHash=hash(stable(state));
  const receipt={kind:'candidate',protocol:PROTOCOL,epoch,kernel,assetHash,seq:q.seq,previousHash:acceptedHash,inputHash:q.inputHash,
-  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,stateDelta:losslessDelta(state),
+  bodyFrame:input.bodyFrame,stateHash,acceptedSeconds:dt,computeMs,report,...(material?{localMaterial:material.components,localNumerical:numerical}:{}),stateDelta:losslessDelta(state),
   sensory:meshes.map(m=>({reading:textileReading(m),contacts:Object.keys(m.contacts??{}),
    contactCounts:Object.fromEntries(Object.entries(m.contactNodes??{}).map(([k,v])=>[k,v.size]))})),
   handles:h.map(x=>({id:x.id,uv:x.uv,forceEstimateN:x.forceEstimateN,slipM:x.slipM,strain:x.strain})),
@@ -223,7 +303,7 @@ function proposal(q){
 function commit(q){
  identity(q);
  if(!candidate||q.seq!==candidate.receipt.seq||q.inputHash!==candidate.receipt.inputHash||q.stateHash!==candidate.receipt.stateHash)fail('Stale commit');
- const r=candidate.receipt;accepted=candidate.state;acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
+ const r=candidate.receipt;accepted=candidate.state;restoreFine(accepted);acceptedHash=r.stateHash;seq=r.seq;bodyFrame=r.bodyFrame;candidate=null;
  return {kind:'committed',protocol:PROTOCOL,epoch,kernel,assetHash,seq,inputHash:r.inputHash,stateHash:acceptedHash,bodyFrame};
 }
 function view(q){
@@ -235,7 +315,7 @@ for await(const line of io){
  try{
   const q=JSON.parse(line);let r;
   if(batchPending&&q.kind!=='batchCommit')fail('Unaccepted batch');
-  switch(q.kind){case 'batch':r=batch(q);break;case 'batchCommit':r=batchCommit(q);break;case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
+  switch(q.kind){case 'batch':r=batch(q);break;case 'batchCommit':r=batchCommit(q);break;case 'warm':if(asset)fail('Already initialized');if(q.asset!==undefined){if(typeof q.asset!=='string'||hash(q.asset)!==q.assetHash)fail('Prepared asset digest differs');validateAsset(JSON.parse(q.asset));primed=q.asset;}r={kind:'warm',protocol:PROTOCOL,nonce:q.nonce,...(primed?{assetHash:hash(primed)}:{})};break;case 'init':r=init(q);break;case 'propose':r=proposal(q);break;case 'commit':r=commit(q);break;case 'reject-local':r=rejectCandidate(q);break;case 'view':r=view(q);break;default:fail('Unknown session frame');}
   process.stdout.write(JSON.stringify(r)+'\n');
  }catch(e){process.stdout.write(JSON.stringify({kind:'error',reason:String(e.message),category:e instanceof RangeError&&e.detail?'physics_rejection':'transport'})+'\n');break;}
 }

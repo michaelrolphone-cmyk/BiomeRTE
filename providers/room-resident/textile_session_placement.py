@@ -40,6 +40,18 @@ class Placement:
         node=shutil.which("node") or ("/usr/local/bin/node" if pathlib.Path("/usr/local/bin/node").is_file() else None)
         if not node:raise SessionUnavailable("Local textile worker runtime unavailable")
         return Channel([node,str(self.source/"textile_session_worker.mjs")],memory_bytes=self.memory,timeout=self.timeout)
+    def open_local_physical(self,asset,body_frame):
+        """Explicit colocated GPU candidate; never selects or contacts a rental."""
+        if not self.exact or not self._matches():raise SessionUnavailable("Active numerical source differs")
+        spec=metal.eligible(self.manifest,self.memory,metal.machine_name())
+        if (not spec or spec.get("protocol")!="variational-v2" or
+                spec["qualification"]["asset_sha256"]!=sha(wire(asset)) or not self.gpu_idle()):
+            raise SessionUnavailable("No exact qualified colocated device for this physical asset")
+        def local(epoch):
+            return metal.MetalChannel(self.source,self.catalog,spec,self.gpu_idle,
+                memory_bytes=self.memory,timeout=self.timeout,physical_local=True)
+        return Coordinator(asset,self.kernel,local,body_frame=body_frame,checkpoint_frames=self.release["checkpoint_frames"])
+
     def _stage_cuda(self,host,argv):
         # The ordinary CPU installer and its pinned digest stay unchanged.
         # Staging alone never grants admission. The remote guard rechecks

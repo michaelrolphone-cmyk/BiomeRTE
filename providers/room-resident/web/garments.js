@@ -865,7 +865,7 @@ export function garmentControls(kit,sim){
       }
       if(compute&&barrier&&!textiles?.pattern)return barrier.prepareAsync().then(complete);
       barrier?.prepare();
-      complete();
+      return complete();
       function complete(){
         const m=state.motor;
         if(textiles){
@@ -877,12 +877,14 @@ export function garmentControls(kit,sim){
           const lining=looks.get(bottom)?.leg==='skirt'
             ?[lower[0],fitScales(fit,lowerKey,outfitIdentities(lowerKey)).bottom,lower[2]]:lower;
           if(textiles.pattern){
+            const failed=error=>{pattern.reject(error);measured=null;feedback=null;transit.clear();throw error;};
+            const finished=()=>{textiles.report=pattern.report;regions=null;};
+            if(compute&&textiles.localPhysicalCandidate){
+              return pattern.stepAsync({top:upper,bottom:lower},dt,state.execution?.cutOrigin,textiles.localPhysicalCandidate)
+                .catch(failed).finally(finished).then(afterCloth);
+            }
             try{pattern.step({top:upper,bottom:lower},dt,state.execution?.cutOrigin);}
-            catch(error){
-              pattern.reject(error);
-              measured=null;feedback=null;transit.clear();
-              throw error;
-            }finally{ textiles.report=pattern.report;regions=null; }
+            catch(error){failed(error);}finally{finished();}
           }else{
             textiles.step({identity:{top,bottom},panelAxes:lower,axes:{top:upper,bottom:lining},upper:upperPanel,topology:upperTubeTopology,outer:outerTubeTopology,placeOpenPanel,
               material:{top:wardrobeMaterial(upperKey,'top'),bottom:wardrobeMaterial(lowerKey,'bottom')},
@@ -897,6 +899,10 @@ export function garmentControls(kit,sim){
             if(resizeFit(state,upperKey,lowerKey)){measured=null;regions=null;settling=7;}
           }
         }
+        return afterCloth();
+      }
+      function afterCloth(){
+        const m=state.motor;
         // A reach alone does not establish contact. Retain the solver's
         // matching hand and garment hit so a slower sensor can see it after
         // release, even if the foreground has advanced to a new action.

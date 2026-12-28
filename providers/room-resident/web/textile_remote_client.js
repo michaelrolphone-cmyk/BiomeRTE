@@ -52,7 +52,7 @@ function chartData(m){
  });
  return {rows,layers,creases:[...(m.creases??[])]};
 }
-function asset(meshes,seams){
+export function textileSessionAsset(meshes,seams){
  const rows=meshes.map(m=>{
    const {worldStart,contactNodes,...raw}=pack(m);
    if(m.faceCharts){
@@ -65,6 +65,7 @@ function asset(meshes,seams){
  const a={meshes:rows,numeric,seams:seams.map(link),contactOrders:meshes.map(exportContactOrder)};
  if(!safe(a))throw Error('Nonportable numerical input');return a;
 }
+const asset=textileSessionAsset;
 function signature(meshes,seams){
  return JSON.stringify([meshes.map(m=>[m.id,m.revision,m.material,m.fit,m.integration,m.faces,m.uv,m.referenceP?.map(vec),chartData(m)]),seams.map(link)]);
 }
@@ -232,7 +233,7 @@ export class RemoteTextileDriver {
   try{sig=signature(meshes,seams);}catch{this.invalidate();return null;}
   if(this.unread||this.sig!==sig||this.last&&(!this.last.length||this.last.length!==meshes.length||meshes.some((m,i)=>!matches(m,this.last[i]))))this.invalidate(true);
   let initial;const base=this.session?this.bodyFrame:JSON.stringify([owner.roomRevision,owner.physicalEpoch,owner.actionId,'origin']);
-  if(!this.session){try{initial=asset(meshes,seams);}catch{this.invalidate();return null;}this.session=crypto.randomUUID();}
+  if(!this.session){try{initial=textileSessionAsset(meshes,seams);}catch{this.invalidate();return null;}this.session=crypto.randomUUID();}
   // Starting another plan with unconsumed rows must re-open from the
   // renderer's last adopted prefix. The host may have computed farther.
   this.unread=true;
@@ -304,3 +305,8 @@ export class RemoteTextileDriver {
   }catch(e){if(this.session===key){this.invalidate();this.policy?.failed();this.observe?.({mode:'local',reason:e.message});}return null;}
  }
 }
+
+// Shared exact numerical state custody for the separate COLOCATED
+// physical callback path. No change to remote batch admission.
+export {signature as textileSessionSignature,matches as matchesTextileSession,
+        decoded as decodeTextileSession,adopt as adoptTextileSession};
