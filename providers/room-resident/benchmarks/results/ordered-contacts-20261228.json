@@ -1,0 +1,169 @@
+{
+  "schema": 1,
+  "scope": "Full physical replays, no application activation, WAN or rendering. Timings are single samples per case and revision.",
+  "source": {
+    "profiling": "4b156808ab8049abf28fcee573d6f1d5a4e43aa6",
+    "capsuleCCD": "9105fe9f1aaaee0424bc3ab7d9ee62e3b7243c8b",
+    "nativeBaseline": "946ca63a86dc6e1e8a7cf7e7b7bcdabc2c5890e8",
+    "contacts": "c1a67c5b6b1a2092091ad8bbf43246f9407a673f",
+    "quilt": "b5327ac25d578625120146ff0b6c96c22ed27838",
+    "diagnostics": "33cdca2d6b5121bf092d76a9f0f27156cc019571"
+  },
+  "sm75Compile": {
+    "source": "33cdca2d6b5121bf092d76a9f0f27156cc019571",
+    "nvcc": "13.0.88",
+    "options": "-arch=sm_75 -O3 --fmad=false -std=c++17 -x cu -Xptxas=-v",
+    "binarySha256": "6275eb6011b8f229dad4b3132be399fe16d1252c3f28b867e6c4987eff7c7e6d",
+    "registersPerThread": {
+      "kSkinProject": 252,
+      "kApplyLayers": 228,
+      "kApplyCrossGraph": 230,
+      "kLegacyGrid": 156,
+      "kDescent": 128
+    }
+  },
+  "historicalCuda": {
+    "path": "cuda-full-enrolled-20261228.json",
+    "rows": [
+      "parallel_profiled",
+      "parallel_loaded"
+    ],
+    "comparableForSpeedup": false
+  },
+  "portableMacFirst": {
+    "source": "c1a67c5b6b1a2092091ad8bbf43246f9407a673f",
+    "operation": "cuord-mac09",
+    "cases": [
+      {
+        "frame": 0,
+        "packetSha256": "ba3bfaaf6a078aa5e34d619e48cbd3e3e640123a69576a7e98500bc70e3e8d42",
+        "acceptedSeconds": 0.004166666666666667,
+        "handles": 0,
+        "wallMs": 3382.270458,
+        "positionErrorM": 0,
+        "forceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "updateMs": 4251.428,
+        "nodeWallMs": 6689,
+        "attempts": 2
+      },
+      {
+        "frame": 1,
+        "packetSha256": "72379b231da25d3364dd2861bea923f91a46199675d9fc6be02bd916bcda8065",
+        "acceptedSeconds": 0.004166666666666667,
+        "handles": 0,
+        "wallMs": 4159.829875,
+        "positionErrorM": 0,
+        "forceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "updateMs": 4824,
+        "nodeWallMs": 6201,
+        "attempts": 2
+      },
+      {
+        "frame": 2,
+        "packetSha256": "ea045ce84e8c05c152c300dc4088a678194f9cd075c8fee95c81cc591f341a5b",
+        "acceptedSeconds": 0.004166666666666667,
+        "handles": 3,
+        "wallMs": 3740.6712919999995,
+        "positionErrorM": 0,
+        "forceErrorN": 2.168404344971009e-19,
+        "handleSlipErrorM": 0,
+        "updateMs": 4384.406,
+        "nodeWallMs": 5918,
+        "attempts": 2
+      },
+      {
+        "frame": 3,
+        "packetSha256": "fc3f493585359716b62c21c378cdc8f36103ffc1810a93de29035eef45c68a38",
+        "acceptedSeconds": 0.004166666666666667,
+        "handles": 3,
+        "wallMs": 4049.1272499999995,
+        "positionErrorM": 6.776263578034403e-21,
+        "forceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "updateMs": 4659.68,
+        "nodeWallMs": 6238,
+        "attempts": 2
+      },
+      {
+        "frame": 4,
+        "packetSha256": "0d39a5f7fa27298bd3a5e1f4f0ce89e2ed7c5b3f1255b5af5c88227c8851aa89",
+        "acceptedSeconds": 0.004166666666666667,
+        "handles": 0,
+        "wallMs": 3945.779583,
+        "positionErrorM": 0,
+        "forceErrorN": 0,
+        "handleSlipErrorM": 0,
+        "updateMs": 4799.876,
+        "nodeWallMs": 6599,
+        "attempts": 2
+      }
+    ],
+    "folded": {
+      "case": "quilt",
+      "operation": "cuord-gpu10",
+      "packetSha256Prefix": "3f0b1cb8ca4",
+      "seq": 177299,
+      "wallMs": 13095.626,
+      "acceptedSeconds": 0,
+      "rejected": true,
+      "updateMs": 13095.626,
+      "nodeWallMs": 19894,
+      "attempts": 2308
+    },
+    "timingDetail": "Proposal wallMs. updateMs includes independent verification and commit for enrolled packets. nodeWallMs includes fresh process. Folded nodeWallMs includes its JS reference. Folded wallMs covers retries and rollback. Only the first 11 hex digits of the folded input digest were returned to the shared workspace."
+  },
+  "cudaCandidate": {
+    "source": "33cdca2d6b5121bf092d76a9f0f27156cc019571",
+    "operation": "cuord-gpu10",
+    "status": "unmeasured",
+    "reason": "Retained decision lease stopped, rental_cpu.inventory returned zero eligible running hosts. No rental started or resumed.",
+    "performance": null,
+    "physicalAgreement": null
+  },
+  "validation": {
+    "suite": {
+      "ran": 62,
+      "passed": 61,
+      "skipped": 1,
+      "skipReason": "Darwin Metal hardware test requires explicit activation"
+    },
+    "hostIntegration": {
+      "revision": "9a3dac6f85667d502e822a0e018a5cd61a2631f7",
+      "pythonPassed": 19,
+      "nodePassed": 3,
+      "overlapWithSuite": true
+    },
+    "contactOnlyPortable": {
+      "source": "b5327ac25d578625120146ff0b6c96c22ed27838",
+      "accepted": [
+        {
+          "vertexFace": 135,
+          "edgeEdge": 14
+        },
+        {
+          "vertexFace": 365,
+          "edgeEdge": 858
+        }
+      ],
+      "rejectedWritebackRestored": true,
+      "maxStateError": 0,
+      "performanceClaim": false
+    }
+  },
+  "portableRepeat": {
+    "source": "b5327ac25d578625120146ff0b6c96c22ed27838",
+    "operation": "cuord-cpu11",
+    "status": "No verified receipt. Controller reported fence_timeout and abandoned the command. No result credited."
+  },
+  "linuxPortableCompile": {
+    "compared": [
+      "c1a67c5b6b1a2092091ad8bbf43246f9407a673f",
+      "33cdca2d6b5121bf092d76a9f0f27156cc019571"
+    ],
+    "sha256": "7f431684439075e0add44105317575cb762ab4c3e72948ba8ced9019aeef8f85",
+    "identical": true,
+    "scope": "Linux native portable executable only, excludes Mac build and JavaScript host."
+  }
+}
