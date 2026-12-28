@@ -30,7 +30,40 @@ def _room_identity(s,portrait,frame=None):
         fit=s.get('wardrobeFitScales'),root=[root.get(k) for k in ('x','z','yaw','posture')],
         quiltSeq=(s.get('quiltSurface') or {}).get('seq'),shopSeq=(s.get('textiles') or {}).get('seq'))
 
-def store(world,row,portrait):
+_UNPREPARED=object()
+
+def prepare(row):
+    """Validate immutable payload bytes without holding World authority lock.
+
+    The returned record is local-only and bound to this exact request row;
+    store rechecks current owner, fit, frame and room identities under lock.
+    """
+    if not isinstance(row,dict):return False
+    blob=row.get('blob');compressed=row.get('packed')
+    if blob is None and compressed is None:return None
+    if blob is not None and not isinstance(blob,str) or compressed is not None and (not isinstance(compressed,str) or blob is not None):return False
+    try:
+        packed=None
+        # Transport compression is retained byte-for-byte in the
+        # durable SQLite slot; avoid compressing 65MB of physical state
+        # twice. Validate decoded shape/content digest independently.
+        if compressed is not None:
+            packed=base64.b64decode(compressed,validate=True)
+            if len(packed)>LIMIT:return False
+            with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:raw=stream.read(LIMIT+1)
+        else:raw=blob.encode('utf-8')
+        size=len(raw)
+        if size>LIMIT:return False
+        parsed=json.loads(raw)
+        if not isinstance(parsed,dict) or parsed.get('format')!=FORMAT or not isinstance(parsed.get('pattern'),dict) or parsed['pattern'].get('format')!='wardrobe-physical/1' or not isinstance(parsed.get('native'),dict):return False
+        digest=_sha(raw)
+        if digest!=row['sha256']:return False
+        del parsed
+        if packed is None:packed=gzip.compress(raw,compresslevel=1,mtime=0)
+        return (row,digest,size,packed)
+    except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError):return False
+
+def store(world,row,portrait,*,prepared=_UNPREPARED):
     """Called only after accepted complete renderer scene, under World lock+db.
 
     Room material sequences must already be the exact durable accepted room
@@ -66,22 +99,9 @@ def store(world,row,portrait):
                 same(old['identity'])!=same(ident) or not _pose_equal(old['pose'],pose)):return False
             digest=old['sha256'];size=old['bytes']
         else:
-            # Transport compression is retained byte-for-byte in the
-            # durable SQLite slot; avoid compressing 65MB of physical state
-            # twice. Validate decoded shape/content digest independently.
-            if compressed is not None:
-                packed=base64.b64decode(compressed,validate=True)
-                if len(packed)>LIMIT:return False
-                with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:raw=stream.read(LIMIT+1)
-            else:raw=blob.encode('utf-8')
-            size=len(raw)
-            if size>LIMIT:return False
-            parsed=json.loads(raw)
-            if not isinstance(parsed,dict) or parsed.get('format')!=FORMAT or not isinstance(parsed.get('pattern'),dict) or parsed['pattern'].get('format')!='wardrobe-physical/1' or not isinstance(parsed.get('native'),dict):return False
-            digest=_sha(raw)
-            if digest!=row['sha256']:return False
-            del parsed
-            if packed is None:packed=gzip.compress(raw,compresslevel=1,mtime=0)
+            verified=prepare(row) if prepared is _UNPREPARED else prepared
+            if not verified or verified[0] is not row or verified[1]!=row['sha256']:return False
+            _,digest,size,packed=verified
         # Keep the previous verified material+body boundary if anything fails.
         prior=deepcopy(a.get('physicalFrame'))
         if moving and not physical_state.capture(s,a,{'physicalEpoch':frame['epoch'],'physicalFrame':frame}):return False
@@ -98,18 +118,13 @@ def store(world,row,portrait):
         # Public state has metadata only, never private pose or geometry bytes.
         s['_wardrobeCheckpoint']={k:v for k,v in marker.items() if k not in ('pose','identity')}
         return True
-    except (TypeError,ValueError,OverflowError,OSError,binascii.Error,EOFError):return False
+    except (TypeError,ValueError,KeyError,OverflowError,OSError,binascii.Error,EOFError):return False
 
-def read(world,portrait):
-    """A fresh renderer may restore only the exact still-current saved state.
-
-    The physical epoch is intentionally refreshed on process start. The old
-    checkpoint is not a new owner token: the trusted local read rebinds it
-    only after exact room/fit/asset/action/frame identities still agree.
-    """
+def current_marker(world,portrait):
+    """Read current custody metadata under World lock; no payload decoding."""
     s=world.s;a=s.get('activity') or {}
     try:
-        item=world.db.execute('SELECT marker,payload FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+        item=world.db.execute('SELECT marker FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
         if not item:return None
         marker=json.loads(item[0])
         if marker['identity']!=_room_identity(s,portrait,a.get('physicalFrame')):return None
@@ -118,13 +133,28 @@ def read(world,portrait):
             frame=a.get('physicalFrame') or {}
             if frame.get('elapsed')!=marker['frameElapsed'] or frame.get('clock')!=marker['frameClock'] or not _pose_equal(frame.get('pose'),marker['pose']):return None
         elif marker['frameElapsed'] is not None:return None
-        # Exact content readback, including signed zero and typed arrays.
-        import io
-        with gzip.GzipFile(fileobj=io.BytesIO(item[1])) as stream:raw=stream.read(LIMIT+1)
+        return marker
+    except (TypeError,ValueError,KeyError,OverflowError,OSError):return None
+    except sqlite3.OperationalError as exc:
+        if 'no such table' in str(exc):return None
+        raise
+
+def load_current(world,portrait):
+    marker=current_marker(world,portrait)
+    if marker is None:return None
+    item=world.db.execute('SELECT payload FROM wardrobe_physical_checkpoint WHERE id=1').fetchone()
+    return (marker,item[0]) if item else None
+
+def decode_current(item):
+    """Decode immutable copied content without holding the World lock."""
+    if item is None:return None
+    marker,packed=item
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:raw=stream.read(LIMIT+1)
         if len(raw)!=marker['bytes'] or len(raw)>LIMIT or _sha(raw)!=marker['sha256']:return None
         return dict(sha256=marker['sha256'],frameClock=marker['frameClock'],frameElapsed=marker['frameElapsed'],pose=marker['pose'],blob=raw.decode('utf-8'))
-    except (TypeError,ValueError,KeyError,OverflowError,OSError):return None
-    except Exception as exc:
-        import sqlite3
-        if isinstance(exc,sqlite3.OperationalError) and 'no such table' in str(exc):return None
-        raise
+    except (TypeError,ValueError,KeyError,OverflowError,OSError,EOFError):return None
+
+def read(world,portrait):
+    """Read an exact currently owned boundary when caller already holds World lock."""
+    return decode_current(load_current(world,portrait))

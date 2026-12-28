@@ -1218,6 +1218,7 @@ class Handler(BaseHTTPRequestHandler):
             if role!='renderer' or verb not in ('GET','PUT') or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             import wardrobe_checkpoint,material_checkpoint
             if verb=='GET':
+<<<<<<< gold
                 with w.lock:
                     row=wardrobe_checkpoint.read(w,getattr(service,'portrait',None))
                 return self.reply(200,{'available':row is not None,'checkpoint':row})
@@ -1230,6 +1231,34 @@ class Handler(BaseHTTPRequestHandler):
                 before={k:deepcopy(w.s[k]) for k in fields if k in w.s}
                 try:
                     accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None))
+=======
+                portrait=getattr(service,'portrait',None)
+                with w.lock:item=wardrobe_checkpoint.load_current(w,portrait)
+                row=wardrobe_checkpoint.decode_current(item)
+                if row is not None:
+                    with w.lock:
+                        if wardrobe_checkpoint.current_marker(w,portrait)!=item[0]:row=None
+                return self.reply(200,{'available':row is not None,'checkpoint':row})
+            started=time.monotonic();packet=self.data(wardrobe_checkpoint.LIMIT,renderer_gzip=True);decoded=time.monotonic()
+            if set(packet)-{'revision','physicalEpoch','actionId','wardrobeState','wardrobeRecovery','quilt','workshop','semanticBoundary'}:
+                return self.reply(400,{'error':'invalid wardrobe checkpoint'})
+            prepared=wardrobe_checkpoint.prepare(packet['wardrobeState']) if 'wardrobeState' in packet else None
+            if prepared is False:return self.reply(400,{'error':'invalid wardrobe checkpoint content'})
+            verified_restore=None
+            if isinstance(packet.get('wardrobeRecovery'),dict) and packet['wardrobeRecovery'].get('checkpointDigest'):
+                with w.lock:item=wardrobe_checkpoint.load_current(w,getattr(service,'portrait',None))
+                row=wardrobe_checkpoint.decode_current(item)
+                if row is None:return self.reply(200,{'accepted':False,'sha256':None})
+                verified_restore=(item[0],row)
+            verified=time.monotonic()
+            from copy import deepcopy
+            fields=('activity','quiltSurface','textiles','fabricHold','_materialCheckpoint','_wardrobeCheckpoint','_wardrobeRecovery')
+            with w.lock,w.db:
+                locked=time.monotonic()
+                before={k:deepcopy(w.s[k]) for k in fields if k in w.s}
+                try:
+                    accepted=material_checkpoint.receive(w,packet,portrait_digest=getattr(service,'portrait',None),prepared_wardrobe=prepared,verified_restore=verified_restore)
+>>>>>>> new-live
                     if accepted:w.persist()
                     accepted_sha=(w.s.get('_wardrobeCheckpoint') or {}).get('sha256') if accepted else None
                 except BaseException:
@@ -1237,7 +1266,12 @@ class Handler(BaseHTTPRequestHandler):
                         if k in before:w.s[k]=before[k]
                         else:w.s.pop(k,None)
                     raise
+<<<<<<< gold
             return self.reply(200,{'accepted':accepted,'sha256':accepted_sha})
+=======
+            committed=time.monotonic()
+            return self.reply(200,{'accepted':accepted,'sha256':accepted_sha,'timing':{'decodeMs':1000*(decoded-started),'contentVerifyMs':1000*(verified-decoded),'lockWaitMs':1000*(locked-verified),'lockCommitMs':1000*(committed-locked)}})
+>>>>>>> new-live
         if p=='/api/room-material-checkpoint':
             if role!='renderer' or verb!='PUT' or self.client_address[0]!='127.0.0.1':return self.reply(403,{'error':'local renderer only'})
             import material_checkpoint
@@ -1419,6 +1453,7 @@ class Handler(BaseHTTPRequestHandler):
             if get and p.startswith('/model/') and p[7:] in [x+'.glb' for x in OUTFITS]:
                 return self.file(service.data/'models',p[7:])
             if get and p=='/api/state':
+<<<<<<< gold
                 with w.lock:
                     state=w.snapshot(w.s['time'] if gateway is not None and not w.s.get('activity') else now)
                     if gateway is not None:
@@ -1427,6 +1462,9 @@ class Handler(BaseHTTPRequestHandler):
                     state['executionView']=True
                     for key in ('quiltSurface','textiles','nativeBodyPose','nativeBodyPosture'):
                         state.pop(key,None)
+=======
+                state=w.snapshot(now)
+>>>>>>> new-live
                 from textile_local_service import physical_preference
                 from textile_cpu_local import configured as cpu_configured
                 state['physicsDevice']=dict(mode=physical_preference(service.data),portableConfigured=cpu_configured(service.data),latest=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest',None),byDomain=getattr(getattr(getattr(service,'textile_sessions',None),'physical',None),'latest_by_domain',{}))
@@ -1452,6 +1490,10 @@ class Handler(BaseHTTPRequestHandler):
                         state['presentationViews']={c.observer['id']:c.observer_presentation for c in service.cameras() if c.observer and c.observer_presentation is not None and c.observer_context}
                     state['presentationDiagnostics']=service.presentation_diagnostics.snapshot()
                     state['motionLearning']=dict(getattr(service,'motion_learning',{}))
+<<<<<<< gold
+=======
+                    state['rendererWork']=service.renderer_progress.snapshot(now)
+>>>>>>> new-live
                     import motion_dataset
                     with w.lock:state['motionDataset']=motion_dataset.metrics(w.db)
                 if role=='owner' and service.play: state['playSetup']=service.play.public()
@@ -1867,8 +1909,11 @@ def main():
     ap.add_argument('--data',type=Path,default=DEFAULT)
     ap.add_argument('--port',type=int,default=18765)
     ap.add_argument('--no-render',action='store_true')
+<<<<<<< gold
     ap.add_argument('--execution-host',action='store_true',
                     help='Use the single-owner physical journal, adaptive placement and streamed views')
+=======
+>>>>>>> new-live
     ap.add_argument('--no-brain',action='store_true')
     ap.add_argument('--open',action='store_true',help='open owner view in the local browser')
     args=ap.parse_args()
@@ -1876,8 +1921,11 @@ def main():
         import webbrowser
         webbrowser.open('http://127.0.0.1:%d/#owner='%args.port+token(args.data,'owner'))
         return
+<<<<<<< gold
     if args.execution_host and args.no_render:
         ap.error('execution-host requires the physical renderer')
+=======
+>>>>>>> new-live
     owner_page()
     resident_reset.resume(args.data.resolve())
     app=Resident(args.data)
@@ -1885,9 +1933,12 @@ def main():
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='model_calls'").fetchone():
             db.execute("UPDATE model_calls SET error='Interrupted' WHERE elapsed IS NULL")
     server=Server(app,args.port)
+<<<<<<< gold
     if args.execution_host:
         from execution_service import Service
         app.execution=app.world.execution=Service(app)
+=======
+>>>>>>> new-live
     if not args.no_brain:
         from biome_cycle import Cycle
         app.cycle=Cycle(app.data)
@@ -1899,7 +1950,10 @@ def main():
         return thread
     run(server.serve_forever)
     timer=run(app.clock)
+<<<<<<< gold
     placement_worker=run(app.execution.run) if args.execution_host else None
+=======
+>>>>>>> new-live
     sleep_worker=run(resident_sleep.run,app)
     app.sensing=app.silk and not args.no_render
     def standby():
@@ -1909,15 +1963,26 @@ def main():
         while time.monotonic()<deadline and not app.stop.wait(.5):
             if app.world.frame_seen or getattr(app.world,'renderer_fit_at',None):break
         if not app.stop.is_set():appearance.standby(app)
+<<<<<<< gold
     sensors=run(standby) if app.sensing and not args.execution_host else None
     if app.silk and not args.execution_host: run(observation.watch,app)
     monitor=None if args.no_render or args.execution_host else run(app.monitor,args.port)
     studio_worker=None if args.no_render or args.execution_host else run(app.develop_offline)
+=======
+    sensors=run(standby) if app.sensing else None
+    if app.silk: run(observation.watch,app)
+    monitor=None if args.no_render else run(app.monitor,args.port)
+    studio_worker=None if args.no_render else run(app.develop_offline)
+>>>>>>> new-live
     if studio_worker and app.play:run(studio.sync_album,app.world,app.data,app.stop)
     shortcuts,worker=(None,None) if args.no_brain else resident_reset.start_workers(app,run,brain)
     try:
         while not app.stop.wait(1):
+<<<<<<< gold
             if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker,placement_worker)):raise RuntimeError('worker stopped')
+=======
+            if any(t and not t.is_alive() for t in (timer,worker,shortcuts,studio_worker,sensors,sleep_worker)):raise RuntimeError('worker stopped')
+>>>>>>> new-live
     except KeyboardInterrupt: pass
     finally:
         app.stop.set()
@@ -1928,12 +1993,15 @@ def main():
         if monitor: monitor.join(9)
         server.shutdown()
         server.server_close()
+<<<<<<< gold
         if args.execution_host:
             timer.join()
             placement_worker.join()
             app.execution.authority.close()
             if app.execution.failure:
                 raise RuntimeError(app.execution.failure)
+=======
+>>>>>>> new-live
         with app.world.lock,app.world.db: app.world.persist()
         with app.world.lock: app.world.vault.export()
 
