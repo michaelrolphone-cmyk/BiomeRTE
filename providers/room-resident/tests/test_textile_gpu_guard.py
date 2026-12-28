@@ -160,8 +160,15 @@ for await (const line of createInterface({input:process.stdin})) {
         for cause in ("unexpected demand", "preempt"):
             with self.subTest(cause=cause):
                 gpu = guard.CudaChild(self.manifest["cuda"], self.marker, cause)
+                inherited = []
                 try:
-                    gpu.start(None, self.root)
+                    _, fds = gpu.start(None, self.root)
+                    # The production Node worker holds both inherited pipes
+                    # after the guard detaches. Without the second writer the
+                    # echo fixture may exit on EOF before the preemption signal.
+                    for fd in fds:
+                        inherited.append(os.dup(fd))
+                    gpu.detach()
                     self.assertEqual(json.loads(gpu.receipt.read_text())["pid"], gpu.proc.pid)
                     if cause == "preempt":
                         with (patch.object(guard.fence, "marker_path", return_value=self.marker),
@@ -175,6 +182,8 @@ for await (const line of createInterface({input:process.stdin})) {
                             gpu.monitor(types.SimpleNamespace(wait=lambda _: False))
                     self.assertLess(gpu.proc.wait(timeout=2), 0)
                 finally:
+                    for fd in inherited:
+                        os.close(fd)
                     gpu.close()
                 self.assertFalse(gpu.receipt.exists())
 
