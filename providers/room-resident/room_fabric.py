@@ -203,7 +203,7 @@ def valid_mechanics(d):
             'handForceEstimateN','handSlipM','membraneJ','bendingJ','kineticJ','gravityJ','totalJ',
             'unresolvedJ','workBoundJ','substeps','retries'}
     if not isinstance(d,dict) or type(d.get('accepted',False))!=bool:return False
-    fields.update(k for k in ('importWorkJ','importCorrectionM') if k in d)
+    fields.update(k for k in ('importWorkJ','importCorrectionM','netWorkResidualJ','workToleranceJ') if k in d)
     return (set(d)-{'accepted'}==fields|{'material','checked'}
             and d['material']=='quilt' and type(d['checked'])==bool
             and numbers([d[k] for k in fields],len(fields))

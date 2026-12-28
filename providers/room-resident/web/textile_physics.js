@@ -1050,34 +1050,32 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
    error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:0,retries:report.retries};
    throw error;
  }
- if(checkWork&&gain>1e-8&&gain>Math.abs(initialEnergy)+report.workBoundJ){
-   // A newly introduced rigid solid may already cover material (e.g.
-   // lowering a machine onto the table). Reconstruct its displacement
-   // directly from the saved geometry. Keep this diagnostic separate
-   // from verified work and leave the full residual visible.
-   for(const s of shells){checkpoint(s,'candidate');restore(s,'outer');}
-   let projected=false;
-   for(const m of meshes)for(const o of shapes){
-     if(o.segment||!o.distance)continue;
-     for(const p of m.p)if(o.distance(p)<0&&o.project(p,p))projected=true;
-   }
-   for(const link of driven)link.h.goal.copy(link.source.origin);
-   const imposed=projected?Math.max(0,total()-initialEnergy):0;
-   for(const s of shells)restore(s,'candidate');
-   if(!Number.isFinite(imposed)||gain>Math.abs(initialEnergy)+report.workBoundJ+imposed){
-     const error=new RangeError('Unresolved cloth energy');
-     error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,retries:report.retries};
-     // The last successful refinement is a scheduling hint. On impact it
-     // can be too fine for an existing support overlap: a fixed projection
-     // divided by the shorter interval produces a larger apparent velocity.
-     // Retry once from the exact outer state with no inherited subdivisions.
-     // The work bound and convergence test remain unchanged.
-     if(!restart&&(depth>0||report.substeps>=2**maxDepth)){
-       const prior={depth,gain,retries:report.retries,substeps:report.substeps};
+ // Verify the signed energy balance over the *entire* accepted interval.
+ // Positive local trial residuals can be offset by later physical
+ // dissipation, but unexplained net creation of energy cannot accumulate
+ // with the amount already stored in a strained textile. The square-root
+ // roundoff allowance accounts for the composed nonlinear energy sums;
+ // it depends on measured energy/work, never a strain or travel cap.
+ const balanceTolerance=Math.max(1e-8,Math.sqrt(Number.EPSILON)*
+   (Math.abs(initialEnergy)+Math.abs(energy)+Math.abs(report.workBoundJ)));
+ report.netWorkResidualJ=gain;report.workToleranceJ=balanceTolerance;
+ if(checkWork&&gain>balanceTolerance){
+   const error=new RangeError('Unresolved cloth energy');
+   error.detail={ids:meshes.map(m=>m.id),initialEnergy,gain,workBoundJ:report.workBoundJ,
+     workToleranceJ:balanceTolerance,unresolvedJ:report.unresolvedJ,retries:report.retries};
+   // The saved temporal depth is only a convergence hint. Reattempt with
+   // a fresh spatial/temporal resolution from the exact prior checkpoint.
+   // A static overlap insertion is not measured external work and must
+   // be reconstructed explicitly rather than credited as energy.
+   if(!restart){
+     const prior={depth,gain,retries:report.retries,substeps:report.substeps};
+     for(const factor of [1,2,4]){
+       if(factor===1&&!depth&&report.substeps<2**maxDepth)continue;
        for(const s of shells)restore(s,'outer');
        try{
          const next=yield* integrate(meshes,shapes,seams,handles,
-           {dt,passes,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery},track,true);
+           {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,reconstruct},
+           track,{depth:0,rebalance:true});
          next.restartedFrom=prior;
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
          return next;
@@ -1086,9 +1084,8 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          error.detail.retryGain=retry.detail.gain;
        }
      }
-     throw error;
    }
-   report.initialOverlapEstimateJ=imposed;
+   throw error;
  }
  for(const {source,h} of driven){
    source.forceEstimateN=h.forceEstimateN;source.slipM=h.slipM;

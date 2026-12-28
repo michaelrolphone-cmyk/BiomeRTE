@@ -860,6 +860,7 @@ function response(cloth){
    accepted:!!i&&i.accepted!==false,
    importWorkJ:cloth.placement?.energyChangeJ??0,importCorrectionM:cloth.placement?.maximumCorrectionM??0,
    unresolvedJ:i?.unresolvedJ??i?.gain??0,workBoundJ:i?.workBoundJ??0,
+   netWorkResidualJ:i?.netWorkResidualJ??i?.gain??0,workToleranceJ:i?.workToleranceJ??0,
    substeps:i?.substeps??0,retries:i?.retries??0};
 }
 
