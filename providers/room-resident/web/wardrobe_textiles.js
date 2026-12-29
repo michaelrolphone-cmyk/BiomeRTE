@@ -1484,9 +1484,12 @@ function installWorldState(a,{shared,q}={}){
 // Unlike a Room yield there is no accepted material to publish mid-pose.
 // Return errors to the generator too: a declined/refined trial may suspend
 // again for its own rollback receipt without restarting the pose.
-export async function runWardrobeAsync(makeSteps){
- const due=()=>performance.now()>=deadline;
- let deadline=performance.now()+8;
+export async function runWardrobeAsync(makeSteps,{maxMs=60000,now=()=>performance.now()}={}){
+ if(!Number.isFinite(maxMs)||maxMs<=0)throw RangeError('Invalid wardrobe convergence budget');
+ const end=now()+maxMs;
+ const expired=()=>{const e=new DOMException('Wardrobe convergence effort exhausted; accepted parent retained','AbortError');e.convergenceExhausted=true;return e;};
+ const due=()=>{if(now()>=end)throw expired();return now()>=deadline;};
+ let deadline=now()+8;
  const steps=makeSteps(due);
  let method='next',value;
  for(;;){
@@ -1496,7 +1499,8 @@ export async function runWardrobeAsync(makeSteps){
      if(next.value===undefined){
        await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
        value=undefined;
-       deadline=performance.now()+8;
+       deadline=now()+8;
+       if(now()>=end)throw expired();
      }else if(next.value.kind==='local-physical-trial'){
        value=await next.value.promise;
      }else throw Error('Unexpected wardrobe suspension');
