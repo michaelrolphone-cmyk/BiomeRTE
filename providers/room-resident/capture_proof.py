@@ -143,7 +143,11 @@ def validate_result(plan):
         # original material snapshots. Verify against the saved output rows.
         source=result
         frames={r['frame']:r for r in result.get('frames',[])}
-        if not frames or sorted(frames)!=plan.get('rayKeyframes',[0]):
+        if plan.get('kind')=='video' and 'rayKeyframes' not in plan:
+            from native_video_test import keyframe_indices
+            expected=keyframe_indices(plan['frames'])
+        else:expected=plan.get('rayKeyframes',[0])
+        if not frames or sorted(frames)!=expected:
             raise ValueError('Missing retained physical exposures')
         plan=dict(plan,capturePhysical=source)
     else:
