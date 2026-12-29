@@ -11,14 +11,14 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildBedroom } from './bedroom.js';
-import { ownerFabricInput,observerCutaway } from './room_fabric.js';
+import { ownerFabricInput } from './room_fabric.js';
 import { buildBody } from './body.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining,mountModelPriority } from './training.js';
 import {freezeScene,storeScene} from './capture_scene.js';
 import {projectPose,projectReflections} from './film.js';
-import {captureViewBuffers,captureCameraFromSource} from './view_capture.js';
+import {captureViewBuffers,captureCameraFromSource,observerCutaway} from './view_capture.js';
 import { eyeFeedback, mountFit, fabricReplay, renderedOutfit, pinchSteps } from './fit.js';
 let gallery,fit,training;
 

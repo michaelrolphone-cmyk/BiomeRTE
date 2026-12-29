@@ -79,3 +79,66 @@ export function captureCameraFromSource(source,which,view,width,height){
   const focus=Math.max(c.near,c.position.distanceTo(new T.Vector3(...bases.eyePosition)));
   return {matrix:c.matrixWorld.toArray(),fov:c.fov,near:c.near,far:c.far,aspect,focus};
 }
+
+// The owner camera alone cuts away actual foreground obstructions. Use
+// measured anatomical landmarks and arbitrary articulated segment positions,
+// not a single vertical line through a standing root. The same immutable
+// visibility mask is used for owner pixels, depth and ray inventory.
+export function observerCutawayMask(roomRoot,body,camera){
+  roomRoot.updateWorldMatrix(true,true);body.root.updateWorldMatrix(true,true);
+  camera.updateWorldMatrix(true,false);
+  const eye=body.eyes.getWorldPosition(new T.Vector3()),base=body.root.getWorldPosition(new T.Vector3());
+  const points=[eye,eye.clone().lerp(base,.35),eye.clone().lerp(base,.65)];
+  const joints=Object.fromEntries(Object.entries(body.posePoints?.(false)??{}).filter(([name,v])=>
+    /^(Pelvis|Spine[0-9]*|Chest|Neck|Head|Nose|Eye[LR]|UpperArm[LR]|Forearm[LR]|Hand[LR]|Thigh[LR]|Shin[LR]|Foot[LR]|Toe[LR])$/.test(name)&&Array.isArray(v)&&v.length===3&&v.every(Number.isFinite))
+    .map(([name,v])=>[name,new T.Vector3(...v)]));
+  points.push(...Object.values(joints));
+  const pairs=[['Head','Neck'],['Neck','Spine'],['Spine','Pelvis'],['UpperArmL','UpperArmR'],['ThighL','ThighR']];
+  for(const side of ['L','R'])pairs.push(['Neck','UpperArm'+side],['Spine','UpperArm'+side],['UpperArm'+side,'Forearm'+side],
+    ['Forearm'+side,'Hand'+side],['Pelvis','Thigh'+side],['Thigh'+side,'Shin'+side],['Shin'+side,'Foot'+side],['Foot'+side,'Toe'+side]);
+  for(const [a,b] of pairs)if(joints[a]&&joints[b])points.push(joints[a].clone().lerp(joints[b],.5));
+  const fabric=o=>!!(o.userData.roomFabric||o.userData.workshop||o.userData.textileId);
+  const protectedMesh=o=>{for(let p=o;p&&p!==roomRoot;p=p.parent)if(fabric(p))return true;return false;};
+  const opaque=m=>m&&m.visible!==false&&(!m.transparent||m.opacity>=.3);
+  const meshes=[];
+  roomRoot.traverseVisible(o=>{
+    if(o.isMesh&&!protectedMesh(o)&&(Array.isArray(o.material)?o.material:[o.material]).some(opaque))meshes.push(o);
+  });
+  function assembly(mesh){
+    for(let p=mesh;p&&p!==roomRoot;p=p.parent){
+      if(!p.userData.observerStructure&&!p.userData.roomObject)continue;
+      // Do not remove the textile content alongside its obstructing rigid
+      // support. Keep the actual contact/manipulation surface visible.
+      let textile=false;p.traverse(o=>{if(fabric(o))textile=true;});
+      return textile?mesh:p;
+    }
+    return mesh;
+  }
+  const hidden=new Set(),ray=new T.Raycaster(),origin=camera.getWorldPosition(new T.Vector3()),tested=[];
+  for(const p of points){
+    if(tested.some(v=>v.distanceToSquared(p)<1e-10))continue;
+    tested.push(p);
+    const clip=p.clone().project(camera);
+    if(Math.abs(clip.x)>1||Math.abs(clip.y)>1||clip.z< -1||clip.z>1)continue;
+    const direction=p.clone().sub(origin),distance=direction.length();
+    if(distance<=camera.near)continue;
+    ray.set(origin,direction.normalize());
+    ray.near=camera.near;ray.far=distance-Math.max(1e-5,distance*1e-6);
+    // Raycaster uses the same material sidedness as the draw. A double
+    // sided solid surrounding the camera hits its outgoing face; an object
+    // entirely before the near plane or behind the resident cannot hide.
+    for(const hit of ray.intersectObjects(meshes,false)){
+      const mat=Array.isArray(hit.object.material)?hit.object.material[hit.face?.materialIndex??0]:hit.object.material;
+      if(opaque(mat))hidden.add(assembly(hit.object));
+    }
+  }
+  return [...hidden].filter(o=>o.visible);
+}
+export function withObserverCutaway(mask,paint){
+  const original=mask.map(o=>[o,o.visible]);
+  for(const [o] of original)o.visible=false;
+  try{return paint()}finally{for(const [o,visible] of original)o.visible=visible;}
+}
+export function observerCutaway(roomRoot,body,camera,paint){
+  return withObserverCutaway(observerCutawayMask(roomRoot,body,camera),paint);
+}

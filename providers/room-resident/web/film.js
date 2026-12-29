@@ -4,9 +4,8 @@ import * as T from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {buildBody} from './body.js';
 import {buildBedroom} from './bedroom.js';
-import {observerCutaway} from './room_fabric.js';
 import {setLens} from './optics.js';
-import {captureViewBuffers} from './view_capture.js';
+import {captureViewBuffers,observerCutawayMask,withObserverCutaway} from './view_capture.js';
 
 async function loadCast(body,room,job,load) {
   const digest=job.portraitDigest;
@@ -482,10 +481,9 @@ export async function createStudio(job,load){
         }
         scene.updateMatrixWorld(true);
         camera.aspect=aspect;camera.updateProjectionMatrix();
+        const cutaway=replay&&['room','follow'].includes(job.lens)?observerCutawayMask(room.root,body,camera):[];
         if(!cast){
-          const collect=()=>{cast={...inventory(scene,body,room),video:job.frames>1}};
-          if(replay&&['room','follow'].includes(job.lens))observerCutaway(room.root,body,camera,collect);
-          else collect();
+          withObserverCutaway(cutaway,()=>{cast={...inventory(scene,body,room),video:job.frames>1}});
         }
         const points=job.controlData?body.posePoints():null;
         const pose=points?projectPose(points,camera,job.width,job.height):null;
@@ -496,7 +494,7 @@ export async function createStudio(job,load){
           else{
             const ordinal=rays.get(index);
             const ray=ordinal===undefined?null:await encode(ordinal,camera,focus,cast,job.lens,pose,reflections,proof);
-            const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>paint());
+            const packet=await captureViewBuffers(renderer,scene,camera,job.width,job.height,paint=>withObserverCutaway(cutaway,paint));
             const raster=JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:job.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus}}});
             if(ray){
               const size=new DataView(new ArrayBuffer(4));
