@@ -2258,9 +2258,9 @@ async function mount(){
         if(captureState.silk)captureState.quiltSurface=boundary?(boundary.checkpoint.quilt??state.quiltSurface):room.quiltPhysics.presentation();
         if(captureState.textiles)captureState.textiles=boundary?(boundary.checkpoint.workshop?.state??state.textiles):room.textiles.presentAccepted();
       }
-      const boundary=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
+      const snapshot=freezeScene({body,room:privateRoom??room,state:captureState,camera:phone,requestId:id,frame:0,
         lens:'phone',focus,capturedAt:boundary?Date.now()/1000:acceptedPoseAt||Date.now()/1000,acceptedCaptureBoundary:boundary});
-      const doc=await boundary;doc.cameraBases=cameraBases;
+      const doc=await snapshot;doc.cameraBases=cameraBases;
       privateRoom?.dispose();privateRoom=null;
       const stream=new Blob([JSON.stringify(doc)]).stream().pipeThrough(new CompressionStream('gzip'));
       const bodyBytes=await new Response(stream).blob();
