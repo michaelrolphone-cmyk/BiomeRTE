@@ -139,3 +139,16 @@ export function surfaceTriangles(surface,{coreOnly=false,armsOnly=false}={}){
   }
   return triangles;
 }
+
+
+// Length grading for bifurcated articles is measured from the fixed authored
+// crotch/rise to each opening. It must not grade the waistband or pelvis.
+// The construction owns the actual turnback allowance; no global scale cap.
+export function gradeBifurcatedInseam({rise,hem,scale,turnback=0}){
+  if(![rise,hem,scale,turnback].every(Number.isFinite)||rise<=hem||scale<=0||turnback<0)
+    throw RangeError('Invalid bifurcated pattern inseam grade');
+  const inseam=(rise-hem)*scale;
+  if(!(inseam>turnback))
+    throw RangeError('Requested inseam '+(inseam*1000).toFixed(2)+' mm cannot enclose the '+(turnback*1000).toFixed(2)+' mm turned hem construction');
+  return {rise,hem:scale===1?hem:rise-inseam,inseam};
+}
