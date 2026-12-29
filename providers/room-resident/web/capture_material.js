@@ -12,7 +12,12 @@ import {capsule,H,padReading,pinchDepth} from './room_fabric.js';
 import {toolShapes} from './textile_shop.js';
 import {surfaceTriangles} from './pattern-sections.js';
 import {auditOutfit} from './outfit-audit.js';
-import {trialDense} from './adaptive_garment.js';
+function trialDense(a){
+  if(!a.binding)return a.m;
+  if(a.lod)throw RangeError('Capture source uses a newer unbound LOD representation');
+  a.binding.update();
+  return a.binding.dense;
+}
 export {bindCaptureRig} from './garments.js';
 
 const requireCapture=(ok,message)=>{if(!ok)throw RangeError(message);};
@@ -203,9 +208,7 @@ function audit(meshes,skin,triangles,shapes,seams,dt){
 // without integrating time, committing strain history or claiming force.
 export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,handles,dt,initial){
   const original=meshes.map(m=>({p:copy(m.p),prev:copy(m.prev),contacts:structuredClone(m.contacts),contactNodes:structuredClone(m.contactNodes),estimate:structuredClone(m.contactEstimate)}));
-  const joins=placementSeams(meshes,seams),shells=meshes.map(constraints);
-  const links=seams.map(h=>({h,a:binding(meshes,h.a),b:binding(meshes,h.b)}));
-  requireCapture(links.every(r=>r.a&&r.b),'Missing static seam binding');
+  const joins=placementSeams(meshes,seams),shells=meshes.map(constraints),links=joins.links;
   const held=handles.map(h=>({h,a:binding(meshes,h)}));
   const anchorPoints=held.map(({a})=>materialAttachmentPoint(a).clone());
   const index=new Map(meshes.map((m,i)=>[m,i])),parent=meshes.map((_,i)=>i);
@@ -255,7 +258,7 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
     const attachmentDisplacementM=held.reduce((max,{a},i)=>Math.max(max,materialAttachmentPoint(a).distanceTo(anchorPoints[i])),0);
     const seamForces=links.map(({a,b,h})=>{
       const gap=Math.max(0,materialAttachmentPoint(a).distanceTo(materialAttachmentPoint(b))-(h.slack??0));
-      return {forceN:Math.min((h.stiffnessNPerM??850)*gap,h.capacityN??Infinity),strengthN:h.strengthN??Infinity};
+      return {forceN:Math.min(joins.stiffness(h,b)*gap,h.capacityN??Infinity),strengthN:h.strengthN??Infinity};
     });
     const failedSeams=seamForces.filter(r=>!Number.isFinite(r.forceN)||r.forceN>r.strengthN).length;
     const maxSeamForceN=Math.max(0,...seamForces.map(r=>r.forceN));
@@ -298,13 +301,9 @@ export function reconstructCaptureClearance(meshes,skin,triangles,shapes,seams,h
     for(const i of selected){
       const shell=shells[i];beginShell(shell,horizon);
       if(method==="gradient"){
-        // This canonical shell metric has no quasistatic option; zero the
-        // inertial target at the current position, so its material gradient
-        // is the static constitutive gradient, then add actual gravity.
-        shell.predicted.forEach((p,j)=>p.copy(shell.m.p[j]));
-        const metric=implicitContactMetric(shell,horizon,{gradient:true});
+        const metric=implicitContactMetric(shell,horizon,{gradient:true,quasistatic:true});
         for(const [j,p] of shell.m.p.entries())for(let ax=0;ax<3;ax++){
-          const k=3*j+ax,d=metric.diag[k],g=metric.gradient[k]+(ax===1?9.81*horizon*horizon*metric.mass[k]:0);
+          const k=3*j+ax,d=metric.diag[k],g=metric.gradient[k];
           if(d>0&&Number.isFinite(d)&&Number.isFinite(g))p.setComponent(ax,p.getComponent(ax)-g/d);
         }
       }else solveShell(shell,horizon);
