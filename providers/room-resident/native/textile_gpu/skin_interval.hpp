@@ -130,6 +130,85 @@ Buffer<SkinBranch> branches;Buffer<ContactNode> nodes;
    }
    branches.allocate(all.size());branches.upload(all.data());
  }
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+ // Both eager and demand-driven traversal use the same exact stable
+ // median and tie proof. Each child's key inherits its ancestor axes.
+ bool partitionCPU(SkinBranch branch,unsigned char previousAxes,unsigned char& descriptor){
+   U* order=first.data;
+   auto key=[&](U id,U axis){auto v=centreKeys.data[id];return axis==0?v.x:axis==1?v.y:v.z;};
+   const U axis=branch.axis;
+   for(U j=branch.start;j<branch.end;j++)if(!isFinite(key(order[j],axis)))return false;
+   descriptor=axis;U shift=2;
+   for(U slot=0;slot<6;slot+=2){
+     U previous=(previousAxes>>slot)&3u;
+     if(previous==3||previous==axis)continue;
+     descriptor|=previous<<shift;shift+=2;
+   }
+   while(shift<6){descriptor|=3u<<shift;shift+=2;}
+   auto less=[&](U a,U b){
+     for(U slot=0;slot<6;slot+=2){
+       U priority=(descriptor>>slot)&3u;if(priority==3)break;
+       double x=key(a,priority),y=key(b,priority);
+       if(x<y)return true;if(y<x)return false;
+     }
+     return a<b;
+   };
+   if(branch.end-branch.start>1){
+     U middle=(branch.start+branch.end)/2;
+     std::nth_element(order+branch.start,order+middle,order+branch.end,less);
+     // Exact proof of the two unique total-order halves. Membership,
+     // not an arbitrary partial order, is all descendants consume.
+     const U high=*std::max_element(order+branch.start,order+middle,less);
+     const U low=*std::min_element(order+middle,order+branch.end,less);
+     if(less(low,high))return false;
+   }
+   return true;
+ }
+ // Frozen subinterval. Only the root is opened initially. A branch's
+ // median index uniquely identifies a gap in its order, so the unused
+ // CPU merge scratch can hold pending priorities without new allocations.
+ // A child's state is always initialized before its parent is traversable.
+ void prepareBranch(U at,U begin,unsigned char previousAxes,Bounds* boxes,
+                    const U* faces,const EdgeIds* edges,bool face){
+   const auto& node=nodes.data[at];
+   const U end=node.order+1;
+   Bounds box=primitive.data[first.data[begin]];
+   if(node.leaf){
+     skinLeaf(nodes.data[at],first.data,faces,edges,face);
+     ++publishedLeaves;
+   }else{
+     for(U j=begin+1;j<end;j++)box=joinBounds(box,primitive.data[first.data[j]]);
+     second.data[(begin+end)/2]=U(previousAxes)+1;
+   }
+   boxes[at]=box;
+ }
+ uint64_t publishedLeaves=0,partitions=0;
+ bool beginDemand(const Vec* p,const Vec* prev,const U* faces,const EdgeIds* edges,bool face,U n,Bounds* boxes){
+   configure(n);publishedLeaves=partitions=0;
+   for(U i=0;i<n;i++){
+     primitive.data[i]=skinPrimitive(p,prev,faces,edges,face,i);first.data[i]=i;
+     const Vec v{skinCentre(primitive.data,i,0),skinCentre(primitive.data,i,1),skinCentre(primitive.data,i,2)};
+     if(!isFinite(v.x)||!isFinite(v.y)||!isFinite(v.z))return false;
+     centreKeys.data[i]=v;
+   }
+   prepareBranch(0,0,63,boxes,faces,edges,face);
+   return true;
+ }
+ void refine(U at,Bounds* boxes,const U* faces,const EdgeIds* edges,bool face){
+   const auto& node=nodes.data[at];
+   // A full binary subtree with k leaves has exactly 2*k - 1 nodes.
+   const U end=node.order+1,begin=end-(node.next-at+1)/2,mid=(begin+end)/2;
+   auto& pending=second.data[mid];
+   if(!pending)return;
+   const Vec d=boxes[at].hi-boxes[at].lo;
+   const U axis=d.x>=d.y&&d.x>=d.z?0:d.y>=d.z?1:2;
+   unsigned char descriptor;
+   require(partitionCPU({begin,end,axis,0},pending-1,descriptor),"Invalid deferred skin order");
+   prepareBranch(at+1,begin,descriptor,boxes,faces,edges,face);
+   prepareBranch(nodes.data[at+1].next,mid,descriptor,boxes,faces,edges,face);
+   ++partitions;pending=0;
+ }
+#endif
  bool build(const Vec* p,const Vec* prev,const U* faces,const EdgeIds* edges,bool face,U n){
    configure(n);U* order=first.data,*scratch=second.data;U result=0;
 #ifdef __CUDACC__
@@ -153,7 +232,6 @@ Buffer<SkinBranch> branches;Buffer<ContactNode> nodes;
    // newest axis first, remaining distinct ancestor axes, then authored id.
    // Three 2-bit fields with 3 as the missing-axis sentinel.
    std::vector<unsigned char> priorities(1,63),nextPriority;
-   auto key=[&](U id,U axis){auto v=centreKeys.data[id];return axis==0?v.x:axis==1?v.y:v.z;};
 #endif
    for(auto l:levels){
      auto* g=branches.data+l.offset;
@@ -165,31 +243,9 @@ Buffer<SkinBranch> branches;Buffer<ContactNode> nodes;
      nextPriority.clear();nextPriority.reserve(2*l.count);
      for(U i=0;i<l.count;i++){
        auto& branch=g[i];skinBranchAxis(branch,order,primitive.data);
-       const U axis=branch.axis;
-       for(U j=branch.start;j<branch.end;j++)if(!isFinite(key(order[j],axis)))return false;
-       unsigned char descriptor=axis;U shift=2;
-       for(U slot=0;slot<6;slot+=2){
-         U previous=(priorities[i]>>slot)&3u;
-         if(previous==3||previous==axis)continue;
-         descriptor|=previous<<shift;shift+=2;
-       }
-       while(shift<6){descriptor|=3u<<shift;shift+=2;}
-       auto less=[&](U a,U b){
-         for(U slot=0;slot<6;slot+=2){
-           U priority=(descriptor>>slot)&3u;if(priority==3)break;
-           double x=key(a,priority),y=key(b,priority);
-           if(x<y)return true;if(y<x)return false;
-         }
-         return a<b;
-       };
+       unsigned char descriptor;
+       if(!partitionCPU(branch,priorities[i],descriptor))return false;
        if(branch.end-branch.start>1){
-         U middle=(branch.start+branch.end)/2;
-         std::nth_element(order+branch.start,order+middle,order+branch.end,less);
-         // Exact proof of the two unique total-order halves. Membership,
-         // not an arbitrary partial order, is all descendants consume.
-         const U high=*std::max_element(order+branch.start,order+middle,less);
-         const U low=*std::min_element(order+middle,order+branch.end,less);
-         if(less(low,high))return false;
          nextPriority.push_back(descriptor);
        }
        nextPriority.push_back(descriptor);

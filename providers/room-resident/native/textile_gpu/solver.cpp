@@ -51,6 +51,9 @@ struct Face { U idx[3],mat; double u[3],v[3],area; };
 struct Hinge { U idx[4]; double k,rest; };
 #include "kinematic_contact.hpp"
 #include "capsule_parallel.hpp"
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+#define ROOM_PORTABLE_SKIN_LOD 1
+#endif
 #include "skin_contact.hpp"
 #include "coupled_contact.hpp"
 #include "ordered_parallel.hpp"
@@ -1094,6 +1097,24 @@ struct SkinSweep {
  bool valid=false,boundsReady=false;
  double from=0,to=0;
 };
+#ifdef ROOM_PORTABLE_SKIN_LOD
+// Only the optional host diagnostic carries these counters. The ordinary
+// production proposal, retry and checkpoint protocols are unchanged.
+static struct {
+ uint64_t sweeps=0,inputs=0,leaves=0,partitions=0,prepareNs=0,solveNs=0;
+} skinLod;
+static bool demandSkinEnabled(){
+ static const bool enabled=[](){
+   const char* value=std::getenv("ROOM_PHYSICAL_SKIN_LOD");
+   return !value||std::strcmp(value,"1")==0;
+ }();
+ return enabled;
+}
+static void refineSkinBranch(SkinSweep& sweep,bool edge,U node,const U* faces,const EdgeIds* edges){
+ if(edge)sweep.edge.refine(node,sweep.edgeBounds.data,faces,edges,false);
+ else sweep.tri.refine(node,sweep.triBounds.data,faces,edges,true);
+}
+#endif
 struct SkinGeometry {
  SkinSweep sweep;
  std::shared_ptr<SkinTopology> topology;Buffer<Vec> p,prev;
@@ -1250,10 +1271,26 @@ struct Worker {
      sweep.prev.data[i]=from==0?a:a+(b-a)*from;
    }
 #endif
-   if(!sweep.tri.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3))||
-      !sweep.edge.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,false,U(t.edges.n)))return false;
    if(sweep.triBounds.n!=t.triTree.n)sweep.triBounds.allocate(t.triTree.n);
    if(sweep.edgeBounds.n!=t.edgeTree.n)sweep.edgeBounds.allocate(t.edgeTree.n);
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   auto timer=hostProfile?HostScope::Clock::now():HostScope::Clock::time_point{};
+   if(demandSkinEnabled()){
+     if(!sweep.tri.beginDemand(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3),sweep.triBounds.data)||
+        !sweep.edge.beginDemand(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,false,U(t.edges.n),sweep.edgeBounds.data))return false;
+   }else
+#endif
+   if(!sweep.tri.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,true,U(t.faces.n/3))||
+      !sweep.edge.build(sweep.p.data,sweep.prev.data,t.faces.data,t.edges.data,false,U(t.edges.n)))return false;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(hostProfile){
+     skinLod.prepareNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(HostScope::Clock::now()-timer).count();
+     const size_t inputs=t.faces.n/3+t.edges.n;
+     skinLod.inputs+=inputs;
+     skinLod.leaves+=demandSkinEnabled()?sweep.tri.publishedLeaves+sweep.edge.publishedLeaves:inputs;
+     if(!demandSkinEnabled())skinLod.partitions+=inputs-2;
+   }
+#endif
    sweep.from=from;sweep.to=to;sweep.valid=true;
    return true;
  }
@@ -1385,7 +1422,21 @@ Buffer<KinematicStats> skinStats;
      for(int i=int(c.triNodes)-1;i>=0;i--)treeBounds(c,c.triTree,c.triangles,U(i),c.triTree[i].depth);
      for(int i=int(c.edgeNodes)-1;i>=0;i--)treeBounds(c,c.edgeTree,c.edgeBounds,U(i),c.edgeTree[i].depth);
    };
-   refit(a);if(!boundsReady)refit(b);boundsReady=true;orderedSkin(s);
+   auto timer=hostProfile?HostScope::Clock::now():HostScope::Clock::time_point{};
+   const auto leaves=sweep.tri.publishedLeaves+sweep.edge.publishedLeaves;
+   const auto partitions=sweep.tri.partitions+sweep.edge.partitions;
+   refit(a);
+   if(outerSkinActive&&demandSkinEnabled()){
+     s.demand=&sweep;
+     if(!boundsReady)for(U i=0;i<b.n;i++)pointBounds(b,i);
+   }else if(!boundsReady)refit(b);
+   boundsReady=true;orderedSkin(s);
+   if(hostProfile&&outerSkinActive){
+     skinLod.sweeps++;
+     skinLod.solveNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(HostScope::Clock::now()-timer).count();
+     skinLod.leaves+=sweep.tri.publishedLeaves+sweep.edge.publishedLeaves-leaves;
+     skinLod.partitions+=sweep.tri.partitions+sweep.edge.partitions-partitions;
+   }
 #endif
  }
  U capacity=0;
@@ -2187,11 +2238,19 @@ static void emitPhaseProfile(){
 #endif
 static void emitHostProfile(){
  require(hostProfile&&!HostScope::current,"Host profiling was not requested");
- const U header[]{0x31504854u,1,U(hostSamples.size()),7};
- const uint64_t counters[]{allocatedBytes,allocationCount,peakLiveBytes,usedBytes,staging.bytes(),swapBytes,streamWaits};
+ const uint64_t counters[]{allocatedBytes,allocationCount,peakLiveBytes,usedBytes,staging.bytes(),swapBytes,streamWaits,
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   uint64_t(demandSkinEnabled()),skinLod.sweeps,skinLod.inputs,skinLod.leaves,skinLod.partitions,skinLod.prepareNs,skinLod.solveNs
+#endif
+ };
+ constexpr U count=sizeof(counters)/sizeof(*counters);
+ const U header[]{0x31504854u,1,U(hostSamples.size()),count};
  // Exclude the diagnostic itself from both measured windows.
  hostProfile=false;
- emit(header,4);emit(hostSamples.data(),hostSamples.size());emit(counters,7);flushOutput();
+ emit(header,4);emit(hostSamples.data(),hostSamples.size());emit(counters,count);flushOutput();
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ skinLod={};
+#endif
  hostSamples={};allocatedBytes=allocationCount=swapBytes=streamWaits=0;
  hostProfile=true;
 }
