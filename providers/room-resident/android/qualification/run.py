@@ -242,70 +242,74 @@ def qualify(a, phone, result):
     try:
         capture('first',start,lambda s:True)
         initial = anrs()
-        for i in range(3):
-            shell('am','force-stop',APP)
-            state = launch('launch-'+str(i))
-            press(state,'count',lambda s:'counted 1' in controls(s))
-        start = time.monotonic()
-        shell('am','start','-a','android.settings.SETTINGS')
-        state = capture('settings',start,lambda s:s['package']=='com.android.settings')
-        for key in ('HOME','APP_SWITCH','HOME'):
+        # A permission dialog can outlive its requester. Use a separate
+        # blank guest for the ANR so no automation has to answer or dismiss it.
+        if result['scenario']=='windows':
+            for i in range(3):
+                shell('am','force-stop',APP)
+                state = launch('launch-'+str(i))
+                press(state,'count',lambda s:'counted 1' in controls(s))
             start = time.monotonic()
-            previous = state and state['view']
-            shell('input','keyevent',key)
-            state = capture(key,start,lambda s:s['package']!=APP and s['view']!=previous,12)
-        start = time.monotonic()
-        shell('cmd','statusbar','expand-notifications')
-        capture('notification-shade',start,lambda s:s['package']=='com.android.systemui')
-        shell('cmd','statusbar','collapse')
-        state = launch('switch-back')
-        press(state,'entry',lambda s:any(n['editable'] and n['focused'] for n in s['nodes']))
-        deadline=time.monotonic()+5
-        result['imeShown']=False
-        while time.monotonic()<deadline:
-            if re.search(rb'(?:mInputShown|isInputViewShown)=true',shell('dumpsys','input_method')):
-                result['imeShown']=True
-                break
-            time.sleep(.2)
-        shell('input','keyevent','BACK')
-        for rotation in ('1','0'):
+            shell('am','start','-a','android.settings.SETTINGS')
+            state = capture('settings',start,lambda s:s['package']=='com.android.settings')
+            for key in ('HOME','APP_SWITCH','HOME'):
+                start = time.monotonic()
+                previous = state and state['view']
+                shell('input','keyevent',key)
+                state = capture(key,start,lambda s:s['package']!=APP and s['view']!=previous,12)
             start = time.monotonic()
-            shell('wm','user-rotation','lock',rotation)
-            capture('rotate-'+rotation,start,lambda s:s['package']==APP and
-                    (s['width']>s['height'])==(rotation=='1') and
-                    s.get('focusWindow',{}).get('rotation',int(rotation))==int(rotation))
-        start = time.monotonic()
-        shell('wm','size','720x1280')
-        state = capture('resize',start,lambda s:(s['width'],s['height'])==(720,1280) and s['package']==APP)
-        press(state,'permission',lambda s:'permissioncontroller' in s['package'] and
-              sum(n.get('clickable',False) for n in s['nodes'])>=2)
-        # Terminate only the disposable requesting fixture. Never answer a dialog.
-        shell('am','force-stop',APP)
-        launch('post-permission')
-        start = time.monotonic()
-        phone.capture_stream.close()
-        play_avd.selected(phone,a)
-        phone.capture_stream = live_capture.Capture(phone, jar)
-        state = capture('capture-restart',start,lambda s:s['package']==APP and 'stall' in controls(s))
-        result['ordinaryAnrs'] = anrs()-initial
-        start = press(state,'stall',None)
-        if start is not None:
-            while time.monotonic()-start<4:
-                if b'Test stall entered' in shell('logcat','-d','-s','RoomProbe'):
-                    actions[-1]['effect']=True
+            shell('cmd','statusbar','expand-notifications')
+            capture('notification-shade',start,lambda s:s['package']=='com.android.systemui')
+            shell('cmd','statusbar','collapse')
+            state = launch('switch-back')
+            press(state,'entry',lambda s:any(n['editable'] and n['focused'] for n in s['nodes']))
+            deadline=time.monotonic()+5
+            result['imeShown']=False
+            while time.monotonic()<deadline:
+                if re.search(rb'(?:mInputShown|isInputViewShown)=true',shell('dumpsys','input_method')):
+                    result['imeShown']=True
                     break
-                time.sleep(.1)
-            if actions[-1]['effect'] and handset.focus(phone.adb).partition('/')[0]==APP:
-                # A second queued input makes Android measure input unresponsiveness.
-                # Do not block the observation loop on that input completing.
-                pending = phone.worker.submit(shell,'input','keyevent','DPAD_DOWN')
-                capture('anr-dialog',start,lambda s:s.get('focusWindow',{}).get('windowType')==3
-                        and {'wait','close app'}<=controls(s).keys(),25)
-                try:
-                    pending.result(timeout=22)
-                    result['pendingInput']='returned'
-                except (RuntimeError,subprocess.TimeoutExpired,TimeoutError):
-                    result['pendingInput']='unconfirmed'
+                time.sleep(.2)
+            shell('input','keyevent','BACK')
+            for rotation in ('1','0'):
+                start = time.monotonic()
+                shell('wm','user-rotation','lock',rotation)
+                capture('rotate-'+rotation,start,lambda s:s['package']==APP and
+                        (s['width']>s['height'])==(rotation=='1') and
+                        s.get('focusWindow',{}).get('rotation',int(rotation))==int(rotation))
+            start = time.monotonic()
+            shell('wm','size','720x1280')
+            state = capture('resize',start,lambda s:(s['width'],s['height'])==(720,1280) and s['package']==APP)
+            start = time.monotonic()
+            phone.capture_stream.close()
+            play_avd.selected(phone,a)
+            phone.capture_stream = live_capture.Capture(phone, jar)
+            state = capture('capture-restart',start,lambda s:s['package']==APP and 'stall' in controls(s))
+            press(state,'permission',lambda s:'permissioncontroller' in s['package'] and
+                  sum(n.get('clickable',False) for n in s['nodes'])>=2)
+            result['ordinaryAnrs'] = anrs()-initial
+        else:
+            shell('wm','size','720x1280')
+            state=launch('fresh-probe')
+            result['ordinaryAnrs'] = anrs()-initial
+            start = press(state,'stall',None)
+            if start is not None:
+                while time.monotonic()-start<4:
+                    if b'Test stall entered' in shell('logcat','-d','-s','RoomProbe'):
+                        actions[-1]['effect']=True
+                        break
+                    time.sleep(.1)
+                if actions[-1]['effect'] and handset.focus(phone.adb).partition('/')[0]==APP:
+                    # A second queued input makes Android measure input unresponsiveness.
+                    # Do not block the observation loop on that input completing.
+                    pending = phone.worker.submit(shell,'input','keyevent','DPAD_DOWN')
+                    capture('anr-dialog',start,lambda s:s.get('focusWindow',{}).get('windowType')==3
+                            and {'wait','close app'}<=controls(s).keys(),25)
+                    try:
+                        pending.result(timeout=22)
+                        result['pendingInput']='returned'
+                    except (RuntimeError,subprocess.TimeoutExpired,TimeoutError):
+                        result['pendingInput']='unconfirmed'
         result['fixtureAnrs'] = anrs()-initial-result['ordinaryAnrs']
         result['finalProfile']=profile()
     finally:
@@ -328,25 +332,29 @@ if __name__ == '__main__':
     args.sdk=args.sdk.expanduser().resolve()
     sys.path.insert(0,str(args.source.resolve()))
     import bridge, handset, live_capture, play_avd
-    report=dict(source=str(args.source.resolve()),contend=args.contend)
-    with tempfile.TemporaryDirectory(prefix='room-probe-') as directory:
-        args.root=Path(directory)
-        with disposable(args) as probe:
-            load=None
-            try:
-                if args.contend:
-                    load=subprocess.Popen([sys.executable,'-c',
-                        'import time\nend=time.monotonic()+180\nwhile time.monotonic()<end: pass'])
-                qualify(args,probe,report)
-            finally:
-                if load is not None:
-                    load.terminate()
-                    load.wait()
-                print('ROOM_PROBE_JSON '+json.dumps(report,separators=(',',':')),flush=True)
-    if (not report.get('fixtureAnrs') or report['ordinaryAnrs'] or not report['imeShown']
-            or any(not x['effect'] for x in report['actions'])
-            or any(x['ms'] is None for x in report['observations'])
-            or not any(x['test']=='anr-dialog' for x in report['observations'])):
+    reports=[]
+    for scenario in ('windows','anr'):
+        report=dict(source=str(args.source.resolve()),contend=args.contend,scenario=scenario)
+        reports.append(report)
+        with tempfile.TemporaryDirectory(prefix='room-probe-') as directory:
+            args.root=Path(directory)
+            with disposable(args) as probe:
+                load=None
+                try:
+                    if args.contend:
+                        load=subprocess.Popen([sys.executable,'-c',
+                            'import time\nend=time.monotonic()+180\nwhile time.monotonic()<end: pass'])
+                    qualify(args,probe,report)
+                finally:
+                    if load is not None:
+                        load.terminate()
+                        load.wait()
+                    print('ROOM_PROBE_JSON '+json.dumps(report,separators=(',',':')),flush=True)
+    windows,anr=reports
+    if (not anr.get('fixtureAnrs') or any(r['ordinaryAnrs'] for r in reports) or not windows['imeShown']
+            or any(not x['effect'] for r in reports for x in r['actions'])
+            or any(x['ms'] is None for r in reports for x in r['observations'])
+            or not any(x['test']=='anr-dialog' for x in anr['observations'])):
         if args.report_reference:
             print('Reference has incomplete Android observations',file=sys.stderr)
         else:

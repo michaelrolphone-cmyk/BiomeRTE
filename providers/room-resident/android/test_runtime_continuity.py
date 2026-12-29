@@ -39,6 +39,47 @@ class RuntimeContinuity(unittest.TestCase):
         self.assertEqual(phone.receipt,dict(id="same",ok=True))
         self.assertEqual(phone.publish_play.call_count,2)
 
+    def test_blocked_native_touch_does_not_block_dialog_or_reissue(self):
+        phone=self.phone()
+        phone.capture_stream=Mock()
+        phone.capture_stream.take.return_value=("android/@window-4",720,1280,b"xml",b"jpeg")
+        target=dict(view="v",package="org.example.home",sensitive=False,width=720,height=1280,
+                    focusWindow=dict(windowId=1))
+        overlay=dict(target,package="android",view="d",focusWindow=dict(windowId=4,windowType=3))
+        cmd=dict(action="phone",id="a",target="tap",view="v",input=dict(x=852,y=772))
+        phone.publish_play=Mock(side_effect=[dict(command=cmd),dict(command=cmd),{}])
+        phone.post=Mock(return_value={})
+        started=threading.Event()
+        release=threading.Event()
+        def native(*args,**kw):
+            self.assertEqual(kw["stdin"],b"input tap 613 987\n")
+            started.set()
+            release.wait(5)
+            return b""
+        phone.adb=Mock(side_effect=native)
+        def verify(*args,**kw):kw["evidence"].update(status="verified")
+        with patch.object(bridge.handset,"observation",side_effect=[target,overlay,overlay]),patch.object(
+                bridge.handset,"verify_window",side_effect=verify):
+            try:
+                phone.poll()
+                self.assertTrue(started.wait(2))
+                self.assertEqual(phone.operation_lineage()["activeOperation"],"a")
+                phone.poll()
+                self.assertEqual(phone.publish_play.call_args.args[0]["view"],"d")
+                self.assertFalse(phone.issuing[1].done())
+                phone.post.assert_not_called()
+            finally:
+                release.set()
+            phone.issuing[1].result(timeout=2)
+            phone.poll()
+            phone.adb.assert_called_once()
+            phone.post.assert_called_once()
+            self.assertEqual(phone.receipt["touchPixels"],[[613,987]])
+            self.assertTrue(phone.receipt["ok"])
+            self.assertEqual(phone.receipt["interactionValidation"]["status"],"verified")
+            self.assertEqual(phone.last_observed_receipt,"a")
+            self.assertGreater(phone.capture_stream.take.call_args.args[0],0)
+
     def test_capture_runs_while_launcher_inventory_waits(self):
         phone=self.phone()
         phone.capture_stream=Mock()
