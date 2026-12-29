@@ -132,7 +132,7 @@ def choose(provider,snapshot,question,options,stages):
 
 def _variant(available,observation,operation):
     schema=interface.schema(available,observation);action=operation["action"];target=operation.get("target")
-    for variant in schema["properties"]["operation"]["oneOf"]:
+    for variant in interface.operation_variants(schema):
         props=variant["properties"]
         if action not in props["action"]["enum"]:continue
         if "target" in props and "enum" in props["target"] and target not in props["target"]["enum"]:continue
