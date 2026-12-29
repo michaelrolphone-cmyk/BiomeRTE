@@ -65,6 +65,8 @@ def observation_guidance(routing):
         "targetPackage is an exact measured app identity and destination, not current foreground; open can launch it directly. "
         "SenseNova cannot read private Room chat or thoughts; proceduralGuidance shares relevant practical knowledge, knowledgeRefs remain local. No private notes or credentials. "
         "state=active starts/resumes; paused/ended stop; change=revise keeps the undertaking, replace starts another. "
+        "workingPlan shows your stored plan; use intention.id or a new intention description and optional intention.plan to retain a larger outcome, meaningful milestones, prerequisites, assumptions and questions. "
+        "Choose a milestoneId and delegate a meaningful intermediate objective if useful, not individual taps. A yield without action invites checking an unmet prerequisite or changing approach. No automatic advance or mandatory plan. "
         "Yielded is not progress. Omit novaGoal while useful work continues; revise or leave it when you choose. "
         "Actual receipts establish effects, not predictions. Unresolved support means unknown geometry, not that an object is hovering. "
         "Room reply and historical lookup do not initiate physical work."

@@ -256,6 +256,10 @@ def schema(available,observation):
     import resident_working_memory
     import resident_turns
     cognitive=resident_working_memory.schema_fields()
+    # The same model-authored plan is valid in both mutually exclusive
+    # response envelopes. Define it once, without eliminating any field.
+    plan=cognitive["intention"]["properties"]["plan"]
+    cognitive["intention"]["properties"]["plan"]=ref("intentionPlan",plan)
     import resident_nova, resident_spatial
     cognitive.update(resident_spatial.schema_fields())
     cognitive['turnUpdates']=resident_turns.schema()

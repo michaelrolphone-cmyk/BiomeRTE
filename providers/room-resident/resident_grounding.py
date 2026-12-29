@@ -49,7 +49,7 @@ def _report(row):
     # Keep explicit null (unknown execution) distinct from false (did not run).
     result = _pick(row, 'goalId', 'goalRevision', 'operation', 'at', 'action', 'target', 'status', 'executed',
                    'confidence', 'effect', 'observationSource', 'observation', 'goalOutcome', 'ordinal',
-                   'fieldResult', 'receiptAt', 'observedAt')
+                   'fieldResult', 'receiptAt', 'observedAt', 'intentionId', 'milestoneId', 'planVersion', 'objective')
     if result.get('observationSource') == 'model selection report':
         result.pop('observation', None)
     physical = _pick(row.get('physical') or {}, 'movement', 'contact', 'gripState', 'evidence')
@@ -708,7 +708,7 @@ def compact_active(data):
     # not the other way around. The current goal/review identity is unchanged.
     order=('decisionEvidence','retainedRoomInput','incomingMessages','ownerRequests','roomTurns',
            'roomCorrespondence','android','roomScreenEvidence','androidImageEvidence',
-           'ongoingAction','physicalWork','novaGoal','available','sensorimotorRouting','capabilityEffects',
+           'ongoingAction','physicalWork','workingPlan','novaGoal','available','sensorimotorRouting','capabilityEffects',
            'actionFeedback','activityContinuity','workingMemory','learnedSkills','proceduralMemory')
     front={key:data.pop(key) for key in order if key in data}
     return {**front,**data}

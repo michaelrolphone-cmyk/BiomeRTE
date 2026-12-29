@@ -101,7 +101,8 @@ def _prior_result(row):
     """A past selection report must retain its source when the goal changes."""
     result = {k:deepcopy(row[k]) for k in
               ("operation", "goalId", "goalRevision", "action", "target", "at", "status", "effect",
-               "confidence", "executed", "goalOutcome", "observationSource", "deviceEvidence")
+               "confidence", "executed", "goalOutcome", "observationSource", "deviceEvidence",
+               "intentionId", "milestoneId", "planVersion", "objective")
               if k in row}
     # Keep the original assertion in the journal, not as a fresh observation.
     if "observation" in row and row.get("observationSource") != "model selection report":
@@ -257,6 +258,14 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     if not same:
         return "A newer physical goal is in effect. This proposal was superseded."
     goal = update.get("goal", g.get("goal"))
+    # An explicit selection of a known milestone in an explicitly chosen
+    # intention can provide its exact authored larger outcome. No guessed
+    # owner task, hidden auto-advance or action when selection is omitted.
+    if "goal" not in update and intention and intention!=g.get("intentionId") and isinstance(update.get("milestoneId"),str):
+        import resident_plan
+        record=world.s.get("residentMind",{}).get("workingMemory",{}).get("intentions",{}).get(intention) or {}
+        if resident_plan.resolve(record,update["milestoneId"].strip()) and record.get("description"):
+            goal=record["description"]
     if not isinstance(goal, str) or not goal.strip():
         return "No physical goal supplied. Existing state unchanged."
     goal = goal.strip()
@@ -288,18 +297,34 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     new.update(goal=goal, state=state)
     if changed and g and not replacing:
         new["priorWork"] = {k:g[k] for k in ("id", "revision", "goal", "state", "objective") if k in g}
+    # Exact explicitly linked message IDs, not a guessed current purpose.
+    linked_sources=None
+    source_quote=None
+    if isinstance(update.get("sourceMessageIds"),list):
+        from resident_working_memory import source_events
+        sources=source_events(observation)
+        linked_sources=[mid for mid in dict.fromkeys(i for i in update["sourceMessageIds"] if type(i) is int)
+                        if mid in sources or mid in g.get("sourceMessageIds",[])]
+        if linked_sources:
+            quotes=[]
+            for mid in linked_sources:
+                row=world.db.execute("SELECT sender,body FROM messages WHERE id=?",(mid,)).fetchone()
+                if row and row[0] in ("owner","coach"):quotes.append(row[1])
+            if len(quotes)==len(linked_sources):source_quote="\n".join(quotes)
     if replacing:
         mind = world.s.get("residentMind", {})
         linked = mind.get("workingMemory", {}).get("intentions", {}).get(intention) or {}
         if intention:
             new["intentionId"] = intention
-        if intention and intention == g.get("intentionId") and g.get("originalIntent"):
+        if intention and intention == g.get("intentionId") and g.get("originalIntent") not in (None,"","delegate","think"):
             new.update({k:g[k] for k in ("originalIntent", "intentSource", "sourceMessageIds") if k in g})
         elif linked.get("description"):
             new.update(originalIntent=linked["description"], intentSource="resident intention",
                        sourceMessageIds=linked.get("sources", []))
-        elif isinstance(intent, str) and intent.strip():
+        elif isinstance(intent, str) and intent.strip() and intent.strip() not in ("delegate","think"):
             new.update(originalIntent=intent.strip(), intentSource="resident decision")
+        elif source_quote:
+            new.update(originalIntent=source_quote,intentSource="explicit source message quotation")
         else:
             new.update(originalIntent=goal, intentSource="initial delegation")
         if g:
@@ -326,14 +351,33 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new["guidance"] = advice
         else:
             new.pop("guidance", None)
-    if isinstance(update.get("sourceMessageIds"),list):
-        from resident_working_memory import source_events
-        sources=source_events(observation)
-        linked=[mid for mid in dict.fromkeys(i for i in update["sourceMessageIds"] if type(i) is int)
-                if mid in sources or mid in g.get("sourceMessageIds",[])]
-        if linked or not update["sourceMessageIds"]:new["sourceMessageIds"]=linked
+    if linked_sources is not None and (linked_sources or not update["sourceMessageIds"]):
+        new["sourceMessageIds"]=linked_sources
+        if source_quote and new.get("originalIntent") in (None,"delegate","think"):
+            new.update(originalIntent=source_quote,intentSource="explicit source message quotation")
     delegation.update(new,update,world)
+    if isinstance(update.get("milestoneId"),str):
+        import resident_plan
+        requested=update["milestoneId"].strip()
+        for key in ("milestoneId","planVersion","unresolvedMilestoneId"):new.pop(key,None)
+        if requested:
+            records=world.s.get("residentMind",{}).get("workingMemory",{}).get("intentions",{})
+            # Explicitly attach a newly chosen plan to an unbound existing
+            # delegation for future selections only; old receipts remain unbound.
+            if not new.get("intentionId") and intention and resident_plan.resolve(records.get(intention),requested):
+                new["intentionId"]=intention
+                linked=records[intention]
+                if new.get("originalIntent") in (None,"delegate","think"):
+                    new.update(originalIntent=linked["description"],intentSource="resident intention")
+            record=records.get(new.get("intentionId")) or {}
+            resolved=resident_plan.resolve(record,requested)
+            if resolved:
+                item,version=resolved
+                new.update(milestoneId=requested,planVersion=version)
+                if "objective" not in update:new["objective"]=item["outcome"]
+            else:new["unresolvedMilestoneId"]=requested
     objective_changed=new.get("objective")!=g.get("objective")
+    milestone_changed=new.get("milestoneId")!=g.get("milestoneId")
     if objective_changed and g and not replacing and not changed:
         new["priorWork"]={k:g[k] for k in ("id","revision","goal","state","objective") if k in g}
         new["priorWork"]["meaning"]="Earlier intended objective, not an observed result."
@@ -349,7 +393,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     else:
         new.pop("reason", None)
     # Advice affects the next perception, without invalidating a selection.
-    redirects = replacing or changed or objective_changed or state != g.get("state")
+    redirects = replacing or changed or objective_changed or milestone_changed or state != g.get("state")
     new.update(revision=g.get("revision", 0)+int(redirects),
                editVersion=g.get("editVersion", 0)+1, thoughtId=ticket, updated=now)
     if not redirects:
@@ -400,7 +444,7 @@ def started(world, activity, origin, now):
     row = dict(operation=op, action=activity["action"], target=activity.get("target"),
                parameters=parameters, at=now, status="started, awaiting receipt")
     _set_pending(g, _pending(g)+[row])
-    memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"])
+    memory.link_operation(world.s["residentMind"], origin.get("intentionId"), op, origin["thoughtId"], activity["action"],origin=origin)
     history.put(world.db, dict(kind="decision and dispatch result", source="resident SenseNova",
                 at=now, operation=op, action=activity["action"], target=activity.get("target"),
                 intent=g["goal"], parameters=parameters, outcome="started", expectedEffect=g.get("expectedEffect"), interactionValidation=activity.get("interactionValidation"), **origin))
@@ -452,7 +496,8 @@ def completed(world, activity, event):
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
-                                 "goalOutcome", "parameters","interactionValidation", "fieldResult","objective") if k in event}
+                                 "goalOutcome", "parameters","interactionValidation", "fieldResult","objective",
+                                  "intentionId","milestoneId","planVersion") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if row.get("fieldResult"):
         row["effect"] = "field " + row["fieldResult"]["status"]
@@ -478,6 +523,8 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
     row = dict(at=now, goalId=origin["goalId"], goalRevision=origin["goalRevision"],
                observation=status, observationSource=reason_source, status=outcome,
                executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
+    for key in ("intentionId","milestoneId","planVersion"):
+        if key in origin:row[key]=origin[key]
     if origin.get("objective"):
         row["objective"]=origin["objective"]
         if outcome=="objective-reported-complete":row["objectiveOutcome"]="model-reported; unverified"
@@ -495,7 +542,13 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
         compact["interactionValidation"] = summary(compact["interactionValidation"])
     resident_progress.record_selection(world.s["residentMind"], compact)
     row["ordinal"]=_record(g, row)
-    history.put(world.db, dict(row, kind="physical selection", source="resident SenseNova", **origin))
+    event=dict(row, kind="physical selection", source="resident SenseNova", **origin)
+    if origin.get("intentionId") and origin.get("milestoneId"):
+        # Declined selection is an actual report, never execution or success.
+        import resident_working_memory
+        event["eventId"]="nova-report:"+str(g["id"])+":"+str(row["ordinal"])
+        resident_working_memory.record_outcome(world.s["residentMind"],event)
+    history.put(world.db,event)
     world.persist()
 
 
@@ -756,6 +809,8 @@ def step(service, provider=None):
                       editVersion=g.get("editVersion", 0))
         if g.get("intentionId"):
             origin["intentionId"] = g["intentionId"]
+        for key in ("milestoneId","planVersion"):
+            if key in g:origin[key]=g[key]
         if g.get("objective"):
             origin["objective"]=g["objective"]
     def refresh_android():
@@ -889,8 +944,9 @@ def _run(service):
                 if (g.get("state") == "active" and not service.stop.is_set() and not w.s["paused"] and not resident_sleep.asleep(w)
                         and at_start == (g["id"], g["revision"], service.epoch)
                         and previous_fault != (at_start, status)):
-                    _notice(w, g, dict(goalId=g["id"], goalRevision=g["revision"],
-                            thoughtId=g["thoughtId"]), status, time.time(), outcome="selection-unavailable")
+                    origin=dict(goalId=g["id"],goalRevision=g["revision"],thoughtId=g["thoughtId"],
+                                **{k:g[k] for k in ("intentionId","milestoneId","planVersion","objective") if k in g})
+                    _notice(w, g, origin, status, time.time(), outcome="selection-unavailable")
                     previous_fault = (at_start, status)
             delay = min(30., max(1., delay*2))
         service.brain["physicalWorker"] = status

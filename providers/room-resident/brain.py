@@ -2073,7 +2073,7 @@ def resident_context(observation):
           'previousError','experienceReview','learnedSkills','learningPass','criticalAssessment','criticalEvidence','activityContinuity','ongoingAction',*APPEARANCE}
     import resident_continuity
     o['continuity']=resident_continuity.view(mind)
-    keep.update(('roomScreenEvidence','continuity','spatialAttention','novaGoal','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting',
+    keep.update(('roomScreenEvidence','continuity','spatialAttention','novaGoal','workingPlan','bodySense','jointOffsets','nativeBodyPosture','nativeMotionModels','nativeMotionEvidence','proceduralMemory','sensorimotorRouting',
                  'physicalWork','eyeMaterialFreshness','androidImageEvidence'))
     if o.get('residentMind'):
         mind=o['residentMind']
@@ -2128,6 +2128,8 @@ def resident_learning_context(world,context,topic,depth):
         capacity=context.get('resourceBudget',{}).get('capacity') or 32768
         context['novaGoal']=resident_nova.view(mind,time.time(),context.get('_novaStatus'),context.get('androidOperation'))
         goal=context['novaGoal']
+        import resident_plan
+        context['workingPlan']=resident_plan.view(mind,goal)
         import resident_grounding
         room_screen=resident_grounding.room_screen_evidence(world.db,context.get('android'))
         if room_screen:context['roomScreenEvidence']=room_screen
