@@ -54,7 +54,10 @@ class CurrentHandsetVision(unittest.TestCase):
                 self.assertTrue(wire['androidImageEvidence']['attached'])
                 self.assertIn('not proof',wire['androidImageEvidence']['meaning'])
                 self.assertEqual(wire['decisionEvidence']['android']['package'],pkg)
-                self.assertTrue(out['messages'][-1]['content'].startswith('Room message #8'))
+                # The earlier request was followed by a resident message.
+                self.assertIs(out['messages'][-1], user[0])
+                self.assertTrue(out['messages'][-2]['content'].startswith('Room message #8'))
+                self.assertIn('messages', parts[-2]['text'])
                 self.assertEqual(sum(isinstance(m['content'],str) and m['content'].startswith('Room message #8') for m in out['messages']),1)
 
     def test_stale_protected_disconnected_or_different_frame_is_not_admitted(self):

@@ -29,7 +29,8 @@ def _room(context):
         if ids and 'latest' + suffix not in room:
             room['latestVisible' + suffix] = max(ids)
     if senders:
-        room['optionalReplyIds'] = sorted(i for i, sender in senders.items() if sender in ('owner', 'coach'))
+        from resident_working_memory import source_events
+        room['optionalReplyIds'] = sorted(senders.keys() & source_events(context).keys())
     receipt = context.get('lastRoomOutcome') or next((
         row['conversationReceipt'] for row in reversed(context.get('actionFeedback') or [])
         if isinstance(row, dict) and row.get('conversationReceipt')), None)
@@ -41,13 +42,16 @@ def _room(context):
 def _report(row):
     # Keep explicit null (unknown execution) distinct from false (did not run).
     result = _pick(row, 'goalId', 'goalRevision', 'operation', 'at', 'action', 'target', 'status', 'executed',
-                   'confidence', 'effect', 'observationSource', 'observation', 'goalOutcome')
+                   'confidence', 'effect', 'observationSource', 'observation', 'goalOutcome', 'ordinal',
+                   'fieldResult', 'receiptAt', 'observedAt')
+    if result.get('observationSource') == 'model selection report':
+        result.pop('observation', None)
     physical = _pick(row.get('physical') or {}, 'movement', 'contact', 'gripState', 'evidence')
     if physical and row.get('action') != 'phone':
         result['physical'] = physical
     device = row.get('deviceEvidence') or {}
     if device:
-        result['deviceEvidence'] = _pick(device, 'status', 'after', 'changed', 'observation', 'observedAt', 'confidence')
+        result['deviceEvidence'] = deepcopy(device)
     return result
 
 
@@ -91,9 +95,9 @@ def _delegation(goal):
     return result
 
 
-def _current_device(ui):
+def current_device(ui):
     return not (ui.get('stale') or ui.get('blocked') or ui.get('sensitive') or ui.get('online') is False
-                or ui.get('captureState') in ('retained', 'stale', 'unavailable', 'protected', 'failed'))
+                or ui.get('captureState') in ('retained', 'stale', 'unavailable', 'protected', 'failed', 'transition', 'locked'))
 
 
 def summary(context):
@@ -113,7 +117,7 @@ def summary(context):
     if ui or device:
         phone = _pick(ui, 'package', 'observedAt', 'observationAgeSeconds', 'online', 'sensitive', 'blocked',
                       'capturedAt', 'frameSequence', 'captureState', 'stale')
-        if not _current_device(ui):
+        if not current_device(ui):
             # A retained frame identity cannot establish the current foreground.
             if 'package' in phone:
                 phone['lastReportedPackage'] = phone.pop('package')
@@ -123,13 +127,21 @@ def summary(context):
                 phone['focusWindow'] = ui['focusWindow']
             if 'nodes' in ui:
                 phone['visibleControlCount'] = len(ui['nodes'] or [])
-                if not ui['nodes']:
-                    phone['controlEvidence'] = 'No accessible current controls supplied; screen content cannot be inferred from a prior task or thought.'
-        phone['basis'] = 'Current native device evidence. Installed apps and historical foreground transitions do not establish which app is open now.'
+            phone['basis'] = ('Foreground and supplied controls describe this display. A message about a control '
+                              'is speech, not the control. Inventory lists installations only.')
+            if 'androidImageEvidence' in context:
+                phone['imageAttached'] = (context.get('androidImageEvidence') or {}).get('attached') is True
+            if (not phone.get('imageAttached') and not ui.get('nodes')
+                    and not (context.get('fieldRequest') or {}).get('context')):
+                phone['controlEvidence'] = 'No current control details supplied. Appearance and coordinates are unknown.'
+            if context.get('displayedWording'):
+                phone['textOverlapReference'] = 'displayedWording'
         if device.get('activeInput'):
             phone['activeInput'] = _pick(device['activeInput'], 'operation', 'target', 'status')
         if device.get('lastReceipt'):
-            phone['lastInputReceipt'] = _pick(device['lastReceipt'], 'operation', 'target', 'status', 'changed')
+            phone['lastInputReceipt'] = _pick(device['lastReceipt'], 'operation', 'target', 'status', 'changed',
+                                              'receiptAt', 'observedAt')
+            phone['lastInputReceipt']['reference'] = 'androidOperation.lastReceipt'
         result['android'] = phone
     physical = context.get('physicalWork') or {}
     if physical.get('pending') or physical.get('phase') or physical.get('actionInProgress'):
@@ -144,15 +156,16 @@ def summary(context):
     if actions:
         channels['operation.action'] = actions
     if (context.get('sensorimotorRouting') or {}).get('mode') == 'sensenova':
-        channels['novaGoal.goal'] = ('Separate field beside operation. Assign a physical or Android outcome '
-                                     'to SenseNova. Omit novaGoal to leave its work unchanged.')
+        channels['novaGoal.goal'] = ('Delegate the whole desired outcome and relevant constraints alongside operation. '
+                                     'SenseNova chooses the method. Omit novaGoal while useful work continues. '
+                                     'Revise it when the goal or evidence warrants a change.')
     if channels:
         result['channels'] = channels
     if result:
-        result['basis'] = ('Current world/device observations and actual operation receipts establish measured facts. '
-                           'A desired goal describes a future outcome. Historical observations establish only what was observed then. '
-                           'Private Room delivery proves speech, not the assertion in that speech. '
-                           'If current evidence disagrees with a past thought or expectation, prefer current evidence and revise the approach.')
+        result['basis'] = ('Reason from what each source can establish. A statement repeated in history, memory or a '
+                           'screenshot is still one claim. Prefer current measurements for present state. An operation '
+                           'can succeed without achieving its goal. Recognize a supported result, revise a mistaken '
+                           'premise, or leave the unknown open. Choose what would advance the purpose.')
     return result
 
 
@@ -231,6 +244,62 @@ def _separate_foreign_operations(context, goal):
         context['crossDelegationHistory'] = history
 
 
+def _authored_report(row):
+    """Keep the actual selection state, separate a model's explanation from sensors."""
+    if row.get('observationSource') == 'model selection report' and 'observation' in row:
+        row['modelReport'] = row.pop('observation')
+
+
+def _historical_record(row):
+    _hypothesis_fields(row)
+    _authored_report(row)
+    # The same thought can be copied into the action ring, critical review,
+    # spatial neighbours and a deep page. None is an independent observer.
+    if row.get('kind') == 'critical assessment' or row.get('confidence') == 'resident interpretation':
+        row.pop('observation', None)
+        row['confidence'] = 'resident interpretation'
+        if type(row.get('id')) is int:
+            row['contextLookupId'] = 'experience:' + str(row['id'])
+    if row.get('kind') == 'resident physical goal':
+        for field in ('reason', 'guidance'):
+            row.pop(field, None)
+    if row.get('kind') == 'retained episode' and type(row.get('noteId')) is int:
+        row['contextLookupId'] = 'memory:' + str(row['noteId'])
+        row['confidence'] = 'historical note, not a new observation'
+
+
+def _recollections(context, goal):
+    # Operate on typed fields only. Never scan prose for tasks, beliefs or
+    # forbidden words. A deliberate lookup returns the original, including
+    # the exact wording needed to understand or correct an earlier mistake.
+    for row in context.get('actionFeedback') or []:
+        if isinstance(row, dict):
+            _historical_record(row)
+    review = context.get('experienceReview') or {}
+    for collection in (context.get('memories'), review.get('episodes')):
+        for note in collection or []:
+            if not isinstance(note, dict):
+                continue
+            if note.get('source') == 'resident reflection' and type(note.get('id')) is int:
+                note.pop('note', None)
+                note.update(contextLookupId='memory:' + str(note['id']), contentOmitted=True)
+    for row in [goal.get('latest'), goal.get('lastOperation'), goal.get('lastRejectedChoice'),
+                (goal.get('priorWork') or {}).get('latest'), *((goal.get('review') or {}).get('results') or [])]:
+        if isinstance(row, dict):
+            _authored_report(row)
+    # Older readings of a message stay available by reference. Keep current
+    # understanding, source links, open questions and dispositions visible.
+    requests = context.get('ownerRequests') or {}
+    messages = set((requests.get('current') or {}).get('ids') or [])
+    interpretations = requests.get('interpretations') or []
+    if not interpretations and not messages and not requests.get('other'):
+        requests.pop('interpretationKinds', None)
+    if interpretations:
+        requests['interpretations'] = [r for r in interpretations if r.get('messageId') in messages]
+        if len(requests['interpretations']) != len(interpretations):
+            context.setdefault('detailLookup', {})['ownerRequests'] = 'detail:ownerRequests:0'
+
+
 def _history(context):
     # Predictions are intentionally not an ordinary waking input. Previously
     # moving them into a top-level dictionary made them more salient than the
@@ -243,6 +312,7 @@ def _history(context):
     goal = deepcopy(context.get('novaGoal') or {})
     if 'novaGoal' in context:
         context['novaGoal'] = goal
+    _recollections(context, goal)
     _hypothesis_fields(goal)
     prior = goal.get('priorWork') or {}
     _hypothesis_fields(prior)
@@ -263,7 +333,7 @@ def _history(context):
     for row in _events(context):
         if not isinstance(row, dict):
             continue
-        _hypothesis_fields(row)
+        _historical_record(row)
         if type(row.get('id')) is not int or not row.get('kind'):
             continue
         key = (row['id'], row['kind'])
@@ -327,7 +397,7 @@ def _history(context):
         wm['meaning'] = ('Selected intentions and reminders describe what you may wish to do, not facts. '
                          'Historical intention descriptions are available by exact reference.')
     ui = context.get('android') or {}
-    if ui and not _current_device(ui):
+    if ui and not current_device(ui):
         if 'package' in ui:
             ui['lastReportedPackage'] = ui.pop('package')
         if ui.get('nodes'):
@@ -373,22 +443,82 @@ def correspondence(turns, projection):
         if ident < latest_human:
             speech.append({'messageId': ident, 'author': 'resident', 'quotedPastSpeech': match[2],
                            'meaning':'What was said, not proof it happened.'})
+    ui = projection.get('android') or {}
+    if current_device(ui) and ui.get('nodes'):
+        # Link exact textual overlaps without inferring the application,
+        # source, authorship or clickability of a node from its wording.
+        by_text = {}
+        for turn in turns:
+            header, _, body = turn['content'].partition('\n')
+            if header.startswith('Room message #') and body.strip():
+                mid = header.split('#', 1)[1].split(' ', 1)[0]
+                if mid.isdecimal() and int(mid) in message_ids:
+                    by_text.setdefault(body.strip(), []).append(int(mid))
+        overlaps = []
+        for index, node in enumerate(ui['nodes']):
+            label = node.get('label') if isinstance(node, dict) else None
+            if isinstance(label, str) and label.strip() in by_text:
+                overlaps.append(dict(nodeIndex=index, messageIds=by_text[label.strip()]))
+        if overlaps:
+            projection['displayedWording'] = dict(matches=overlaps, meaning=(
+                'Exact text overlaps with Room speech. Indices start at zero in android.nodes. '
+                'A match does not confirm the claim, the speaker on this screen or a control function.'))
     if speech:
-        projection['reportedRoomSpeech'] = speech
+        # Give a follow-up its conversational antecedent once. Older self
+        # messages already carry exact message lookup IDs and delivery links.
+        # Include explicitly referenced messages as well as the nearest reply.
+        linked = {mid for msg in message_ids.values() if msg.get('from') in ('owner', 'coach')
+                  for mid in msg.get('replyToMessageIds') or []}
+        projection['reportedRoomSpeech'] = [r for r in speech if r is speech[-1] or r['messageId'] in linked]
     # Only real human turns become native input. All metadata remain exact.
     return humans, projection
 
 
 def decision_turns(turns, projection, observation):
-    """Place the latest actual human message next to the measured observation.
+    """An answered historical message must not become the template's latest query."""
+    from resident_context_data import decision_turns as order
+    return order(turns, projection, observation)
 
-    Perception/read/reply status remains explicit in Room metadata; a previously
-    perceived or answered turn does not become a new request.
+
+def labelled_parts(content):
+    """The native template concatenates adjacent text and image parts directly."""
+    result = []
+    for part in content:
+        if part.get('type') == 'text' and part.get('text') == 'Android screen':
+            result.append(dict(part, text='\nAndroid screen, current display. Distinguish visible controls from '
+                               'messages, quoted descriptions and draft text.\n'))
+        else:
+            result.append(part)
+    return result
+
+
+def index_receipts(data):
+    """Keep one exact copy of repeated device evidence in the final summary.
+
+    The same dispatch can have several different observations over time.
+    Both identity and the complete, typed value must agree. In particular
+    a second observation on the same operation is never discarded.
     """
-    if turns:
-        last = turns[-1]
-        return [*turns[:-1], observation, last]
-    return [observation]
+    data = dict(data)
+    if 'novaGoal' in data:
+        data['novaGoal'] = deepcopy(data['novaGoal'])
+    goal = data.get('novaGoal') or {}
+    reports = (data.get('decisionEvidence') or {}).get('delegation') or {}
+    rows = [goal.get('latest'), goal.get('lastOperation'),
+            *((goal.get('review') or {}).get('results') or [])]
+    for name in ('latestReport', 'lastOperation'):
+        report = reports.get(name) or {}
+        device = report.get('deviceEvidence')
+        if not device or not report.get('operation'):
+            continue
+        for row in rows:
+            if not row or not row.get('deviceEvidence'):
+                continue
+            fields = ('goalId', 'goalRevision', 'operation', 'at', 'ordinal', 'deviceEvidence')
+            if json.dumps(_pick(row, *fields), sort_keys=True) == json.dumps(_pick(report, *fields), sort_keys=True):
+                del row['deviceEvidence']
+                row['deviceEvidenceReference'] = 'decisionEvidence.delegation.' + name + '.deviceEvidence'
+    return data
 
 
 def project(context, *, summary_only=False, position='last'):

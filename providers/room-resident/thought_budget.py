@@ -20,7 +20,12 @@ try{
  const m=(await c.llm.listLoaded()).find(x=>x.identifier===input.model);
  if(!m)throw Error('The requested inference instance is not loaded');
  const template=input.generated ?? await m.applyPromptTemplate(sdk.Chat.from(input.messages));
- console.log(JSON.stringify({context:await m.getContextLength(),textTokens:await m.countTokens(template)}));
+ if(input.audit){
+   const tokens=Array.from(await m.tokenize(template));
+   console.log(JSON.stringify({context:await m.getContextLength(),tokens}));
+ }else{
+   console.log(JSON.stringify({context:await m.getContextLength(),textTokens:await m.countTokens(template)}));
+ }
 }finally{await c[Symbol.asyncDispose]();}
 '''
 

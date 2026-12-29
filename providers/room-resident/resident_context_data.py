@@ -42,6 +42,8 @@ def room_turns(db,read_through):
 
 def correspondence(o):
     """Each actual message appears once; references retain real IDs."""
+    from resident_working_memory import source_events
+    sources=source_events(o)
     seen=set()
     # New incoming messages precede history, then older unclassified sources.
     for k in ('incomingMessages','conversation','inputEvents','ownerInputHistory','roomTurnMessages'):
@@ -51,9 +53,15 @@ def correspondence(o):
         for row in source:
             if not isinstance(row,dict):continue
             ident=row.get('id')
+            if row.get('channel', 'room') != 'room':
+                rows.append(row.copy())
+                continue
             if ident in seen:continue
             if ident is not None:seen.add(ident)
-            rows.append(room_message(row,'owner' if k=='ownerInputHistory' else 'unknown'))
+            item=room_message(row,'owner' if k=='ownerInputHistory' else 'unknown')
+            if item['from'] in ('owner','coach') and ident not in sources:
+                item.update({'from':'unknown','author':'unknown','attribution':'ambiguous'})
+            rows.append(item)
         o[k]=rows
         if not rows and k in ('inputEvents','ownerInputHistory','roomTurnMessages'):o.pop(k,None)
     o['roomCorrespondence']=ROOM_CHANNEL.copy()
@@ -122,23 +130,32 @@ def request_projection(view,depth):
     return r
 
 def action_evidence(mind):
-    """Compact repeated factual observations without losing frequency or target."""
-    grouped=OrderedDict()
-    from resident_action_evidence import historical_event
+    """Group identical feedback, never combine payloads from separate operations."""
     import json
-    for row in mind.get('observations',[]):
-        row=historical_event(row)
-        effect=row.get('physicalEffect') or {}
-        key=tuple(row.get(k) for k in ('kind','action','target','observation','confidence'))+(effect.get('status'),json.dumps(effect.get('changes',{}),sort_keys=True), (row.get('mediaReceipt') or {}).get('sourceCaptureId'),(row.get('conversationReceipt') or {}).get('id'),(row.get('contextReceipt') or {}).get('reference'))
-        record=grouped.pop(key,None)
-        if record is None:
-            record={k:row[k] for k in ('kind','action','target','observation','confidence','operation','thoughtId','parameters') if k in row}
-            record['count']=0
-        record['count']+=1
-        if 'at' in row:record['lastAt']=row['at']
-        for k in ('operation','thoughtId','parameters','physicalEffect','mediaReceipt','conversationReceipt','contextReceipt'):
-            if k in row:record[k]=row[k]
-        grouped[key]=record
+    from resident_action_evidence import historical_event
+    from resident_working_memory import outcome_evidence
+    grouped = OrderedDict()
+    for raw in mind.get('observations', []):
+        row = historical_event(raw)
+        # Share the whitelist with intention history. No raw screen, editor
+        # contents or personal message bodies are introduced by this join.
+        record = outcome_evidence(row)
+        for field in ('parameters', 'mediaReceipt', 'conversationReceipt', 'contextReceipt'):
+            if field in row:
+                record[field] = row[field]
+        at = record.pop('at', None)
+        # Anonymous repeated feedback can be summarized with its most
+        # recent thought. Preserve identity and clock for real receipts.
+        timed = bool(record.get('operation') or record.get('eventId') or record.get('receiptAt') is not None)
+        key = {k:v for k,v in record.items() if timed or k != 'thoughtId'}
+        if timed:
+            key['at'] = at
+        signature = json.dumps(key, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        previous = grouped.pop(signature, None)
+        record['count'] = 1 + (previous['count'] if previous else 0)
+        if at is not None:
+            record['lastAt'] = at
+        grouped[signature] = record
     return list(grouped.values())
 
 def attempted_parameters(decision):

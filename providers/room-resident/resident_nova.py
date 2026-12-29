@@ -94,6 +94,18 @@ def _uncertain(row):
                          ("executed" in row and row["executed"] is None)))
 
 
+def _prior_result(row):
+    """A past selection report must retain its source when the goal changes."""
+    result = {k:deepcopy(row[k]) for k in
+              ("operation", "goalId", "goalRevision", "action", "target", "at", "status", "effect",
+               "confidence", "executed", "goalOutcome", "observationSource", "deviceEvidence")
+              if k in row}
+    # Keep the original assertion in the journal, not as a fresh observation.
+    if "observation" in row and row.get("observationSource") != "model selection report":
+        result["observation"] = row["observation"]
+    return result
+
+
 def view(mind, now, availability=None, device=None):
     g = mind.get("novaGoal") or {}
     result = dict(revision=g.get("revision", 0), worker=availability or "no worker observed",
@@ -133,7 +145,13 @@ def view(mind, now, availability=None, device=None):
                 result["lastOperation"] = previous
     # Summarize the evidential limit even when the full row moves to
     # a review or a later model assertion is the most recent event.
-    last = next((r for r in reversed(rows) if r.get("operation") or r.get("action")), None)
+    # A declined choice with an action name is still not a dispatch. Keep
+    # the preceding receipt and its uncertainty visible even after a yield.
+    last = next((r for r in reversed(rows) if r.get("operation")), None)
+    if not last and g.get("id") and (evidence.get("last") or {}).get("goalId") == g["id"]:
+        last = evidence["last"]
+    if not last:
+        last = next((r for r in reversed(rows) if r.get("action")), None)
     if last:
         if last.get("operation"):
             result["operationLookup"] = "operation:" + str(last["operation"])
@@ -225,8 +243,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             previous = _results(mind, observation.get("androidOperation"))
             prior = dict(id=g["id"], goal=g["goal"], state=g["state"])
             if previous:
-                prior["latest"] = {k:previous[-1][k] for k in
-                        ("operation", "action", "target", "at", "status", "effect", "observation") if k in previous[-1]}
+                prior["latest"] = _prior_result(previous[-1])
             new["priorWork"] = prior
     if changed:
         for key in ("guidance", "fieldPurpose", "audience", "expectedEffect"):
@@ -375,12 +392,12 @@ def completed(world, activity, event):
     if g["id"] == origin["goalId"]:
         _record(g, row)
     elif (g.get("priorWork") or {}).get("id") == origin["goalId"]:
-        g["priorWork"]["latest"] = {k:compact[k] for k in
-                ("operation", "action", "target", "at", "status", "effect") if k in compact}
+        g["priorWork"]["latest"] = _prior_result(compact)
 
 
 def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started", reason_source="selection/admission result"):
-    row = dict(at=now, goalRevision=origin["goalRevision"], observation=status, observationSource=reason_source, status=outcome,
+    row = dict(at=now, goalId=origin["goalId"], goalRevision=origin["goalRevision"],
+               observation=status, observationSource=reason_source, status=outcome,
                executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
     if operation:
         row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
@@ -390,7 +407,7 @@ def _notice(world, g, origin, status, now, operation=None, placement=None, *, ou
         if operation.get("interactionValidation"):row["interactionValidation"]=operation["interactionValidation"]
     if placement:
         row["placementFeedback"] = placement
-    compact = dict(row, goalId=origin["goalId"])
+    compact = dict(row)
     if compact.get("interactionValidation"):
         from android.interaction_proof import summary
         compact["interactionValidation"] = summary(compact["interactionValidation"])
@@ -472,10 +489,13 @@ class _ObservedProvider:
         for name, question in payload.get("questions", {}).items():
             if question.get("type") == "choice" and not name.startswith("focus_"):
                 question["instructions"] += (
-                    " Choose your own method toward the whole outcome. Guidance is context. "
-                    "Compare earlier effects with the current scene. If the same approach has not advanced "
-                    "the outcome, consider a different approach or yield when uncertain. "
-                    "A successful input or incidental change alone cannot show completion.")
+                    " Choose your own method toward the whole outcome. A goal or guidance can assume something "
+                    "the current scene contradicts. Displayed conversation establishes what was said, not what "
+                    "happened or which controls exist. If a method stalls, consider an alternative or yield. An accepted input, "
+                    "incidental change or prior completion claim alone cannot show success.")
+            elif question.get("type") == "box" and (payload.get("state") or {}).get("android"):
+                question["instructions"] += (
+                    " Locate the visible control itself. A mention in conversation or guidance is not its position.")
         response = self.provider.predict(payload)
         transport = response.get("transportMetrics") or {}
         if transport.get("requestId"):
@@ -490,6 +510,7 @@ def _feedback(rows):
     steps = []
     for r in rows:
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
+                                 "goalRevision", "at", "observationSource", "goalOutcome",
                                  "confidence", "changes", "placementFeedback", "localization", "physical", "fabricContact") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
         if r.get("fieldResult"):
@@ -500,9 +521,74 @@ def _feedback(rows):
             item["finalContact"] = contact
         device = r.get("deviceEvidence") or {}
         if device:
-            item["device"] = {k:device[k] for k in ("status", "changed", "before", "after") if k in device}
+            item["device"] = {k:device[k] for k in ("receiptAt", "observedAt", "at", "status", "changed",
+                                                    "before", "after") if k in device}
         steps.append(item)
     return steps
+
+
+def _scope(goal, row):
+    # Never use equal revision numbers, similar goals or timing as identity.
+    if not row.get("goalId") or not goal.get("id"):
+        return "unattributed history"
+    if goal["id"] != row["goalId"]:
+        return "different delegation"
+    return "same delegation"
+
+
+def _episode(goal, results, evidence):
+    """Project just the delegated work and measured effects for the worker.
+
+    A report ordinal is local to this goal. Native IDs used to join evidence,
+    private notes and correspondence stay on the host.
+    """
+    summary = dict(priorSteps=goal["outcomes"], statusCounts=deepcopy(goal.get("statusCounts", {})),
+                   goalOutcome="Unverified. Steps count reports, including declined choices and model claims. "
+                               "Measure progress from actual effects. Missing confirmation alone is no reason to repeat input.")
+    episode = dict(goal=goal["goal"], revision=goal["revision"], steps=_feedback(results), summary=summary)
+    if goal.get("guidance"):
+        episode["guidance"] = goal["guidance"]
+    last = next((r for r in reversed(results) if r.get("operation")), None)
+    if "method" in evidence:
+        # The rolling result excerpt can end with nothing but rejected choices.
+        # A global fallback may also belong to a completely different goal.
+        episode["method"] = evidence["method"]
+        if not last:
+            last = evidence["last"]
+            episode["previousOperation"] = dict(_feedback([last])[0], scope=_scope(goal, last))
+    if _uncertain(last):
+        summary["lastDispatch"] = (
+            "Unconfirmed. The previous action may have taken effect. Look for evidence without duplicating it. "
+            "Resuming work is not evidence of failure.")
+    if "selectionMethod" in evidence:
+        rejected = evidence["lastRejectedChoice"]
+        # Preserve real admission feedback across revisions without recirculating
+        # model assertions as if they were a newly observed physical constraint.
+        scope = _scope(goal, rejected)
+        episode["selectionMethod"] = dict(evidence["selectionMethod"], latestScope=scope)
+        report = {k:deepcopy(rejected[k]) for k in
+                  ("action", "target", "status", "executed", "observationSource", "parameters", "physical",
+                   "placementFeedback", "at", "goalRevision", "goalOutcome") if k in rejected}
+        if rejected.get("observationSource") in ("native placement rejection", "native operation admission",
+                                                  "field admission") and "observation" in rejected:
+            report["observation"] = rejected["observation"]
+        episode["lastRejectedChoice"] = dict(report, scope=scope)
+    return episode
+
+
+def _link_input(snapshot, current, results):
+    """Bind the handset's independent last input only by the real operation ID."""
+    if not snapshot.get("lastInput"):
+        return
+    operation = (current or {}).get("operation")
+    row = next((r for r in results if operation and r.get("operation") == operation), None)
+    last = snapshot["lastInput"]
+    last.pop("scope", None)
+    last.pop("reportOrdinal", None)
+    if row and "ordinal" in row:
+        last["reportOrdinal"] = row["ordinal"]
+    else:
+        last["scope"] = "Device history. No link to the shown delegation reports."
 
 
 def step(service, provider=None):
@@ -555,13 +641,9 @@ def step(service, provider=None):
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
         results = _results(mind, device)
-        steps = _feedback(results)
         evidence = resident_progress.view(mind, device)
-        last_dispatch = next((r for r in reversed(results) if r.get("operation")), evidence.get("last"))
-        uncertain = _uncertain(last_dispatch)
-        episode = mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
-                priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
-                goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
+        episode = mixed["goalEpisode"] = _episode(g, results, evidence)
+        _link_input(mixed, w.device.action_evidence.current, results)
         work = (snap["telemetry"].get("physicalWork") if snap else
                 resident_motor_feedback.physical_status(w.physical_work(),
                     w.s.get("lastPhysicalOutcome"), pending=occupied, remote=True))
@@ -571,32 +653,11 @@ def step(service, provider=None):
             episode["summary"]["available"] = (
                 "The body is occupied. Only independent Android operations are available. "
                 "No input is appropriate if the next step depends on the pending result.")
-        if uncertain:
-            # Propagate evidence across a yield/resume even when the most
-            # recent selection has no operation. Never disclose private text.
-            episode["summary"]["lastDispatch"] = (
-                "Unconfirmed. The previous action may have taken effect. Look for evidence without duplicating it. "
-                "Resuming work is not evidence of failure.")
-        if g.get("guidance"):
-            episode["guidance"] = g["guidance"]
-        if "method" in evidence:
-            episode["method"] = evidence["method"]
-            if not any(row.get("operation") for row in g["recent"]):
-                episode["previousOperation"] = _feedback([evidence["last"]])[0]
-        if "selectionMethod" in evidence:
-            episode["selectionMethod"] = evidence["selectionMethod"]
-            rejected = evidence["lastRejectedChoice"]
-            # Keep the actual rejection reason, not a claim of motion or a
-            # private model rationale. Existing physical/placement data
-            # describes the precondition or measured obstacle.
-            episode["lastRejectedChoice"] = {k:deepcopy(rejected[k]) for k in
-                ("action","target","status","executed","observation","observationSource","parameters","physical","placementFeedback","at")
-                if k in rejected}
         chart = {}
         if snap:
             snap["residentGoal"] = True
             snap["telemetry"].setdefault("body", {})["currentHolds"] = resident_motor_feedback.current_holds(w.s)
-            snap["telemetry"]["previousPhysicalEffects"] = steps
+            snap["telemetry"]["previousPhysicalEffects"] = episode["steps"]
             snap["telemetry"]["delegation"] = {k:v for k,v in episode.items() if k not in ("steps", "goal","physicalWork")}
             snap["telemetry"]["supportEvidenceMeaning"] = (
                 "Object support names are geometric classifications, not force or contact receipts. "
@@ -614,6 +675,7 @@ def step(service, provider=None):
         with w.lock,w.db:
             if not _current(service,stamp):raise Superseded()
             hybrid.refresh_android(service,mixed,time.time())
+            _link_input(mixed, w.device.action_evidence.current, results)
     mixed["_refreshAndroid"]=refresh_android
     observed_provider = _ObservedProvider(service, stamp, provider)
     advisor = resident_atlas.wrap(observed_provider, chart, goal=goal)
@@ -672,7 +734,11 @@ def step(service, provider=None):
                 "done": ("goal-reported-complete", "SenseNova reports completion. Outcome unverified."),
                 "unavailable": ("action-unavailable", "Selected action unavailable. Outcome unverified.")
             }[selected["target"]]
-            _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status, reason_source="model selection report")
+            # The selector names an unavailable action after checking native
+            # input options or admission. Only none/done are model reports.
+            source = "native operation admission" if selected["target"] == "unavailable" else "model selection report"
+            _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"),
+                    outcome=status, reason_source=source)
             return "yielded"
         if operation.get("action") == "author_field":
             try:

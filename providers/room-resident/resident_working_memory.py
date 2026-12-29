@@ -27,14 +27,20 @@ def events(db,mind,incoming=()):
 
 
 def source_events(observation):
-    result={}
+    """Only attributable incoming Room turns can be sources of a request."""
+    result={};authors={};ambiguous=set()
     for k in ('incomingMessages','inputEvents','ownerInputHistory','conversation','roomTurnMessages'):
         for e in observation.get(k,[]) or []:
-            if isinstance(e,dict) and type(e.get('id')) is int:
-                sender=e.get('from','owner' if k=='ownerInputHistory' else None)
-                if sender in ('owner','coach'):
-                    result.setdefault(e['id'],dict(id=e['id'],**{'from':sender},time=e.get('time')))
-    return result
+            if not isinstance(e,dict) or type(e.get('id')) is not int or e.get('channel','room')!='room':
+                continue
+            mid=e['id']
+            sender=e.get('from','owner' if k=='ownerInputHistory' else None)
+            if sender is None and 'author' not in e:continue
+            if e.get('author',sender)!=sender or authors.setdefault(mid,sender)!=sender:
+                ambiguous.add(mid)
+            if sender in ('owner','coach'):
+                result.setdefault(mid,dict(id=mid,**{'from':sender},time=e.get('time')))
+    return {mid:row for mid,row in result.items() if mid not in ambiguous}
 
 
 def _requests(wm):
@@ -97,7 +103,8 @@ def request_view(mind,observation):
         # Notes describe an interpretation as of a particular clarification.
         # Keep a new clarification distinct from the prior disposition.
         if note and note['ids']==item['ids'] and note['goal']==item['goal']:
-            item['perspective']={k:note[k] for k in ('state','note','at') if k in note}
+            item['perspective']=dict(source='resident assessment',**{
+                k:note[k] for k in ('state','note','at','thoughtId') if k in note})
         # An approach tied only to the original wording says nothing about
         # the disposition of a subsequent clarification.
         elif linked.get(item['ids'][-1]) and all(plan_ids.values()):
@@ -157,24 +164,47 @@ def view(mind,lane=None):
     return dict(sharedIntentions=shared,
                 meaning='These are your previous and ongoing intentions, shared among all thoughts. You may continue, revise, abandon, or create any intention, or simply act. Omitted intention metadata selects none; no previous intention determines this thought.')
 
+def _interpretation(row):
+    return row.get('kind')=='critical assessment' or row.get('confidence')=='resident interpretation'
+
+
+def _recent_outcomes(record):
+    """Show recent evidence by event kind and action, identically across lanes.
+
+    A delayed observation may arrive after other work. Keep it with the
+    dispatch result for that operation, even when the rows are nonadjacent.
+    A speech or notebook receipt cannot displace a device result.
+    """
+    from resident_action_evidence import historical_event
+    rows=[historical_event(row) if row.get('kind')=='action attempt' else row
+          for row in record.get('outcomes',[]) if not _interpretation(row)]
+    latest={(row.get('kind'),row.get('action')):i for i,row in enumerate(rows)}
+    indices=set(latest.values())
+    operations={rows[i]['operation'] for i in indices if rows[i].get('operation')}
+    return deepcopy([row for i,row in enumerate(rows) if i in indices or row.get('operation') in operations])
+
+
 def inference_view(mind,depth):
     # Recent actual selections, not stored intentions or a lane, establish
     # current attention. History is retained intact and remains accessible.
-    from resident_action_evidence import historical_event
     recent={d.get('intentionId') for d in mind.get('decisions',[]) if d.get('intentionId')}
     intentions=mind.get('workingMemory',{}).get('intentions',{})
     active=[];history=[];reminders=[]
     for ident,r in intentions.items():
-        base=dict(id=ident,sources=r.get('sources',[]),created=r.get('created'),
+        base=dict(id=ident,sources=list(r.get('sources',[])),created=r.get('created'),
                   updated=r.get('updated',r.get('created')),outcomeCount=r.get('outcomeCount',0),retired=r.get('retired'))
+        base['description']=r['description']
+        base['outcomes']=_recent_outcomes(r)
+        if len(r.get('outcomes',[]))>len(base['outcomes']):
+            base['contextLookupId']='intention:'+ident
         if (ident in recent or r.get('continuation')) and not r.get('retired'):
             if r.get('continuation'):base['continuation']=r['continuation']
             section=active if ident in recent else reminders
-            section.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])])))
+            section.append(base)
         else:
-            history.append(dict(base,description=r['description'],outcomes=deepcopy([historical_event(x) for x in r.get('outcomes',[])])))
+            history.append(base)
     return dict(currentlySelectedIntentions=active,historicalIntentions=history,personalReminders=reminders,
-                meaning='These are observations of your recent selections and older saved intentions, not assignments. Historical records are retained, not presumed active. Deep thoughts can review their descriptions and evidence. Any thought can adopt, revise, retire or create an intention, or act without one.')
+                meaning='Descriptions and reminders are your own intentions. Outcomes show historical reports. Counts include receipt updates and failures. Earlier reports remain in intention history.')
 
 
 def schema_fields():
@@ -292,11 +322,52 @@ def apply(mind,decision,observation,lane,thought,now):
 
 def link_operation(mind,intention,operation,thought,action):
     if operation:
-        get(mind)['operations'][operation]=dict(intentionId=intention,thoughtId=thought,action=action)
+        # Late/replayed dispatch announcements cannot transfer prior receipts.
+        get(mind)['operations'].setdefault(operation,dict(intentionId=intention,thoughtId=thought,action=action))
+
+
+def outcome_evidence(event):
+    """Preserve receipt scope without copying drafts, screen labels or whole scenes.
+
+    A world event supplies these fields. Never fill them from the linked
+    intention, the current delegation, a prediction or a later observation.
+    """
+    from resident_experience import physical_effect
+    data={k:event[k] for k in ('operation','thoughtId','action','target','kind','observation','confidence',
+          'at','source','observationSource','goalId','goalRevision','status','executed','goalOutcome',
+          'receiptAt','observedAt','changed','displaySize','touchPixels','eventId') if k in event}
+    if _interpretation(event):
+        # Its original words remain in the journal and assessment memory.
+        data.pop('observation',None)
+        return deepcopy(data)
+    for name,fields in (
+        ('conversationReceipt',('id','action','transport','author','channel','ok','messageId','replyToMessageIds','attachment')),
+        ('fieldResult',('operation','package','editorId','windowId','mode','frameSequence','status')),
+        ('mediaReceipt',('sourceCaptureId','finalCaptureId','capturedAt','receiptStatus','processingStage','syncedToPhone')),
+    ):
+        receipt=event.get(name)
+        if isinstance(receipt,dict):
+            data[name]={k:receipt[k] for k in fields if k in receipt}
+    if event.get('kind') in ('device observation','foreground transition'):
+        from resident_action_evidence import visible_summary
+        for side in ('before','after'):
+            if side in event:
+                data[side]=visible_summary(event[side])
+    # historical_event has already computed endpoint changes on the action
+    # feedback path. Original world events still have their full endpoints.
+    effect=event.get('physicalEffect') or physical_effect(event)
+    if effect:
+        data['physicalEffect']=effect
+    return deepcopy(data)
 
 
 def record_outcome(mind,event,intention=None):
+    if _interpretation(event):return
     wm=get(mind);link=wm['operations'].get(event.get('operation'),{})
+    # An ambiguous association remains in the world journal. Do not attach
+    # another plan's result or thought to an intention merely by arrival order.
+    claims={i for i in (intention,event.get('intentionId'),link.get('intentionId')) if i}
+    if len(claims)>1:return
     if link.get('thoughtId') and not event.get('thoughtId'):event['thoughtId']=link['thoughtId']
     ident=intention or event.get('intentionId') or link.get('intentionId')
     if not ident and event.get('operation'):
@@ -306,13 +377,19 @@ def record_outcome(mind,event,intention=None):
     if not ident or ident not in wm['intentions']:return
     record=wm['intentions'][ident]
     event['intentionId']=ident
-    data={k:event[k] for k in ('operation','thoughtId','action','kind','observation','confidence','at') if k in event}
-    if link.get('thoughtId') and 'thoughtId' not in data:data['thoughtId']=link['thoughtId']
     outcomes=record.setdefault('outcomes',[])
     if event.get('eventId'):
-        data['eventId']=event['eventId']
         if any(x.get('eventId')==event['eventId'] for x in outcomes):return
-    elif any(x.get('operation') and x.get('operation')==data.get('operation') and x.get('kind')==data.get('kind') for x in outcomes):return
+    data=outcome_evidence(event)
+    if link.get('thoughtId') and 'thoughtId' not in data:data['thoughtId']=link['thoughtId']
+    # An older observation of the same kind need not be the final effect.
+    # Suppress only a replay of this exact typed receipt.
+    if data.get('operation') and not data.get('eventId'):
+        from resident_experience import encode
+        key=encode(data)
+        if any(x.get('operation')==data['operation'] and x.get('kind')==data.get('kind')
+               and encode(x)==key for x in reversed(outcomes)):
+            return
     outcomes.append(data)
     # Working memory holds recent actual evidence, not a duplicate of the
     # journal/model logs. Earlier thought/operation evidence remains in those.
@@ -361,12 +438,20 @@ def experience_review(mind):
     from resident_action_evidence import historical_event
     groups={}
     for index,event in enumerate(mind.get('observations',[])):
-        event=historical_event(event)
-        ident=event.get('operation') or event.get('thoughtId') or 'event-'+str(index)
-        facts={k:deepcopy(event[k]) for k in ('kind','action','target','observation','confidence','before','after','parameters','at','thoughtId','operation','screenChanges','physicalEffect') if k in event}
-        groups.setdefault(ident,[]).append(facts)
+        if _interpretation(event):continue
+        if event.get('kind')=='action attempt':
+            event=historical_event(event)
+        facts=outcome_evidence(event)
+        facts.update({k:deepcopy(event[k]) for k in ('before','after','parameters','screenChanges') if k in event})
+        if event.get('operation'):group=('operation',event['operation'])
+        elif event.get('thoughtId'):group=('thought',event['thoughtId'])
+        else:group=('event','event-'+str(index))
+        # A late receipt makes its operation recent again.
+        rows=groups.pop(group,[])
+        rows.append(facts)
+        groups[group]=rows
     # Bounded prompt view only; the underlying experience records are unchanged.
-    return [dict(reference=k,evidence=v) for k,v in list(groups.items())[-8:]]
+    return [dict(reference=k,referenceKind=kind,evidence=v) for (kind,k),v in list(groups.items())[-8:]]
 
 def physical_facts(state):
     """Small factual state sample, never a list of action prerequisites."""
