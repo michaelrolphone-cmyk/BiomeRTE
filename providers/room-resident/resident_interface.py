@@ -26,6 +26,7 @@ ROOM_EFFECTS={
     'remove_textile':('Detach the fitting of a held article.','The physical piece and its seams remain intact.'),
     'wait':('Allow time to pass without a new movement.','Clock/activity changes.'),
     'think':('Consider or reflect without a physical operation.','No physical action or delivery claimed.'),
+    'delegate':('Choose and issue an independent SenseNova goal or meaningful intermediate objective. Supply delegation; active is the default when explicitly chosen. This is not Room speech.','Local delegation change/receipt only; later native outcomes establish physical or Android progress.'),
     'context_lookup':('Search movements with the prefix "motion:" followed by a description. For other local history, use an exact reference. Copy detailLookup or next. Start with catalog:message:0 or catalog:memory:0. For an existing ID, join its kind (message, memory, continuity, intention, request, experience or operation), a colon and the exact ID.','Returns the actual original local record; no external action.'),
     'review_experience':('Review the supplied historical evidence; no body action is needed.','An observation or insight can be retained; no invented outcome is recorded.'),
     'review_progress':('Compare intended outcomes with actual effects and consider alternatives.','An advisory critical assessment is shared with other thoughts; no physical action or approval is needed.'),
@@ -141,6 +142,9 @@ def schema(available,observation):
             phone_group(offered('compose','open_media_editor'),{'input':obj({'package':{'type':'string','description':'One actual package from mediaCatalog.supportedEditorPackages.'},'media':{'type':'string','description':'Exact existing capture ID (32 hex characters) or its listed file in mediaCatalog.syncedFiles (table rows follow columns if compacted). Either identifies the same synced photo or video; not a message, caption or object name.'}},['package','media'])},['input'])
             other=[v for v in targets if v not in ('tap','hold','swipe','type','replace','open','install','store','browse','compose','open_media_editor')]
             phone_group(other)
+        elif action=='delegate':
+            import resident_nova
+            add(action,fields={'delegation':resident_nova.schema()},required=['delegation'])
         elif action=='context_lookup':
             add(action, fields={'target':dict(type='string', pattern='^[a-z]+:[^<>]+$',
                 description='Exact local record reference or catalog:message:0 or catalog:memory:0. Use real IDs only.')},
@@ -263,7 +267,7 @@ def schema(available,observation):
         'properties':{'messageId':{'type':['integer','null']},'request':{'type':['string','null']}},
         'required':['messageId','request']}
     # Order matters to incremental constrained decoders. Let the model
-    # choose its direct operation before volunteering any delegation edit.
+    # choose a direct operation (including delegation) before an optional simultaneous edit.
     operation=common.pop('operation')
     common={'operation':operation,'novaGoal':resident_nova.schema(),**common,**cognitive}
     result=obj(common,[*required,'operation'])
@@ -286,6 +290,20 @@ def decode(decision):
     result=dict(decision)
     operation=result.pop('operation',None)
     if isinstance(operation,dict):result.update(operation)
+    if result.get('action')=='delegate':
+        # The mandatory operation can now express the motor delegation
+        # itself. Retain the compatible optional top-level edit on other
+        # operations; do not apply two ambiguous edits from one decision.
+        nested=result.pop('delegation',None)
+        other=result.get('novaGoal')
+        if nested is None:nested=other
+        elif other is not None and nested!=other:
+            raise ValueError('Choose one SenseNova delegation edit')
+        if not isinstance(nested,dict) or not nested:
+            raise ValueError('Supply the delegation you choose to issue')
+        edit=dict(nested)
+        edit.setdefault('state','active')
+        result['novaGoal']=edit
     for key,name,value in (('faceChannels','channel','value'),('joints','joint','angles')):
         if isinstance(result.get(key),list):
             rows=result[key];mapped={item[name]:item[value] for item in rows}

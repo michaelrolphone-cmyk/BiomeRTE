@@ -8,7 +8,7 @@ import resident_sleep
 
 # These declare knowledge, preferences, digital configuration, correspondence,
 # or media production rather than directing a sensorimotor interaction.
-NON_MOTOR = {"think", "wait", "context_lookup", "review_experience", "review_progress",
+NON_MOTOR = {"think", "wait", "context_lookup", "review_experience", "review_progress", "delegate",
              "memory", "text", "read", "room_message", "room_read", "decision_assist",
              "photo", "video", "media_status", "prefer_fit", "style_room"}
 
@@ -32,8 +32,21 @@ def route(service, now=None):
 
 def offered(available, routing):
     mode=(routing or {}).get("mode","direct")
-    return {k:deepcopy(v) for k,v in available.items()
+    result={k:deepcopy(v) for k,v in available.items()
             if mode=="direct" or not sensorimotor(k)}
+    if mode=="sensenova":
+        result["delegate"]=[]
+    return result
+
+def describe_delegated(routing, available):
+    result=deepcopy(routing)
+    if result.get("mode")=="sensenova":
+        result["delegatedAffordances"]={
+            "roomActions":[k for k in available if sensorimotor(k) and k not in ("phone","phone_result")],
+            "androidActions":deepcopy(available.get("phone",[])),
+            "meaning":"Observed native affordances; SenseNova independently rechecks current scene before execution. Not direct Quinn actions."
+        }
+    return result
 
 def guidance(routing):
     return _routing_guidance(routing) + (
@@ -47,20 +60,20 @@ def _routing_guidance(routing):
         return ("Current sensorimotor routing: SenseNova is the sole physical/body and Android interaction interface. "
                 "The latest novaGoal is shared across thoughts. Conversation and recall are direct operations. "
                 "A question about an earlier event needs historical evidence. Looking now cannot recover a past result. "
-                "Only include novaGoal alongside operation when deliberately changing physical work. "
-                "To start work set novaGoal.goal to the remote-safe outcome for the whole activity including "
+                "Choose operation delegate with a delegation object when issuing or changing independent physical work is your action. That explicit operation defaults to state=active unless you choose otherwise; the receipt is a goal edit, not physical completion. Optional top-level novaGoal can accompany another operation if you choose both. "
+                "Use delegation.goal (or optional novaGoal.goal) for the remote-safe larger outcome including "
                 "unmet prerequisites. SenseNova cannot read Room chat, your reply, or your private reasoning. "
                 "Describe the desired result in plain language, including any locations, order or limits that matter. "
                 "For a broad activity or yielded worker, you may retain novaGoal.goal and use objective for one meaningful observable prerequisite/outcome, not a list of gestures. Start the next objective with state=active when you deliberately want it to proceed. "
                 "If known, targetPackage names an exact Android app from actual apps/catalog or reliable recall; it is a destination, not current screen evidence. "
                 "Share concise remote-safe proceduralGuidance from practical knowledge or recalled learnedSkills; knowledgeRefs are actual local note IDs, not exported. Let SenseNova choose means; an intermediate result does not complete the larger goal. "
-                "A label or a promise to the owner leaves the worker without those details. "
+                "A report or promise in Room chat does not send an instruction to SenseNova. If continuing is what you choose and current evidence shows the wrong context or yielded without the desired result, you can delegate a relevant intermediate outcome with observed prerequisites instead of repeating a report. "
                 "No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "
                 "Omit novaGoal while it progresses. You can think about something else, learn or communicate meanwhile. "
                 "Guidance alone supplies new context without replacing the goal. For a changed objective use change=revise "
                 "to preserve its history or replace to switch activities. You can pause, resume or end work. "
                 "Yielded means stopped choosing. Resuming authorizes further physical action. A request for information "
-                "can be answered with room_message without resuming anything. Omit unchanged fields and review settings. "
+                "can be answered with room_message without resuming anything. A delivered Room reply is not an activity result; follow-up speech stays available. Omit unchanged fields and review settings. "
                 "Distinguish a known obstacle from an action that may already have succeeded. "
                 "Pending work may still finish. A repeated method without useful change invites a different hypothesis, "
                 "new information or a change of focus. Never resend solely because evidence is missing. "
