@@ -39,3 +39,13 @@ test('unobstructed angle leaves legitimate scenery untouched',()=>{
  const scenery=box('Table',[1.5,1,.5],[.3,.3,.3],{roomObject:'table'});const behind=box('Far wall',[0,1,-1.5],[4,3,.2],{observerStructure:true});scene.updateMatrixWorld(true);
  assert.deepEqual(observerCutawayMask(roomRoot,body,camera),[]);assert.equal(scenery.group.visible,true);assert.equal(behind.group.visible,true);
 });
+test('subject framing clears foreground prop in a gap without hiding off-frame or rear props',()=>{
+ const {scene,roomRoot,body,camera,box}=fixture();
+ const gap=box('Vanity foreground gap',[.11,1.12,1.5],[.055,.07,.08],{roomObject:'gap'});
+ const outside=box('Legitimate side prop',[.85,1.12,1.5],[.055,.07,.08],{roomObject:'side'});
+ const rear=box('Legitimate rear prop',[.12,1.1,-.3],[.055,.07,.08],{roomObject:'rear'});
+ scene.updateMatrixWorld(true);
+ const mask=observerCutawayMask(roomRoot,body,camera);
+ assert.ok(mask.includes(gap.group));
+ assert.ok(!mask.includes(outside.group));assert.ok(!mask.includes(rear.group));
+});

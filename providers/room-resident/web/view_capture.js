@@ -132,6 +132,46 @@ export function observerCutawayMask(roomRoot,body,camera){
       if(opaque(mat))hidden.add(assembly(hit.object));
     }
   }
+  // Foreground props can occupy the subject's actual screen framing
+  // without crossing a skeletal sample (for example a small vanity item
+  // in the gap beside a hand). Clear only rendered rigid scenery wholly
+  // in front of the nearest measured subject plane, and only where its
+  // own optical surface overlaps the projected anatomical envelope.
+  // Background scenery and objects outside that envelope remain visible.
+  const subject=new T.Box2(),forward=camera.getWorldDirection(new T.Vector3());
+  let nearest=Infinity;
+  for(const p of points){
+    const depth=p.clone().sub(origin).dot(forward);
+    if(depth<=camera.near)continue;
+    const uv=p.clone().project(camera);
+    if(uv.z>=-1&&uv.z<=1){subject.expandByPoint(new T.Vector2(uv.x,uv.y));nearest=Math.min(nearest,depth);}
+  }
+  subject.intersect(new T.Box2(new T.Vector2(-1,-1),new T.Vector2(1,1)));
+  if(!subject.isEmpty()&&Number.isFinite(nearest)){
+    for(const mesh of meshes){
+      const group=assembly(mesh);
+      if(hidden.has(group)||hidden.has(mesh))continue;
+      if(!group.userData.roomObject)continue; // exact rays handle the architecture
+      if(!mesh.geometry.boundingBox)mesh.geometry.computeBoundingBox?.();
+      const b=mesh.geometry.boundingBox;if(!b)continue;
+      const screen=new T.Box2();let farthest=-Infinity;
+      for(const x of [b.min.x,b.max.x])for(const y of [b.min.y,b.max.y])for(const z of [b.min.z,b.max.z]){
+        const v=new T.Vector3(x,y,z).applyMatrix4(mesh.matrixWorld);
+        const depth=v.clone().sub(origin).dot(forward);farthest=Math.max(farthest,depth);
+        if(depth>camera.near){const uv=v.project(camera);screen.expandByPoint(new T.Vector2(uv.x,uv.y));}
+      }
+      if(screen.isEmpty()||farthest>=nearest||!screen.intersectsBox(subject))continue;
+      screen.intersect(subject);const center=screen.getCenter(new T.Vector2());
+      const probes=[center,new T.Vector2(center.x,screen.min.y),new T.Vector2(center.x,screen.max.y),
+        new T.Vector2(screen.min.x,center.y),new T.Vector2(screen.max.x,center.y)];
+      for(const uv of probes){
+        ray.setFromCamera(uv,camera);ray.near=camera.near;ray.far=nearest/Math.max(1e-9,ray.ray.direction.dot(forward));
+        if(ray.intersectObject(mesh,false).some(hit=>opaque(Array.isArray(mesh.material)?mesh.material[hit.face?.materialIndex??0]:mesh.material))){
+          hidden.add(group);break;
+        }
+      }
+    }
+  }
   return [...hidden].filter(o=>o.visible);
 }
 export function withObserverCutaway(mask,paint){

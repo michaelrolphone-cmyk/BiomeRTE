@@ -1,4 +1,5 @@
 import {executionRuntime} from './host_runtime.js';
+import {encodePhysicalValue,decodePhysicalValue,restorePhysical,cutOrigin} from './host_checkpoint.js';
 import {RemoteTextileDriver} from './textile_remote_client.js';
 import {LocalPhysicalDriver} from './textile_local_trial.js';
 import {sceneVersion} from './textile_async.js';
@@ -13,6 +14,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { buildBedroom } from './bedroom.js';
 import { ownerFabricInput } from './room_fabric.js';
 import { buildBody } from './body.js';
+import {bindCaptureRig} from './garments.js';
 import { setLens } from './optics.js';
 import { mountGallery } from './gallery.js';
 import { mountTraining,mountModelPriority } from './training.js';
@@ -144,7 +146,7 @@ const presentationReported=new Map();
 function presentationError(error){return String(error?.presentationReason||error?.message||error||'unknown error').slice(0,180)}
 function presentationReport(stage,detail={}){
   if(!source||!localSession||hosted)return;
-  const fields={...detail};for(const key of Object.keys(fields))if(fields[key]===undefined||fields[key]===null)delete fields[key];
+  const {captureSource:privateSource,...fields}=detail;for(const key of Object.keys(fields))if(fields[key]===undefined||fields[key]===null)delete fields[key];
   if(localDisplay)fields.child=presentation;
   // First/changed semantic outcomes are immediate; steady frames are sampled
   // separately from the actual rendering cadence to avoid diagnostic traffic.
@@ -1568,13 +1570,19 @@ async function observeRoom(){
   }
   const pendingPhysics=()=>s.physicalWork?.pending===true||s.rendererWork?.working===true;
   function waiting(){
+    if(frame&&shownCaptureSource&&!texture&&movable()&&safe()){
+      hideMotion();fit.frameGap();clearTimeout(staleTimer);clearTimeout(deadline);
+      markRetained({poseAt:shownCaptureSource.capturedAt,bodyClock:shownCaptureSource.clock,materialPending:true});
+      sceneStatus('Last accepted view · reconnecting to the Mac');
+      deadline=setTimeout(expire,1000);return;
+    }
     clearFrame();
     sceneStatus(pendingPhysics()?'Physics in progress · Waiting for the first accepted frame':'Connecting to the Mac’s live view…');
   }
   function expire(){
     // Keep only a safe, screen-free room shot. Stop picking immediately.
     // Recheck even when the renderer cannot deliver another JPEG.
-    if(frame&&!texture&&movable()&&pendingPhysics()&&safe()){
+    if(frame&&shownCaptureSource&&!texture&&movable()&&safe()){
       hideMotion();fit.frameGap();clearTimeout(staleTimer);
       if(retainedPose)markRetained(retainedPose);
       else sceneStatus('Last accepted frame · Physics in progress');
@@ -2205,7 +2213,7 @@ async function mount(){
   // Keep the renderer's preview in one colour buffer. Captures still use
   // the high quality pass. The media studio uses its own unmodified scene.
   const scene=new T.Scene();scene.background=new T.Color(0x35292a);
-  const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene);
+  const room=buildBedroom(scene,renderer,{observerShadows:true}),body=buildBody(scene,{capture:!!localDisplay});
 
   const cam=new T.PerspectiveCamera(43,1,.03,65),eye=new T.PerspectiveCamera(79,1,.045,40),phone=new T.PerspectiveCamera(83,9/16,.012,35);
   body.eyes.add(eye);
@@ -2829,8 +2837,36 @@ async function mount(){
   function displaySolved(){
     metrics.ready=true;
     const player=posePlayer(body.root,()=>body.refreshPresentation());
-    let lastPose=0,next=0,finished=false,acceptedPose=null,lastPublication;
-    const finish=presentationChannel(presentation,packet=>{
+    let lastPose=0,next=0,finished=false,acceptedPose=null,lastPublication,coldReady=false,coldRestore;
+    async function restoreColdSource(){
+      if(!localDisplay)return;
+      try{
+        const headers={'X-Presentation-Session':localSession};
+        const rec=await (await api('/api/presentation-source',{headers,signal:AbortSignal.timeout(180000)})).json();
+        if(rec.portraitDigest!==portrait||rec.roomRevision!==s.roomRevision)throw Error('Retained source authority changed');
+        const packed=await (await api('/api/presentation-source/'+rec.id,{headers,signal:AbortSignal.timeout(180000)})).blob();
+        const bytes=await new Response(packed.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        if(bytes.byteLength!==rec.bytes)throw Error('Retained presentation size changed');
+        const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+        if(digest!==rec.digest)throw Error('Retained presentation digest changed');
+        const doc=JSON.parse(new TextDecoder().decode(bytes)),state=doc.state;
+        if(doc.requestId!==rec.id||state.clock!==rec.clock||state.roomRevision!==rec.roomRevision||state.portraitDigest!==portrait||doc.capturedAt!==rec.capturedAt)
+          throw Error('Retained presentation identity changed');
+        const cutoff=cutOrigin(doc.physical,state);
+        const setup={...state,physicalLOD:{mode:'full',skinLOD:false},execution:{...state.execution,cutOrigin:cutoff}};
+        if(body.captureSimulation?.()?.sim)await bindCaptureRig(body,setup);else await body.updateAsync(setup,state.clock);
+        room.prepareCapture(state);
+        await restorePhysical({body,room,state,captureOnly:true,wall:doc.physical.payload.wall},doc.physical);
+        if(finished)return;
+        s={...state,observer:null,handset:null};drawn=s;clearScreen();setLens(phone,body,s);
+        lastPose=performance.now();lastPublication=0;coldReady=true;
+        acceptedPose={poseAt:rec.capturedAt,bodyClock:rec.clock,materialPending:true,captureSource:{id:rec.id,clock:rec.clock,capturedAt:rec.capturedAt,cameraBases:rec.cameraBases}};
+        presentationReport('pose-applied',{publication:lastPublication,...acceptedPose});
+      }catch(e){if(!/^HTTP 404$/.test(e.message))presentationReport('cold-source-unavailable',{error:presentationError(e)});}
+    }
+    const finish=presentationChannel(presentation,async packet=>{
+      if(coldRestore)await coldRestore;
+      coldReady=false;
       lastPublication=packet.publication;presentationReport('pose-received',{publication:lastPublication,...packet.acceptedPose});
       if(packet.state.portraitDigest!==portrait)throw Error('Portrait changed');
       lastPose=performance.now();acceptedPose=packet.acceptedPose??null;
@@ -2842,6 +2878,7 @@ async function mount(){
       presentationReport("pose-applied",{publication:lastPublication,...acceptedPose});
     },error=>{presentationReport(error?"channel-error":"channel-stop",error?{error:presentationError(error)}:{});finished=true;rtc.close()},residentDisplay||localDisplay);
     if(localDisplay){
+      coldRestore=restoreColdSource();
       // This context never advances body, room, captures, or tactile state.
       // Reproject an immutable accepted pose for present owner demand only.
       presentationReport("channel-ready");
@@ -2861,7 +2898,7 @@ async function mount(){
             delay=33;
             const now=performance.now(),drawPlan=plan(demand,s.observer,acceptedPose,lastPublication,now,Date.now()/1000);
             if(drawPlan&&!snapshots.get(demand.id)?.busy){
-              player.present(now);renderer.shadowMap.needsUpdate=true;
+              if(!coldReady)player.present(now);renderer.shadowMap.needsUpdate=true;
               if(await observe(demand,drawPlan.receipt,{publication:lastPublication,...acceptedPose})){
                 finish.painted();drawPlan.delivered();
               }
@@ -2978,6 +3015,7 @@ async function mount(){
   if(presentation){displaySolved();return}
   const execution=hosted?executionRuntime(api,renderer,metrics):null;
   const output=publisher({resident:!!hosted||!!localSession,onDemand:hosted,localSession:hosted?null:localSession,report:presentationReport});
+  if(localSession&&!hosted)output.start();
   const activeCameras=new Map();
   function camera(name,now,materialPending=false,materialSnapshot=null){
     const action=s.shutter?s.actionId:null,revision=s.roomRevision;

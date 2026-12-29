@@ -796,6 +796,7 @@ class Resident(LiveView):
         while not self.stop.is_set():
             session=uuid.uuid4().hex;self.presentation_session=session
             self.renderer_progress.reset()
+            self.presentation_source_pin=None
             self.presentation_diagnostics.begin(session)
             addr='http://127.0.0.1:%d/#render='%port+self.keys['renderer']+'&presentationSession='+session
             # A surviving child from a previous release must not own the
@@ -1324,6 +1325,30 @@ class Handler(BaseHTTPRequestHandler):
             try:accepted=service.presentation_diagnostics.record(self.data())
             except ValueError:return self.reply(400,{'error':'invalid presentation diagnostic'})
             return self.reply(200 if accepted else 409,{'accepted':accepted})
+        if p=='/api/presentation-source' or re.fullmatch(r'/api/presentation-source/[a-f0-9]{32}',p):
+            if role!='renderer' or not get or self.client_address[0]!='127.0.0.1':
+                return self.reply(403,{'error':'local renderer only'})
+            if self.headers.get('X-Presentation-Session')!=getattr(service,'presentation_session',None) or not self.headers.get('X-Presentation-Session'):
+                return self.reply(409,{'error':'presentation authority superseded'})
+            with w.lock:
+                revision=w.s['roomRevision'];portrait=service.portrait
+                if p=='/api/presentation-source':
+                    row=w.db.execute("""SELECT receipt FROM owner_capture_sources
+                        WHERE json_extract(receipt,'$.roomRevision')=? AND json_extract(receipt,'$.portraitDigest')=?
+                        ORDER BY rowid DESC LIMIT 1""",(revision,portrait)).fetchone()
+                    record=json.loads(row[0]) if row else None
+                else:
+                    record=capture_refinement.retained(w.db,p.rsplit('/',1)[-1])
+                if not record or record.get('roomRevision')!=revision or record.get('portraitDigest')!=portrait:
+                    return self.reply(404,{'error':'no matching accepted scene'})
+                if p=='/api/presentation-source':service.presentation_source_pin=record['id']
+            if p=='/api/presentation-source':return self.reply(200,record)
+            # Private immutable archive, never a new solve or user gallery entry.
+            path=capture_refinement._path(service.data,record['digest'])
+            try:raw=path.read_bytes()
+            except FileNotFoundError:return self.reply(404,{'error':'accepted scene unavailable'})
+            self.connection.settimeout(90)
+            return self.reply(200,raw,'application/gzip')
         if p=='/api/presentation-demand':
             if role!='renderer' or verb!='POST' or self.client_address[0]!='127.0.0.1':
                 return self.reply(403,{'error':'local renderer only'})
@@ -1725,7 +1750,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.client_address[0]!='127.0.0.1':return self.reply(403)
             receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT))
             with w.lock:
-                keep={receipt['id']}
+                keep={receipt['id'],getattr(service,'presentation_source_pin',None)}
                 for camera in service.cameras():
                     if camera.observer_demand():keep.update(camera.capture_source_history)
             capture_refinement.prune_retained(w,service.data,keep)
