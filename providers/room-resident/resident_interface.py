@@ -154,8 +154,16 @@ def schema(available,observation):
         elif action=='room_message':
             fields={'text':{'type':'string','description':'Your conversational reply or new message to actual private Room participants (owner and coach). This is a real direct action and needs no phone interaction.'}}
             fields['addressedTo']={'type':'array','items':enum(['owner','coach']),'description':'Optional intended participant(s); actual audience remains the Room.'}
-            fields['replyToMessageIds']={'type':'array','items':{'type':'integer','minimum':1},
-                'description':'Optional incoming Room IDs this answer addresses. Omit to initiate conversation. The audience remains the Room.'}
+            from resident_turns import eligible_reply_ids
+            reply_ids=eligible_reply_ids(observation)
+            # A reply links actual distinct incoming messages from this
+            # observation. Bound the grammar by their measured cardinality,
+            # not by a fixed limit; the existing native validator deduplicates
+            # links and verifies identity again at execution.
+            if reply_ids:
+                fields['replyToMessageIds']={'type':'array','items':{'type':'integer','enum':reply_ids},
+                    'maxItems':len(reply_ids),
+                    'description':'Optional exact incoming owner/coach Room IDs this answer addresses. Omit to initiate conversation. The audience remains the Room.'}
             if (observation.get('roomAttachment') or {}).get('id'):
                 fields['attach']={'type':'boolean','description':'Optionally attach the specific existing capture in roomAttachment. Text delivery is independent of attachment availability.'}
             add(action,(),fields,['text'])

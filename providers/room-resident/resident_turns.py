@@ -132,6 +132,11 @@ def apply(mind, decision, observation):
             _change(mind, mid, state)
 
 
+def eligible_reply_ids(observation):
+    """Exact observed incoming owner/coach identities accepted by reply_ids."""
+    return sorted(_visible(observation))
+
+
 def reply_ids(observation, requested):
     """Unlinked speech is valid. Never silently retarget an explicit reply."""
     if requested is None:
