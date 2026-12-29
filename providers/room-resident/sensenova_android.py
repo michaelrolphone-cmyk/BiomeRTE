@@ -15,7 +15,9 @@ TERMINAL={"operation-complete","operation-failed","not-started","no-action-selec
 ACTIVE={"queued","evaluating","dispatching","pending-input","awaiting-observation","recovery-pending","running"}
 # Scope of this owner-directed test is free device interaction, not third-party
 # communication, financial/identity authorization or protected screens.
-EXTERNAL_EFFECT=re.compile(r"\b(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|buy|purchase|pay|subscribe|checkout)\b|[$£€¥₹]\s*\d",re.I)
+EXTERNAL_EFFECT=re.compile(r"\b(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|like|buy|purchase|pay|subscribe|checkout)\b|[$£€¥₹]\s*\d",re.I)
+READ_NAVIGATION=re.compile(r"^(?:view|open|read|show|see|preview|expand)\s+[^\r\n;,:+&/]+$",re.I)
+NAV_ACTION_JOIN=re.compile(r"(?:\b(?:and|then|or|to)\s+|[-–—]\s*)(?:send|post|publish|share|message|comment|reply|call|dial|invite|follow|like|buy|purchase|pay|subscribe|checkout)\b",re.I)
 
 
 def _hash(data):
@@ -87,7 +89,8 @@ def _meta(service,now):
         except (OSError,ValueError):matched=False
     return ui,frame,dict(device=ui.get("device"),package=None if protected else ui.get("package"),
                          view=ui.get("view"),screenView=view,observedAt=ui.get("observedAt"),screenAt=stamp,
-                         capturedAt=captured,frameSequence=ui.get("frameSequence"),stale=bool(ui.get("stale")),
+                         capturedAt=captured,frameSequence=ui.get("frameSequence"),bridgeInstance=ui.get("bridgeInstance"),
+                         afterReceipt=(world.device.lineage or {}).get("afterReceipt"),stale=bool(ui.get("stale")),
                          captureState=ui.get("captureState"),captureReason=ui.get("captureReason"),
                          ageSeconds=max(0,now-stamp) if isinstance(stamp,(int,float)) and stamp else None,
                          connected=world.device.live_observation(),protected=protected,blocked=ui.get("blocked"),matched=matched,
@@ -110,8 +113,13 @@ def readiness(service,now=None):
 
 def _input_feedback(world):
     receipt=world.device.action_evidence.current or {}
-    return {k:receipt[k] for k in ("target","status","receiptAt","observedAt","touchPixels","displaySize","changed") if k in receipt}
+    return {k:receipt[k] for k in ("operation","target","status","receiptAt","observedAt","before","touchPixels","displaySize","changed") if k in receipt}
 
+
+def _post_input_ready(meta,receipt):
+    from resident_action_evidence import post_receipt_frame
+    if not receipt or not receipt.get("receiptAt"):return True
+    return post_receipt_frame(meta,receipt.get("before") or {},receipt.get("operation"),receipt["receiptAt"])
 
 def capture(service,now=None,*,resident=False):
     now=time.time() if now is None else now;world=service.world
@@ -130,7 +138,7 @@ def capture(service,now=None,*,resident=False):
             # the next input. Keep independent room capabilities available.
             receipt=_input_feedback(world)
             if receipt:result["lastInput"]=receipt
-            native_busy = native_busy or (meta.get("capturedAt") or 0) < (receipt.get("receiptAt") or 0)
+            native_busy = native_busy or not _post_input_ready(meta,receipt)
         # Room and Android are independent observed resources. Holding the
         # phone supplies a new capability; it does not replace bodily choices.
         eye=motor.readiness(service,now)
@@ -168,7 +176,7 @@ def refresh_android(service,snapshot,now):
             raise ValueError("Android focused surface or coordinate mapping changed; select from the new observation")
         if snapshot.get("residentGoal"):
             receipt=_input_feedback(world)
-            if (meta.get("capturedAt") or 0)<(receipt.get("receiptAt") or 0):
+            if not _post_input_ready(meta,receipt):
                 raise ValueError("Awaiting Android observation after native input")
             if receipt:snapshot["lastInput"]=receipt
         snapshot.update(ui=deepcopy(ui),frame=bytes(frame),meta=meta)
@@ -407,7 +415,7 @@ def _visual_mapping(meta, data, stage):
     return result
 
 
-def safe_operation(ui,target,data,*,editor_focus=None):
+def safe_operation(ui,target,data,*,editor_focus=None,navigation_binding=None):
     if not pc.resident_effect_safe(ui,target,data):raise ValueError("Selected input involves a protected device/account or financial effect")
     # Check actual control geometry, not goal keywords. Unknown/raw visual
     # game controls remain available under the explicitly free-device scope.
@@ -420,10 +428,18 @@ def safe_operation(ui,target,data,*,editor_focus=None):
                 and pc.inside_control(hit,data,strict=True)
                 and pc.matches_reviewed_control(ui,target,data,editor_focus)):
             return True
-        if hit and EXTERNAL_EFFECT.search(hit.get("label","")):raise ValueError("External communication or paid action not authorized for this test")
+        def is_read_navigation(node):
+            label=node.get("label","").strip()
+            return (target=="tap" and node is hit and navigation_binding and node.get("clickable")
+                    and not node.get("editable") and pc.inside_control(node,data,strict=True)
+                    and pc.matches_reviewed_control(ui,target,data,navigation_binding)
+                    and READ_NAVIGATION.fullmatch(label) and not NAV_ACTION_JOIN.search(label))
+        if hit and EXTERNAL_EFFECT.search(hit.get("label","")) and not is_read_navigation(hit):
+            raise ValueError("External communication or paid action not authorized")
         if target in ("tap","hold"):
             for n in ui.get("nodes",[]):
-                if (n.get("clickable") and pc.inside_control(n,data) and EXTERNAL_EFFECT.search(n.get("label",""))):
+                if (n.get("clickable") and pc.inside_control(n,data) and EXTERNAL_EFFECT.search(n.get("label",""))
+                        and not is_read_navigation(n)):
                     raise ValueError("Touch overlaps unauthorized external effect")
     return True
 
@@ -531,7 +547,7 @@ def select(provider,snapshot,goal):
     else:
         data=pc.clean_input(verb,data,ui);binding=None
     try:
-        safe_operation(ui,verb,data,editor_focus=binding if resident else None)
+        safe_operation(ui,verb,data,editor_focus=binding if resident else None,navigation_binding=binding)
     except ValueError as exc:
         if not resident:raise
         return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
@@ -580,7 +596,8 @@ def validate_input(service,operation,snapshot,now):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
     safe_operation(ui,operation["target"],operation["input"],
-                   editor_focus=operation.get("control") if snapshot.get("residentGoal") else None)
+                   editor_focus=operation.get("control") if snapshot.get("residentGoal") else None,
+                   navigation_binding=operation.get("control"))
     return ui,meta
 
 
@@ -758,7 +775,7 @@ def observe(service,now,raw=None):
     correlated=bool(isinstance(raw,dict) and raw.get("afterReceipt")==row.get("operationId"))
     recovered=bool(row.get("correlatedUnavailableReceipt")==row.get("operationId"))
     if not correlated and not recovered and not (outcome.get("uncertain") or outcome.get("notExecuted")):return
-    if meta.get("capturedAt") is not None and meta["capturedAt"]<row.get("receiptAt",0):return
+    if not _post_input_ready(meta,dict(operation=row.get("operationId"),receiptAt=row.get("receiptAt"),before=row.get("admitted") or row.get("before"))):return
     if meta.get("blocked")=="unavailable":
         if correlated:
             update(world,row["id"],correlatedUnavailableReceipt=row.get("operationId"),unavailableObservation=meta,
