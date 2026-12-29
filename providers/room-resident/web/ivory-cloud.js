@@ -17,7 +17,7 @@ import {PRESETS} from './textile_presets.js';
 import {worldSurfaces,handContact,runWardrobeAsync} from './wardrobe_textiles.js';
 import {checkpointMesh,installCheckpointMesh,encodePhysicalValue,equalPhysicalValue} from './host_checkpoint.js';
 import {requestFullResolution,inspectPhysicalLOD,recordLOD,lodPolicy} from './physical_lod.js';
-import {localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
+import {replaceChart,localResolution,trialDense,transferRepresentation,updateAcceptedDense,protectContacts,useFull,reduceDraft,denseBinding,installConstitutiveHistory,checkpointAdaptive,restoreAdaptive} from './adaptive_garment.js';
 
 
 export const outfitKey='Custom~Ivory~CloudSweaterShorts';
@@ -317,7 +317,7 @@ export function patternWear(sim){
   function reduced(a,report,reason){
     const candidate=transferRepresentation(a.draft,a.dense,.5,a.extra);
     if(!candidate)return false;
-    a.m=candidate.m;a.binding=candidate.binding;a.inv=constraints(a.m).inv;a.world=null;
+    replaceChart(a,{m:candidate.m,binding:candidate.binding});
     report.adaptive.push({id:a.m.id,reason,faces:a.m.faces.length,positionError:candidate.positionError,historyError:candidate.historyError});
     return true;
   }
