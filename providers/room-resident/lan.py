@@ -289,11 +289,22 @@ def ws_message(sock):
 def camera_post(auth, controls, *, stream):
     android=stream and controls=={'android':True}
     base={'viewer', 'lens', 'yaw', 'pitch', 'zoom', 'aspect'}
-    if not android and (not isinstance(controls, dict)
-            or set(controls) not in (base,base|{'panX','panY'})
-            or not isinstance(controls['viewer'], str)
-            or not re.fullmatch('[a-f0-9]{32}', controls['viewer'])):
-        raise ValueError
+    if not android:
+        # The first painted frame adds an ACK to every subsequent control,
+        # including the first message after reconnect. Keep it and the exact
+        # outstanding source IDs together through the WebSocket transport.
+        if not isinstance(controls,dict):raise ValueError
+        pins={'captureAck','capturePending'}
+        if set(controls)&pins:
+            if not pins<=controls.keys() or not isinstance(controls['capturePending'],list):
+                raise ValueError
+            if not all(isinstance(v,str) and re.fullmatch('[a-f0-9]{32}',v)
+                       for v in [controls['captureAck'],*controls['capturePending']]):
+                raise ValueError
+        if (set(controls)-pins not in (base,base|{'panX','panY'})
+                or not isinstance(controls['viewer'],str)
+                or not re.fullmatch('[a-f0-9]{32}',controls['viewer'])):
+            raise ValueError
     body = dict(controls) if android else dict(controls, waitForFrame=True)
     body['stream' if stream else 'control'] = True
     conn = http.client.HTTPConnection(*UPSTREAM, timeout=10 if stream else 2)

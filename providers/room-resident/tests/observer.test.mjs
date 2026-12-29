@@ -17,7 +17,7 @@ function player(){
     getBoundingClientRect(){return {width:this.clientWidth,height:this.clientHeight};}});
   let listener,request,timer,seq=0;
   const revoked=[],gaps=[];
-  const ctx={observerOrbitDrag,crypto:webcrypto,source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
+  const ctx={observerOrbitDrag,crypto:webcrypto,captureQueue:new Map(),source:false,lens:'room',s:{roomRevision:'a',screen:true,handset:{view:'v1'}},
     document:{hidden:false,querySelectorAll:()=>[camera],addEventListener:(_,fn)=>{listener=fn}},
     $:id=>({'#observer':img,'#world-status':status,'#view':view,'#world':world,'#view-capture':capture})[id],
     fit:{frameGap:()=>gaps.push(true),stream(){}},canShow:()=>ctx.s.screen&&!ctx.s.handset.sensitive,
@@ -29,7 +29,16 @@ function player(){
   vm.runInNewContext(loop+';observeRoom()',ctx);
   async function feed(type,id='cam',texture='',extra={}){
     const headers={'Content-Type':type==='jpg'?'image/jpeg':'application/json','X-Observer':id,'X-View':texture};
-    if('presentation' in extra)headers['X-Accepted-Presentation']=JSON.stringify(extra.presentation);
+    if(type==='jpg'){
+      // The authenticated renderer includes the capture source even for a
+      // normal, pickable JPEG. Only the optional pose receipt denotes a redraw.
+      const source='captureSource' in extra?extra.captureSource:{
+        id:(seq+1).toString(16).padStart(32,'0'),
+        clock:extra.presentation?.bodyClock??4,
+        capturedAt:extra.presentation?.poseAt??Date.now()/1000
+      };
+      headers['X-Accepted-Presentation']=JSON.stringify({...extra.presentation,captureSource:source});
+    }
     if(type==='error')request.reject(Error('HTTP 503'));
     else request.resolve({headers:{get:key=>headers[key]},blob:async()=>({}),json:async()=>({waiting:true,...extra})});
     await new Promise(resolve=>setImmediate(resolve));
@@ -50,6 +59,24 @@ test('polling uses the receipt attached to the image, independent of stale owner
   assert.match(p.status.textContent,/Last accepted pose.*View only/);
   assert.equal(p.img.hidden,false);
 });
+test('unbound pixels cannot replace an accepted scene or authorize a pick or source ACK',async()=>{
+  const p=player(),picks=[];
+  p.ctx.fit.stream=id=>picks.push(id);
+  await p.feed('jpg','cam','',{captureSource:null});
+  assert.equal(p.img.hidden,true);
+  assert.match(p.status.textContent,/capture-ready/);
+  assert.equal(p.controls().captureAck,undefined);
+  assert.deepEqual(picks,[]);
+  await p.feed('jpg');
+  const first=p.img.src,ack=p.controls().captureAck;
+  assert.match(ack,/^[a-f0-9]{32}$/);
+  assert.deepEqual(picks,['cam']);
+  await p.feed('jpg','cam','',{captureSource:null});
+  assert.equal(p.img.src,first);
+  assert.equal(p.controls().captureAck,ack);
+  assert.deepEqual(picks,['cam']);
+  assert.deepEqual(p.revoked,['1','3']);
+});
 test('normal wait and brief connection gaps keep an authorized image until replacement',async()=>{
   const p=player();
   assert.equal(p.controls().waitForFrame,true);
@@ -62,17 +89,27 @@ test('normal wait and brief connection gaps keep an authorized image until repla
     assert.deepEqual(p.revoked,[]);
   }
   assert.equal(p.gaps.length,4);
-  await p.feed('jpg');
+  await p.feed('jpg','cam','v1');
   assert.notEqual(p.img.src,first);
   assert.deepEqual(p.revoked,[first]);
   p.expire();
   assert.equal(p.img.hidden,true);
 });
-test('a different camera or invalidated context cannot retain pixels',async()=>{
+test('a generation gap may hold a labelled screen-free still but a lens change clears it immediately',async()=>{
   for(const id of [null,'other']){
     const p=player();
-    await p.feed('jpg');await p.feed('wait',id);
-    assert.equal(p.img.hidden,true);
+    await p.feed('jpg');
+    const first=p.img.src,ack=p.controls().captureAck;
+    await p.feed('wait',id);
+    assert.equal(p.img.hidden,false);
+    assert.equal(p.img.src,first);
+    assert.equal(p.controls().captureAck,ack);
+    assert.match(p.status.textContent,/reconnecting/i);
+    assert.ok(p.gaps.length>0);
+    const textured=player();
+    await textured.feed('jpg','cam','v1');await textured.feed('wait',id,'v1');
+    assert.equal(textured.img.hidden,true);
+    assert.equal(textured.controls().captureAck,undefined);
   }
   const p=player();
   await p.feed('jpg');p.camera.onclick();
@@ -150,10 +187,10 @@ test('a verified slow link may extend only a screen-free shot, never beyond its 
   }
 });
 
-test('expiring old pixels does not throw away the next valid frame',async()=>{
+test('expiring old phone pixels does not throw away the next valid frame',async()=>{
   const p=player();
   for(let i=0;i<8;i++){
-    await p.feed('jpg');
+    await p.feed('jpg','cam','v1');
     assert.equal(p.img.hidden,false);
     p.expire();
     assert.equal(p.img.hidden,true);
@@ -173,6 +210,10 @@ test('a stale textured replacement cannot displace or renew authorized dark glas
   assert.equal(p.img.src,old);
   assert.equal(p.gaps.length,1);
   p.expire();
+  assert.equal(p.img.src,old);
+  assert.equal(p.gaps.length,2);
+  assert.match(p.status.textContent,/Last accepted/);
+  p.ctx.s.roomRevision='new';p.ctx.refreshRig();
   assert.equal(p.img.hidden,true);
 });
 
@@ -184,7 +225,7 @@ test('a page has one scheduling key independent of other tabs and camera switche
   assert.equal(p.controls().viewer,key);
 });
 
-test('only repeated valid same-camera reads can authorize a labelled still across a long stall',async()=>{
+test('a long still lease transitions to a rechecked source-only view without extending phone pixels',async()=>{
   const p=player();let now=0,delay;
   p.ctx.performance.now=()=>now;
   p.ctx.setTimeout=(fn,ms)=>{delay=ms;return fn};
@@ -195,8 +236,12 @@ test('only repeated valid same-camera reads can authorize a labelled still acros
     assert.match(p.status.textContent,/Last frame/);
     assert.equal(delay,Math.min(15000,90000-now));
   }
+  const old=p.img.src;
   await p.feed('wait','cam','',{stillFor:15000});
-  assert.equal(p.img.hidden,true);
+  assert.equal(p.img.hidden,false);
+  assert.equal(p.img.src,old);
+  assert.match(p.status.textContent,/Last accepted/);
+  assert.equal(delay,1000);
   await p.feed('jpg','cam','v1');
   delay=undefined;
   await p.feed('wait','cam','v1',{stillFor:15000});
@@ -261,15 +306,23 @@ test('observer cutaway hides only actual obstructions and restores every scene f
   assert.equal(front.visible,true);assert.equal(furniture.visible,true);
 });
 
-test('pending physics keeps a safe old room shot with picks suspended only until the stall ends',async()=>{
-  const p=player();
+test('a pending flag clearing cannot turn a retained view into a pickable new pose',async()=>{
+  const p=player(),picks=[];
+  p.ctx.fit.stream=id=>picks.push(id);
   p.ctx.s.physicalWork={pending:true};
-  await p.feed('jpg');p.expire();
+  await p.feed('jpg');
+  const old=p.img.src;
+  p.expire();
   assert.equal(p.img.hidden,false);
   assert.equal(p.gaps.length,1);
   assert.match(p.status.textContent,/Last accepted frame/);
   p.ctx.s.physicalWork.pending=false;p.expire();
-  assert.equal(p.img.hidden,true);
+  assert.equal(p.img.src,old);
+  assert.equal(p.gaps.length,2);
+  assert.deepEqual(picks,['cam']);
+  await p.feed('jpg');
+  assert.notEqual(p.img.src,old);
+  assert.deepEqual(picks,['cam','cam']);
 });
 test('a pending operation cannot extend screen exposure or keep the wrong camera',async()=>{
   const p=player();p.ctx.s.physicalWork={pending:true};

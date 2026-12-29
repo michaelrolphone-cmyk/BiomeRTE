@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 import observer_encoder
+import resident_eye
 import appearance
 import motor
 import observation
@@ -617,7 +618,7 @@ class Resident(LiveView):
             import physical_state
             physical_state.discontinuity(w.s,relocate=True)
             w.articulation_observation=None
-            self.epoch+=1;self.frame=self.eye=None;self.eye_at=0;self.eye_revision=None
+            self.epoch+=1;self.frame=self.eye=None;self.eye_at=0;self.eye_revision=None;self.eye_material=None
             self.rig='Loading selected model'
             w.s['roomRevision']=uuid.uuid4().hex
             w.frame_seen=w.frame_action=w.frame_recipe=w.frame_jpeg=None
@@ -784,7 +785,7 @@ class Resident(LiveView):
         # watchdog once this browser has reported a frame.
         progress=getattr(self,'renderer_progress',None)
         if progress and progress.alive(launched,now):return False
-        last=max(self.world.frame_seen or 0,self.eye_at,self.observer_at)
+        last=max(self.world.frame_seen or 0,0 if (getattr(self,'eye_material',None) or {}).get('sourceId') else self.eye_at,self.observer_at)
         if not last or last<launched:return now-launched>150
         return now-last>65
 
@@ -1333,10 +1334,7 @@ class Handler(BaseHTTPRequestHandler):
             with w.lock:
                 revision=w.s['roomRevision'];portrait=service.portrait
                 if p=='/api/presentation-source':
-                    row=w.db.execute("""SELECT receipt FROM owner_capture_sources
-                        WHERE json_extract(receipt,'$.roomRevision')=? AND json_extract(receipt,'$.portraitDigest')=?
-                        ORDER BY rowid DESC LIMIT 1""",(revision,portrait)).fetchone()
-                    record=json.loads(row[0]) if row else None
+                    record=resident_eye.latest(w,portrait)
                 else:
                     record=capture_refinement.retained(w.db,p.rsplit('/',1)[-1])
                 if not record or record.get('roomRevision')!=revision or record.get('portraitDigest')!=portrait:
@@ -1363,7 +1361,10 @@ class Handler(BaseHTTPRequestHandler):
                 camera=min(active,key=lambda c:c.last_presentation_turn,default=None)
                 if camera:camera.last_presentation_turn=time.monotonic()
                 demand=dict(camera.render_request()) if camera else None
-                current=dict(revision=w.s['roomRevision'],outfit=service.fitting() if camera else None,
+                eye_meta=getattr(service,'eye_material',None) or {}
+                safe_eye=service.eye and service.observer_safe(service.eye_revision,eye_meta.get('screenView',''))
+                current=dict(revision=w.s['roomRevision'],outfit=service.fitting(),
+                    eyeSourceId=eye_meta.get('sourceId') if safe_eye else None,
                     portraitDigest=service.portrait,demand=demand,
                     screenView=service.screen_view if service.display(now) is not None else '')
             return self.reply(200,current)
@@ -1669,6 +1670,9 @@ class Handler(BaseHTTPRequestHandler):
                                 record['portraitDigest']==service.portrait and
                                 (not retained or retained['bodyClock']==record['clock'])):
                             capture_source={k:record[k] for k in ('id','clock','capturedAt','cameraBases')}
+                            if 'display' in source_marker:
+                                capture_source['display']=view_capture.displayed_camera(
+                                    source_marker['display'],camera.observer['lens'])
                     camera.accept_observer(self.headers['X-Observer'],self.headers['X-Room-Revision'],
                                             view,frame,self.headers.get('X-Observer-Pose'),
                                             self.headers.get('X-Observer-Outfit'),retained,capture_source)
@@ -1680,6 +1684,13 @@ class Handler(BaseHTTPRequestHandler):
             headers=android_headers(meta)
             if screen: return self.reply(200,screen,'image/jpeg' if screen.startswith(b'\xff\xd8') else 'image/png',meta['view'],headers=headers)
             return self.reply(404,{'error':'display asleep'},headers=headers)
+        if get and p=='/api/camera.jpg' and parse_qs(urlsplit(self.path).query).get('lens')==['eyes']:
+            if role!='owner':return self.reply(403)
+            with w.lock:
+                meta=resident_eye.describe(service,time.time()) or {}
+                frame=service.eye if meta.get('sourceCurrent') else None
+            if not frame:return self.reply(503,{'error':'accepted eye unavailable'})
+            return self.reply(200,frame,'image/jpeg',headers={'X-Eye-Observation':json.dumps(meta,separators=(',',':'))})
         if get and p=='/api/camera.jpg':
             with w.lock:
                 frame = service.frame if w.fresh(now) else None
@@ -1716,7 +1727,7 @@ class Handler(BaseHTTPRequestHandler):
                     state['wardrobeCheckpointTiming']=getattr(service,'wardrobe_checkpoint_timing',None)
                     with w.lock:
                         state['sleep']=resident_sleep.status(service,now)
-                        state['cameraMaterialFreshness']={'lens':getattr(service,'frame_material',None),'eye':getattr(service,'eye_material',None)}
+                        state['cameraMaterialFreshness']={'lens':getattr(service,'frame_material',None),'eye':resident_eye.describe(service,now)}
                         # A legacy renderer without an outfit identity cannot
                         # bind a video session. Leave it on the JPEG stream.
                         state['observerVideo']=any(bool(c.observer_outfit and c.observer)
@@ -1737,20 +1748,31 @@ class Handler(BaseHTTPRequestHandler):
                              models=[x for x in OUTFITS if (service.data/'models'/(x+'.glb')).is_file()])
                 return self.reply(200,state)
         if role=='owner' and p=='/api/view-capture' and verb=='POST':
-            with w.lock,w.db:return self.reply(200,view_capture.request(w.db,self.data(),retained_required=True))
+            spec=self.data()
+            with w.lock,w.db:
+                receipt=view_capture.request(w.db,spec,retained_required=True)
+            # Commit before acknowledging. A dropped response must leave
+            # the original ID available to the reconnecting owner's GET.
+            return self.reply(200,receipt)
         if role=='owner' and get and re.fullmatch(r'/api/view-capture/[a-f0-9]{32}',p):
             with w.lock:
                 receipt=view_capture.status(w.db,p.rsplit('/',1)[-1])
-                return self.reply(200,receipt) if receipt else self.reply(404)
+            return self.reply(200,receipt) if receipt else self.reply(404)
         if role=='renderer' and verb=='PUT' and re.fullmatch(r'/api/view-capture/packet/[a-f0-9]{32}',p):
             return self.reply(200,view_capture.save_packet(w,service.data,p.rsplit('/',1)[-1],self.body(studio.LIMIT)))
         if role=='renderer' and verb=='PUT' and p=='/api/view-capture':
             return self.reply(200,view_capture.accept(w,service.data,self.data(12*1024*1024)))
         if role=='renderer' and verb=='PUT' and p=='/api/capture-source':
             if self.client_address[0]!='127.0.0.1':return self.reply(403)
-            receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT))
+            session=self.headers.get('X-Presentation-Session')
+            if getattr(service,'presentation_session',None) and session!=service.presentation_session:
+                return self.reply(409,{'error':'expired capture source session'})
+            receipt=capture_refinement.save_retained(w,service.data,self.body(capture_refinement.LIMIT),
+                current=lambda:session==getattr(service,'presentation_session',None))
             with w.lock:
-                keep={receipt['id'],getattr(service,'presentation_source_pin',None)}
+                latest=resident_eye.latest(w,service.portrait)
+                if latest:service.latest_eye_source=latest['id']
+                keep={receipt['id'],getattr(service,'presentation_source_pin',None),getattr(service,'latest_eye_source',None)}
                 for camera in service.cameras():
                     if camera.observer_demand():keep.update(camera.capture_source_history)
             capture_refinement.prune_retained(w,service.data,keep)
@@ -1762,6 +1784,20 @@ class Handler(BaseHTTPRequestHandler):
         if role=='renderer' and verb=='PUT' and p in ('/api/eye','/api/lens'):
             b=self.body(1500000)
             if not b.startswith(b'\xff\xd8') or not b.endswith(b'\xff\xd9'): raise ValueError('JPEG required')
+            if p=='/api/eye' and self.headers.get('X-Eye-Source'):
+                if self.client_address[0]!='127.0.0.1':return self.reply(403)
+                marker=json.loads(self.headers['X-Eye-Source'])
+                with w.lock:
+                    session=self.headers.get('X-Presentation-Session')
+                    if not session or session!=getattr(service,'presentation_session',None):
+                        return self.reply(409,{'error':'expired resident eye session'})
+                    try:
+                        accepted=resident_eye.accept(service,b,resident_eye.latest(w,service.portrait),marker,time.time())
+                    except ValueError as exc:return self.reply(409,{'error':str(exc)})
+                    result=dict(accepted=accepted,sourceId=service.eye_material['sourceId'])
+                return self.reply(200,result)
+            if p=='/api/eye' and service.portrait and getattr(service,'presentation_session',None):
+                return self.reply(409,{'error':'accepted eye source required'})
             with w.lock:
                 # JPEG encoding runs asynchronously. Discard late frames
                 # captured before the current room change settled.

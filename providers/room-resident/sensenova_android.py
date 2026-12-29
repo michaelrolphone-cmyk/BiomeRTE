@@ -420,6 +420,7 @@ def choose_domain(provider,snapshot,goal,stages):
     body,_=sp.build_request({"android":ui},"Mixed physical and Android goal","verify",
                            images={"room":room["eye"],"android":snapshot["frame"]})
     body["state"]={"observedViews":body["state"]["observedViews"],
+                   "eyeObservation":room.get("telemetry",{}).get("eyeObservation"),
                    "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
                    "roomCapabilities":resident_interface.capability_effects(room["available"]),
                    "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory"),
