@@ -2243,7 +2243,8 @@ def resident_wire(body,guide,context,content):
     from resident_context_data import wire_correspondence, decision_turns
     turns,projection=wire_correspondence(context)
     from resident_wire_compact import compact
-    text=json.dumps(compact(projection),ensure_ascii=False,separators=(',',':'))
+    import resident_grounding
+    text=json.dumps(compact(resident_grounding.project(projection)),ensure_ascii=False,separators=(',',':'))
     observation=dict(role='user',content=[dict(type='text',text=text),*content] if content else text)
     body['messages']=[dict(role='system',content=guide),*decision_turns(turns,projection,observation)]
     return body,context
@@ -2274,11 +2275,15 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
             # The callback returns one immutable world/controls/frame bundle.
             # First measure after model-slot admission; then rebuild after the
             # cache grant, and resize to the actual outgoing request.
+            import resident_reconcile
             pool=service.thought_budget
             bundle=refresh()
+            reconsider=None
             def build(b):
                 import resident_prompt
                 body,guide,context,content=resident_payload(config,b['observation'],b['eyes'],photo,b['screen'],instance,service)
+                if reconsider:
+                    resident_reconcile.annotate(context,reconsider)
                 estimate=pool.snapshot().get('capacity') or 32768
                 return resident_prompt.prepare(b,body,guide,context,content,resident_wire,estimate)
             candidate=build(bundle)
@@ -2319,15 +2324,26 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                                         if k in ("id","revision","editVersion","state","inFlight","outcomes")},
                             projectedBytes={k:size(v) for k,v in context.items()},
                             schemaBytes=size(body.get('response_format',{})))
+                        if reconsider:
+                            metrics['reconsideration']=reconsider
                         marker=model_log.accounting.set(metrics)
                         try:
                             reply=_infer(body,headers,guide,context,'resident_decision',service,content,prepared=True,reserved=True)
                         finally:
                             model_log.accounting.reset(marker)
                             service.brain.setdefault('laneUsage',{})[str(lane)]=metrics
-                        break
                 # Capacity changed. Do not hold the reservation while waiting
                 # on a larger fresh payload, or hold any world lock.
+                if allowed is None:continue
+                if reconsider or config.get('reconcile_delegation') is not True:break
+                reconsider=resident_reconcile.changed(obs,reply,service.world)
+                if not reconsider:break
+                # The first proposal remains only in the private model log.
+                # Release its cache and measure an independent fresh snapshot
+                # on this lane. No recursive reviews or duplicate dispatch.
+                started=monotonic()
+                slot_ms=0
+                candidate=build(refresh())
         decision=resident_interface.decode(reply)
         decision=parse(json.dumps(decision,ensure_ascii=False))
         action=decision.get('action')
