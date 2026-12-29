@@ -14,6 +14,7 @@ import resident_motor_feedback
 import resident_phone
 import resident_sleep
 import resident_progress
+import resident_field
 
 # Reporting cadence only. Neither value limits work or requires a response.
 REVIEW_EVERY = 4
@@ -28,6 +29,8 @@ def schema():
         "properties": {
             "goal": {"type": "string", "description": "Self-contained physical or Android outcome in plain language. Preserve relevant constraints. The worker cannot see your reply. Leave methods to the worker."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
+            "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
+            "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
             "change": {"type": "string", "enum": ["revise", "replace"],
                        "description": "Revise the same undertaking or switch to a distinct one."},
             "reason": {"type": "string", "description": "Local rationale for changing course, such as new evidence."},
@@ -101,7 +104,7 @@ def view(mind, now, availability=None, device=None):
         return result
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
               "updated", "intentionId", "inFlight", "pendingOperation", "concurrentOperations", "attentionEventId", "mapStatus",
-              "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts",
+              "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts", "fieldPurpose", "audience",
               "guidance", "reason", "editVersion", "evidenceVersion"):
         if k in g:
             result[k] = deepcopy(g[k])
@@ -184,7 +187,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             return "Newer guidance is in effect. This proposal was superseded."
         # A slow lane reasoning from an obsolete outcome cannot silently
         # redirect work. Explicit switches of undertaking remain possible.
-        if (changed or "guidance" in update or update.get("state") == "active") and (
+        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience")) or update.get("state") == "active") and (
                 observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
                 or observed.get("concurrentOperations") != g.get("concurrentOperations")
                 or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
@@ -226,8 +229,14 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
                         ("operation", "action", "target", "at", "status", "effect", "observation") if k in previous[-1]}
             new["priorWork"] = prior
     if changed:
-        new.pop("guidance", None)
-        new.pop("expectedEffect", None)
+        for key in ("guidance", "fieldPurpose", "audience", "expectedEffect"):
+            new.pop(key, None)
+    for key in ("fieldPurpose", "audience"):
+        if isinstance(update.get(key), str):
+            if update[key].strip():
+                new[key] = update[key].strip()
+            else:
+                new.pop(key, None)
     if isinstance(update.get("guidance"), str):
         advice = update["guidance"].strip()
         if advice:
@@ -287,6 +296,8 @@ def started(world, activity, origin, now):
     """Called inside World.begin before the same SQLite commit as the motion."""
     import resident_working_memory as memory
     g = _goal(world)
+    if origin.get("fieldEdit"):
+        return resident_field.native_started(world, activity, origin)
     activity["novaOrigin"] = origin
     op = activity["id"]
     parameters = _parameters(activity)
@@ -322,6 +333,8 @@ def completed(world, activity, event):
     """Attach the original identity, including after a revision or a restart."""
     origin = activity["novaOrigin"]
     event.update(origin)
+    if origin.get("fieldEdit"):
+        resident_field.result(activity, event)
     confidence = event.get("confidence")
     if confidence == "not executed":
         status, executed = "not-started", False
@@ -343,8 +356,10 @@ def completed(world, activity, event):
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
-                                 "goalOutcome", "parameters","interactionValidation") if k in event}
+                                 "goalOutcome", "parameters","interactionValidation", "fieldResult") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
+    if row.get("fieldResult"):
+        row["effect"] = "field " + row["fieldResult"]["status"]
     if "energy" in effect:
         row["energy"] = effect["energy"]
     if origin.get("visualMapping"):
@@ -477,6 +492,9 @@ def _feedback(rows):
         item = {k:r[k] for k in ("action", "target", "status", "executed", "effect", "ordinal", "parameters",
                                  "confidence", "changes", "placementFeedback", "localization", "physical", "fabricContact") if k in r}
         if r.get("interactionValidation"):item["interactionValidation"]=r["interactionValidation"]
+        if r.get("fieldResult"):
+            item["fieldResult"] = {k:r["fieldResult"][k] for k in ("mode","status")}
+            item["fieldResult"]["submitted"] = False
         contact = resident_motor_feedback.prior_contact(r)
         if contact:
             item["finalContact"] = contact
@@ -495,7 +513,9 @@ def step(service, provider=None):
     import sensenova_manual as motor
     import sensenova_android as hybrid
     w = service.world
-    with w.lock:
+    with w.lock, w.db:
+        if resident_field.reconcile(service):
+            return "authoring"
         g = _goal(w)
         if resident_sleep.asleep(w):
             return "asleep"
@@ -516,6 +536,7 @@ def step(service, provider=None):
         if not _current(service, stamp):
             return "superseded"
         mixed=hybrid.capture(service,resident=True)
+        mixed["_fieldLanguage"] = True
         snap=mixed.get("room")
         if not snap and not mixed.get("ui"):
             return "awaiting matching eye or Android view"
@@ -603,8 +624,14 @@ def step(service, provider=None):
             origin["modelReceipts"] = observed_provider.receipts
         if selected.get("visualMapping"):
             origin["visualMapping"] = selected["visualMapping"]
-        operation=selected.get("operation") if selected.get("domain")=="room" else (
-            None if selected.get("target") in ("none","done","unavailable") else dict(action="phone",target=selected["target"],input=selected["input"],view=selected.get("view")))
+        if selected.get("action") == "author_field":
+            operation = selected
+        elif selected.get("domain") == "room":
+            operation = selected.get("operation")
+        elif selected.get("target") in ("none", "done", "unavailable"):
+            operation = None
+        else:
+            operation = dict(action="phone", target=selected["target"], input=selected["input"], view=selected.get("view"))
     except Superseded:
         return "superseded"
     except motor.PlacementFeedback as rejection:
@@ -647,6 +674,12 @@ def step(service, provider=None):
             }[selected["target"]]
             _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status, reason_source="model selection report")
             return "yielded"
+        if operation.get("action") == "author_field":
+            try:
+                return resident_field.start(service, mixed, selected, origin, now)
+            except ValueError as error:
+                _notice(w, g, origin, str(error), now, operation, reason_source="field admission")
+                return "operation rejected"
         android_action=operation.get("action")=="phone"
         if occupied and not android_action:
             return "body busy"
@@ -662,8 +695,12 @@ def step(service, provider=None):
                 decision["view"]=ui["view"]
                 if admission.get("interactionValidation"):
                     operation["interactionValidation"]=admission["interactionValidation"]
-                w.begin(decision,now,resident=True,observed_android=ui,nova_origin=origin,
+                op = w.begin(decision,now,resident=True,observed_android=ui,nova_origin=origin,
                         visual_proof=admission.get("interactionProof"),visual_validation=admission.get("interactionValidation"))
+                if operation["target"] in hybrid.pc.TOUCH:
+                    resident_field.remember(service, mixed, origin, op)
+                else:
+                    service._field_source = None
             else:w.begin(decision, now, resident=True, nova_origin=origin)
         except ValueError as error:
             if hasattr(error,"interaction_validation"):operation["interactionValidation"]=error.interaction_validation

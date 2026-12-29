@@ -44,12 +44,12 @@ def qualify_fields(args, phone):
                 continue
             field = pc.observed_editor(ui)
             if not hint or field and field["requirements"]["hint"] == hint:
-                return state, ui, field
+                return state, ui, field, frame[4]
         raise RuntimeError(f"No stable fixture observation for {hint} at edit {report['observedEdits']}")
 
     def focus(hint):
         play_avd.selected(phone, args)
-        state, ui, _ = observe()
+        state, ui, _, _ = observe()
         (node,) = [n for n in ui["nodes"] if n["editable"] and n.get("hint") == hint]
         tap = dict(action="phone", target="tap", view=ui["view"], input=dict(x=node["x"], y=node["y"]))
         handset.verify_window(phone.adb, state, state["nativeComponent"], command=tap)
@@ -57,7 +57,7 @@ def qualify_fields(args, phone):
         return observe(hint)
 
     def prepare(info, final):
-        state, ui, field = info
+        state, ui, field, _ = info
         operation = uuid.uuid4().hex
         choice = pc.bound_edit(field, final, operation)
         plan = pc.plan(ui, choice, resident=True)
@@ -71,10 +71,10 @@ def qualify_fields(args, phone):
         else:
             raise AssertionError("Stale or replayed request executed")
 
-    def edit(info, final):
-        state, _, field = info
+    def edit(info, final, command=None):
+        state, _, field, _ = info
         hint = field["requirements"]["hint"]
-        command = prepare(info, final)
+        command = command or prepare(info, final)
         play_avd.selected(phone, args)
         start = time.monotonic()
         result = handset.perform(phone.adb, command, state)
@@ -89,7 +89,7 @@ def qualify_fields(args, phone):
             raise AssertionError("Wrong editor or text in independent observation")
         report["writes"].append(dict(field=hint, target=command["target"], ms=ms, **result))
         reject("duplicate-" + hint, command, state)
-        return fresh
+        return result, fresh
 
     try:
         search = focus("Search")
@@ -103,7 +103,7 @@ def qualify_fields(args, phone):
         existing = note[2]["existingText"]
         if existing != "Draft":
             raise AssertionError("Original draft unavailable")
-        note = edit(note, existing + "\n新しい行")
+        _, note = edit(note, existing + "\n新しい行")
         edit(note, "Résumé 🪶")
         initials = focus("Initials")
         if initials[2]["requirements"].get("maxTextLength") != 3:
@@ -117,6 +117,12 @@ def qualify_fields(args, phone):
                 raise AssertionError("Incompatible value accepted")
         edit(initials, "Å🙂")
         observe("Initials")  # TextWatcher must still report exactly six changes.
+        from field_cycle import cycle
+        reply = focus("Reply")
+        def dispatch(command):
+            return edit(reply, command["input"]["text"], command)
+        report["cycle"] = cycle(args.field_model_data, reply, dispatch)
+        observe("Reply")
     finally:
         phone.capture_stream.close()
         print("ROOM_FIELDS_JSON " + json.dumps(report, separators=(",", ":")), flush=True)

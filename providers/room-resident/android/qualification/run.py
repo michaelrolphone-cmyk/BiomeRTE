@@ -327,10 +327,13 @@ if __name__ == '__main__':
     parser.add_argument('--sdk',type=Path,required=True)
     parser.add_argument('--source',type=Path,default=HERE.parent)
     parser.add_argument('--contend',action='store_true')
+    parser.add_argument('--field-model-data',type=Path,help='With --fields only, use existing ready inference providers')
     parser.add_argument('--fields',action='store_true',help='Run only the isolated native text-field qualification')
     parser.add_argument('--report-reference',action='store_true',
                         help='Report known gaps on a separate reference source without gating the patched device')
     args=parser.parse_args()
+    if args.field_model_data and not args.fields:
+        parser.error('--field-model-data requires --fields')
     if args.report_reference and args.source.resolve()==HERE.parent:
         parser.error('Reference reporting requires another checkout')
     args.sdk=args.sdk.expanduser().resolve()

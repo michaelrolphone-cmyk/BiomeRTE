@@ -42,6 +42,7 @@ def clear_history(data, selected=None):
         if 'notes' in chosen: tables.extend(NOTE_TABLES)
         if 'conversation' in chosen: tables.extend(('messages','room_reply_links','room_message_provenance','room_perception','room_perception_legacy','room_operation_receipts'))
         if 'thoughts' in chosen: tables.append('receipts')
+        if chosen & {'thoughts','conversation','logs'}: tables.append('resident_field_payloads')
         if 'notes' in chosen or 'thoughts' in chosen: tables.extend(('resident_experience_skill_links','resident_experience_events'))
         if 'thoughts' in chosen and 'notes' not in chosen:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='vault_provenance'").fetchone():

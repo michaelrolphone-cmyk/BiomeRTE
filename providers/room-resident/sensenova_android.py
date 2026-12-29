@@ -1,6 +1,4 @@
-"""Explicit owner-commanded SenseNova Android decisions over the native bridge.
-No Qwen planning, device-specific workflows, or simulated delivery receipts.
-"""
+"""Owner and resident SenseNova decisions over the same native Android bridge."""
 import hashlib,io,json,re,threading,time,uuid
 from PIL import Image
 from copy import deepcopy
@@ -186,15 +184,55 @@ def _option(value,description):
     return dict(id=ident,operation=value,description=description)
 
 
-def options(ui):
+def _editor(snapshot):
+    """Only the resident can ask for language. A stale or ambiguous focus has no candidate."""
+    if not (snapshot.get("residentGoal") and snapshot.get("_fieldLanguage")):
+        return None
+    editor=pc.observed_editor(snapshot["ui"])
+    if editor and editor["requirements"].get("maxTextLength") != 0:
+        return editor
+    return None
+
+
+def _model_controls(body, snapshot):
+    """Keep the paired screenshot. Avoid serializing another copy of a draft."""
+    controls=body["state"]["android"]["controls"]
+    editor=_editor(snapshot)
+    if editor:
+        for control in controls:
+            if control.get("editable") and control.get("focused"):
+                control.update(label=control.get("hint") or "focused editor",
+                               inputType=editor["inputMode"], **editor["requirements"])
+    return controls
+
+
+def options(ui, *, editor=None):
     menu=pc.direct_action_menu(ui,pc.targets(ui))
     result=[]
     for label,entry in menu.items():
         verb=entry["verb"]
         # The native owner route cannot compose media; no fictional action.
         if verb=="compose":continue
+        if editor and verb in ("type","replace"):
+            label += " using exact literal words copied from the goal"
+        index=entry.get("index",-1)
+        if editor and index>=0 and ui["nodes"][index].get("editorId")==editor["id"]:
+            hint=editor["requirements"].get("hint") or "focused editor"
+            label=f"{verb} #{index}: {hint} [editable field]"
         value=deepcopy(entry)
         result.append(_option(value,label))
+    if editor:
+        # The choice head names a semantic edit. It never emits a string to
+        # type, and the private field value is not added to the candidate map.
+        modes = (("fill","fill the empty focused field"),) if editor["existingText"] == "" else (
+            ("append","append to the focused draft without changing its existing words"),
+            ("replace","rewrite the entire focused draft"))
+        for mode, description in modes:
+            limit=editor["requirements"].get("maxTextLength")
+            if mode=="append" and limit is not None and len(editor["existingText"].encode("utf-16-le"))>=2*limit:
+                continue
+            result.append(_option(dict(verb="author_field", mode=mode, fieldId=editor["id"]),
+                                  "Ask Quinn to compose text from context and "+description+". Leave it unsubmitted."))
     result.extend([_option(dict(verb="done",index=-1),"Visible evidence establishes the entire goal is completed; no physical input."),
                    _option(dict(verb="none",index=-1),"No physical input is appropriate on this observed screen; goal completion is not established.")])
     return result
@@ -277,7 +315,7 @@ def payload(snapshot,question,kind="bbox"):
     # The native box head predicts normalized fractions. Give it one frame,
     # one unit system and no obsolete points to mistake for current targets.
     # Action selection still sees the full episode, including earlier misses.
-    controls=body["state"]["android"]["controls"]
+    controls=_model_controls(body,snapshot)
     history=snapshot.get("goalEpisode")
     for index,node in enumerate(controls):
         node["index"]=index
@@ -352,12 +390,19 @@ def _visual_mapping(meta, data, stage):
     return result
 
 
-def safe_operation(ui,target,data):
+def safe_operation(ui,target,data,*,editor_focus=None):
     if not pc.resident_effect_safe(ui,target,data):raise ValueError("Selected input involves a protected device/account or financial effect")
     # Check actual control geometry, not goal keywords. Unknown/raw visual
     # game controls remain available under the explicitly free-device scope.
     if target in ("tap","hold","enter"):
         hit=pc.control(ui,target,data)
+        # A resident's measured tap on an editable control can focus it even
+        # when its hint describes a communication. No visual guess, overlapping
+        # submit control, manual command or keyboard action gets this exception.
+        if (target=="tap" and editor_focus and hit and hit.get("editable")
+                and pc.inside_control(hit,data,strict=True)
+                and pc.matches_reviewed_control(ui,target,data,editor_focus)):
+            return True
         if hit and EXTERNAL_EFFECT.search(hit.get("label","")):raise ValueError("External communication or paid action not authorized for this test")
         if target in ("tap","hold"):
             for n in ui.get("nodes",[]):
@@ -378,10 +423,13 @@ def choose_domain(provider,snapshot,goal,stages):
                    "body":room["facts"]["body"],"phoneAccess":snapshot["meta"]["phoneAccess"],
                    "roomCapabilities":resident_interface.capability_effects(room["available"]),
                    "android":{"package":ui.get("package"),"view":ui["view"],"actions":pc.targets(ui),"inventory":snapshot.get("inventory"),
-                              "controls":body["state"]["android"]["controls"],"lastInput":snapshot.get("lastInput"),**_window(snapshot)},
+                              "controls":_model_controls(body,snapshot),"lastInput":snapshot.get("lastInput"),**_window(snapshot)},
                    "goalEpisode":snapshot.get("goalEpisode")}
+    android="Choose an actual Android touch, key or app control while the phone is held."
+    if _editor(snapshot):
+        android+=" You can also ask Quinn to draft text in the focused field without submitting."
     options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
-             _option({"domain":"android"},"Choose an actual Android touch, key or app control while the phone is held."),
+             _option({"domain":"android"},android),
              _option({"domain":"none"},"No meaningful next operation in the available observations."),
              _option({"domain":"done"},"The complete goal is established by observed evidence; no further action.")]
     candidates={r["id"]:r for r in options}
@@ -412,14 +460,28 @@ def select(provider,snapshot,goal):
     _fresh_selection(snapshot,goal)
     ui=snapshot["ui"]
     resident=snapshot.get("residentGoal")
+    editor=_editor(snapshot)
     prefix=("Resident's desired outcome: " if resident else "Owner goal: ")+goal
     scope=("Use observed prerequisites and prior effects. Do not repeat input solely because confirmation is missing. "
            "This worker cannot purchase, log in, post or message. " if resident else
            "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
-    question=(prefix+". Select the next genuinely available Android action from this actual screen. "+scope+
+    if editor:
+        scope+="Quinn can draft original text for this field. Drafting does not submit or transfer control. "
+    question=(prefix.rstrip(".")+". Select the next genuinely available Android action from this actual screen. "+scope+
               "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
               "Choose completion only when the visible effect supports the entire goal.")
-    entry=choose(provider,snapshot,question,options(ui),stages);verb=entry["verb"]
+    entry=choose(provider,snapshot,question,options(ui,editor=editor),stages);verb=entry["verb"]
+    if verb=="author_field":
+        # Return the exact observed snapshot to resident_nova for admission.
+        # Never refresh in place and inadvertently bind this choice to another field.
+        episode=snapshot.get("goalEpisode") or {}
+        refs={k:snapshot["meta"][k] for k in ("view","screenSHA256","capturedAt","frameSequence")
+              if k in snapshot["meta"]}
+        refs["fieldId"]=entry["fieldId"]
+        return dict(action=verb,target=entry["mode"],view=ui["view"],input=dict(
+            purpose=episode.get("purpose") or goal, guidance=episode.get("guidance",""),
+            audience=episode.get("audience") or "As specified by the goal and guidance. If unclear and material, request more context.",
+            references=refs)),stages
     if verb in ("none","done"):
         _fresh_selection(snapshot,goal)
         return dict(target=verb),stages
@@ -440,7 +502,7 @@ def select(provider,snapshot,goal):
     else:
         data=pc.clean_input(verb,data,ui);binding=None
     try:
-        safe_operation(ui,verb,data)
+        safe_operation(ui,verb,data,editor_focus=binding if resident else None)
     except ValueError as exc:
         if not resident:raise
         return dict(target="unavailable", attempt=dict(action="phone",target=verb,input=data),
@@ -488,7 +550,8 @@ def validate_input(service,operation,snapshot,now):
     elif not (same_mapping and same_view) and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")
-    safe_operation(ui,operation["target"],operation["input"])
+    safe_operation(ui,operation["target"],operation["input"],
+                   editor_focus=operation.get("control") if snapshot.get("residentGoal") else None)
     return ui,meta
 
 

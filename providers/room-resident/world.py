@@ -1297,6 +1297,13 @@ class World:
                 if reading and reading.get('revision')==s['roomRevision'] and not reading.get('actionId'):
                     planning=dict(s,_nativeReach=reading)
             a=motion(planning,d,now,online,self.fresh(now),ui,resident_phone_action=resident)
+            if (nova_origin or {}).get('fieldEdit'):
+                field_id = nova_origin['fieldEdit']['operation']
+                pending = s['residentMind'].get('fieldAuthor') or {}
+                if (not pending_phone or pending.get('id') != field_id or
+                        (a.get('input', {}).get('editorBinding') or {}).get('operationId') != field_id):
+                    raise ValueError('Field request is no longer pending')
+                a['id'] = field_id
             if not concurrent:physical_state.initialize(s,a)
             if s.get('silk') and (self.native_contact or getattr(self,'articulation_observation',None)):
                 rigid_contact.prepare(a)
@@ -2142,7 +2149,7 @@ class World:
             lineage=dev.lineage
             same=bool(a.get('bridgeInstance') and a['bridgeInstance']==lineage.get('bridgeInstance'))
             if same and lineage.get('activeOperation')==a['id']:return None
-            if same and lineage.get('lastOperation')!=a['id'] and not a.get('manualIntervened'):
+            if same and lineage.get('lastOperation')!=a['id'] and not a.get('manualIntervened') and not (a.get('novaOrigin') or {}).get('fieldEdit'):
                 # Same process never received this command (including a lost HTTP response).
                 a['issued']=False
             else:
@@ -2174,6 +2181,11 @@ class World:
             except ValueError:
                 a['notExecuted']=True
                 self.finish(now,'Android recovered on a different or protected target; input not executed',pending_android=True)
+                return None
+        if (a.get('novaOrigin') or {}).get('fieldEdit'):
+            import resident_field
+            if not resident_field.current(self, a['novaOrigin']):
+                self.finish(now,'Field request cancelled before input',pending_android=True)
                 return None
         live=a.get('independentAndroid') and not a.get('recoveryPending')
         if live and now<a['start']+a['duration']:return None
@@ -2284,7 +2296,13 @@ class World:
                     if not resident_phone.held(self.s):return dict(command=None)
                 if dev.ui.get('blocked')=='unavailable' and a['target'] not in ('back','home'):
                     return dict(command=None)
-                if not android.rebind(a,dev.ui,frame) and (a.get('interactionProof') or manual or not tiktok.refresh(t,dev.ui,a,now)):
+                bound_field = (a.get('novaOrigin') or {}).get('fieldEdit')
+                if bound_field:
+                    import resident_field
+                    if not resident_field.current(self, a['novaOrigin']):
+                        self.finish(now,'Field request cancelled before input')
+                        return dict(command=None)
+                if not android.rebind(a,dev.ui,frame) and (bound_field or a.get('interactionProof') or manual or not tiktok.refresh(t,dev.ui,a,now)):
                     if manual: dev.complete('Screen changed. Try again.')
                     else: self.finish(now,(a.get('interactionValidation') or {}).get('reason','Android view changed. Look again.'))
                 elif not a['approval'] and (manual or now>=a['start']+a['duration']):
@@ -2354,6 +2372,9 @@ class World:
                                      (SELECT photo FROM messages WHERE photo IS NOT NULL)
                                      AND id NOT IN (SELECT id FROM renders)''',(uid,))
             if k=='phone':
+                if (a.get('novaOrigin') or {}).get('fieldEdit'):
+                    import resident_field
+                    resident_field.acknowledge(a, data)
                 if a.get('interactionProof') and isinstance(data.get('interactionValidation'),dict):
                     a['nativeInteractionValidation']=data['interactionValidation']
                 if not a.get('sleepInterrupted') and (a.get('autonomousResident') or a.get('manualAndroidCommand')) and data.get('retryableBeforeInput') is True and not data['ok'] and data.get('inputStarted') is False:
