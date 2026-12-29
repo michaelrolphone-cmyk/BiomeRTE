@@ -93,6 +93,66 @@ def eye(service, now):
     return image, row['revision'], row['capturedAt'], row['material']
 
 
+def handset(service, device, now):
+    """Select one current, identity-paired native handset frame under World.lock.
+
+    App identity never decides image eligibility. The existing display helper
+    enforces its device-specific freshness window and managed connection.
+    Verify the same observation identity and (where provided) capture clock;
+    no old owner preview, protected image or unbound screenshot is admitted.
+    """
+    def unavailable(reason):
+        return None, {'status': 'unavailable', 'reason': reason}
+    if not device:
+        return unavailable('No eligible resident handset observation.')
+    if (device.get('sensitive') or device.get('blocked') or device.get('stale')
+            or device.get('captureState') in ('locked','protected','retained','stale','unavailable','transition')):
+        return unavailable('The handset observation is protected, stale or unavailable.')
+    if not service.world.device.live_observation():
+        return unavailable('No current connected native observation.')
+    frame = service.display(now)
+    if not frame:
+        return unavailable('No fresh handset image paired to the current observation.')
+    view = device.get('view')
+    stamp = getattr(service, 'screen_at', None)
+    if not view or getattr(service, 'screen_view', None) != view:
+        return unavailable('Handset image identity does not match the observed device.')
+    if not isinstance(stamp, (int, float)) or not 0 <= now - stamp:
+        return unavailable('Handset image timestamp is unavailable or inconsistent.')
+    captured = device.get('capturedAt')
+    if captured is not None and stamp != captured:
+        return unavailable('Handset image capture clock does not match the observed device.')
+    # Legacy transports identify the screenshot by its view receipt; if no
+    # actual capture clock was supplied, do not invent one from server receipt.
+    evidence = {'status': 'current-paired-frame',
+                'ageSeconds': round(now-stamp, 3),
+                'timeBasis': 'capture' if captured is not None else 'receipt'}
+    if type(device.get('frameSequence')) is int:
+        evidence['frameSequence'] = device['frameSequence']
+    return frame, evidence
+
+
+def unavailable_eye(service, now, revision, eye_frame, eye_revision, captured):
+    """Describe ineligibility without refreshing an old frame or inventing geometry. """
+    result = {'status': 'No eligible current Room eye frame'}
+    if getattr(service, 'observation_binding', None) is not None and eye_frame is None:
+        result['reason'] = 'No fresh identity-matched accepted eye from the execution host.'
+        return result
+    if not eye_frame:
+        result['reason'] = 'No eye image received.'
+        return result
+    if eye_revision != revision:
+        result['reason'] = 'Eye image belongs to a different room revision.'
+        return result
+    if not isinstance(captured, (float, int)) or captured > now:
+        result['reason'] = 'Eye image timestamp unavailable or inconsistent.'
+        return result
+    result.update(reason='The last matching eye image is too old for current inference.',
+                  lastImageAgeSeconds=round(now-captured, 3),
+                  timeBasis='local eye receipt clock' if getattr(service, 'observation_binding', None) is None else 'capture clock')
+    return result
+
+
 class PinnedImage:
     def __init__(self, binding, meta):
         self.binding, self.meta = binding, meta
