@@ -464,6 +464,52 @@ def packages(items):
     return list(dict.fromkeys(k for k in items if isinstance(k, str) and len(k)<=180 and PACKAGE.fullmatch(k)))
 
 
+APP_IDENTITY_SOURCE='android-package-manager'
+
+def _app_identity(row,package=None):
+    if not isinstance(row,dict):return None
+    p,label=row.get('package'),row.get('label')
+    if (not isinstance(p,str) or len(p)>180 or not PACKAGE.fullmatch(p)
+            or (package is not None and p!=package)
+            or not isinstance(label,str) or not label.strip()
+            or row.get('source')!=APP_IDENTITY_SOURCE):
+        return None
+    return dict(package=p,label=label,source=APP_IDENTITY_SOURCE)
+
+def app_identity(ui,package):
+    # Exact identity binding. No package-fragment heuristics for a name.
+    for key in ('foregroundAppIdentity','resumedAppIdentity'):
+        row=_app_identity(ui.get(key),package)
+        if row:return row
+    return next((clean for row in ui.get('appIdentities',[]) if (clean:=_app_identity(row,package))),None)
+
+def _app_metadata(data,result):
+    # Labels are untrusted app-authored names from PackageManager, not screen
+    # content, instructions or evidence that an app has opened/loaded.
+    rows={};conflicts=set();raw=data.get('appIdentities')
+    if isinstance(raw,list):
+        for value in raw:
+            row=_app_identity(value)
+            if not row or row['package'] not in result['apps']:continue
+            p=row['package']
+            if p in rows and rows[p]!=row:conflicts.add(p)
+            rows[p]=row
+    clean=[row for p,row in rows.items() if p not in conflicts]
+    if clean:result['appIdentities']=clean
+    observed=data.get('appIdentitiesObservedAt')
+    if type(observed) in (int,float) and math.isfinite(observed) and observed>=0:
+        result['appIdentitiesObservedAt']=observed
+    if result.get('sensitive') or result.get('blocked') or not result.get('package') or result.get('captureState') in ('transition','locked','unavailable','protected'):
+        return
+    # A focused window can belong to a different package than its resumed
+    # activity. Resolve both only by the actual independently measured IDs.
+    for key,name in (('foregroundAppIdentity',result['package']),
+                     ('resumedAppIdentity',(result.get('focusWindow') or {}).get('resumedPackage'))):
+        if not name:continue
+        row=_app_identity(data.get(key),name) or next((v for v in clean if v['package']==name),None)
+        if row:result[key]=dict(row)
+
+
 def observation(data):
     if not isinstance(data,dict): raise ValueError('Invalid display snapshot')
     view, name = data.get('view'), data.get('package')
@@ -532,6 +578,8 @@ def observation(data):
             if type(data['frameSequence']) is not int or data['frameSequence']<0:
                 raise ValueError('Invalid Android frame sequence')
             result['frameSequence']=data['frameSequence']
+        if isinstance(data.get('bridgeInstance'),str) and data['bridgeInstance']:
+            result['bridgeInstance']=data['bridgeInstance']
     focus=data.get('focusWindow')
     if focus is not None:
         if not isinstance(focus,dict):raise ValueError('Invalid Android focused-window evidence')
@@ -552,6 +600,7 @@ def observation(data):
             raise ValueError('Invalid Android display rotation')
         result['rotation']=rotation
         if focus is not None:result['focusWindow']['rotation']=rotation
+    _app_metadata(data,result)
     return result
 
 
@@ -1218,6 +1267,7 @@ class Handset:
                 # an owner presentation only, never a current list of controls.
                 ui.update(stale=True,blocked='unavailable',sensitive=True,nodes=[],package='',captureState='unavailable')
                 ui.pop('focusWindow',None)
+                ui.pop('foregroundAppIdentity',None);ui.pop('resumedAppIdentity',None)
             return ui
 
     def public(self, now):
@@ -1241,7 +1291,7 @@ class Handset:
 
     def update(self, data, now):
         self.ui = observation(data)
-        self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation")}
+        self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation","afterReceipt")}
         self.seen = now
         if self.session is not None:self.session_observed = True
         self.await_next = False

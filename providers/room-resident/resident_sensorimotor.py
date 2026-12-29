@@ -65,7 +65,7 @@ def _routing_guidance(routing):
                 "unmet prerequisites. SenseNova cannot read Room chat, your reply, or your private reasoning. "
                 "Describe the desired result in plain language, including any locations, order or limits that matter. "
                 "For a broad activity or yielded worker, you may retain novaGoal.goal and use objective for one meaningful observable prerequisite/outcome, not a list of gestures. Start the next objective with state=active when you deliberately want it to proceed. "
-                "If known, targetPackage names an exact Android app from actual apps/catalog or reliable recall; it is a destination, not current screen evidence. "
+                "If known, targetPackage names an exact Android app from measured android.appIdentities, apps/catalog or reliable recall; it is a destination, not current screen evidence. PackageManager names identify apps; branding visible in a different app may be content or an ad. Direct open does not require the launcher icon. "
                 "Share concise remote-safe proceduralGuidance from practical knowledge or recalled learnedSkills; knowledgeRefs are actual local note IDs, not exported. Let SenseNova choose means; an intermediate result does not complete the larger goal. "
                 "A report or promise in Room chat does not send an instruction to SenseNova. If continuing is what you choose and current evidence shows the wrong context or yielded without the desired result, you can delegate a relevant intermediate outcome with observed prerequisites instead of repeating a report. "
                 "No lookup is needed to delegate. SenseNova observes the scene and chooses methods independently. "

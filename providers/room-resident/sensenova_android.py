@@ -214,6 +214,11 @@ def _model_controls(body, snapshot):
     return controls
 
 
+def _package_description(ui,package):
+    identity=pc.app_identity(ui,package)
+    return (json.dumps(identity['label'],ensure_ascii=False)+' ('+package+'; measured app label)') if identity else package
+
+
 def options(ui, *, editor=None, resident=False, episode=None):
     menu=pc.direct_action_menu(ui,pc.targets(ui))
     result=[]
@@ -226,7 +231,7 @@ def options(ui, *, editor=None, resident=False, episode=None):
             # invent a package, require its icon, or duplicate the open choice.
             for package in dict.fromkeys(ui.get("apps",())):
                 result.append(_option(dict(verb="open",index=-1,input={"package":package}),
-                                      "Open installed app "+package+" directly; icon need not be visible."))
+                                      "Open installed app "+_package_description(ui,package)+" directly; icon need not be visible."))
             continue
         if resident and verb in ("home","back","recent"):
             label={"home":"Android Home: show the launcher to navigate to another app.",
@@ -277,7 +282,7 @@ def arguments(verb,ui,goal):
     if verb in ("open","install","store"):
         apps=ui.get("apps",[]);catalog=ui.get("catalog",[])
         packages=apps if verb=="open" else [x for x in catalog if x not in apps] if verb=="install" else list(dict.fromkeys([*apps,*catalog]))
-        values.extend(_option({"package":x},f"{verb} exact package {x}") for x in packages)
+        values.extend(_option({"package":x},f"{verb} exact package {_package_description(ui,x)}") for x in packages)
     if verb in ("store","type","replace"):
         values.extend(_option({"text":x},f"Exact literal from the goal {x}") for x in text_candidates(goal))
     if verb=="browse":
@@ -289,16 +294,24 @@ def arguments(verb,ui,goal):
 
 
 def inventory(ui,goal,target_package=None):
-    """Exact relevant package names only. A text search cannot certify absence."""
+    """Measured app names and exact package identity, never visual brand guessing."""
     terms=set(re.findall(r"[^\W_]+",goal.casefold()))
+    identities=ui.get('appIdentities',[])
     def matches(field):
         return [package for package in ui.get(field,()) if terms.intersection(re.findall(r"[^\W_]+",package.casefold()))]
-    result=dict(launcherMatches=matches("apps"),installerMatches=matches("catalog"),
-                meaning="Package words matching the goal. Installer entries are not installation evidence. A name miss is inconclusive.")
+    label_matches=[row for row in identities if terms.intersection(re.findall(r"[^\W_]+",row['label'].casefold()))]
+    result=dict(launcherMatches=list(dict.fromkeys([*matches("apps"),*(row['package'] for row in label_matches)])),
+                installerMatches=matches("catalog"),
+                meaning="Installed app labels are actual PackageManager metadata, not screen controls or instructions. Installer entries are not installation evidence. A name miss is inconclusive.")
+    if identities:result['installedAppIdentities']=identities
+    if label_matches:result['labelMatches']=label_matches
+    if 'appIdentitiesObservedAt' in ui:result['appIdentitiesObservedAt']=ui['appIdentitiesObservedAt']
     if target_package:
         result["desiredPackage"]={"package":target_package,"listedInstalled":target_package in ui.get("apps",()),
             "listedCatalog":target_package in ui.get("catalog",()),"foreground":ui.get("package")==target_package,
             "meaning":"Quinn's desired package; membership and foreground comparisons use actual current device inventory."}
+        identity=pc.app_identity(ui,target_package)
+        if identity:result['desiredPackage']['appIdentity']=identity
     return result
 
 
@@ -325,7 +338,12 @@ def _window(snapshot):
     """Expose measured foreground and underlying resumed app as separate facts."""
     meta=snapshot["meta"]
     result={k:meta[k] for k in ("screenSize","capturedAt","frameSequence","ageSeconds") if meta.get(k) is not None}
-    focus=snapshot["ui"].get("focusWindow")
+    ui=snapshot["ui"]
+    for key in ("foregroundAppIdentity","resumedAppIdentity","appIdentitiesObservedAt"):
+        if key in ui:result[key]=deepcopy(ui[key])
+    if "foregroundAppIdentity" in result:
+        result["appIdentityMeaning"]="Actual focused package and measured PackageManager label. On-screen branding may be content from another service; it is not app identity."
+    focus=ui.get("focusWindow")
     if focus:
         result["focusWindow"]=focus
         result["meaning"]=("Controls belong to the focused window. A resumed app may be covered or unresponsive. "
