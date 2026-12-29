@@ -2,10 +2,11 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.concurrent.*;
 
 /** Play emulator only. One UIAutomator session, no network listener or files of frames. */
 public final class RoomCapture {
-    static final Map<String,Method> methods=new HashMap<>();
+    static final Map<String,Method> methods=new ConcurrentHashMap<>();
     static Object call(Object instance,String name,Object... args) throws Exception {
         Class<?> cls=instance instanceof Class ? (Class<?>)instance : instance.getClass();
         String key=cls.getName()+"#"+name+args.length;
@@ -163,6 +164,28 @@ public final class RoomCapture {
         return ((Number)call(node,"getWindowId")).intValue();
     }
 
+    // Accessibility RPCs can outlast Android's own input timeout. Leave
+    // one slot for a newly focused window. Only the capture thread touches
+    // slowRoots. Never publish a timed-out result or enqueue repeated calls
+    // for a stalled window. Binder calls need not honour interruption.
+    static final ExecutorService roots=Executors.newFixedThreadPool(2,r->{
+        Thread t=new Thread(r,"RoomWindowRoot");t.setDaemon(true);return t;
+    });
+    static final Map<Integer,Future<Object>> slowRoots=new HashMap<>();
+    static Object readRoot(Object owner,boolean active) throws Exception {
+        int id=active?-1:((Number)call(owner,"getId")).intValue();
+        slowRoots.values().removeIf(f->f.isDone());
+        if(slowRoots.containsKey(id)||slowRoots.size()>=2)
+            throw new IOException("focused accessibility root pending");
+        Future<Object> request=roots.submit(()->call(owner,active?"getRootInActiveWindow":"getRoot"));
+        try {
+            return request.get(500,TimeUnit.MILLISECONDS);
+        } catch(TimeoutException slow) {
+            slowRoots.put(id,request);
+            throw new IOException("focused accessibility root pending");
+        }
+    }
+
     static Map<String,Object> focusedWindow(Object ui,Object atm) throws Exception {
         // During a task hand-off ActivityTaskManager can have no top task.
         // A measured, focused accessibility window is independently usable.
@@ -183,15 +206,9 @@ public final class RoomCapture {
         // Querying the active root first can block on an unresponsive app
         // behind the focused system window. Only use it as a checked fallback.
         Object selected=focused.isEmpty()?null:focused.get(0);
-        long queried=System.nanoTime();
-        Object root=selected==null?null:call(selected,"getRoot");
-        // A timed out app root can consume an entire accessibility RPC.
-        // Re-enumerate focus on the next pass instead of waiting on the
-        // same blocked app again as a newly presented system window waits.
-        if(selected!=null&&root==null&&System.nanoTime()-queried>=500000000L)
-            throw new IOException("focused accessibility root timed out");
+        Object root=selected==null?null:readRoot(selected,false);
         if(root==null) {
-            root=call(ui,"getRootInActiveWindow");
+            root=readRoot(ui,true);
             if(root!=null&&selected==null){
                 int activeId=windowId(root);
                 for(Object w:active)

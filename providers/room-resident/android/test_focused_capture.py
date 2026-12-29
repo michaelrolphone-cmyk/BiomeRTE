@@ -166,6 +166,23 @@ public class FocusFixture {
         ui.activeRoot=app;atm.component="org.example.launcher/.Main";
         need("org.example.launcher/.Main".equals(RoomCapture.focusedWindow(ui,atm).get("component")),"legacy ordinary matched fallback");
         ui.activeRoot=shade;rejects(ui,atm);
+        java.util.concurrent.CountDownLatch gate=new java.util.concurrent.CountDownLatch(1);
+        Window stuck=new Window(91,1,0,1,app,true,true){
+            public Node getRoot(){
+                try{gate.await(5,java.util.concurrent.TimeUnit.SECONDS);}catch(InterruptedException e){}
+                return app;
+            }
+        };
+        ui.windows.add(stuck);
+        long started=System.nanoTime();
+        try {
+            rejects(ui,atm);
+            rejects(ui,atm);
+            ui.windows.clear();
+            ui.windows.add(new Window(92,3,0,7,new Node(92,"android"),true,true));
+            need(RoomCapture.focusedWindow(ui,atm).get("package").equals("android"),"new focus independent of hung RPC");
+            need(System.nanoTime()-started<3000000000L,"new focus waited on abandoned root");
+        } finally {gate.countDown();}
         System.out.println("focused-window fixture passed");
     }
 }
@@ -274,7 +291,7 @@ class FocusedWindows(unittest.TestCase):
         from unittest.mock import Mock,patch
         from qualification import run as probe
         import play_avd
-        a=Mock()
+        a=Mock(console_port=5584)
         phone=Mock(serial='emulator-5584')
         a.name='RoomProbe0123456789abcdef'
         with patch.object(probe,'play_avd',play_avd,create=True),patch.object(probe,'handset',handset,create=True):
@@ -290,6 +307,13 @@ class FocusedWindows(unittest.TestCase):
                     probe.check_empty(a,phone)
                 else:
                     with self.assertRaises(RuntimeError):probe.check_empty(a,phone)
+            a.console_port=5582
+            phone.adb.reset_mock()
+            with self.assertRaises(RuntimeError):probe.check_empty(a,phone)
+            phone.adb.assert_not_called()
+            phone.serial="emulator-5582"
+            phone.adb.side_effect=[a.name.encode()+b'\nOK\n',b'Accounts: 0\n',b'package:android\n']
+            probe.check_empty(a,phone)
             a.name='BiomeRoomPlay35'
             phone.adb.reset_mock()
             with self.assertRaises(RuntimeError):probe.check_empty(a,phone)

@@ -316,6 +316,22 @@ class CaptureTests(unittest.TestCase):
             dispatch.assert_called_once_with({"id":"gesture"},state,component)
             self.assertFalse(phone.capture_fallback_pending)
 
+    def test_real_focus_transition_can_span_anr_without_extending_frame_age(self):
+        stream=live.Capture.__new__(live.Capture)
+        stream.lock=live.threading.Condition()
+        stream.started=0
+        stream.dead=False
+        stream.last_frame=2
+        with patch.object(live.time,"monotonic",return_value=12) as clock:
+            stream.latest=(12,live.empty("transition","focus"))
+            held=stream.take()
+            self.assertEqual(held.state,"transition")
+            self.assertFalse(held[4])
+            self.assertEqual(stream.last_frame,2)
+            clock.return_value=17
+            stream.latest=(17,live.empty("transition","focus"))
+            with self.assertRaises(EOFError):stream.take()
+
     def test_empty_packets_cannot_keep_a_failed_session_alive(self):
         stream=live.Capture.__new__(live.Capture)
         stream.lock=live.threading.Condition()

@@ -212,7 +212,11 @@ class Capture:
             age=now-(self.started if self.last_frame is None else self.last_frame)
             # Invalidate the old view promptly. Allow a cold Android process to
             # finish connecting without launching a competing UIAutomator dump.
-            limit=15 if self.last_frame is None else 9
+            # A verified focus transition can span Android's ANR timeout
+            # and system UI launch. Preserve the functioning stream through
+            # that period without extending the lifetime of any pixels.
+            changing=ready and self.latest and getattr(self.latest[1],"state",None)=="transition"
+            limit=15 if self.last_frame is None or changing else 9
             if self.dead or age>=limit:
                 reason=self.failure if self.dead else ("empty packets" if ready else "no packets")
                 print(f"Play capture reset: {reason}, {age:.1f}s without a frame",flush=True)
