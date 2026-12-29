@@ -399,7 +399,9 @@ export function restoreAdaptive(a,row,installMesh,installLinks){
      throw RangeError('Invalid protected contact address');
  }
  if(row.lod!==undefined){
-   const {spacing,required,failed,quiet}=row.lod??{};
+   const {spacing,required,failed,quiet,pending}=row.lod??{};
+   if(pending!==undefined&&(!(pending instanceof Set)||![...pending].every(i=>Number.isInteger(i)&&i>=0&&i<a.dense.p.length)))
+     throw RangeError('Invalid coupled material address');
    if(!(spacing>0&&Number.isFinite(spacing))||!(required instanceof Set)||
       ![...required].every(i=>Number.isInteger(i)&&i>=0&&i<a.dense.p.length)||
       typeof failed!=='boolean'||!Number.isSafeInteger(quiet)||quiet<0)
@@ -481,9 +483,9 @@ export function localResolution(a,attention,policy,sites,report,force=false){
  // clears. Do not rebuild an unchanged chart at every physical tick.
  const covered=a.binding&&[...required].every(i=>a.binding.retained.has(i));
  if(!force&&prior?.spacing===spacing){
-   const release=required.size<prior.required.size&&[...prior.required].some(i=>!required.has(i));
+   const release=[...prior.required].some(i=>!required.has(i));
    if(covered&&(!release||prior.quiet<2)){
-     a.lod={...prior,quiet:release?prior.quiet+1:0};return true;
+     a.lod={...prior,required:new Set([...prior.required,...required]),quiet:release?prior.quiet+1:0};return true;
    }
    if(!a.binding&&prior.failed&&!release&&prior.quiet<2&&[...required].every(i=>prior.required.has(i))){
      a.lod={...prior,quiet:prior.quiet+1};return false;

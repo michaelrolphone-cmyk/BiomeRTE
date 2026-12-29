@@ -13,15 +13,42 @@ export function lodPolicy(attention={},owner){
   const spacingM=Number.isFinite(p.spacingM)&&p.spacingM>0?p.spacingM:.06;
   return {mode,spacingM};
 }
+function sizes(articles){
+  return articles.map(a=>({id:a.m.id,physicalFaces:a.m.faces.length,visualFaces:a.dense.faces.length,
+    protectedNodes:a.lod?.required.size??0,physicalNodes:a.m.p.length,visualNodes:a.dense.p.length}));
+}
 export function inspectPhysicalLOD(owner){
-  return structuredClone(diagnostics.get(owner)??null);
+  const last=diagnostics.get(owner),report=owner?.report??last?.report;
+  if(!report)return null;
+  const current=last?.report===report;
+  // A restored checkpoint, late rejection, or an in-flight update must
+  // never satisfy a new full-resolution request using the previous proof.
+  const rows=owner.articles?sizes(owner.articles):report.resolution;
+  return structuredClone({...report.lod,articles:rows,accepted:current&&report.accepted===true&&!report.rejected,
+    sequence:last?.sequence??0,elapsedMs:report.elapsedMs,full:!!rows?.length&&rows.every(r=>r.visualFaces===r.physicalFaces&&r.visualNodes===r.physicalNodes),
+    changes:(report.adaptive??[]).map(({id,reason,faces})=>({id,reason,faces}))});
 }
 export function recordLOD(owner,report,articles){
-  const rows=articles.map(a=>({id:a.m.id,physicalFaces:a.m.faces.length,visualFaces:a.dense.faces.length,
-    protectedNodes:a.lod?.required.size??0,physicalNodes:a.m.p.length,visualNodes:a.dense.p.length}));
-  report.resolution=rows;
-  diagnostics.set(owner,{...report.lod,articles:rows,accepted:report.accepted,elapsedMs:report.elapsedMs,
-    full:rows.every(r=>r.visualFaces===r.physicalFaces),changes:report.adaptive.map(({id,reason,faces})=>({id,reason,faces}))});
+  report.resolution=sizes(articles);
+  diagnostics.set(owner,{report,sequence:(diagnostics.get(owner)?.sequence??0)+1});
+}
+
+// Return dense material addresses for only the articles implicated in a
+// crossing. A skin triangle has no garment address. Coarse face numbers
+// are not comparable to the original indices after a chart replacement.
+export function crossingSites(articles,audit,coarse=false,witnesses=[]){
+  const out=new Map();
+  for(const a of articles)if(a.binding){
+    const m=coarse?a.m:a.binding.dense,ids=new Set();
+    for(const pair of Object.values(audit.examples).flat())for(const [id,index] of [pair.a,pair.b])
+      if(id===m.id)for(const i of m.faces[index])ids.add(coarse?a.binding.sourceIndex[i]:i);
+    for(const w of witnesses)if(w.depth>0){
+      if(w.a===m)for(const i of w.aIds)ids.add(i);
+      if(w.b===m)for(const i of w.bIds)ids.add(i);
+    }
+    if(ids.size)out.set(a,ids);
+  }
+  return out;
 }
 
 function adjacency(m){
