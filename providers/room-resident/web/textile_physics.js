@@ -1272,7 +1272,7 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
          restore(shells[0],'outer');
          try{
            const next=yield* integrate(meshes,shapes,seams,handles,
-             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
+             {dt,passes:passes*factor,gravity,adaptive,preferIterations:true,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},
              track,{depth:0,rebalance:true});
            next.restartedFrom={gain:end-initialEnergy,depth,substeps:report.substeps,passes:passes*factor};
            next.retries+=report.retries+1;
@@ -1311,9 +1311,9 @@ function* integrate(meshes,shapes,seams,handles,{dt=H,passes=6,gravity=9.81,adap
      for(const s of shells)restore(s,'outer');
      try{
        const next=yield* integrate(meshes,shapes,seams,handles,
-         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
+         {dt,passes:passes*scale,gravity,adaptive,preferIterations,profile,trace,shouldYield,physicalContact,physicalContactEachSweep,globalPhysicalQuery,strictLocalWork,captureMaterialSubsteps,deviceFineHistory,compactDeviceFineHistory},track,{depth:initialDepthLimit+2});
        const revised=total()-initialEnergy-next.workBoundJ;
-       if(revised<=1e-8&&next.unresolvedJ<=1e-8){
+       if(revised<=1e-8&&next.unresolvedJ<=(strictLocalWork?0:1e-8)){
          next.driftRetry={gain,revised,originalSubsteps:old,passes:passes*scale};
          next.retries+=report.retries+1;next.iterationRetries+=report.iterationRetries;
          return next;
