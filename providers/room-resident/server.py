@@ -1178,7 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.file(HERE/'web',p[1:])
         if get and p.startswith('/three/') and p.endswith('.js'):
             return self.file(HERE/'node_modules'/'three',p[7:])
-        if get and p in ('/physical_attention.js','/physical_lod.js','/room_textile_lod.js'):
+        if get and p in ('/physical_attention.js','/physical_lod.js','/room_textile_lod.js','/physical_sleep.js'):
             return self.file(HERE/'web',p[1:])
         auth=self.headers.get('Authorization','')
         role=next((k for k,key in service.keys.items() if hmac.compare_digest(auth.encode(),('Bearer '+key).encode())),None)

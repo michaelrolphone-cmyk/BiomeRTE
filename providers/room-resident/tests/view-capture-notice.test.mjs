@@ -4,8 +4,8 @@ import vm from 'node:vm';
 import test from 'node:test';
 const app=readFileSync(new URL('../web/app.js',import.meta.url),'utf8');
 const code=app.slice(app.indexOf('const captureQueue=new Map()'),app.indexOf('const url=async path=>'));
-function fixture(){
- const button={disabled:false},status={hidden:true,textContent:''},timers=[],requests=[],rows=new Map(),storage=new Map();let sequence=0;
+function fixture(prior={}){
+ const button={disabled:false},status={hidden:true,textContent:''},timers=[],requests=prior.requests??[],rows=prior.rows??new Map(),storage=prior.storage??new Map();let sequence=prior.start??0;
  const ctx=vm.createContext({source:false,$:id=>id==='#view-capture'?button:status,
    crypto:{randomUUID:()=>String(++sequence).padStart(32,'0')},queueMicrotask:fn=>fn(),
    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
@@ -15,7 +15,7 @@ function fixture(){
    setTimeout:fn=>{timers.push(fn);return timers.length},Error});
  vm.runInContext('const wait=ms=>new Promise(r=>setTimeout(r,ms));'+code,ctx);
  return {ctx,button,status,timers,requests,rows,storage,
-   click:yaw=>ctx.requestViewCapture('room',{aspect:1,yaw,pitch:0},{id:'source',clock:12}),
+   click:(yaw,id='source')=>ctx.requestViewCapture('room',{aspect:1,yaw,pitch:0},{id,clock:12}),
    tick:async()=>{for(const fn of timers.splice(0))fn();for(let i=0;i<20;i++)await Promise.resolve();},
    flush:async()=>{for(let i=0;i<20;i++)await Promise.resolve();}};
 }
@@ -35,4 +35,17 @@ test('five different views submit independently while first pending and retain s
  for(const req of f.requests.slice(0,4))f.rows.set(req.id,{status:'ready',renderQueued:true});
  await f.tick();assert.match(f.status.textContent,/Saved raw capture/);
  assert.equal(JSON.parse([...f.storage.values()][0]).length,0);
+});
+
+test('refresh reconciles exact two-material source requests once while worker is pending',async()=>{
+ const a=fixture();a.click(.1,'material-A');a.click(.2,'material-A');await a.flush();
+ a.click(.8,'material-B');await a.flush();
+ const before=a.requests.map(v=>JSON.stringify(v));
+ assert.equal(a.requests.length,3);
+ const b=fixture({requests:a.requests,rows:a.rows,storage:a.storage,start:3});await b.flush();
+ assert.equal(b.requests.length,3,'refresh must GET existing IDs, not POST new shutters');
+ assert.deepEqual(b.requests.map(v=>JSON.stringify(v)),before);
+ assert.match(b.status.textContent,/3 captures queued/);
+ for(const req of b.requests)b.rows.set(req.id,{status:'ready',renderQueued:true});
+ await b.tick();assert.equal(JSON.parse([...b.storage.values()][0]).length,0);
 });
