@@ -86,8 +86,8 @@ def _source_body(data,ref):
     return json.loads(raw)
 
 
-def _bound_document(data,binding):
-    doc=_source_body(data,binding['source'])
+def _bound_document(data,binding,*,verified_source=None):
+    doc=_source_body(data,binding['source']) if verified_source is None else dict(verified_source,state=dict(verified_source['state']))
     doc['requestId']=binding['requestId']
     doc['camera']=binding['camera']
     doc['state']['lens']=binding['camera']['lens']
@@ -136,14 +136,14 @@ def save_retained(world,data,compressed,*,current=None):
     return rec
 
 
-def bind_retained(world,data,request,source,*,return_document=False):
+def bind_retained(world,data,request,source,*,return_document=False,verified_source=None):
     # The click already durably owns source ID and camera. Materialize a
     # small content-addressed envelope rather than duplicate its large
     # immutable physical packet. Retry produces the same digest.
     camera={k:request['view'][k] for k in ('matrix','fov','near','far','focus')}
     camera['lens']=request['lens']
     binding=dict(source=source,requestId=request['id'],camera=camera)
-    raw=_bound_document(data,binding);doc=json.loads(raw)
+    raw=_bound_document(data,binding,verified_source=verified_source);doc=json.loads(raw)
     key,camera,state=_validate(doc)
     digest=hashlib.sha256(raw).hexdigest()
     receipt=dict(frame=0,clock=state['clock'],capturedAt=source['capturedAt'],digest=digest,

@@ -255,7 +255,7 @@ def _persist_owner_retained(data,key,plan,folder,raster):
     return json.loads(proof.read_bytes())
 
 
-def prepare_source(world,data,key,stop):
+def prepare_source(world,data,key,stop,*,warm=None):
     """Restore the immutable accepted source once for both raw and ray."""
     import video_transform
     import shutil
@@ -268,9 +268,11 @@ def prepare_source(world,data,key,stop):
         old=world.db.execute('SELECT receipt FROM capture_boundaries WHERE request=? AND frame=0',(key,)).fetchone()
     folder=roll.gallery(data)/'.view-source-replay'/key;folder.mkdir(mode=0o700,parents=True,exist_ok=True)
     budget=_retained_preparation(folder)
+    cold_restore_ms=None
     try:
         if source:
-            receipt,doc=capture_refinement.bind_retained(world,data,request,source,return_document=True)
+            receipt,doc=capture_refinement.bind_retained(world,data,request,source,return_document=True,
+                verified_source=warm.document if warm is not None and warm.source==source else None)
         elif old:
             receipt=json.loads(old[0]);doc=json.loads(capture_refinement.read_snapshot(data,receipt['digest']))
         else:raise ValueError('Original accepted source unavailable')
@@ -284,9 +286,19 @@ def prepare_source(world,data,key,stop):
             plan['capturePhysical']=capture_refinement.manifest(world.db,key,row['created'],plan)
         if plan['capturePhysical']['status']!='queued':raise ValueError('Missing frozen source')
         if not all((folder/f).is_file() for f in ('owner-raster.json','retained.bin','retained.physical.json')):
-            video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],
-                lambda:stop.is_set() or time.time()>=budget['stillRefinementDeadline'],
-                guides=True,preserve_owner_raster=True,retain_owner_ray=True)
+            stopped=lambda:stop.is_set() or time.time()>=budget['stillRefinementDeadline']
+            if warm is not None and source:
+                try:
+                    warm.expose(source,plan,folder,stopped)
+                    cold_restore_ms=1000*warm.mount_seconds
+                except Exception:
+                    warm.close()
+                    if stopped():raise
+                    video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],
+                        stopped,guides=True,preserve_owner_raster=True,retain_owner_ray=True)
+            else:
+                video_transform.raw_frames(data,plan,folder,0,1,request['width'],request['height'],
+                    stopped,guides=True,preserve_owner_raster=True,retain_owner_ray=True)
         packet=json.loads((folder/'owner-raster.json').read_bytes())
         camera=packet['geometry']['camera']
         if any(camera.get(k)!=doc['camera'].get(k) for k in ('matrix','fov','near','far','focus','lens')):
@@ -295,7 +307,7 @@ def prepare_source(world,data,key,stop):
         packet['geometry']['clock']=receipt['clock']
         proof=_persist_owner_retained(data,key,plan,folder,packet['geometry'])
         timings=dict(budget,retainedPreparation=dict(admittedAt=row['created'],preparedAt=time.time(),
-            restoreMs=proof['refinementMs'],geometrySha256=proof['geometrySha256'],sourceDigest=receipt['digest']))
+            restoreMs=cold_restore_ms if cold_restore_ms is not None else proof['refinementMs'],geometrySha256=proof['geometrySha256'],sourceDigest=receipt['digest']))
         out=accept(world,data,dict(id=key,**packet,physical=True,state=doc['state'],
             portraitDigest=receipt['portraitDigest']),retained_preparation=timings)
         shutil.rmtree(folder,ignore_errors=True)
