@@ -89,7 +89,10 @@ def main():
     p.add_argument('--side', type=Path, nargs='+', required=True)
     p.add_argument('--spacing', type=float, nargs='+', default=[0, .018, .035, .06])
     p.add_argument('--count', type=int, default=3)
+    p.add_argument('--support-only', action='store_true')
     args = p.parse_args()
+    if args.support_only and not any(v > 0 for v in args.spacing):
+        p.error('Supply a positive chart spacing for support inspection')
     if args.count < 2:
         p.error('At least two updates required for warm measurement')
     with tempfile.TemporaryDirectory() as tmp:
@@ -97,6 +100,13 @@ def main():
         model = freeze(args.data.resolve(), args.count, dst)
         for side in args.side:
             side = side.resolve()
+            if args.support_only:
+                print(json.dumps(dict(kind='side', name=side.name)), flush=True)
+                with (dst/'checkpoint').open('rb') as source:
+                    subprocess.run(['node', 'benchmarks/attention-support.mjs',
+                                    *[str(v) for v in args.spacing if v > 0]],
+                                   cwd=side, check=True, stdin=source)
+                continue
             binary = dst/'solver'
             subprocess.run(['c++', '-O3', '-std=c++17', '-ffp-contract=off',
                             'native/textile_gpu/solver.cpp', '-o', binary], cwd=side, check=True)

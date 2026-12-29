@@ -1,0 +1,359 @@
+{
+  "scope": "Read-only on Mac, ARM64 Linux VM. Recovered dense support and contacts, no time advancement. Initial chart selection only. Spacing sweep order 12,18,35,60,120 mm per article. Null error on unchanged dense mapping.",
+  "guard": "52690f59f441bada61da8b7d183c98cf09fd4edd8d682046f321438269f73621",
+  "seq": 177357,
+  "a": "abb002acadce64006d9fdb61bd88ecd36be83345",
+  "b": "755ffb114cae1810c3fa33eaf2238adf17577151",
+  "command": "room362-phy29-supportdirect",
+  "receipt": "30884cbb1c5d8c6b450ae5d1262daa84bd93ab82ab5ce95b2c4cf172379f3d18",
+  "rows": [
+    {
+      "key": "a",
+      "slot": "top",
+      "spacingM": 0.012,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 4066,
+      "faces": 7920,
+      "contacts": 1563,
+      "ms": 37.0329999999999,
+      "positionErrorM": null,
+      "previousErrorM": null,
+      "momentum": null
+    },
+    {
+      "key": "a",
+      "slot": "top",
+      "spacingM": 0.018,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 4066,
+      "faces": 7920,
+      "contacts": 1563,
+      "ms": 3.429333999999926,
+      "positionErrorM": null,
+      "previousErrorM": null,
+      "momentum": null
+    },
+    {
+      "key": "a",
+      "slot": "top",
+      "spacingM": 0.035,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 4066,
+      "faces": 7786,
+      "contacts": 1563,
+      "ms": 535.3537919999999,
+      "positionErrorM": 2.2247786310271853e-16,
+      "previousErrorM": 0.000007503881556862495,
+      "momentum": {
+        "errorNs": 2.665683272023869e-16,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.000120408106346181
+      }
+    },
+    {
+      "key": "a",
+      "slot": "top",
+      "spacingM": 0.06,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 4066,
+      "faces": 7718,
+      "contacts": 1563,
+      "ms": 639.356417,
+      "positionErrorM": 2.2247786310271853e-16,
+      "previousErrorM": 0.000009966963277328897,
+      "momentum": {
+        "errorNs": 3.581842674982032e-16,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00012040810634620787
+      }
+    },
+    {
+      "key": "a",
+      "slot": "top",
+      "spacingM": 0.12,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 4066,
+      "faces": 7712,
+      "contacts": 1563,
+      "ms": 440.6409169999997,
+      "positionErrorM": 2.2247786310271853e-16,
+      "previousErrorM": 0.000009966762371626532,
+      "momentum": {
+        "errorNs": 3.946866266981928e-16,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00012040810634621504
+      }
+    },
+    {
+      "key": "a",
+      "slot": "bottom",
+      "spacingM": 0.012,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 15637,
+      "faces": 33024,
+      "contacts": 6117,
+      "ms": 83.18529099999978,
+      "positionErrorM": null,
+      "previousErrorM": null,
+      "momentum": null
+    },
+    {
+      "key": "a",
+      "slot": "bottom",
+      "spacingM": 0.018,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 15637,
+      "faces": 32524,
+      "contacts": 6117,
+      "ms": 3464.6710430000003,
+      "positionErrorM": 1.1449174941446927e-16,
+      "previousErrorM": 0.000007786312967662871,
+      "momentum": {
+        "errorNs": 2.130757713313753e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006904834544574533
+      }
+    },
+    {
+      "key": "a",
+      "slot": "bottom",
+      "spacingM": 0.035,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 15637,
+      "faces": 32042,
+      "contacts": 6117,
+      "ms": 1980.4619590000002,
+      "positionErrorM": 1.1449174941446927e-16,
+      "previousErrorM": 0.000008301039588522504,
+      "momentum": {
+        "errorNs": 3.351258490858147e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006902202873989977
+      }
+    },
+    {
+      "key": "a",
+      "slot": "bottom",
+      "spacingM": 0.06,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 15637,
+      "faces": 31946,
+      "contacts": 6117,
+      "ms": 2413.522042999999,
+      "positionErrorM": 1.1449174941446927e-16,
+      "previousErrorM": 0.000008300806113801951,
+      "momentum": {
+        "errorNs": 5.848924841939828e-15,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006901930003900361
+      }
+    },
+    {
+      "key": "a",
+      "slot": "bottom",
+      "spacingM": 0.12,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 15637,
+      "faces": 31906,
+      "contacts": 6117,
+      "ms": 2108.083167999999,
+      "positionErrorM": 1.1449174941446927e-16,
+      "previousErrorM": 0.000008300754103465616,
+      "momentum": {
+        "errorNs": 1.493513419456845e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006901646026997472
+      }
+    },
+    {
+      "key": "b",
+      "slot": "top",
+      "spacingM": 0.012,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 3578,
+      "faces": 7730,
+      "contacts": 1563,
+      "ms": 568.6037919999999,
+      "positionErrorM": 2.2250491372754983e-16,
+      "previousErrorM": 0.000004762794009428549,
+      "momentum": {
+        "errorNs": 1.781775435465234e-14,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00012030991758106272
+      }
+    },
+    {
+      "key": "b",
+      "slot": "top",
+      "spacingM": 0.018,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 3578,
+      "faces": 7240,
+      "contacts": 1563,
+      "ms": 672.7230839999997,
+      "positionErrorM": 2.225860458774576e-16,
+      "previousErrorM": 0.000011871123553192344,
+      "momentum": {
+        "errorNs": 1.5706932855470358e-14,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00011852485635475849
+      }
+    },
+    {
+      "key": "b",
+      "slot": "top",
+      "spacingM": 0.035,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 3578,
+      "faces": 6910,
+      "contacts": 1563,
+      "ms": 520.8826669999999,
+      "positionErrorM": 2.2291027918243403e-16,
+      "previousErrorM": 0.00001186226379962014,
+      "momentum": {
+        "errorNs": 1.9567353401304207e-14,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00011867553914184072
+      }
+    },
+    {
+      "key": "b",
+      "slot": "top",
+      "spacingM": 0.06,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 3578,
+      "faces": 6842,
+      "contacts": 1563,
+      "ms": 356.69445799999994,
+      "positionErrorM": 2.2291027918243403e-16,
+      "previousErrorM": 0.000011880942710501985,
+      "momentum": {
+        "errorNs": 9.357685098011764e-17,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00012040810634619653
+      }
+    },
+    {
+      "key": "b",
+      "slot": "top",
+      "spacingM": 0.12,
+      "denseFaces": 7920,
+      "denseNodes": 4198,
+      "keep": 3578,
+      "faces": 6838,
+      "contacts": 1563,
+      "ms": 316.966625,
+      "positionErrorM": 2.2291027918243403e-16,
+      "previousErrorM": 0.00001188108821522196,
+      "momentum": {
+        "errorNs": 1.9668499409245451e-16,
+        "beforeJ": 0.00012040810634620382,
+        "afterJ": 0.00012040810634620733
+      }
+    },
+    {
+      "key": "b",
+      "slot": "bottom",
+      "spacingM": 0.012,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 11879,
+      "faces": 27272,
+      "contacts": 6117,
+      "ms": 2510.7671680000003,
+      "positionErrorM": 1.1449174941446927e-16,
+      "previousErrorM": 0.00006117600139087124,
+      "momentum": {
+        "errorNs": 1.2703926305010266e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006867612797144833
+      }
+    },
+    {
+      "key": "b",
+      "slot": "bottom",
+      "spacingM": 0.018,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 11879,
+      "faces": 25556,
+      "contacts": 6117,
+      "ms": 1680.294749999999,
+      "positionErrorM": 1.1464934308770758e-16,
+      "previousErrorM": 0.00005009059110902355,
+      "momentum": {
+        "errorNs": 2.046372322819233e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006833830404240524
+      }
+    },
+    {
+      "key": "b",
+      "slot": "bottom",
+      "spacingM": 0.035,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 11879,
+      "faces": 24852,
+      "contacts": 6117,
+      "ms": 2295.800918000001,
+      "positionErrorM": 1.1464934308770758e-16,
+      "previousErrorM": 0.00005007830502833591,
+      "momentum": {
+        "errorNs": 4.471728142142651e-15,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.000675248225732872
+      }
+    },
+    {
+      "key": "b",
+      "slot": "bottom",
+      "spacingM": 0.06,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 11879,
+      "faces": 24838,
+      "contacts": 6117,
+      "ms": 2326.7978749999984,
+      "positionErrorM": 1.1464934308770758e-16,
+      "previousErrorM": 0.00005008175061797428,
+      "momentum": {
+        "errorNs": 1.371495732518325e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006754562810178492
+      }
+    },
+    {
+      "key": "b",
+      "slot": "bottom",
+      "spacingM": 0.12,
+      "denseFaces": 33024,
+      "denseNodes": 16703,
+      "keep": 11879,
+      "faces": 24838,
+      "contacts": 6117,
+      "ms": 2532.5137920000016,
+      "positionErrorM": 1.1464934308770758e-16,
+      "previousErrorM": 0.00005008175061797428,
+      "momentum": {
+        "errorNs": 1.371495732518325e-14,
+        "beforeJ": 0.0006906638172579624,
+        "afterJ": 0.0006754562810178492
+      }
+    }
+  ]
+}
