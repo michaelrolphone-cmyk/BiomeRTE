@@ -60,7 +60,7 @@ def build(a):
 
 def check_empty(a, phone):
     # Fail closed on unknown account output or an image with existing Room data.
-    if not re.fullmatch('RoomProbe[0-9a-f]{16}', a.name) or phone.serial != 'emulator-5584':
+    if not re.fullmatch('RoomProbe[0-9a-f]{16}', a.name) or a.console_port not in (5582,5584) or phone.serial != f'emulator-{a.console_port}':
         raise RuntimeError('Not a disposable probe')
     play_avd.selected(phone, a)
     counts = re.findall(rb'(?m)^\s*Accounts:\s*(\d+)\s*$', phone.adb('shell', 'dumpsys', 'account'))
@@ -78,8 +78,11 @@ def disposable(a):
     a.name = 'RoomProbe'+uuid.uuid4().hex[:16]
     a.avds = a.root/'avd'
     a.avds.mkdir()
-    a.console_port, a.port, a.action = 5584, 0, 'verify'
-    a.serial = 'emulator-5584'
+    # The first emulator's TCP connections can remain in TIME_WAIT.
+    # Use two dedicated ports, never the resident's 5580 or a reused listener.
+    a.console_port = 5582 if a.scenario=='anr' else 5584
+    a.port, a.action = 0, 'verify'
+    a.serial = f'emulator-{a.console_port}'
     play_avd.configure(a)
     apk = build(a)
     abi = 'arm64-v8a' if platform.machine().lower() in ('arm64','aarch64') else 'x86_64'
@@ -334,6 +337,7 @@ if __name__ == '__main__':
     import bridge, handset, live_capture, play_avd
     reports=[]
     for scenario in ('windows','anr'):
+        args.scenario=scenario
         report=dict(source=str(args.source.resolve()),contend=args.contend,scenario=scenario)
         reports.append(report)
         with tempfile.TemporaryDirectory(prefix='room-probe-') as directory:
