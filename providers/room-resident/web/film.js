@@ -420,9 +420,9 @@ export function projectReflections(points,camera,mirrors,width,height){
   return result;
 }
 
-export async function createStudio(job,load,{nativeContact=null,retainStill=null}={}){
+export async function createStudio(job,load,{nativeContact=null,retainStill=null,warmOwner=false}={}){
   if(!Number.isSafeInteger(job.frames)||job.frames<1||!Number.isFinite(job.fps)||job.fps<=0 ||
-     !(job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
+     !(warmOwner?['room','follow','eyes','phone','front','rear']:job.capturePhysical&&job.variant==='view-capture'?['room','follow','eyes','phone']:['front','rear']).includes(job.lens)||!Number.isFinite(job.state?.clock))throw Error('Invalid shutter');
   job=structuredClone(job);
   const aspect=Number.isFinite(job.width)&&Number.isFinite(job.height)&&job.width>0&&job.height>0?job.width/job.height:9/16;
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(83,aspect,.012,35);
@@ -448,8 +448,48 @@ export async function createStudio(job,load,{nativeContact=null,retainStill=null
   // Legacy recipes use timeline replay. Geometry deltas are relative
   // to the previous packet sent to Cycles, including across skipped frames.
   const rays=new Map((job.traceIndices??[]).map((frame,ordinal)=>[frame,ordinal]));
-  let cast,next=0,busy=false;
+  let cast,next=0,busy=false,mounted=false;
   return {
+    async warm(){
+      if(!warmOwner||mounted||busy)throw Error('Invalid owner source mount');
+      busy=true;
+      try{await replay(0,{retainedOnly:true});scene.updateMatrixWorld(true);mounted=true;}
+      finally{busy=false;}
+    },
+    async ownerFrame(shotJob){
+      if(!warmOwner||!mounted||busy)throw Error('Owner source not mounted');
+      const source=job.capturePhysical.frames[0],ref=shotJob.capturePhysical.frames[0],shot=ref.camera;
+      if(shotJob.ownerSourceDigest!==source.digest||shotJob.portraitDigest!==job.portraitDigest||
+         ref.clock!==source.clock||ref.capturedAt!==source.capturedAt||ref.portraitDigest!==source.portraitDigest||
+         ref.roomRevision!==source.roomRevision||ref.frame!==0||ref.sourceFrame!==0||
+         shotJob.lens!==shot.lens||shot.matrix.length!==16||!shot.matrix.every(Number.isFinite))
+        throw Error('Owner exposure differs from mounted immutable source');
+      busy=true;
+      const start=performance.now();
+      try{
+        camera.matrixAutoUpdate=false;
+        camera.matrix.fromArray(shot.matrix);
+        camera.matrix.decompose(camera.position,camera.quaternion,camera.scale);
+        camera.updateMatrixWorld(true);
+        camera.near=shot.near;camera.far=shot.far;camera.fov=shot.fov;
+        camera.aspect=shotJob.width/shotJob.height;camera.updateProjectionMatrix();
+        scene.updateMatrixWorld(true);
+        const cutaway=['room','follow'].includes(shot.lens)?observerCutawayMask(room.root,body,camera):[];
+        let freshCast;
+        withObserverCutaway(cutaway,()=>{freshCast={...inventory(scene,body,room),video:false}});
+        const points=body.posePoints(),pose=projectPose(points,camera,shotJob.width,shotJob.height);
+        const reflections=projectReflections(points,camera,freshCast.parts.filter(p=>p.mesh.isReflector).map(p=>p.mesh),shotJob.width,shotJob.height);
+        const proof={version:1,status:'incomplete',requestId:shotJob.capturePhysical.requestId,
+          frame:0,sourceFrame:0,clock:ref.clock,capturedAt:ref.capturedAt,digest:ref.digest,
+          material:{status:'retained-source'},contact:{status:'retained-source'},reused:true,
+          refinementMs:performance.now()-start};
+        const ray=await encode(0,camera,shot.focus,freshCast,shot.lens,pose,reflections,proof);
+        const packet=await captureViewBuffers(renderer,scene,camera,shotJob.width,shotJob.height,paint=>withObserverCutaway(cutaway,paint));
+        const raster=JSON.stringify({...packet,geometry:{pose,reflectedPoses:reflections,camera:{lens:shot.lens,matrix:camera.matrixWorld.toArray(),fov:camera.fov,near:camera.near,far:camera.far,focus:shot.focus}}});
+        const size=new DataView(new ArrayBuffer(4));size.setUint32(0,ray.size,true);
+        return new Blob([size,ray,raster],{type:'application/octet-stream'});
+      }finally{busy=false;}
+    },
     async frame(index){
       if(busy||index!==next||index>=job.frames)throw Error('Expected sequential studio frames');
       busy=true;

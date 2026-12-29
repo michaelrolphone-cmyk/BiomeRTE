@@ -64,6 +64,9 @@ class RawFeed(studio.FrameFeed):
                     if i!=0 or s.plan['frames']!=1:raise ValueError('Owner raster must be a single frozen exposure')
                     target=s.folder/'owner-raster.json'
                     tmp=target.with_suffix('.tmp');tmp.write_bytes(raw);tmp.replace(target)
+                    if s.plan.get('ownerSourceDigest'):
+                        s.index+=1
+                        return self.reply(204)
                 w,h=s.plan["width"],s.plan["height"]
                 with Image.open(io.BytesIO(base64.b64decode(d["jpeg"],validate=True))) as im:
                     if im.size!=(w,h):raise ValueError("Raw color dimensions mismatch")

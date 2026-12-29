@@ -681,7 +681,8 @@ def worker(world,data,stop,busy=None):
     handoff=None
     def defer(*,running=False):
         return owner_render_paused(data,handoff) or bool(busy and busy(running=running))
-    with (folder/'.worker').open('a') as lock:
+    from owner_capture_warm import WarmOwnerRenderer
+    with WarmOwnerRenderer(data,stop) as warm, (folder/'.worker').open('a') as lock:
         while not stop.is_set():
             try:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -691,19 +692,23 @@ def worker(world,data,stop,busy=None):
         with world.lock,world.db:
             world.db.execute("UPDATE renders SET status='queued',attempt=attempt+1 WHERE status='rendering'")
         import view_capture
+        import capture_refinement
         view_capture.reconcile_unbound(world,data)
         render_stop=RenderStop(stop,defer)
+        with world.lock:
+            delivery=world.db.execute('SELECT coalesce(max(ordinal),0) FROM owner_capture_source_deliveries').fetchone()[0]
         while not stop.is_set():
             # A raw owner still is an independent frozen-source preparation,
             # not a live physical action or ray/inference job. It must not
             # wait on the viewer holding the current simulation open.
             with world.lock:owner_capture=view_capture.pending_source(world.db)
             if owner_capture:
-                view_capture.prepare_source(world,data,owner_capture,stop)
+                view_capture.prepare_source(world,data,owner_capture,stop,warm=warm)
                 continue
             import auto_media_pipeline
             handoff=auto_media_pipeline.coordinate(world,data,manual_pause=explicit_render_pause(data))
             if defer():
+                warm.close()
                 stop.wait(1)
                 continue
             if auto_media_pipeline.queue_ready(world,data,handoff=handoff):
@@ -716,7 +721,18 @@ def worker(world,data,stop,busy=None):
                 finally:
                     with world.lock:world.active_render_id=None
                     roll.cleanup_cancelled(world,data,row["id"])
-            else:stop.wait(1)
+            else:
+                # Opportunistically mount the first genuinely delivered
+                # source while idle. Subsequent source changes are coalesced
+                # until a real shutter; don't continually rebuild on frames.
+                with world.lock:
+                    latest=world.db.execute("SELECT ordinal,source FROM owner_capture_source_deliveries WHERE ordinal>? ORDER BY ordinal DESC LIMIT 1",(delivery,)).fetchone()
+                    source=capture_refinement.retained(world.db,latest[1]) if latest else None
+                if latest:delivery=latest[0]
+                if source and warm.source is None:
+                    try:warm.mount(source,time.time()+physical_budget_seconds())
+                    except Exception:warm.close()
+                stop.wait(1)
 
 
 def sync_album(world,data,stop):
