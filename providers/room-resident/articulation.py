@@ -228,6 +228,10 @@ def receive(world,data,now,clock):
     s=world.s;a=s.get("activity") or {}
     try:
         if not isinstance(data,dict):return False
+        # The local renderer samples before compression and upload. Legacy
+        # senders supply only a receipt time; never infer a capture time.
+        if 'capturedAt' in data and (not _finite(data['capturedAt']) or not 0<data['capturedAt']<=now):
+            return False
         positions=_vectors(data.get("positions"),3);rotations=_vectors(data.get("rotations"),4)
         localRotations=_vectors(data.get("localRotations"),4)
         if not {"Pelvis","Head","HandL","HandR","FootL","FootR"}<=positions.keys() or not rotations:
@@ -265,7 +269,13 @@ def receive(world,data,now,clock):
                     availableRange=_range(native,flex),face=face,faceLandmarks=landmarks,
                     objects=obj,environment=_environment(data.get("environment")),tactile=_tactile(data.get("tactile")))
         prior=getattr(world,"articulation_observation",{})
-        if prior and prior.get("revision")==record["revision"] and prior.get("actionId")==record["actionId"] and clock<prior.get("clock",0):return False
+        if prior and prior.get('physicalEpoch',s.get('physicalEpoch'))!=s.get('physicalEpoch'):prior=None
+        if prior and prior.get("revision")==record["revision"] and prior.get("actionId")==record["actionId"]:
+            if clock<prior.get("clock",0):return False
+            # The simulation clock can stand still. A delayed upload of
+            # the same measurement must not refresh its receipt time.
+            if (clock==prior.get("clock") and 'capturedAt' in prior and
+                    data.get('capturedAt',0)<=prior['capturedAt']):return False
         actual_body=([v for k in BODY_BONES for v in localRotations[k]]+localPelvis) if all(k in localRotations for k in BODY_BONES) else None
         record['bodyPoseActual']=actual_body
         record['bodyPoseRequested']=_body_pose(data.get('bodyPoseRequest'))
@@ -311,6 +321,10 @@ def receive(world,data,now,clock):
         # requested controls also match. An old reply must not replace it.
         trial=dict(a)
         if not physical_state.capture(s,trial,data,record=record):return False
+        # capture() has checked the physical epoch against the authoritative
+        # world. Keep it with this measurement even if the room is relocated.
+        if 'physicalEpoch' in s:record['physicalEpoch']=s['physicalEpoch']
+        if 'capturedAt' in data:record['capturedAt']=data['capturedAt']
         if 'quilt' in surfaces:
             # The high-rate skin packet may lead (or trail) the persisted
             # quilt receipt. Never stamp it with that other packet's clock.
@@ -364,10 +378,20 @@ def receive(world,data,now,clock):
         return True
     except (ValueError,TypeError,KeyError):return False
 
+def _age_measurement(reading,now):
+    # Only called on a read-side copy. Polls and camera redraws do not
+    # produce a new tactile receipt or change the archived operation.
+    if _finite(reading.get('observedAt')):
+        reading['ageSeconds']=max(0,now-reading['observedAt'])
+    if _finite(reading.get('capturedAt')):
+        reading['measurementAgeSeconds']=max(0,now-reading['capturedAt'])
+
 def observed(world,now):
     s=world.s;record=getattr(world,"articulation_observation",None)
-    if record and record["revision"]==s.get("roomRevision") and record["actionId"]==(s.get("activity") or {}).get("id",""):
-        reading=dict(deepcopy(record),ageSeconds=max(0,now-record["observedAt"]))
+    if (record and record["revision"]==s.get("roomRevision") and record["actionId"]==(s.get("activity") or {}).get("id","")
+            and record.get('physicalEpoch',s.get('physicalEpoch'))==s.get('physicalEpoch')):
+        reading=deepcopy(record)
+        _age_measurement(reading,now)
         measurement=reading.get('quiltMeasurement')
         if measurement:
             latest=(s.get('quiltSurface') or {}).get('materialClock',{})
@@ -376,7 +400,10 @@ def observed(world,now):
                 measurement['settled']=False
         return reading
     previous=s.get("lastArticulation")
-    if previous:return dict(status="last measured operation",receipt=deepcopy(previous))
+    if previous:
+        receipt=deepcopy(previous)
+        if isinstance(receipt.get('measurement'),dict):_age_measurement(receipt['measurement'],now)
+        return dict(status="last measured operation",receipt=receipt)
     return dict(status="awaiting actual rig observation")
 
 def interrupt(s,a,record):
@@ -436,10 +463,11 @@ def model_view(read):
       faceLandmarksCount=len(read.get('faceLandmarks',{})),faceLandmarksUsage='Actual registered facial geometry is used in direct face-channel grounding.',
       constraints=read.get('constraints',{}),bodyPoseConstraints=read.get('bodyPoseConstraints',{}),bodyPoseError=read.get('bodyPoseError'),
       tissue=read.get('tissue'),nativeContact=read.get('nativeContact'),
-      textileSurfaces=read.get('textileContact',{}).get('surfaces',{}),
       support=dict(method=support.get('method'),clearanceUnit='0.1mm',closest=closest,
           contacts=[[r['part'],r['object'],round(r['clearance']*10000)] for r in support.get('contacts',[])],
           unknown=support.get('unknown',[])),environment=compact_env,tactile=_tactile_view(read.get('tactile')))
+    result.update({k:read[k] for k in ('revision','physicalEpoch','actionId','clock','capturedAt','measurementAgeSeconds') if k in read})
+    if 'ageSeconds' in read:result['receiptAgeSeconds']=read['ageSeconds']
     surfaces=read.get('textileContact',{}).get('surfaces',{})
     if 'quilt' in surfaces:
         import room_fabric

@@ -321,8 +321,6 @@ export function posePlayer(root,afterPose){
   }
   return {accept,present};
 }
-// A viewer subscribes to a projection, never to the resident's camera
-// feedback loop. Motor control and captures remain consumers on their own.
 export function captureDemand(state) {
   return {eyes:!!(state.execution?.eyeDemand||state.motor||state.fitMotion),
     phone:!!(state.shutter||state.recording||state.execution?.phoneDemand)};
@@ -370,10 +368,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     if(!globalThis.BroadcastChannel||!globalThis.crypto?.randomUUID)return false;
     const now=performance.now();
     if(!state.observer&&(!resident||onDemand)){
-      if(channel&&now-lastDemand>(onDemand?8000:30000)){
-        stop();
-        if(onDemand)opened=-Infinity; // Deliberate idle release, not a failed launch.
-      }
+      if(channel&&now-lastDemand>(onDemand?8000:30000)){stop();if(onDemand)opened=-Infinity;}
       return false;
     }
     lastDemand=now;
@@ -401,7 +396,7 @@ export function publisher({resident=false,onDemand=false,localSession=null,repor
     }
     return painted;
   }
-  // A long solve on either execution host must not starve the ready/ack callback for
+  // The next long local solve must not starve the ready/ack callback for
   // an actually accepted pose. A healthy child may take as long as needed;
   // its existing 50s startup heartbeat lease supplies failure/fallback.
   function waitForPose(){
@@ -480,4 +475,29 @@ export function presentationChannel(nonce,receive,close,resident=false){
   channel.postMessage({ready:true});
   finish.painted=()=>{if(!closed)channel.postMessage({painted:true})};
   return finish;
+}
+
+// A head-mounted optical basis belongs to the accepted scene, independent
+// of owner orbit, display aspect, interpolation and Android observation time.
+export function residentEyeExposure(pose,state,current,portrait,outfit){
+  const rec=pose?.captureSource,camera=rec?.cameraBases?.eyes;
+  if(!rec||!camera||!state||!current||current.eyeSourceId===rec.id||
+     state.roomRevision!==current.revision||current.outfit!==outfit||
+     state.portraitDigest!==portrait||current.portraitDigest!==portrait||
+     state.clock!==pose.bodyClock||rec.clock!==pose.bodyClock||
+     camera.matrix?.length!==16||!camera.matrix.every(Number.isFinite)||
+     !(camera.near>0&&camera.near<camera.far&&camera.fov>0&&camera.fov<180))return null;
+  return {id:rec.id,clock:rec.clock,camera,revision:state.roomRevision,outfit,pending:!!pose.materialPending};
+}
+
+export function installEyeBasis(camera,basis){
+  // A detached camera avoids applying the live head parent a second time.
+  // Keep the complete world transform, including any authored scale.
+  camera.matrixAutoUpdate=false;
+  camera.matrix.fromArray(basis.matrix);
+  camera.matrixWorldNeedsUpdate=true;
+  camera.updateMatrixWorld(true);
+  camera.fov=basis.fov;camera.near=basis.near;camera.far=basis.far;
+  camera.aspect=360/640;camera.updateProjectionMatrix();
+  return camera;
 }

@@ -132,7 +132,7 @@ function browser(t){
   class Channel{
     constructor(name){this.name=name;this.sent=[];channels.push(this)}
     postMessage(packet){assert.ok(!this.closed);this.sent.push(structuredClone(packet))}
-    receive(data){this.onmessage({data})}
+    receive(data){return this.onmessage({data})}
     close(){this.closed=true}
   }
   const globals={window:win,location:new URL('http://localhost:18765/'),crypto:webcrypto,
@@ -176,7 +176,7 @@ test('publisher keeps a single in-flight snapshot and resumes with the newest po
   send.stop();
 });
 
-test('presentation acknowledges only accepted frames and closes on an invalid frame',t=>{
+test('presentation acknowledges only accepted frames and closes on an invalid frame',async t=>{
   const {channels,win}=browser(t);
   let closed=0,poses=0;
   const end=presentationChannel('fixture',packet=>{
@@ -186,9 +186,9 @@ test('presentation acknowledges only accepted frames and closes on an invalid fr
   t.after(end);
   const [channel]=channels;
   assert.deepEqual(channel.sent,[{ready:true}]);
-  channel.receive({valid:true});
+  await channel.receive({valid:true});
   assert.equal(poses,1);assert.deepEqual(channel.sent.at(-1),{ack:true});
-  channel.receive({valid:false});
+  await channel.receive({valid:false});
   assert.deepEqual(channel.sent.at(-1),{error:'invalid pose'});
   assert.equal(channel.closed,true);assert.equal(win.closed,true);assert.equal(closed,1);
   end();assert.equal(closed,1);
@@ -354,4 +354,28 @@ test('appended accepted dense replacement maps to its enrolled logical mesh and 
  a.root.remove(view);a.mesh.visible=true;
  player.accept(structuredClone({...readPose(modelNodes(a.root)),identity:'same',immediate:true}),3);player.present(4);
  assert.equal(b.mesh.isSkinnedMesh,true);assert.equal(b.mesh.geometry,destOriginal);assert.equal(a.mesh.geometry,sourceOriginal);
+});
+
+test('resident uses exact accepted eye basis without owner demand or double parenting',async()=>{
+  const {installEyeBasis,residentEyeExposure}=await import('../web/observer_scene.js');
+  const head=new T.Group(),native=new T.PerspectiveCamera(79,9/16,.045,40);
+  head.position.set(1.3,1.47,-.8);head.rotation.set(.14,-1.06,.28);
+  head.add(native);native.position.set(.03,.08,.02);native.rotation.x=.05;
+  native.updateWorldMatrix(true,false);
+  const basis={matrix:native.matrixWorld.toArray(),fov:native.fov,near:native.near,far:native.far};
+  const source={id:'pose',clock:123,cameraBases:{eyes:basis}};
+  const pose={bodyClock:123,captureSource:source,materialPending:true};
+  const state={roomRevision:'rev',portraitDigest:'portrait',clock:123};
+  const response={demand:null,outfit:'top',revision:'rev',portraitDigest:'portrait'};
+  const exposure=residentEyeExposure(pose,state,response,'portrait','top');
+  assert.equal(exposure.pending,true);
+  const view=installEyeBasis(new T.PerspectiveCamera(),exposure.camera);
+  assert.deepEqual(view.matrixWorld,native.matrixWorld);
+  assert.deepEqual(view.projectionMatrix,native.projectionMatrix);
+  head.position.x+=1;
+  native.updateWorldMatrix(true,false);
+  assert.notDeepEqual(view.matrixWorld,native.matrixWorld);
+  for(const patch of [{revision:'other'},{outfit:'other'},{portraitDigest:'other'},{eyeSourceId:'pose'}])
+    assert.equal(residentEyeExposure(pose,state,{...response,...patch},'portrait','top'),null);
+  assert.equal(residentEyeExposure({...pose,bodyClock:121},state,response,'portrait','top'),null);
 });

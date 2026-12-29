@@ -36,6 +36,10 @@ class Interaction:
     def prepare(self, service, address):
         self.service, self.address = service, address
         w = service.world
+        # This temporary physics fixture must be awake independently of
+        # the test machine's time of day. No enrolled settings are read.
+        from resident_sleep import datetime, timedelta, ZONE
+        w.sleep_start = (datetime.now(ZONE) + timedelta(hours=4)).strftime('%H:%M')
         w.autonomous_resident = True
         w.s.update(x=-1, z=-1, silk=True, portrait=True, phoneHeld=True, paused=False)
         assert room_fabric.receive(w, packet(w))
