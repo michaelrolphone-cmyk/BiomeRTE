@@ -610,6 +610,8 @@ def validate_input(service,operation,snapshot,now):
             raise ValueError("Android local visual evidence unavailable")
         elif not same_view and not named:
             raise ValueError("Android interaction view or coordinate mapping changed before visual input")
+    elif "editorBinding" in operation.get("input",{}):
+        pc.validate_bound_edit(ui,operation["target"],operation["input"])
     elif not (same_mapping and same_view) and not named and operation["target"] not in ("home","recent","back","open","store","browse","install"):
         raise ValueError("Android interaction view changed before input")
     if operation.get("control") and not named:raise ValueError("Named Android control changed before input")

@@ -87,6 +87,30 @@ def hierarchy_root(xml):
     return ET.fromstring(xml[start:end+len(b"</hierarchy>")])
 
 
+def credential_input_type(value):
+    """Android InputType class/variation, independent of typed characters."""
+    try: mode=int(value)
+    except (TypeError,ValueError):return False
+    cls,variation=mode&15,mode&240
+    return (cls==1 and variation in (128,144,224)) or (cls==2 and variation==16)
+
+
+def credential_field(a, ident, description, raw):
+    if credential_input_type(a.get("input-type")):return True
+    # Credential label evidence must describe the field, not contain a
+    # word anywhere in its text, resource name, or duplicated draft.
+    showing=a.get("showing-hint",a.get("showing-hint-text",""))
+    def credential_label(label):
+        return bool(SECRET_FIELD.fullmatch(label.strip()) or AUTH_PROMPT.fullmatch(label.strip()))
+    hints=(ident.replace("_"," "),a.get("hint",""),a.get("hint-text",""),
+           description if description!=raw or showing=="true" else "")
+    if any(credential_label(label) for label in hints):return True
+    if showing=="true":return credential_label(raw)
+    # Legacy hierarchies omit the hint bit. Only an exact field label (not
+    # words in a sentence) is plausible placeholder evidence.
+    return showing!="false" and credential_label(raw)
+
+
 def hierarchy(xml, width, height, *, root=None):
     """Only labels and visible hit points leave the bridge, never the raw hierarchy."""
     root=hierarchy_root(xml) if root is None else root
@@ -112,10 +136,10 @@ def hierarchy(xml, width, height, *, root=None):
         visible=a.get("visible-to-user")!="false"
         if a.get("password")=="true" or visible and (
                 authentication(a.get("package","")+"/"+a.get("class",""))
-                or edit and SECRET_FIELD.search(detail) or SECRET_VALUE.search(detail)):
+                or edit and credential_field(a,ident,description,raw) or SECRET_VALUE.search(detail)):
             return [],True
         if visible:
-            auth_prompt|=bool(AUTH_PROMPT.search(detail))
+            auth_prompt|=bool(AUTH_PROMPT.fullmatch((hint or description or raw).strip())) and (not edit or a.get("showing-hint",a.get("showing-hint-text",""))!="false")
             editable_visible|=edit
             account_choice|="choose an account" in detail.lower()
             account_identity|=bool(ACCOUNT_IDENTITY.search(detail))
@@ -310,7 +334,10 @@ def position(args, suffix, state):
 def validate(cmd, state):
     if cmd.get("action") != "phone" or not isinstance(cmd.get("input", {}), dict):
         raise Declined("Invalid phone request")
-    if cmd.get("view") != state["view"]:
+    if "editorBinding" in cmd.get("input",{}):
+        try:validate_bound_edit(state,cmd.get("target"),cmd["input"])
+        except ValueError as error:raise Declined(str(error)) from error
+    elif cmd.get("view") != state["view"]:
         raise Declined("Screen changed, inspect it again")
     if state["sensitive"] and cmd.get("target") not in ("back", "home"):
         raise Declined("Private or unavailable screen, owner input needed")
@@ -333,16 +360,20 @@ def verify_window(adb,state,component,*,command=None,evidence=None):
         check=interaction.verify(proof,fresh,capture[4],command.get("target"),command.get("input"))
         if evidence is not None:evidence.update(check)
         if check["status"]!="verified":raise Declined(check["reason"])
+    elif "editorBinding" in (command or {}).get("input",{}):
+        fresh.update(device=state.get("device"),physical=state.get("physical"))
+        try:validate_bound_edit(fresh,command["target"],command["input"])
+        except ValueError as error:raise Declined(str(error)) from error
     else:
         for field in ("surface","view","focusWindow","sensitive","blocked"):
             if fresh.get(field)!=state.get(field):raise Declined("Android focused window changed")
     return component
 
 
-def same_foreground(adb, state):
+def same_foreground(adb, state, *, command=None):
     if state.get("focusWindow"):
         if state.get("sensitive"):raise Declined("Private Android window")
-        return verify_window(adb,state,state["nativeComponent"])
+        return verify_window(adb,state,state["nativeComponent"],command=command)
     component = focus(adb)
     if (component.partition("/")[0] != state["package"] or authentication(component)
             or hashlib.sha256(json.dumps([component, state["width"], state["height"]]).encode()).hexdigest()
@@ -451,7 +482,7 @@ def perform(adb, cmd, state):
                 and state["package"]!=APP and getattr(getattr(adb,"__self__",None),"mode",None)=="play"):
             if stream is None:
                 raise Declined("Exact editor entry awaits a fresh Android capture")
-            component=same_foreground(adb,state)
+            component=same_foreground(adb,state,command=cmd if bound else None)
             if target=="replace" and (not state.get("canReplace") or fields[0].get("editorState")!="text"):
                 raise Declined("Replacement needs a verified nonempty editor")
             if bound:

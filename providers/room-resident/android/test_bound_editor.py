@@ -121,6 +121,34 @@ class BoundEditor(unittest.TestCase):
             with self.assertRaises(handset.Declined):
                 handset.perform(Phone().adb, action, dict(state(other), view=action["view"]))
 
+    def test_same_native_editor_survives_unrelated_notification(self):
+        original=capture("I put a pin in my hair.")
+        old=pc.observation(state(original))
+        self.assertFalse(old["sensitive"])
+        field=pc.observed_editor(old)
+        self.assertEqual(field["existingText"],"I put a pin in my hair.")
+        unusual=capture("pin",hint="Search for a pin")
+        self.assertFalse(state(unusual)["sensitive"])
+        duplicated=live_capture.Frame((unusual[0],unusual[1],unusual[2],
+            unusual[3].replace(b'editable="true"',b'content-desc="pin" editable="true"'),unusual[4]))
+        self.assertFalse(state(duplicated)["sensitive"])
+
+        action=command(original,"A different ordinary draft.")
+        frame=live_capture.Frame((original[0],original[1],original[2],
+            original[3].replace(b"</hierarchy>",b'<node package="com.android.systemui" text="New notification" bounds="[0,0][100,20]"/></hierarchy>'),original[4]))
+        new=pc.observation(state(frame))
+        self.assertNotEqual(action["view"],new["view"])
+        self.assertTrue(pc.rebind(action,new))
+        self.assertEqual(action["view"],new["view"])
+        self.assertTrue(pc.recovery_rebind(action,new))
+        handset.validate(action,state(frame))
+        pc.plan(new,action,resident=True)
+        # Actual password inputType is still private, even with innocent text.
+        for secret_type in (129,145,225,18):
+            private=live_capture.Frame((original[0],original[1],original[2],original[3].replace(b'input-type="1"',('input-type="%d"'%secret_type).encode()),original[4]))
+            self.assertTrue(state(private)["sensitive"])
+            self.assertIsNone(pc.observed_editor(pc.observation(state(private))))
+
     def test_single_action_readback_proof_reaches_bridge_receipt(self):
         for before in ("", "Draft: "):
             final = before + "¡Sí, 👋🏽!\n東京 — café %s"

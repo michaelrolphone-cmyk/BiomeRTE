@@ -4,6 +4,7 @@ Admission, completion and restart reconciliation run under the world lock.
 Only the author waits for inference. Private payloads stay off motor telemetry.
 """
 from copy import deepcopy
+from collections import Counter
 import hashlib
 import threading
 import time
@@ -180,11 +181,15 @@ def _finish_author(service, pending, req, meta, result, now):
     info.update(payloadRef="field:"+operation, authorSeconds=now-pending["start"])
     ui, _, fresh = hybrid._meta(service, now)
     info.update(currentView=fresh.get("view"), currentFrame=fresh.get("frameSequence"))
-    if (not fresh["matched"] or not hybrid._same_mapping(meta, fresh)
-            or phone_control.observed_editor(ui) != req["field"]
-            or _observation(dict(ui=ui, meta=fresh))["controls"] != req["context"]["controls"]):
+    field = phone_control.observed_editor(ui)
+    # A new notification or other additive observation is not a new editor.
+    # Retain protection against the original visible authoring context being
+    # replaced (e.g. actual recipient/subject changed).
+    original_context=Counter(req["context"]["controls"])
+    current_context=Counter(_observation(dict(ui=ui,meta=fresh))["controls"])
+    if (not fresh["matched"] or not phone_control.same_editor(req["field"],field)
+            or original_context-current_context):
         return _end(w, pending, "field_changed", now)
-    field = req["field"]
     value = field["existingText"]+text if req["mode"] == "append" else text
     if field["existingText"] == value:
         return _end(w, pending, "unchanged", now)
@@ -195,7 +200,7 @@ def _finish_author(service, pending, req, meta, result, now):
     try:
         if not resident_phone.independent(w.s):
             return _end(w, pending, "interrupted", now)
-        ui, _ = hybrid.validate_input(service, decision, {"meta":meta}, now)
+        ui, _ = hybrid.validate_input(service, decision, {"meta":fresh}, now)
         decision.update(intent=req["purpose"], text="")
         # World.begin commits the phase transition together with the native
         # activity. There is no gap where recovery could restart generation.

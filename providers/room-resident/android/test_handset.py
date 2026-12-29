@@ -94,7 +94,11 @@ class AndroidInput(unittest.TestCase):
             self.assertEqual(state['blocked'],'authentication')
             self.assertFalse(state['nodes'])
         device.assert_not_called()
+        # The original fixture had an explicit false hint bit: that is an
+        # ordinary typed string, not evidence of an authentication prompt.
         device.return_value=UI.replace(b"Search",b"Email or phone")
+        self.assertFalse(handset.observation(device,ACTIVITY,PNG)["sensitive"])
+        device.return_value=device.return_value.replace(b'showing-hint="false"',b'showing-hint="true"')
         self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'private')
         device.return_value=b"ERROR: could not get idle state"
         self.assertEqual(handset.observation(device,ACTIVITY,PNG)['blocked'],'unavailable')

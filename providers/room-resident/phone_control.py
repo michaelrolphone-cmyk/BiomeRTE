@@ -5,7 +5,7 @@ import math
 import re
 import uuid
 from urllib.parse import urlsplit
-from android.text_input import clean_text, editor_metadata, observed_editor, bound_edit, validate_bound_edit
+from android.text_input import clean_text, editor_metadata, observed_editor, bound_edit, validate_bound_edit, same_editor
 from android import interaction_proof as interaction
 
 ROOM = 'org.biomerte.room'
@@ -1133,7 +1133,9 @@ def rebind(action, ui, frame=None):
     if 'editorBinding' in (action.get('input') or {}):
         try:
             validate_bound_edit(ui,action['target'],action['input'])
-            return action.get('view')==ui['view'] and action['target'] in targets(ui)
+            if action['target'] not in targets(ui):return False
+            action['view']=ui['view']
+            return True
         except ValueError:
             return False
     if action.get('interactionProof'):

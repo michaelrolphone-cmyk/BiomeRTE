@@ -29,14 +29,16 @@ public class FocusFixture {
         public List<Task> getTasks(int n,boolean a,boolean b,int d){return Arrays.asList(new Task(component));}
     }
     public static class Node {
-        final int id; final String pkg; String text="ordinary control"; boolean password=false,editable=false,visible=true; List<Node> children=new ArrayList<>();
+        final int id; final String pkg; String text="ordinary control",hint=""; int inputType=1; boolean password=false,editable=false,visible=true,showingHint=false; List<Node> children=new ArrayList<>();
         Node(int i,String p){id=i;pkg=p;}
         public int getWindowId(){return id;}
         public String getPackageName(){return pkg;}
         public String getClassName(){return "android.widget.TextView";}
         public String getViewIdResourceName(){return "control";}
         public String getContentDescription(){return "";}
-        public String getHintText(){return "";}
+        public String getHintText(){return hint;}
+        public int getInputType(){return inputType;}
+        public boolean isShowingHintText(){return showingHint;}
         public String getText(){return text;}
         public boolean isPassword(){return password;}
         public boolean isFocused(){return false;}
@@ -128,9 +130,15 @@ public class FocusFixture {
         need("".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"ordinary pin control stays public");
         shade.text="Password manager";
         need("".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"ordinary app label stays public");
-        shade.text="PIN";shade.editable=true;
+        shade.text="I put a pin in my hair.";shade.editable=true;
+        need("".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"ordinary draft word stays observable");
+        shade.text="pin";
+        need("".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"actual typed pin not a credential field");
+        shade.inputType=18;
+        need("credential-field".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"actual number password type protected");
+        shade.inputType=1;shade.hint="PIN";shade.showingHint=true;shade.text="PIN";
         need("credential-field".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"actual focused credential field protected");
-        shade.editable=false;shade.text="Your verification code is 123456";
+        shade.editable=false;shade.hint="";shade.showingHint=false;shade.text="Your verification code is 123456";
         need("credential-content".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"real focused credential content protected");
         shade.text="Wi-Fi";shade.password=true;
         need("credential-field".equals(RoomCapture.focusedProtection(RoomCapture.focusedWindow(ui,atm))),"native password field protected");

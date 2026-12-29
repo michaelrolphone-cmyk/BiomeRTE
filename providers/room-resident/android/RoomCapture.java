@@ -273,6 +273,26 @@ public final class RoomCapture {
 
     static boolean focusAuthPrompt,focusEditable,focusAccountChoice,focusAccountIdentity;
     static final Pattern ACCOUNT_IDENTITY=Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    static boolean credentialInputType(int mode) {
+        int cls=mode&15, variation=mode&240;
+        return (cls==1&&(variation==128||variation==144||variation==224))||(cls==2&&variation==16);
+    }
+    static Boolean showingHint(Object node) throws Exception {
+        try { return Boolean.TRUE.equals(call(node,"isShowingHintText")); }
+        catch(NoSuchMethodException unavailable) { return null; }
+    }
+    static boolean credentialLabel(String label) {
+        return SECRET_FIELD.matcher(label.trim()).matches()||AUTH_PROMPT.matcher(label.trim()).matches();
+    }
+    static boolean credentialField(Object node,String id,String description,String hint,String raw) throws Exception {
+        try { if(credentialInputType(((Number)call(node,"getInputType")).intValue()))return true; }
+        catch(NoSuchMethodException unavailable) { /* metadata absent */ }
+        Boolean shown=showingHint(node);
+        if(credentialLabel(id.replace('_',' '))||credentialLabel(hint)
+                ||(!description.equals(raw)||Boolean.TRUE.equals(shown))&&credentialLabel(description))return true;
+        if(Boolean.TRUE.equals(shown))return credentialLabel(raw);
+        return shown==null&&credentialLabel(raw);
+    }
     static String privateNode(Object node,int depth,StringBuilder xml,Object rect) throws Exception {
         if(depth>80||++count>1600)throw new IOException("focused privacy tree unavailable");
         if(Boolean.TRUE.equals(call(node,"isPassword")))return "credential-field";
@@ -283,13 +303,15 @@ public final class RoomCapture {
         boolean visible=Boolean.TRUE.equals(call(node,"isVisibleToUser"));
         boolean editable=Boolean.TRUE.equals(call(node,"isEditable"))||value(node,"getClassName").endsWith("EditText");
         if(visible&&!("com.android.systemui".equals(pkg)&&STATUS.matcher(id).find())){
-            String detail=id.replace('_',' ')+" "+value(node,"getContentDescription")+" "+value(node,"getHintText")+" "+value(node,"getText");
+            String description=value(node,"getContentDescription"),hint=value(node,"getHintText"),raw=value(node,"getText");
+            String detail=id.replace('_',' ')+" "+description+" "+hint+" "+raw;
             if(authenticationWindow(pkg+"/"+value(node,"getClassName")))return "authentication";
-            focusAuthPrompt|=AUTH_PROMPT.matcher(detail).find();
+            String prompt=!hint.isEmpty()?hint:!description.isEmpty()?description:raw;
+            focusAuthPrompt|=AUTH_PROMPT.matcher(prompt.trim()).matches()&&(!editable||!Boolean.FALSE.equals(showingHint(node)));
             focusEditable|=editable;
             focusAccountChoice|=detail.toLowerCase(Locale.ROOT).contains("choose an account");
             focusAccountIdentity|=ACCOUNT_IDENTITY.matcher(detail).find();
-            if(editable&&SECRET_FIELD.matcher(detail).find())return "credential-field";
+            if(editable&&credentialField(node,id,description,hint,raw))return "credential-field";
             if(SECRET_VALUE.matcher(detail).find())return "credential-content";
         }
         if(xml!=null)appendNode(node,xml,rect);

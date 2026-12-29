@@ -59,6 +59,19 @@ def observed_editor(ui):
                 requirements=dict(meta, hint=node.get("hint", "")))
 
 
+def editor_identity(field):
+    """Stable identity/value of the actual native editor, not all screen pixels."""
+    if not field:return None
+    window=field["window"]
+    return dict(package=field["package"],surface=field["surface"],id=field["id"],
+                window={k:window.get(k) for k in ("package","windowId","windowType","kind","rotation")},
+                existingText=field["existingText"],inputMode=field["inputMode"],requirements=field["requirements"])
+
+
+def same_editor(original,current):
+    return bool(original and current and editor_identity(original)==editor_identity(current))
+
+
 def bound_edit(field, final_text, operation_id):
     """Set the final value once. Only an observed empty field uses append-style type."""
     import hashlib
@@ -78,7 +91,7 @@ def bound_edit(field, final_text, operation_id):
     # The digest covers the original value, focused window, constraints and observed context,
     # without copying the original draft into another receipt.
     binding = dict(operationId=operation_id, editorId=field["id"],
-                   digest=hashlib.sha256(json.dumps([operation_id, field, final_text], sort_keys=True).encode()).hexdigest())
+                   digest=hashlib.sha256(json.dumps([operation_id, editor_identity(field), final_text], sort_keys=True).encode()).hexdigest())
     return dict(action="phone", target="replace" if field["existingText"] else "type",
                 view=field["view"], input=dict(text=final_text, editorBinding=binding))
 
@@ -89,5 +102,14 @@ def validate_bound_edit(ui, target, data):
         raise ValueError("Invalid editor binding")
     expected = bound_edit(observed_editor(ui), data.get("text"), binding.get("operationId"))
     if target != expected["target"] or data != expected["input"]:
-        raise ValueError("Android editor, draft or context changed before text entry")
+        # Existing durable actions from earlier releases retain strict exact-view
+        # digest semantics; no widening of an old operation on a new screen.
+        import hashlib,json
+        current=observed_editor(ui)
+        legacy=dict(expected["input"])
+        legacy["editorBinding"]=dict(expected["input"]["editorBinding"],digest=hashlib.sha256(
+            json.dumps([binding.get("operationId"),current,data.get("text")],sort_keys=True).encode()).hexdigest())
+        if target != expected["target"] or data != legacy:
+            raise ValueError("Android editor, draft or context changed before text entry")
+        return legacy
     return expected["input"]

@@ -133,6 +133,18 @@ class Coordination(unittest.TestCase):
         self.check("field_changed")
         self.assertIsNone(self.f.pair(self.ui))
 
+    def test_unrelated_notification_does_not_cancel_authored_draft(self):
+        self.choose("reply",delayed=True)
+        changed=deepcopy(self.ui)
+        changed["nodes"].append(dict(label="New notification",x=50,y=30,editable=False,clickable=False))
+        self.f.pair(changed)
+        self.ui=changed
+        self.wait()
+        cmd=self.send()
+        self.assertEqual(cmd["input"]["text"],self.result["text"])
+        self.ack(cmd)
+        self.check("inserted")
+
     def test_same_editor_but_changed_conversation(self):
         self.choose("reply", delayed=True)
         changed = deepcopy(self.ui)
