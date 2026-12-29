@@ -126,6 +126,32 @@ class Continuity(unittest.TestCase):
         self.assertIn("not established", waiting["observation"])
         self.assertEqual(self.world.s["residentMind"]["novaGoal"]["goal"], goal)
 
+    def test_autonomous_read_navigation_with_revised_capture_clock(self):
+        focus=dict(FOCUS,kind="resumed-activity",package=APP,windowType=1,windowId=25)
+        node=dict(label="View post",clickable=True,x=300,y=520,bounds=[210,475,390,565])
+        before=sample(self.at,focus,bridgeInstance="native-stream",nodes=[node],frameSequence=1)
+        self.pair(before,self.at)
+        goal="Read the catalog entry"
+        resident_nova.apply(self.world,{"goal":goal},{}, "thought-1",self.at)
+        def model(payload):
+            return {"answers":{k:{"choice":next(key for key,value in q["criteria"].items()
+                if value.startswith("tap #") and "View post" in value)} for k,q in payload["questions"].items()}}
+        self.assertEqual(resident_nova.step(self.service,SimpleNamespace(predict=model)),"started")
+        command=self.pair(dict(before,frameSequence=2,capturedAt=self.at+.9),self.at+1)
+        self.assertEqual(command["input"],dict(x=300,y=520))
+        self.world.ack(dict(id=command["id"],ok=True,inputStarted=True),self.at+1.1)
+        self.assertEqual(self.world.device.action_evidence.current["status"],"input accepted; effect pending")
+        opened=dict(focus,windowId=26)
+        after=sample(self.at+1.3,opened,bridgeInstance="native-stream",frameSequence=3,
+            capturedAt=self.at+1.05,afterReceipt=command["id"],view="c"*64,surface="d"*64,
+            nodes=[dict(label="Catalog contents",x=400,y=500)])
+        self.assertIsNone(self.pair(after,self.at+1.3))
+        snap=nova.capture(self.service,self.at+1.3,resident=True)
+        self.assertTrue(snap["meta"]["matched"]);self.assertIn("ui",snap)
+        self.assertEqual(snap["lastInput"]["status"],"post-input change observed")
+        self.assertEqual(self.world.s["residentMind"]["novaGoal"]["goal"],goal)
+        self.assertFalse(self.world.s.get("residentPendingAndroid"))
+
     def test_stale_and_mismatched_frames_do_not_reach_decision(self):
         delayed = self.at + pc.FRAME_MAX_AGE
         self.assertNotIn("ui", nova.capture(self.service, delayed, resident=True))

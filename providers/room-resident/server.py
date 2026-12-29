@@ -848,8 +848,10 @@ def android_observation(state, jpeg, received, previous):
         raise ValueError('Invalid Android capture clock')
     if previous and previous[0] == state.get('bridgeInstance'):
         _, last, stamp = previous
-        if ((sequence is not None and last is not None and sequence <= last)
-                or captured < stamp):
+        # For a sequenced native stream, estimates can move backwards
+        # after a clock correction. Sequence is authoritative for ordering;
+        # legacy unsequenced frames retain the wall-clock check.
+        if (sequence <= last if sequence is not None and last is not None else captured < stamp):
             return None
     state.update(capturedAt=captured, receivedAt=received)
     if not jpeg or received - captured >= ANDROID_FRAME_SECONDS:

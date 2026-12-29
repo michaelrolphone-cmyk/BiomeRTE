@@ -14,13 +14,13 @@ def screen_facts(ui):
     shape=[{k:n[k] for k in ('x','y','bounds','editable','focused','clickable','checked','selected','editorState','textUnits','showingHint') if k in n} for n in nodes]
     return dict(package=ui['package'],controls=len(nodes),editors=sum(bool(n.get('editable')) for n in nodes),
                 focusedEditors=sum(bool(n.get('editable') and n.get('focused')) for n in nodes),
-                **{k:ui[k] for k in ('focusWindow','width','height','capturedAt','frameSequence') if k in ui},
+                **{k:ui[k] for k in ('focusWindow','width','height','capturedAt','frameSequence','bridgeInstance') if k in ui},
                 inventory=_digest(sorted(ui.get('apps',[]))),layout=_digest(shape),
                 labels=_digest([n.get('label','') for n in nodes]),semantic=control_snapshot(ui))
 
 def visible_summary(facts):
     return {k:facts[k] for k in ('package','controls','editors','focusedEditors','focusWindow',
-                                 'width','height','capturedAt','frameSequence') if k in facts} if facts else None
+                                 'width','height','capturedAt','frameSequence','bridgeInstance') if k in facts} if facts else None
 
 def _native_touch(action,data):
     """Only report coordinates supplied by the bridge, never reconstruct a hit."""
@@ -32,6 +32,18 @@ def _native_touch(action,data):
             or any(not isinstance(p,list) or len(p)!=2 or any(type(n) is not int or not 0<=n<d for n,d in zip(p,size)) for p in points)):
         return {}
     return dict(touchPixels=points,displaySize=size)
+
+def post_receipt_frame(meta,before,operation,receipt_at):
+    """Native bridge correlation and increasing sequence outrank wall estimates.
+    Only same-instance paired frames carry proof; legacy senders use time.
+    """
+    seq,prior=meta.get("frameSequence"),before.get("frameSequence")
+    instance=meta.get("bridgeInstance")
+    if (operation and meta.get("afterReceipt")==operation and instance and instance==before.get("bridgeInstance")
+            and type(seq) is int and type(prior) is int):
+        return seq>prior
+    return (meta.get("capturedAt") or meta.get("observedAt") or 0)>=receipt_at
+
 
 class Evidence:
     """Ephemeral receipt lineage. Durable outcomes use the existing World ledger."""
@@ -78,7 +90,7 @@ class Evidence:
         # The bridge tags observations collected after acknowledgement. A packet
         # without this lineage, or from a different operation, is not evidence.
         if raw.get('afterReceipt')!=r['operation']:return None
-        if ui.get('capturedAt',now)<r['receiptAt']:
+        if not post_receipt_frame(dict(ui,afterReceipt=raw.get('afterReceipt'),observedAt=now),r.get('before') or {},r['operation'],r['receiptAt']):
             r['observation']='Capture predates receipt; waiting for a newer observation'
             return None
         facts=screen_facts(ui)

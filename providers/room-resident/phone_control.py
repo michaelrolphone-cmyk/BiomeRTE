@@ -532,6 +532,8 @@ def observation(data):
             if type(data['frameSequence']) is not int or data['frameSequence']<0:
                 raise ValueError('Invalid Android frame sequence')
             result['frameSequence']=data['frameSequence']
+        if isinstance(data.get('bridgeInstance'),str) and data['bridgeInstance']:
+            result['bridgeInstance']=data['bridgeInstance']
     focus=data.get('focusWindow')
     if focus is not None:
         if not isinstance(focus,dict):raise ValueError('Invalid Android focused-window evidence')
@@ -1241,7 +1243,7 @@ class Handset:
 
     def update(self, data, now):
         self.ui = observation(data)
-        self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation")}
+        self.lineage={key:data.get(key) for key in ("bridgeInstance","lastOperation","activeOperation","afterReceipt")}
         self.seen = now
         if self.session is not None:self.session_observed = True
         self.await_next = False
