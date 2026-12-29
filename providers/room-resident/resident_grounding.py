@@ -40,7 +40,7 @@ def _room(context):
 
 def _report(row):
     # Keep explicit null (unknown execution) distinct from false (did not run).
-    result = _pick(row, 'goalRevision', 'operation', 'at', 'action', 'target', 'status', 'executed',
+    result = _pick(row, 'goalId', 'goalRevision', 'operation', 'at', 'action', 'target', 'status', 'executed',
                    'confidence', 'effect', 'observationSource', 'observation', 'goalOutcome')
     physical = _pick(row.get('physical') or {}, 'movement', 'contact', 'gripState', 'evidence')
     if physical and row.get('action') != 'phone':
@@ -52,11 +52,18 @@ def _report(row):
 
 
 def _delegation(goal):
-    result = _pick(goal, 'goal', 'guidance', 'state', 'outcomes')
-    if result:
-        result["goalMeaning"] = "Desired future result, not a description of the current world."
+    if not goal.get('id') and 'goal' not in goal and 'state' not in goal:
+        return {}
+    result = _pick(goal, 'id', 'revision', 'state', 'outcomes')
+    if 'goal' in goal:
+        # The full exact issued instruction stays in novaGoal.goal once.
+        # Repeating it in an evidence summary promotes an intention into facts.
+        result['instructionReference'] = 'novaGoal.goal'
+        result['goalMeaning'] = 'Last issued desired outcome, not a current observation.'
     if not result:
         return {}
+    if goal.get('state') == 'yielded':
+        result['executionState'] = 'Yielded; no current execution established. Keeping the same instruction without a state edit leaves the yield unchanged.'
     pending = [goal.get('pendingOperation'), *(goal.get('concurrentOperations') or [])]
     if any(pending):
         result['pending'] = [_report(p) for p in pending if p]
@@ -178,20 +185,71 @@ def _hypothesis_fields(row):
         row['hypothesisReference'] = 'experience:' + str(row['id'])
 
 
+def _separate_foreign_operations(context, goal):
+    """Keep exact older-goal records out of the current delegation's receipt fields.
+
+    resident_nova.view may fill lastOperation from resident_progress, even
+    when the current delegation dispatched nothing. Explicitly different
+    goal identity is a historical association, never current execution.
+    Preserve all measured data, including device/geometry observations,
+    parameters and review identity, without inventing an attribution.
+    """
+    history = context.get('crossDelegationHistory') or {}
+    last = goal.get('lastOperation')
+    if isinstance(last, dict) and last.get('operation'):
+        own_id, origin_id = goal.get('id'), last.get('goalId')
+        own_revision, origin_revision = goal.get('revision'), last.get('goalRevision')
+        different = own_id is not None and origin_id is not None and own_id != origin_id
+        unidentified = origin_id is None and (origin_revision is None or origin_revision != own_revision)
+        if different or unidentified:
+            history['lastOperation'] = goal.pop('lastOperation')
+            history['operationRelation'] = 'different delegation identity' if different else 'operation identity not established for this delegation'
+            goal['otherOperationReference'] = 'crossDelegationHistory.lastOperation'
+    method = goal.get('method')
+    if isinstance(method, dict) and (method.get('spansGoals') is True or 'lastOperation' in history):
+        history['method'] = goal.pop('method')
+        goal['otherMethodReference'] = 'crossDelegationHistory.method'
+    rejected = goal.get('lastRejectedChoice')
+    if isinstance(rejected, dict) and rejected.get('goalId') and goal.get('id') and rejected['goalId'] != goal['id']:
+        history['lastRejectedChoice'] = goal.pop('lastRejectedChoice')
+        goal['otherRejectedChoiceReference'] = 'crossDelegationHistory.lastRejectedChoice'
+        selection = goal.get('selectionMethod')
+        if isinstance(selection, dict):
+            history['selectionMethod'] = goal.pop('selectionMethod')
+    if history:
+        history['meaning'] = ('Actual records associated with earlier or unconfirmed delegation identities. '
+                              'These are historical facts at their recorded times, not current goal progress '
+                              'or current device/room state. Method totals are not this goal’s execution count.')
+        context['crossDelegationHistory'] = history
+
+
 def _history(context):
     # Predictions are intentionally not an ordinary waking input. Previously
     # moving them into a top-level dictionary made them more salient than the
     # real results; retaining that dictionary is not evidence separation.
     context.pop('predictions', None)
-    goal = context.get('novaGoal') or {}
+    # A text-field authoring request intentionally embeds the exact goal
+    # snapshot also shown as novaGoal. deepcopy of the full context preserves
+    # that alias. Isolate this mutable projection so the immutable field
+    # request (its bound input and receipt identity) stays byte-for-byte true.
+    goal = deepcopy(context.get('novaGoal') or {})
+    if 'novaGoal' in context:
+        context['novaGoal'] = goal
     _hypothesis_fields(goal)
     prior = goal.get('priorWork') or {}
     _hypothesis_fields(prior)
     prior.pop('goal', None)  # IDs, state and genuine latest result remain.
     # Current goal/guidance still express the resident's desired outcome.
     if goal:
-        goal['meaning'] = ('Desired outcome and optional guidance, not current world facts. Earlier outcomes '
-                           'are historical reports; a yield or accepted input does not establish success.')
+        goal['meaning'] = ('Last issued instruction and optional guidance are intended outcomes, not observations. '
+                           'Earlier reports do not establish present world facts or goal success.')
+        if goal.get('state') == 'yielded':
+            goal['instructionStatus'] = 'Previous intended instruction; currently yielded, not executing as an active delegation.'
+        elif goal.get('state') in ('paused', 'ended'):
+            goal['instructionStatus'] = 'Previous intended instruction; current state is ' + goal['state'] + '.'
+        elif goal.get('state') == 'active':
+            goal['instructionStatus'] = 'Active desired outcome; selection, execution and observations are separate.'
+        _separate_foreign_operations(context, goal)
     _hypothesis_fields((context.get('recentDecisions') or {}).get('last') or {})
     seen = {}
     for row in _events(context):
@@ -350,6 +408,8 @@ def project(context, *, summary_only=False, position='last'):
                                                'ownerRequests') if key in data}
         data = {**front, **data}
     evidence = summary(context)  # original source metadata; projection never mutates it
+    if data.get('crossDelegationHistory') and evidence.get('delegation'):
+        evidence['delegation']['historicalEvidenceReference'] = 'crossDelegationHistory'
     result = {'decisionEvidence': evidence}
     wire = {**result, **data} if position == 'first' else {**data, **result}
     if 'freshEvidence' in wire:
