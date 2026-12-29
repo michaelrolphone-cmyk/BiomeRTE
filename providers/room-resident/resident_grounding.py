@@ -97,7 +97,15 @@ def summary(context):
     ui = context.get('android') or {}
     device = context.get('androidOperation') or {}
     if ui or device:
-        phone = _pick(ui, 'package', 'observedAt', 'observationAgeSeconds', 'online', 'sensitive', 'blocked')
+        phone = _pick(ui, 'package', 'observedAt', 'observationAgeSeconds', 'online', 'sensitive', 'blocked',
+                      'capturedAt', 'frameSequence', 'captureState', 'stale')
+        if ui.get('stale') or ui.get('blocked') or ui.get('sensitive'):
+            # A retained frame identity cannot establish the current foreground.
+            if 'package' in phone:
+                phone['lastReportedPackage'] = phone.pop('package')
+            phone['screenEvidence'] = 'Current screen contents unknown.'
+        elif ui.get('focusWindow'):
+            phone['focusWindow'] = ui['focusWindow']
         if device.get('activeInput'):
             phone['activeInput'] = _pick(device['activeInput'], 'operation', 'target', 'status')
         if device.get('lastReceipt'):

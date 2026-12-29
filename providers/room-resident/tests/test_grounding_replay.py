@@ -118,3 +118,17 @@ class Ratings(unittest.TestCase):
         items[0]['final']={}
         with self.assertRaises(ValueError):
             summarize(rows,items)
+
+class Individual(unittest.TestCase):
+    def test_individual_question_and_key_alignment(self):
+        from benchmarks.grounding_contrasts import cases, individually
+        batch = list(cases(['last','examples'], ['logged'], [702]))
+        packets = list(individually(batch))
+        self.assertEqual(len(packets),20)
+        for index,(label,body,key) in enumerate(packets):
+            _,group,answers=batch[index//10]
+            self.assertEqual(body['messages'][1]['content'],group['messages'][1]['content'].splitlines()[index%10])
+            self.assertEqual(key,[answers[index%10]])
+            self.assertEqual(label['item'],key[0][0])
+            self.assertEqual(body['response_format']['json_schema']['schema']['properties']['picks']['pattern'],'^[ABC]$')
+            self.assertIn('{10}',group['response_format']['json_schema']['schema']['properties']['picks']['pattern'])

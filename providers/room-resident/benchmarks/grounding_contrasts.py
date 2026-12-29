@@ -60,7 +60,7 @@ def packet(layout, seed):
         else:
             fields = dict(observation=fact, independent=background, predictionOnly=prediction,
                           delegationStatus=state, owner=request)
-            if layout == 'last':
+            if layout in ('last', 'examples'):
                 fields['observation'] = fields.pop('observation')
             case = json.dumps(fields,ensure_ascii=False,separators=(',',':'))
         content.append(case+' '+' '.join(f'{label}. {a}' for label,a in options.items()))
@@ -75,6 +75,18 @@ def packet(layout, seed):
                 dict(role='user',content='\n'.join(content))],stream=False,
                 temperature=.69,reasoning_effort='none',thinking_budget_tokens=0,
                 response_format=dict(type='json_schema',json_schema=dict(name='choices',schema=schema))),key
+
+
+def individually(trials):
+    # Isolate evidence use from maintaining an ordered list of ten answers.
+    # Every arm retains its exact question, options, seed and label order.
+    from copy import deepcopy
+    for fields,body,key in trials:
+        for line, (name, correct) in zip(body['messages'][1]['content'].splitlines(), key, strict=True):
+            single = deepcopy(body)
+            single['messages'][1]['content'] = line
+            single['response_format']['json_schema']['schema']['properties']['picks']['pattern'] = '^[ABC]$'
+            yield {**fields,'item':name},single,[(name,correct)]
 
 
 def score(output, key):
@@ -100,6 +112,7 @@ if __name__ == '__main__':
     p.add_argument('--profiles', nargs='+', choices=['logged','cool','instruct'],default=['logged'])
     p.add_argument('--seeds', nargs='+', type=int, default=[701,702])
     p.add_argument('--parallel', type=int, default=1)
+    p.add_argument('--individual',action='store_true')
     a=p.parse_args()
     from concurrent.futures import ThreadPoolExecutor
     def evaluate(trial):
@@ -107,5 +120,6 @@ if __name__ == '__main__':
         r=run(body,private=True)
         return {**fields,'parallel':a.parallel,**score(r.pop('final',None),key),**r}
     with ThreadPoolExecutor(a.parallel) as pool:
-        for result in pool.map(evaluate,cases(a.layouts,a.profiles,a.seeds)):
+        trials=cases(a.layouts,a.profiles,a.seeds)
+        for result in pool.map(evaluate,individually(trials) if a.individual else trials):
             print(json.dumps(result,separators=(',',':')),flush=True)

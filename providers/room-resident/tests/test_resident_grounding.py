@@ -64,6 +64,20 @@ class Grounding(unittest.TestCase):
         self.assertIn('novaGoal.goal', evidence['channels'])
         self.assertNotIn('phone', evidence['channels']['operation.action'])
 
+    def test_retained_or_private_screen_is_not_current_foreground(self):
+        context = example()
+        ui = context['android']
+        ui.update(capturedAt=40, frameSequence=81, focusWindow='Editor', captureState='available')
+        self.assertEqual(grounding.summary(context)['android']['focusWindow'], 'Editor')
+        for flag in ('stale', 'sensitive', 'blocked'):
+            with self.subTest(flag=flag):
+                screen = grounding.summary(dict(context, android={**ui, flag:True}))['android']
+                self.assertEqual(screen['lastReportedPackage'], ui['package'])
+                self.assertNotIn('package', screen)
+                self.assertNotIn('focusWindow', screen)
+                self.assertEqual(screen['frameSequence'], 81)
+                self.assertIn('unknown', screen['screenEvidence'])
+
     def test_review_yield_keeps_last_operation_and_its_device_result(self):
         context = example()
         op = dict(operation='op-a', action='phone', target='home', executed=True,
