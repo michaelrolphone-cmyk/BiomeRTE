@@ -43,7 +43,6 @@ class Proof(unittest.TestCase):
         self.assertTrue(pc.recovery_rebind(action,self.new,self.b))
     def test_popup_same_transform_and_unlabelled_overlay_rejected(self):
         cases=[(observation('c',popup=True),frame(popup=True)),
-               (self.old,frame(local=True)),
                (dict(self.new,surface='d'*64),self.b),
                (dict(self.new,focusWindow=dict(FOCUS,windowId=20)),self.b),
                (dict(self.new,sensitive=True,blocked='authentication'),self.b),
@@ -52,6 +51,25 @@ class Proof(unittest.TestCase):
             with self.subTest(ui=ui['view'][:1],img=bool(img)):
                 self.assertEqual(proof.verify(self.p,ui,img,'tap',self.tap)['status'],'rejected')
         self.assertEqual(proof.verify(self.p,self.old,self.a,'tap',dict(x=221,y=100))['status'],'rejected')
+    def test_measured_control_preserves_identity_during_local_animation(self):
+        changed=frame(local=True)
+        result=proof.verify(self.p,self.old,changed,'tap',self.tap)
+        self.assertEqual(result['status'],'verified',result)
+        self.assertNotEqual(result['selectedTargetSHA256'],result['currentTargetSHA256'])
+        self.assertEqual(result['selectedBoundTargetSHA256'],result['currentBoundTargetSHA256'])
+        # Same point, actual different label, state, or covering control.
+        for node in (dict(HEADER,label='Different command'),dict(HEADER,selected=True),dict(HEADER,clickable=False)):
+            ui=dict(self.old,nodes=[node,CARD])
+            self.assertEqual(proof.verify(self.p,ui,changed,'tap',self.tap)['status'],'rejected')
+        self.assertEqual(proof.verify(self.p,observation('c',popup=True),frame(popup=True),'tap',self.tap)['status'],'rejected')
+        # An unknown/raw canvas contact cannot borrow a nearby control's
+        # authority and keeps the prior exact visual/corridor evidence.
+        raw=proof.create(self.old,self.a,'tap',self.tap)
+        self.assertIsNone(raw['boundTarget'])
+        self.assertEqual(proof.verify(raw,self.old,changed,'tap',self.tap)['status'],'rejected')
+        old=dict(self.p,version=1);old.pop('boundTarget')
+        self.assertEqual(proof.verify(old,self.old,changed,'tap',self.tap)['status'],'rejected')
+
     def test_swipe_only_actual_corridor_and_no_blind_raw_tap(self):
         swipe=dict(x=120,y=100,x2=850,y2=300)
         p=proof.create(self.old,self.a,'swipe',swipe)
@@ -144,6 +162,17 @@ class NativeBridge(unittest.TestCase):
         handset.perform(self.phone.adb,self.cmd,self.state)
         inputs=[kw['stdin'] for a,kw in self.phone.calls if 'stdin' in kw]
         self.assertEqual(inputs,[b'input tap 158 128\n'])
+    def test_native_bound_control_with_changing_target_pixels(self):
+        binding=next(n for n in self.state['nodes'] if n['label']=='Find items')
+        self.cmd['interactionProof']=proof.create(self.state,frame(),'tap',self.data,control=binding)
+        self.phone.capture_stream.take.return_value=(COMPONENT,*SIZE,self.xml,frame(local=True))
+        evidence={}
+        handset.verify_window(self.phone.adb,self.state,COMPONENT,command=self.cmd,evidence=evidence)
+        self.assertEqual(evidence['status'],'verified',evidence)
+        self.assertNotEqual(evidence['selectedTargetSHA256'],evidence['currentTargetSHA256'])
+        handset.perform(self.phone.adb,self.cmd,self.state)
+        self.assertEqual([kw['stdin'] for a,kw in self.phone.calls if 'stdin' in kw],[b'input tap 158 128\n'])
+
     def test_native_popup_does_not_issue_input(self):
         self.phone.capture_stream.take.return_value=(COMPONENT,*SIZE,self.xml,frame(popup=True))
         evidence={}
