@@ -43,8 +43,47 @@ struct NativeOuter {
    double value=0;U index=UINT32_MAX;
    void add(U i,double amount){if(amount>value){value=amount;index=i;}}
  };
+ // Cumulative since the last host report, including open parent scopes.
+ // This lets a slow or ultimately rejected interval be costed in flight.
+ void traceHost(){
+   if(!hostProfile)return;
+   auto samples=hostSamples;
+   auto now=HostScope::Clock::now();double active=0;
+   for(auto p=HostScope::current;p;p=p->parent){
+     auto& row=samples[p->row-hostSamples.data()];
+     const double ms=std::chrono::duration<double,std::milli>(now-p->started).count();
+     row.inclusive+=ms;row.exclusive+=ms-p->children-active;active=ms;
+   }
+   constexpr const char* names[]{"Startup","Orchestration","Input","Setup","Prepare","Allocation","Upload",
+      "Download","Copy","Solve","Output","OuterInterval","Trial","BeginInterval","Descend","LineSearch",
+      "Attachments","RefitContact","SolveContact","CrossContact","External","SolveSkin","FinishInterval"};
+   static_assert(sizeof(names)/sizeof(*names)==U(HostPhase::Count));
+   std::fprintf(stderr,"{\"energy\":\"host\",\"trial\":%u,\"stages\":{",report.trials);
+   bool first=true;
+   for(U i=0;i<samples.size();++i)if(samples[i].calls){
+     auto r=samples[i];
+     std::fprintf(stderr,"%s\"%s\":[%llu,%.9g,%.9g]",first?"":",",names[i],
+       (unsigned long long)r.calls,r.inclusive,r.exclusive);first=false;
+   }
+   std::fputs("}",stderr);
+   auto number=[](const char* name,uint64_t x){
+     std::fprintf(stderr,",\"%s\":%llu",name,(unsigned long long)x);
+   };
+   number("allocatedBytes",allocatedBytes);number("allocations",allocationCount);
+   number("peakLiveBytes",peakLiveBytes);
+   #define LOG_SKIN_COUNTER(k) number(#k,skinCounters.k)
+   LOG_SKIN_COUNTER(queries);LOG_SKIN_COUNTER(hits);LOG_SKIN_COUNTER(visits);
+   LOG_SKIN_COUNTER(pairs);LOG_SKIN_COUNTER(reverse);LOG_SKIN_COUNTER(edges);
+   LOG_SKIN_COUNTER(contacts);LOG_SKIN_COUNTER(initial);LOG_SKIN_COUNTER(reused);
+   LOG_SKIN_COUNTER(windings);LOG_SKIN_COUNTER(iterations);LOG_SKIN_COUNTER(refitNs);
+   LOG_SKIN_COUNTER(searchNs);LOG_SKIN_COUNTER(projectNs);LOG_SKIN_COUNTER(fallbacks);
+   LOG_SKIN_COUNTER(rebuilds);
+   #undef LOG_SKIN_COUNTER
+   std::fputs("}\n",stderr);
+ }
  void traceTrial(double from,double to,Header r,U prefix,double start,OuterTrialWork total){
    if(!traceEnergy)return;
+   traceHost();
    std::fprintf(stderr,"{\"energy\":\"trial\",\"trial\":%u,\"from\":%.17g,\"to\":%.17g,\"dt\":%.17g,\"passes\":%u,\"prefix\":%u,"
        "\"startJ\":%.17g,\"endJ\":%.17g,\"workJ\":%.17g,\"gainJ\":%.17g,\"handleWorkJ\":%.17g,\"articles\":[",
        report.trials,from,to,r.dt,r.passes,prefix,start,total.end,total.work,total.gain,total.handleWork);

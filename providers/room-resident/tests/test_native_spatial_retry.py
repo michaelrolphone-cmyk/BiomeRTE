@@ -15,6 +15,8 @@ def measure(binary, block, replay, *, trace=False):
     flags = dict(os.environ, TEXTILE_NATIVE_BLOCK_RETRY=str(int(block)),
                  TEXTILE_NATIVE_REPLAY_PREFIX=str(int(replay)),
                  TEXTILE_NATIVE_ENERGY_TRACE=str(int(trace)))
+    if trace:
+        flags["TEXTILE_NATIVE_HOST_PROFILE"] = "1"
     with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
             [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostic,
             cwd=ROOT, env=flags) as worker:
@@ -72,6 +74,17 @@ class SpatialRetry(unittest.TestCase):
             saved = reference["frames"][-1]["sweeps"] - frames[-1]["sweeps"]
             self.assertEqual(saved > 0, result["every"])
         trials = [r for r in trace if r["energy"] == "trial"]
+        profiles = [r for r in trace if r["energy"] == "host"]
+        self.assertEqual([r["trial"] for r in profiles], [r["trial"] for r in trials])
+        self.assertTrue(any(row["reused"] and row["hits"] for row in profiles))
+        for row in profiles:
+            self.assertGreater(row["stages"]["SolveSkin"][0], 0)
+            self.assertGreaterEqual(row["queries"], row["hits"])
+            self.assertGreaterEqual(row["pairs"], row["edges"] + row["reverse"])
+            for calls, inclusive, exclusive in row["stages"].values():
+                self.assertGreater(calls, 0)
+                self.assertGreaterEqual(inclusive, exclusive)
+                self.assertGreaterEqual(exclusive, -1e-8)
         self.assertTrue(any(r["prefix"] > 0 for r in trials))
         self.assertTrue(any(r["gainJ"] > 0 for r in trials))
         for row in trials:
