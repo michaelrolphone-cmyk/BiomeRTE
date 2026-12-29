@@ -15,6 +15,7 @@ import resident_phone
 import resident_sleep
 import resident_progress
 import resident_field
+import resident_delegation as delegation
 
 # Reporting cadence only. Neither value limits work or requires a response.
 REVIEW_EVERY = 4
@@ -25,10 +26,11 @@ def schema():
     return {
         "type": "object", "additionalProperties": False,
         "description": ("Optional change to independent work. Omit while it proceeds. "
-                        "Only goal and guidance are shared as instructions with the remote worker."),
+                        "Share a goal plus optional objective and remote-safe procedural guidance; private notes and reasoning remain local."),
         "properties": {
-            "goal": {"type": "string", "description": "Self-contained physical or Android outcome in plain language. Preserve relevant constraints. The worker cannot see your reply. Leave methods to the worker."},
+            "goal": {"type": "string", "description": "Self-contained larger physical or Android outcome. Include relevant constraints. The worker cannot see your reply. Use optional objective for a meaningful intermediate result; leave method to the worker."},
             "guidance": {"type": "string", "description": "Context or correction for the next choice. Omit goal to retain it. Empty clears."},
+            **delegation.schema_fields(),
             "fieldPurpose": {"type": "string", "description": "Optional local context for text SenseNova may ask you to draft. No navigation or submission."},
             "audience": {"type": "string", "description": "Intended reader or destination for a requested draft, if known. Local only."},
             "change": {"type": "string", "enum": ["revise", "replace"],
@@ -105,7 +107,7 @@ def view(mind, now, availability=None, device=None):
     for k in ("id", "goal", "state", "expectedEffect", "reviewEvery", "reviewSeconds", "outcomes", "measurements",
               "updated", "intentionId", "inFlight", "pendingOperation", "concurrentOperations", "attentionEventId", "mapStatus",
               "originalIntent", "intentSource", "sourceMessageIds", "priorWork", "statusCounts", "fieldPurpose", "audience",
-              "guidance", "reason", "editVersion", "evidenceVersion"):
+              "guidance", "reason", "editVersion", "evidenceVersion", *delegation.VIEW_FIELDS):
         if k in g:
             result[k] = deepcopy(g[k])
     pending = g["outcomes"] - g["reportedThrough"]
@@ -187,7 +189,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             return "Newer guidance is in effect. This proposal was superseded."
         # A slow lane reasoning from an obsolete outcome cannot silently
         # redirect work. Explicit switches of undertaking remain possible.
-        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience")) or update.get("state") == "active") and (
+        if (changed or any(k in update for k in ("guidance","fieldPurpose","audience",*delegation.FIELDS)) or update.get("state") == "active") and (
                 observed.get("outcomes", 0) != g["outcomes"] or observed.get("inFlight") != g.get("inFlight")
                 or observed.get("concurrentOperations") != g.get("concurrentOperations")
                 or observed.get("evidenceVersion", 0) != g.get("evidenceVersion", 0)
@@ -203,7 +205,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             reportedThrough=0, lastReportAt=now, reviewEvery=REVIEW_EVERY, reviewSeconds=REVIEW_SECONDS)
     new.update(goal=goal, state=state)
     if changed and g and not replacing:
-        new["priorWork"] = {k:g[k] for k in ("id", "revision", "goal", "state")}
+        new["priorWork"] = {k:g[k] for k in ("id", "revision", "goal", "state", "objective") if k in g}
     if replacing:
         mind = world.s.get("residentMind", {})
         linked = mind.get("workingMemory", {}).get("intentions", {}).get(intention) or {}
@@ -229,7 +231,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
                         ("operation", "action", "target", "at", "status", "effect", "observation") if k in previous[-1]}
             new["priorWork"] = prior
     if changed:
-        for key in ("guidance", "fieldPurpose", "audience", "expectedEffect"):
+        for key in ("guidance", "fieldPurpose", "audience", "expectedEffect",*delegation.VIEW_FIELDS):
             new.pop(key, None)
     for key in ("fieldPurpose", "audience"):
         if isinstance(update.get(key), str):
@@ -243,6 +245,11 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
             new["guidance"] = advice
         else:
             new.pop("guidance", None)
+    delegation.update(new,update,world)
+    objective_changed=new.get("objective")!=g.get("objective")
+    if objective_changed and g and not replacing and not changed:
+        new["priorWork"]={k:g[k] for k in ("id","revision","goal","state","objective") if k in g}
+        new["priorWork"]["meaning"]="Earlier intended objective, not an observed result."
     if isinstance(update.get("expectedEffect"), str):
         new["expectedEffect"] = update["expectedEffect"]
     for key in ("reviewEvery", "reviewSeconds"):
@@ -255,7 +262,7 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
     else:
         new.pop("reason", None)
     # Advice affects the next perception, without invalidating a selection.
-    redirects = changed or state != g.get("state")
+    redirects = changed or objective_changed or state != g.get("state")
     new.update(revision=g.get("revision", 0)+int(redirects),
                editVersion=g.get("editVersion", 0)+1, thoughtId=ticket, updated=now)
     if not redirects:
@@ -268,7 +275,8 @@ def apply(world, update, observation, ticket, now, intention=None, intent=None):
                 goalRevision=new["revision"], intent=goal, originalIntent=new.get("originalIntent"),
                 intentionId=new.get("intentionId"), expectedEffect=new.get("expectedEffect"),
                 previousGoalId=g.get("id"), outcome=state, guidance=new.get("guidance"),
-                reason=new.get("reason"), editVersion=new["editVersion"], redirect=redirects))
+                reason=new.get("reason"), editVersion=new["editVersion"], redirect=redirects,
+                **{k:new[k] for k in delegation.VIEW_FIELDS if k in new}))
     return "Physical goal " + state
 
 
@@ -356,7 +364,7 @@ def completed(world, activity, event):
     effect = history.physical_effect(event) or {}
     row = {k: event[k] for k in ("operation", "goalId", "goalRevision", "at", "action", "target",
                                  "confidence", "observation", "fabricContact", "physical", "status", "executed",
-                                 "goalOutcome", "parameters","interactionValidation", "fieldResult") if k in event}
+                                 "goalOutcome", "parameters","interactionValidation", "fieldResult","objective") if k in event}
     row.update(effect=effect.get("status", "unknown"), changes=effect.get("changes", {}))
     if row.get("fieldResult"):
         row["effect"] = "field " + row["fieldResult"]["status"]
@@ -382,6 +390,9 @@ def completed(world, activity, event):
 def _notice(world, g, origin, status, now, operation=None, placement=None, *, outcome="not-started", reason_source="selection/admission result"):
     row = dict(at=now, goalRevision=origin["goalRevision"], observation=status, observationSource=reason_source, status=outcome,
                executed=False, goalOutcome="model-reported; unverified" if outcome=="goal-reported-complete" else "unverified")
+    if origin.get("objective"):
+        row["objective"]=origin["objective"]
+        if outcome=="objective-reported-complete":row["objectiveOutcome"]="model-reported; unverified"
     if operation:
         row.update(action=operation["action"], target=operation.get("target",""), confidence="not executed",
                    parameters=_parameters(operation))
@@ -471,8 +482,9 @@ class _ObservedProvider:
         # Applied to resident choices in every domain, never manual commands.
         for name, question in payload.get("questions", {}).items():
             if question.get("type") == "choice" and not name.startswith("focus_"):
+                question["instructions"] += " If a desired target is not presently visible, an available relevant prerequisite or navigation step can advance the objective."
                 question["instructions"] += (
-                    " Choose your own method toward the whole outcome. Guidance is context. "
+                    " Choose your own method toward the active objective, or whole goal if none. Guidance is context, not an observation. "
                     "Compare earlier effects with the current scene. If the same approach has not advanced "
                     "the outcome, consider a different approach or yield when uncertain. "
                     "A successful input or incidental change alone cannot show completion.")
@@ -481,6 +493,7 @@ class _ObservedProvider:
         if transport.get("requestId"):
             self.receipts.append({k:transport[k] for k in ("requestId", "decisionTraceId", "wallSeconds")
                                   if k in transport and isinstance(transport[k], (int, float, str))})
+            self.receipts[-1]["decisions"] = delegation.receipt_decisions(payload,response)
         return response
 
 
@@ -551,7 +564,7 @@ def step(service, provider=None):
             if getattr(service, "_deferred_android", None) == deferred:
                 return "body pending; no independent input selected"
         goal = g["goal"]
-        motor.recall(w,snap,goal)
+        motor.recall(w,snap,delegation.focus(goal,g))
         mind = w.s["residentMind"]
         device = w.device.action_evidence.context(w.s.get("residentPendingAndroid") or w.s.get("activity"))
         results = _results(mind, device)
@@ -562,6 +575,7 @@ def step(service, provider=None):
         episode = mixed["goalEpisode"] = dict(goal=goal, steps=steps, summary=dict(
                 priorSteps=g["outcomes"], statusCounts=deepcopy(g.get("statusCounts", {})),
                 goalOutcome="Unverified. Use present observations. Missing confirmation alone is no reason to repeat input."))
+        episode.update(delegation.remote(g))
         work = (snap["telemetry"].get("physicalWork") if snap else
                 resident_motor_feedback.physical_status(w.physical_work(),
                     w.s.get("lastPhysicalOutcome"), pending=occupied, remote=True))
@@ -610,6 +624,8 @@ def step(service, provider=None):
                       editVersion=g.get("editVersion", 0))
         if g.get("intentionId"):
             origin["intentionId"] = g["intentionId"]
+        if g.get("objective"):
+            origin["objective"]=g["objective"]
     def refresh_android():
         with w.lock,w.db:
             if not _current(service,stamp):raise Superseded()
@@ -672,6 +688,8 @@ def step(service, provider=None):
                 "done": ("goal-reported-complete", "SenseNova reports completion. Outcome unverified."),
                 "unavailable": ("action-unavailable", "Selected action unavailable. Outcome unverified.")
             }[selected["target"]]
+            if selected["target"]=="done" and g.get("objective"):
+                status,observation="objective-reported-complete","SenseNova reports the intermediate objective complete. Larger goal and physical outcome remain unverified."
             _notice(w, g, origin, selected.get("reason", observation), now, selected.get("attempt"), outcome=status, reason_source="model selection report")
             return "yielded"
         if operation.get("action") == "author_field":

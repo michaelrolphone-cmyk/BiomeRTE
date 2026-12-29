@@ -177,7 +177,7 @@ def _fresh_selection(snapshot,goal):
     refresh=snapshot.get("_refreshAndroid")
     if refresh:
         refresh()
-        snapshot["inventory"]=inventory(snapshot["ui"],goal)
+        snapshot["inventory"]=inventory(snapshot["ui"],goal,(snapshot.get("goalEpisode") or {}).get("targetPackage"))
 
 def _option(value,description):
     ident="a_"+_hash(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode())[:24]
@@ -206,13 +206,24 @@ def _model_controls(body, snapshot):
     return controls
 
 
-def options(ui, *, editor=None):
+def options(ui, *, editor=None, resident=False, episode=None):
     menu=pc.direct_action_menu(ui,pc.targets(ui))
     result=[]
     for label,entry in menu.items():
         verb=entry["verb"]
         # The native owner route cannot compose media; no fictional action.
         if verb=="compose":continue
+        if resident and verb=="open":
+            # Bind each installed package before model selection; never
+            # invent a package, require its icon, or duplicate the open choice.
+            for package in dict.fromkeys(ui.get("apps",())):
+                result.append(_option(dict(verb="open",index=-1,input={"package":package}),
+                                      "Open installed app "+package+" directly; icon need not be visible."))
+            continue
+        if resident and verb in ("home","back","recent"):
+            label={"home":"Android Home: show the launcher to navigate to another app.",
+                   "back":"Android Back: return from the current screen, dialog or prior navigation.",
+                   "recent":"Android Recents: see and switch between recently used apps."}[verb]
         if editor and verb in ("type","replace"):
             label += " using exact literal words copied from the goal"
         index=entry.get("index",-1)
@@ -233,7 +244,8 @@ def options(ui, *, editor=None):
                 continue
             result.append(_option(dict(verb="author_field", mode=mode, fieldId=editor["id"]),
                                   "Ask Quinn to compose text from context and "+description+". Leave it unsubmitted."))
-    result.extend([_option(dict(verb="done",index=-1),"Visible evidence establishes the entire goal is completed; no physical input."),
+    import resident_delegation as delegation
+    result.extend([_option(dict(verb="done",index=-1),delegation.completion(episode)),
                    _option(dict(verb="none",index=-1),"No physical input is appropriate on this observed screen; goal completion is not established.")])
     return result
 
@@ -268,20 +280,25 @@ def arguments(verb,ui,goal):
     return values
 
 
-def inventory(ui,goal):
+def inventory(ui,goal,target_package=None):
     """Exact relevant package names only. A text search cannot certify absence."""
     terms=set(re.findall(r"[^\W_]+",goal.casefold()))
     def matches(field):
         return [package for package in ui.get(field,()) if terms.intersection(re.findall(r"[^\W_]+",package.casefold()))]
-    return dict(launcherMatches=matches("apps"),installerMatches=matches("catalog"),
+    result=dict(launcherMatches=matches("apps"),installerMatches=matches("catalog"),
                 meaning="Package words matching the goal. Installer entries are not installation evidence. A name miss is inconclusive.")
+    if target_package:
+        result["desiredPackage"]={"package":target_package,"listedInstalled":target_package in ui.get("apps",()),
+            "listedCatalog":target_package in ui.get("catalog",()),"foreground":ui.get("package")==target_package,
+            "meaning":"Quinn's desired package; membership and foreground comparisons use actual current device inventory."}
+    return result
 
 
 def _grounding_history(episode_context):
     """Retain previous effects without presenting old hit points as visible geometry."""
     if not episode_context:
         return None
-    history = {k:episode_context[k] for k in ("guidance",) if k in episode_context}
+    history = {k:episode_context[k] for k in ("guidance","objective","targetPackage") if k in episode_context}
     history["steps"] = []
     for step in episode_context.get("steps", ()):
         item = {k:step[k] for k in ("status","executed","effect","target") if k in step}
@@ -431,9 +448,11 @@ def choose_domain(provider,snapshot,goal,stages):
     options=[_option({"domain":"room"},"Choose a native bodily or room operation based on the real room view."),
              _option({"domain":"android"},android),
              _option({"domain":"none"},"No meaningful next operation in the available observations."),
-             _option({"domain":"done"},"The complete goal is established by observed evidence; no further action.")]
+             _option({"domain":"done"},__import__("resident_delegation").completion(snapshot.get("goalEpisode")))]
     candidates={r["id"]:r for r in options}
-    body["questions"]={"choice_0":{"type":"choice","instructions":"Goal: "+goal+". Which real capability should you use next? Decide from the observed body, phone screen and previous actual results; do not assume that a prior action completed the goal.",
+    import resident_delegation as delegation
+    purpose=delegation.focus(goal,snapshot.get("goalEpisode"))
+    body["questions"]={"choice_0":{"type":"choice","instructions":purpose+". Which real capability should you use next, including a useful prerequisite? Decide from the observed body, phone screen and previous actual results; do not assume that a prior action completed the goal.",
                                     "criteria":{r["id"]:r["description"] for r in options}}}
     response=provider.predict(body);advice=sp.interpret_response(response,"choice",candidates)
     stages.append(dict(kind="domain",advice=advice,providerMetrics=response.get("providerMetrics"),transportMetrics=response.get("transportMetrics")))
@@ -442,7 +461,10 @@ def choose_domain(provider,snapshot,goal,stages):
 
 
 def select(provider,snapshot,goal):
-    if snapshot.get("ui"):snapshot["inventory"]=inventory(snapshot["ui"],goal)
+    if snapshot.get("ui"):snapshot["inventory"]=inventory(snapshot["ui"],goal,(snapshot.get("goalEpisode") or {}).get("targetPackage"))
+    import resident_delegation as delegation
+    episode=snapshot.get("goalEpisode") or {}
+    focused=delegation.focus(goal,episode)
     stages=[];domain=choose_domain(provider,snapshot,goal,stages)
     if domain in ("none","done"):
         # Do not yield a live goal on the basis of a screen that has since
@@ -453,7 +475,7 @@ def select(provider,snapshot,goal):
         room=snapshot["room"]
         # The room-only resident trace is already in previousPhysicalEffects.
         if not snapshot.get("residentGoal"):room["telemetry"]["goalEpisode"]=snapshot.get("goalEpisode")
-        operation,physical_stages=motor.select(provider,room,goal)
+        operation,physical_stages=motor.select(provider,room,focused)
         if not operation and physical_stages and physical_stages[-1].get("reportedComplete"):
             return dict(target="done"),stages+physical_stages
         return (dict(domain="room",operation=operation) if operation else dict(target="none")),stages+physical_stages
@@ -461,16 +483,18 @@ def select(provider,snapshot,goal):
     ui=snapshot["ui"]
     resident=snapshot.get("residentGoal")
     editor=_editor(snapshot)
-    prefix=("Resident's desired outcome: " if resident else "Owner goal: ")+goal
+    prefix=("Resident's desired outcome: " if resident else "Owner goal: ")+focused
     scope=("Use observed prerequisites and prior effects. Do not repeat input solely because confirmation is missing. "
            "This worker cannot purchase, log in, post or message. " if resident else
            "Only free installation, navigation and local play are authorized here; no purchase, login, credential, post or message. ")
     if editor:
         scope+="Quinn can draft original text for this field. Drafting does not submit or transfer control. "
     question=(prefix.rstrip(".")+". Select the next genuinely available Android action from this actual screen. "+scope+
-              "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
-              "Choose completion only when the visible effect supports the entire goal.")
-    entry=choose(provider,snapshot,question,options(ui,editor=editor),stages);verb=entry["verb"]
+               "Numbered controls bind a measured location. Visual coordinates require estimating a new location from the image. "+
+               ("If the desired screen or control is not visible, a relevant available Home, Back, Recents or direct installed-app open can be a useful prerequisite. " if resident else "")+
+               ("Choose completion only when current evidence supports the active objective; that does not establish the larger goal." if episode.get("objective") else
+                "Choose completion only when the visible effect supports the entire goal."))
+    entry=choose(provider,snapshot,question,options(ui,editor=editor,resident=bool(resident),episode=episode),stages);verb=entry["verb"]
     if verb=="author_field":
         # Return the exact observed snapshot to resident_nova for admission.
         # Never refresh in place and inadvertently bind this choice to another field.
@@ -479,15 +503,19 @@ def select(provider,snapshot,goal):
               if k in snapshot["meta"]}
         refs["fieldId"]=entry["fieldId"]
         return dict(action=verb,target=entry["mode"],view=ui["view"],input=dict(
-            purpose=episode.get("purpose") or goal, guidance=episode.get("guidance",""),
+            purpose=episode.get("purpose") or episode.get("objective") or goal, guidance=episode.get("guidance",""),
             audience=episode.get("audience") or "As specified by the goal and guidance. If unclear and material, request more context.",
             references=refs)),stages
     if verb in ("none","done"):
         _fresh_selection(snapshot,goal)
         return dict(target=verb),stages
     index=entry.get("index",-1)
-    if verb in ("open","install","store","type","replace","browse"):
+    if verb=="open" and resident and entry.get("input"):
+        data=deepcopy(entry["input"])
+    elif verb in ("open","install","store","type","replace","browse"):
         values=arguments(verb,ui,goal)
+        if episode.get("objective"):
+            values=list({v["id"]:v for v in [*values,*arguments(verb,ui,episode["objective"])]}.values())
         if resident and not values:
             return dict(target="unavailable", attempt=dict(action="phone",target=verb),
                         reason="No eligible literal or package for the selected Android action."),stages

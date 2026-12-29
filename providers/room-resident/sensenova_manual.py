@@ -1,7 +1,6 @@
 """Explicit owner-commanded SenseNova room actions, separate from the resident planner."""
 from copy import deepcopy
 import hashlib,json,math,threading,time,uuid
-import inference_observations
 import resident_interface as interface
 import procedural_memory
 import resident_sleep
@@ -67,10 +66,9 @@ def readiness(service,now=None):
     now=time.time() if now is None else now
     world=service.world
     with world.lock:
-        revision=world.s.get("roomRevision")
-        eye,eye_revision,stamp,_=inference_observations.eye(service,now)
-        present=bool(eye)
-        activity=world.s.get("activity") or world.s.get("executionPending") or {}
+        revision=world.s.get("roomRevision");eye_revision=getattr(service,"eye_revision",None)
+        stamp=getattr(service,"eye_at",None);present=bool(getattr(service,"eye",None))
+        activity=world.s.get("activity") or {}
         return dict(brainPaused=bool(world.s.get("paused")),bodyBusy=bool(activity),
                     activityId=activity.get("id"),roomRevision=revision,eyeRevision=eye_revision,
                     eyeObservedAt=stamp,eyeAgeSeconds=max(0,now-stamp) if present and stamp else None,
@@ -80,20 +78,15 @@ def capture(service,now=None):
     now=time.time() if now is None else now;world=service.world
     with world.lock,world.db:
         resident_sleep.require_awake(world,now)
-        if world.s.get("activity") or world.s.get("executionPending"):raise ValueError("Body is currently performing another action; no movement started")
-        eye,rev,stamp,material=inference_observations.eye(service,now)
-        current=world.s.get("roomRevision")
+        if world.s.get("activity"):raise ValueError("Body is currently performing another action; no movement started")
+        eye=getattr(service,"eye",None);rev=getattr(service,"eye_revision",None);current=world.s.get("roomRevision")
         if not eye or rev is None or rev!=current:raise ValueError("Resident first-person eye view is unavailable or does not match the current room revision")
         observed=world.snapshot(now,room_only=True);measured=facts(world,now,observed);available=observed["available"]
-        metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":stamp}
-        metadata["materialState"]=material
+        metadata={"camera":"resident first-person eyes","roomRevision":rev,"observedAt":getattr(service,"eye_at",None)}
+        metadata["materialState"]=getattr(service,"eye_material",None)
         if isinstance(metadata["observedAt"],(int,float)):metadata["ageSeconds"]=max(0,now-metadata["observedAt"])
         import articulation
-        model_appearance=inference_observations.appearance(eye)
-        if model_appearance is None:
-            model_appearance=dict(measured['appearance'],articulation=articulation.model_view(measured['appearance'].get('articulation')))
-        else:
-            metadata['bodyFrame']=eye.meta['bodyFrame']
+        model_appearance=dict(measured['appearance'],articulation=articulation.model_view(measured['appearance'].get('articulation')))
         telemetry={"body":measured["body"],"objects":measured["objects"],"appearance":model_appearance,
                    "eyeObservation":metadata,"capabilities":interface.capability_effects(available),"nativeMotionModels":articulation.learned_catalog(world.s)}
         import resident_motor_feedback
@@ -249,7 +242,9 @@ def select(provider,snapshot,goal,arguments=None):
     prefix="Your ongoing physical goal: " if resident else "Owner command: "
     options=[_option({"action":action},action+": "+json.dumps(effects.get(action),ensure_ascii=False)) for action in available]
     options.append(_option({"action":None},"No applicable physical operation. Goal completion is not established."))
-    options.append(_option({"action":None,"done":True},"The observed scene supports the entire requested outcome. No further action."))
+    from resident_delegation import completion
+    episode=snapshot.get("telemetry",{}).get("delegation") or {}
+    options.append(_option({"action":None,"done":True},completion(episode) if resident and episode.get("objective") else "The observed scene supports the entire requested outcome. No further action."))
     question=first+goal+"; select the native physical action that advances it, including a needed prerequisite. Rely on the actual scene."
     if resident:
         # The native action list depends on pose and position. The action
@@ -366,7 +361,7 @@ def run(service,key,provider):
             # Revalidate measured state, not elapsed time. Never interrupt another action or execute against a changed scene.
             provider.check()
             current=facts(world,time.time())
-            if world.s.get("activity") or world.s.get("executionPending") or geometry(current)!=geometry(snapshot["facts"]):
+            if world.s.get("activity") or geometry(current)!=geometry(snapshot["facts"]):
                 return update(world,key,status="not-started",selected=operation,decisions=stages,executed=False,remainingGoal=row["command"],meaning="Physical scene changed during evaluation; continue from the current observation.")
             available=world.choices(time.time(),room_only=True)
             if not procedural_memory.offered(world.s,available,operation):
@@ -374,8 +369,6 @@ def run(service,key,provider):
             update(world,key,status="dispatching",selected=operation,decisions=stages,executed=False)
             action=world.begin(interface.decode({"operation":operation}),time.time(),manual_room_command=key)
             service.epoch+=1
-            if (world.s.get('executionPending') or {}).get('id')==action:
-                return update(world,key,status="dispatching",operationId=action,executed=False,remainingGoal=row["command"])
             return update(world,key,status="running",operationId=action,executed=True,remainingGoal=row["command"])
     except Exception as error:
         with world.lock,world.db:
