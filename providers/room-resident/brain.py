@@ -2161,6 +2161,21 @@ def resident_learning_context(world,context,topic,depth):
     return context
 
 
+def qwen_general_reasoning(body,depth):
+    """Qwen3.5 model-card general-thinking sampling, using LM Studio's
+    chat-completions field names. The model is binary on/off; LM Studio's
+    OpenAI-compatible endpoint accepts high (not literal on) and enables
+    thinking. The per-lane thinking budget remains independent of that label.
+    https://huggingface.co/Qwen/Qwen3.5-9B#best-practices
+    """
+    import quinn_config
+    if (body.get('model')!=quinn_config.MODEL_ALIAS or depth not in ('critical','deep')
+            or body.get('reasoning_effort') in ('none','off') or not body.get('thinking_budget_tokens')):
+        return body
+    return dict(body,temperature=1.0,top_p=0.95,top_k=20,min_p=0.0,
+                presence_penalty=1.5,repeat_penalty=1.0,reasoning_effort='high')
+
+
 def resident_payload(config,observation,eyes,photo,screen,instance,service):
     import resident_interface,thought_budget,resident_sensorimotor,quinn_config
     execution=observation.get('_quinnExecution')
@@ -2172,7 +2187,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
         if lane:
             guide+='\n'+execution['profile']['instruction'] if execution['profile']['instruction'] else ''
             body=quinn_config.lane_wire(body,lane)
-        return body,guide,context,content
+        return qwen_general_reasoning(body,'deep'),guide,context,content
     observation=resident_context(observation)
     routing=observation.get('sensorimotorRouting') or resident_sensorimotor.route(service)
     observation['sensorimotorRouting']=routing
@@ -2237,7 +2252,7 @@ def resident_payload(config,observation,eyes,photo,screen,instance,service):
     if lane:body=quinn_config.lane_wire(body,lane)
     if config.get('structured',True):
         body['response_format']={'type':'json_schema','json_schema':{'name':'decision','schema':resident_interface.schema(actions,observation)}}
-    return body,guide,observation,content
+    return qwen_general_reasoning(body,depth),guide,observation,content
 
 
 def resident_wire(body,guide,context,content):
@@ -2322,6 +2337,7 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                         body['thinking_budget_tokens']=allowed
                         if execution and execution["explicit"]:
                             body=quinn_config.lane_wire(body,config_row,prompt_tokens=prompt,actual_context=capacity)
+                        body=qwen_general_reasoning(body,'deep' if context.get('sleepWindow') else context.get('thinkingDepth'))
                         if on_dispatch and on_dispatch(bundle) is False:continue
                         import model_log
                         from resident_wire_compact import size
