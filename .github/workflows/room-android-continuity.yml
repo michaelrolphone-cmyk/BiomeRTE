@@ -25,7 +25,7 @@ jobs:
           python-version: '3.12'
       - name: Exercise the authenticated delivery path
         run: |
-          python3 -m pip install Pillow
+          python3 -m pip install Pillow numpy cryptography aiohttp
           PYTHONPATH=.:tests:android python3 -m unittest test_android_delivery test_android_window_continuity
           python3 benchmarks/android_window_replay.py --rounds 20
       - name: Prepare a temporary Android 35 test device
