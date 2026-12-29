@@ -1,5 +1,6 @@
 """One grounded action per local inference. No tools, shell, remote inference or synthetic actor."""
 import base64
+import inference_observations
 from contextlib import nullcontext
 import json
 import math
@@ -10,7 +11,6 @@ import time
 
 from room_style import appearance_schema, ROOM_SCHEMA
 import performance
-import inference_observations
 import movement
 import phone_tasks as tasks
 import tiktok
