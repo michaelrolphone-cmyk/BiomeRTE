@@ -123,3 +123,21 @@ test('spacing bounds newly created edges and successive contractions resolve the
   assert.ok(binding.base.length<binding.bindings.size*.6);
   assert.ok(maxError>0&&maxError<=m.thickness/2+1e-14,String(maxError));
 });
+
+test('a warm chart reuses exactly equal support and leaves prior membership intact when a new patch wakes',()=>{
+  const a=article(),d=a.dense;
+  const loaded=new Set([mid]);
+  adapt(a,.05,loaded);
+  const first=a.lod.required,chart=a.binding,snapshot=[...first];
+  for(let i=0;i<6;i++){
+    adapt(a,.05,loaded);
+    assert.equal(a.binding,chart);
+    assert.equal(a.lod.required,first);
+  }
+  const newSite=d.p.findIndex((_,i)=>!chart.retained.has(i));
+  assert.ok(newSite>=0);
+  adapt(a,.05,new Set([newSite]));
+  assert.ok(a.binding.retained.has(newSite));
+  assert.ok(a.lod.required.has(newSite));
+  assert.deepEqual([...first],snapshot);
+});
