@@ -60,9 +60,35 @@ export function crossingSites(articles,audit,coarse=false,witnesses=[]){
   return out;
 }
 
+// Two triangles sharing AB have the same affine deformation exactly when
+// their two interpolations at the material intersection of AB and CD
+// agree (C,D are opposite vertices). Precompute the material coordinates.
+// Using differences from A gives a displacement in metres, even under
+// finite stretch, shear, translation or rotation. Never cross a UV seam.
+function stencil(m,e){
+  const {a,b,left,right}=e,f=m.faces[left],g=m.faces[right];
+  const l=m.faceCharts.get(f),r=m.faceCharts.get(g);
+  if(!l||!r||l.panel!==r.panel||l.material!==r.material)return null;
+  const c=f.find(k=>k!==a&&k!==b),d=g.find(k=>k!==a&&k!==b);
+  const A=l.uv[f.indexOf(a)],B=l.uv[f.indexOf(b)],C=l.uv[f.indexOf(c)],D=r.uv[g.indexOf(d)];
+  const U=r.uv[g.indexOf(a)],V=r.uv[g.indexOf(b)];
+  if(A[0]!==U[0]||A[1]!==U[1]||B[0]!==V[0]||B[1]!==V[1])return null;
+  const x=B[0]-A[0],y=B[1]-A[1],u=C[0]-A[0],v=C[1]-A[1];
+  const h=x*v-y*u,k=x*(D[1]-A[1])-y*(D[0]-A[0]);
+  if(!(h*k<0))return null;
+  const s=h/(h-k),t=((u+s*(D[0]-C[0]))*x+(v+s*(D[1]-C[1]))*y)/(x*x+y*y);
+  return {c,d,s,t,thickness:l.material?.thickness};
+}
+function strainJump(row,a,b,{c,d,s,t},limit){
+  const p=row[c],q=row[d];
+  const x=p.x-a.x+s*(q.x-p.x)-t*(b.x-a.x);
+  const y=p.y-a.y+s*(q.y-p.y)-t*(b.y-a.y);
+  const z=p.z-a.z+s*(q.z-p.z)-t*(b.z-a.z);
+  return !(x*x+y*y+z*z<=limit*limit);
+}
 function adjacency(m){
   let cached=topology.get(m.faces);
-  if(cached)return cached;
+  if(cached&&cached.charts===m.faceCharts)return cached;
   const n=m.p.length,edges=new Map(),ring=Array.from({length:n},()=>new Set()),boundary=new Set();
   for(const [i,f] of m.faces.entries())for(let k=0;k<3;k++){
     const a=f[k],b=f[(k+1)%3],key=Math.min(a,b)*n+Math.max(a,b);
@@ -75,8 +101,11 @@ function adjacency(m){
       edges.set(key,{a,b,left:i,rest});
     }
   }
-  for(const {a,b,right} of edges.values())if(right===undefined){boundary.add(a);boundary.add(b);}
-  cached={edges:[...edges.values()],ring,boundary};
+  for(const e of edges.values()){
+    if(e.right===undefined){boundary.add(e.a);boundary.add(e.b);}
+    else if(m.faceCharts)e.stencil=stencil(m,e);
+  }
+  cached={edges:[...edges.values()],ring,boundary,charts:m.faceCharts};
   topology.set(m.faces,cached);return cached;
 }
 export function expandPatch(m,ids){
@@ -118,21 +147,37 @@ export function protectedNodes(m,attention={},extra=[],audit){
       if(r>0&&x*x+y*y+z*z-r*r<(.012+.055*r)**2){out.add(i);if(reasons)reasons[i]|=16;}
     }
   }
-  for(const {a,b,left,right,rest} of edges){
+  for(const {a,b,left,right,rest,stencil} of edges){
     if(right===undefined)continue;
     const i=3*left,j=3*right,p=m.p[a],q=m.p[b],old=m.prev?.[a],prev=m.prev?.[b];
     const dot=normals[i]*normals[j]+normals[i+1]*normals[j+1]+normals[i+2]*normals[j+2];
     const x=p.x-q.x,y=p.y-q.y,z=p.z-q.z;
-    const moving=old&&prev&&((x-old.x+prev.x)**2+(y-old.y+prev.y)**2+(z-old.z+prev.z)**2)>t*t;
-    const delta=rest?Math.sqrt(x*x+y*y+z*z)-rest:0;
-    const stretched=Math.abs(delta)>t*.5,fold=(1-dot)*(x*x+y*y+z*z)>2*t*t;
+    const thickness=stencil?.thickness??t;
+    const moving=old&&prev&&((x-old.x+prev.x)**2+(y-old.y+prev.y)**2+(z-old.z+prev.z)**2)>thickness*thickness;
+    // Absolute extension is diagnostic. A uniformly strained panel is
+    // reproduced by affine interpolation. Across a UV seam retain the
+    // original length test. The cut also enforces every stitch address.
+    const delta=(reasons||stencil===null)&&rest?Math.sqrt(x*x+y*y+z*z)-rest:0;
+    const history=m.relaxedStrain;
+    // A stationary shape can still contain a relaxation or peak-strain
+    // front. Compare the dimensionless jump over one material edge.
+    const front=stencil&&history&&rest*Math.max(Math.abs(history[i]-history[j]),
+      Math.abs(history[i+1]-history[j+1]),Math.abs(history[i+2]-history[j+2]))>thickness*.5;
+    const stretched=stencil?front||strainJump(m.p,p,q,stencil,thickness*.5):Math.abs(delta)>thickness*.5;
+    const fold=(1-dot)*(x*x+y*y+z*z)>2*thickness*thickness;
+    if(reasons&&rest){
+      if(delta>thickness*.5)extensions++;
+      if(delta< -thickness*.5)compressions++;
+    }
     if(stretched||moving||fold){
       out.add(a);out.add(b);
+      if(front){
+        out.add(stencil.c);out.add(stencil.d);
+        if(reasons){reasons[stencil.c]|=32;reasons[stencil.d]|=32;}
+      }
       if(reasons){
         const mask=(stretched?32:0)|(moving?64:0)|(fold?128:0);
         reasons[a]|=mask;reasons[b]|=mask;
-        if(stretched&&delta>0)extensions++;
-        if(stretched&&delta<0)compressions++;
       }
     }
   }

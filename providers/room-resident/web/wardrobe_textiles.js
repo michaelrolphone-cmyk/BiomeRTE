@@ -293,12 +293,18 @@ function chartTriangle(uv,face,period){
  const x=chartDelta(b[0],a[0],period),y=b[1]-a[1],u=chartDelta(c[0],a[0],period),v=c[1]-a[1];
  return {a,x,y,u,v,det:x*v-y*u};
 }
-export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSource=[],assembled}={}){
+export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSource=[],assembled,spacingM=Infinity}={}){
  const source=panel.pattern.faces,faces=source.map(f=>f.slice()),n=reference.length;
  const incident=Array.from({length:n},()=>new Set()),used=new Set(),parent=Int32Array.from({length:n},(_,i)=>i),version=new Uint32Array(n);
  for(let i=0;i<faces.length;i++)for(const v of faces[i]){incident[v].add(i);used.add(v);}
  const edgeFaces=(a,b)=>[...incident[a]].filter(i=>faces[i]?.includes(b));
- const neighbors=a=>{const out=new Set();for(const i of incident[a])for(const b of faces[i]??[])if(b!==a)out.add(b);return out;};
+ const rings=new Array(n);
+ const neighbors=a=>{
+   if(rings[a])return rings[a];
+   const out=new Set();
+   for(const i of incident[a])for(const b of faces[i])if(b!==a)out.add(b);
+   return rings[a]=out;
+ };
  // A seam or a contact witness names an exact material point. Even
  // sub-thickness collinear edges must retain that point as a physical DOF.
  const required=new Set(protectedSource);
@@ -319,6 +325,7 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
    const d=x*x+y*y,t=p*x+q*y;
    return d>0&&t>=0&&t<=d&&Math.abs(x*q-y*p)<=32*Number.EPSILON*Math.max(1,d);
  }
+ const fixedBoundary=protectedSites.size===required.size,spacing2=spacingM*spacingM;
  const heap=[];
  const push=(a,b)=>{
    if(a===b||!used.has(a)||!used.has(b))return;
@@ -342,9 +349,13 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
  // crease. Check the accepted drape before removing a material address.
  const drapeNormal=V(),changedNormal=V(),reconstructed=V();
  const drapeFace=([a,b,c],out)=>out.subVectors(assembled[b],assembled[a]).cross(r.subVectors(assembled[c],assembled[a]));
- function resolvesPoint(index,replace){
+ // Each removed address belongs to a surviving face. If that face is
+ // modified later, test the old addresses again. Otherwise successive
+ // locally valid contractions can add up to a large error in the drape.
+ const coverage=assembled&&thickness>0?new Map():null;
+ function resolvesPoint(index,replace,assigned){
    const {uv,periodU}=panel.pattern,point=uv[index];
-   for(const [,face] of replace){
+   for(const [i,face] of replace){
      const t=chartTriangle(uv,face,periodU);
      const x=chartDelta(point[0],t.a[0],periodU),y=point[1]-t.a[1];
      const b=(x*t.v-y*t.u)/t.det,c=(t.x*y-t.y*x)/t.det,a=1-b-c;
@@ -352,17 +363,25 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
      if(a<-eps||b<-eps||c<-eps)continue;
      reconstructed.copy(assembled[face[0]]).multiplyScalar(a)
        .addScaledVector(assembled[face[1]],b).addScaledVector(assembled[face[2]],c);
-     return reconstructed.distanceTo(assembled[index])<=thickness*.5;
+     if(!(reconstructed.distanceToSquared(assembled[index])<=thickness*thickness*.25))return false;
+     let row=assigned.get(i);if(!row)assigned.set(i,row=[]);
+     row.push(index);
+     return true;
    }
    return false;
  }
- while(heap.length){
+ contractions:while(heap.length){
+   if(fixedBoundary&&used.size<=target)break;
    const [,a,b,av,bv]=pop();if(!used.has(a)||!used.has(b)||version[a]!==av||version[b]!==bv)continue;
    const boundary=redundantBoundary(a,b);
    if(used.size<=target&&!boundary)continue;
    if(protectedSites.has(b)&&!boundary)continue;
    const shared=edgeFaces(a,b);if(shared.length!==(boundary?1:2))continue;
    const na=neighbors(a),nb=neighbors(b),common=[...na].filter(v=>v!==a&&v!==b&&nb.has(v));
+   // A global vertex count does not enforce a local physical spacing.
+   // Bound newly created material edges only. Never shorten or split an
+   // existing authored edge to satisfy a request for finer resolution.
+   if(Number.isFinite(spacing2)&&[...nb].some(v=>v!==a&&!na.has(v)&&reference[a].distanceToSquared(reference[v])>spacing2))continue;
    const opposite=new Set(shared.flatMap(i=>faces[i].filter(v=>v!==a&&v!==b)));
    if(common.length!==opposite.size||common.some(v=>!opposite.has(v)))continue;
    const replace=[];
@@ -374,20 +393,35 @@ export function coarsenSewnChart(panel,reference,target,thickness=0,{protectedSo
      if(assembled&&!(drapeFace(f,drapeNormal).dot(drapeFace(g,changedNormal))>0)){valid=false;break;}
      replace.push([i,g]);
    }
-   if(!valid||(assembled&&thickness>0&&!resolvesPoint(b,replace)))continue;
+   if(!valid)continue;
+   if(coverage){
+     const assigned=new Map();
+     if(!resolvesPoint(b,replace,assigned))continue;
+     for(const i of incident[b])for(const index of coverage.get(i)??[])
+       if(!resolvesPoint(index,replace,assigned))continue contractions;
+     for(const i of incident[b])coverage.delete(i);
+     for(const [i,row] of assigned)coverage.set(i,row);
+   }
    const affected=new Set([...na,...nb,a,b]);
    for(const i of [...incident[b]]){
      const f=faces[i];for(const v of f)incident[v].delete(i);faces[i]=null;
    }
    for(const [i,f] of replace){faces[i]=f;for(const v of f)incident[v].add(i);}
    used.delete(b);if(boundary)protectedSites.delete(b);parent[b]=a;
-   for(const v of affected)version[v]++;
+   for(const v of affected){version[v]++;rings[v]=undefined;}
    for(const v of affected)if(used.has(v))for(const w of neighbors(v))push(v,w);
  }
  const sites=[...used].sort((a,b)=>a-b),map=new Map(sites.map((v,i)=>[v,i]));
  const root=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
- const compactFaces=faces.filter(Boolean).map(f=>f.map(v=>map.get(v)));
- if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU,assembled&&sites.map(i=>assembled[i]));
+ const compactFaces=[],fixedFaces=new Set();
+ for(const [i,f] of faces.entries())if(f){
+   const next=f.map(v=>map.get(v));
+   compactFaces.push(next);
+   // A late quality flip cannot invalidate an earlier drape test, alter
+   // the mass of a protected vertex or exceed the requested spacing.
+   if(coverage?.has(i)||Number.isFinite(spacing2)&&f.some(v=>required.has(v)))fixedFaces.add(next);
+ }
+ if(thickness>0)conditionSites(compactFaces,sites.map(i=>reference[i]),thickness,sites.map(i=>panel.pattern.uv[i]),panel.pattern.periodU,assembled&&sites.map(i=>assembled[i]),fixedFaces,spacing2);
  return {faces:compactFaces,uv:sites.map(i=>panel.pattern.uv[i]),periodU:panel.pattern.periodU,
    sites,sourceMap:Array.from({length:n},(_,i)=>map.get(root(i))??null),
    protectedSites:[...protectedSites].map(i=>map.get(i)),target,achieved:sites.length};
@@ -861,15 +895,17 @@ function topPattern(g,base,placed,shape){
 // diagonals where the shared tangent projection keeps both orientations
 // and strictly improves the worst aspect ratio. Vertex IDs, boundary
 // edges and seam bindings are immutable.
-function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null){
+function conditionSites(faces,base,thickness,uv=null,period=0,assembled=null,fixedFaces,spacing2=Infinity){
  const normal=([a,b,c])=>V().subVectors(base[b],base[a]).cross(V().subVectors(base[c],base[a]));
  const longest=([a,b,c])=>Math.max(base[a].distanceToSquared(base[b]),base[a].distanceToSquared(base[c]),base[b].distanceToSquared(base[c]));
  const quality=f=>normal(f).length()/longest(f);
+ if(!faces.some(t=>!fixedFaces?.has(t)&&normal(t).lengthSq()<thickness*thickness*longest(t)))return;
  for(;;){
    const edges=edgesOf(faces);
    let changed=false;
    for(const {faces:pair,a,b,opposite:[c,d]} of edges.values()){
      if(pair.length!==2||edges.has(edge(c,d)))continue;
+     if(pair.some(f=>fixedFaces?.has(f))||base[c].distanceToSquared(base[d])>spacing2)continue;
      if(pair.every(t=>normal(t).length()>=thickness*Math.sqrt(longest(t))))continue;
      const [f,g]=pair,u=[c,d,b],v=[d,c,a];
      const n=normal(f).normalize(),p=normal(g).normalize();

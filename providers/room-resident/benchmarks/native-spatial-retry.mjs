@@ -48,7 +48,7 @@ const sequences=[];
 for(const signed of [false,true])for(const every of [false,true]){
  const m=sample(),frames=[];
  // A revised chart schedules self checks every pass. The original
- // chart checks the middle and last passes and cannot reuse the prefix.
+ // chart checks the middle and last passes and can reuse only proven inert self checks.
  if(every)m.revision=1;
  for(const [y,oldY] of [[.5001,.5005],[.50015,.5001],[.5007,.50015]]){
    const skin=body(y,oldY,signed),before=physicalState(m),stats={...backend.stats};

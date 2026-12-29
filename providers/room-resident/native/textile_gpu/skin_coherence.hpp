@@ -135,19 +135,27 @@ struct SkinNeighborhood {
            if(!append&&written==room){
              if(size_t(used)+written>=leaves.n)return false;
              std::memcpy(leaves.data+used,leaves.data+first,written*sizeof(U));
+             std::memcpy(witnesses.data+used,witnesses.data+first,written*sizeof(SkinWitness));
              first=used;used+=written;append=true;
            }
            if(append&&used==leaves.n){
              if(!fresh)return false;
              if(!grow(count)){exhausted=true;return false;}
            }
-           leaves.data[first+written++]=i;
+           // Reopening a query need not discard an unchanged leaf's first
+           // CCD sample. The same row, same leaf and same generation give
+           // the same four starting coordinates. New slots and displaced
+           // leaves must never inherit the previous occupant's witness.
+           const U slot=first+written;
+           if(append||written>=row.count||leaves.data[slot]!=i)
+             witnesses.data[slot].kind=SkinWitness::Unknown;
+           else if(hostProfile&&witnesses.data[slot].kind!=SkinWitness::Unknown)++skinCounters.retained;
+           leaves.data[slot]=i;written++;
            if(append)++used;
          }
          i=node.next;
        }
        row={first,written,append?written:room};
-       for(U j=first;j<first+written;j++)witnesses.data[j].initial=false;
      }else if(hostProfile)++hits;
      for(U j=row.start;j<row.start+row.count;j++){
        U i=leaves.data[j];if(!overlap(box,exact[i]))continue;

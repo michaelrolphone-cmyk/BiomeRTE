@@ -72,7 +72,7 @@ class SpatialRetry(unittest.TestCase):
                 self.assertEqual(frame["netJ"], replay["netJ"])
             self.assertLess(frames[1]["sweeps"], old[1]["sweeps"])
             saved = reference["frames"][-1]["sweeps"] - frames[-1]["sweeps"]
-            self.assertEqual(saved > 0, result["every"])
+            self.assertGreater(saved, 0)  # no self impulse even on the midpoint-only schedule
         trials = [r for r in trace if r["energy"] == "trial"]
         profiles = [r for r in trace if r["energy"] == "host"]
         self.assertEqual([r["trial"] for r in profiles], [r["trial"] for r in trials])

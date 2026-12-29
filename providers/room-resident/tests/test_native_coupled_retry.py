@@ -11,14 +11,14 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def measure(binary, block, replay):
+def measure(binary, block, replay, strict=False):
     flags = dict(os.environ, TEXTILE_NATIVE_BLOCK_RETRY=str(int(block)),
                  TEXTILE_NATIVE_REPLAY_PREFIX=str(int(replay)), TEXTILE_NATIVE_ENERGY_TRACE="1")
     with tempfile.TemporaryFile() as log, subprocess.Popen(
             [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
             cwd=ROOT, env=flags) as worker:
         rd, wr = worker.stdout.fileno(), worker.stdin.fileno()
-        env = dict(os.environ, TEXTILE_GPU_DEVICE="portable", TEXTILE_GPU_POLICY="benchmark",
+        env = dict(os.environ, STRICT_LOCAL_WORK=str(int(strict)), TEXTILE_GPU_DEVICE="portable", TEXTILE_GPU_POLICY="benchmark",
                    TEXTILE_GPU_PROTOCOL="variational-v2", TEXTILE_GPU_READ_FD=str(rd),
                    TEXTILE_GPU_WRITE_FD=str(wr))
         try:
@@ -46,9 +46,15 @@ class CoupledRetry(unittest.TestCase):
                 with self.subTest(directional=block):
                     self.compare(binary, block)
 
-    def compare(self, binary, block):
-        original, reference = measure(binary, block, True)
-        continued, trace = measure(binary, block, False)
+            control, _ = measure(binary, True, False)
+            strict = self.compare(binary, True, strict=True)
+            self.assertTrue(any(r["report"]["unresolvedJ"] > 0 for r in control))
+            self.assertTrue(all(r["report"]["unresolvedJ"] == 0 for r in strict))
+            self.assertLess(sum(r["trials"] for r in strict), sum(r["trials"] for r in control))
+
+    def compare(self, binary, block, strict=False):
+        original, reference = measure(binary, block, True, strict)
+        continued, trace = measure(binary, block, False, strict)
         self.assertEqual(len(continued), 14)
         initial = sum(row.pop("sweeps") for row in original)
         final = sum(row.pop("sweeps") for row in continued)
@@ -71,8 +77,9 @@ class CoupledRetry(unittest.TestCase):
                               - row["workJ"] - row["gainJ"]))
         self.assertLess(max(errors), 1e-15)
         unresolved = sum(row["report"]["unresolvedJ"] > 0 for row in continued)
-        print(json.dumps(dict(directional=block, trials=len(trace), replaySweeps=initial,
+        print(json.dumps(dict(directional=block, strict=strict, trials=len(trace), replaySweeps=initial,
                               continuedSweeps=final, unresolvedCases=unresolved, peakErrorJ=max(errors))))
+        return continued
 
 
 if __name__ == "__main__":
