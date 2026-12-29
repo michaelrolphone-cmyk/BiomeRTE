@@ -90,7 +90,22 @@ static void sharedSkin(){
  Vec first[3],second[3];sweep->p.download(first);a.skinGeometry->sweep.p.download(second);
  require(first[0].z==.125&&second[0].z==.25,"Old skin pose overwritten");
 }
+static void projectedSearchSelection(){
+  using Trial=NativeOuter::Trial;
+  Trial start{{},.02,1.02,6,0};
+  std::vector<double> steps;
+  auto candidate=[&](double scale,U passes){require(passes==6,"Projected search changed iteration work");steps.push_back(scale);return Trial{{},scale==.5?.008:-.001,1,passes,0};};
+  auto report=NativeOuter::projectedSearch(start,1.,candidate,[](double,double,double){});
+  require(steps.size()==2&&steps[0]==.5&&steps[1]==.25&&report.gain==-.001,"Projected search missed accepted physical trial");
+  steps.clear();
+  report=NativeOuter::projectedSearch(start,1.,[&](double scale,U passes){steps.push_back(scale);return Trial{{},.03,1,passes,0};},[](double,double,double){});
+  require(steps.size()==1&&report.gain==start.gain,"Worse projection must not be selected");
+  steps.clear();
+  report=NativeOuter::projectedSearch(start,1.,[&](double scale,U passes){steps.push_back(scale);return Trial{{},start.gain-1e-15,1,passes,0};},[](double,double,double){});
+  require(steps.size()==1&&report.gain>0,"Roundoff stagnation must remain rejected");
+}
 int main(){
+ projectedSearchSelection();
 #ifdef __CUDACC__
  check(cudaStreamCreate(&stream));
 #endif

@@ -27,6 +27,21 @@ struct NativeOuter {
  std::vector<Reply> last;
  constexpr static U original=UINT32_MAX;
  struct Trial {std::vector<Reply> reply;double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
+ // Stop search at non-improvement or measured roundoff scale; this
+ // does not relax strict work acceptance.
+ template<class Attempt,class Observe>static Trial projectedSearch(Trial best,double start,Attempt attempt,Observe observe){
+   const U passes=best.passes;
+   for(double scale=.5;scale>EPS;scale*=.5){
+     const double prior=best.gain;
+     Trial candidate=attempt(scale,passes);observe(scale,candidate.gain,prior);
+     if(!isFinite(candidate.gain)||candidate.gain>=prior)break;
+     best=std::move(candidate);
+     if(best.gain<=0)break;
+     const double precision=sqrt(EPS)*(fabs(start)+fabs(best.end)+fabs(best.work));
+     if(prior-best.gain<=precision)break;
+   }
+   return best;
+ }
  NativeOuter(Worker& worker):w(worker){}
  NativeOuter(CoupledWorker& owner):w(*owner.pieces.front()),coupled(&owner){}
  U count()const{return coupled?U(coupled->pieces.size()):1;}
@@ -177,7 +192,7 @@ struct NativeOuter {
    return true;
 #endif
  }
- Trial trial(double seconds,U passes,double start,double from,double to,U prefix=0){
+ Trial trial(double seconds,U passes,double start,double from,double to,U prefix=0,double descentScale=1.0){
    CPU_PHASE(Trial);
    const auto trialStarted=std::chrono::steady_clock::now();
    Header r=h;r.dt=seconds;r.passes=passes;
@@ -195,6 +210,10 @@ struct NativeOuter {
      d=owner.queueDriven(from,to,coupled?coupled->joinedP.data:nullptr);
    }
    std::vector<Reply> x;
+   struct Scope {NativeOuter& owner;Scope(NativeOuter& value,double scale):owner(value){
+     for(U i=0;i<owner.count();i++)owner.item(i).projectedDescentScale=scale;
+   }~Scope(){for(U i=0;i<owner.count();i++)owner.item(i).projectedDescentScale=1.0;}};
+   const Scope scope(*this,descentScale);
    if(coupled)x=coupled->stepPrepared(r,prefix);
    else x.push_back(w.stepPrepared(r,prefix));
    report.trials++;report.sweeps+=passes-prefix;report.kernelMs+=x.front().deviceMs;
@@ -392,6 +411,27 @@ struct NativeOuter {
        rewind();best=trial(dt,best.passes,start,from,to);
      }
    }
+#if !defined(__CUDACC__) && !defined(BIOME_METAL)
+   // Experimental complete projected-update line search. Only a failed
+   // strict leaf opts in. Recompute all strain, contact and attachment
+   // projections from the EXACT leaf start for every descent quotient;
+   // the ordinary material Armijo search alone precedes those projections.
+   // Never blend a corrected position with a penetrating old candidate.
+   // A nonpositive signed physical work residual is still required, and
+   // the ordinary independent renderer clearance checks remain mandatory.
+   if(strictLocal&&best.gain>0&&isFinite(best.gain)&&switched("TEXTILE_NATIVE_PROJECTED_SEARCH")){
+     bool native=true;for(U i=0;i<count();i++)native=native&&!item(i).legacy;
+     if(native){
+       best=projectedSearch(best,start,[&](double scale,U passes){
+         rewind();report.iterationRetries++;
+         return trial(dt,passes,start,from,to,0,scale);
+       },[&](double scale,double gain,double priorGain){
+         if(isFinite(gain)&&switched("TEXTILE_NATIVE_RETRY_TELEMETRY"))std::fprintf(stderr,"{\"convergence\":\"projected-search\",\"trial\":%u,\"scale\":%.17g,\"from\":%.17g,\"to\":%.17g,\"gainJ\":%.17g,\"priorGainJ\":%.17g}\n",
+             report.trials,scale,from,to,gain,priorGain);
+       });
+     }
+   }
+#endif
    if(strictLocal&&best.gain>0){
      // All same-horizon candidates failed. No later sibling can cancel
      // max(0,gain). A failed prefix never publishes state or observations.
