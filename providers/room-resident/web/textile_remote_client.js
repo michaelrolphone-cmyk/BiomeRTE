@@ -15,7 +15,7 @@ function frameInput(meshes,row){
  if(localTextileOptions(options)||
     meshes.some(m=>m.worldStart||m.kinematicSurface)||colliders.some(x=>!x)||!safe(h)||!safe(colliders))
    throw Error('Unserializable complete contact plan');
- const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
+ const settings={dt:options.dt??H,...Object.fromEntries(['passes','gravity','adaptive','preferIterations','strictLocalWork'].filter(k=>options[k]!==undefined).map(k=>[k,options[k]]))};
  return {settings,colliders,h,stamp:JSON.stringify([settings,colliders,h,options.sweepBreak])};
 }
 const decoder=new TextDecoder();

@@ -646,7 +646,7 @@ export function patternWear(sim){
         const prospectiveHistory=new Map();
         const captureMaterialSubsteps=new Set(built.articles.filter(a=>a.binding).map(a=>a.m.id));
         const deviceFineHistory=new Map(built.articles.filter(a=>a.binding).map(a=>[a.m.id,()=>a.binding.deviceHistoryDescriptor(a.dense)]));
-        const receipt=yield* stepClothSteps(meshes,shapes,links,handles,{dt,profile,shouldYield,preferIterations:true,captureMaterialSubsteps,deviceFineHistory,localPhysicalCandidate,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
+        const receipt=yield* stepClothSteps(meshes,shapes,links,handles,{dt,profile,shouldYield,preferIterations:true,strictLocalWork:true,captureMaterialSubsteps,deviceFineHistory,localPhysicalCandidate,compactDeviceFineHistory:!sim.wardrobeTextiles?.observeDeviceHistory,
           trace:sim.wardrobeTextiles?.trace,
           physicalContactEachSweep:true,physicalContact:collisionStep(surface),
           validateEndpoint(result){

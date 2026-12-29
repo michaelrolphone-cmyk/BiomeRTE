@@ -134,6 +134,15 @@ test('a stale refinement can be retried from the same state without accepting th
  const plane={id:'support',project(p){if(p.y>=.01)return false;p.y=.01;return true;}};
  a.refinement=6;a.refinementPhase=1;
  a.stepSeconds=b.stepSeconds=H/64;
+ // A stationary panel initially inside this support would have to gain
+ // m g (0.4 mm) with zero work. No timestep can legitimately accept it.
+ const stationary=make('stationary',.0096);
+ const held=pack(stationary);
+ assert.throws(()=>stepCloth([stationary],[plane],[],[]),e=>e.detail?.gain>e.detail?.workToleranceJ);
+ assert.deepEqual(pack(stationary).p,held.p);
+ // Supply actual incoming kinetic energy. A stale tiny dt still makes
+ // that same displacement too expensive, while an outer step can close it.
+ for(const m of [a,b])for(const p of m.prev)p.y+=.15*m.stepSeconds;
  const result=stepCloth([a],[plane],[],[]);
  const direct=stepCloth([b],[plane],[],[]);
  assert.equal(result.restartedFrom.depth,6);

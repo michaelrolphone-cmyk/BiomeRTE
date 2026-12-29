@@ -464,6 +464,7 @@ static void runSkinParallel(SkinContactScene s,SkinPair* pairs,size_t count,Cont
      work.pool.run(project);
      if(s.counts)for(const auto& c:work.counts){
        s.counts->initial+=c.initial;s.counts->reused+=c.reused;
+       s.counts->separatedReuse+=c.separatedReuse;
        s.counts->windings+=c.windings;s.counts->iterations+=c.iterations;
      }
      // Preserve first-touch rank and the original binary64 left folds

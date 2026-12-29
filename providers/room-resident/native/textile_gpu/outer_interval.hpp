@@ -20,7 +20,10 @@ struct NativeOuter {
  Buffer<ContactReceipt>& compactReceipt=w.compactReceipt;
  Buffer<OuterTrialWork>& trialWork=w.trialWork;
  double energy=0,initial=0,unresolved=0,fullDt=0;
- U maxDepth=7;bool prefer=false,fullMetal=true;
+ U maxDepth=7;bool prefer=false,fullMetal=true,strictLocal=false;
+ // A positive local gain is irreversible for callers that sum positive parts.
+ // Keep the exhausted leaf separate from accepted prefix work.
+ double exhaustedGain=0;
  std::vector<Reply> last;
  constexpr static U original=UINT32_MAX;
  struct Trial {std::vector<Reply> reply;double gain=INFINITY,end=INFINITY;U passes=0;double work=0,capsuleWork=0,handleWork=0;};
@@ -77,7 +80,7 @@ struct NativeOuter {
    LOG_SKIN_COUNTER(contacts);LOG_SKIN_COUNTER(initial);LOG_SKIN_COUNTER(reused);
    LOG_SKIN_COUNTER(windings);LOG_SKIN_COUNTER(iterations);LOG_SKIN_COUNTER(refitNs);
    LOG_SKIN_COUNTER(searchNs);LOG_SKIN_COUNTER(projectNs);LOG_SKIN_COUNTER(fallbacks);
-   LOG_SKIN_COUNTER(rebuilds);
+   LOG_SKIN_COUNTER(rebuilds);LOG_SKIN_COUNTER(separatedReuse);LOG_SKIN_COUNTER(retained);
    #undef LOG_SKIN_COUNTER
    std::fputs("}\n",stderr);
  }
@@ -147,7 +150,7 @@ struct NativeOuter {
 #endif
  bool blockRetry=switched("TEXTILE_NATIVE_BLOCK_RETRY"),directional=false;
  bool replayPrefix=switched("TEXTILE_NATIVE_REPLAY_PREFIX");
- bool reusablePrefix(){
+ bool reusablePrefix(U done,U target){
 #ifdef BIOME_METAL
    // The Metal gate owns its own completion state.
    return false;
@@ -158,8 +161,18 @@ struct NativeOuter {
    if(replayPrefix||!pending())return false;
    for(U i=0;i<count();i++){
      auto& p=item(i);
-     if(!p.pending||p.deferredFlags||(p.skinProtocol&&!p.skinEvery)||
-        (!coupled&&p.contactReady&&!p.checkEvery&&!h.h))return false;
+     if(!p.pending||p.deferredFlags||(p.skinProtocol&&!p.skinEvery))return false;
+     if(!coupled&&p.contactReady&&!p.checkEvery&&!h.h){
+#ifdef __CUDACC__
+       return false; // no synchronization just to inspect contact counters
+#else
+       // In a doubling, the old last pass becomes the new midpoint.
+       // The old midpoint must have been a no-op. Cumulative zero
+       // corrections also certifies inherited midpoints on later doubles.
+       const auto& c=*p.contactStats.data;
+       if(target!=2*done||c.vertexFace||c.edgeEdge||c.uncertain||c.maxCorrectionM!=0)return false;
+#endif
+     }
    }
    return true;
 #endif
@@ -337,14 +350,14 @@ struct NativeOuter {
  }
  bool interval(double from,double to,U level){
    CPU_PHASE(OuterInterval);
-   double dt=(to-from)*fullDt,tolerance=1e-8*(to-from),start=energy;
+   double dt=(to-from)*fullDt,tolerance=strictLocal?0:1e-8*(to-from),start=energy;
    const size_t historyStart=observations.size();U token=level+1;save(token);
    auto rewind=[&](){restore(token);energy=start;observations.resize(historyStart);};
    // Extending the current candidate never rewinds the accepted state.
    // No other path may reuse a prefix, even at a coincident timestep.
    auto extend=[&](U done,U target){
      report.iterationRetries++;
-     if(!reusablePrefix()){rewind();return trial(dt,target,start,from,to);}
+     if(!reusablePrefix(done,target)){rewind();return trial(dt,target,start,from,to);}
      if(coupled)coupled->pending=false;
      for(U i=0;i<count();i++)item(i).pending=false;
      return trial(dt,target,start,from,to,done);
@@ -354,16 +367,30 @@ struct NativeOuter {
    // thickness deficit. Close measured local work at this horizon before
    // shortening it. A positive residual still appears in the receipt.
    bool compared=false;
-   if(directional&&best.gain>0){
+   if((directional||strictLocal)&&best.gain>0){
      U done=h.passes;
-     for(U factor=2;factor<=4&&best.gain>0;factor*=2){
+     // An existing geometric correction costs more kinetic energy after
+     // subdivision. Continue at this dt only while the last doubling won.
+     for(U factor=2;best.gain>0&&(factor<=4||(strictLocal&&factor==8&&best.passes==done));factor*=2){
        Trial candidate=extend(done,factor*h.passes);done=candidate.passes;
        if(candidate.gain<best.gain)best=candidate;
      }
      compared=true;
-     if((best.gain<=tolerance||level==maxDepth)&&best.passes!=done&&isFinite(best.gain)){
+     if((best.gain<=tolerance||(!strictLocal&&level==maxDepth))&&best.passes!=done&&isFinite(best.gain)){
        rewind();best=trial(dt,best.passes,start,from,to);
      }
+   }
+   if(strictLocal&&best.gain>0){
+     // All same-horizon candidates failed. No later sibling can cancel
+     // max(0,gain). A failed prefix never publishes state or observations.
+     rewind();
+     if(level==maxDepth){
+       if(isFinite(best.gain))exhaustedGain=best.gain;
+       return false;
+     }
+     report.retries++;
+     double middle=(from+to)/2;
+     return interval(from,middle,level+1)&&interval(middle,to,level+1);
    }
    if(!compared&&prefer&&best.gain>tolerance&&level<maxDepth){
      extra=extend(h.passes,2*h.passes);haveExtra=true;
@@ -416,7 +443,8 @@ struct NativeOuter {
  }
  void run(Header cmd){
    require(w.ready&&!pending()&&cmd.n<=cmd.f&&cmd.f<31&&cmd.h<=1&&cmd.materials<=1&&isFinite(cmd.previousDt)&&cmd.dt>0&&isFinite(cmd.dt),"Invalid native outer policy");
-   h=embedded();require((coupled?h.op==271:w.isIntegrated(h))&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/4,"Invalid native outer material interval");
+   strictLocal=cmd.incidents==1; // outer headers only, opt-in per endpoint
+   h=embedded();require((coupled?h.op==271:w.isIntegrated(h))&&h.dt==cmd.dt&&h.passes>0&&h.passes<=UINT32_MAX/(strictLocal?8:4),"Invalid native outer material interval");
    if(coupled){coupled->prepare(h);coupled->shared.prepareDriven();}
    else{w.prepareConstraints(h);w.prepareDriven();}
    for(U i=0;i<count();i++){
@@ -442,12 +470,12 @@ struct NativeOuter {
        for(U i=0;i<count;i++)if(!interval(double(i)/count,double(i+1)/count,cmd.n)){valid=false;break;}
      }
    }catch(const OuterMemory&){valid=false;memory=true;}catch(const OuterSkinOrdering&){valid=false;ordering=true;}catch(const OuterFineHistory&){valid=false;fineFailure=true;}
-   report.end=energy;report.netResidual=energy-initial-report.workBound;report.unresolved=unresolved;
+   report.end=energy;report.netResidual=energy-initial-report.workBound;report.unresolved=unresolved+exhaustedGain;
    report.tolerance=maxd(1e-8,sqrt(EPS)*(fabs(initial)+fabs(energy)+fabs(report.workBound)));
    // Match the existing caller: retain positive local residuals exactly,
    // and accept only its measured signed full-interval work balance.
    // Caller-specific exhausted-resolution/clearance checks remain there.
-   valid=valid&&isFinite(unresolved)&&unresolved>=0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
+   valid=valid&&(!strictLocal||report.unresolved==0)&&isFinite(unresolved)&&unresolved>=0&&isFinite(energy)&&report.netResidual<=report.tolerance&&
      observations.size()==size_t(report.substeps)*count()&&!observations.empty();
    if(traceEnergy)std::fprintf(stderr,"{\"energy\":\"outer\",\"valid\":%u,\"substeps\":%u,\"trials\":%u,\"sweeps\":%u,\"netJ\":%.17g,\"unresolvedJ\":%.17g}\n",
                                U(valid),report.substeps,report.trials,report.sweeps,report.netResidual,report.unresolved);
@@ -466,7 +494,7 @@ struct NativeOuter {
      }
    }else{
      if(saved)restore(original);
-     report.accepted=memory?2:ordering?3:fineFailure?4:0;emit(&report,1);
+     report.accepted=memory?2:ordering?3:fineFailure?4:exhaustedGain>0?5:0;emit(&report,1);
    }
    for(U i=0;i<count();i++){auto& p=item(i);p.directionalAfter=UINT32_MAX;p.outerAdmission=false;p.outerSkinActive=false;p.sharedAdmissionLinks=nullptr;p.fine.finishOuter(valid);}flushOutput();
  }

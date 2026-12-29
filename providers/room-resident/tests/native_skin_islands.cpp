@@ -12,6 +12,38 @@ struct Projection {
  SkinCounters counts{};
  ContactStats report{};
 };
+// A previous miss must never mask an impact from a changed trial endpoint.
+// Hold the four starts fixed, vary the live travel on either side of the
+// separation test, and compare each projection with full CCD.
+static void changeTravel(SkinContactScene s){
+ s.counts=nullptr;
+ Vec prev[2]={{.33,.2,-.01},{.55,.2,-.01}},end[2]{};
+ const double inv[2]={1,2};
+ s.cloth.prev=prev;s.cloth.inv=inv;s.cloth.p=end;s.cloth.n=2;
+ for(const SkinPair& pair:{SkinPair{{0,0,2,1},1,0},SkinPair{{0,1,0,1},2,0}}){
+   if(pair.split==2)prev[0].y=prev[1].y=0;
+   SkinWitness witness{};
+   for(double dz:{-.001,.003,.016,.001,.009,.04}){
+     ContactStats reference{};
+     Vec points[2]{};
+     U expected=0;
+     for(bool cache:{false,true}){
+       for(U i=0;i<2;i++)end[i]=prev[i]+Vec{.001,0,dz};
+       s.witnesses=cache?&witness:nullptr;
+       ContactStats row{};
+       U mask=skinProjection(s,pair.ids,pair.split,false,row);
+       if(!cache){
+         expected=mask;reference=row;std::copy_n(end,2,points);
+       }else{
+         require(witness.kind==SkinWitness::Separated,"Missing separation witness");
+         require(mask==expected&&!memcmp(points,end,sizeof(points))&&!memcmp(&reference,&row,sizeof(row)),
+           "Stale separation changed projection or receipt");
+         require(dz<.009?!mask:bool(mask),"Changed motion did not cross contact threshold");
+       }
+     }
+   }
+ }
+}
 int main(){
  // Alternating inside/outside cloth samples, repeated edges, immutable
  // cloth anchors and reverse skin-point queries on a moving tetrahedron.
@@ -52,17 +84,18 @@ int main(){
  require(!schedule->schedule(s,pairs.data()+pairs.size()-2000,2000),"Single chain should be serial");
  for(bool signedSurface:{false,true}){
    s.signedSurface=signedSurface;
-   Projection serial,test;
+   changeTravel(s);
+   Projection serial,test,uncached;
    serial.witnesses.resize(pairs.size());test.witnesses.resize(pairs.size());
    for(U repeat=0;repeat<4;repeat++){
      // Vary the proposed endpoint while keeping every initial witness valid.
      for(U i=0;i<n;i++)p[i].z+=.00001*(i%4);
-     for(Projection* dst:{&serial,&test}){
+     for(Projection* dst:{&serial,&test,&uncached}){
        dst->p=p;dst->ranks.assign(n,UINT32_MAX);dst->ranks[4]=0;
        dst->stats={0,0,0,1};dst->report={};dst->counts={};
        s.cloth.p=dst->p.data();s.ranks=dst->ranks.data();s.result=&dst->stats;
-       s.witnesses=dst->witnesses.data();s.counts=&dst->counts;
-       if(dst==&serial){
+       s.witnesses=dst==&uncached?nullptr:dst->witnesses.data();s.counts=&dst->counts;
+       if(dst!=&test){
          for(size_t i=0;i<pairs.size();i++){
            const auto& q=pairs[i];
            publishSkin(s,q.ids,portableSkinProjection(s,q,i,dst->report));
@@ -74,6 +107,10 @@ int main(){
        serial.stats.sequence==test.stats.sequence&&!memcmp(&serial.report,&test.report,sizeof(ContactStats)),
        "Contact ordering, correction, work or impulse changed");
      require(!memcmp(&serial.counts,&test.counts,sizeof(SkinCounters)),"Per-thread skin counters changed");
+     require(!memcmp(uncached.p.data(),test.p.data(),n*sizeof(Vec))&&uncached.ranks==test.ranks&&
+       uncached.stats.sequence==test.stats.sequence&&!memcmp(&uncached.report,&test.report,sizeof(ContactStats)),
+       "Witness cache differs from full CCD");
+     require(repeat?test.counts.separatedReuse>0:!test.counts.separatedReuse,"Separation reuse not exercised");
      require(repeat?test.counts.reused>0:test.counts.initial>0,"Witness path inactive");
      if(signedSurface&&!repeat)require(test.counts.windings>0,"Missing signed query");
      for(U i=0;i<pairs.size();i++)require(pairs[i].level==pairs.size()-i-1,"Witness address changed");

@@ -2156,7 +2156,7 @@ Buffer<KinematicStats> skinStats;
 #endif
    }
    observeEnvelope(s);
-   if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes))solveSkin(h.dt);
+   if(includeSkin&&skinProtocol&&(skinEvery||pass+1==h.passes)){solveSkin(h.dt);observeEnvelope(s);}
  }
  void finishInterval(Scene s,bool integrated){CPU_PHASE(FinishInterval);
 #ifdef __CUDACC__

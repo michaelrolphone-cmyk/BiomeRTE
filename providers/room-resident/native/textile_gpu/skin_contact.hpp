@@ -6,11 +6,10 @@
 struct SkinSweep;
 // Witnesses are owned by one immutable start pose, material start sample,
 // orientation and radius. End positions, impulses, work and ranks stay live.
-struct SkinWitness {Vec normal;double weights[4];bool initial;};
 struct SkinCounters {
  uint64_t queries=0,hits=0,visits=0,pairs=0,reverse=0,edges=0,contacts=0;
  uint64_t initial=0,reused=0,windings=0,iterations=0,refitNs=0,searchNs=0,projectNs=0;
- uint64_t fallbacks=0,rebuilds=0;
+ uint64_t fallbacks=0,rebuilds=0,separatedReuse=0,retained=0;
 };
 static void refineSkinBranch(SkinSweep& sweep,bool edge,U node,const U* faces,const EdgeIds* edges);
 #endif
@@ -72,9 +71,19 @@ HD static bool insideSkin(SkinContactScene s,Vec point,double time,bool warp=fal
  return skinWindingSum(s,point,time,warp)/(4*3.14159265358979323846)>.5;
 }
 HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,const Vec* old,const Vec* travel,Vec& normal,double* w,double& toi,bool warp=false){
- if(!s.signedSurface)return swept(old,travel,split,0,0,s.cloth.radius,normal,w,toi,int(bodyFirst?!s.positive:s.positive));
- constexpr double tol=1e-8;double t=0;
- for(U iteration=0;;iteration++){
+ if(!s.signedSurface)return swept(old,travel,split,0,0,s.cloth.radius,normal,w,toi,int(bodyFirst?!s.positive:s.positive)
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   ,nullptr,s.witnesses
+#endif
+ );
+ constexpr double tol=1e-8;double t=0;U iteration=0;
+#ifdef ROOM_PORTABLE_SKIN_LOD
+ if(s.witnesses&&s.witnesses->kind==SkinWitness::Separated){
+   if(!s.witnesses->advance(travel,split,t))return false;
+   iteration=1; // Keep the original limit, including the first sample.
+ }
+#endif
+ for(;;iteration++){
 #ifdef ROOM_PORTABLE_SKIN_LOD
    if(s.counts)++s.counts->iterations;
 #endif
@@ -96,6 +105,9 @@ HD static bool skinSweep(SkinContactScene s,const U* ids,U split,bool bodyFirst,
      }
      toi=t;return true;
    }
+#ifdef ROOM_PORTABLE_SKIN_LOD
+   if(s.witnesses&&!iteration&&isFinite(gap))s.witnesses->remember(normal,gap-s.cloth.radius);
+#endif
    double rate=closingRate(normal,travel,split);
    if(rate<=0||gap-s.cloth.radius>(1-t)*rate)return false;
    if(iteration>=47){toi=-1;return true;}
@@ -109,7 +121,8 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
    p[i]=c.p[ids[i]];old[i]=c.prev[ids[i]];travel[i]=p[i]-old[i];if(!skin)inv[i]=c.inv[ids[i]];
  }
 #ifdef ROOM_PORTABLE_SKIN_LOD
- if(s.witnesses&&s.witnesses->initial){
+ if(s.witnesses&&s.witnesses->kind==SkinWitness::Separated&&s.counts)++s.counts->separatedReuse;
+ if(s.witnesses&&s.witnesses->kind==SkinWitness::Contact){
    normal=s.witnesses->normal;
    for(U j=0;j<4;j++)w[j]=s.witnesses->weights[j];
    if(s.counts)++s.counts->reused;
@@ -121,7 +134,7 @@ HD static U skinProjection(SkinContactScene s,const U* ids,U split,bool bodyFirs
    if(s.witnesses&&toi==0){
      s.witnesses->normal=normal;
      for(U j=0;j<4;j++)s.witnesses->weights[j]=w[j];
-     s.witnesses->initial=true;
+     s.witnesses->kind=SkinWitness::Contact;
      if(s.counts)++s.counts->initial;
    }
 #endif

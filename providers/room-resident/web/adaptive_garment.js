@@ -8,7 +8,7 @@ import {mass,area} from './textile_mesh.js';
 import {constraints} from './textile_physics.js';
 import {protectedNodes,expandPatch} from './physical_lod.js';
 import {endShell} from './textile_shell.js';
-export function reduceDraft(draft,material,ratio,extraProtected=new Map()){
+export function reduceDraft(draft,material,ratio,extraProtected=new Map(),resolution){
  if(!(ratio>0&&ratio<=1))throw RangeError('Invalid experiment ratio');
  const protectedByPanel=new Map();
  for(const s of draft.seams)for(const [id,indices] of [s.a,s.b]){
@@ -19,7 +19,10 @@ export function reduceDraft(draft,material,ratio,extraProtected=new Map()){
    const panel={pattern:{faces:p.faces,uv:p.uv},used:new Set(p.faces.flat())};
    const ref=p.uv.map(([x,y])=>new Vector3(x,y,0)),assembled=p.p.map(q=>new Vector3(...q));
    const layer=PRESETS[p.material]??material,protectedSource=[...new Set([...(protectedByPanel.get(p.id)??[]),...(extraProtected.get(p.id)??[])])];
-   const coarse=coarsenSewnChart(panel,ref,Math.ceil(panel.used.size*ratio),layer.thickness,{assembled,protectedSource});
+   // A busy panel cannot consume the quiet panel's reduction budget.
+   // Count required addresses in this cut (including welded duplicates).
+   const target=resolution?protectedSource.length+Math.ceil(resolution.areas.get(p.id)/(resolution.spacingM**2)):Math.ceil(panel.used.size*ratio);
+   const coarse=coarsenSewnChart(panel,ref,target,layer.thickness,{assembled,protectedSource,spacingM:resolution?.spacingM});
    for(const i of protectedSource)if(coarse.sites[coarse.sourceMap[i]]!==i)throw RangeError('Physical seam address removed');
    const binding=bindSewnChart(panel,assembled,coarse);
    charts.set(p.id,{p,coarse,binding});
@@ -195,13 +198,14 @@ export function denseBinding(origin,reduced,mesh,material,baseline){
 
 // Reconstruct the cut from accepted material addresses, not from the
 // current body pose. The exact welded dense topology is immutable.
-export function acceptedDraft(origin,dense){
- const nodes=chartNodes(dense,origin.panels);
+export function acceptedDraft(origin,dense,nodes=chartNodes(dense,origin.panels)){
  return {...origin,panels:origin.panels.map(p=>({...p,p:p.uv.map((_,i)=>dense.p[nodes.get(p.id).get(i)].toArray())}))};
 }
-export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving=false){
- const draft=acceptedDraft(origin,dense),reduced=reduceDraft(draft,dense.material,ratio,extra);
- const m=assemblePattern(reduced.draft,dense.id,dense.material),nodes=chartNodes(dense,origin.panels),dst=chartNodes(m,reduced.draft.panels);
+export function transferRepresentation(origin,dense,ratio,extra=new Map(),moving=false,resolution){
+ const nodes=resolution?.nodes??chartNodes(dense,origin.panels);
+ const draft=acceptedDraft(origin,dense,nodes),reduced=reduceDraft(draft,dense.material,ratio,extra,resolution);
+ if(reduced.draft.panels.every((p,i)=>p.faces.length===draft.panels[i].faces.length))return null;
+ const m=assemblePattern(reduced.draft,dense.id,dense.material),dst=chartNodes(m,reduced.draft.panels);
  for(const [id,{coarse}] of reduced.charts)for(const [i,source] of coarse.sites.entries()){
    const a=nodes.get(id).get(source),b=dst.get(id).get(i);
    m.prev[b].copy(dense.prev[a]);
@@ -467,22 +471,51 @@ function copyContacts(src,dst,map){
    if(link[k]===undefined)delete dst.links[i][k];else dst.links[i][k]=link[k];
  }
 }
-function protectedPanels(a,ids){
- const extra=new Map(),nodes=chartNodes(a.dense,a.draft.panels);
+// Only immutable cut coordinates, stitch incidence and chart addresses
+// survive a pose change. Every contact and motion test is run anew.
+const cutCache=new WeakMap();
+function materialSupport({dense,draft}){
+ const prior=cutCache.get(dense);
+ if(prior?.faces===dense.faces&&prior.panels===draft.panels&&prior.charts===dense.faceCharts&&prior.joins===dense.joins)return prior;
+ const areas=new Map(),nodes=chartNodes(dense,draft.panels);
+ for(const f of dense.faces){
+   const id=dense.faceCharts.get(f).panel;
+   areas.set(id,(areas.get(id)??0)+area(dense,f));
+ }
+ // Keep the incident triangles that give stitch vertices their mass
+ // and transfer seam tension, including joins with nonzero slack.
+ const seams=expandPatch(dense,new Set(dense.joins.flatMap(j=>j.marks.flat())));
+ const support={areas,nodes,seams,faces:dense.faces,panels:draft.panels,charts:dense.faceCharts,joins:dense.joins};
+ cutCache.set(dense,support);
+ return support;
+}
+function protectedPanels({nodes,seams},ids,contact){
+ const extra=new Map();
  for(const [panel,map] of nodes){
    const set=new Set();
-   for(const [k,id] of map)if(ids.has(id))set.add(k);
+   for(const [k,id] of map)if(ids.has(id)||seams.has(id)||contact.has(id))set.add(k);
    if(set.size)extra.set(panel,set);
  }
  return extra;
 }
+function retains(binding,ids){
+ for(const i of ids)if(!binding.retained.has(i))return false;
+ return true;
+}
 export function localResolution(a,attention,policy,sites,report,force=false){
  const dense=a.dense,prior=a.lod,spacing=policy.spacingM;
  const required=protectedNodes(dense,attention,expandPatch(dense,sites));
+ // Committed contact can outlive the predicted pad sweep. Its support
+ // must stay physical even while the transient prediction ages out.
+ const loaded=new Set();
+ for(const nodes of Object.values(dense.contactNodes??{}))for(const i of nodes)if(!sites.has?.(i))loaded.add(i);
+ const contact=loaded.size?expandPatch(dense,loaded):loaded;
  // A quiet patch can return to a coarse chart after the previous contact
  // clears. Do not rebuild an unchanged chart at every physical tick.
- const covered=a.binding&&[...required].every(i=>a.binding.retained.has(i));
  if(!force&&prior?.spacing===spacing){
+   // Older checkpoints retained each stitch vertex, but may have
+   // condensed the incident faces that distribute its reaction.
+   const covered=a.binding&&retains(a.binding,required)&&retains(a.binding,contact)&&retains(a.binding,materialSupport(a).seams);
    const release=[...prior.required].some(i=>!required.has(i));
    if(covered&&(!release||prior.quiet<2)){
      a.lod={...prior,required:new Set([...prior.required,...required]),quiet:release?prior.quiet+1:0};return true;
@@ -492,15 +525,14 @@ export function localResolution(a,attention,policy,sites,report,force=false){
    }
  }
  const start=performance.now();
- let A=0;for(const f of dense.faces)A+=area(dense,f);
- const target=Math.min(1,(required.size+A/(spacing*spacing))/dense.p.length);
  a.lod={spacing,required,quiet:0,failed:false};
  const info={id:dense.id,reason:'local resolution',required:required.size,spacingM:spacing};
  try{
-   if(target===1)return false;
+   if(required.size===dense.p.length)return false;
+   const resolution={...materialSupport(a),spacingM:spacing};
    for(;;){
      try{
-       const candidate=transferRepresentation(a.draft,dense,target,protectedPanels(a,required),true);
+       const candidate=transferRepresentation(a.draft,dense,1,protectedPanels(resolution,required,contact),true,resolution);
        if(!candidate)return false;
        replaceChart(a,candidate);
        Object.assign(info,{positionError:a.positionError,historyError:a.historyError,momentum:a.momentum});

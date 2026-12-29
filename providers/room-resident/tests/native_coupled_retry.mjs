@@ -40,7 +40,7 @@ for(const dy of [0,.000002,.00001,.00002,.00004,.00005,.0001])for(const slack of
    goal:b.p[4].clone().add(V(.00001,0,0)),capacityN:.001,stiffnessNPerM:3000};
  const hand=capsule('handR',V(.01,.5039,.005),V(.015,.5039,.005),.003,V(.01,.5042,.005),V(.015,.5042,.005));
  const before={...backend.stats};
- const report=stepCloth(meshes,[hand],[seam],[grip],{dt,passes:1,gravity:0,preferIterations:true,
+ const report=stepCloth(meshes,[hand],[seam],[grip],{dt,passes:1,gravity:0,preferIterations:true,strictLocalWork:process.env.STRICT_LOCAL_WORK==='1',
    physicalContact:kinematicSurfaceProjector(skin(),constraints),physicalContactEachSweep:true});
  const delta=k=>(backend.stats[k]??0)-(before[k]??0);
  assert.ok(report.checked&&delta('coupledOuterProposals')===1);
