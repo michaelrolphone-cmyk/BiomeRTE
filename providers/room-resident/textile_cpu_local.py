@@ -102,9 +102,11 @@ class PortableChannel(Channel):
         if available_memory()<catalog.memory:raise SessionUnavailable("Mac memory pressure before native CPU launch")
         trace=os.getenv("TEXTILE_NATIVE_HOST_PROFILE")=="1" and os.getenv("TEXTILE_NATIVE_ENERGY_TRACE")=="1"
         self.device=subprocess.Popen([str(catalog.binary)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-            stderr=None if trace else subprocess.DEVNULL,
+            stderr=None,
             env={"PATH":"/usr/bin:/bin","TEXTILE_GPU_BUFFER_BYTES":str(catalog.spec["buffer_bytes"]),
                  "TEXTILE_NATIVE_ENERGY_TRACE":"1" if trace else "0",
+                  "TEXTILE_NATIVE_RETRY_TELEMETRY":"1",
+                  "TEXTILE_NATIVE_STAGNATION_PRUNE":"1",
                  "TEXTILE_NATIVE_BLOCK_RETRY":"0" if os.getenv("TEXTILE_NATIVE_BLOCK_RETRY")=="0" else "1",
                  "TEXTILE_NATIVE_REPLAY_PREFIX":"1" if os.getenv("TEXTILE_NATIVE_REPLAY_PREFIX")=="1" else "0",
                  "ROOM_SKIN_COHERENCE":"0" if os.getenv("ROOM_SKIN_COHERENCE")=="0" else "1",
