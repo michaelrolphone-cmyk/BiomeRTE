@@ -16,6 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import handset
+import app_identity
 
 try:
     import catalog
@@ -273,6 +274,8 @@ class Handset:
                 raise ValueError("Physical mode requires an explicitly selected USB serial")
         self.inventory = []
         self.inventory_job = None
+        self.app_identity_inventory = app_identity.Inventory(self.adb)
+        self.inventory_generation = 0
         self.frame_sequence = 0
         self.refresh_at = 0.
         self.receipt = self.installing = self.editing = None
@@ -571,7 +574,9 @@ class Handset:
             self.acknowledge()
         stream=getattr(self,"capture_stream",None)
         if self.inventory_job and self.inventory_job.done():
-            try:self.inventory=self.inventory_job.result()
+            try:
+                self.inventory=self.inventory_job.result()
+                self.inventory_generation+=1
             except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired):
                 self.refresh_at=time.monotonic()+3
             self.inventory_job=None
@@ -580,6 +585,7 @@ class Handset:
                 self.inventory_job=self.worker.submit(handset.packages,self.adb)
             else:
                 self.inventory = handset.packages(self.adb)
+                self.inventory_generation+=1
             # A store tap starts a download. Observe the installed launcher
             # independently instead of reporting the tap as an installation.
             self.refresh_at = time.monotonic() + 20
@@ -604,6 +610,7 @@ class Handset:
             state.update(apps=self.inventory,physical=False,device='play',internet=os.getenv("ROOM_INTERNET")=="1",
                          canCompose=not state["sensitive"] and any(p in self.inventory for p in handset.TIKTOK),
                          catalog=catalog.apps() if catalog else [])
+            self.app_identity_inventory.update(state,self.inventory,self.inventory_generation)
             if state["package"]==handset.PLAY:self.refresh_at=min(self.refresh_at,time.monotonic()+3)
             reply=self.publish_play(state,frame)
             cmd=reply.get("command")
@@ -636,6 +643,7 @@ class Handset:
                                  and any(p in self.inventory for p in handset.TIKTOK)),
                      internet=os.getenv("ROOM_INTERNET") == "1",
                      catalog=catalog.apps() if catalog and not self.physical else [])
+        self.app_identity_inventory.update(state,self.inventory,self.inventory_generation)
         frame=None
         paired=self.mode=="play" and not self.physical
         if not state["sensitive"] and not state.get("blocked"):

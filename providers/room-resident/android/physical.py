@@ -119,6 +119,7 @@ def run(args):
                         phone.poll()
         finally:
             relay.shutdown()
+            phone.app_identity_inventory.close()
             phone.worker.shutdown()
 
 

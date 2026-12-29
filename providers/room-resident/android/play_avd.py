@@ -572,6 +572,7 @@ def start(a):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+        phone.app_identity_inventory.close()
         phone.worker.shutdown()
 
 
