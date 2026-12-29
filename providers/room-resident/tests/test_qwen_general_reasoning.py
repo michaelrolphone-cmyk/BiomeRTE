@@ -56,7 +56,7 @@ class GeneralReasoning(unittest.TestCase):
                 b=wire.call_args.args[0]
                 self.assertEqual({k:b[k] for k in PRESET},PRESET)
                 self.assertEqual(b['thinking_budget_tokens'],budget)
-                self.assertNotIn('max_tokens',b)
+                self.assertEqual(b['max_tokens'],budget+thought_budget.FINAL_RESERVE)
                 self.assertNotIn('repetition_penalty',b)
                 self.assertEqual(svc.brain['laneUsage']['quinn:'+exe['id']]['allocated'],budget)
                 self.assertEqual(svc.brain['laneUsage']['quinn:'+exe['id']]['window'],32768)

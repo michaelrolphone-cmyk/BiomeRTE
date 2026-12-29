@@ -81,7 +81,7 @@ class LocalConfiguration(unittest.TestCase):
         selected=q.lane_wire(body,row,prompt_tokens=1400,actual_context=32768)
         self.assertEqual(selected['messages'],body['messages']);self.assertEqual(selected['response_format'],body['response_format'])
         self.assertEqual(brain.selective_reasoning_body(selected,'resident_decision',configured_output=True)['max_tokens'],1800)
-        self.assertNotIn('max_tokens',brain.selective_reasoning_body(selected,'resident_decision'))
+        self.assertEqual(brain.selective_reasoning_body(selected,'resident_decision')['max_tokens'],1000+thought_budget.FINAL_RESERVE)
         self.assertEqual(selected['thinking_budget_tokens'],1000)
         pool=thought_budget.SharedContext(lambda _:None,threading.Event())
         with pool.reserve('quinn:custom',32768,1400,1000,lane_context=8192,answer_reserve=800,strict=True) as result:

@@ -51,7 +51,7 @@ def write(data, statement, args):
         print('Room log write failed', type(exc).__name__, flush=True)
 
 
-def complete(client, req, model, decode):
+def complete(client, req, model, decode, *, transport=None):
     data, kind = context.get()
     started = time.monotonic()
     ident = write(data, 'INSERT INTO model_calls(started,kind,model,request) VALUES(?,?,?,?)',
@@ -63,7 +63,9 @@ def complete(client, req, model, decode):
         # on explicit resident shutdown. Elapsed time is telemetry only.
         from resident_priority import current,request
         ticket=current.get()
-        if ticket is not None:
+        if transport is not None:
+            status,raw=transport(req,ticket)
+        elif ticket is not None:
             status,raw=request(req,ticket)
         else:
             with client.open(req, timeout=None) as response:
@@ -133,6 +135,12 @@ def usage(raw, model):
     if reasoning is None:
         reasoning = counts.get('reasoning_tokens')
     source = 'provider' if reasoning is not None else None
+    native=data.get('nativePrediction') or {}
+    if native.get('reasoningSource')=='tokenized returned field':
+        # The native SDK exposes exact prompt/total counts, but reasoning
+        # count is the same loaded tokenizer applied to its returned field.
+        reasoning=native.get('reasoningTokens')
+        source='tokenized returned field' if reasoning is not None else None
     if reasoning is None and data.get('choices'):
         msg = data['choices'][0].get('message',{})
         field = msg.get('reasoning_content',msg.get('reasoning'))
@@ -141,5 +149,10 @@ def usage(raw, model):
             reasoning = thought_budget.count_generated(model,field) if field else 0
             if reasoning is not None:
                 source = 'tokenized returned field'
-    return dict(inputTokens=counts.get('prompt_tokens'),completionTokens=counts.get('completion_tokens'),
+    result=dict(inputTokens=counts.get('prompt_tokens'),completionTokens=counts.get('completion_tokens'),
                 reasoningTokens=reasoning,reasoningSource=source)
+    if native:
+        result.update(nativeTransport=native.get('transport'),nativeStopReason=native.get('stopReason'),
+                      appliedReasoningBudget=native.get('appliedReasoningBudget'),
+                      appliedOutputLimit=native.get('appliedOutputLimit'))
+    return result

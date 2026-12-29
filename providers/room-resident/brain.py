@@ -192,6 +192,12 @@ def _complete(body,headers,*,retry=True):
             raise TruncatedResponse('Model output exceeded its token budget')
         return parse(choice['message']['content'])
     try:
+        import quinn_native_decision
+        # Only resident decisions on the qualified, already-loaded local
+        # Quinn use the SDK reasoning budget. Ordinary language, field
+        # authorship and any other backend retain their existing transport.
+        if model_log.context.get()[1]=='resident_decision' and quinn_native_decision.supports(body):
+            return model_log.complete(LOCAL,req,body['model'],decode,transport=quinn_native_decision.request)
         return model_log.complete(LOCAL,req,body['model'],decode)
     except HTTPError as exc:
         if not (retry and getattr(exc,'context_overflow',False)):
@@ -210,12 +216,18 @@ def selective_reasoning_body(body,kind,*,configured_output=False):
     # or measured input. Bounded output includes both think and final tokens.
     name=body.get('response_format',{}).get('json_schema',{}).get('name')
     if kind=='resident_decision':
-        # Native reasoning-only budget ends thinking, not the response.
+        # The same allocation already reserved by the shared context must
+        # be honored by generation. The LM Studio HTTP endpoint does not
+        # enforce its reasoning-only budget on the enrolled model; _complete
+        # uses the native SDK's supported independent control. Keep the
+        # existing owner-selected output override, or the measured reasoning
+        # budget plus the existing final-answer reservation.
+        import thought_budget
         selected=dict(body)
-        selected.setdefault('thinking_budget_tokens',0 if selected.get('reasoning_effort')=='none' else 256)
-        # Default requests omit output limits. An explicitly configured
-        # (or context-derived) lane limit must not be stripped.
-        if not configured_output:selected.pop('max_tokens',None)
+        selected.setdefault('thinking_budget_tokens',0 if selected.get('reasoning_effort') in ('none','off') else 256)
+        limit=selected['thinking_budget_tokens']+thought_budget.FINAL_RESERVE
+        prior=selected.get('max_tokens')
+        selected['max_tokens']=prior if configured_output and prior is not None else min(limit,prior) if prior is not None else limit
         return selected
     if (kind not in ('plan','owner_report','direct_action') or
             name not in ('plan','owner_report','ordered_owner_intake','direct_action')):
@@ -338,10 +350,15 @@ def _infer(body,headers,guide,context,kind,service,attachments=(),*,prepared=Fal
                 capacity,prompt=thought_budget.measure(body)
                 lane=context.get('thoughtLane',1)
                 wanted=body.get('thinking_budget_tokens',0)
-                with service.thought_budget.reserve(lane,capacity,prompt,wanted) as allowed:
+                lane_row=context.get('quinnLane') or {}
+                output=lane_row.get('outputTokens')
+                with service.thought_budget.reserve(lane,capacity,prompt,wanted,
+                        lane_context=lane_row.get('contextTokens') if lane_row.get('explicit') else None,
+                        answer_reserve=output-wanted if output is not None else None,
+                        strict=bool(lane_row.get('explicit'))) as allowed:
                     body['thinking_budget_tokens']=allowed
-                    reply=complete_deliberation(body,headers,kind)
-            else:reply=complete_deliberation(body,headers,kind,configured_output=True) if kind=='resident_decision' and (context.get('quinnLane') or {}).get('explicit') else complete_deliberation(body,headers,kind)
+                    reply=complete_deliberation(body,headers,kind,configured_output=output is not None)
+            else:reply=complete_deliberation(body,headers,kind,configured_output=True) if kind=='resident_decision' and (context.get('quinnLane') or {}).get('outputTokens') is not None else complete_deliberation(body,headers,kind)
         except HTTPError as exc:
             # An oversized step is deterministic. After the bounded compact
             # retry, reject the proposal so planning can choose a smaller step.
@@ -2357,7 +2374,8 @@ def resident_choose(config,observation,eyes=None,photo=None,screen=None,*,servic
                             promptRef=config_row['promptRef'] if config_row else None,requestedContext=lane_context,
                             thoughtId=obs.get('thoughtId'),window=capacity,promptReservation=prompt,
                             suggested=obs.get('suggestedReasoningTokens'),requested=wanted,allocated=allowed,
-                            answerReserve=answer_reserve if answer_reserve is not None else thought_budget.FINAL_RESERVE,outputLimit=body.get('max_tokens'),
+                            answerReserve=answer_reserve if answer_reserve is not None else thought_budget.FINAL_RESERVE,
+                            outputLimit=selective_reasoning_body(body,'resident_decision',configured_output=output is not None)['max_tokens'],
                             windowAfterReasoning=capacity-prompt-allowed,slotWaitMs=slot_ms,
                             preparationAndWaitMs=round((monotonic()-started)*1000),
                             delegation={k:v for k,v in (context.get("novaGoal") or {}).items()
