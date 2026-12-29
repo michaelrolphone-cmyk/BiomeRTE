@@ -124,7 +124,8 @@ def model_note(note, observation=None):
     android = current.get('android') or {}
     for name, prior in latest.items():
         if name == 'android.package':
-            if android.get('sensitive') or android.get('blocked') or android.get('online') is False:
+            from resident_grounding import current_device
+            if not current_device(android):
                 continue
             now = android.get('package')
         else:
